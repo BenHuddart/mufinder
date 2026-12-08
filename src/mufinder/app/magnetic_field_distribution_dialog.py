@@ -281,9 +281,15 @@ class MagneticFieldDistributionDialog(QDialog):
 
         centres = 0.5 * (prepared.interval_edges[:-1] + prepared.interval_edges[1:])
         raw_labels = [f"p_{label}" for _c, _d, _m, label in prepared.continuous]
-        reserved = ("B_T", "p_average") if total_sites > 1 else ("B_T",)
-        col_names = unique_column_names(raw_labels, reserved=reserved)
+        reserved_base: list[str] = ["B_T"]
         columns = [TableColumn("B_T", centres, unit="T")]
+        if not prepared.bins_are_uniform:
+            reserved_base.extend(["B_low", "B_high"])
+            columns.append(TableColumn("B_low", prepared.interval_edges[:-1], unit="T"))
+            columns.append(TableColumn("B_high", prepared.interval_edges[1:], unit="T"))
+        if total_sites > 1:
+            reserved_base.append("p_average")
+        col_names = unique_column_names(raw_labels, reserved=tuple(reserved_base))
         columns.extend(
             TableColumn(name, values, unit="T^-1")
             for name, values in zip(col_names, prepared.site_densities, strict=True)

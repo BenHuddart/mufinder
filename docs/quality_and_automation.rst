@@ -543,7 +543,7 @@ example (:doc:`/user_guide/examples/fe`). Each builder from ``fe_project`` saves
 the two-atom conventional cell with 2.2 μB per Fe along c, a Magnetic Fields
 form with the contact coupling that gives -1.11 T, every equivalent site and a
 spherical sample, and the octahedral or tetrahedral site as a custom position.
-The scenes run the ``muesr`` calculation with an 80 x 80 x 80 lattice sum, which keeps the cubic symmetry of the Lorentz sphere
+The scenes run the ``muesr`` calculation over the fixed 100 Å summation sphere (a 73 x 73 x 73 box of cells for bcc Fe), which keeps the cubic symmetry of the Lorentz sphere
 exactly, so components that vanish by symmetry print as ``0``. The results
 tables are made tall enough to list every equivalent site, the
 demagnetizing-shape, measured-magnetisation and equivalent-site scenes grab the

@@ -1240,7 +1240,8 @@ Compatibility ledger
        ``calculation_parameters`` (``phase_basis_rlu``, ``listed_phase_q_rlu``,
        ``component_phase_coefficients``, ``phase_sample_count``,
        ``phase_sampling``, ``phase_sampling_seed``), from which ``fields_T`` is
-       evaluated bit for bit on load. Legacy entries storing
+       evaluated bit for bit on the same math runtime and deterministically to
+       float64 machine precision across platforms. Legacy entries storing
        ``fields_T_factors`` (``continuous_T`` and ``listed_T``) or raw
        ``fields_T`` arrays remain readable through
        ``distribution_fields_from_json`` and ``distribution_has_samples``.
@@ -2407,6 +2408,15 @@ available as a pure science helper:
   ``calculate_incommensurate_field_distributions`` for longer-period or
   incommensurate models. Saved projects ignore the retired approximant form
   keys (see the Compatibility ledger above).
+- ``normalized_probabilities``, ``probability_steps_with_zero_baseline``,
+  ``summed_probability_steps`` and ``summed_probability_intervals``
+  (``mufinder.science.field_histograms``): the distribution plot and export now
+  compute normalised probability densities in ``T^-1`` and a site-average
+  density (integrating to 1 over the continuous and single-valued sites) rather
+  than summed per-site probability counts. Use ``normalized_density``,
+  ``density_steps_with_zero_baseline``, ``averaged_density_intervals`` and
+  ``prepare_distribution_plot`` instead; persisted distribution data is
+  unchanged.
 
 UEP generated-site coordinate frame
 -----------------------------------

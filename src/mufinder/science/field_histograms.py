@@ -68,6 +68,7 @@ class PreparedDistributionPlot:
     site_densities: tuple[np.ndarray, ...]
     average_density: np.ndarray
     show_average: bool
+    bins_are_uniform: bool = True
 
 
 def field_magnitudes(result: object) -> np.ndarray:
@@ -363,6 +364,30 @@ def _histogram_cdf_on_edges(
     return bin_edges, cdf
 
 
+def _piecewise_linear_abs_integral(edges: np.ndarray, signed_diff: np.ndarray) -> float:
+    """Return the exact integral of ``|d(x)|`` for a piecewise-linear ``d`` over ``edges``.
+
+    On any interval where ``signed_diff`` crosses zero (``d0 * d1 < 0``), splits
+    the interval at the zero crossing into two triangles rather than integrating
+    the linear envelope of ``|d|``.
+    """
+
+    dx = np.diff(edges)
+    d0 = signed_diff[:-1]
+    d1 = signed_diff[1:]
+    abs0 = np.abs(d0)
+    abs1 = np.abs(d1)
+    crossing = (d0 * d1) < 0.0
+    denom = abs0 + abs1
+    same_sign_area = 0.5 * (abs0 + abs1) * dx
+    crossing_area = np.where(
+        crossing & (denom > 0.0),
+        0.5 * (d0 * d0 + d1 * d1) / np.where(denom > 0.0, denom, 1.0) * dx,
+        same_sign_area,
+    )
+    return float(np.sum(crossing_area))
+
+
 def _histogram_cdfs_agree(
     centres_a: np.ndarray,
     densities_a: np.ndarray,
@@ -384,8 +409,8 @@ def _histogram_cdfs_agree(
         return True
     interp_a = np.interp(union, edges_a, cdf_a, left=0.0, right=float(cdf_a[-1]))
     interp_b = np.interp(union, edges_b, cdf_b, left=0.0, right=float(cdf_b[-1]))
-    diff = np.abs(interp_a - interp_b)
-    if float(np.max(diff)) > cdf_tol:
+    signed_diff = interp_a - interp_b
+    if float(np.max(np.abs(signed_diff))) > cdf_tol:
         return False
     nz_a = np.flatnonzero(densities_a > 0.0)
     nz_b = np.flatnonzero(densities_b > 0.0)
@@ -403,30 +428,26 @@ def _histogram_cdfs_agree(
             return False
     else:
         span = max(float(union[-1] - union[0]), 1e-12)
-    # Piecewise-linear CDF trapezoid integral equals exact Wasserstein-1 distance.
-    w1 = float(np.sum(0.5 * (diff[:-1] + diff[1:]) * np.diff(union)))
+    w1 = _piecewise_linear_abs_integral(union, signed_diff)
     return w1 <= w1_tol * span
 
 
-def _sample_quantiles_agree(mags_a: np.ndarray, mags_b: np.ndarray) -> bool:
-    """Return whether two sampled magnitude arrays have matching distributions, phase-insensitively."""
+def _sorted_quantiles_agree(
+    finite_a: np.ndarray,
+    bounds_a: tuple[float, float] | None,
+    finite_b: np.ndarray,
+    bounds_b: tuple[float, float] | None,
+) -> bool:
+    """Return whether two pre-sorted magnitude arrays match phase-insensitively."""
 
-    finite_a = np.sort(mags_a[np.isfinite(mags_a)])
-    finite_b = np.sort(mags_b[np.isfinite(mags_b)])
-    if finite_a.size == 0 or finite_b.size == 0:
+    if bounds_a is None or bounds_b is None:
         return True
-    span = max(float(finite_a[-1] - finite_a[0]), float(finite_b[-1] - finite_b[0]), 1e-12)
-    scale = max(
-        abs(float(finite_a[0])),
-        abs(float(finite_a[-1])),
-        abs(float(finite_b[0])),
-        abs(float(finite_b[-1])),
-        1.0,
-    )
+    min_a, max_a = bounds_a
+    min_b, max_b = bounds_b
+    span = max(max_a - min_a, max_b - min_b, 1e-12)
+    scale = max(abs(min_a), abs(max_a), abs(min_b), abs(max_b), 1.0)
     support_tol = max(1e-3 * span, 1e-6 * scale)
-    if abs(float(finite_a[0] - finite_b[0])) > support_tol:
-        return False
-    if abs(float(finite_a[-1] - finite_b[-1])) > support_tol:
+    if abs(min_a - min_b) > support_tol or abs(max_a - max_b) > support_tol:
         return False
     if finite_a.size == finite_b.size:
         diff = np.abs(finite_a - finite_b)
@@ -457,16 +478,34 @@ def merge_identical_curves(
     distributions remain separate.
     """
 
-    groups: list[tuple[DistributionSeries, list[np.ndarray], list[str]]] = []
-    for item in series:
-        centres, densities, magnitudes, label = item
+    cached_samples: list[tuple[np.ndarray, tuple[float, float] | None]] = []
+    for _centres, _densities, magnitudes, _label in series:
+        finite = (
+            np.sort(magnitudes[np.isfinite(magnitudes)])
+            if magnitudes.size
+            else np.asarray([], dtype=float)
+        )
+        bounds = (float(finite[0]), float(finite[-1])) if finite.size else None
+        cached_samples.append((finite, bounds))
+
+    groups: list[
+        tuple[
+            DistributionSeries,
+            np.ndarray,
+            tuple[float, float] | None,
+            list[np.ndarray],
+            list[str],
+        ]
+    ] = []
+    for item, (sorted_mags, bounds) in zip(series, cached_samples, strict=True):
+        centres, densities, _magnitudes, label = item
         placed = False
-        for ref_item, group_densities, group_labels in groups:
-            ref_centres, ref_densities, ref_magnitudes, _ref_label = ref_item
+        for ref_item, ref_sorted, ref_bounds, group_densities, group_labels in groups:
+            ref_centres, ref_densities, _ref_magnitudes, _ref_label = ref_item
             if (
-                magnitudes.size
-                and ref_magnitudes.size
-                and not _sample_quantiles_agree(ref_magnitudes, magnitudes)
+                bounds is not None
+                and ref_bounds is not None
+                and not _sorted_quantiles_agree(ref_sorted, ref_bounds, sorted_mags, bounds)
             ):
                 continue
             if not _histogram_cdfs_agree(
@@ -487,7 +526,7 @@ def merge_identical_curves(
             placed = True
             break
         if not placed:
-            groups.append((item, [densities], [label]))
+            groups.append((item, sorted_mags, bounds, [densities], [label]))
     return [
         MergedContinuousCurve(
             centres_T=ref_item[0],
@@ -495,8 +534,15 @@ def merge_identical_curves(
             labels=tuple(labels),
             merged_label=merged_series_label(labels),
         )
-        for ref_item, group_densities, labels in groups
+        for ref_item, _ref_sorted, _ref_bounds, group_densities, labels in groups
     ]
+
+
+def _edges_are_uniform(edges: np.ndarray) -> bool:
+    widths = np.diff(edges)
+    if widths.size <= 1:
+        return True
+    return bool(np.allclose(widths, widths[0], rtol=1e-6, atol=1e-12))
 
 
 def prepare_distribution_plot(
@@ -506,6 +552,8 @@ def prepare_distribution_plot(
 
     Both the distribution plot dialog and its tabular export consume this helper
     so the plotted site average and exported ``p_average`` column always match.
+    ``interval_edges`` covers the unpadded histogram support (never adding
+    wide plot-padding bins to the density table).
     """
 
     total_sites = len(series)
@@ -524,6 +572,7 @@ def prepare_distribution_plot(
             site_densities=(),
             average_density=empty,
             show_average=False,
+            bins_are_uniform=True,
         )
 
     continuous, single_valued = partition_single_valued_series(series)
@@ -555,15 +604,30 @@ def prepare_distribution_plot(
         interval_edges = empty
         site_densities: tuple[np.ndarray, ...] = ()
         average_density = empty
+        bins_are_uniform = True
     elif common_edges is not None:
         interval_edges = common_edges
         site_densities = tuple(densities for _c, densities, _m, _l in continuous)
         average_density = np.sum(site_densities, axis=0) / float(total_sites)
+        bins_are_uniform = True
+    elif len(continuous) == 1:
+        centres, densities, _m, _l = continuous[0]
+        interval_edges = histogram_edges_from_centres(centres, plot_low, plot_high)
+        site_densities = (densities,)
+        average_density = densities / float(total_sites)
+        bins_are_uniform = _edges_are_uniform(interval_edges)
     else:
+        native_edges = [
+            histogram_edges_from_centres(centres, plot_low, plot_high)
+            for centres, _densities, _magnitudes, _label in continuous
+        ]
+        data_low = min(float(edges[0]) for edges in native_edges)
+        data_high = max(float(edges[-1]) for edges in native_edges)
         interval_edges, values_list, average_density = averaged_density_intervals(
-            continuous, plot_low, plot_high, total_sites=total_sites
+            continuous, data_low, data_high, total_sites=total_sites
         )
         site_densities = tuple(values_list)
+        bins_are_uniform = _edges_are_uniform(interval_edges)
 
     return PreparedDistributionPlot(
         total_sites=total_sites,
@@ -578,6 +642,7 @@ def prepare_distribution_plot(
         site_densities=site_densities,
         average_density=average_density,
         show_average=show_average,
+        bins_are_uniform=bins_are_uniform,
     )
 
 

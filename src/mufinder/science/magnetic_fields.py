@@ -130,6 +130,8 @@ MAX_GRID_SAMPLES = 2**18
 MAX_HARMONIC_SAMPLE_COUNT = 2**20
 #: Upper bound on phase-space dimensions for compact harmonic payloads.
 MAX_HARMONIC_PHASE_DIM = 16
+#: Upper bound on period when locking rational fundamentals with half-turn harmonics.
+_MAX_RATIONAL_LOCKED_PERIOD = 4096
 #: Minimum grid points per harmonic cycle on the half-resolution grid (8 -> 16 on full grid).
 _MIN_GRID_STEPS_PER_HARMONIC_CYCLE = 16
 #: Bounds on automatic distribution histogram bin counts.
@@ -612,8 +614,9 @@ def _evaluate_harmonic_fields(
     """Evaluate exact fields from harmonic coefficients and sampled phases in turns.
 
     Uses an explicit fixed-order float64 elementwise accumulation rather than BLAS
-    matrix multiplication so reconstructed fields are bit-for-bit identical across
-    CPU architectures and BLAS kernels.
+    matrix multiplication so reconstructed fields are bit-for-bit identical on the
+    same platform/math runtime and deterministic to float64 machine precision
+    (``< 1e-15 T``) across CPU/libm math dispatches.
     """
 
     sample_count = int(phases_turns.shape[0])
@@ -644,7 +647,8 @@ def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
 
     Supports compact harmonic entries (``fields_T_harmonics``), legacy
     factorised entries (``fields_T_factors``) and legacy raw ``fields_T`` arrays,
-    rebuilding every sample bit for bit. Raises :class:`ValueError` for a
+    rebuilding every sample bit for bit on the same math runtime and to float64
+    machine precision across platforms. Raises :class:`ValueError` for a
     malformed entry.
     """
 
@@ -653,7 +657,9 @@ def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
         raw_params = payload.get("calculation_parameters")
         if not isinstance(raw_params, Mapping):
             raise ValueError("fields_T_harmonics requires calculation_parameters")
-        _sample_count, n_continuous, n_listed = _validate_phase_sampling_params(raw_params)
+        _sample_count, n_continuous, n_listed = _validate_phase_sampling_params(
+            raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+        )
         if harmonics.continuous_cos_T.shape[0] != n_continuous:
             raise ValueError(
                 "fields_T_harmonics continuous component count does not match "
@@ -663,7 +669,9 @@ def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
             raise ValueError(
                 "fields_T_harmonics listed component count does not match listed_phase_q_rlu"
             )
-        regenerated = _regenerate_phase_samples_from_params(raw_params)
+        regenerated = _regenerate_phase_samples_from_params(
+            raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+        )
         return _evaluate_harmonic_fields(
             harmonics,
             regenerated.phases_turns,
@@ -690,7 +698,9 @@ def distribution_has_samples(payload: Mapping[str, Any]) -> bool:
             raw_params = payload.get("calculation_parameters")
             if harmonics is None or not isinstance(raw_params, Mapping):
                 return False
-            sample_count, n_continuous, n_listed = _validate_phase_sampling_params(raw_params)
+            sample_count, n_continuous, n_listed = _validate_phase_sampling_params(
+                raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+            )
             return (
                 sample_count > 0
                 and harmonics.continuous_cos_T.shape[0] == n_continuous
@@ -776,8 +786,18 @@ def regenerate_phase_samples(
 
 def _validate_phase_sampling_params(
     params: Mapping[str, Any],
+    *,
+    max_sample_count: int | None = None,
 ) -> tuple[int, int, int]:
-    """Validate phase-sampling metadata without generating arrays; returns ``(samples, n_cont, n_listed)``."""
+    """Validate phase-sampling metadata without generating large arrays.
+
+    Returns ``(sample_count, n_continuous, n_listed)``. When ``max_sample_count``
+    is provided (compact ``fields_T_harmonics`` payloads), rejects sample counts
+    above that budget before allocation; legacy ``regenerate_phase_samples`` calls
+    leave ``max_sample_count`` unbounded. Grid geometry and seed validity are
+    checked here so :func:`distribution_has_samples` and
+    :func:`_regenerate_phase_samples_from_params` agree.
+    """
 
     if "phase_sampling_seed" not in params or "component_phase_coefficients" not in params:
         raise MagneticFieldError(
@@ -790,31 +810,72 @@ def _validate_phase_sampling_params(
         raise MagneticFieldError(f"unknown phase sampling method {sampling!r}")
     try:
         n_dim = len(params.get("phase_basis_rlu") or [])
-        if n_dim > MAX_HARMONIC_PHASE_DIM:
+        if max_sample_count is not None and n_dim > MAX_HARMONIC_PHASE_DIM:
             raise ValueError(f"phase dimension {n_dim} exceeds maximum {MAX_HARMONIC_PHASE_DIM}")
         raw_coefficients = list(params["component_phase_coefficients"])
         coefficients = np.asarray(raw_coefficients, dtype=float).reshape(
             len(raw_coefficients), n_dim
         )
-        sample_count = int(params["phase_sample_count"])
-        rationals = _listed_phase_rationals(params)
+        raw_count = params["phase_sample_count"]
+        if isinstance(raw_count, bool):
+            raise ValueError("phase_sample_count must be an integer")
+        sample_count = int(raw_count)
         if sample_count < 1:
             raise ValueError("phase_sample_count must be positive")
-        if sample_count > MAX_HARMONIC_SAMPLE_COUNT:
+        if max_sample_count is not None and sample_count > max_sample_count:
             raise ValueError(
-                f"phase_sample_count {sample_count} exceeds maximum {MAX_HARMONIC_SAMPLE_COUNT}"
+                f"phase_sample_count {sample_count} exceeds maximum {max_sample_count}"
             )
-        if sampling != "grid" and (n_dim > 0 or rationals):
-            if params["phase_sampling_seed"] is None:
+        rationals = _listed_phase_rationals(params)
+        if not rationals and n_dim == 0:
+            if sample_count != 1:
+                raise ValueError(
+                    f"{sample_count} samples do not match a zero-dimensional phase space"
+                )
+        elif sampling == "grid":
+            if not rationals:
+                set_count = 1
+            else:
+                sets = _listed_phase_sets(rationals, limit=max(sample_count, 1))
+                if sets is None or len(sets) == 0:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not match the listed phase sets"
+                    )
+                set_count = len(sets)
+            if sample_count % set_count != 0:
+                raise ValueError(
+                    f"{sample_count} grid samples do not form a {n_dim}-dimensional phase grid"
+                )
+            points = sample_count // set_count
+            if n_dim == 0:
+                if points != 1:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not match the {set_count} listed phase sets"
+                    )
+            else:
+                axis_count = int(round(points ** (1.0 / n_dim)))
+                if axis_count < 1 or axis_count**n_dim != points:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not form a {n_dim}-dimensional phase grid"
+                    )
+        else:
+            raw_seed = params["phase_sampling_seed"]
+            if raw_seed is None or isinstance(raw_seed, bool):
                 raise ValueError("phase_sampling_seed is required")
-            int(params["phase_sampling_seed"])
+            int(raw_seed)
+    except MagneticFieldError:
+        raise
     except (KeyError, TypeError, ValueError) as exc:
         raise MagneticFieldError(f"this distribution's phase sampling is malformed: {exc}") from exc
     return sample_count, coefficients.shape[0], len(rationals)
 
 
-def _regenerate_phase_samples_from_params(params: Mapping[str, Any]) -> RegeneratedPhaseSamples:
-    _validate_phase_sampling_params(params)
+def _regenerate_phase_samples_from_params(
+    params: Mapping[str, Any],
+    *,
+    max_sample_count: int | None = None,
+) -> RegeneratedPhaseSamples:
+    _validate_phase_sampling_params(params, max_sample_count=max_sample_count)
     sampling = (
         str(params.get("resolved_phase_sampling", params.get("phase_sampling", ""))).strip().lower()
     )
@@ -826,10 +887,6 @@ def _regenerate_phase_samples_from_params(params: Mapping[str, Any]) -> Regenera
     rationals = _listed_phase_rationals(params)
     seed = None if grid or (n_dim == 0 and not rationals) else int(params["phase_sampling_seed"])
     if not rationals and n_dim == 0:
-        if sample_count != 1:
-            raise MagneticFieldError(
-                f"{sample_count} samples do not match a zero-dimensional phase space"
-            )
         phases = np.zeros((1, 0), dtype=float)
         listed = np.zeros((1, 0), dtype=float)
     elif grid:
@@ -860,12 +917,26 @@ def _regenerate_phase_samples_from_params(params: Mapping[str, Any]) -> Regenera
 def _listed_phase_rationals(params: Mapping[str, Any]) -> list[tuple[np.ndarray, np.ndarray]]:
     """Return the exact wavevectors of a distribution's listed components, from its parameters."""
 
+    raw_listed = params.get("listed_phase_q_rlu") or []
+    if not raw_listed:
+        return []
+    raw_max_period = params.get(
+        "listed_phase_max_period",
+        params.get("commensurate_max_period", MAX_LISTED_TRANSLATION_PERIOD),
+    )
+    if isinstance(raw_max_period, bool):
+        raise MagneticFieldError("listed_phase_max_period must be an integer")
+    max_period = int(raw_max_period)
+    if max_period < 1 or max_period > _MAX_RATIONAL_LOCKED_PERIOD:
+        raise MagneticFieldError(
+            f"listed_phase_max_period {max_period} is outside 1..{_MAX_RATIONAL_LOCKED_PERIOD}"
+        )
     rationals = []
-    for q_rlu in params.get("listed_phase_q_rlu") or []:
+    for q_rlu in raw_listed:
         rational = _rational_propagation_vector(
             q_rlu,
             tolerance=float(params.get("commensurate_tolerance", 1e-8)),
-            max_period=int(params.get("commensurate_max_period", MAX_LISTED_TRANSLATION_PERIOD)),
+            max_period=max_period,
         )
         if rational is None:
             raise MagneticFieldError(
@@ -2147,7 +2218,7 @@ def calculate_incommensurate_field_distributions(
         _rational_propagation_vector(
             model_data.k_rlu,
             tolerance=opts.commensurate_tolerance,
-            max_period=opts.commensurate_max_period,
+            max_period=phase_basis.listed_max_period,
         )
         for model_data in listed_models
     ]
@@ -2192,6 +2263,8 @@ def calculate_incommensurate_field_distributions(
     calculation_parameters["listed_phase_q_rlu"] = [
         [float(value) for value in model_data.k_rlu] for model_data in listed_models
     ]
+    if phase_basis.listed_max_period > opts.commensurate_max_period:
+        calculation_parameters["listed_phase_max_period"] = phase_basis.listed_max_period
     calculation_parameters["resolved_phase_sampling"] = resolved_sampling
     calculation_parameters["phase_sampling_seed"] = phase_sampling_seed
     calculation_parameters["component_phase_coefficients"] = [
@@ -2481,6 +2554,7 @@ class _PhaseBasis:
     basis_rlu: np.ndarray
     coefficients: list[tuple[float, ...]]
     listed: tuple[int, ...]
+    listed_max_period: int = MAX_LISTED_TRANSLATION_PERIOD
 
 
 def _active_phase_basis_and_coefficients(
@@ -2492,10 +2566,14 @@ def _active_phase_basis_and_coefficients(
     """Build the independent physical phase basis used to combine lookup tables.
 
     A short-period component that is a whole multiple of the basis, such as a 1/12 harmonic
-    of a 1/24 helix, keeps that multiple of the phase, as its translations do. Any other
-    ``q != 0`` component of period up to ``max_period`` is listed (:class:`_PhaseBasis`).
-    Vectors differing by a reciprocal lattice vector share a phase; a vector equivalent
-    to the negative of a basis vector takes the opposite phase, including q and 1 - q.
+    of a 1/24 helix, keeps that multiple of the phase, as its translations do. When a
+    half-turn harmonic (``2 q`` integral, such as ``1/2 = 12 * (1/24)``) is locked to a
+    rational basis vector, sweeping a continuous phase would visit unphysical quarter-turn
+    phases, so those locked rational axes and the components spanning them move into exact
+    discrete translation sampling (:attr:`_PhaseBasis.listed`). Any other ``q != 0``
+    component of period up to ``max_period`` is listed. Vectors differing by a reciprocal
+    lattice vector share a phase; a vector equivalent to the negative of a basis vector
+    takes the opposite phase, including q and 1 - q.
     """
 
     q_vectors: list[np.ndarray] = []
@@ -2538,7 +2616,78 @@ def _active_phase_basis_and_coefficients(
                 "could not express component q vector in the sampled phase basis"
             )
         coeffs.append(tuple(float(value) for value in solved))
-    return _PhaseBasis(basis_rlu=basis, coefficients=coeffs, listed=tuple(listed))
+
+    listed_max_period = int(max_period)
+    if basis.shape[0] > 0:
+        listed_set = set(listed)
+        locked_axes: set[int] = set()
+        for index, model_data in enumerate(models):
+            if index in listed_set:
+                continue
+            q_rlu = np.asarray(model_data.k_rlu, dtype=float).reshape(3)
+            if _is_uniform_wavevector(q_rlu) or not _is_uniform_wavevector(2.0 * q_rlu):
+                continue
+            for axis, value in enumerate(coeffs[index]):
+                if abs(float(value)) > 1e-9:
+                    locked_axes.add(axis)
+        if locked_axes:
+            locked_limit = max(int(max_period), _MAX_RATIONAL_LOCKED_PERIOD)
+            move_components: list[int] = []
+            needed_period = int(max_period)
+            can_lock = True
+            for axis in locked_axes:
+                rat = _rational_propagation_vector(
+                    basis[axis], tolerance=tolerance, max_period=locked_limit
+                )
+                if rat is None:
+                    can_lock = False
+                    break
+                needed_period = max(needed_period, int(math.lcm(*(int(d) for d in rat[1]))))
+            if can_lock:
+                for index, model_data in enumerate(models):
+                    if index in listed_set:
+                        continue
+                    row = coeffs[index]
+                    if not any(abs(float(row[axis])) > 1e-9 for axis in locked_axes):
+                        continue
+                    if any(
+                        abs(float(row[axis])) > 1e-9
+                        for axis in range(basis.shape[0])
+                        if axis not in locked_axes
+                    ):
+                        can_lock = False
+                        break
+                    rat = _rational_propagation_vector(
+                        np.asarray(model_data.k_rlu, dtype=float).reshape(3),
+                        tolerance=tolerance,
+                        max_period=locked_limit,
+                    )
+                    if rat is None:
+                        can_lock = False
+                        break
+                    needed_period = max(needed_period, int(math.lcm(*(int(d) for d in rat[1]))))
+                    move_components.append(index)
+            if can_lock and move_components:
+                keep_axes = [axis for axis in range(basis.shape[0]) if axis not in locked_axes]
+                basis = basis[keep_axes] if keep_axes else np.zeros((0, 3), dtype=float)
+                move_set = set(move_components)
+                listed = sorted(listed_set | move_set)
+                listed_set = set(listed)
+                zero_kept = tuple(0.0 for _ in keep_axes)
+                coeffs = [
+                    zero_kept
+                    if index in listed_set
+                    else tuple(float(row[axis]) for axis in keep_axes)
+                    for index, row in enumerate(coeffs)
+                ]
+                listed_max_period = needed_period
+
+    return _PhaseBasis(
+        basis_rlu=basis,
+        coefficients=coeffs,
+        listed=tuple(listed),
+        listed_max_period=listed_max_period,
+    )
 
 
 def _reciprocal_phase_representatives(

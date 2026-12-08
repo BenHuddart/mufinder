@@ -2930,3 +2930,29 @@ def test_snap_model_wavevectors_preserves_model_invariants() -> None:
     snapped_oblique, notes_oblique = snap_model_wavevectors(oblique_model)
     assert snapped_oblique.q_basis_rlu[0] == pytest.approx((0.3333, 0.25, 0.0))
     assert notes_oblique == ()
+
+    # 4. A modulated wavevector near a non-zero reciprocal lattice vector such as (1.00005, 0, 0)
+    #    must NOT snap to (1, 0, 0) == (0, 0, 0) mod Z^3 (turning modulation into a uniform mode).
+    near_rlv_model = MagneticStructureModel(
+        q_basis_rlu=((1.00005, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1,),
+    )
+    snapped_rlv, notes_rlv = snap_model_wavevectors(near_rlv_model)
+    assert snapped_rlv.q_basis_rlu[0] == pytest.approx((1.00005, 0.0, 0.0))
+    assert notes_rlv == ()
+
+    # 5. A component term 2*q1 with q1 = (0.50005, 0, 0) must NOT snap q1 to (1/2, 0, 0) because
+    #    that collapses the modulated 2*q1 term onto the uniform (1, 0, 0) reciprocal lattice vector.
+    second_harmonic_comp = build_collinear_component(
+        label="2q1",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(2.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+    harmonic_collapse_model = MagneticStructureModel(
+        q_basis_rlu=((0.50005, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1, second_harmonic_comp),
+    )
+    snapped_hc, notes_hc = snap_model_wavevectors(harmonic_collapse_model)
+    assert snapped_hc.q_basis_rlu[0] == pytest.approx((0.50005, 0.0, 0.0))
+    assert notes_hc == ()

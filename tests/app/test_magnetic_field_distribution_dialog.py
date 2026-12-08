@@ -529,3 +529,51 @@ def test_real_mnsi_distribution_dialog_merges_equivalent_sites_and_matches_expor
         assert float(np.max(plotted_y)) == pytest.approx(float(np.max(cols["p_average"])))
     finally:
         dialog.close()
+
+
+def test_distribution_export_preserves_bin_widths_and_unit_integral(qapp) -> None:
+    """Fix 6: uniform single-site exports omit plot padding, and non-uniform exports include B_low/B_high."""
+
+    single = SimpleNamespace(
+        site_label="site 1",
+        fields_T=np.asarray([[0.0, 0.0, 1.0], [0.0, 0.0, 2.0]], dtype=float),
+        histogram_centres_T=np.asarray([], dtype=float),
+        histogram_counts=np.asarray([], dtype=float),
+    )
+    dialog_single = MagneticFieldDistributionDialog(single)
+    try:
+        export = dialog_single._table_export()
+        cols = {col.name: np.asarray(col.values, dtype=float) for col in export.sections[0].columns}
+        assert list(cols) == ["B_T", "p_site_1"]
+        diffs = np.diff(cols["B_T"])
+        # No unequal-width plot-padding bins: every bin step matches the native bin width.
+        np.testing.assert_allclose(diffs, diffs[0], rtol=1e-9)
+        assert float(np.sum(cols["p_site_1"]) * diffs[0]) == pytest.approx(1.0, rel=1e-9)
+    finally:
+        dialog_single.close()
+
+    # Two stored-only histograms on staggered grids (no raw samples) produce non-uniform intervals
+    # and therefore export explicit B_low and B_high edges so sum(p * (B_high - B_low)) == 1.0.
+    stored_a = SimpleNamespace(
+        site_label="stored a",
+        fields_T=np.asarray([], dtype=float),
+        histogram_centres_T=np.asarray([1.0, 2.0], dtype=float),
+        histogram_counts=np.asarray([3.0, 1.0], dtype=float),
+    )
+    stored_b = SimpleNamespace(
+        site_label="stored b",
+        fields_T=np.asarray([], dtype=float),
+        histogram_centres_T=np.asarray([1.2, 2.2, 3.2], dtype=float),
+        histogram_counts=np.asarray([1.0, 2.0, 1.0], dtype=float),
+    )
+    dialog_nonuniform = MagneticFieldDistributionDialog((stored_a, stored_b))
+    try:
+        export = dialog_nonuniform._table_export()
+        cols = {col.name: np.asarray(col.values, dtype=float) for col in export.sections[0].columns}
+        assert list(cols) == ["B_T", "B_low", "B_high", "p_stored_a", "p_stored_b", "p_average"]
+        widths = cols["B_high"] - cols["B_low"]
+        assert float(np.sum(cols["p_stored_a"] * widths)) == pytest.approx(1.0, rel=1e-9)
+        assert float(np.sum(cols["p_stored_b"] * widths)) == pytest.approx(1.0, rel=1e-9)
+        assert float(np.sum(cols["p_average"] * widths)) == pytest.approx(1.0, rel=1e-9)
+    finally:
+        dialog_nonuniform.close()

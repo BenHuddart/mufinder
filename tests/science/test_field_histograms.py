@@ -297,3 +297,19 @@ def test_prepare_distribution_plot_merges_real_mnsi_sites_and_normalises_average
     # Continuous site average integrates to 3/4 (the 3 continuous sites out of 4).
     widths = np.diff(prepared.interval_edges)
     assert np.sum(prepared.average_density * widths) == pytest.approx(0.75, rel=1e-6)
+
+
+def test_piecewise_linear_abs_integral_splits_at_zero_crossings() -> None:
+    """Fix 7: crossing CDF differences +d to -d integrate to 0.5*d*dx, not d*dx."""
+
+    from mufinder.science.field_histograms import _piecewise_linear_abs_integral
+
+    edges = np.asarray([0.0, 1.0], dtype=float)
+    assert _piecewise_linear_abs_integral(edges, np.asarray([0.4, -0.4])) == pytest.approx(0.2)
+    assert _piecewise_linear_abs_integral(edges, np.asarray([-0.4, 0.4])) == pytest.approx(0.2)
+    # Asymmetric crossing: +2 to -1 over [0, 3] crosses at x=2 -> 0.5*(2*2 + 1*1) = 2.5.
+    assert _piecewise_linear_abs_integral(
+        np.asarray([0.0, 3.0]), np.asarray([2.0, -1.0])
+    ) == pytest.approx(2.5)
+    # Same-sign interval reduces to standard trapezoid.
+    assert _piecewise_linear_abs_integral(edges, np.asarray([0.2, 0.6])) == pytest.approx(0.4)

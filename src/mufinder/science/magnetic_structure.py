@@ -801,11 +801,13 @@ def snap_model_wavevectors(
     for index, snapped, note in candidates:
         if index in colliding_indices:
             continue
+        if not _is_uniform_q_rlu(current.q_basis_rlu[index]) and _is_uniform_q_rlu(snapped):
+            continue
         try:
             edited = set_q_basis_vector(current, index, snapped)
         except MagneticStructureError:
             continue
-        if _any_nonzero_term_collapsed_to_zero(current, edited):
+        if _any_modulated_term_collapsed_to_uniform(current, edited):
             continue
         current = edited
         notes.append(f"q{index + 1}: {note}")
@@ -814,17 +816,24 @@ def snap_model_wavevectors(
     return current, tuple(notes)
 
 
-def _any_nonzero_term_collapsed_to_zero(
+def _is_uniform_q_rlu(q_rlu: Sequence[float] | np.ndarray) -> bool:
+    """Return whether ``q_rlu`` is equivalent to ``(0, 0, 0)`` modulo a reciprocal lattice vector."""
+
+    arr = np.asarray(q_rlu, dtype=float)
+    return bool(np.allclose(arr - np.rint(arr), 0.0, atol=_Q_COEFF_TOLERANCE, rtol=0.0))
+
+
+def _any_modulated_term_collapsed_to_uniform(
     before: MagneticStructureModel,
     after: MagneticStructureModel,
 ) -> bool:
     for component in before.components:
         for term in component.terms:
             q_before = before.q_coeff_to_rlu(term.q_coeff)
-            if np.allclose(q_before, 0.0, atol=_Q_COEFF_TOLERANCE):
+            if _is_uniform_q_rlu(q_before):
                 continue
             q_after = after.q_coeff_to_rlu(term.q_coeff)
-            if np.allclose(q_after, 0.0, atol=_Q_COEFF_TOLERANCE):
+            if _is_uniform_q_rlu(q_after):
                 return True
     return False
 
