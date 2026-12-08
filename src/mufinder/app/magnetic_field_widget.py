@@ -166,11 +166,11 @@ class MagneticFieldWidget(QWidget):
         _FIELD_COLUMN: 3,
     }
     _STARTING_COLUMN_WIDTHS = {
-        _LABEL_COLUMN: 110,
-        _SITE_COLUMN: 165,
-        _STRUCTURE_COLUMN: 130,
+        _LABEL_COLUMN: 105,
+        _SITE_COLUMN: 150,
+        _STRUCTURE_COLUMN: 160,
         _SAMPLE_COLUMN: 110,
-        _FIELD_COLUMN: 145,
+        _FIELD_COLUMN: 135,
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:
