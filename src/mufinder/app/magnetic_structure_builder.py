@@ -311,12 +311,22 @@ class MagneticStructureBuilderPanel(QWidget):
     def model(self) -> MagneticStructureModel:
         return self._model
 
-    def snap_wavevectors(self) -> tuple[MagneticStructureModel, tuple[str, ...]]:
-        """Snap near-rational wavevectors on the current model and update the panel if changed."""
+    def snap_wavevectors(
+        self, *, refresh: bool = True
+    ) -> tuple[MagneticStructureModel, tuple[str, ...]]:
+        """Snap near-rational wavevectors on the current model.
+
+        Pass ``refresh=False`` when the panel is closing immediately (such as
+        ``MagneticStructureBuilderDialog.accept``) to avoid rebuilding tables
+        and re-rendering the 3D viewer right before shutdown.
+        """
 
         snapped_model, notes = snap_model_wavevectors(self._model)
         if notes or snapped_model != self._model:
-            self._set_model(snapped_model, emit=False)
+            if refresh:
+                self._set_model(snapped_model, emit=False)
+            else:
+                self._model = snapped_model
         return snapped_model, notes
 
     @staticmethod
@@ -1040,7 +1050,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         return self._panel.model()
 
     def accept(self) -> None:
-        _snapped_model, notes = self._panel.snap_wavevectors()
+        _snapped_model, notes = self._panel.snap_wavevectors(refresh=False)
         self._snapped_wavevector_notes = notes
         super().accept()
 

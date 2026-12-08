@@ -278,3 +278,48 @@ def test_wait_for_event_gives_up_at_its_time_limit(qapp, busy_delay_seconds: flo
     assert finished is False
     assert 0.25 <= time.monotonic() - started < 2.0
     assert _busy_dialogs() == []
+
+
+def test_run_blocking_call_confirm_cancel_keeps_waiting_when_declined_and_cancels_when_confirmed(
+    qapp,
+) -> None:
+    release = threading.Event()
+    prompts: list[int] = []
+
+    def _decline_then_finish(_parent) -> bool:
+        prompts.append(1)
+        QTimer.singleShot(20, release.set)
+        return False
+
+    QTimer.singleShot(0, _cancel_busy_dialog)
+    result = run_blocking_call(
+        None,
+        lambda: release.wait(5) and "completed",
+        title="Working",
+        description="Calculating…",
+        cancellable=True,
+        busy_delay_seconds=0.05,
+        confirm_cancel=_decline_then_finish,
+    )
+    assert result == "completed"
+    assert prompts == [1]
+
+    stop = threading.Event()
+    prompts.clear()
+    QTimer.singleShot(0, _cancel_busy_dialog)
+    try:
+        with pytest.raises(BlockingCallCancelled):
+            run_blocking_call(
+                None,
+                lambda: stop.wait(5),
+                title="Working",
+                description="Calculating…",
+                cancellable=True,
+                cancel_event=stop,
+                busy_delay_seconds=0.05,
+                confirm_cancel=lambda _parent: prompts.append(1) or True,
+            )
+        assert prompts == [1]
+        assert stop.is_set()
+    finally:
+        stop.set()

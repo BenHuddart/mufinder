@@ -39,6 +39,7 @@ def run_blocking_call(
     cancellable: bool = False,
     cancel_event: threading.Event | None = None,
     busy_delay_seconds: float = BUSY_DIALOG_DELAY_SECONDS,
+    confirm_cancel: Callable[[QWidget], bool] | None = None,
 ) -> T:
     """Run ``op`` on a worker thread and return its result on the GUI thread.
 
@@ -81,6 +82,7 @@ def run_blocking_call(
             description=description,
             cancellable=cancellable,
             busy_delay_seconds=busy_delay_seconds,
+            confirm_cancel=confirm_cancel,
         )
         if cancelled:
             abandoned.set()
@@ -137,6 +139,7 @@ def _wait_with_busy_dialog(
     cancellable: bool,
     busy_delay_seconds: float,
     deadline: float | None = None,
+    confirm_cancel: Callable[[QWidget], bool] | None = None,
 ) -> bool:
     """Pump the event loop until ``done`` is set; return whether the user cancelled.
 
@@ -201,11 +204,29 @@ def _wait_with_busy_dialog(
     progress.setAutoReset(False)
     loop = QEventLoop()
 
+    confirming = False
+
     def _watch_dialog() -> None:
-        nonlocal cancelled
+        nonlocal cancelled, confirming
+        if confirming:
+            return
         # The Cancel button sets wasCanceled(); Escape only hides the dialog.
         # Closing the dialog later emits canceled, so the signal is not used.
         if cancellable and (progress.wasCanceled() or not progress.isVisible()):
+            if confirm_cancel is not None:
+                confirming = True
+                try:
+                    keep_cancelling = confirm_cancel(progress)
+                finally:
+                    confirming = False
+                if done.is_set():
+                    loop.quit()
+                    return
+                if not keep_cancelling:
+                    progress.reset()
+                    progress.setRange(0, 0)
+                    progress.show()
+                    return
             cancelled = True
             loop.quit()
         elif not progress.isVisible():

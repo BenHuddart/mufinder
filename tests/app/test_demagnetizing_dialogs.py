@@ -23,19 +23,9 @@ from mufinder.science.demagnetization import (
     clear_fourier_cache,
     demagnetizing_tensor,
 )
-from tests.support.magnetic_fields import photo_plate_sample
+from tests.support.magnetic_fields import fake_sample_preview_canvas_class, photo_plate_sample
 
-
-class _DemagPreview(QWidget):
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.samples = []
-
-    def set_sample(self, sample, lattice_vectors=None):
-        self.samples.append((sample, lattice_vectors))
-
-    def shutdown(self):
-        pass
+_DemagPreview = fake_sample_preview_canvas_class()
 
 
 _HEXAGONAL_LATTICE = [[3.0, 0.0, 0.0], [-1.5, 1.5 * np.sqrt(3.0), 0.0], [0.0, 0.0, 5.0]]

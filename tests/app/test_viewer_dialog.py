@@ -6,7 +6,6 @@ import pytest
 
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
 from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
-from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
 from mufinder.app.quantum_analysis_dialog import QuantumPhononAnalysisDialog
 from mufinder.app.relaxation_clustering_dialog import RelaxationClusteringDialog
 from mufinder.app.supercell_dialog import SupercellEditorDialog
@@ -79,7 +78,6 @@ def test_nothing_is_shut_down_before_the_dialog_ends(qapp) -> None:
         RelaxationClusteringDialog,
         DisplacementAnalysisDialog,
         MagneticStructureBuilderDialog,
-        MagneticStructureManagerDialog,
         QuantumPhononAnalysisDialog,
     ],
 )

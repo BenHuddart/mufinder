@@ -128,6 +128,14 @@ def test_manager_selects_initial_structure_and_returns_selection(qapp, tmp_path)
         assert dialog._name_edit.text() == "Beta"
         assert dialog._use_button.isVisibleTo(dialog)
         assert dialog._use_button.isEnabled()
+        assert dialog._use_button.isDefault()
+
+        # Unsaved rename disables Use selected and shifts the default button to Save.
+        dialog._name_edit.setText("Beta renamed")
+        assert not dialog._use_button.isEnabled()
+        assert dialog._save_button.isDefault()
+        dialog._name_edit.setText("Beta")
+        assert dialog._use_button.isEnabled()
 
         # Unsaved model edits disable Use selected until saved.
         dialog._builder._set_model(_simple_model(5.0))
@@ -150,11 +158,12 @@ def test_manager_hides_use_selected_when_not_in_select_mode(qapp, tmp_path) -> N
     dialog = MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=False)
     try:
         assert not dialog._use_button.isVisibleTo(dialog)
+        assert dialog._close_button.isDefault()
     finally:
         dialog.close()
 
 
-def test_manager_confirms_save_when_completed_rows_will_flip_to_edited(
+def test_manager_confirms_save_when_completed_rows_will_flip_to_edited_or_incomplete(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
@@ -185,11 +194,20 @@ def test_manager_confirms_save_when_completed_rows_will_flip_to_edited(
         assert doc.magnetic_structures[entry.id].name == "AFM renamed"
         assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
 
-        # Changing the model asks for confirmation; declining keeps the saved model intact.
-        dialog._builder._set_model(_simple_model(4.0))
+        # Disabling/removing the last component warns that the row will become incomplete.
+        dialog._builder._set_model(MagneticStructureModel())
         assert dialog._save_current() is None
         assert len(prompts) == 1
-        assert "1 completed row" in prompts[0][1]
+        assert "incomplete" in prompts[-1][1]
+        assert "cannot be recalculated" in prompts[-1][2]
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+        # Changing the model asks for confirmation for edited; declining keeps saved model intact.
+        dialog._builder._set_model(_simple_model(4.0))
+        assert dialog._save_current() is None
+        assert len(prompts) == 2
+        assert "1 completed row" in prompts[-1][1]
+        assert "edited" in prompts[-1][1]
         assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
 
         # Accepting updates the model and flips the completed row to edited.
@@ -200,6 +218,95 @@ def test_manager_confirms_save_when_completed_rows_will_flip_to_edited(
             0
         ].coefficient.real[2] == pytest.approx(4.0)
     finally:
+        dialog.close()
+
+
+def test_manager_rename_only_save_preserves_unsnapped_propagation_vector(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    entry = create_magnetic_structure(doc, name="Unsnapped", model=_near_rational_model())
+    row = add_manual_row(doc, (0.25, 0.25, 0.25), label="Site 1", magnetic_structure_id=entry.id)
+    store_row_field_result(
+        doc, row.id, kind="incommensurate", results=[field_result((0.0, 0.0, 0.1))]
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_args, **_kwargs: prompts.append("prompted") or False,
+    )
+
+    dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    try:
+        dialog._name_edit.setText("Unsnapped renamed")
+        saved = dialog._save_current()
+        assert saved is not None
+        assert prompts == []
+        assert saved.name == "Unsnapped renamed"
+        assert magnetic_structure_model(saved).q_basis_rlu[0] == pytest.approx((0.3333, 0.0, 0.0))
+        assert dialog._status_label.text() == "Saved 'Unsnapped renamed'"
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+    finally:
+        dialog.close()
+
+
+def test_manager_protects_unsaved_edits_before_leaving_draft(qapp, tmp_path, monkeypatch) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    first = create_magnetic_structure(doc, name="Alpha", model=_simple_model(1.0))
+    second = create_magnetic_structure(doc, name="Beta", model=_simple_model(3.0))
+
+    prompts: list[tuple[str, str, str]] = []
+    answer = [False]
+
+    def fake_confirm(_parent, title, text, detail="", accept_label="Remove", reject_label="Cancel"):
+        prompts.append((title, accept_label, reject_label))
+        return answer[0]
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
+    dialog = MagneticStructureManagerDialog(
+        document=doc, source_structure=host, initial_structure_id=first.id
+    )
+    dialog.show()
+    qapp.processEvents()
+    try:
+        dialog._name_edit.setText("Alpha edited")
+        assert dialog._has_unsaved_changes()
+
+        # Declining discard blocks switching rows, New, Duplicate, From host spins, Escape, and Close.
+        dialog._asset_table.selectRow(1)
+        assert dialog.current_structure_id() == first.id
+        assert dialog._name_edit.text() == "Alpha edited"
+
+        dialog._new_button.click()
+        assert dialog.current_structure_id() == first.id
+
+        dialog._duplicate_button.click()
+        assert len(doc.magnetic_structures) == 2
+
+        dialog._from_host_button.click()
+        assert len(doc.magnetic_structures) == 2
+
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        assert dialog.isVisible()
+        assert not dialog.viewers_shut_down()
+
+        assert dialog.close() is False
+        assert dialog.isVisible()
+        assert not dialog.viewers_shut_down()
+        assert len(prompts) == 6
+        assert prompts[0] == ("Discard unsaved changes", "Discard changes", "Keep editing")
+
+        # Confirming discard allows switching to the second row.
+        answer[0] = True
+        dialog._asset_table.selectRow(1)
+        assert dialog.current_structure_id() == second.id
+        assert dialog._name_edit.text() == "Beta"
+    finally:
+        answer[0] = True
         dialog.close()
 
 
@@ -268,8 +375,8 @@ def test_manager_duplicates_and_builds_from_host_spins(qapp, tmp_path, monkeypat
     "trigger",
     [
         lambda d: d._delete_button.click(),
-        lambda d: d._delete_shortcuts[0].activated.emit(),
-        lambda d: d._delete_shortcuts[1].activated.emit(),
+        lambda d: QTest.keyClick(d._asset_table, Qt.Key.Key_Delete),
+        lambda d: QTest.keyClick(d._asset_table, Qt.Key.Key_Backspace),
     ],
     ids=["button", "delete_key", "backspace_key"],
 )
@@ -291,9 +398,22 @@ def test_manager_delete_confirms_and_clears_in_use_rows(
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
 
     dialog = MagneticStructureManagerDialog(document=doc, source_structure=host)
+    dialog.show()
+    qapp.processEvents()
     try:
         assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Used by 2 rows"
-        # Declining leaves structure and row assignments intact.
+
+        # Backspace inside the Name field edits text instead of triggering deletion.
+        dialog._name_edit.setFocus()
+        dialog._name_edit.setCursorPosition(len(dialog._name_edit.text()))
+        QTest.keyClick(dialog._name_edit, Qt.Key.Key_Backspace)
+        assert prompts == []
+        assert dialog._name_edit.text() == "Used mode"
+        dialog._name_edit.setText("Used model")
+
+        # Focus the table and send the delete trigger.
+        dialog._asset_table.setFocus()
+        qapp.processEvents()
         trigger(dialog)
         assert len(prompts) == 1
         assert "2 calculation rows" in prompts[0][2]
@@ -309,6 +429,7 @@ def test_manager_delete_confirms_and_clears_in_use_rows(
         assert dialog._asset_table.rowCount() == 0
         assert dialog._status_label.text() == "Deleted 'Used model'; cleared 2 rows"
     finally:
+        answer[0] = True
         dialog.close()
 
 
@@ -382,7 +503,7 @@ def test_manager_shuts_viewer_down_once_however_closed(qapp, tmp_path, monkeypat
     assert shutdowns == [1]
 
 
-def test_manager_return_key_does_not_fire_new_from_name_and_clicks_focused_button_once(
+def test_manager_return_key_presses_safe_default_and_clicks_focused_button_once(
     qapp, tmp_path
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
@@ -390,12 +511,18 @@ def test_manager_return_key_does_not_fire_new_from_name_and_clicks_focused_butto
     dialog.show()
     qapp.processEvents()
     try:
+        # Editing name makes Save as the default button; Return saves rather than clicking New.
         dialog._name_edit.setText("Typed name")
+        assert dialog._save_as_button.isDefault()
         dialog._name_edit.setFocus()
         QTest.keyClick(dialog._name_edit, Qt.Key.Key_Return)
-        assert dialog._name_edit.text() == "Typed name"
-        assert dialog.isVisible()
+        QTest.qWait(150)
+        assert dialog._asset_table.rowCount() == 1
+        assert dialog._asset_table.item(0, dialog._NAME_COLUMN).text() == "Typed name"
 
+        # Auto-repeated Return on a focused button triggers it only once.
+        dialog._new_asset()
+        dialog._name_edit.setText("Second")
         dialog._save_as_button.setFocus()
         for auto_repeat in (False, True, True):
             event = QKeyEvent(
@@ -405,6 +532,7 @@ def test_manager_return_key_does_not_fire_new_from_name_and_clicks_focused_butto
                 autorep=auto_repeat,
             )
             QApplication.sendEvent(dialog._save_as_button, event)
-        assert dialog._asset_table.rowCount() == 1
+        QTest.qWait(150)
+        assert dialog._asset_table.rowCount() == 2
     finally:
         dialog.close()

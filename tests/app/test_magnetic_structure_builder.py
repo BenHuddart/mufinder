@@ -1073,7 +1073,7 @@ def test_magnetic_structure_builder_preview_cells_sit_in_the_viewer_controls(
 
 
 def test_magnetic_structure_builder_snaps_near_rational_wavevector_on_accept(
-    qapp, tmp_path
+    qapp, tmp_path, monkeypatch
 ) -> None:
     dialog = _builder_with_components(tmp_path)
     model = two_row_helix_model()
@@ -1083,9 +1083,12 @@ def test_magnetic_structure_builder_snaps_near_rational_wavevector_on_accept(
             q_basis_rlu=((0.3333, 0.0, 0.0), (0.0147, 0.0147, 0.0147), (0.0, 0.0, 0.0)),
         )
     )
+    redraws: list[int] = []
+    monkeypatch.setattr(dialog._panel, "_refresh_preview", lambda: redraws.append(1))
 
     dialog.accept()
 
+    assert redraws == []
     assert dialog.model().q_basis_rlu[0] == pytest.approx((1.0 / 3.0, 0.0, 0.0))
     assert dialog.model().q_basis_rlu[1] == pytest.approx((0.0147, 0.0147, 0.0147))
     assert dialog.snapped_wavevector_notes() == ("q1: (0.3333, 0, 0) → (1/3, 0, 0)",)

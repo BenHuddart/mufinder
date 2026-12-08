@@ -2,18 +2,35 @@
 
 from __future__ import annotations
 
+import threading
+
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QComboBox,
+    QDialog,
+    QDoubleSpinBox,
+    QLineEdit,
+    QMessageBox,
+    QProgressDialog,
+    QPushButton,
+    QWidget,
+)
 
 import mufinder.app.demagnetizing_dialogs as demagnetizing_dialogs_module
 from mufinder.app import sample_editor_dialog as sample_editor_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.sample_editor_dialog import SampleEditorDialog
-from mufinder.science.demagnetization import DemagnetizingSample
+from mufinder.science.demagnetization import (
+    DemagnetizingSample,
+    FourierDemagnetizingResult,
+    clear_fourier_cache,
+)
+from mufinder.science.magnetic_structure import MagneticStructureModel
 from mufinder.services.magnetic_field_rows import (
     MagneticFieldRowStatus,
     add_manual_row,
@@ -25,21 +42,14 @@ from mufinder.services.magnetic_structures import create_magnetic_structure
 from mufinder.services.project_service import ProjectService
 from tests.support.field_results import field_result
 from tests.support.magnetic_field_sites import feo_host_structure
-from tests.support.magnetic_fields import photo_plate_sample, z_moment_component
+from tests.support.magnetic_fields import (
+    fake_sample_preview_canvas_class,
+    photo_plate_sample,
+    z_moment_component,
+)
 from tests.support.qt import assert_tab_leaves_table
 
-
-class _FakeSampleCanvas(QWidget):
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.samples: list[tuple[DemagnetizingSample, object]] = []
-        self.shutdown_count = 0
-
-    def set_sample(self, sample: DemagnetizingSample, lattice_vectors=None) -> None:
-        self.samples.append((sample, lattice_vectors))
-
-    def shutdown(self) -> None:
-        self.shutdown_count += 1
+_FakeSampleCanvas = fake_sample_preview_canvas_class()
 
 
 def _make_project(tmp_path):
@@ -122,49 +132,84 @@ def test_sample_editor_creates_names_and_displays_tensor_grid_for_shapes(
         dialog.close()
 
 
-def test_sample_editor_displays_voxel_grid_and_launches_photo_dialog(
+def test_sample_editor_displays_voxel_grid_uses_singular_voxel_and_launches_photo_dialog(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    clear_fourier_cache()
+    try:
+        _service, doc, host = _make_project(tmp_path)
+        one_voxel = DemagnetizingSample.voxel_grid(np.ones((1, 1, 1), dtype=bool), spacing=1.0)
+        saved_voxel = create_sample(doc, name="Single voxel", sample=one_voxel)
+
+        dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=saved_voxel.id)
+        try:
+            assert dialog._asset_table.item(0, dialog._SHAPE_COLUMN).text() == "Voxel grid"
+            assert dialog._shape.currentData() == "voxel_grid"
+            assert "1 voxel in a" in dialog._tensor_readout.text()
+            assert "1 voxels" not in dialog._tensor_readout.text()
+
+            # Switch to Plate from photo without an outline: Save as disabled until photo is chosen.
+            dialog._new_asset()
+            dialog._shape.setCurrentIndex(dialog._shape.findData("image_plate"))
+            assert not dialog._save_as_button.isEnabled()
+            assert dialog._tensor_cells[0][0].text() == "–"
+
+            chosen_plate = photo_plate_sample()
+
+            class _FakePhotoDialog:
+                def __init__(self, _sample, _parent=None) -> None:
+                    pass
+
+                def exec(self) -> int:
+                    return int(QDialog.DialogCode.Accepted)
+
+                def selected_sample(self) -> DemagnetizingSample:
+                    return chosen_plate
+
+                def deleteLater(self) -> None:
+                    pass
+
+            monkeypatch.setattr(sample_editor_module, "SamplePhotoDialog", _FakePhotoDialog)
+            dialog._photo_button.click()
+            assert dialog._save_as_button.isEnabled()
+            assert "FFT box" in dialog._tensor_readout.text()
+
+            dialog._name_edit.setText("Photo crystal")
+            saved_photo = dialog._save_as_asset()
+            assert saved_photo is not None
+            assert saved_photo.sample["shape"] == "image_plate"
+        finally:
+            dialog.close()
+    finally:
+        clear_fourier_cache()
+
+
+def test_sample_editor_preserves_sub_spinbox_precision_on_load_and_rename(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
-    voxel_sample = DemagnetizingSample.voxel_grid(np.ones((4, 4, 4), dtype=bool), spacing=1.0)
-    saved_voxel = create_sample(doc, name="API voxels", sample=voxel_sample)
+    tiny_axes = (0.00003, 0.00008, 0.00014)
+    entry = create_sample(
+        doc,
+        name="Micro crystal",
+        sample=DemagnetizingSample(shape="ellipsoid", semi_axes=tiny_axes),
+    )
 
-    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=saved_voxel.id)
+    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=entry.id, select_mode=True)
     try:
-        assert dialog._asset_table.item(0, dialog._SHAPE_COLUMN).text() == "Voxel grid"
-        assert dialog._shape.currentData() == "voxel_grid"
-        assert "FFT box" in dialog._tensor_readout.text()
+        # Before any user edit, Use selected is enabled and the exact geometry is preserved.
+        assert dialog._use_button.isEnabled()
+        assert not dialog._has_unsaved_changes()
+        assert dialog.current_sample().semi_axes == pytest.approx(tiny_axes)
 
-        # Switch to Plate from photo without an outline: Save as disabled until photo is chosen.
-        dialog._new_asset()
-        dialog._shape.setCurrentIndex(dialog._shape.findData("image_plate"))
-        assert not dialog._save_as_button.isEnabled()
-        assert dialog._tensor_cells[0][0].text() == "–"
-
-        chosen_plate = photo_plate_sample()
-
-        class _FakePhotoDialog:
-            def __init__(self, _sample, _parent=None) -> None:
-                pass
-
-            def exec(self) -> int:
-                return int(QDialog.DialogCode.Accepted)
-
-            def selected_sample(self) -> DemagnetizingSample:
-                return chosen_plate
-
-            def deleteLater(self) -> None:
-                pass
-
-        monkeypatch.setattr(sample_editor_module, "SamplePhotoDialog", _FakePhotoDialog)
-        dialog._photo_button.click()
-        assert dialog._save_as_button.isEnabled()
-        assert "FFT box" in dialog._tensor_readout.text()
-
-        dialog._name_edit.setText("Photo crystal")
-        saved_photo = dialog._save_as_asset()
-        assert saved_photo is not None
-        assert saved_photo.sample["shape"] == "image_plate"
+        # Rename-only Save leaves the exact sub-0.0001 semi-axes untouched.
+        dialog._name_edit.setText("Micro crystal renamed")
+        assert not dialog._use_button.isEnabled()
+        saved = dialog._save_current()
+        assert saved is not None
+        assert saved.name == "Micro crystal renamed"
+        assert demagnetizing_sample(saved).semi_axes == pytest.approx(tiny_axes)
+        assert dialog._use_button.isEnabled()
     finally:
         dialog.close()
 
@@ -189,6 +234,14 @@ def test_sample_editor_select_mode_and_use_selected(qapp, tmp_path, monkeypatch)
         assert dialog.current_sample_id() == second.id
         assert dialog._use_button.isVisibleTo(dialog)
         assert dialog._use_button.isEnabled()
+        assert dialog._use_button.isDefault()
+
+        # Editing name without saving disables Use selected and makes Save the default.
+        dialog._name_edit.setText("Ellipsoid B renamed")
+        assert not dialog._use_button.isEnabled()
+        assert dialog._save_button.isDefault()
+        dialog._name_edit.setText("Ellipsoid B")
+        assert dialog._use_button.isEnabled()
 
         # Editing semi-axis without saving disables Use selected.
         dialog._ellipsoid_a.setValue(3.0)
@@ -207,15 +260,206 @@ def test_sample_editor_select_mode_and_use_selected(qapp, tmp_path, monkeypatch)
     dialog_manage = _make_dialog(monkeypatch, doc, host, select_mode=False)
     try:
         assert not dialog_manage._use_button.isVisibleTo(dialog_manage)
+        assert dialog_manage._close_button.isDefault()
     finally:
         dialog_manage.close()
+
+
+def test_sample_editor_protects_unsaved_edits_before_leaving_draft(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    first = create_sample(
+        doc, name="First", sample=DemagnetizingSample(shape="ellipsoid", semi_axes=(2.0, 1.0, 1.0))
+    )
+    second = create_sample(doc, name="Second", sample=DemagnetizingSample(shape="sphere"))
+
+    prompts: list[tuple[str, str, str]] = []
+    answer = [False]
+
+    def fake_confirm(_parent, title, text, detail="", accept_label="Remove", reject_label="Cancel"):
+        prompts.append((title, accept_label, reject_label))
+        return answer[0]
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
+    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=first.id)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        dialog._ellipsoid_a.setValue(4.0)
+        assert dialog._has_unsaved_changes()
+
+        dialog._asset_table.selectRow(1)
+        assert dialog.current_sample_id() == first.id
+
+        dialog._new_button.click()
+        assert dialog.current_sample_id() == first.id
+
+        dialog._duplicate_button.click()
+        assert len(doc.magnetic_samples) == 2
+
+        QTest.keyClick(dialog, Qt.Key.Key_Escape)
+        assert dialog.isVisible()
+        assert not dialog.viewers_shut_down()
+
+        assert dialog.close() is False
+        assert dialog.isVisible()
+        assert not dialog.viewers_shut_down()
+        assert len(prompts) == 5
+        assert prompts[0] == ("Discard unsaved changes", "Discard changes", "Keep editing")
+
+        answer[0] = True
+        dialog._asset_table.selectRow(1)
+        assert dialog.current_sample_id() == second.id
+        assert dialog._name_edit.text() == "Second"
+    finally:
+        answer[0] = True
+        dialog.close()
+
+
+def test_sample_editor_does_not_redraw_preview_when_closed_during_fft(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = _make_dialog(monkeypatch, doc, host)
+    dialog.show()
+    qapp.processEvents()
+
+    assert isinstance(dialog._preview, _FakeSampleCanvas)
+    dialog._plate_sample = photo_plate_sample()
+
+    def _close_during_fft(parent, _op, **_kwargs):
+        # Simulate close arriving while run_blocking_call pumps events.
+        parent.close()
+        return FourierDemagnetizingResult(
+            tensor=np.eye(3, dtype=float) / 3.0,
+            trace=1.0,
+            box_shape=(8, 8, 8),
+            voxel_count=12,
+        )
+
+    monkeypatch.setattr(sample_editor_module, "run_blocking_call", _close_during_fft)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+
+    samples_before = len(dialog._preview.samples)
+    dialog._shape.setCurrentIndex(dialog._shape.findData("image_plate"))
+    qapp.processEvents()
+
+    assert dialog.viewers_shut_down()
+    assert dialog._preview.shutdown_count == 1
+    assert not dialog._preview_timer.isActive()
+    assert len(dialog._preview.samples) == samples_before
+
+
+def test_sample_editor_confirms_cancelling_slow_tensor_calculation(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    clear_fourier_cache()
+    try:
+        _service, doc, host = _make_project(tmp_path)
+        dialog = _make_dialog(monkeypatch, doc, host)
+        dialog._plate_sample = photo_plate_sample()
+
+        release = threading.Event()
+        prompts: list[tuple[str, str, str]] = []
+
+        def _slow_fourier(_sample, should_cancel=None):
+            release.wait(5)
+            return FourierDemagnetizingResult(
+                tensor=np.eye(3, dtype=float) / 3.0,
+                trace=1.0,
+                box_shape=(8, 8, 8),
+                voxel_count=16,
+            )
+
+        def _decline_then_finish(
+            _parent, title, _text, detail="", accept_label="", reject_label=""
+        ):
+            prompts.append((title, accept_label, reject_label))
+            QTimer.singleShot(20, release.set)
+            return False
+
+        def _cancel_busy_dialog() -> None:
+            dialogs = [
+                w
+                for w in QApplication.topLevelWidgets()
+                if isinstance(w, QProgressDialog) and w.isVisible()
+            ]
+            if dialogs:
+                dialogs[0].cancel()
+            else:
+                QTimer.singleShot(10, _cancel_busy_dialog)
+
+        monkeypatch.setattr(sample_editor_module, "fourier_demagnetizing_result", _slow_fourier)
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _decline_then_finish)
+        real_run = sample_editor_module.run_blocking_call
+        monkeypatch.setattr(
+            sample_editor_module,
+            "run_blocking_call",
+            lambda *args, **kwargs: real_run(*args, busy_delay_seconds=0.05, **kwargs),
+        )
+
+        QTimer.singleShot(0, _cancel_busy_dialog)
+        try:
+            dialog._shape.setCurrentIndex(dialog._shape.findData("image_plate"))
+            assert prompts == [
+                (
+                    "Cancel tensor calculation",
+                    "Cancel calculation",
+                    workflow_table_utils.DONT_CANCEL_TEXT,
+                )
+            ]
+            assert dialog._sample_valid
+            assert "16 voxels" in dialog._tensor_readout.text()
+        finally:
+            release.set()
+            dialog.close()
+    finally:
+        clear_fourier_cache()
+
+
+def test_sample_editor_controls_do_not_clip_horizontally_at_minimum_size(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = _make_dialog(monkeypatch, doc, host, select_mode=True)
+    dialog.resize(960, 620)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        viewport = dialog._controls_scroll.viewport()
+        for shape_key in (
+            "sphere",
+            "infinite_plate",
+            "ellipsoid",
+            "rectangular_prism",
+            "image_plate",
+        ):
+            dialog._shape.setCurrentIndex(dialog._shape.findData(shape_key))
+            if shape_key != "sphere":
+                dialog._orientation_mode.setCurrentIndex(
+                    dialog._orientation_mode.findData("directions")
+                )
+            qapp.processEvents()
+            for control in dialog._controls_scroll.widget().findChildren(QWidget):
+                if not isinstance(control, (QComboBox, QDoubleSpinBox, QLineEdit, QPushButton)):
+                    continue
+                if not control.isVisible():
+                    continue
+                right_in_viewport = control.mapTo(viewport, QPoint(control.width(), 0)).x()
+                assert right_in_viewport <= viewport.width(), (
+                    f"{shape_key}: {control.accessibleName() or control.objectName()} "
+                    f"clipped ({right_in_viewport} > {viewport.width()})"
+                )
+    finally:
+        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        dialog.close()
 
 
 def test_sample_editor_confirms_save_when_completed_rows_will_flip_to_edited(
     qapp, tmp_path, monkeypatch
 ) -> None:
-    from mufinder.science.magnetic_structure import MagneticStructureModel
-
     _service, doc, host = _make_project(tmp_path)
     mag = create_magnetic_structure(
         doc,
@@ -301,8 +545,8 @@ def test_sample_editor_duplicates_saved_sample(qapp, tmp_path, monkeypatch) -> N
     "trigger",
     [
         lambda d: d._delete_button.click(),
-        lambda d: d._delete_shortcuts[0].activated.emit(),
-        lambda d: d._delete_shortcuts[1].activated.emit(),
+        lambda d: QTest.keyClick(d._asset_table, Qt.Key.Key_Delete),
+        lambda d: QTest.keyClick(d._asset_table, Qt.Key.Key_Backspace),
     ],
     ids=["button", "delete_key", "backspace_key"],
 )
@@ -324,8 +568,21 @@ def test_sample_editor_delete_confirms_and_clears_in_use_rows(
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
 
     dialog = _make_dialog(monkeypatch, doc, host)
+    dialog.show()
+    qapp.processEvents()
     try:
         assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Used by 2 rows"
+
+        # Backspace inside the Name field edits text rather than triggering deletion.
+        dialog._name_edit.setFocus()
+        dialog._name_edit.setCursorPosition(len(dialog._name_edit.text()))
+        QTest.keyClick(dialog._name_edit, Qt.Key.Key_Backspace)
+        assert prompts == []
+        assert dialog._name_edit.text() == "Used spher"
+        dialog._name_edit.setText("Used sphere")
+
+        dialog._asset_table.setFocus()
+        qapp.processEvents()
         trigger(dialog)
         assert len(prompts) == 1
         assert "2 calculation rows" in prompts[0][2]
@@ -340,6 +597,7 @@ def test_sample_editor_delete_confirms_and_clears_in_use_rows(
         assert dialog._asset_table.rowCount() == 0
         assert dialog._status_label.text() == "Deleted 'Used sphere'; cleared 2 rows"
     finally:
+        answer[0] = True
         dialog.close()
 
 
@@ -420,7 +678,7 @@ def test_sample_editor_shuts_pyvista_canvas_once_however_closed(
     assert dialog._preview.shutdown_count == 1
 
 
-def test_sample_editor_return_key_does_not_fire_new_from_name_and_clicks_focused_button_once(
+def test_sample_editor_return_key_presses_safe_default_and_clicks_focused_button_once(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
@@ -429,11 +687,15 @@ def test_sample_editor_return_key_does_not_fire_new_from_name_and_clicks_focused
     qapp.processEvents()
     try:
         dialog._name_edit.setText("Crystal 1")
+        assert dialog._save_as_button.isDefault()
         dialog._name_edit.setFocus()
         QTest.keyClick(dialog._name_edit, Qt.Key.Key_Return)
-        assert dialog._name_edit.text() == "Crystal 1"
-        assert dialog.isVisible()
+        QTest.qWait(150)
+        assert dialog._asset_table.rowCount() == 1
+        assert dialog._asset_table.item(0, dialog._NAME_COLUMN).text() == "Crystal 1"
 
+        dialog._new_asset()
+        dialog._name_edit.setText("Crystal 2")
         dialog._save_as_button.setFocus()
         for auto_repeat in (False, True, True):
             event = QKeyEvent(
@@ -443,7 +705,8 @@ def test_sample_editor_return_key_does_not_fire_new_from_name_and_clicks_focused
                 autorep=auto_repeat,
             )
             QApplication.sendEvent(dialog._save_as_button, event)
-        assert dialog._asset_table.rowCount() == 1
+        QTest.qWait(150)
+        assert dialog._asset_table.rowCount() == 2
         assert_tab_leaves_table(dialog._asset_table)
     finally:
         dialog.close()

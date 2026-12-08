@@ -405,10 +405,12 @@ def _sample_editor(ctx):
     from mufinder.science.demagnetization import DemagnetizingSample
     from mufinder.services.magnetic_samples import create_sample
     from mufinder.services.project_service import ProjectService
-    from tests.app.test_demagnetizing_dialogs import _DemagPreview
     from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import fake_sample_preview_canvas_class
 
-    ctx.monkeypatch.setattr(demag_mod, "_DemagnetizingPyVistaCanvas", _DemagPreview)
+    ctx.monkeypatch.setattr(
+        demag_mod, "_DemagnetizingPyVistaCanvas", fake_sample_preview_canvas_class()
+    )
     service = ProjectService()
     doc = service.create_project(ctx.tmp / "sample_editor_kb.mufinder", "SampleEditorKB")
     host = feo_host_structure()

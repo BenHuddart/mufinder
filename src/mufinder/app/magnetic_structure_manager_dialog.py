@@ -5,7 +5,7 @@ from __future__ import annotations
 from uuid import UUID
 
 from PySide6.QtCore import QMargins, Qt, QTimer
-from PySide6.QtGui import QKeyEvent, QShowEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -118,6 +118,10 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._selected_magnetic_structure_id: UUID | None = None
         self._current_asset_id: UUID | None = None
         self._updating_table = False
+        self._closing = False
+        self._discard_confirmed = False
+        self._draft_name = ""
+        self._draft_model_payload = canonical_magnetic_structure_model(MagneticStructureModel())
 
         self._title = QLabel("Magnetic structure manager")
         style_section_title(self._title)
@@ -161,6 +165,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("Magnetic structure name")
         self._name_edit.setAccessibleName("Magnetic structure name")
+        self._name_edit.textChanged.connect(self._refresh_action_state)
         self._save_button = QPushButton("Save")
         self._save_as_button = QPushButton("Save as")
 
@@ -190,7 +195,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
 
         self.setStyleSheet(magnetic_structure_builder_stylesheet())
         self._build_layout()
-        # Return in the name or a preview spin box must not trigger New or close the dialog.
+        # Keep autoDefault off so focusing New or Delete never steals Enter's default button.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
 
@@ -279,15 +284,55 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             super().keyPressEvent(event)
             return
-        focused = self.focusWidget()
-        if isinstance(focused, QPushButton) and not event.isAutoRepeat():
-            focused.click()
+        if event.isAutoRepeat():
+            event.accept()
             return
+        focused = self.focusWidget()
+        if isinstance(focused, QPushButton) and focused.isEnabled():
+            focused.animateClick()
+            event.accept()
+            return
+        for button in (
+            self._use_button,
+            self._save_button,
+            self._save_as_button,
+            self._close_button,
+        ):
+            if button.isDefault() and button.isVisible() and button.isEnabled():
+                button.animateClick()
+                event.accept()
+                return
         event.accept()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
         QTimer.singleShot(0, self._name_edit.deselect)
+
+    def reject(self) -> None:
+        if not self._confirm_discard_unsaved_changes():
+            return
+        self._discard_confirmed = True
+        super().reject()
+
+    def done(self, result: int) -> None:  # noqa: D401 - Qt API override.
+        """Finish the dialog after releasing viewer resources."""
+
+        self._discard_confirmed = True
+        self._closing = True
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API naming.
+        if (
+            self.isVisible()
+            and not self._discard_confirmed
+            and not self._closing
+            and not self._confirm_discard_unsaved_changes()
+        ):
+            event.ignore()
+            return
+        self._discard_confirmed = True
+        self._closing = True
+        super().closeEvent(event)
 
     def _host_id(self) -> UUID | None:
         return None if self._host_structure is None else self._host_structure.id
@@ -380,6 +425,21 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._asset_table.clearSelection()
         self._asset_table.setCurrentItem(None)
 
+    def _restore_table_selection(self, asset_id: UUID | None) -> None:
+        self._updating_table = True
+        try:
+            if asset_id is None:
+                self._clear_table_selection()
+                return
+            for row in range(self._asset_table.rowCount()):
+                item = self._asset_table.item(row, self._ID_COLUMN)
+                if item is not None and item.text() == str(asset_id):
+                    self._asset_table.selectRow(row)
+                    return
+            self._clear_table_selection()
+        finally:
+            self._updating_table = False
+
     def _selected_table_asset_id(self) -> UUID | None:
         selected = self._asset_table.selectedItems()
         if not selected:
@@ -405,14 +465,49 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _load_new_draft(self) -> None:
         self._clear_table_selection()
         self._current_asset_id = None
-        self._name_edit.setText(self._default_name())
-        self._builder.set_context(self._host_structure, MagneticStructureModel())
+        default_name = self._default_name()
+        empty_model = MagneticStructureModel()
+        self._draft_name = default_name
+        self._draft_model_payload = canonical_magnetic_structure_model(empty_model)
+        self._name_edit.setText(default_name)
+        self._builder.set_context(self._host_structure, empty_model)
         self._refresh_action_state()
+
+    def _has_unsaved_changes(self) -> bool:
+        try:
+            current_payload = canonical_magnetic_structure_model(self._builder.model())
+        except (MagneticStructureError, TypeError, ValueError):
+            return True
+        current_name = self._name_edit.text().strip()
+        if self._current_asset_id is not None:
+            entry = self._document.magnetic_structures.get(self._current_asset_id)
+            if entry is None:
+                return False
+            return current_name != entry.name or current_payload != entry.model
+        return current_name != self._draft_name or current_payload != self._draft_model_payload
+
+    def _confirm_discard_unsaved_changes(self) -> bool:
+        if self._discard_confirmed or not self._has_unsaved_changes():
+            return True
+        return workflow_table_utils.confirm_destructive(
+            self,
+            "Discard unsaved changes",
+            "Discard unsaved changes to this magnetic structure?",
+            detail="Your edits have not been saved yet.",
+            accept_label="Discard changes",
+            reject_label="Keep editing",
+        )
 
     def _on_asset_selection_changed(self) -> None:
         if self._updating_table:
             return
         asset_id = self._selected_table_asset_id()
+        if asset_id == self._current_asset_id:
+            self._refresh_action_state()
+            return
+        if not self._confirm_discard_unsaved_changes():
+            self._restore_table_selection(self._current_asset_id)
+            return
         self._current_asset_id = asset_id
         if asset_id is None:
             self._refresh_action_state()
@@ -432,11 +527,30 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         entry = self._document.magnetic_structures.get(self._current_asset_id)
         if entry is None:
             return False
+        if self._name_edit.text().strip() != entry.name:
+            return False
         try:
             current_payload = canonical_magnetic_structure_model(self._builder.model())
         except (MagneticStructureError, TypeError, ValueError):
             return False
         return current_payload == entry.model
+
+    def _update_default_button(self) -> None:
+        if self._select_mode and self._use_button.isEnabled():
+            default_button = self._use_button
+        elif self._has_unsaved_changes() and self._save_button.isEnabled():
+            default_button = self._save_button
+        elif self._has_unsaved_changes() and self._save_as_button.isEnabled():
+            default_button = self._save_as_button
+        else:
+            default_button = self._close_button
+        for button in (
+            self._use_button,
+            self._save_button,
+            self._save_as_button,
+            self._close_button,
+        ):
+            button.setDefault(button is default_button)
 
     def _refresh_action_state(self) -> None:
         has_host = self._host_structure is not None
@@ -466,13 +580,18 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             self._use_button.setToolTip("Save or select a magnetic structure to use it.")
         else:
             self._use_button.setToolTip("")
+        self._update_default_button()
 
     def _new_asset(self) -> None:
+        if not self._confirm_discard_unsaved_changes():
+            return
         self._load_new_draft()
         self._status_label.setText("")
         self._name_edit.setFocus()
 
-    def _confirm_completed_row_invalidation(self, entry: SavedMagneticStructure) -> bool:
+    def _confirm_completed_row_invalidation(
+        self, entry: SavedMagneticStructure, updated_model: MagneticStructureModel
+    ) -> bool:
         completed_rows = [
             row
             for row in rows_using_magnetic_structure(self._document, entry.id)
@@ -481,6 +600,20 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if not completed_rows:
             return True
         count = len(completed_rows)
+        if not enabled_magnetic_components(updated_model):
+            return workflow_table_utils.confirm_destructive(
+                self,
+                "Update magnetic structure",
+                f"Update '{entry.name}' and mark {plural(count, 'completed row')} as incomplete?",
+                detail=(
+                    f"{plural(count, 'completed calculation row uses', 'completed calculation rows use')} "
+                    "this magnetic structure. Because it has no enabled components, "
+                    f"{plural(count, 'that row', 'those rows')} will become incomplete and cannot "
+                    "be recalculated until a component is enabled or another magnetic structure is "
+                    f"assigned. Use 'Save as' to keep '{entry.name}' unchanged and save a new copy instead."
+                ),
+                accept_label="Save changes",
+            )
         return workflow_table_utils.confirm_destructive(
             self,
             "Update magnetic structure",
@@ -500,15 +633,35 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if entry is None:
             return self._save_as_asset()
         label = self._name_edit.text().strip()
+        current_model = self._builder.model()
         try:
-            snapped_model, snap_notes = snap_model_wavevectors(self._builder.model())
+            canonical_current = canonical_magnetic_structure_model(current_model)
+        except (MagneticStructureError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
+            return None
+
+        # Compare the unsnapped editor model first so rename-only saves never alter stored vectors.
+        if canonical_current == entry.model:
+            try:
+                saved = rename_magnetic_structure(self._document, entry.id, name=label)
+            except (MagneticStructureError, ValueError) as exc:
+                QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
+                return None
+            self._current_asset_id = saved.id
+            self._refresh_assets(select_id=saved.id)
+            self._name_edit.setText(saved.name)
+            self._status_label.setText(f"Saved '{saved.name}'")
+            return saved
+
+        try:
+            snapped_model, snap_notes = snap_model_wavevectors(current_model)
             canonical_new = canonical_magnetic_structure_model(snapped_model)
         except (MagneticStructureError, TypeError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
             return None
 
         model_changed = canonical_new != entry.model
-        if model_changed and not self._confirm_completed_row_invalidation(entry):
+        if model_changed and not self._confirm_completed_row_invalidation(entry, snapped_model):
             return None
 
         try:
@@ -525,7 +678,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
             return None
 
-        if snap_notes or snapped_model != self._builder.model():
+        if snap_notes or snapped_model != current_model:
             self._builder._set_model(snapped_model, emit=False)
         self._current_asset_id = saved.id
         self._refresh_assets(select_id=saved.id)
@@ -561,6 +714,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _duplicate_current(self) -> SavedMagneticStructure | None:
         if self._current_asset_id is None:
             return None
+        if not self._confirm_discard_unsaved_changes():
+            return None
         try:
             duplicate = duplicate_magnetic_structure(self._document, self._current_asset_id)
         except ValueError as exc:
@@ -574,6 +729,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
 
     def _create_from_host_spins(self) -> SavedMagneticStructure | None:
         if self._host_structure is None:
+            return None
+        if not self._confirm_discard_unsaved_changes():
             return None
         try:
             created = build_magnetic_structure_from_host_spins(

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+import copy
 from dataclasses import replace
 import threading
 from uuid import UUID
 
 import numpy as np
 from PySide6.QtCore import QMargins, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QKeyEvent, QShowEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -60,6 +61,7 @@ from mufinder.app.theme import (
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import (
+    DONT_CANCEL_TEXT,
     NO_VALUE_TEXT,
     apply_padded_table_rows,
     bind_delete_shortcuts,
@@ -190,9 +192,15 @@ class SampleEditorDialog(StructureViewerDialog):
         self._selected_sample_id: UUID | None = None
         self._current_asset_id: UUID | None = None
         self._updating_table = False
+        self._closing = False
+        self._discard_confirmed = False
         self._sample_valid = False
         self._resolved_sample: DemagnetizingSample | None = None
         self._last_auto_name: str | None = None
+        self._draft_name = ""
+        self._draft_sample_payload = canonical_sample_payload(DemagnetizingSample(shape="sphere"))
+        self._loaded_entry_sample: dict[str, object] | None = None
+        self._geometry_dirty = False
 
         self._seed = DemagnetizingSample(shape="sphere")
         self._loaded_plate_axis = "c"
@@ -246,6 +254,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("Sample name")
         self._name_edit.setAccessibleName("Sample name")
+        self._name_edit.textChanged.connect(self._refresh_action_state)
         self._save_button = QPushButton("Save")
         self._save_as_button = QPushButton("Save as")
 
@@ -332,7 +341,7 @@ class SampleEditorDialog(StructureViewerDialog):
         except RuntimeError as exc:
             fallback = QLabel(str(exc))
             fallback.setWordWrap(True)
-            fallback.setMinimumSize(360, 280)
+            fallback.setMinimumSize(260, 240)
             style_hint_text(fallback)
             self._preview = fallback
 
@@ -352,14 +361,16 @@ class SampleEditorDialog(StructureViewerDialog):
         self._close_button.clicked.connect(self.reject)
         self._use_button.setVisible(self._select_mode)
 
+        self._controls_scroll = controls_scroll_area()
         self._build_layout()
+        # Keep autoDefault off so focusing New or Delete never steals Enter's default button.
         for button in self.findChildren(QPushButton):
             button.setAutoDefault(False)
 
         self._picked_shape_index = self._shape.currentIndex()
         self._shape.currentIndexChanged.connect(self._on_shape_changed)
         self._shape.activated.connect(self._on_shape_picked)
-        self._plate_axis_combo.currentIndexChanged.connect(self._sync_editor)
+        self._plate_axis_combo.currentIndexChanged.connect(self._on_geometry_control_changed)
         for widget in (
             self._ellipsoid_a,
             self._ellipsoid_b,
@@ -368,10 +379,10 @@ class SampleEditorDialog(StructureViewerDialog):
             self._prism_b,
             self._prism_c,
         ):
-            widget.valueChanged.connect(self._sync_editor)
-        self._orientation_mode.currentIndexChanged.connect(self._sync_editor)
+            widget.valueChanged.connect(self._on_geometry_control_changed)
+        self._orientation_mode.currentIndexChanged.connect(self._on_geometry_control_changed)
         for edit in (*self._normal_inputs, *self._in_plane_inputs):
-            edit.textChanged.connect(self._sync_editor)
+            edit.textChanged.connect(self._on_geometry_control_changed)
 
         self._open_initial_asset(initial_sample_id)
         self._draw_pending_preview()
@@ -390,6 +401,9 @@ class SampleEditorDialog(StructureViewerDialog):
         """Return the currently configured sample, raising on invalid geometry or orientation."""
 
         return self._resolve()[0]
+
+    def _is_closed(self) -> bool:
+        return self._closing or self.viewers_shut_down()
 
     def _configure_asset_table_columns(self) -> None:
         header = self._asset_table.horizontalHeader()
@@ -505,6 +519,7 @@ class SampleEditorDialog(StructureViewerDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         library_panel = QWidget()
+        library_panel.setMinimumWidth(260)
         library_layout = QVBoxLayout(library_panel)
         library_layout.setContentsMargins(QMargins(0, 0, SPACING.sm, 0))
         library_layout.setSpacing(form_spacing())
@@ -535,8 +550,8 @@ class SampleEditorDialog(StructureViewerDialog):
         name_row.addWidget(self._save_as_button)
         editor_layout.addLayout(name_row)
 
-        controls_scroll = controls_scroll_area()
-        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        controls_scroll = self._controls_scroll
+        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         controls_content = QWidget()
         style_transparent_surface(controls_content)
         controls_layout = QVBoxLayout(controls_content)
@@ -544,11 +559,15 @@ class SampleEditorDialog(StructureViewerDialog):
         controls_layout.setSpacing(form_spacing())
 
         shape_group = QGroupBox("Sample")
-        shape_form = QFormLayout(shape_group)
-        shape_form.setContentsMargins(card_margins())
-        shape_form.setSpacing(form_spacing())
-        shape_form.addRow("Shape", self._shape)
-        shape_form.addRow("Parameters", self._stack)
+        shape_layout = QVBoxLayout(shape_group)
+        shape_layout.setContentsMargins(card_margins())
+        shape_layout.setSpacing(form_spacing())
+        shape_header = QFormLayout()
+        shape_header.setContentsMargins(0, 0, 0, 0)
+        shape_header.setSpacing(form_spacing())
+        shape_header.addRow("Shape", self._shape)
+        shape_layout.addLayout(shape_header)
+        shape_layout.addWidget(self._stack)
         controls_layout.addWidget(shape_group)
 
         orientation_group = QGroupBox("Orientation")
@@ -571,10 +590,10 @@ class SampleEditorDialog(StructureViewerDialog):
         controls_layout.addWidget(self._build_tensor_group())
         controls_layout.addStretch(1)
         controls_scroll.setWidget(controls_content)
-        controls_scroll.setMinimumWidth(330)
+        controls_scroll.setMinimumWidth(controls_content.minimumSizeHint().width() + SPACING.lg)
         controls_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        self._preview.setMinimumSize(280, 260)
+        self._preview.setMinimumSize(220, 240)
         self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         body = QSplitter(Qt.Orientation.Horizontal)
@@ -583,7 +602,7 @@ class SampleEditorDialog(StructureViewerDialog):
         body.setChildrenCollapsible(False)
         body.setStretchFactor(0, 5)
         body.setStretchFactor(1, 5)
-        body.setSizes([380, 380])
+        body.setSizes([380, 420])
         editor_layout.addWidget(body, 1)
 
         splitter.addWidget(library_panel)
@@ -591,7 +610,7 @@ class SampleEditorDialog(StructureViewerDialog):
         splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 7)
-        splitter.setSizes([360, 820])
+        splitter.setSizes([320, 860])
         outer.addWidget(splitter, 1)
 
         bottom_row = QHBoxLayout()
@@ -605,24 +624,56 @@ class SampleEditorDialog(StructureViewerDialog):
         if event.key() not in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             super().keyPressEvent(event)
             return
-        focused = self.focusWidget()
-        if isinstance(focused, QPushButton) and not event.isAutoRepeat():
-            focused.click()
+        if event.isAutoRepeat():
+            event.accept()
             return
+        focused = self.focusWidget()
+        if isinstance(focused, QPushButton) and focused.isEnabled():
+            focused.animateClick()
+            event.accept()
+            return
+        for button in (
+            self._use_button,
+            self._save_button,
+            self._save_as_button,
+            self._close_button,
+        ):
+            if button.isDefault() and button.isVisible() and button.isEnabled():
+                button.animateClick()
+                event.accept()
+                return
         event.accept()
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
         QTimer.singleShot(0, self._name_edit.deselect)
 
+    def reject(self) -> None:
+        if not self._confirm_discard_unsaved_changes():
+            return
+        self._discard_confirmed = True
+        super().reject()
+
     def done(self, result: int) -> None:  # noqa: D401 - Qt API override.
         """Finish the dialog after stopping any queued preview redraw and shutting down PyVista."""
 
+        self._discard_confirmed = True
+        self._closing = True
         self._preview_timer.stop()
         self._pending_preview = None
         super().done(result)
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API naming.
+        if (
+            self.isVisible()
+            and not self._discard_confirmed
+            and not self._closing
+            and not self._confirm_discard_unsaved_changes()
+        ):
+            event.ignore()
+            return
+        self._discard_confirmed = True
+        self._closing = True
         self._preview_timer.stop()
         self._pending_preview = None
         super().closeEvent(event)
@@ -709,6 +760,21 @@ class SampleEditorDialog(StructureViewerDialog):
         self._asset_table.clearSelection()
         self._asset_table.setCurrentItem(None)
 
+    def _restore_table_selection(self, asset_id: UUID | None) -> None:
+        self._updating_table = True
+        try:
+            if asset_id is None:
+                self._clear_table_selection()
+                return
+            for row in range(self._asset_table.rowCount()):
+                item = self._asset_table.item(row, self._ID_COLUMN)
+                if item is not None and item.text() == str(asset_id):
+                    self._asset_table.selectRow(row)
+                    return
+            self._clear_table_selection()
+        finally:
+            self._updating_table = False
+
     def _selected_table_asset_id(self) -> UUID | None:
         selected = self._asset_table.selectedItems()
         if not selected:
@@ -748,6 +814,7 @@ class SampleEditorDialog(StructureViewerDialog):
         )
         self._voxel_sample = sample if sample.shape == DEMAG_VOXEL_GRID_OPTION[0] else None
         self._cancelled_shape = None
+        self._geometry_dirty = False
 
         widgets = (
             self._shape,
@@ -804,7 +871,9 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def _load_entry(self, entry: SavedSample) -> None:
         self._last_auto_name = None
-        self._name_edit.setText(entry.name)
+        self._loaded_entry_sample = copy.deepcopy(entry.sample)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(entry.name)
         try:
             sample = demagnetizing_sample(entry, host_structure=self._host_structure)
         except (DemagnetizationError, TypeError, ValueError):
@@ -814,15 +883,65 @@ class SampleEditorDialog(StructureViewerDialog):
     def _load_new_draft(self) -> None:
         self._clear_table_selection()
         self._current_asset_id = None
+        self._loaded_entry_sample = None
         default_name = self._default_name("sphere")
+        default_sample = DemagnetizingSample(shape="sphere")
         self._last_auto_name = default_name
-        self._name_edit.setText(default_name)
-        self._apply_sample(DemagnetizingSample(shape="sphere"))
+        self._draft_name = default_name
+        self._draft_sample_payload = canonical_sample_payload(default_sample)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(default_name)
+        self._apply_sample(default_sample)
+
+    def _has_unsaved_changes(self) -> bool:
+        current_name = self._name_edit.text().strip()
+        if self._current_asset_id is not None:
+            entry = self._document.magnetic_samples.get(self._current_asset_id)
+            if entry is None:
+                return False
+            if current_name != entry.name:
+                return True
+            if not self._geometry_dirty:
+                return False
+            if not self._sample_valid or self._resolved_sample is None:
+                return True
+            try:
+                return canonical_sample_payload(self._resolved_sample) != entry.sample
+            except (DemagnetizationError, TypeError, ValueError):
+                return True
+        if current_name != self._draft_name:
+            return True
+        if not self._geometry_dirty:
+            return False
+        if not self._sample_valid or self._resolved_sample is None:
+            return True
+        try:
+            return canonical_sample_payload(self._resolved_sample) != self._draft_sample_payload
+        except (DemagnetizationError, TypeError, ValueError):
+            return True
+
+    def _confirm_discard_unsaved_changes(self) -> bool:
+        if self._discard_confirmed or not self._has_unsaved_changes():
+            return True
+        return workflow_table_utils.confirm_destructive(
+            self,
+            "Discard unsaved changes",
+            "Discard unsaved changes to this sample?",
+            detail="Your edits have not been saved yet.",
+            accept_label="Discard changes",
+            reject_label="Keep editing",
+        )
 
     def _on_asset_selection_changed(self) -> None:
         if self._updating_table:
             return
         asset_id = self._selected_table_asset_id()
+        if asset_id == self._current_asset_id:
+            self._refresh_action_state()
+            return
+        if not self._confirm_discard_unsaved_changes():
+            self._restore_table_selection(self._current_asset_id)
+            return
         self._current_asset_id = asset_id
         if asset_id is None:
             self._refresh_action_state()
@@ -872,6 +991,22 @@ class SampleEditorDialog(StructureViewerDialog):
         return (h, k, l_)
 
     def _resolve(self) -> tuple[DemagnetizingSample, SampleOrientation | None]:
+        # Preserve exact API-saved dimensions (including sub-0.0001 values that spin boxes round)
+        # until the user edits a geometry control.
+        if not self._geometry_dirty and self._loaded_entry_sample is not None:
+            loaded = DemagnetizingSample.from_json(self._loaded_entry_sample)
+            if (
+                loaded.shape != "sphere"
+                and loaded.normal_hkl is not None
+                and loaded.in_plane_uvw is not None
+            ):
+                if self._lattice_vectors is not None:
+                    orientation = sample_orientation(
+                        self._lattice_vectors, loaded.normal_hkl, loaded.in_plane_uvw
+                    )
+                    return replace(loaded, rotation=orientation.rotation), orientation
+            return loaded, None
+
         sample = self._shape_sample()
         if sample.shape == "sphere":
             return sample, None
@@ -923,6 +1058,18 @@ class SampleEditorDialog(StructureViewerDialog):
             )
         return text
 
+    def _confirm_cancel_tensor_calculation(self, parent: QWidget) -> bool:
+        if self._is_closed():
+            return True
+        return workflow_table_utils.confirm_destructive(
+            parent,
+            "Cancel tensor calculation",
+            "Cancel the demagnetizing tensor calculation?",
+            detail="The tensor will remain unavailable until another shape is chosen or tried again.",
+            accept_label="Cancel calculation",
+            reject_label=DONT_CANCEL_TEXT,
+        )
+
     def _principal_tensor(self, sample: DemagnetizingSample) -> np.ndarray:
         shape = replace(sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
         if shape == self._cancelled_shape:
@@ -938,6 +1085,7 @@ class SampleEditorDialog(StructureViewerDialog):
                         description="Calculating the demagnetizing tensor…",
                         cancellable=True,
                         cancel_event=stop,
+                        confirm_cancel=self._confirm_cancel_tensor_calculation,
                     )
                     if shape.uses_fourier_method
                     else None
@@ -974,13 +1122,19 @@ class SampleEditorDialog(StructureViewerDialog):
                 + ". A voxel grid is set through the Python API and cannot be edited here."
             )
 
+    def _on_geometry_control_changed(self, *_args: object) -> None:
+        self._geometry_dirty = True
+        self._sync_editor()
+
     def _on_shape_changed(self, *_args: object) -> None:
         self._cancelled_shape = None
+        self._geometry_dirty = True
         if self._current_asset_id is None and self._last_auto_name is not None:
             if self._name_edit.text() == self._last_auto_name:
                 next_name = self._default_name()
                 self._last_auto_name = next_name
-                self._name_edit.setText(next_name)
+                with QSignalBlocker(self._name_edit):
+                    self._name_edit.setText(next_name)
         self._sync_editor()
 
     def _on_shape_picked(self, index: int) -> None:
@@ -998,9 +1152,12 @@ class SampleEditorDialog(StructureViewerDialog):
         finally:
             dialog.deleteLater()
         self._cancelled_shape = None
+        self._geometry_dirty = True
         self._sync_editor()
 
     def _sync_editor(self, *_args: object) -> None:
+        if self._is_closed():
+            return
         shape = str(self._shape.currentData() or "sphere")
         self._stack.setCurrentIndex(_STACK_ORDER.index(shape) if shape in _STACK_ORDER else 0)
         self._sync_voxel_summaries()
@@ -1026,21 +1183,28 @@ class SampleEditorDialog(StructureViewerDialog):
             return
 
         try:
-            tensor = sample.rotate(self._principal_tensor(sample))
+            principal = self._principal_tensor(sample)
         except BlockingCallCancelled:
+            if self._is_closed():
+                return
             self._set_tensor_grid(None)
             self._tensor_readout.setText("Tensor unavailable: its calculation was cancelled.")
         except DemagnetizationError as exc:
+            if self._is_closed():
+                return
             self._set_tensor_grid(None)
             self._tensor_readout.setText(f"Tensor unavailable: {exc}")
         else:
+            if self._is_closed():
+                return
+            tensor = sample.rotate(principal)
             self._set_tensor_grid(tensor)
             trace = float(np.trace(tensor))
             if self._fourier_result is not None and sample.uses_fourier_method:
                 result = self._fourier_result
                 box = " x ".join(str(n) for n in result.box_shape)
                 readout = (
-                    f"Tr N = {result.trace:.5f} from {result.voxel_count} voxels in a "
+                    f"Tr N = {result.trace:.5f} from {plural(result.voxel_count, 'voxel')} in a "
                     f"{box} FFT box."
                 )
                 if shape == "image_plate":
@@ -1053,16 +1217,22 @@ class SampleEditorDialog(StructureViewerDialog):
             self._sample_valid = True
             self._resolved_sample = sample
 
+        if self._is_closed():
+            return
         self._schedule_preview(sample)
         self._refresh_action_state()
 
     def _schedule_preview(self, sample: DemagnetizingSample) -> None:
+        if self._is_closed():
+            return
         self._pending_preview = sample
         self._preview_timer.start()
 
     def _draw_pending_preview(self) -> None:
         self._preview_timer.stop()
         sample, self._pending_preview = self._pending_preview, None
+        if self._is_closed():
+            return
         if sample is not None and hasattr(self._preview, "set_sample"):
             self._preview.set_sample(sample, self._lattice_vectors)
 
@@ -1076,11 +1246,32 @@ class SampleEditorDialog(StructureViewerDialog):
         entry = self._document.magnetic_samples.get(self._current_asset_id)
         if entry is None:
             return False
+        if self._name_edit.text().strip() != entry.name:
+            return False
+        if not self._geometry_dirty:
+            return True
         try:
             current_payload = canonical_sample_payload(self._resolved_sample)
         except (DemagnetizationError, TypeError, ValueError):
             return False
         return current_payload == entry.sample
+
+    def _update_default_button(self) -> None:
+        if self._select_mode and self._use_button.isEnabled():
+            default_button = self._use_button
+        elif self._has_unsaved_changes() and self._save_button.isEnabled():
+            default_button = self._save_button
+        elif self._has_unsaved_changes() and self._save_as_button.isEnabled():
+            default_button = self._save_as_button
+        else:
+            default_button = self._close_button
+        for button in (
+            self._use_button,
+            self._save_button,
+            self._save_as_button,
+            self._close_button,
+        ):
+            button.setDefault(button is default_button)
 
     def _refresh_action_state(self) -> None:
         has_host = self._host_structure is not None
@@ -1118,8 +1309,11 @@ class SampleEditorDialog(StructureViewerDialog):
             self._use_button.setToolTip("Save or select a sample to use it.")
         else:
             self._use_button.setToolTip("")
+        self._update_default_button()
 
     def _new_asset(self) -> None:
+        if not self._confirm_discard_unsaved_changes():
+            return
         self._load_new_draft()
         self._status_label.setText("")
         self._name_edit.setFocus()
@@ -1162,10 +1356,26 @@ class SampleEditorDialog(StructureViewerDialog):
         entry = self._document.magnetic_samples.get(self._current_asset_id)
         if entry is None:
             return self._save_as_asset()
+        label = self._name_edit.text().strip()
+
+        # When the user only edited the name, preserve the exact saved sample payload.
+        if not self._geometry_dirty:
+            try:
+                saved = rename_sample(self._document, entry.id, name=label)
+            except (DemagnetizationError, ValueError) as exc:
+                QMessageBox.warning(self, "Cannot save sample", str(exc))
+                return None
+            self._last_auto_name = None
+            self._loaded_entry_sample = copy.deepcopy(saved.sample)
+            self._current_asset_id = saved.id
+            self._refresh_assets(select_id=saved.id)
+            self._name_edit.setText(saved.name)
+            self._status_label.setText(f"Saved '{saved.name}'")
+            return saved
+
         sample = self._validated_sample_for_save()
         if sample is None:
             return None
-        label = self._name_edit.text().strip()
         try:
             canonical_new = canonical_sample_payload(sample)
         except (DemagnetizationError, ValueError) as exc:
@@ -1186,6 +1396,8 @@ class SampleEditorDialog(StructureViewerDialog):
             return None
 
         self._last_auto_name = None
+        self._geometry_dirty = False
+        self._loaded_entry_sample = copy.deepcopy(saved.sample)
         self._current_asset_id = saved.id
         self._refresh_assets(select_id=saved.id)
         self._name_edit.setText(saved.name)
@@ -1212,6 +1424,8 @@ class SampleEditorDialog(StructureViewerDialog):
             return None
 
         self._last_auto_name = None
+        self._geometry_dirty = False
+        self._loaded_entry_sample = copy.deepcopy(saved.sample)
         self._current_asset_id = saved.id
         self._refresh_assets(select_id=saved.id)
         self._name_edit.setText(saved.name)
@@ -1220,6 +1434,8 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def _duplicate_current(self) -> SavedSample | None:
         if self._current_asset_id is None:
+            return None
+        if not self._confirm_discard_unsaved_changes():
             return None
         try:
             duplicate = duplicate_sample(self._document, self._current_asset_id)
