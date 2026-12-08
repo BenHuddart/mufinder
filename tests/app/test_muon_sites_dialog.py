@@ -1216,12 +1216,13 @@ def test_unverified_generated_uep_site_shows_coordinate_warning_in_catalogue(qap
 
 
 def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_uep_site(
-    qapp, shown_main_window, tmp_path
+    qapp, shown_main_window, tmp_path, monkeypatch
 ) -> None:
-    from tests.support.main_window import open_project_with_host
+    from PySide6.QtWidgets import QToolButton
 
-    window = shown_main_window
-    _service, doc, host = open_project_with_host(window, tmp_path)
+    from mufinder.app import workflow_table_utils
+
+    service, doc, host = host_project(tmp_path, "MF UEP prune")
     job = store_grouped_uep_search(
         doc, host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 2)]
     )
@@ -1243,19 +1244,45 @@ def test_clearing_magnetic_fields_reference_and_deleting_workspace_prunes_stale_
     forget_uep_source_jobs(doc, {job.id})
     assert uep_record.id in doc.stopping_sites
     assert doc.stopping_sites[uep_record.id].stale_reason
+    service.save_project(doc)
 
-    # Clearing the main Magnetic Fields form keeps the stale site while workspaces still use it.
-    window._on_magnetic_field_form_state_changed({"selected_muon_site": None})
-    assert uep_record.id in doc.stopping_sites
+    window = shown_main_window
+    window.open_project(doc.project_root)
+    loaded = window._document
+    assert loaded is not None
+    assert uep_record.id in loaded.stopping_sites
 
-    # Clearing one workspace keeps the stale site while the second workspace still uses it.
-    window._on_magnetic_field_workspace_form_state_changed("mf-ws-1", {"selected_muon_site": None})
-    assert uep_record.id in doc.stopping_sites
+    # Clearing the main Magnetic Fields form via its widget signal keeps the stale site while
+    # saved workspaces still reference it.
+    window._magnetic_field_view.form_state_changed.emit({"selected_muon_site": None})
+    assert uep_record.id in loaded.stopping_sites
 
-    # Deleting the last Magnetic Fields workspace referencing it prunes the stale site immediately.
-    window._delete_magnetic_field_workspace("mf-ws-2", confirm=False)
-    assert uep_record.id not in doc.stopping_sites
-    dialog = _dialog(doc)
+    # Clearing one workspace form via its widget signal keeps the stale site while the second
+    # workspace still references it.
+    ws1_widget = window._magnetic_field_workspace_widgets["mf-ws-1"]
+    ws1_widget.form_state_changed.emit({"selected_muon_site": None})
+    assert uep_record.id in loaded.stopping_sites
+
+    # Clicking the workspace's delete button and confirming removes the last reference and
+    # prunes the stale UEP site immediately.
+    confirmations: list[str] = []
+
+    def _confirm(_parent, title, _text, **_kwargs) -> bool:
+        confirmations.append(title)
+        return True
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm)
+    ws2_widget = window._magnetic_field_workspace_widgets["mf-ws-2"]
+    delete_button = next(
+        button
+        for button in ws2_widget.findChildren(QToolButton)
+        if button.accessibleName() == "Delete Workspace"
+    )
+    delete_button.click()
+
+    assert confirmations == ["Delete magnetic field workspace"]
+    assert uep_record.id not in loaded.stopping_sites
+    dialog = _dialog(loaded)
     assert dialog.table.rowCount() == 0
     dialog.reject()
 

@@ -123,7 +123,6 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.services.site_generation_service import uep_site_coordinate_warning
 from mufinder.services.uep_grouping import (
-    uep_result_host_position,
     uep_search_lattice,
     uep_source_structure_id,
 )
@@ -131,6 +130,7 @@ from mufinder.services.uep_results import (
     UEP_CLUSTER_SITE_METHODS,
     normalize_uep_site_label,
     uep_batch_searches,
+    uep_cluster_host_positions,
     uep_positions_close,
     uep_source_job_id,
 )
@@ -470,26 +470,86 @@ class _DownstreamUse:
     uep_position: tuple[float, float, float] | None = None
 
 
-def _uep_use_position_matches(
+def _uep_record_positions(record: StoppingSite) -> tuple[tuple[float, float, float], ...]:
+    """Return the host-cell fractional positions representing a UEP stopping site."""
+
+    primary = float_triplet_or_none(record.fractional_position)
+    if primary is None or not all(math.isfinite(value) for value in primary):
+        return ()
+    asymmetric = float_triplet_or_none(record.grouping.get("asymmetric_fractional_position"))
+    if (
+        asymmetric is not None
+        and all(math.isfinite(value) for value in asymmetric)
+        and not uep_positions_close(primary, asymmetric)
+    ):
+        return (primary, asymmetric)
+    return (primary,)
+
+
+def _uep_match_rank(
     document: ProjectDocument,
     record: StoppingSite,
-    position: tuple[float, float, float],
-    *,
-    strict_periodic: bool = False,
-) -> bool:
-    record_pos = float_triplet_or_none(record.fractional_position)
-    if record_pos is None:
-        return False
-    if uep_positions_close(record_pos, position):
-        return True
-    if strict_periodic:
-        return False
-    lattice = _lattice(document, record.host_structure_id or document.project.host_structure_id)
-    if lattice is None:
-        return False
-    return nearest_image_distance(record_pos, position, lattice) <= _uep_match_tolerance_ang(
-        record.grouping
+    entry: _DownstreamUse,
+) -> tuple[int, float] | None:
+    """Rank how well ``record`` matches a position-carrying UEP downstream use.
+
+    Tier 0: exact ``source_key`` and exact periodic host-cell position.
+    Tier 1: same UEP source job and exact periodic host-cell position (including
+            a live group's asymmetric-unit representative).
+    Tier 2: exact ``source_key`` and approximate position within the UEP grouping
+            tolerance (used only when no record matches at tier 0 or 1).
+    """
+
+    if record.origin_kind != STOPPING_SITE_UEP_ORIGIN or entry.uep_position is None:
+        return None
+    positions = _uep_record_positions(record)
+    if not positions:
+        return None
+    exact_position = any(
+        uep_positions_close(position, entry.uep_position) for position in positions
     )
+    key_match = bool(entry.key) and entry.key == record.source_key
+    if key_match and exact_position:
+        return (0, 0.0)
+    if (
+        exact_position
+        and entry.uep_job_id is not None
+        and record.representative_job_id == entry.uep_job_id
+    ):
+        return (1, 0.0)
+    if key_match:
+        lattice = _lattice(document, record.host_structure_id or document.project.host_structure_id)
+        if lattice is not None:
+            distance = nearest_image_distance(positions[0], entry.uep_position, lattice)
+            if distance <= _uep_match_tolerance_ang(record.grouping):
+                return (2, float(distance))
+    return None
+
+
+def _resolve_uep_use_record(
+    document: ProjectDocument,
+    entry: _DownstreamUse,
+    records: Sequence[StoppingSite],
+) -> StoppingSite | None:
+    """Return the single best UEP stopping-site record matching ``entry``, or ``None``."""
+
+    best_key: tuple[int, bool, float, bool] | None = None
+    best_record: StoppingSite | None = None
+    for record in records:
+        rank = _uep_match_rank(document, record, entry)
+        if rank is None:
+            continue
+        tier, distance = rank
+        sort_key = (
+            tier,
+            record.stale_reason in _ORPHAN_REASONS,
+            distance,
+            not (bool(entry.key) and entry.key == record.source_key),
+        )
+        if best_key is None or sort_key < best_key:
+            best_key = sort_key
+            best_record = record
+    return best_record
 
 
 def _use_matches_record(
@@ -497,26 +557,14 @@ def _use_matches_record(
     record: StoppingSite,
     entry: _DownstreamUse,
 ) -> bool:
-    """Return whether downstream ``entry`` refers to ``record``.
+    """Return whether downstream ``entry`` refers to ``record``."""
 
-    For UEP records whose downstream Magnetic Fields selection carries a saved
-    fractional position, position consistency is required so a repeat UEP search
-    reusing representative index 0 at a different minimum never inherits a link
-    meant for the earlier minimum.
-    """
-
+    if record.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
+        return _uep_match_rank(document, record, entry) is not None
     key_match = bool(entry.key) and entry.key == record.source_key
     job_match = (
         record.representative_job_id is not None and record.representative_job_id in entry.jobs
     )
-    if record.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
-        if key_match:
-            return _uep_use_position_matches(document, record, entry.uep_position)
-        if entry.uep_job_id is not None and record.representative_job_id == entry.uep_job_id:
-            return _uep_use_position_matches(
-                document, record, entry.uep_position, strict_periodic=True
-            )
-        return False
     return key_match or job_match
 
 
@@ -530,10 +578,48 @@ class _UsageIndex:
     def uses(self, record: StoppingSite) -> bool:
         return any(_use_matches_record(self.document, record, entry) for entry in self.entries)
 
-    def has_uncovered_use(self, record: StoppingSite, covered_by: Sequence[StoppingSite]) -> bool:
+    def used_record_ids(self, records: Sequence[StoppingSite]) -> set[UUID]:
+        """Return the ids of records in ``records`` referenced by at least one downstream use."""
+
+        used_ids: set[UUID] = set()
+        for entry in self.entries:
+            if entry.uep_position is not None:
+                target = _resolve_uep_use_record(self.document, entry, records)
+                if target is not None:
+                    used_ids.add(target.id)
+                continue
+            for record in records:
+                if _use_matches_record(self.document, record, entry):
+                    used_ids.add(record.id)
+        return used_ids
+
+    def has_uncovered_use(
+        self,
+        record: StoppingSite,
+        covered_by: Sequence[StoppingSite],
+        *,
+        same_record_in_live: bool = False,
+    ) -> bool:
         """Whether ``record`` matches a downstream use that no record in ``covered_by`` covers."""
 
         for entry in self.entries:
+            if record.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
+                record_rank = _uep_match_rank(self.document, record, entry)
+                if record_rank is None:
+                    continue
+                other_ranks = [
+                    rank
+                    for other in covered_by
+                    if (rank := _uep_match_rank(self.document, other, entry)) is not None
+                ]
+                if not other_ranks:
+                    return True
+                best_other_tier = min(rank[0] for rank in other_ranks)
+                if best_other_tier <= 1:
+                    continue
+                if not same_record_in_live and record_rank[0] <= 1:
+                    return True
+                continue
             if not _use_matches_record(self.document, record, entry):
                 continue
             if not any(_use_matches_record(self.document, other, entry) for other in covered_by):
@@ -821,17 +907,25 @@ def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[Sit
     """Return the downstream rows that start from ``site``.
 
     Hyperfine Coupling and Quantum Corrections rows match by ``source_key``;
-    diffusion paths and magnetic-field sites, which store no source key, match
-    by the representative relaxation job.
+    diffusion paths and magnetic-field sites match by representative relaxation
+    job or, for UEP sites, the single best position-consistent stopping site.
     """
 
     if document is None:
         return []
-    return [
-        entry.use
-        for entry in _downstream_uses(document)
-        if _use_matches_record(document, site, entry)
-    ]
+    records = list(document.stopping_sites.values())
+    if all(record.id != site.id for record in records):
+        records.append(site)
+    uses: list[SiteUse] = []
+    for entry in _downstream_uses(document):
+        if site.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
+            target = _resolve_uep_use_record(document, entry, records)
+            if target is not None and target.id == site.id:
+                uses.append(entry.use)
+            continue
+        if _use_matches_record(document, site, entry):
+            uses.append(entry.use)
+    return uses
 
 
 # --- reconcile -----------------------------------------------------------------
@@ -1339,12 +1433,17 @@ def _match_uep_records(
 ) -> dict[int, StoppingSite]:
     """Pair each live UEP candidate with a previous UEP record so names and notes survive.
 
-    Exact ``source_key`` (or ``representative_site_id`` for generated sites) matches
-    first; remaining pairs from the same UEP source job and host match nearest first
-    within the grouping tolerance (direct nearest-image distance first, then
-    symmetry-orbit distance). Symmetry operations per host and symmetry orbits per
-    previous record are cached once per reconciliation. Current records are preferred
-    over stale orphans.
+    Matching runs in three passes so unmoved minima keep their identity even when
+    a repeat UEP search swaps result indices:
+    1. Generated UEP sites match by ``source_key`` or ``representative_site_id``;
+       batch UEP candidates match by ``source_key`` only when their periodic
+       position is unchanged (or no host lattice is available).
+    2. Remaining batch candidates match unchanged periodic positions on the same
+       UEP source job and host regardless of result index.
+    3. Remaining pairs from the same UEP source job and host match nearest first
+       within the grouping tolerance (direct nearest-image distance first, then
+       cached symmetry-orbit distance), using matching ``source_key`` only as a
+       tie-breaker. Current records are preferred over stale orphans.
     """
 
     def orphan(record: StoppingSite) -> bool:
@@ -1372,19 +1471,47 @@ def _match_uep_records(
             record = by_site.get(candidate.representative_site_id)
         if record is None or record.id in used:
             continue
-        # A re-run UEP search on the same job can reuse representative index 0 at a
-        # different minimum, so batch source-key matches require the position to stay
-        # within tolerance when a lattice is available.
         if candidate.representative_site_id is None:
-            lattice = lattice_for(candidate.host_structure_id)
+            record_pos = float_triplet_or_none(record.fractional_position)
+            same_position = record_pos is not None and uep_positions_close(
+                record_pos, candidate.fractional_position
+            )
+            if not same_position and lattice_for(candidate.host_structure_id) is not None:
+                continue
+        matched[index] = record
+        used.add(record.id)
+
+    exact_pairs: list[tuple[bool, bool, int, int]] = []
+    for index, candidate in enumerate(candidates):
+        if (
+            index in matched
+            or candidate.representative_site_id is not None
+            or candidate.representative_job_id is None
+        ):
+            continue
+        for record_index, record in enumerate(previous):
             if (
-                lattice is not None
-                and nearest_image_distance(
-                    record.fractional_position, candidate.fractional_position, lattice
-                )
-                > candidate.tolerance_ang
+                record.id in used
+                or record.representative_job_id != candidate.representative_job_id
+                or record.host_structure_id != candidate.host_structure_id
             ):
                 continue
+            record_pos = float_triplet_or_none(record.fractional_position)
+            if record_pos is not None and uep_positions_close(
+                record_pos, candidate.fractional_position
+            ):
+                exact_pairs.append(
+                    (
+                        orphan(record),
+                        record.source_key != candidate.source_key,
+                        index,
+                        record_index,
+                    )
+                )
+    for _orphan, _different_key, index, record_index in sorted(exact_pairs):
+        record = previous[record_index]
+        if index in matched or record.id in used:
+            continue
         matched[index] = record
         used.add(record.id)
 
@@ -1418,7 +1545,7 @@ def _match_uep_records(
         record_orbit_cache[record.id] = orbit_array
         return orbit_array
 
-    pairs: list[tuple[bool, int, float, int, int]] = []
+    pairs: list[tuple[bool, int, float, bool, int, int]] = []
     for index, candidate in enumerate(candidates):
         if index in matched or candidate.representative_job_id is None:
             continue
@@ -1438,9 +1565,10 @@ def _match_uep_records(
                 or record.host_structure_id != candidate.host_structure_id
             ):
                 continue
+            different_key = record.source_key != candidate.source_key
             distance = nearest_image_distance(record.fractional_position, candidate_pos, lattice)
             if distance <= candidate.tolerance_ang:
-                pairs.append((orphan(record), 0, distance, index, record_index))
+                pairs.append((orphan(record), 0, distance, different_key, index, record_index))
                 continue
             orbit = orbit_for(record, host)
             if orbit is not None:
@@ -1448,9 +1576,11 @@ def _match_uep_records(
                     nearest_image_distance_matrix(orbit, [candidate_pos], lattice).min()
                 )
                 if orbit_distance <= candidate.tolerance_ang:
-                    pairs.append((orphan(record), 1, orbit_distance, index, record_index))
+                    pairs.append(
+                        (orphan(record), 1, orbit_distance, different_key, index, record_index)
+                    )
 
-    for _orphan, _tier, _distance, index, record_index in sorted(pairs):
+    for _orphan, _tier, _distance, _different_key, index, record_index in sorted(pairs):
         record = previous[record_index]
         if index in matched or record.id in used:
             continue
@@ -1510,27 +1640,11 @@ def _uep_records(
             result = search.results[rep_index]
             if not isinstance(result, Mapping):
                 continue
-            fractional = (
-                uep_result_host_position(result, lattice) if lattice is not None else None
-            ) or float_triplet_or_none(
-                cluster.get(
-                    "representative_fractional_position",
-                    result.get("optimized_fractional_position"),
-                )
-            )
-            if fractional is None or not all(math.isfinite(value) for value in fractional):
+            positions = uep_cluster_host_positions(result, cluster, lattice)
+            if not positions:
                 continue
-            # Also track the group's asymmetric-unit representative in the host cell so
-            # generated UEP sites (built from it) deduplicate even when the raw minimum
-            # lies on another symmetry-equivalent image.
-            rep_host: tuple[float, float, float] | None = None
-            rep_cart = cluster.get("representative_position_ang")
-            if lattice is not None and rep_cart is not None:
-                rep_host = uep_result_host_position({"optimized_position_ang": rep_cart}, lattice)
-            elif rep_cart is None:
-                rep_host = float_triplet_or_none(cluster.get("representative_fractional_position"))
-            if rep_host is not None and not all(math.isfinite(value) for value in rep_host):
-                rep_host = None
+            fractional = positions[0]
+            rep_host = positions[1] if len(positions) > 1 else None
             energy = float_or_none(cluster.get("minimum_energy_ev"))
             if energy is None:
                 energy = float_or_none(result.get("classical_energy_ev"))
@@ -1570,6 +1684,8 @@ def _uep_records(
                 grouping["energy_tolerance_ev"] = float(summary["energy_tolerance_ev"])
             if job_label:
                 grouping["source_job_label"] = job_label
+            if rep_host is not None:
+                grouping["asymmetric_fractional_position"] = [float(value) for value in rep_host]
             candidates.append(
                 _LiveUepCandidate(
                     source_key=source_key,
@@ -1825,27 +1941,27 @@ def reconcile_stopping_sites(document: ProjectDocument | None) -> set[UUID]:
     kept: list[StoppingSite] = []
     for record in existing:
         is_uep = record.origin_kind == STOPPING_SITE_UEP_ORIGIN
-        if record.id in live_ids:
+        same_record_in_live = record.id in live_ids
+        if same_record_in_live:
             # A record that followed its cluster to a new representative leaves its
             # old key behind: a row that still uses that key keeps a stale record of it.
             record = stopping_site_from_dict(before[record.id])  # noqa: PLW2901
             if not record.source_key or (not is_uep and record.source_key in live_keys):
                 continue
-            if usage is None:
-                usage = _usage_index(document)
-            if is_uep and not usage.has_uncovered_use(record, live + kept):
-                continue
-            record.id = uuid4()
-            record.created_at = utc_now()
         elif not is_uep and record.source_key and record.source_key in live_keys:
             continue
         if usage is None:
             usage = _usage_index(document)
         if is_uep:
-            if not usage.has_uncovered_use(record, live + kept):
+            if not usage.has_uncovered_use(
+                record, live + kept, same_record_in_live=same_record_in_live
+            ):
                 continue
         elif not _kept_record_stays(record, usage):
             continue
+        if same_record_in_live:
+            record.id = uuid4()
+            record.created_at = utc_now()
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
         if not record.name_is_custom:
@@ -1893,19 +2009,28 @@ def reconcile_after_relaxation_change(
 def reconcile_after_magnetic_field_change(document: ProjectDocument | None) -> bool:
     """Prune stale orphan stopping sites when a Magnetic Fields form or workspace changes.
 
-    Fast-paths to a no-op when no orphan stale site exists, so ordinary edits on
-    the Magnetic Fields page pay no reconciliation cost. A failure is logged and
-    never undoes the Magnetic Fields change.
+    Checks only existing orphan stale records against current downstream uses so
+    edits on the Magnetic Fields page never rebuild live stopping sites or
+    recompute Wyckoff assignments. A failure is logged and never undoes the
+    Magnetic Fields change.
     """
 
-    if document is None or not any(
-        record.stale_reason in _ORPHAN_REASONS for record in document.stopping_sites.values()
-    ):
+    if document is None:
+        return False
+    all_records = list(document.stopping_sites.values())
+    orphans = [record for record in all_records if record.stale_reason in _ORPHAN_REASONS]
+    if not orphans:
         return False
     try:
-        return bool(reconcile_stopping_sites(document))
+        used_ids = _usage_index(document).used_record_ids(all_records)
+        stale_to_drop = [record.id for record in orphans if record.id not in used_ids]
+        if not stale_to_drop:
+            return False
+        for record_id in stale_to_drop:
+            document.stopping_sites.pop(record_id, None)
+        return True
     except Exception:  # noqa: BLE001 - the form/workspace change stands; records catch up later.
-        LOGGER.exception("Could not reconcile stopping sites after Magnetic Fields change")
+        LOGGER.exception("Could not prune stale stopping sites after Magnetic Fields change")
         return False
 
 
@@ -2332,6 +2457,16 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
         )
         for entry in _downstream_uses(document)
     ]
+    uses_by_record_id: dict[UUID, list[SiteUse]] = {}
+    for entry in uses:
+        if entry.uep_position is not None:
+            target = _resolve_uep_use_record(document, entry, records)
+            if target is not None:
+                uses_by_record_id.setdefault(target.id, []).append(entry.use)
+            continue
+        for record in records:
+            if _use_matches_record(document, record, entry):
+                uses_by_record_id.setdefault(record.id, []).append(entry.use)
     rows: list[SiteBrowserRow] = []
     # Each workspace's clusters by index, read once however many of its sites are listed.
     clusters_by_workspace: dict[UUID, dict[int, Mapping[str, object]] | None] = {}
@@ -2372,10 +2507,9 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
                 else str(record.grouping.get("coordinate_warning") or "")
             )
         found: dict[tuple[str, str], SiteUse] = {}
-        for entry in uses:
-            if _use_matches_record(document, record, entry):
-                # One link per page row, however many definitions list it.
-                found.setdefault((entry.use.route, entry.use.row_key or entry.use.owner), entry.use)
+        for use in uses_by_record_id.get(record.id, ()):
+            # One link per page row, however many definitions list it.
+            found.setdefault((use.route, use.row_key or use.owner), use)
         rows.append(
             SiteBrowserRow(
                 site_id=record.id,

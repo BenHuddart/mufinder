@@ -22,7 +22,7 @@ search stored while the job had no run.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass
 import logging
 import math
@@ -49,7 +49,7 @@ from mufinder.science.uep_clustering import (
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.site_generation_service import uep_generation_selection
 from mufinder.services.study_findings import record_uep_minima
-from mufinder.services.uep_grouping import uep_source_structure_id
+from mufinder.services.uep_grouping import uep_result_host_position, uep_source_structure_id
 
 _LOG = logging.getLogger(__name__)
 
@@ -114,6 +114,46 @@ def uep_positions_close(
         return False
     delta = minimum_image_delta(left, right)
     return math.sqrt(delta[0] ** 2 + delta[1] ** 2 + delta[2] ** 2) <= tolerance
+
+
+def uep_cluster_host_positions(
+    result: Mapping[str, object],
+    cluster: Mapping[str, object],
+    lattice: Sequence[Sequence[float]] | None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return the host-cell fractional positions representing a live UEP cluster.
+
+    The first entry is the representative optimisation's host-cell position
+    (:func:`uep_result_host_position`), falling back to the cluster or result
+    fractional position when no lattice is available. When the cluster also
+    stores a distinct asymmetric-unit representative, its host-cell position is
+    returned as a second entry so generated UEP sites built from it deduplicate
+    and link against the same live group.
+    """
+
+    primary = (
+        uep_result_host_position(result, lattice) if lattice is not None else None
+    ) or triple_from_payload(
+        cluster.get(
+            "representative_fractional_position",
+            result.get("optimized_fractional_position"),
+        )
+    )
+    if primary is None or not all(math.isfinite(value) for value in primary):
+        return ()
+    rep_cart = cluster.get("representative_position_ang")
+    rep_host: tuple[float, float, float] | None = None
+    if lattice is not None and rep_cart is not None:
+        rep_host = uep_result_host_position({"optimized_position_ang": rep_cart}, lattice)
+    elif rep_cart is None:
+        rep_host = triple_from_payload(cluster.get("representative_fractional_position"))
+    if (
+        rep_host is not None
+        and all(math.isfinite(value) for value in rep_host)
+        and not uep_positions_close(primary, rep_host)
+    ):
+        return (primary, rep_host)
+    return (primary,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -561,6 +601,7 @@ __all__ = [
     "uep_analysis_state",
     "uep_batch_search",
     "uep_batch_searches",
+    "uep_cluster_host_positions",
     "uep_cluster_source_rows",
     "uep_positions_close",
     "uep_source_job_id",
