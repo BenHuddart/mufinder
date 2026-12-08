@@ -410,8 +410,13 @@ def _row_for_owner(document: ProjectDocument, owner: str) -> MagneticFieldRow | 
     if owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
         row_id = uuid_or_none(owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
         return None if row_id is None else document.magnetic_field_rows.get(row_id)
+    active_host_id = document.project.host_structure_id
     for row in document.magnetic_field_rows.values():
-        if row.legacy_owner and row.legacy_owner == owner:
+        if (
+            row.legacy_owner
+            and row.legacy_owner == owner
+            and row.host_structure_id == active_host_id
+        ):
             return row
     return None
 

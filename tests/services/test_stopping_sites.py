@@ -1874,14 +1874,20 @@ def test_durable_magnetic_field_row_keeps_site_used_even_when_legacy_form_names_
     )
     doc.magnetic_field_rows[row.id] = row
 
-    # When both point to site A, site_usage deduplicates to one Magnetic Fields use.
+    # When both point to site A, site_usage AND site_browser_rows deduplicate to one use.
     assert len(site_usage(doc, stop_a)) == 1
     assert site_usage(doc, stop_b) == []
+    browser_by_id = {browser_row.site_id: browser_row for browser_row in site_browser_rows(doc)}
+    assert len(browser_by_id[stop_a.id].uses) == 1
+    assert browser_by_id[stop_b.id].uses == ()
 
     # Move the durable row to site B while legacy form still points to site A.
     update_row(doc, row.id, stopping_site_id=stop_b.id)
     assert len(site_usage(doc, stop_a)) == 1
     assert len(site_usage(doc, stop_b)) == 1
+    browser_by_id = {browser_row.site_id: browser_row for browser_row in site_browser_rows(doc)}
+    assert len(browser_by_id[stop_a.id].uses) == 1
+    assert len(browser_by_id[stop_b.id].uses) == 1
 
     # Remove site B's backing cluster from the workspace and reconcile: site B MUST stay as stale
     # because the durable row still references it!

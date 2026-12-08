@@ -969,7 +969,8 @@ def test_finalization_isolates_malformed_entries_and_fatal_error_does_not_commit
     assert page_row.calculated_fingerprint is not None
     assert magnetic_field_row_status(loaded, page_row) == MagneticFieldRowStatus.COMPLETED
 
-    # 2. Unexpected fatal exception in finalizer must NOT commit schema_version = 11.
+    # 2. Unexpected fatal exception in finalizer must NOT commit schema_version = 11 AND
+    #    must still require atomic migration journaling for already-migrated rows/results.
     def _boom(_doc):
         raise RuntimeError("unexpected finalizer failure")
 
@@ -977,6 +978,282 @@ def test_finalization_isolates_malformed_entries_and_fatal_error_does_not_commit
     loader = ProjectService()
     failed_doc = loader.load_project(root)
     assert failed_doc.project.schema_version == 10
+    assert failed_doc.pending_migration_save is True
     assert any("schema 11" in warning for warning in failed_doc.integrity_warnings)
+
+    journal_calls: list[bool] = []
+    orig_migrated_save = ProjectService._save_migrated_project
+
+    def _spy_migrated_save(self, document, store, root_key):
+        journal_calls.append(True)
+        return orig_migrated_save(self, document, store, root_key)
+
+    monkeypatch.setattr(ProjectService, "_save_migrated_project", _spy_migrated_save)
     loader.save_project(failed_doc)
+    assert journal_calls == [True]
     assert json.loads(manifest_path.read_text(encoding="utf-8"))["schema_version"] == 10
+
+
+def test_legacy_result_writes_and_removals_are_scoped_to_active_host(tmp_path: Path) -> None:
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.magnetic_field_results import remove_magnetic_field_results
+    from tests.support.structures import silicon_oxide_host
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "host_scope.mufinder", "HostScope")
+    host_a = coo_structure()
+    host_b = silicon_oxide_host()
+    service.add_structure(doc, host_a)
+    service.add_structure(doc, host_b)
+    doc.project.host_structure_id = host_a.id
+
+    mag_a = create_magnetic_structure(
+        doc, name="FM A", host_structure_id=host_a.id, model=_fm_model()
+    )
+    row_a = MagneticFieldRow(
+        label="Host A page",
+        host_structure_id=host_a.id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag_a.id,
+        legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
+    )
+    doc.magnetic_field_rows[row_a.id] = row_a
+    orig_rec = store_row_field_result(
+        doc,
+        row_a.id,
+        kind="commensurate",
+        results=[{"site_label": "Host A", "total_T": [0.0, 0.0, 0.2]}],
+    )
+
+    # Switch to host B: legacy "magnetic_fields" writes and removals must NOT touch host A's row!
+    doc.project.host_structure_id = host_b.id
+    store_magnetic_field_results(
+        doc,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [{"site_label": "Host B", "total_T": [0.0, 0.0, 0.9]}],
+            }
+        },
+    )
+    assert magnetic_field_row_result(doc, row_a.id, MAGNETIC_FIELD_RESULT_TYPE).id == orig_rec.id
+    assert magnetic_field_row_status(doc, row_a) == MagneticFieldRowStatus.COMPLETED
+
+    remove_magnetic_field_results(doc, MAGNETIC_FIELD_PAGE_OWNER)
+    assert magnetic_field_row_result(doc, row_a.id, MAGNETIC_FIELD_RESULT_TYPE).id == orig_rec.id
+    assert magnetic_field_row_status(doc, row_a) == MagneticFieldRowStatus.COMPLETED
+
+    # Explicit canonical row owner remains addressable regardless of active host.
+    remove_magnetic_field_results(doc, magnetic_field_row_owner(row_a.id))
+    assert magnetic_field_row_result(doc, row_a.id, MAGNETIC_FIELD_RESULT_TYPE) is None
+
+
+def test_uep_asymmetric_match_preserves_saved_position_and_distortion_mismatch_stays_edited(
+    tmp_path: Path,
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, StoppingSite
+    from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
+    from mufinder.services.magnetic_field_rows import finalize_migrated_magnetic_field_entities
+    from mufinder.services.magnetic_structures import magnetic_structure_model
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "uep_asym_dist.mufinder", "UepAsymDist")
+    host = coo_structure()
+    host.properties["atomic_spins"] = [2.5, 0.0, 0.0, 0.0]
+    service.add_structure(doc, host)
+
+    # 1. UEP StoppingSite whose primary position is (0.25, 0.25, 0.25) but whose asymmetric
+    #    representative is (0.75, 0.75, 0.75): legacy calculation at (0.75, 0.75, 0.75) MUST
+    #    preserve (0.75, 0.75, 0.75) rather than switching coordinates to (0.25, 0.25, 0.25)!
+    uep_job_id = uuid4()
+    uep_stop = StoppingSite(
+        name="UEP site 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_UEP_ORIGIN,
+        representative_job_id=uep_job_id,
+        source_key=f"uep:{uep_job_id}:0",
+        fractional_position=[0.25, 0.25, 0.25],
+        grouping={"asymmetric_fractional_position": [0.75, 0.75, 0.75]},
+    )
+    doc.stopping_sites[uep_stop.id] = uep_stop
+
+    # 2. Relaxed StoppingSite whose legacy distortion_structure_id differs from current relaxed struct.
+    relaxed_stop, _current_distorted = _make_relaxed_stopping_site(doc, host, name="Relaxed 1")
+    old_distorted_id = uuid4()
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+
+    uep_row = add_manual_row(
+        doc, (0.75, 0.75, 0.75), label="UEP asym", magnetic_structure_id=mag.id
+    )
+    uep_row.legacy_owner = "ws-uep-asym"
+    rel_row = add_row_from_stopping_site(
+        doc,
+        relaxed_stop.id,
+        label="Relaxed mismatch",
+        magnetic_structure_id=mag.id,
+        include_distortion=True,
+    )
+    rel_row.legacy_owner = "ws-rel-mismatch"
+    # Store existing field results without calculated_fingerprint (simulating raw step 10->11).
+    rec_rel = store_row_field_result(
+        doc,
+        rel_row.id,
+        kind="commensurate",
+        results=[{"site_label": "Rel", "total_T": [0, 0, 0.2]}],
+    )
+    assert rec_rel is not None
+    rel_row.calculated_fingerprint = None
+
+    doc.ui_state["magnetic_field_workspaces"] = [
+        {
+            "id": "ws-uep-asym",
+            "title": "UEP asym",
+            "form": {
+                "selected_muon_site": {
+                    "source": UEP_SITE_SOURCE,
+                    "label": "UEP site 1",
+                    "fractional_position": [0.75, 0.75, 0.75],
+                    "properties": {
+                        "source_job_id": str(uep_job_id),
+                        "cluster": {"representative_index": 0},
+                    },
+                }
+            },
+        },
+        {
+            "id": "ws-rel-mismatch",
+            "title": "Relaxed mismatch",
+            "form": {
+                "selected_muon_site": {
+                    "source": "relaxation_clustering",
+                    "label": "Relaxed 1",
+                    "fractional_position": [0.5, 0.0, 0.0],
+                    "distortion_structure_id": str(old_distorted_id),
+                    "include_distortion": True,
+                }
+            },
+        },
+    ]
+
+    # 3. Also verify host_spins marker payload finalizes from atomic_spins into canonical model.
+    from mufinder.domain.models import SavedMagneticStructure
+
+    spins_entry = SavedMagneticStructure(
+        name="CoO spins",
+        host_structure_id=host.id,
+        model={"source": "host_spins", "atomic_spins": [2.5, 0.0, 0.0, 0.0]},
+    )
+    doc.magnetic_structures[spins_entry.id] = spins_entry
+
+    finalize_migrated_magnetic_field_entities(doc)
+
+    # Asymmetric UEP row preserved its exact (0.75, 0.75, 0.75) position instead of jumping to 0.25.
+    assert uep_row.stopping_site_id is None
+    assert uep_row.manual_fractional_position == (0.75, 0.75, 0.75)
+
+    # Relaxed row with mismatched saved distortion_structure_id stays EDITED (not COMPLETED).
+    assert rel_row.calculated_fingerprint is None
+    assert magnetic_field_row_status(doc, rel_row) == MagneticFieldRowStatus.EDITED
+
+    # Host-spins SavedMagneticStructure converted to canonical MagneticStructureModel with mz=2.5.
+    mz = magnetic_structure_model(spins_entry).components[0].terms[0].coefficient.real[2]
+    assert mz == pytest.approx(2.5)
+
+
+def test_prepared_worker_metadata_and_contact_unit_alias_roundtrip(tmp_path: Path) -> None:
+    from uuid import uuid4
+
+    import numpy as np
+
+    from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, StoppingSite
+    from mufinder.science.demagnetization import VoxelMask
+    from mufinder.services.magnetic_field_results import (
+        PLATE_METHOD_VERSION,
+        PLATE_METHOD_VERSION_KEY,
+        UEP_SITE_SOURCE,
+    )
+
+    root = tmp_path / "prepared_meta.mufinder"
+    service = ProjectService()
+    doc = service.create_project(root, "PreparedMeta")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(doc, name="FM", model=_fm_model())
+    photo_sample = create_sample(
+        doc,
+        name="Photo plate",
+        sample=DemagnetizingSample(
+            shape="image_plate",
+            plate_mask=VoxelMask.from_array(np.ones((4, 4), dtype=bool)),
+            plate_size=(2.0, 2.0),
+            plate_thickness=0.2,
+        ),
+    )
+    uep_job_id = uuid4()
+    uep_stop = StoppingSite(
+        name="UEP 1",
+        host_structure_id=host.id,
+        origin_kind=STOPPING_SITE_UEP_ORIGIN,
+        representative_job_id=uep_job_id,
+        fractional_position=[0.5, 0.0, 0.0],
+    )
+    doc.stopping_sites[uep_stop.id] = uep_stop
+
+    row = add_row_from_stopping_site(
+        doc,
+        uep_stop.id,
+        label="UEP plate row",
+        magnetic_structure_id=mag.id,
+        sample_id=photo_sample.id,
+        contact_coupling=0.4,
+        contact_coupling_unit="a^-3",
+    )
+    # Alias canonicalized on creation!
+    assert row.contact_coupling_unit == "angstrom^-3"
+
+    request = prepare_magnetic_field_calculation_for_row(doc, row.id)
+    assert request.site_source == UEP_SITE_SOURCE
+    assert request.uses_image_plate is True
+    assert request.source_job_id == uep_job_id
+
+    # Edit row from UEP + image_plate to manual + no sample while worker is running!
+    update_row(doc, row.id, manual_fractional_position=(0.5, 0.5, 0.0), sample_id=None)
+
+    record = store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[{"site_label": "UEP 1", "total_T": [0.0, 0.0, 0.2]}],
+        request=request,
+    )
+    # Metadata comes from prepared request, NOT live row!
+    assert record.data["site_source"] == UEP_SITE_SOURCE
+    assert record.data[PLATE_METHOD_VERSION_KEY] == PLATE_METHOD_VERSION
+    assert record.data["source_job_id"] == str(uep_job_id)
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.EDITED
+
+    # A completed row created with "ang^-3" alias stays COMPLETED after save -> reload.
+    row2 = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Alias row",
+        magnetic_structure_id=mag.id,
+        contact_coupling=0.5,
+        contact_coupling_unit="ang^-3",
+    )
+    assert row2.contact_coupling_unit == "angstrom^-3"
+    store_row_field_result(
+        doc,
+        row2.id,
+        kind="commensurate",
+        results=[{"site_label": "Alias", "total_T": [0.0, 0.0, 0.15]}],
+    )
+    service.save_project(doc)
+    reloaded = ProjectService().load_project(root)
+    assert (
+        magnetic_field_row_status(reloaded, reloaded.magnetic_field_rows[row2.id])
+        == MagneticFieldRowStatus.COMPLETED
+    )

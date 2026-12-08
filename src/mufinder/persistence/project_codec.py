@@ -21,12 +21,11 @@ from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CONTACT_RADIUS_DECIMALS,
-    DEFAULT_CONTACT_COUPLING_UNIT,
     MAX_CONTACT_NEIGHBOURS,
     MAX_CONTACT_RADIUS_ANG,
     MIN_CONTACT_RADIUS_ANG,
-    VALID_CONTACT_COUPLING_UNITS,
     as_aware_utc,
+    canonical_contact_coupling_unit,
     CalculationDefinition,
     CalculationRun,
     ComparisonTable,
@@ -523,8 +522,7 @@ def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
     raw_include_equiv = payload.get("include_equivalent_sites")
     include_equivalent_sites = raw_include_equiv if isinstance(raw_include_equiv, bool) else True
     coupling = _finite_float_or_none(payload.get("contact_coupling"))
-    raw_unit = _text(payload.get("contact_coupling_unit"))
-    unit = raw_unit if raw_unit in VALID_CONTACT_COUPLING_UNITS else DEFAULT_CONTACT_COUPLING_UNIT
+    unit = canonical_contact_coupling_unit(payload.get("contact_coupling_unit"), strict=False)
     raw_nnn = _nonbool_int_or_none(payload.get("contact_nnn"))
     contact_nnn = (
         raw_nnn if raw_nnn is not None and 1 <= raw_nnn <= MAX_CONTACT_NEIGHBOURS else None

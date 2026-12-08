@@ -1031,12 +1031,12 @@ def test_select_sources_and_form_restore_resolve_legacy_owners_to_migrated_rows(
     qapp, tmp_path
 ) -> None:
     from mufinder.domain.models import MagneticFieldRow, magnetic_field_row_owner
-    from mufinder.science.magnetic_fields import MagneticFieldResult
     from mufinder.science.magnetic_structure import MagneticStructureModel
     from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
     from mufinder.services.magnetic_field_rows import store_row_field_result
     from mufinder.services.magnetic_structures import create_magnetic_structure
     from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
     from tests.support.magnetic_fields import coo_structure, z_moment_component
 
     service = ProjectService()
@@ -1056,20 +1056,11 @@ def test_select_sources_and_form_restore_resolve_legacy_owners_to_migrated_rows(
         legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
     )
     doc.magnetic_field_rows[row.id] = row
-    field_result = MagneticFieldResult(
-        site_label="Migrated page",
-        muon_position=(0.5, 0.0, 0.0),
-        dipolar=(0.0, 0.0, 0.25),
-        lorentz=(0.0, 0.0, 0.0),
-        contact=(0.0, 0.0, 0.0),
-        demag=(0.0, 0.0, 0.0),
-        applied=(0.0, 0.0, 0.0),
-    )
     store_row_field_result(
         doc,
         row.id,
         kind="commensurate",
-        results=[field_result],
+        results=[field_result((0.0, 0.0, 0.25), label="Migrated page", position=(0.5, 0.0, 0.0))],
     )
     row_owner = magnetic_field_row_owner(row.id)
 

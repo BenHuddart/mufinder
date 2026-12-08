@@ -629,3 +629,21 @@ def test_magnetic_field_row_decoder_validates_contact_ranges_and_units() -> None
     assert valid_edges.contact_coupling_unit == "MHz_per_muB"
     assert valid_edges.contact_nnn == 64
     assert valid_edges.contact_rcont == 0.13
+
+    # Aliases canonicalize to angstrom^-3, and overflow floats (1e400 -> inf) never abort load.
+    aliased_and_overflow = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "a^-3",
+            "contact_nnn": 1e400,
+            "position": float("inf"),
+        }
+    )
+    assert aliased_and_overflow.contact_coupling_unit == "angstrom^-3"
+    assert aliased_and_overflow.contact_nnn is None
+    assert aliased_and_overflow.position == 0
+
+    ang_alias = project_codec.magnetic_field_row_from_dict(
+        {"id": str(uuid4()), "contact_coupling_unit": "ang^-3"}
+    )
+    assert ang_alias.contact_coupling_unit == "angstrom^-3"

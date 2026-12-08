@@ -1146,7 +1146,7 @@ def test_polarisation_restricts_row_sources_to_active_host_and_guards_edited_job
 ) -> None:
     from uuid import uuid4
 
-    from mufinder.domain.models import StoppingSite
+    from mufinder.domain.models import MagneticFieldRow, StoppingSite
     from mufinder.science.magnetic_structure import MagneticStructureModel
     from mufinder.services.magnetic_field_rows import (
         add_manual_row,
@@ -1240,7 +1240,42 @@ def test_polarisation_restricts_row_sources_to_active_host_and_guards_edited_job
     store_polarisation_simulation(document, sim)
     assert simulation_source_job_ids(document, sim) == [job_a]
 
-    # Editing row_a to point at stop_b (without recalculating) must NOT link sim to job_b!
+    # Regrouping stop_a onto a new representative job must NOT retroactively re-attribute
+    # the earlier simulation to job_b (calculation-time source_job_id is preserved on the record).
+    stop_a.representative_job_id = job_b
+    assert simulation_source_job_ids(document, sim) == [job_a]
+
+    # Editing row_a to point at stop_b (without recalculating) keeps calculation-time job_a
+    # (and never links job_b); when a migrated record lacks source_job_id, edited rows omit job_b.
     update_row(document, row_a.id, stopping_site_id=stop_b.id)
     assert stale_sources(document, sim) == []
+    assert simulation_source_job_ids(document, sim) == [job_a]
+
+    # Remove source_job_id to simulate a migrated legacy record: edited row omits job_b.
+    field_rec = magnetic_field_result(
+        document, magnetic_field_row_owner(row_a.id), MAGNETIC_FIELD_RESULT_TYPE
+    )
+    assert field_rec is not None
+    field_rec.data.pop("source_job_id", None)
     assert simulation_source_job_ids(document, sim) == []
+
+    # Switching active host to host_b must NOT expose host_a's migrated legacy alias!
+    migrated_host_a_row = MagneticFieldRow(
+        label="Migrated Host A page",
+        host_structure_id=host_a_id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag_a.id,
+        legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
+    )
+    document.magnetic_field_rows[migrated_host_a_row.id] = migrated_host_a_row
+    store_row_field_result(
+        document,
+        migrated_host_a_row.id,
+        kind="commensurate",
+        results=[_field((0.0, 0.0, 0.25), label="Host A page")],
+    )
+    document.project.host_structure_id = host_b.id
+    host_b_owners = {src.owner for src in field_sources(document)}
+    assert magnetic_field_row_owner(row_other.id) in host_b_owners
+    assert magnetic_field_row_owner(migrated_host_a_row.id) not in host_b_owners
+    assert MAGNETIC_FIELD_PAGE_OWNER not in host_b_owners

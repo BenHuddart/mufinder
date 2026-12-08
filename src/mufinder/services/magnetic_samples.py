@@ -13,12 +13,14 @@ completed rows transition to ``edited``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import copy
 import math
 import re
 from typing import Any
 from uuid import UUID
+
+import numpy as np
 
 from mufinder.domain.models import MagneticFieldRow, SavedSample, Structure, utc_now
 from mufinder.domain.text import plural
@@ -55,17 +57,134 @@ def _validate_positive_values(values: tuple[float, ...], label: str) -> None:
         raise ValueError(f"{label} must be finite and positive.")
 
 
+def _validate_strict_sequence(
+    value: object,
+    *,
+    length: int,
+    label: str,
+    positive: bool = False,
+    nonzero: bool = False,
+) -> tuple[float, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != length:
+        raise ValueError(f"{label} must be a sequence of {length} numbers.")
+    parsed: list[float] = []
+    for item in value:
+        if isinstance(item, bool):
+            raise ValueError(f"{label} must contain finite numbers.")
+        try:
+            num = float(item)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{label} must contain finite numbers.") from exc
+        if not math.isfinite(num):
+            raise ValueError(f"{label} must contain finite numbers.")
+        parsed.append(num)
+    result = tuple(parsed)
+    if positive:
+        _validate_positive_values(result, label)
+    if nonzero and not any(abs(val) > 1e-12 for val in result):
+        raise ValueError(f"{label} must be a non-zero vector.")
+    return result
+
+
+def _validate_strict_positive_float(value: object, label: str) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{label} must be finite and positive.")
+    try:
+        num = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must be finite and positive.") from exc
+    if not math.isfinite(num) or num <= 0.0:
+        raise ValueError(f"{label} must be finite and positive.")
+    return num
+
+
+def _validate_strict_rotation(value: object) -> None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes)) or len(value) != 3:
+        raise ValueError("Sample rotation must be a 3x3 proper rotation matrix.")
+    rows: list[list[float]] = []
+    for row in value:
+        if not isinstance(row, Sequence) or isinstance(row, (str, bytes)) or len(row) != 3:
+            raise ValueError("Sample rotation must be a 3x3 proper rotation matrix.")
+        parsed_row: list[float] = []
+        for item in row:
+            if isinstance(item, bool):
+                raise ValueError("Sample rotation must contain finite numbers.")
+            try:
+                num = float(item)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Sample rotation must contain finite numbers.") from exc
+            if not math.isfinite(num):
+                raise ValueError("Sample rotation must contain finite numbers.")
+            parsed_row.append(num)
+        rows.append(parsed_row)
+    matrix = np.asarray(rows, dtype=float)
+    if not np.allclose(matrix.T @ matrix, np.eye(3), atol=1e-4):
+        raise ValueError("Sample rotation must be orthogonal (R^T R = I).")
+    if not math.isclose(float(np.linalg.det(matrix)), 1.0, abs_tol=1e-4):
+        raise ValueError("Sample rotation must be proper (det(R) = +1).")
+
+
+def _validate_strict_mapping_fields(mapping: Mapping[str, Any]) -> None:
+    if mapping.get("semi_axes") is not None:
+        _validate_strict_sequence(
+            mapping["semi_axes"], length=3, label="Ellipsoid semi-axes", positive=True
+        )
+    if mapping.get("prism_lengths") is not None:
+        _validate_strict_sequence(
+            mapping["prism_lengths"], length=3, label="Rectangular prism lengths", positive=True
+        )
+    if mapping.get("voxel_spacing") is not None:
+        _validate_strict_sequence(
+            mapping["voxel_spacing"], length=3, label="Voxel spacing", positive=True
+        )
+    if mapping.get("plate_size") is not None:
+        _validate_strict_sequence(
+            mapping["plate_size"], length=2, label="Plate size", positive=True
+        )
+    if mapping.get("plate_thickness") is not None:
+        _validate_strict_positive_float(mapping["plate_thickness"], "Plate thickness")
+    if mapping.get("plate_normal_axis") is not None:
+        raw_axis = mapping["plate_normal_axis"]
+        if not isinstance(raw_axis, str) or raw_axis.strip().lower() not in _VALID_PLATE_AXES:
+            raise ValueError(f"Unsupported plate normal axis: {raw_axis!r}.")
+    if mapping.get("rotation") is not None:
+        _validate_strict_rotation(mapping["rotation"])
+    if mapping.get("normal_hkl") is not None:
+        _validate_strict_sequence(
+            mapping["normal_hkl"], length=3, label="Sample normal (h k l)", nonzero=True
+        )
+    if mapping.get("in_plane_uvw") is not None:
+        _validate_strict_sequence(
+            mapping["in_plane_uvw"], length=3, label="Sample in-plane axis [u v w]", nonzero=True
+        )
+
+
 def canonical_sample_payload(
     sample: DemagnetizingSample | Mapping[str, Any],
 ) -> dict[str, Any]:
     """Validate and serialize a :class:`DemagnetizingSample` or JSON mapping."""
 
     if isinstance(sample, DemagnetizingSample):
+        if sample.rotation is not None:
+            _validate_strict_rotation(sample.rotation)
+        if sample.normal_hkl is not None:
+            _validate_strict_sequence(
+                sample.normal_hkl, length=3, label="Sample normal (h k l)", nonzero=True
+            )
+        if sample.in_plane_uvw is not None:
+            _validate_strict_sequence(
+                sample.in_plane_uvw, length=3, label="Sample in-plane axis [u v w]", nonzero=True
+            )
         parsed = sample
     elif isinstance(sample, Mapping):
+        _validate_strict_mapping_fields(sample)
         raw_shape = str(sample.get("shape", "")).strip().lower()
         normalized_mapping = dict(sample)
         normalized_mapping["shape"] = "infinite_plate" if raw_shape == "plate" else raw_shape
+        if isinstance(normalized_mapping.get("plate_normal_axis"), str):
+            normalized_mapping["plate_normal_axis"] = (
+                normalized_mapping["plate_normal_axis"].strip().lower()
+            )
         parsed = DemagnetizingSample.from_json(normalized_mapping)
     else:
         raise ValueError("Sample must be a DemagnetizingSample or mapping.")
@@ -77,12 +196,14 @@ def canonical_sample_payload(
         raise ValueError(
             f"Saved sample shape must be one of {sorted(VALID_SAMPLE_SHAPES)}, got {parsed.shape!r}."
         )
-    if parsed.shape != shape:
-        parsed = DemagnetizingSample.from_json({**parsed.to_json(), "shape": shape})
-    if shape == "infinite_plate":
-        if str(parsed.plate_normal_axis).strip().lower() not in _VALID_PLATE_AXES:
-            raise ValueError(f"Unsupported plate normal axis: {parsed.plate_normal_axis!r}.")
-    elif shape == "ellipsoid":
+    axis = str(parsed.plate_normal_axis).strip().lower()
+    if shape == "infinite_plate" and axis not in _VALID_PLATE_AXES:
+        raise ValueError(f"Unsupported plate normal axis: {parsed.plate_normal_axis!r}.")
+    if parsed.shape != shape or (shape == "infinite_plate" and parsed.plate_normal_axis != axis):
+        parsed = DemagnetizingSample.from_json(
+            {**parsed.to_json(), "shape": shape, "plate_normal_axis": axis}
+        )
+    if shape == "ellipsoid":
         _validate_positive_values(parsed.semi_axes, "Ellipsoid semi-axes")
     elif shape == "rectangular_prism":
         _validate_positive_values(parsed.prism_lengths, "Rectangular prism lengths")

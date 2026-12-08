@@ -39,13 +39,13 @@ from mufinder.domain.models import (
     Result,
     StoppingSite,
     Structure,
+    canonical_contact_coupling_unit,
     magnetic_field_row_owner,
     utc_now,
 )
 from mufinder.persistence.codec import float_triplet_or_none, to_jsonable, uuid_or_none
 from mufinder.science.demagnetization import DemagnetizingSample
 from mufinder.science.magnetic_fields import (
-    CONTACT_COUPLING_UNIT_OPTIONS,
     MagneticFieldError,
     MagneticFieldOptions,
     contact_coupling_to_angstrom_minus3,
@@ -103,12 +103,10 @@ from mufinder.services.magnetic_structures import (
 )
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.study_findings import input_fingerprint
+from mufinder.services.uep_results import uep_positions_close
 
 _RELAXED_STOPPING_ORIGINS = frozenset(
     {STOPPING_SITE_CLUSTER_ORIGIN, STOPPING_SITE_SINGLE_RELAXATION_ORIGIN}
-)
-_VALID_COUPLING_UNITS = frozenset(
-    {unit for unit, _label in CONTACT_COUPLING_UNIT_OPTIONS} | {"a^-3", "ang^-3"}
 )
 _DEFAULT_OPTIONS = MagneticFieldOptions()
 _COPY_SUFFIX_RE = re.compile(r" copy( \d+)?$", re.IGNORECASE)
@@ -354,10 +352,7 @@ def _validated_contact_coupling(value: float) -> float:
 
 
 def _validated_contact_unit(unit: str) -> str:
-    cleaned = str(unit).strip() or DEFAULT_CONTACT_COUPLING_UNIT
-    if cleaned not in _VALID_COUPLING_UNITS:
-        raise ValueError(f"Unknown contact coupling unit: {unit!r}.")
-    return cleaned
+    return canonical_contact_coupling_unit(unit, strict=True)
 
 
 def _validated_contact_nnn(value: int | None) -> int | None:
@@ -878,7 +873,10 @@ def magnetic_field_row_fingerprint(
     coupling_key: object = (
         0.0
         if abs(float(row.contact_coupling)) <= 1e-15
-        else (float(row.contact_coupling), str(row.contact_coupling_unit))
+        else (
+            float(row.contact_coupling),
+            canonical_contact_coupling_unit(row.contact_coupling_unit, strict=False),
+        )
     )
     payload = {
         "host_structure_id": None if row.host_structure_id is None else str(row.host_structure_id),
@@ -1060,8 +1058,11 @@ def store_row_field_result(
     *,
     kind: str,
     results: Sequence[object],
+    request: MagneticFieldCalculationRequest | None = None,
     site_source: str | None = None,
     calculated_fingerprint: str | None = None,
+    uses_image_plate: bool | None = None,
+    source_job_id: UUID | None = None,
     calculation_version: int = CALCULATION_METHOD_VERSION,
     plate_method_version: int | None = None,
     translation_method_version: int | None = None,
@@ -1070,10 +1071,11 @@ def store_row_field_result(
 ) -> Result:
     """Store dipolar-field ``results`` on ``row_id``, stamping its fingerprint.
 
-    Callers committing a background worker outcome should pass
-    ``calculated_fingerprint=request.input_fingerprint`` from
-    :func:`prepare_magnetic_field_calculation_for_row` so any edit made while
-    the worker ran leaves the row projecting ``edited``.
+    Callers committing a background worker outcome should pass ``request`` (from
+    :func:`prepare_magnetic_field_calculation_for_row`) so the prepared
+    ``input_fingerprint``, ``site_source``, ``uses_image_plate`` flag, and
+    ``source_job_id`` are recorded even if the live row was edited while the
+    worker ran.
     """
 
     row = document.magnetic_field_rows.get(row_id)
@@ -1087,7 +1089,13 @@ def store_row_field_result(
             serialized_results.append(dict(jsonable))
     if not serialized_results:
         raise ValueError("Field result must contain at least one entry.")
-    resolved_source = site_source or row_site_source(document, row)
+    resolved_source = (
+        site_source
+        or (
+            request.site_source if request is not None and request.site_source is not None else None
+        )
+        or row_site_source(document, row)
+    )
     data: dict[str, Any] = {
         "kind": str(kind),
         "results": serialized_results,
@@ -1096,11 +1104,35 @@ def store_row_field_result(
         HOST_MOMENT_METHOD_VERSION_KEY: int(host_moment_method_version),
         SPHERE_METHOD_VERSION_KEY: int(sphere_method_version),
     }
+    if source_job_id is not None:
+        resolved_job_id: UUID | None = source_job_id
+    elif request is not None:
+        resolved_job_id = request.source_job_id
+    elif (
+        row.stopping_site_id is not None
+        and (stop := document.stopping_sites.get(row.stopping_site_id)) is not None
+    ):
+        resolved_job_id = stop.representative_job_id
+    else:
+        resolved_job_id = None
+    if resolved_job_id is not None:
+        data["source_job_id"] = str(resolved_job_id)
+
     if plate_method_version is not None:
         data[PLATE_METHOD_VERSION_KEY] = int(plate_method_version)
-    elif row.sample_id is not None:
-        saved_sample = document.magnetic_samples.get(row.sample_id)
-        if saved_sample is not None and saved_sample.sample.get("shape") == "image_plate":
+    else:
+        if uses_image_plate is not None:
+            is_image_plate = uses_image_plate
+        elif request is not None and request.uses_image_plate is not None:
+            is_image_plate = request.uses_image_plate
+        else:
+            saved_sample = (
+                document.magnetic_samples.get(row.sample_id) if row.sample_id is not None else None
+            )
+            is_image_plate = (
+                saved_sample is not None and saved_sample.sample.get("shape") == "image_plate"
+            )
+        if is_image_plate:
             data[PLATE_METHOD_VERSION_KEY] = PLATE_METHOD_VERSION
     if translation_method_version is not None:
         data[TRANSLATION_METHOD_VERSION_KEY] = int(translation_method_version)
@@ -1108,11 +1140,16 @@ def store_row_field_result(
         data[TRANSLATION_METHOD_VERSION_KEY] = TRANSLATION_METHOD_VERSION
 
     record = _replace_row_result(document, row_id, MAGNETIC_FIELD_RESULT_TYPE, data)
-    row.calculated_fingerprint = (
+    resolved_fingerprint = (
         calculated_fingerprint
         if calculated_fingerprint is not None
-        else magnetic_field_row_fingerprint(document, row)
+        else (
+            request.input_fingerprint
+            if request is not None and request.input_fingerprint is not None
+            else magnetic_field_row_fingerprint(document, row)
+        )
     )
+    row.calculated_fingerprint = resolved_fingerprint
     row.last_error = ""
     return record
 
@@ -1282,8 +1319,27 @@ def prepare_magnetic_field_calculation_for_row(
     site = row_muon_site_option(document, row)
     options = row_field_options(document, row)
     fingerprint = magnetic_field_row_fingerprint(document, row)
+    prepared_site_source = row_site_source(document, row)
+    saved_sample = (
+        document.magnetic_samples.get(row.sample_id) if row.sample_id is not None else None
+    )
+    prepared_uses_image_plate = (
+        saved_sample is not None and saved_sample.sample.get("shape") == "image_plate"
+    )
+    prepared_source_job_id = (
+        stop.representative_job_id
+        if row.stopping_site_id is not None
+        and (stop := document.stopping_sites.get(row.stopping_site_id)) is not None
+        else None
+    )
     request = prepare_magnetic_field_calculation(document, host, model, site, options)
-    return replace(request, input_fingerprint=fingerprint)
+    return replace(
+        request,
+        input_fingerprint=fingerprint,
+        site_source=prepared_site_source,
+        uses_image_plate=prepared_uses_image_plate,
+        source_job_id=prepared_source_job_id,
+    )
 
 
 # --- Post-load Schema 10 -> 11 migration finalization ------------------------
@@ -1373,13 +1429,25 @@ def _host_copy_with_raw_spin_record(host: Structure, raw_model: Mapping[str, Any
 
     host_copy = copy.copy(host)
     raw_props = dict(host.properties)
-    raw_props["magnetic_structure"] = copy.deepcopy(dict(raw_model))
+    if raw_model.get("source") == "host_spins":
+        raw_props.pop("magnetic_structure", None)
+        if "atomic_spins" in raw_model:
+            raw_props["atomic_spins"] = copy.deepcopy(raw_model["atomic_spins"])
+            raw_props.pop("initial_magnetic_moments", None)
+        elif "initial_magnetic_moments" in raw_model:
+            raw_props["initial_magnetic_moments"] = copy.deepcopy(
+                raw_model["initial_magnetic_moments"]
+            )
+            raw_props.pop("atomic_spins", None)
+    else:
+        raw_props["magnetic_structure"] = copy.deepcopy(dict(raw_model))
+        if "moments" in raw_model:
+            raw_props.pop("atomic_spins", None)
+            raw_props.pop("initial_magnetic_moments", None)
     if "propagation_vector" in raw_model:
         raw_props["propagation_vector"] = copy.deepcopy(raw_model["propagation_vector"])
     else:
         raw_props.pop("propagation_vector", None)
-    if "moments" in raw_model:
-        raw_props.pop("atomic_spins", None)
     host_copy.properties = raw_props
     return host_copy
 
@@ -1526,18 +1594,28 @@ def finalize_migrated_magnetic_field_entities(
     for row in document.magnetic_field_rows.values():
         row_changed = False
         try:
-            if row.legacy_owner and row.stopping_site_id is None:
-                legacy_form = magnetic_field_owner_form(document, row.legacy_owner)
-                raw_site = (
-                    legacy_form.get("selected_muon_site")
-                    if isinstance(legacy_form, Mapping)
-                    else None
+            legacy_form = (
+                magnetic_field_owner_form(document, row.legacy_owner) if row.legacy_owner else None
+            )
+            raw_site = (
+                legacy_form.get("selected_muon_site") if isinstance(legacy_form, Mapping) else None
+            )
+            if row.legacy_owner and row.stopping_site_id is None and isinstance(raw_site, Mapping):
+                matched = _resolve_stopping_site_for_legacy_site(
+                    document, raw_site, host_structure_id=row.host_structure_id
                 )
-                if isinstance(raw_site, Mapping):
-                    matched = _resolve_stopping_site_for_legacy_site(
-                        document, raw_site, host_structure_id=row.host_structure_id
-                    )
-                    if matched is not None:
+                if matched is not None:
+                    bind_site = True
+                    if str(raw_site.get("source", "")).strip() == UEP_SITE_SOURCE:
+                        saved_pos = float_triplet_or_none(raw_site.get("fractional_position"))
+                        matched_pos = float_triplet_or_none(matched.fractional_position)
+                        if saved_pos is not None and (
+                            matched_pos is None or not uep_positions_close(matched_pos, saved_pos)
+                        ):
+                            # Preserve the exact calculation coordinate rather than replacing it
+                            # with a distinct asymmetric-unit or nearby-tolerance UEP position.
+                            bind_site = False
+                    if bind_site:
                         row.stopping_site_id = matched.id
                         row.manual_fractional_position = None
                         if raw_site.get("include_distortion") is True and row_has_relaxed_structure(
@@ -1548,7 +1626,13 @@ def finalize_migrated_magnetic_field_entities(
             if row.include_distortion and not row_has_relaxed_structure(document, row):
                 row.include_distortion = False
                 row_changed = True
-            if row.calculated_fingerprint is None:
+            distortion_mismatch = False
+            if row.include_distortion and isinstance(raw_site, Mapping):
+                saved_dist_id = uuid_or_none(raw_site.get("distortion_structure_id"))
+                current_dist_id = row_relaxed_structure_id(document, row)
+                if saved_dist_id is not None and saved_dist_id != current_dist_id:
+                    distortion_mismatch = True
+            if row.calculated_fingerprint is None and not distortion_mismatch:
                 field_record = magnetic_field_row_result(
                     document, row.id, MAGNETIC_FIELD_RESULT_TYPE
                 )

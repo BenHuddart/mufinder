@@ -374,6 +374,32 @@ VALID_CONTACT_COUPLING_UNITS: tuple[str, ...] = (
     "T_per_muB",
     "MHz_per_muB",
 )
+#: Legacy aliases accepted for :data:`DEFAULT_CONTACT_COUPLING_UNIT`.
+CONTACT_COUPLING_UNIT_ALIASES: dict[str, str] = {
+    "a^-3": DEFAULT_CONTACT_COUPLING_UNIT,
+    "ang^-3": DEFAULT_CONTACT_COUPLING_UNIT,
+}
+
+
+def canonical_contact_coupling_unit(value: object, *, strict: bool = False) -> str:
+    """Return the canonical contact-coupling unit for ``value``.
+
+    Normalizes legacy aliases (``"a^-3"``, ``"ang^-3"`` -> ``"angstrom^-3"``).
+    With ``strict=True``, raises ``ValueError`` for unrecognized units; otherwise
+    falls back to :data:`DEFAULT_CONTACT_COUPLING_UNIT`.
+    """
+
+    cleaned = value.strip() if isinstance(value, str) else ""
+    if not cleaned:
+        return DEFAULT_CONTACT_COUPLING_UNIT
+    aliased = CONTACT_COUPLING_UNIT_ALIASES.get(cleaned.lower(), cleaned)
+    if aliased in VALID_CONTACT_COUPLING_UNITS:
+        return aliased
+    if strict:
+        raise ValueError(f"Unknown contact coupling unit: {value!r}.")
+    return DEFAULT_CONTACT_COUPLING_UNIT
+
+
 #: Valid range bounds for :class:`MagneticFieldRow` contact-shell settings.
 MAX_CONTACT_NEIGHBOURS = 64
 MIN_CONTACT_RADIUS_ANG = 0.1

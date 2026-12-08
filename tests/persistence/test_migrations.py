@@ -1520,6 +1520,7 @@ def test_schema_10_to_11_preserves_empty_workspace_model_simple_plate_page_sampl
                 # Explicit empty built model must NOT inherit page_model.
                 "magnetic_structure": {"schema_version": 2, "components": []},
                 "form": {
+                    # Simple plate radio emits "infinite_plate" too and must ignore stale demag_sample.
                     "demag_shape": "infinite_plate",
                     "demag_sample": {
                         "shape": "infinite_plate",
@@ -1537,6 +1538,13 @@ def test_schema_10_to_11_preserves_empty_workspace_model_simple_plate_page_sampl
                 "id": "ws-inherit",
                 "title": "Inherited model",
                 "form": {
+                    # Only demag_shape == "advanced" preserves oriented infinite_plate settings.
+                    "demag_shape": "advanced",
+                    "demag_sample": {
+                        "shape": "infinite_plate",
+                        "plate_normal_axis": "a",
+                        "normal_hkl": [1, 0, 0],
+                    },
                     "selected_muon_site": {
                         "source": "custom",
                         "label": "Inherit site",
@@ -1560,16 +1568,22 @@ def test_schema_10_to_11_preserves_empty_workspace_model_simple_plate_page_sampl
     rows_by_legacy = {row["legacy_owner"]: row for row in entities["magnetic_field_rows"]}
     samples_by_id = {sample["id"]: sample for sample in entities["magnetic_samples"]}
 
-    # Simple "plate" became default c-normal infinite_plate; oriented "infinite_plate" kept axis "a".
+    # Both "plate" and "infinite_plate" simple radios become default c-normal infinite_plate;
+    # "advanced" preserves custom axis "a" and normal_hkl.
     page_sample = samples_by_id[rows_by_legacy["magnetic_fields"]["sample_id"]]["sample"]
-    ws_sample = samples_by_id[rows_by_legacy["ws-cleared"]["sample_id"]]["sample"]
+    ws_simple_sample = samples_by_id[rows_by_legacy["ws-cleared"]["sample_id"]]["sample"]
+    ws_adv_sample = samples_by_id[rows_by_legacy["ws-inherit"]["sample_id"]]["sample"]
     assert page_sample["shape"] == "infinite_plate"
     assert page_sample["plate_normal_axis"] == "c"
     assert page_sample["rotation"] is None
     assert page_sample["normal_hkl"] is None
-    assert ws_sample["shape"] == "infinite_plate"
-    assert ws_sample["plate_normal_axis"] == "a"
-    assert ws_sample["normal_hkl"] == [1, 0, 0]
+    assert ws_simple_sample == page_sample
+    assert (
+        rows_by_legacy["ws-cleared"]["sample_id"] == rows_by_legacy["magnetic_fields"]["sample_id"]
+    )
+    assert ws_adv_sample["shape"] == "infinite_plate"
+    assert ws_adv_sample["plate_normal_axis"] == "a"
+    assert ws_adv_sample["normal_hkl"] == [1, 0, 0]
 
     # Cleared workspace model stays unassigned (None); absent workspace model inherits page model.
     assert rows_by_legacy["ws-cleared"]["magnetic_structure_id"] is None
@@ -1632,3 +1646,69 @@ def test_schema_10_to_11_migrates_page_sample_without_row_and_page_results_witho
     assert entities_b["results"][1]["data"]["owner"] == expected_owner
     assert ("results", field_id) in changed_b
     assert ("results", pol_id) in changed_b
+
+
+def test_schema_10_to_11_preserves_page_effective_spin_model_precedence_and_handles_overflow() -> (
+    None
+):
+    host_id = "11111111-1111-4111-8111-111111111111"
+
+    # Case A: explicit empty manifest spin record beside a built host.properties["magnetic_structure"]
+    # means zero spins for the page row (do NOT assign the built model!), while still keeping the
+    # built model in SavedMagneticStructure.
+    manifest_a: dict[str, object] = {
+        "schema_version": 10,
+        "host_structure_id": host_id,
+        "magnetic_structure": {"moments": []},
+    }
+    entities_a: dict[str, list[dict[str, object]]] = {
+        "structures": [
+            {
+                "id": host_id,
+                "label": "FeO",
+                "properties": {"magnetic_structure": _built_model_payload(2.0)},
+            }
+        ],
+    }
+    ui_state_a: dict[str, object] = {
+        "magnetic_field_form": {
+            "contact_nnn": 1e400,
+            "selected_muon_site": {
+                "source": "custom",
+                "label": "Zero-spin page",
+                "fractional_position": [0.5, 0.0, 0.0],
+            },
+        }
+    }
+    migrate_project_payloads(manifest_a, entities_a, ui_state_a)
+    assert len(entities_a["magnetic_structures"]) == 1
+    (page_row_a,) = entities_a["magnetic_field_rows"]
+    assert page_row_a["magnetic_structure_id"] is None
+    assert page_row_a["contact_nnn"] is None
+
+    # Case B: host has only atomic_spins (no magnetic_structure on manifest or host) ->
+    # page row receives a host-spins model record.
+    manifest_b: dict[str, object] = {"schema_version": 10, "host_structure_id": host_id}
+    entities_b: dict[str, list[dict[str, object]]] = {
+        "structures": [
+            {
+                "id": host_id,
+                "label": "CoO",
+                "properties": {"atomic_spins": [2.0, 0.0]},
+            }
+        ],
+    }
+    ui_state_b: dict[str, object] = {
+        "magnetic_field_form": {
+            "selected_muon_site": {
+                "source": "custom",
+                "label": "Host-spins page",
+                "fractional_position": [0.5, 0.0, 0.0],
+            },
+        }
+    }
+    migrate_project_payloads(manifest_b, entities_b, ui_state_b)
+    assert len(entities_b["magnetic_structures"]) == 1
+    assert entities_b["magnetic_structures"][0]["model"]["source"] == "host_spins"
+    (page_row_b,) = entities_b["magnetic_field_rows"]
+    assert page_row_b["magnetic_structure_id"] == entities_b["magnetic_structures"][0]["id"]

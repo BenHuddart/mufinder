@@ -2556,15 +2556,26 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
         for entry in _downstream_uses(document)
     ]
     uses_by_record_id: dict[UUID, list[SiteUse]] = {}
+    seen_magnetic_by_record: dict[UUID, set[str]] = {}
+
+    def _append_browser_use(record_id: UUID, entry: _DownstreamUse) -> None:
+        if entry.use.kind is SiteUseKind.MAGNETIC_FIELDS:
+            dedup_key = entry.dedup_owner or entry.use.owner
+            seen = seen_magnetic_by_record.setdefault(record_id, set())
+            if dedup_key in seen:
+                return
+            seen.add(dedup_key)
+        uses_by_record_id.setdefault(record_id, []).append(entry.use)
+
     for entry in uses:
         if entry.uep_position is not None:
             target = _resolve_uep_use_record(document, entry, records)
             if target is not None:
-                uses_by_record_id.setdefault(target.id, []).append(entry.use)
+                _append_browser_use(target.id, entry)
             continue
         for record in records:
             if _use_matches_record(document, record, entry):
-                uses_by_record_id.setdefault(record.id, []).append(entry.use)
+                _append_browser_use(record.id, entry)
     rows: list[SiteBrowserRow] = []
     # Each workspace's clusters by index, read once however many of its sites are listed.
     clusters_by_workspace: dict[UUID, dict[int, Mapping[str, object]] | None] = {}

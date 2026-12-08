@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import fields, is_dataclass
 from datetime import datetime
 from enum import Enum
+import math
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -93,9 +94,11 @@ def uuid_list(value: object) -> list[UUID]:
 def int_or_none(value: object) -> int | None:
     """Return ``int(value)``, or ``None`` when ``value`` does not convert."""
 
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
     try:
         return int(value)  # type: ignore[call-overload]
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

@@ -29,7 +29,6 @@ from uuid import UUID, uuid4, uuid5
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import (
     CONTACT_RADIUS_DECIMALS,
-    DEFAULT_CONTACT_COUPLING_UNIT,
     MAGNETIC_FIELD_ROW_OWNER_PREFIX,
     MAX_CONTACT_NEIGHBOURS,
     MAX_CONTACT_RADIUS_ANG,
@@ -37,8 +36,8 @@ from mufinder.domain.models import (
     PROJECT_SCHEMA_VERSION,
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
-    VALID_CONTACT_COUPLING_UNITS,
     as_aware_utc,
+    canonical_contact_coupling_unit,
 )
 from mufinder.persistence.codec import (
     float_triplet_or_none,
@@ -1223,9 +1222,15 @@ def _finite_float(value: object) -> float | None:
     return parsed if math.isfinite(parsed) else None
 
 
+def _is_built_model_payload(payload: object) -> bool:
+    return isinstance(payload, dict) and isinstance(payload.get("components"), list)
+
+
 def _nonempty_magnetic_structure(payload: object) -> bool:
     if not isinstance(payload, dict) or not payload:
         return False
+    if payload.get("source") == "host_spins":
+        return True
     components = payload.get("components")
     if isinstance(components, list):
         return len(components) > 0
@@ -1239,6 +1244,25 @@ def _nonempty_magnetic_structure(payload: object) -> bool:
                 return True
     prop = _finite_triplet(payload.get("propagation_vector"))
     return prop is not None and any(abs(component) > 1e-12 for component in prop)
+
+
+def _host_scalar_spins_payload(properties: Mapping[str, Any]) -> dict[str, Any] | None:
+    raw_spins = properties.get("atomic_spins", properties.get("initial_magnetic_moments"))
+    if not isinstance(raw_spins, list):
+        return None
+    has_nonzero = any(
+        (val := _finite_float(item)) is not None and abs(val) > 1e-12 for item in raw_spins
+    )
+    if not has_nonzero:
+        return None
+    payload: dict[str, Any] = {"source": "host_spins"}
+    if "atomic_spins" in properties:
+        payload["atomic_spins"] = copy.deepcopy(properties["atomic_spins"])
+    else:
+        payload["initial_magnetic_moments"] = copy.deepcopy(properties["initial_magnetic_moments"])
+    if "propagation_vector" in properties:
+        payload["propagation_vector"] = copy.deepcopy(properties["propagation_vector"])
+    return payload
 
 
 def _magnetic_structure_source_stem(payload: Mapping[str, Any]) -> str:
@@ -1270,25 +1294,33 @@ def _normalize_legacy_sample_payload(form: Mapping[str, Any]) -> tuple[str, dict
     raw_shape = str(form.get("demag_shape", "")).strip().lower()
     if raw_shape in {"", "none", "no_demag", "off"}:
         return None
-    shape = "infinite_plate" if raw_shape == "plate" else raw_shape
+    raw_sample = form.get("demag_sample")
+    sample_dict = raw_sample if isinstance(raw_sample, dict) else {}
+    if raw_shape in {"plate", "infinite_plate"}:
+        # Both "plate" and "infinite_plate" were emitted by the simple c-normal plate radio
+        # in schema 10 (with demag_sample ignored), so ignore stale advanced demag_sample fields.
+        payload = copy.deepcopy(_SAMPLE_DEFAULT_PAYLOAD)
+        payload["shape"] = "infinite_plate"
+        return _SAMPLE_SHAPE_NAMES["infinite_plate"], payload
+    if raw_shape == "sphere":
+        payload = copy.deepcopy(_SAMPLE_DEFAULT_PAYLOAD)
+        payload["shape"] = "sphere"
+        return _SAMPLE_SHAPE_NAMES["sphere"], payload
+    if raw_shape == "advanced":
+        advanced_shape = str(sample_dict.get("shape", "")).strip().lower()
+        shape = "infinite_plate" if advanced_shape == "plate" else advanced_shape
+    else:
+        shape = raw_shape
     friendly = _SAMPLE_SHAPE_NAMES.get(shape)
     if friendly is None:
         return None
-    raw_sample = form.get("demag_sample")
-    sample_dict = raw_sample if isinstance(raw_sample, dict) else {}
     payload = copy.deepcopy(_SAMPLE_DEFAULT_PAYLOAD)
     payload["shape"] = shape
-    if raw_shape == "infinite_plate":
-        sample_shape = str(sample_dict.get("shape", "")).strip().lower()
-        if sample_shape in {"infinite_plate", "plate"}:
-            for key in ("plate_normal_axis", "rotation", "normal_hkl", "in_plane_uvw"):
-                if key in sample_dict:
-                    payload[key] = copy.deepcopy(sample_dict[key])
-        elif isinstance(sample_dict.get("plate_normal_axis"), str):
-            axis = sample_dict["plate_normal_axis"].strip()
-            if axis:
-                payload["plate_normal_axis"] = axis
-    elif shape not in {"sphere", "infinite_plate"}:
+    if shape == "infinite_plate":
+        for key in ("plate_normal_axis", "rotation", "normal_hkl", "in_plane_uvw"):
+            if key in sample_dict:
+                payload[key] = copy.deepcopy(sample_dict[key])
+    elif shape != "sphere":
         for key in _SAMPLE_KNOWN_KEYS:
             if key != "shape" and key in sample_dict:
                 payload[key] = copy.deepcopy(sample_dict[key])
@@ -1499,13 +1531,15 @@ def _magnetic_fields_become_durable_entities(
         changed.add(("magnetic_structures", entity_id))
         return entity_id
 
-    page_struct_id: str | None = None
+    manifest_struct_id: str | None = None
     manifest_ms = manifest.get("magnetic_structure")
     if _nonempty_magnetic_structure(manifest_ms):
         assert isinstance(manifest_ms, dict)
         preferred = _magnetic_structure_source_stem(manifest_ms) or "Magnetic structure"
-        page_struct_id = _ensure_magnetic_structure(active_host_id, manifest_ms, preferred)
+        manifest_struct_id = _ensure_magnetic_structure(active_host_id, manifest_ms, preferred)
 
+    host_prop_struct_ids: dict[str, str] = {}
+    active_host_props: dict[str, Any] = {}
     for structure in entities.get("structures", []):
         if not isinstance(structure, dict):
             continue
@@ -1514,6 +1548,8 @@ def _magnetic_fields_become_durable_entities(
             continue
         sid_str = str(sid)
         props = structure.get("properties")
+        if sid_str == active_host_id and isinstance(props, dict):
+            active_host_props = props
         raw_ms = props.get("magnetic_structure") if isinstance(props, dict) else None
         if not _nonempty_magnetic_structure(raw_ms):
             continue
@@ -1526,8 +1562,8 @@ def _magnetic_fields_become_durable_entities(
         else:
             preferred = f"{structure_labels[sid_str]} magnetic structure"
         ensured_id = _ensure_magnetic_structure(sid_str, raw_ms, preferred)
-        if sid_str == active_host_id and page_struct_id is None:
-            page_struct_id = ensured_id
+        if ensured_id is not None:
+            host_prop_struct_ids[sid_str] = ensured_id
 
     # --- 2. Deduplicate SavedSample entities ---------------------------------
     existing_samples = entities.get("magnetic_samples", [])
@@ -1642,10 +1678,7 @@ def _magnetic_fields_become_durable_entities(
 
         raw_coupling = _finite_float(form.get("hyperfine_coupling"))
         coupling = 0.0 if raw_coupling is None else raw_coupling
-        raw_unit = str(form.get("hyperfine_coupling_unit", "")).strip()
-        unit = (
-            raw_unit if raw_unit in VALID_CONTACT_COUPLING_UNITS else DEFAULT_CONTACT_COUPLING_UNIT
-        )
+        unit = canonical_contact_coupling_unit(form.get("hyperfine_coupling_unit"), strict=False)
         raw_equiv = form.get("include_equivalent_sites")
         include_equivalent_sites = raw_equiv if isinstance(raw_equiv, bool) else True
         use_measured = form.get("use_measured_magnetization") is True
@@ -1691,6 +1724,54 @@ def _magnetic_fields_become_durable_entities(
     page_form = state.get(_MAGNETIC_FIELD_FORM_KEY)
     has_page_form = isinstance(page_form, dict)
     page_form_map: Mapping[str, Any] = page_form if has_page_form else {}
+    raw_workspaces = state.get(_MAGNETIC_FIELD_WORKSPACES_KEY)
+    has_workspaces = isinstance(raw_workspaces, list) and any(
+        isinstance(ws, dict) and str(ws.get("id", "")).strip() for ws in raw_workspaces
+    )
+    has_page_results = _MAGNETIC_FIELD_PAGE_OWNER in owned_result_owners
+
+    # Resolve the page's effective magnetic structure using exact legacy magnetic_model_for_host
+    # precedence, independently of collecting saved structures above.
+    page_struct_id: str | None = None
+    active_host_ms = active_host_props.get("magnetic_structure") if active_host_props else None
+
+    def _ensure_host_scalar_spins() -> str | None:
+        if not (has_page_form or has_page_results or has_workspaces):
+            return None
+        spin_payload = _host_scalar_spins_payload(active_host_props)
+        if spin_payload is None:
+            return None
+        host_label = structure_labels.get(active_host_id or "", "")
+        preferred = f"{host_label} spins" if host_label else "Host spins"
+        return _ensure_magnetic_structure(active_host_id, spin_payload, preferred)
+
+    if isinstance(manifest_ms, dict):
+        if _is_built_model_payload(manifest_ms):
+            page_struct_id = manifest_struct_id
+        elif _nonempty_magnetic_structure(manifest_ms):
+            page_struct_id = manifest_struct_id
+        else:
+            # Explicit non-built empty spin record (e.g. {"moments": []}) overrides any built
+            # host.properties["magnetic_structure"]: legacy falls back only to host spin records.
+            if (
+                active_host_id is not None
+                and isinstance(active_host_ms, dict)
+                and not _is_built_model_payload(active_host_ms)
+                and _nonempty_magnetic_structure(active_host_ms)
+            ):
+                page_struct_id = host_prop_struct_ids.get(active_host_id)
+            else:
+                page_struct_id = _ensure_host_scalar_spins()
+    else:
+        if _is_built_model_payload(active_host_ms):
+            page_struct_id = (
+                host_prop_struct_ids.get(active_host_id) if active_host_id is not None else None
+            )
+        elif active_host_id is not None and _nonempty_magnetic_structure(active_host_ms):
+            page_struct_id = host_prop_struct_ids.get(active_host_id)
+        else:
+            page_struct_id = _ensure_host_scalar_spins()
+
     if has_page_form:
         # Migrate configured page sample independently of whether a calculation row is needed.
         _ensure_sample(active_host_id, page_form_map)
@@ -1700,8 +1781,7 @@ def _magnetic_fields_become_durable_entities(
             isinstance(raw_site, Mapping)
             and _finite_triplet(raw_site.get("fractional_position")) is not None
         )
-        has_results = _MAGNETIC_FIELD_PAGE_OWNER in owned_result_owners
-        if has_site or has_results or (has_page_form and page_struct_id is not None):
+        if has_site or has_page_results or (has_page_form and page_struct_id is not None):
             site_label = (
                 str(raw_site.get("label", "")).strip() if isinstance(raw_site, Mapping) else ""
             )
@@ -1712,7 +1792,6 @@ def _magnetic_fields_become_durable_entities(
                 magnetic_structure_id=page_struct_id,
             )
 
-    raw_workspaces = state.get(_MAGNETIC_FIELD_WORKSPACES_KEY)
     if isinstance(raw_workspaces, list):
         for workspace in raw_workspaces:
             if not isinstance(workspace, dict):

@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 import copy
 from dataclasses import dataclass
+from uuid import UUID
 
 import numpy as np
 
@@ -192,6 +193,9 @@ class MagneticFieldCalculationRequest:
     distorted_structure: Structure | None
     site_count: int | None
     input_fingerprint: str | None = None
+    site_source: str | None = None
+    uses_image_plate: bool | None = None
+    source_job_id: UUID | None = None
 
 
 @dataclass(frozen=True)

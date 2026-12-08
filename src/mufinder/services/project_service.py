@@ -819,6 +819,9 @@ class ProjectService:
                 finalized = set()
                 document.project.schema_version = min(document.project.schema_version, 10)
                 manifest["schema_version"] = document.project.schema_version
+                # Keep atomic migration journaling active so any already-migrated rows
+                # and re-owned results can never be partially committed on save.
+                needs_migration_journal = True
                 magnetic_finalization_warning = (
                     "Could not finish upgrading Magnetic Fields records to schema 11; "
                     f"keeping schema version {document.project.schema_version} so upgrade can retry ({exc})."

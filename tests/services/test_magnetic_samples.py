@@ -192,3 +192,36 @@ def test_sample_shape_is_canonicalized_lowercase_and_failed_update_does_not_rena
         )
     assert from_obj.name == "Mixed case obj"
     assert from_obj.sample == original_sample
+
+
+@pytest.mark.parametrize(
+    "bad_payload",
+    [
+        {"shape": "ellipsoid", "semi_axes": [2.0, 1.0]},
+        {"shape": "rectangular_prism", "prism_lengths": [1.0, "bad", 2.0]},
+        {
+            "shape": "ellipsoid",
+            "semi_axes": [2.0, 1.0, 0.5],
+            "rotation": [[2.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+        {
+            "shape": "ellipsoid",
+            "semi_axes": [2.0, 1.0, 0.5],
+            "rotation": [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        },
+        {"shape": "ellipsoid", "semi_axes": [2.0, 1.0, 0.5], "normal_hkl": [0.0, 0.0, 0.0]},
+        {"shape": "ellipsoid", "semi_axes": [2.0, 1.0, 0.5], "in_plane_uvw": [1.0, 0.0]},
+        {"shape": "infinite_plate", "plate_normal_axis": "invalid"},
+        {"shape": "image_plate", "plate_size": [1.0]},
+        {"shape": "image_plate", "plate_thickness": -0.5},
+    ],
+)
+def test_create_sample_rejects_malformed_dimensions_and_orientations_strictly(
+    tmp_path: Path, bad_payload: dict
+) -> None:
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "strict_sample.mufinder", "StrictSample")
+    service.add_structure(doc, coo_structure())
+
+    with pytest.raises(ValueError):
+        create_sample(doc, name="Bad sample", sample=bad_payload)

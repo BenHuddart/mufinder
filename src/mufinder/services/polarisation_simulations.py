@@ -639,6 +639,18 @@ def simulation_source_job_ids(
             continue
         resolved_owner = canonical_magnetic_field_owner(document, source.owner)
         if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            field_record = magnetic_field_result(
+                document, resolved_owner, MAGNETIC_FIELD_RESULT_TYPE
+            )
+            recorded_job_id = (
+                uuid_or_none(field_record.data.get("source_job_id"))
+                if field_record is not None and isinstance(field_record.data, Mapping)
+                else None
+            )
+            if recorded_job_id is not None:
+                if recorded_job_id not in ids:
+                    ids.append(recorded_job_id)
+                continue
             row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
             row = None if row_id is None else document.magnetic_field_rows.get(row_id)
             if row is not None:
@@ -793,7 +805,11 @@ def _source_titles(document: ProjectDocument) -> dict[str, str]:
     """The active host's owners that can hold field results: durable rows, then uncovered legacy forms."""
 
     titles: dict[str, str] = {}
-    covered_legacy: set[str] = set()
+    # Cover legacy aliases across ALL hosts so an inactive host's migrated page/workspace
+    # is never re-added as an uncovered legacy source on the active host.
+    covered_legacy = {
+        row.legacy_owner for row in document.magnetic_field_rows.values() if row.legacy_owner
+    }
     active_host_id = document.project.host_structure_id
     rows = sorted(
         (
@@ -808,8 +824,6 @@ def _source_titles(document: ProjectDocument) -> dict[str, str]:
     for row in rows:
         owner = magnetic_field_row_owner(row.id)
         titles[owner] = row.label.strip() or MAGNETIC_FIELD_PAGE_TITLE
-        if row.legacy_owner:
-            covered_legacy.add(row.legacy_owner)
     if MAGNETIC_FIELD_PAGE_OWNER not in covered_legacy:
         titles[MAGNETIC_FIELD_PAGE_OWNER] = MAGNETIC_FIELD_PAGE_TITLE
     for workspace in magnetic_field_workspaces(document):
