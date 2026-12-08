@@ -278,3 +278,108 @@ def test_wait_for_event_gives_up_at_its_time_limit(qapp, busy_delay_seconds: flo
     assert finished is False
     assert 0.25 <= time.monotonic() - started < 2.0
     assert _busy_dialogs() == []
+
+
+def test_run_blocking_call_confirm_cancel_keeps_waiting_when_declined_and_cancels_when_confirmed(
+    qapp,
+) -> None:
+    from PySide6.QtWidgets import QDialog, QPushButton
+
+    def _start_cancel_poller(title: str, *, click_button: bool = False) -> QTimer:
+        poller = QTimer()
+        poller.setInterval(10)
+
+        def _try_cancel() -> None:
+            for dlg in _busy_dialogs():
+                if dlg.windowTitle() == title:
+                    poller.stop()
+                    if click_button:
+                        btn = dlg.findChild(QPushButton)
+                        assert btn is not None
+                        btn.click()
+                    else:
+                        dlg.cancel()
+                    return
+
+        poller.timeout.connect(_try_cancel)
+        poller.start()
+        return poller
+
+    # 1. Declining confirm_cancel keeps the busy dialog visible/modal and returns the result
+    #    for both Cancel button clicks and programmatic progress.cancel().
+    for label, click_button in (("Confirm keep waiting", True), ("Confirm cancel method", False)):
+        release = threading.Event()
+        prompts: list[tuple[bool, bool]] = []
+
+        def _decline_then_finish(progress, *, _prompts=prompts, _release=release) -> bool:
+            _prompts.append((progress.isVisible(), progress.isModal()))
+            QTimer.singleShot(80, _release.set)
+            return False
+
+        poller = _start_cancel_poller(label, click_button=click_button)
+        try:
+            result = run_blocking_call(
+                None,
+                lambda _release=release: _release.wait(5) and "completed",
+                title=label,
+                description="Calculating…",
+                cancellable=True,
+                busy_delay_seconds=0.05,
+                confirm_cancel=_decline_then_finish,
+            )
+            assert result == "completed"
+            assert prompts == [(True, True)]
+        finally:
+            poller.stop()
+            release.set()
+
+    # 2. If the worker finishes while a modal confirmation dialog is open, it is dismissed automatically.
+    release_fast = threading.Event()
+    dismissed: list[int] = []
+
+    def _modal_confirm_dismissed_by_worker(progress) -> bool:
+        box = QDialog(progress)
+        box.setModal(True)
+        QTimer.singleShot(20, release_fast.set)
+        code = box.exec()
+        dismissed.append(code)
+        return code == int(QDialog.DialogCode.Accepted)
+
+    poller_fast = _start_cancel_poller("Auto dismiss confirm")
+    try:
+        result = run_blocking_call(
+            None,
+            lambda: release_fast.wait(5) and "finished-during-confirm",
+            title="Auto dismiss confirm",
+            description="Calculating…",
+            cancellable=True,
+            busy_delay_seconds=0.05,
+            confirm_cancel=_modal_confirm_dismissed_by_worker,
+        )
+        assert result == "finished-during-confirm"
+        assert dismissed == [int(QDialog.DialogCode.Rejected)]
+    finally:
+        poller_fast.stop()
+        release_fast.set()
+
+    # 3. Confirming cancellation stops the worker and raises BlockingCallCancelled.
+    stop = threading.Event()
+    confirmed: list[int] = []
+    poller_cancel = _start_cancel_poller("Confirm abort")
+    try:
+        with pytest.raises(BlockingCallCancelled):
+            run_blocking_call(
+                None,
+                lambda: stop.wait(5),
+                title="Confirm abort",
+                description="Calculating…",
+                cancellable=True,
+                cancel_event=stop,
+                busy_delay_seconds=0.05,
+                confirm_cancel=lambda _parent: confirmed.append(1) or True,
+            )
+        assert confirmed == [1]
+        assert stop.is_set()
+    finally:
+        poller_cancel.stop()
+        stop.set()

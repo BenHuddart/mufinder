@@ -1,4 +1,4 @@
-"""Magnetic Structure Builder dialog."""
+"""Magnetic Structure Builder panel and dialog."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from dataclasses import replace
 from html import escape
 
 import numpy as np
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt
+from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -47,6 +47,7 @@ from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     current_palette,
+    form_spacing,
     magnetic_structure_builder_stylesheet,
     style_hint_text,
     style_section_title,
@@ -87,8 +88,10 @@ from mufinder.services.project_document import active_host_structure
 from mufinder.services.project_service import ProjectDocument
 
 
-class MagneticStructureBuilderDialog(StructureViewerDialog):
-    """Dialog for building and previewing a magnetic structure."""
+class MagneticStructureBuilderPanel(QWidget):
+    """Reusable editor panel and 3D spin viewer for a :class:`MagneticStructureModel`."""
+
+    model_changed = Signal()
 
     _COMPONENT_ID_ROLE = int(Qt.ItemDataRole.UserRole) + 1
     _COMPONENT_HEADERS = ("Enabled", "Component", "Type", "Apply to", "q", "Moment")
@@ -97,22 +100,22 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
     _Q_BASIS_VECTOR_COLUMN = 1
     _Q_BASIS_USERS_COLUMN = 2
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        split_orientation: Qt.Orientation = Qt.Orientation.Horizontal,
+        show_checklist: bool = True,
+    ) -> None:
         super().__init__(parent)
 
         self._document: ProjectDocument | None = None
         self._host_structure: Structure | None = None
         self._model = MagneticStructureModel()
-        self._snapped_wavevector_notes: tuple[str, ...] = ()
         self._updating = False
         self._preview_atom_indices = np.empty((0,), dtype=int)
-
-        self.setWindowTitle("Magnetic structure builder")
-        self.resize(clamped_size(self, 1180, 760))
-        self.setMinimumSize(920, 620)
-
-        self._title = QLabel("Magnetic structure builder")
-        style_section_title(self._title)
+        self._split_orientation = split_orientation
+        self._show_checklist = bool(show_checklist)
 
         self._preview_status = QLabel("Preview: -")
         self._classification = QLabel("Structure type: -")
@@ -122,6 +125,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             len(self._COMPONENT_HEADERS),
             delete_callback=self._remove_selected_components,
         )
+        self._component_table.setAccessibleName("Magnetic components")
         self._component_table.setHorizontalHeaderLabels(list(self._COMPONENT_HEADERS))
         self._component_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._component_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
@@ -135,6 +139,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         use_square_top_table_corners(self._component_table)
 
         self._q_basis_table = create_q_basis_table(editable=True)
+        self._q_basis_table.setAccessibleName("Propagation-vector basis")
         self._q_basis_table.itemChanged.connect(self._on_q_basis_item_changed)
         self._q_basis_hint = QLabel(
             "Each component stores its q as a combination of these rows. Double-click a q vector to edit it; "
@@ -191,8 +196,9 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             label.setWordWrap(True)
             self._checklist_labels[key] = label
             checklist_layout.addWidget(label)
+        self._checklist_group.setVisible(self._show_checklist)
 
-        self._viewer = self.hold_viewer(AtomicStructureViewer())
+        self._viewer = AtomicStructureViewer()
         self._viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._viewer.add_control_widget(
             inline_group(
@@ -207,14 +213,19 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
                 )
             )
         )
-        self.setStyleSheet(magnetic_structure_builder_stylesheet())
 
         self._build_layout()
         self._sync_enabled_state()
 
+    def viewer(self) -> AtomicStructureViewer:
+        """Return the embedded 3D spin viewer so an enclosing dialog can shut it down."""
+
+        return self._viewer
+
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.addWidget(self._title)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(form_spacing())
 
         action_row = QHBoxLayout()
         action_row.addWidget(self._add_menu_button)
@@ -228,40 +239,40 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
 
         info_panel = QWidget()
         info_layout = QVBoxLayout(info_panel)
-        info_layout.addWidget(self._checklist_group)
-        info_layout.addWidget(self._preview_status)
-        info_layout.addWidget(self._classification)
+        if self._split_orientation == Qt.Orientation.Vertical:
+            info_layout.setContentsMargins(0, 0, 0, 0)
+            info_layout.setSpacing(form_spacing())
+        if self._show_checklist:
+            info_layout.addWidget(self._checklist_group)
+        if self._split_orientation == Qt.Orientation.Vertical:
+            status_row = QHBoxLayout()
+            status_row.addWidget(self._preview_status, 1)
+            status_row.addWidget(self._classification)
+            info_layout.addLayout(status_row)
+        else:
+            info_layout.addWidget(self._preview_status)
+            info_layout.addWidget(self._classification)
         info_layout.addWidget(self._component_table, 1)
         q_basis_layout = QVBoxLayout(self._q_basis_group)
+        q_basis_layout.setSpacing(form_spacing())
         q_basis_layout.addWidget(self._q_basis_table)
         q_basis_layout.addWidget(self._q_basis_hint)
         info_layout.addWidget(self._q_basis_group)
         info_layout.addWidget(self._q_basis_placeholder)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter = QSplitter(self._split_orientation)
         splitter.addWidget(info_panel)
         splitter.addWidget(self._viewer)
         splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 5)
-        splitter.setStretchFactor(1, 6)
-        splitter.setSizes([620, 560])
+        if self._split_orientation == Qt.Orientation.Vertical:
+            splitter.setStretchFactor(0, 6)
+            splitter.setStretchFactor(1, 5)
+            splitter.setSizes([350, 290])
+        else:
+            splitter.setStretchFactor(0, 5)
+            splitter.setStretchFactor(1, 6)
+            splitter.setSizes([620, 560])
         layout.addWidget(splitter, 1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Close
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use structure")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        # Enter reaches the dialog after a preview-repeat spin box commits its value; it must not
-        # press the default "Use Structure" button and close the builder.
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            return
-        super().keyPressEvent(event)
 
     def set_document(self, document: ProjectDocument | None) -> None:
         self._document = document
@@ -271,7 +282,6 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             None if document is None else document.project.magnetic_structure,
             self._host_structure,
         )
-        self._snapped_wavevector_notes = ()
         self._populate_components()
         self._sync_enabled_state()
         self._refresh_preview()
@@ -287,7 +297,6 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._host_structure = host_structure
         self._preview_atom_indices = np.empty((0,), dtype=int)
         self._model = model if model is not None else MagneticStructureModel()
-        self._snapped_wavevector_notes = ()
         self._populate_components()
         self._sync_enabled_state()
         self._refresh_preview()
@@ -302,16 +311,23 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
     def model(self) -> MagneticStructureModel:
         return self._model
 
-    def accept(self) -> None:
+    def snap_wavevectors(
+        self, *, refresh: bool = True
+    ) -> tuple[MagneticStructureModel, tuple[str, ...]]:
+        """Snap near-rational wavevectors on the current model.
+
+        Pass ``refresh=False`` when the panel is closing immediately (such as
+        ``MagneticStructureBuilderDialog.accept``) to avoid rebuilding tables
+        and re-rendering the 3D viewer right before shutdown.
+        """
+
         snapped_model, notes = snap_model_wavevectors(self._model)
-        self._model = snapped_model
-        self._snapped_wavevector_notes = notes
-        super().accept()
-
-    def snapped_wavevector_notes(self) -> tuple[str, ...]:
-        """Return status notes for wavevector basis rows snapped to exact fractions on accept."""
-
-        return self._snapped_wavevector_notes
+        if notes or snapped_model != self._model:
+            if refresh:
+                self._set_model(snapped_model, emit=False)
+            else:
+                self._model = snapped_model
+        return snapped_model, notes
 
     @staticmethod
     def _repeat_spinbox(axis: str) -> QSpinBox:
@@ -411,6 +427,9 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
                     "Unused: double-click to edit. Adding a component with a new q fills an unused row."
                 )
         self._highlight_selected_q_basis_rows()
+        if self._split_orientation == Qt.Orientation.Vertical:
+            table.resizeRowsToContents()
+            workflow_table_utils.fit_table_height_to_rows(table, minimum_rows=3, maximum_rows=3)
 
     def _refresh_q_basis_panel(self) -> None:
         """Rebuild the q-basis panel after a component change made in place (rename or enable toggle)."""
@@ -455,10 +474,12 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         if self._updating or item.column() != self._Q_BASIS_VECTOR_COLUMN:
             return
         index = item.row()
+        changed = False
         try:
             q_rlu = _parse_q_vector_text(item.text())
             if not np.allclose(q_rlu, self._model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
                 self._model = set_q_basis_vector(self._model, index, q_rlu)
+                changed = True
         except (MagneticStructureError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid propagation vector", str(exc))
         # Update in place: rebuilding the table from inside its own itemChanged signal is unsafe.
@@ -471,6 +492,8 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._component_table.resizeRowsToContents()
         self._updating = False
         self._refresh_preview()
+        if changed:
+            self.model_changed.emit()
 
     def _style_component_row(self, row: int, enabled: bool) -> None:
         """Show the row's enabled state on its checkbox and mute a disabled row's text."""
@@ -548,6 +571,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._refresh_q_basis_panel()
         self._refresh_preview()
         self._sync_enabled_state()
+        self.model_changed.emit()
 
     def _set_component_enabled(self, row: int, component_id: str, enabled: bool) -> None:
         # Restyle the row in place: rebuilding the table from inside its own itemChanged signal is unsafe.
@@ -558,6 +582,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._refresh_q_basis_panel()
         self._refresh_preview()
         self._sync_enabled_state()
+        self.model_changed.emit()
 
     def _on_component_selection_changed(self) -> None:
         self._highlight_selected_q_basis_rows()
@@ -828,7 +853,11 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         table.selectionModel().select(selection, QItemSelectionModel.SelectionFlag.ClearAndSelect)
 
     def _set_model(
-        self, model: MagneticStructureModel, *, selected_ids: Sequence[str] = ()
+        self,
+        model: MagneticStructureModel,
+        *,
+        selected_ids: Sequence[str] = (),
+        emit: bool = True,
     ) -> None:
         self._model = model
         self._populate_components()
@@ -838,6 +867,8 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             self._updating = False
         self._sync_enabled_state()
         self._refresh_preview()
+        if emit:
+            self.model_changed.emit()
 
     def _supercell_repeats(self) -> tuple[int, int, int]:
         return (
@@ -938,6 +969,115 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             self._viewer.set_moment_vectors(None)
             self._preview_status.setText(f"Preview unavailable: {exc}")
             self._classification.setText("Structure type: -")
+
+
+class MagneticStructureBuilderDialog(StructureViewerDialog):
+    """Dialog for building and previewing a magnetic structure."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._snapped_wavevector_notes: tuple[str, ...] = ()
+
+        self.setWindowTitle("Magnetic structure builder")
+        self.resize(clamped_size(self, 1180, 760))
+        self.setMinimumSize(920, 620)
+
+        self._title = QLabel("Magnetic structure builder")
+        style_section_title(self._title)
+
+        self._panel = MagneticStructureBuilderPanel()
+        self._viewer = self.hold_viewer(self._panel.viewer())
+        self._preview_status = self._panel._preview_status
+        self._classification = self._panel._classification
+        self._component_table = self._panel._component_table
+        self._q_basis_table = self._panel._q_basis_table
+        self._q_basis_group = self._panel._q_basis_group
+        self._q_basis_placeholder = self._panel._q_basis_placeholder
+        self._checklist_labels = self._panel._checklist_labels
+        self._add_menu_button = self._panel._add_menu_button
+        self._add_component_action = self._panel._add_component_action
+        self._add_preset_action = self._panel._add_preset_action
+        self._add_texture_action = self._panel._add_texture_action
+        self._build_from_host_action = self._panel._build_from_host_action
+        self._edit_button = self._panel._edit_button
+        self._duplicate_button = self._panel._duplicate_button
+        self._remove_button = self._panel._remove_button
+        self._move_up_button = self._panel._move_up_button
+        self._move_down_button = self._panel._move_down_button
+        self._repeat_a = self._panel._repeat_a
+        self._repeat_b = self._panel._repeat_b
+        self._repeat_c = self._panel._repeat_c
+
+        self.setStyleSheet(magnetic_structure_builder_stylesheet())
+        self._build_layout()
+
+    def _build_layout(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.addWidget(self._title)
+        layout.addWidget(self._panel, 1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Close
+        )
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use structure")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        # Enter reaches the dialog after a preview-repeat spin box commits its value; it must not
+        # press the default "Use Structure" button and close the builder.
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def set_document(self, document: ProjectDocument | None) -> None:
+        self._snapped_wavevector_notes = ()
+        self._panel.set_document(document)
+
+    def set_context(
+        self,
+        host_structure: Structure | None,
+        model: MagneticStructureModel | None,
+        *,
+        selected_indices: tuple[int, ...] = (),
+    ) -> None:
+        self._snapped_wavevector_notes = ()
+        self._panel.set_context(host_structure, model, selected_indices=selected_indices)
+
+    def model(self) -> MagneticStructureModel:
+        return self._panel.model()
+
+    def accept(self) -> None:
+        _snapped_model, notes = self._panel.snap_wavevectors(refresh=False)
+        self._snapped_wavevector_notes = notes
+        super().accept()
+
+    def snapped_wavevector_notes(self) -> tuple[str, ...]:
+        """Return status notes for wavevector basis rows snapped to exact fractions on accept."""
+
+        return self._snapped_wavevector_notes
+
+    def _set_model(
+        self, model: MagneticStructureModel, *, selected_ids: Sequence[str] = ()
+    ) -> None:
+        self._panel._set_model(model, selected_ids=selected_ids, emit=False)
+
+    def _selected_component_ids(self) -> tuple[str, ...]:
+        return self._panel._selected_component_ids()
+
+    def _add_component(self) -> None:
+        self._panel._add_component()
+
+    def _add_texture(self) -> None:
+        self._panel._add_texture()
+
+    def _edit_selected_component(self) -> None:
+        self._panel._edit_selected_component()
+
+    def _build_from_host_spins(self) -> None:
+        self._panel._build_from_host_spins()
 
 
 def _with_kept_atom_phases(

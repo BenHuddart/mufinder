@@ -164,3 +164,50 @@ def collinear_waves_model(*q_vectors: tuple[float, float, float]) -> MagneticStr
             for index in range(len(q_vectors))
         ),
     )
+
+
+def make_fake_sample_preview_canvas_class():
+    """Return a lightweight ``QWidget`` test double for ``_DemagnetizingPyVistaCanvas``."""
+
+    from PySide6.QtWidgets import QWidget
+
+    class FakeSamplePreviewCanvas(QWidget):
+        def __init__(self, parent=None) -> None:
+            super().__init__(parent)
+            self.samples: list[tuple[DemagnetizingSample, object]] = []
+            self.shutdown_count = 0
+
+        def set_sample(self, sample: DemagnetizingSample, lattice_vectors=None) -> None:
+            self.samples.append((sample, lattice_vectors))
+
+        def shutdown(self) -> None:
+            self.shutdown_count += 1
+
+    return FakeSamplePreviewCanvas
+
+
+_FAKE_SAMPLE_PREVIEW_CANVAS_CLASS = None
+
+
+def fake_sample_preview_canvas_class():
+    """Return the shared fake sample preview canvas class (imported lazily for non-Qt tests)."""
+
+    global _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS
+    if _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS is None:
+        _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS = make_fake_sample_preview_canvas_class()
+    return _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS
+
+
+def feo_host_project(tmp_path, name: str = "FeOProject", *, with_spins: bool = True):
+    """Create a project with the shared FeO (or spin-free Si) host set as active."""
+
+    from mufinder.services.project_service import ProjectService
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.structures import si_pair_host
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"{name.lower()}.mufinder", name)
+    host = feo_host_structure() if with_spins else si_pair_host(label="Si")
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    return service, doc, host

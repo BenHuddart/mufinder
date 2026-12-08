@@ -383,6 +383,35 @@ def _structure_builder(ctx):
     return _magnetic_structure_builder(ctx.tmp)
 
 
+def _magnetic_structure_manager(ctx):
+    from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import feo_host_project, two_row_helix_model
+
+    _service, doc, host = feo_host_project(ctx.tmp, "MagManagerKB")
+    create_magnetic_structure(doc, name="Helix", model=two_row_helix_model())
+    return MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=True)
+
+
+def _sample_editor(ctx):
+    import mufinder.app.demagnetizing_dialogs as demag_mod
+    from mufinder.app.sample_editor_dialog import SampleEditorDialog
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.services.magnetic_samples import create_sample
+    from tests.support.magnetic_fields import fake_sample_preview_canvas_class, feo_host_project
+
+    ctx.monkeypatch.setattr(
+        demag_mod, "_DemagnetizingPyVistaCanvas", fake_sample_preview_canvas_class()
+    )
+    _service, doc, host = feo_host_project(ctx.tmp, "SampleEditorKB")
+    create_sample(
+        doc,
+        name="Ellipsoid",
+        sample=DemagnetizingSample(shape="ellipsoid", semi_axes=(2.0, 1.0, 1.0)),
+    )
+    return SampleEditorDialog(document=doc, source_structure=host, select_mode=True)
+
+
 def _sample_photo(ctx):
     from mufinder.app.sample_photo_dialog import SamplePhotoDialog
     from tests.app.test_sample_photo_dialog import _plate_photo
@@ -616,6 +645,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MagneticFieldDistributionDialog": _field_distribution,
     "MagneticPresetDialog": _magnetic_preset,
     "MagneticStructureBuilderDialog": _structure_builder,
+    "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,
@@ -634,6 +664,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "RelaxationAnalysisJobDialog": _relaxation_analysis_job,
     "RelaxationClusteringDialog": _relaxation_clustering,
     "RelaxationImportDialog": _relaxation_import,
+    "SampleEditorDialog": _sample_editor,
     "SamplePhotoDialog": _sample_photo,
     "StructureViewerDialog": _structure_viewer,
     "SupercellEditorDialog": _supercell_editor,
