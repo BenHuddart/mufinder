@@ -174,10 +174,6 @@ def _page(view_name: str) -> Callable[[MainWindow], QWidget]:
 
 
 #: Why a clause does not apply, shared by the tables it holds for.
-NO_REMOVAL = (
-    "A row with a job stays; only a chosen site that has not run is removed, which the "
-    "page's widget tests cover."
-)
 NO_FILE_QUESTION = "Dismiss leaves the job and its folder in the project; there is nothing to ask."
 SOURCE_CONFIGURE_ONLY = "It has no per-row Configure; Configure acts on the selection."
 NO_RUN_BUTTONS = "It has no run buttons; its run entry is the row's Resubmit…."
@@ -194,19 +190,6 @@ DASHBOARD_RUNNING = "Delete on a running job cancels it and keeps its record."
 
 _SWEEP_NOT_APPLICABLE: dict[str, str] = {"accessible_names": CENSUS}
 _ROW_NOT_APPLICABLE: dict[str, str] = {"accessible_names": CENSUS}
-_SOURCE_NOT_REMOVABLE: dict[str, str] = {
-    "completed_row_dialog_read_only": COMPLETED_ROW_EDITS,
-    "removal_asks_first": NO_REMOVAL,
-    "file_question_cancel_changes_nothing": NO_REMOVAL,
-    "running_job_cancelled_before_record_goes": NO_REMOVAL,
-    "every_question_before_any_change": NO_REMOVAL,
-    "status_counts_rows_removed": NO_REMOVAL,
-    "status_uses_word_of_button": NO_REMOVAL,
-    "focus_on_table_after_removal": NO_REMOVAL,
-    "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
-    "blank_row_controls_named": NO_FREE_TEXT_ROW,
-    "accessible_names": CENSUS,
-}
 
 JOB_TABLES: dict[str, JobTable] = {
     table.name: table
@@ -300,10 +283,12 @@ JOB_TABLES: dict[str, JobTable] = {
             view=_page("_quantum_corrections_view"),
             table=_private("_quantum_corrections_view", "_sources_table"),
             add_rows=_choose_sites("_quantum_corrections_controller"),
-            fixed_rows=2,
+            count_label=_private("_quantum_corrections_view", "_selection_count_label"),
             not_applicable={
-                **_SOURCE_NOT_REMOVABLE,
-                "row_configure_opens_that_row": SOURCE_CONFIGURE_ONLY,
+                "completed_row_dialog_read_only": COMPLETED_ROW_EDITS,
+                "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
+                "blank_row_controls_named": NO_FREE_TEXT_ROW,
+                "accessible_names": CENSUS,
             },
         ),
         JobTable(
@@ -478,7 +463,7 @@ def open_job_table(
     document, _definition, _source, _root = seed_energy_barriers_document(
         service, tmp_path, paths=3
     )
-    if entry.name == "hyperfine_coupling":
+    if entry.name in {"hyperfine_coupling", "quantum_corrections"}:
         # Three-row removal clauses (e.g. every_question_before_any_change) need a third relaxed site.
         host = document.structures[document.project.host_structure_id]
         site_c = add_relaxed_muon_site(document, label="siteC", species=("Si", "Si", "H:mu"))

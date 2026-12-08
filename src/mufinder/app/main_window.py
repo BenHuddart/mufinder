@@ -782,9 +782,7 @@ class MainWindow(QMainWindow):
         self._quantum_corrections_view.add_sites_requested.connect(
             self._quantum_corrections_controller.add_sites
         )
-        self._quantum_corrections_view.remove_requested.connect(
-            self._quantum_corrections_controller.remove_sources
-        )
+        self._quantum_corrections_view.set_row_remover(self._quantum_corrections_controller)
         self._connect_workflow_row_actions(
             self._quantum_corrections_view, self._quantum_corrections_controller
         )
@@ -793,9 +791,6 @@ class MainWindow(QMainWindow):
         )
         self._quantum_corrections_view.analysis_requested.connect(
             self._quantum_corrections_controller.open_analysis
-        )
-        self._quantum_corrections_view.open_energy_barriers_requested.connect(
-            lambda: self._set_active_route("energy_barriers")
         )
         self._energy_barriers_view: EnergyBarriersWidget | None = None
         # Energy-barriers (NEB) controller. Its view is created lazily (only when

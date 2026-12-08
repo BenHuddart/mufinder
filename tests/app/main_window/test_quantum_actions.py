@@ -310,8 +310,11 @@ def test_a_result_whose_site_is_gone_still_opens_its_analysis(
     view = window._quantum_corrections_view
 
     assert view._sources_table.rowCount() == 1
-    assert view._sources_table.item(0, 0).text() == ("quantum_phonon_siteA (no eligible site)")
-    assert view._sources_table.item(0, 3).text() == "0.500"
+    assert view._sources_table.item(0, 0).text() == "siteA"
+    assert view._sources_table.item(0, 1).text() == "positive muon"
+    assert view._sources_table.item(0, 4).text() == "0.500"
+    assert view._source_rows[0].key == f"result:{result.id}"
+    assert view._source_rows[0].read_only is True
     view._sources_table.selectRow(0)
     view._open_analysis_button.click()
 
@@ -397,17 +400,6 @@ def test_a_refused_phonon_file_leaves_no_analysis_window_behind(
     assert refusal in warnings[0][1]
     assert window.findChildren(QuantumPhononAnalysisDialog) == []
     assert window._quantum_corrections_controller.analysis_dialog(result.id) is None
-
-
-def test_next_step_goes_to_energy_barriers(main_window, tmp_path: Path) -> None:
-    window = main_window
-    _completed_quantum_row(window, tmp_path)
-    view = window._quantum_corrections_view
-    assert not view._next_button.isHidden()
-
-    view._next_button.click()
-
-    assert window._main_stack.currentWidget() is window._energy_barriers_view
 
 
 def test_page_fits_the_default_window_width(main_window, tmp_path: Path) -> None:
@@ -621,8 +613,7 @@ def test_a_confirmed_change_then_a_cancelled_submission_keeps_the_result_and_fil
     _edit_completed_row(window, candidate, monkeypatch)
     assert [prompt["title"] for prompt in confirmed_destructive_actions] == ["Change parameters"]
     assert _row(window, candidate.key).status == "edited"
-    # The edited row still holds its completed result.
-    assert window._quantum_corrections_view._run_status_label.text() == "1 of 1 completed"
+    assert _row(window, candidate.key).zpe == "0.250"
     submitted = fake_local_submission(window, monkeypatch, accept=False)
 
     window._quantum_corrections_view.submit_local_requested.emit([candidate.key])
@@ -740,3 +731,62 @@ def test_closing_main_window_closes_open_quantum_phonon_analysis_dialog(
     assert controller.analysis_dialog(result.id) is None
     assert closed_events == [True]
     assert not shiboken6.isValid(dialog) or not dialog.isVisible()
+
+
+def test_removing_completed_phonon_row_deletes_job_and_closes_open_analysis_dialog(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    doc, candidate, phonon, result, directory = _completed_phonon_run(window, tmp_path)
+    controller = window._quantum_corrections_controller
+    view = window._quantum_corrections_view
+    monkeypatch.setattr(quantum_controller_module, "QuantumPhononAnalysisDialog", _ShownDialog)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "delete")
+
+    controller.open_analysis(str(result.id))
+    dialog = controller.analysis_dialog(result.id)
+    assert dialog is not None and dialog.isVisible()
+
+    view._sources_table.cellWidget(0, view._SOURCE_REMOVE_COLUMN).click()
+
+    assert len(confirmed_destructive_actions) == 1
+    assert view._sources_table.rowCount() == 0
+    assert phonon.id not in doc.jobs
+    assert result.id not in doc.results
+    assert not directory.exists()
+    assert controller.analysis_dialog(result.id) is None
+    assert not dialog.isVisible()
+    window.close()
+
+
+def test_removing_orphan_phonon_row_deletes_job_and_closes_open_analysis_dialog(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, confirmed_destructive_actions
+) -> None:
+    window = main_window
+    doc, _candidate, phonon, result, directory = _completed_phonon_run(window, tmp_path)
+    controller = window._quantum_corrections_controller
+    view = window._quantum_corrections_view
+    for site in doc.sites.values():
+        site.clear_relaxation()
+    controller.refresh_view()
+    assert len(view._source_rows) == 1
+    assert view._source_rows[0].key == f"result:{result.id}"
+    assert view._source_rows[0].read_only is True
+
+    monkeypatch.setattr(quantum_controller_module, "QuantumPhononAnalysisDialog", _ShownDialog)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "delete")
+
+    controller.open_analysis(str(result.id))
+    dialog = controller.analysis_dialog(result.id)
+    assert dialog is not None and dialog.isVisible()
+
+    view._sources_table.cellWidget(0, view._SOURCE_REMOVE_COLUMN).click()
+
+    assert len(confirmed_destructive_actions) == 1
+    assert view._sources_table.rowCount() == 0
+    assert phonon.id not in doc.jobs
+    assert result.id not in doc.results
+    assert not directory.exists()
+    assert controller.analysis_dialog(result.id) is None
+    assert not dialog.isVisible()
+    window.close()

@@ -1548,12 +1548,12 @@ def test_main_window_materializes_a_configured_quantum_phonon_job_and_shows_its_
     window._quantum_corrections_controller.refresh_view()
     table = window._quantum_corrections_view._sources_table
     assert "Displacements: 6" in table.item(0, 0).toolTip()
-    assert table.item(0, 7).text() == "4"
-    assert table.item(0, 8).text() == "ready"
+    assert table.item(0, 8).text() == "4"
+    assert table.item(0, 2).text() == "ready"
 
     phonon_jobs = window._quantum_corrections_controller.materialize([str(site.id)])
     # A staged phonon job has not run: its row still reads ready.
-    assert table.item(0, 8).text() == "ready"
+    assert table.item(0, 2).text() == "ready"
 
     assert len(phonon_jobs) == 1
     assert phonon_jobs[0].calc_type == QUANTUM_PHONON_CALC_TYPE
@@ -4083,10 +4083,11 @@ def test_main_window_quantum_sources_show_energy_relative_to_comparable_minimum(
         [str(site.id) for site in (low, high, muonium, supercell)],
     )
     table = window._quantum_corrections_view._sources_table
-    assert table.horizontalHeaderItem(2).text() == "ΔE (eV)"
-    assert table.horizontalHeaderItem(4).text() == "Δ(E + ZPE) (eV)"
+    assert table.horizontalHeaderItem(2).text() == "Status"
+    assert table.horizontalHeaderItem(3).text() == "ΔE (eV)"
+    assert table.horizontalHeaderItem(5).text() == "Δ(E + ZPE) (eV)"
     shown = {
-        table.item(row, 0).text(): table.item(row, 2).text() for row in range(table.rowCount())
+        table.item(row, 0).text(): table.item(row, 3).text() for row in range(table.rowCount())
     }
     assert shown == {"low": "0.000", "high": "+0.250", "mu0": "0.000", "big": "0.000"}
 

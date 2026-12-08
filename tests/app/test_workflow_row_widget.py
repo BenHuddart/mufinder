@@ -562,40 +562,20 @@ def test_run_says_a_stale_row_is_stale_whatever_its_reason(
     assert button.toolTip() == "Every selected row is completed or stale."
 
 
-def test_a_never_configured_stale_row_reads_configure(qapp) -> None:
-    widget = HyperfineCouplingWidget()
-    try:
-        widget.set_sources(
-            [
-                _hyperfine_row("a", STALE_REASON, stale=True, removable=True),
-                _hyperfine_row("b", STALE_REASON, stale=True, removable=True, configured=True),
-            ]
-        )
-        column = widget._SOURCE_CONFIGURE_COLUMN
-        never, configured = (widget._sources_table.cellWidget(row, column) for row in (0, 1))
+def test_a_never_configured_stale_row_reads_configure(page) -> None:
+    widget, make_row, _title = page
+    widget.set_sources(
+        [
+            make_row("a", STALE_REASON, stale=True, removable=True),
+            make_row("b", STALE_REASON, stale=True, removable=True, configured=True),
+        ]
+    )
+    column = widget._SOURCE_CONFIGURE_COLUMN
+    assert column is not None
+    never, configured = (widget._sources_table.cellWidget(row, column) for row in (0, 1))
 
-        assert never.text() == "Configure…"
-        assert configured.text() == "Configured…"
-    finally:
-        widget.close()
-
-
-def test_the_completed_count_leaves_stale_sites_out(qapp) -> None:
-    widget = QuantumCorrectionsWidget()
-    try:
-        widget.set_sources(
-            [
-                _quantum_row("a", "completed"),
-                _quantum_row("b"),
-                _quantum_row("c", STALE_REASON, stale=True, removable=True),
-            ]
-        )
-        assert widget._run_status_label.text() == "1 of 2 completed"
-
-        widget.set_sources([_quantum_row("c", STALE_REASON, stale=True, removable=True)])
-        assert widget._run_status_label.text() == "No sites to run"
-    finally:
-        widget.close()
+    assert never.text() == "Configure…"
+    assert configured.text() == "Configured…"
 
 
 def test_the_selection_follows_its_sites_when_rows_are_added_ahead(page) -> None:

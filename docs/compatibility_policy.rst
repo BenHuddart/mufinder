@@ -2345,6 +2345,12 @@ available as a pure science helper:
   table is replaced by inline result columns on ``HyperfineSourceRow`` in the
   unified ``Hyperfine Jobs`` table (``HYPERFINE_COLUMNS``); persisted projects
   and ``Result`` records are unchanged.
+- ``mufinder.app.workflow_steps`` (``WorkflowSteps``, ``WorkflowStep``) and
+  ``QuantumCorrectionsWidget.open_energy_barriers_requested``
+  (``mufinder.app.quantum_corrections_widget``): ``QuantumCorrectionsWidget``
+  uses the standard ``Phonon Jobs`` table and ``Run Jobs`` bar rather than the
+  three-step header and inline Energy Barriers button; persisted projects and
+  ``Result`` records are unchanged.
 
 UEP generated-site coordinate frame
 -----------------------------------

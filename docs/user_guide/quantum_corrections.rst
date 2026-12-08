@@ -61,46 +61,45 @@ Each relaxed site runs as **one CASTEP phonon job**: a fresh ``TASK : PHONON``
 run converges the ground state and then computes the Gamma-point phonons, so a
 row is submitted once.
 
-The page shows the flow as three numbered steps above one table of sites.
+The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
 
-1. **Sites.** Select ``Quantum Corrections`` in the workflow navigator and
-   click ``Add sites…`` in step 1. The Site catalogue opens to choose sites
-   (see :ref:`choosing-sites`), with every pinned site the page can use already
-   ticked. Click ``Add N sites``: step 1 counts the sites, and the table lists
-   them with ``Status`` = ``ready``.
-2. **Run.** Step 2 says how many of the sites have completed; a stale site,
-   which cannot run, is not counted.
+1. **Add sites.** Select ``Quantum Corrections`` in the workflow navigator and
+   click ``Add sites…`` below the table. The Site catalogue opens to choose
+   sites (see :ref:`choosing-sites`), with every pinned site the page can use
+   already ticked. Click ``Add N sites``: the table lists them with
+   ``Status`` = ``ready``.
+2. **Configure and run.**
 
-   - ``Configure…`` opens the row settings for the selected sites, or with
-     nothing selected for every site not yet run. Check the electronic settings
-     (inherited from the source relaxation, see `Configuration dialog`_) and set
-     ``Farms`` if you want task farming; sites with different farm counts keep
-     theirs unless you change it. The settings stay editable until the site's job
-     is submitted.
-   - ``Run selected locally`` and ``Run selected on cluster`` submit the selected
-     sites. With nothing selected the buttons read ``Run all locally`` /
-     ``Run all on cluster`` and submit every ready site. The row's ``Status``
-     then follows the job through the queue. Any execution target will do: the
-     job needs no files from an earlier run.
+   - Click a row's ``Configure…`` button to edit that row alone, or select rows
+     and click ``Configure selected parameters…`` (or right-click ``Configure…``).
+     Check the electronic settings (inherited from the source relaxation, see
+     `Configuration dialog`_) and set ``Farms`` if you want task farming; sites
+     with different farm counts keep theirs unless you change it. The settings
+     stay editable until the site's job is submitted.
+   - Under ``Run Jobs``, ``Run selected locally`` and ``Run selected on cluster``
+     submit the selected sites. With nothing selected the buttons read
+     ``Run all locally`` / ``Run all on cluster`` and submit every ready site.
+     The row's ``Status`` then follows the job through the queue. Any execution
+     target will do: the job needs no files from an earlier run.
 
-3. **Results.** When the phonon job completes and its ``.phonon`` file parses, the
-   site's row fills in with ``ZPE``, ``Δ(E + ZPE)`` (once at least two comparable
-   sites have results), the widths and ``w1``
+3. **Inspect results.** When the phonon job completes and its ``.phonon`` file
+   parses, the site's row fills in with ``ZPE``, ``Δ(E + ZPE)`` (once at least
+   two comparable sites have results), the widths and ``w1``
    (:doc:`/user_guide/quantum_corrections_theory` explains what they mean). Check
    the jobs dashboard for warnings, in particular the muon-mass warning (see
    `Muon mass`_).
 
    .. figure:: ../_generated/screenshots/n2_quantum_corrections_page.webp
-      :alt: The Quantum Corrections page with its three steps above one row, the
-            pinned alpha-N2 site with its phonon job completed: ZPE 0.576 eV,
-            widths 0.23, 0.21 and 0.21 Angstrom, and w1 -0.138.
+      :alt: The Quantum Corrections page with its Phonon Jobs table and Run Jobs
+            bar showing the pinned alpha-N2 site with its phonon job completed:
+            ZPE 0.576 eV, widths 0.23, 0.21 and 0.21 Angstrom, and w1 -0.138.
 
       The pinned site of :doc:`/user_guide/examples/alpha_n2` with its completed
       phonon job.
 
-   Select a site and click ``Open analysis`` to inspect its modes and atom-pair
-   coupling (see `Phonon analysis window`_). ``Next: Energy Barriers →`` appears
-   once a result exists: compare a site's ZPE with the barriers around it there.
+   Select one completed site and click ``Open analysis`` to inspect its modes
+   and atom-pair coupling (see `Phonon analysis window`_). Use ``Energy Barriers``
+   in the workflow navigator to compare a site's ZPE with the barriers around it.
 
 **Changing your mind or recovering from a failure.** While a row's phonon job
 is running its parameters are locked; ``Configure…`` then opens the row
@@ -165,27 +164,31 @@ The workflow page
 The figure under `Running the workflow`_ shows the page with one site and its
 completed result.
 
-The table lists the sites chosen for the page with ``Add sites…``, and every
-site the page has a job for, so a submitted row never drops out of the table.
-The choice is saved with the project; step 1 counts the sites (``2 sites``).
-With no site the table gives way to ``No sites yet. Choose Add sites… to pick
-relaxed sites.``
+The ``Phonon Jobs`` table lists the sites chosen for the page with
+``Add sites…``, and every site the page has a job for, so a submitted row never
+drops out of the table. The choice is saved with the project. With no site the
+table gives way to ``No sites yet. Choose Add sites… to pick relaxed sites.``
 
-``Remove`` in the row menu, Delete or Backspace takes chosen sites that have
-not run off the page, after asking; a non-stale site stays in the Site
-catalogue and can be added again. A stale site the catalogue kept only for this
-row and no other page uses, such as one whose analysis was regrouped without it
-or an ungrouped site whose relaxation was started again, leaves with its name
-and notes, and the question names it (with its charge state when the same site
-name appears in both charge states on the page). A stale site whose analysis
-still groups it, such as a clustered site whose representative relaxation was
-started again while its analysis grouping still exists, or one another page
-uses, stays in the Site catalogue (shown greyed out in ``Add sites…`` once
-``Can be used here`` is unticked, until it is eligible again). A row with a job
-stays. A chosen site that goes stale before it runs, because its relaxation was
-started again or removed or its analysis regrouped, stays greyed with the reason
-as its status and tooltip: it cannot run or be configured (the run buttons say
-the row is stale), and it can be removed.
+Every row on the page can be removed: click its ``✕`` button, click
+``Remove selected``, right-click and choose ``Remove``, or press Delete /
+Backspace. MuFinder always confirms first, naming how many queued or running
+jobs will be cancelled, how many submitted jobs will be deleted, and which stale
+sites leave the Site catalogue. For rows with files on disk, MuFinder asks
+whether to delete or move their folders before changing anything. Removing a row
+whose phonon result is open in an analysis window closes that window at once. A
+non-stale site stays in the Site catalogue and can be added again. A stale site
+the catalogue kept only for this row and no other page uses, such as one whose
+analysis was regrouped without it or an ungrouped site whose relaxation was
+started again, leaves with its name and notes, and the question names it (with
+its charge state when the same site name appears in both charge states on the
+page). A stale site whose analysis still groups it, such as a clustered site
+whose representative relaxation was started again while its analysis grouping
+still exists, or one another page uses, stays in the Site catalogue (shown
+greyed out in ``Add sites…`` once ``Can be used here`` is unticked, until it is
+eligible again). A chosen site that goes stale before it runs, because its
+relaxation was started again or removed or its analysis regrouped, stays greyed
+with the reason as its status and tooltip: it cannot run or be configured (the
+run buttons say the row is stale), and it can be removed.
 
 A Run checks that the sites it runs belong to the project's active host; sites
 on the page that the Run leaves out are not checked. Sites on one other host
@@ -196,9 +199,12 @@ or ``Run selected on cluster``.
 
 Every site has one row. A site without a result shows ``–`` in the result columns.
 A completed result with no eligible site, for example because the relaxation was
-started again or removed, keeps a read-only row after the sites, labelled ``(no eligible
-site)``, with its ``ZPE``, widths and ``w1``. ``Open analysis`` still opens it. It has
-no energy to rank, so it takes no part in ``Δ(E + ZPE)``, and no job action reaches it.
+started again or removed, keeps a read-only row after the sites with its
+recovered site name and charge state, ``ZPE``, widths and ``w1``. Its
+``Parameters`` control is disabled, its tooltip notes that no eligible site
+stands behind the result, ``Open analysis`` still opens it, and it can be
+removed like any other row. It has no energy to rank, so it takes no part in
+``Δ(E + ZPE)``, and ``Run`` never submits it.
 
 ``Site``
    The site's name in the Site catalogue: for a clustered site the Wyckoff
@@ -207,6 +213,11 @@ no energy to rank, so it takes no part in ``Δ(E + ZPE)``, and no job action rea
 ``Charge``
    The charge state of the source relaxation: ``positive muon`` or
    ``muonium``.
+``Status``
+   ``ready`` before the row has a job, then the phonon job's status. A row of
+   an older project whose singlepoint is still in progress shows that job's
+   status (see :ref:`singlepoint records <quantum-singlepoint-records>`). A site
+   shows its result while this reads ``completed`` or ``edited``.
 ``ΔE (eV)``
    The site's relaxed total energy relative to the lowest-energy eligible site
    with the same charge state and cell composition. Energies from different
@@ -234,11 +245,12 @@ no energy to rank, so it takes no part in ``Δ(E + ZPE)``, and no job action rea
    three modes, more negative as it mixes with host modes, down to -3.
 ``Farms``
    The configured farm count, ``1`` when task farming is off.
-``Status``
-   ``ready`` before the row has a job, then the phonon job's status. A row of
-   an older project whose singlepoint is still in progress shows that job's
-   status (see :ref:`singlepoint records <quantum-singlepoint-records>`). A site
-   shows its result while this reads ``completed``.
+``Parameters``
+   ``Configure…`` (or ``Configured…`` once custom parameters are saved) opens
+   the configuration dialog for that row alone; disabled on stale rows and
+   read-only historical results.
+``✕``
+   Removes the row and any phonon job it owns after confirmation.
 
 A ``⚠`` beside ``ZPE`` and ``Δ(E + ZPE)`` means the result was stored with a warning,
 and the row's tooltip gives it: a selected muon mode with a non-positive frequency,
@@ -273,11 +285,10 @@ and a row for what the table has no column for:
 - the frequencies of the three muon modes in ascending order. Every Gamma-point
   mode is listed in the analysis window's ``Phonon modes`` tab.
 
-Right-click selected rows to run, cancel, inspect a failure, or configure them;
-a row whose job failed, stopped or was cancelled runs again from the same menu
-or step 2's run buttons. There is no ``Remove``: rows are
-derived from completed relaxations. ``Open analysis`` in step 3 acts on one
-selected row with a result.
+Right-click selected rows to run, cancel, inspect a failure, configure, or
+remove them; a row whose job failed, stopped or was cancelled runs again from
+the same menu or the ``Run Jobs`` buttons. ``Open analysis`` below the table
+acts on one selected row with a result.
 
 Ranking sites with zero-point energy
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

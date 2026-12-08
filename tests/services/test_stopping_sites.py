@@ -1116,3 +1116,57 @@ def test_a_site_stored_on_a_page_but_never_chosen_or_run_is_not_a_use(project) -
     definition.parameters["configuration"].pop("selected_sources")
 
     assert _rows_by_name(doc)["8c · site 1"].uses == ()
+
+
+def test_site_usage_points_to_result_row_key_for_orphaned_quantum_result(project) -> None:
+    from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result
+    from mufinder.services.stopping_sites import SiteUseKind, site_usage, stopping_sites_by_key
+    from mufinder.services.zpe_ranking import PHONON_JOB_MAPPING
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    _service, doc, host = project
+    low_a, _low_b, _high, _workspace = two_site_project(doc, host)
+    key = str(low_a.id)
+    phonon_job = Job(
+        label="quantum_phonon_low_a",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[phonon_job.id] = phonon_job
+    run = CalculationRun(job_id=phonon_job.id, status=JobStatus.COMPLETED)
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.5},
+    )
+    run.result_id = result.id
+    doc.runs[run.id] = run
+    doc.results[result.id] = result
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={
+            PHONON_JOB_MAPPING: {key: str(phonon_job.id)},
+            "configuration": {
+                "sources": [{"key": key, "label": "low_a"}],
+                "selected_sources": [key],
+            },
+        },
+    )
+    doc.calculations[definition.id] = definition
+    reconcile_stopping_sites(doc)
+
+    # While eligible, Used in points directly to the site key.
+    record = stopping_sites_by_key(doc)[key]
+    (use,) = site_usage(doc, record)
+    assert use.kind is SiteUseKind.QUANTUM_CORRECTIONS
+    assert use.row_key == key
+
+    # Once the source relaxation is cleared, Used in points to the read-only ``result:<id>`` row.
+    low_a.clear_relaxation()
+    reconcile_stopping_sites(doc)
+    record = stopping_sites_by_key(doc)[key]
+    (orphan_use,) = site_usage(doc, record)
+    assert orphan_use.kind is SiteUseKind.QUANTUM_CORRECTIONS
+    assert orphan_use.row_key == f"result:{result.id}"

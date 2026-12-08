@@ -665,9 +665,6 @@ defined by two of these modules, and a pinned count may only fall.
        (``PinnedSitesScopeBar``), shared by energy barriers and the Magnetic
        Fields muon-site dialog. A page with steps can keep the link in view as
        ``Change on Muon Sites →`` (``link_always_shown``).
-   * - ``mufinder.app.workflow_steps``
-     - The numbered step rows at the top of a page that shows its flow
-       (``WorkflowSteps``): number, title, where the step stands and its actions.
    * - ``mufinder.app.workflow_row_widget``
      - The label-keyed row-table widget base that pristine relaxation, muon
        relaxation and UEP subclass (``RowTableWidget``, and
@@ -678,7 +675,8 @@ defined by two of these modules, and a pinned count may only fall.
        whose sources are relaxed muon sites; see Source table widgets). Also
        the confirmation of a removal through a controller (``RowRemover``),
        which counts the jobs it cancels (``confirm_removal_with_jobs``), for
-       the row table and the Energy Barriers path table.
+       the row tables, the relaxed-site source tables and the Energy Barriers
+       path table.
    * - ``mufinder.app.sweep_convergence_widget``
      - The sweep-keyed widget base that the cutoff and k-point convergence
        widgets subclass (``SweepConvergenceWidget``; see Sweep convergence
@@ -806,7 +804,8 @@ defined by two of these modules, and a pinned count may only fall.
        (``locked_configuration_reason``), derived-structure upsert,
        row-parameter mirroring, and the procedure for removing a page's rows
        with their jobs and files (``remove_keys``; see Row removal), which
-       the convergence sweeps, the relaxation pages, UEP and Energy Barriers use:
+       the convergence sweeps, the relaxation pages, UEP, Hyperfine Coupling,
+       Quantum Corrections and Energy Barriers use:
        a page supplies the facts through its hooks, never its own procedure.
    * - ``mufinder.app.workflow_controllers.labelled_rows``
      - The row-removal hooks of a page whose rows are labels on a row table
@@ -1995,24 +1994,24 @@ any per-row Configure button, which opens its own row alone, and the
 action-state refresh that enables Configure Selected from the selection.
 
 A subclass declares its status and Configure columns (``None`` for a table
-whose rows are configured from the selection, as in energy barriers and quantum
-corrections), the workflow named on
-the Configure button and the names of its configure and run signals as class
-attributes, so each widget keeps its own signal names. It implements three
-public hooks: ``source_row_values`` (the text of the leading columns),
-``create_source_row_cells`` (its own cells) and ``refresh_source_actions``
-(its own actions for the selected rows). Quantum corrections and hyperfine
-coupling share ``RelaxedSiteSourceTableWidget`` on top of it, which adds
-``Add sites…``, the empty-table text, a read-only site label, a greyed stale
-row and confirmed row removal (unsubmitted-only by default, or full row-and-job
-removal through ``set_row_remover`` and ``confirm_removal_with_jobs`` with an
-optional per-row remove control); quantum corrections shows its flow as steps
-above one table with the result columns and no Configure column, and hyperfine
-coupling shows one Convergence/Relaxation-style table with inline results,
-per-row Configure and remove controls, ``Use in Magnetic Fields`` and a bottom
-``Run Jobs`` group; energy barriers adds the endpoint pair that generates paths,
-path removal and the NEB inspector, and its view is created lazily (see
-Construction).
+whose rows are configured from the selection, as in energy barriers), the
+workflow named on the Configure button and the names of its configure and run
+signals as class attributes, so each widget keeps its own signal names. It
+implements three public hooks: ``source_row_values`` (the text of the leading
+columns), ``create_source_row_cells`` (its own cells) and
+``refresh_source_actions`` (its own actions for the selected rows). Quantum
+corrections and hyperfine coupling share ``RelaxedSiteSourceTableWidget`` on
+top of it, which adds ``Add sites…``, the empty-table text, a read-only site
+label, a greyed stale row and confirmed row removal (full row-and-job removal
+through ``set_row_remover`` and ``confirm_removal_with_jobs`` with a per-row
+remove control, as well as unsubmitted-only removal when
+``_ALLOWS_JOB_REMOVAL`` is false). Both quantum corrections and hyperfine
+coupling show one Convergence/Relaxation-style table with inline results,
+per-row Configure and remove controls, and a bottom ``Run Jobs`` group
+(quantum corrections adds ``Open analysis`` and hyperfine coupling adds
+``Use in Magnetic Fields``); energy barriers adds the endpoint pair that
+generates paths, path removal and the NEB inspector, and its view is created
+lazily (see Construction).
 
 Sweep convergence widgets
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2989,8 +2988,8 @@ Row removal
 
 ``WorkflowJobController.remove_keys(keys, rows_alongside)`` is the controller procedure for
 removing a page's rows with their jobs. The convergence sweeps, Pristine
-Relaxation, both Muon Relaxations tabs, UEP, Hyperfine Coupling and Energy Barriers remove their
-rows through it. The page has confirmed the
+Relaxation, both Muon Relaxations tabs, UEP, Hyperfine Coupling, Quantum
+Corrections and Energy Barriers remove their rows through it. The page has confirmed the
 removal, and both the confirmation and the multi-row removal scope prompt say
 how many of the rows' jobs are queued or
 running and will be cancelled (``cancelled_job_count``) and how many submitted

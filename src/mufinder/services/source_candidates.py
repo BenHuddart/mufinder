@@ -912,7 +912,7 @@ def newest_results_for_calc_type(
             standalone.append(result)
             continue
         current = by_job.get(job_id)
-        if current is None or result.created_at >= current.created_at:
+        if current is None or as_aware_utc(result.created_at) >= as_aware_utc(current.created_at):
             by_job[job_id] = result
     return by_job, standalone
 
