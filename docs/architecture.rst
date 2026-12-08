@@ -25,7 +25,7 @@ Package layers
    modules. ``ProjectStore.write_json`` is the one way a project JSON file is
    written: to a synced sibling temporary file that then replaces the target, so a
    failed write never damages the earlier file. Saved projects carry a schema version (``PROJECT_SCHEMA_VERSION``
-   in ``mufinder.domain.models``, currently 10); ``mufinder.persistence.migrations``
+   in ``mufinder.domain.models``, currently 11); ``mufinder.persistence.migrations``
    upgrades the raw payloads of a project saved at an older version when it is
    loaded, one version-keyed step at a time, and drops top-level ``ui_state``
    keys that nothing reads any more at every version
@@ -1505,6 +1505,54 @@ defined by two of these modules, and a pinned count may only fall.
        status taken unchanged from the summary; ``group_status`` calls a group
        complete when every stage in it is complete, in progress when any of its
        stages has started, and otherwise not started.
+   * - ``mufinder.services.magnetic_field_rows``
+     - Durable Magnetic Fields calculation rows
+       (``ProjectDocument.magnetic_field_rows``, persisted under
+       ``entities/magnetic_field_rows/<id>.json``): host-scoped CRUD
+       (``list_magnetic_field_rows``, ``add_row_from_stopping_site``,
+       ``add_manual_row``, ``duplicate_row``, ``update_row``,
+       ``remove_rows``, ``reorder_rows``, ``unique_row_label``), the strict
+       relaxed-structure invariant (``row_has_relaxed_structure``,
+       ``row_relaxed_structure_id``, ``row_relaxed_structure``: true only for a
+       structural-relaxation ``StoppingSite`` whose derived relaxed
+       ``Structure`` exists in the project; UEP and manual rows enforce
+       ``include_distortion = False``), deterministic input fingerprinting
+       (``magnetic_field_row_fingerprint``), row status projection
+       (``magnetic_field_row_status``, ``magnetic_field_row_status_detail``:
+       ``incomplete``, ``ready``, ``completed``, ``edited``, ``stale``,
+       ``failed``), row-owned ``Result`` storage
+       (``magnetic_field_row_owner``, ``store_row_field_result``,
+       ``store_row_dipolar_tensor_result``,
+       ``store_row_nuclear_relaxation_result``,
+       ``record_row_calculation_error``), calculation request preparation
+       (``row_muon_site_option``, ``row_field_options``,
+       ``prepare_magnetic_field_calculation_for_row``), and load-time
+       finalization of migrated schema 10 entities
+       (``finalize_migrated_magnetic_field_entities``).
+   * - ``mufinder.services.magnetic_samples``
+     - Durable, host-scoped saved demagnetizing sample geometries
+       (``ProjectDocument.magnetic_samples``, persisted under
+       ``entities/magnetic_samples/<id>.json``): host-scoped CRUD
+       (``list_samples``, ``create_sample``, ``update_sample``,
+       ``rename_sample``, ``duplicate_sample``, ``delete_sample``,
+       ``unique_sample_name``), canonical ``DemagnetizingSample`` validation
+       and orientation resolution (``canonical_sample_payload``,
+       ``demagnetizing_sample``), and row usage tracking
+       (``rows_using_sample``, ``sample_usage_count``).
+   * - ``mufinder.services.magnetic_structures``
+     - Durable, host-scoped saved magnetic structures
+       (``ProjectDocument.magnetic_structures``, persisted under
+       ``entities/magnetic_structures/<id>.json``): host-scoped CRUD
+       (``list_magnetic_structures``, ``create_magnetic_structure``,
+       ``update_magnetic_structure``, ``rename_magnetic_structure``,
+       ``duplicate_magnetic_structure``, ``delete_magnetic_structure``,
+       ``unique_magnetic_structure_name``), building a saved structure from
+       host spins or MCIF metadata
+       (``build_magnetic_structure_from_host_spins``), canonical
+       ``MagneticStructureModel`` encoding/decoding
+       (``canonical_magnetic_structure_model``, ``magnetic_structure_model``),
+       and row usage tracking (``rows_using_magnetic_structure``,
+       ``magnetic_structure_usage_count``).
    * - ``mufinder.services.magnetic_field_calculation``
      - The Magnetic Fields page's field, dipolar-tensor and nuclear-relaxation
        calculations, each in two steps for a worker thread: a ``prepare_…``

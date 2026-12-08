@@ -399,6 +399,31 @@ Compatibility ledger
      - Current project data, not deprecated. Row bindings, seed names and
        generated paths are stored under these keys, so the bare-id form may
        not change without a schema migration that rewrites them.
+   * - ``magnetic_structures``, ``magnetic_samples``, and
+       ``magnetic_field_rows`` entities and ``legacy_owner`` bridge
+     - ``entities/magnetic_structures/*.json``,
+       ``entities/magnetic_samples/*.json``,
+       ``entities/magnetic_field_rows/*.json``
+       (``mufinder.persistence.project_codec``:
+       ``magnetic_structure_from_dict``, ``magnetic_sample_from_dict``,
+       ``magnetic_field_row_from_dict``);
+       ``mufinder.services.magnetic_structures``,
+       ``mufinder.services.magnetic_samples``,
+       ``mufinder.services.magnetic_field_rows``,
+       ``mufinder.services.magnetic_field_results``,
+       ``mufinder.services.polarisation_simulations``
+     - Durable host-scoped magnetic structures, demagnetizing samples, and
+       Magnetic Fields calculation rows. Owned ``Result`` records carry
+       ``data["owner"] == "magnetic_field_row:<row.id>"``. Migrated rows keep
+       their origin owner (``"magnetic_fields"`` or the legacy workspace id) in
+       ``legacy_owner`` while ``ui_state["magnetic_field_form"]`` and
+       ``ui_state["magnetic_field_workspaces"]`` remain readable, and
+       ``mufinder.services.magnetic_field_results`` resolves lookups for either
+       owner form so existing pages and polarisation simulations read the same
+       records without duplication or false staleness. Malformed optional entity
+       fields decode to safe defaults.
+     - Current project data. Keep ``legacy_owner`` resolution while legacy
+       Magnetic Fields UI state remains readable.
    * - ``stopping_sites`` entities and the schema 10 summary pin shape
      - ``entities/stopping_sites/*.json`` (``mufinder.persistence.project_codec``,
        ``stopping_site_from_dict``) and ``Project.muon_sites_summary`` in
@@ -1768,6 +1793,45 @@ their per-file atomic-write behaviour.
        a schema 10 project with every pin empty, and saving there keeps the
        pins without sites; do not save a schema 10 project in an older build
        without a backup.
+   * - 10 to 11
+     - Durable Magnetic Fields entities under
+       ``entities/magnetic_structures/*.json``,
+       ``entities/magnetic_samples/*.json``, and
+       ``entities/magnetic_field_rows/*.json``, plus re-associated
+       ``Result`` ownership and ``muon_polarisation`` simulation source owners.
+       ``manifest["magnetic_structure"]``, each structure's
+       ``properties["magnetic_structure"]``, and each workspace's
+       ``magnetic_structure`` are deduplicated by host and canonical JSON into
+       ``SavedMagneticStructure`` records. Non-``none`` demagnetizing samples
+       from ``ui_state["magnetic_field_form"]`` and
+       ``ui_state["magnetic_field_workspaces"]`` are deduplicated by host and
+       canonical JSON into ``SavedSample`` records. Non-empty main-page forms
+       (those with a selected site, a magnetic structure, or owned results) and
+       each identified workspace become ``MagneticFieldRow`` records linked to
+       matching ``StoppingSite`` records (or manual fractional coordinates)
+       with ``include_distortion`` restricted to relaxation-backed sites whose
+       relaxed ``Structure`` exists. Owned ``magnetic_field``,
+       ``magnetic_dipolar_tensor``, ``nuclear_relaxation``, and standalone
+       ``muon_polarisation`` results, together with ``muon_polarisation``
+       simulation ``sources[*]["owner"]`` and ``ui_state["polarisation_form"]``
+       source owners, are re-associated to ``magnetic_field_row:<row.id>``
+       while keeping every ``Result.id`` and ``record_id`` intact. ``ProjectService.load_project`` runs
+       ``finalize_migrated_magnetic_field_entities`` after
+       ``reconcile_stopping_sites`` to normalize raw host-spin models and
+       samples, resolve ``StoppingSite`` links, enforce the relaxed-structure
+       invariant, and stamp ``calculated_fingerprint`` on rows that already
+       own a ``magnetic_field`` result. Legacy ``ui_state["magnetic_field_form"]``
+       and ``ui_state["magnetic_field_workspaces"]`` keys remain readable.
+     - ``mufinder.services.magnetic_structures``,
+       ``mufinder.services.magnetic_samples``, and
+       ``mufinder.services.magnetic_field_rows`` manage the durable entities;
+       ``mufinder.services.magnetic_field_results`` and
+       ``mufinder.services.polarisation_simulations`` resolve both
+       ``magnetic_field_row:<row.id>`` and legacy owners so existing pages and
+       simulations continue to read results without staleness. A build from
+       before schema 11 ignores the new entity directories and sees re-owned
+       results only under ``magnetic_field_row:<row.id>``; do not save a
+       schema 11 project in an older build without a backup.
 
 A schema bump adds ``PROJECT_SCHEMA_VERSION + 1``, one entry in
 ``_MIGRATIONS`` keyed by the version it upgrades from, a row in the table

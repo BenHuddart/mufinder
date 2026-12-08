@@ -18,9 +18,12 @@ from mufinder.domain.models import (
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     Job,
+    MagneticFieldRow,
     MuonSite,
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
+    SavedMagneticStructure,
+    SavedSample,
     StoppingSite,
     Structure,
 )
@@ -493,3 +496,154 @@ def test_project_from_dict_decodes_muon_sites_summary_and_ignores_malformed_entr
 
     bad = project_codec.project_from_dict({**payload, "muon_sites_summary": "bad"})
     assert bad.muon_sites_summary == {}
+
+
+def test_magnetic_structure_sample_and_row_round_trip_and_tolerate_malformed_fields() -> None:
+    host_id = uuid4()
+    stop_id = uuid4()
+    mag_struct = SavedMagneticStructure(
+        name="Helical order",
+        host_structure_id=host_id,
+        model={"schema_version": 2, "components": []},
+    )
+    sample = SavedSample(
+        name="Plate (001)",
+        host_structure_id=host_id,
+        sample={"shape": "infinite_plate", "plate_normal_axis": "c"},
+    )
+    row = MagneticFieldRow(
+        label="4a · site 1",
+        host_structure_id=host_id,
+        stopping_site_id=stop_id,
+        manual_fractional_position=None,
+        magnetic_structure_id=mag_struct.id,
+        sample_id=sample.id,
+        include_equivalent_sites=False,
+        include_distortion=True,
+        contact_coupling=0.45,
+        contact_coupling_unit="T_per_muB",
+        contact_nnn=4,
+        contact_rcont=8.5,
+        use_measured_magnetization=True,
+        measured_magnetization=(0.0, 0.0, 1.5),
+        calculated_fingerprint="abc123",
+        last_error="",
+        position=3,
+        legacy_owner="magnetic_fields",
+    )
+
+    assert project_codec.magnetic_structure_from_dict(to_jsonable(mag_struct)) == mag_struct
+    assert (
+        project_codec.ENTITY_DECODERS["magnetic_structures"](to_jsonable(mag_struct)) == mag_struct
+    )
+    assert project_codec.magnetic_sample_from_dict(to_jsonable(sample)) == sample
+    assert project_codec.ENTITY_DECODERS["magnetic_samples"](to_jsonable(sample)) == sample
+    assert project_codec.magnetic_field_row_from_dict(to_jsonable(row)) == row
+    assert project_codec.ENTITY_DECODERS["magnetic_field_rows"](to_jsonable(row)) == row
+
+    bad_struct = project_codec.magnetic_structure_from_dict(
+        {"id": str(uuid4()), "name": 123, "host_structure_id": "bad", "model": "bad"}
+    )
+    assert bad_struct.name == ""
+    assert bad_struct.host_structure_id is None
+    assert bad_struct.model == {}
+
+    bad_sample = project_codec.magnetic_sample_from_dict(
+        {"id": str(uuid4()), "name": None, "host_structure_id": "bad", "sample": []}
+    )
+    assert bad_sample.name == ""
+    assert bad_sample.host_structure_id is None
+    assert bad_sample.sample == {}
+
+    bad_row = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "label": "  ",
+            "host_structure_id": "bad",
+            "stopping_site_id": "bad",
+            "manual_fractional_position": [0.1, "bad", 0.3],
+            "include_equivalent_sites": "nope",
+            "include_distortion": "yes",
+            "contact_coupling": float("nan"),
+            "contact_coupling_unit": "  ",
+            "contact_nnn": True,
+            "contact_rcont": float("inf"),
+            "use_measured_magnetization": "yes",
+            "measured_magnetization": [True, 0.0, 0.0],
+            "calculated_fingerprint": "  ",
+            "last_error": 42,
+            "position": False,
+            "created_at": "invalid",
+        }
+    )
+    assert bad_row.label == ""
+    assert bad_row.host_structure_id is None
+    assert bad_row.stopping_site_id is None
+    assert bad_row.manual_fractional_position is None
+    assert bad_row.include_equivalent_sites is True
+    assert bad_row.include_distortion is False
+    assert bad_row.contact_coupling == 0.0
+    assert bad_row.contact_coupling_unit == "angstrom^-3"
+    assert bad_row.contact_nnn is None
+    assert bad_row.contact_rcont is None
+    assert bad_row.use_measured_magnetization is False
+    assert bad_row.measured_magnetization is None
+    assert bad_row.calculated_fingerprint is None
+    assert bad_row.last_error == ""
+    assert bad_row.position == 0
+
+
+def test_magnetic_field_row_decoder_validates_contact_ranges_and_units() -> None:
+    out_of_range_low = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "not_a_unit",
+            "contact_nnn": 0,
+            "contact_rcont": 0.05,
+        }
+    )
+    assert out_of_range_low.contact_coupling_unit == "angstrom^-3"
+    assert out_of_range_low.contact_nnn is None
+    assert out_of_range_low.contact_rcont is None
+
+    out_of_range_high = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "kG_per_muB",
+            "contact_nnn": 65,
+            "contact_rcont": 100.5,
+        }
+    )
+    assert out_of_range_high.contact_coupling_unit == "angstrom^-3"
+    assert out_of_range_high.contact_nnn is None
+    assert out_of_range_high.contact_rcont is None
+
+    valid_edges = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "MHz_per_muB",
+            "contact_nnn": 64,
+            "contact_rcont": 0.126,
+        }
+    )
+    assert valid_edges.contact_coupling_unit == "MHz_per_muB"
+    assert valid_edges.contact_nnn == 64
+    assert valid_edges.contact_rcont == 0.13
+
+    # Aliases canonicalize to angstrom^-3, and overflow floats (1e400 -> inf) never abort load.
+    aliased_and_overflow = project_codec.magnetic_field_row_from_dict(
+        {
+            "id": str(uuid4()),
+            "contact_coupling_unit": "a^-3",
+            "contact_nnn": 1e400,
+            "position": float("inf"),
+        }
+    )
+    assert aliased_and_overflow.contact_coupling_unit == "angstrom^-3"
+    assert aliased_and_overflow.contact_nnn is None
+    assert aliased_and_overflow.position == 0
+
+    ang_alias = project_codec.magnetic_field_row_from_dict(
+        {"id": str(uuid4()), "contact_coupling_unit": "ang^-3"}
+    )
+    assert ang_alias.contact_coupling_unit == "angstrom^-3"

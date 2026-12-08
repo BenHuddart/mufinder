@@ -1,0 +1,52 @@
+{
+  "calculation_run_id": null,
+  "created_at": "2026-12-01T00:01:00+00:00",
+  "data": {
+    "calculation_version": 1,
+    "host_moment_method_version": 2,
+    "kind": "commensurate",
+    "owner": "magnetic_fields",
+    "results": [
+      {
+        "contact_T": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "demag_T": [
+          0.0,
+          0.0,
+          -0.02
+        ],
+        "dipolar_T": [
+          0.0,
+          0.0,
+          0.15
+        ],
+        "lorentz_T": [
+          0.0,
+          0.0,
+          0.05
+        ],
+        "magnitude_T": 0.18,
+        "muon_position": [
+          0.5,
+          0.0,
+          0.0
+        ],
+        "site_label": "Page site",
+        "total_T": [
+          0.0,
+          0.0,
+          0.18
+        ]
+      }
+    ],
+    "site_source": "custom",
+    "sphere_method_version": 2
+  },
+  "derived_structure_ids": [],
+  "id": "20202020-2020-4020-8020-202020202021",
+  "output_files": [],
+  "result_type": "magnetic_field"
+}

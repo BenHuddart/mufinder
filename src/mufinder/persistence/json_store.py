@@ -34,6 +34,9 @@ class ProjectStore:
         "generation_runs",
         "analysis_workspaces",
         "stopping_sites",
+        "magnetic_structures",
+        "magnetic_samples",
+        "magnetic_field_rows",
     )
 
     def __init__(self, project_root: Path) -> None:

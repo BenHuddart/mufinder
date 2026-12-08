@@ -2551,6 +2551,9 @@ _SCHEMA_8_FIRST_WS_ID = "8a1b2c3d-0000-4000-8000-000000000011"
 _SCHEMA_9_SUMMARY_FIXTURE = (
     Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v9_summary_pins"
 )
+_SCHEMA_10_MAGNETIC_FIXTURE = (
+    Path(__file__).parents[1] / "fixtures" / "projects" / "schema_v10_magnetic_fields"
+)
 
 
 def test_schema_8_analysis_workspaces_and_summary_migrate_on_load(tmp_path: Path) -> None:
@@ -2804,6 +2807,58 @@ def test_already_v9_project_with_legacy_ui_state_uses_migration_journal_on_save(
     loaded_again = ProjectService().load_project(doc.project_root)
     ProjectService().save_project(loaded_again)
     assert len(journal_calls) == 2
+
+
+def test_schema_10_magnetic_fields_fixture_migrates_and_round_trips(tmp_path: Path) -> None:
+    from mufinder.services.magnetic_field_rows import (
+        MagneticFieldRowStatus,
+        list_magnetic_field_rows,
+        magnetic_field_row_status,
+    )
+    from mufinder.services.magnetic_samples import list_samples
+    from mufinder.services.magnetic_structures import list_magnetic_structures
+
+    root = tmp_path / "schema_v10.mufinder"
+    shutil.copytree(_SCHEMA_10_MAGNETIC_FIXTURE, root)
+    service = ProjectService()
+
+    loaded = service.load_project(root)
+
+    assert loaded.project.schema_version == PROJECT_SCHEMA_VERSION
+    assert service.unsaved_changes(loaded) is UnsavedChanges.TIDYING
+    assert len(list_magnetic_structures(loaded)) == 1
+    assert len(list_samples(loaded)) == 2
+    rows = list_magnetic_field_rows(loaded)
+    assert len(rows) == 2
+    by_legacy = {row.legacy_owner: row for row in rows}
+    assert by_legacy[MAGNETIC_FIELD_PAGE_OWNER].include_distortion is False
+    assert by_legacy["ws-ellipsoid"].include_distortion is False
+    assert (
+        magnetic_field_row_status(loaded, by_legacy[MAGNETIC_FIELD_PAGE_OWNER])
+        == MagneticFieldRowStatus.COMPLETED
+    )
+    assert (
+        magnetic_field_row_status(loaded, by_legacy["ws-ellipsoid"])
+        == MagneticFieldRowStatus.COMPLETED
+    )
+
+    service.save_project(loaded)
+    assert (
+        json.loads((root / "project.json").read_text())["schema_version"] == PROJECT_SCHEMA_VERSION
+    )
+    assert len(list((root / "entities" / "magnetic_structures").glob("*.json"))) == 1
+    assert len(list((root / "entities" / "magnetic_samples").glob("*.json"))) == 2
+    assert len(list((root / "entities" / "magnetic_field_rows").glob("*.json"))) == 2
+
+    reloader = ProjectService()
+    reloaded = reloader.load_project(root)
+    assert reloader.unsaved_changes(reloaded) is UnsavedChanges.NONE
+    assert reloader.validate_document(reloaded) == []
+    assert to_jsonable(reloaded.magnetic_structures) == to_jsonable(loaded.magnetic_structures)
+    assert to_jsonable(reloaded.magnetic_samples) == to_jsonable(loaded.magnetic_samples)
+    assert to_jsonable(reloaded.magnetic_field_rows) == to_jsonable(loaded.magnetic_field_rows)
+    for row in list_magnetic_field_rows(reloaded):
+        assert magnetic_field_row_status(reloaded, row) == MagneticFieldRowStatus.COMPLETED
 
 
 def test_analysis_workspace_with_missing_or_invalid_created_at_persists_backfill_on_save(

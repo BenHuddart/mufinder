@@ -1072,3 +1072,210 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     np.testing.assert_allclose(
         record.simulation.static.polarisation, expected.polarisation, atol=1e-14
     )
+
+
+def test_polarisation_simulation_supports_magnetic_field_row_owners_and_tracks_staleness(
+    document,
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.domain.models import StoppingSite
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_row_from_stopping_site,
+        magnetic_field_row_owner,
+        remove_rows,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.polarisation_simulations import simulation_source_job_ids
+    from tests.support.magnetic_fields import z_moment_component
+
+    host_id = document.project.host_structure_id
+    job_id = uuid4()
+    stop = StoppingSite(
+        name="4a · site 1",
+        host_structure_id=host_id,
+        fractional_position=[0.5, 0.0, 0.0],
+        representative_job_id=job_id,
+    )
+    document.stopping_sites[stop.id] = stop
+    mag = create_magnetic_structure(
+        document,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Co1", 0),)),
+    )
+    row = add_row_from_stopping_site(
+        document, stop.id, label="Row 4a", magnetic_structure_id=mag.id
+    )
+    row_owner = magnetic_field_row_owner(row.id)
+    field_a = _field((0.0, 0.0, 0.2), label="Row 4a")
+    store_row_field_result(document, row.id, kind="commensurate", results=[field_a])
+
+    sources = field_sources(document)
+    row_source = next(src for src in sources if src.owner == row_owner)
+    assert row_source.title == "Row 4a"
+    assert {src.owner for src in sources} >= {row_owner, MAGNETIC_FIELD_PAGE_OWNER, "ws-1"}
+
+    settings = PolarisationSettings(end_time_us=1.0, time_points=51)
+    sim = run_polarisation_simulation(
+        document,
+        title="Row sim",
+        settings=settings,
+        sources=[SimulationSource(row_owner, "", "", 1.0)],
+    )
+    store_polarisation_simulation(document, sim)
+    assert stale_sources(document, sim) == []
+    assert removed_sources(document, sim) == []
+    assert older_method_sources(sim, document) == []
+    assert simulation_source_job_ids(document, sim) == [job_id]
+
+    # Recalculating the row marks the simulation stale (but not removed).
+    field_b = _field((0.0, 0.0, 0.35), label="Row 4a")
+    store_row_field_result(document, row.id, kind="commensurate", results=[field_b])
+    assert [s.owner for s in stale_sources(document, sim)] == [row_owner]
+    assert removed_sources(document, sim) == []
+
+    # Removing the row deletes its result, so the simulation source is removed.
+    remove_rows(document, [row.id])
+    assert [s.owner for s in removed_sources(document, sim)] == [row_owner]
+
+
+def test_polarisation_restricts_row_sources_to_active_host_and_guards_edited_job_links(
+    document,
+) -> None:
+    from uuid import uuid4
+
+    from mufinder.domain.models import MagneticFieldRow, StoppingSite
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        add_row_from_stopping_site,
+        magnetic_field_row_owner,
+        store_row_field_result,
+        update_row,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.polarisation_simulations import (
+        prepare_polarisation_simulation,
+        simulation_source_job_ids,
+    )
+    from tests.support.magnetic_fields import z_moment_component
+    from tests.support.structures import silicon_oxide_host
+
+    host_a_id = document.project.host_structure_id
+    host_b = silicon_oxide_host()
+    document.structures[host_b.id] = host_b
+
+    mag_a = create_magnetic_structure(
+        document,
+        name="FM A",
+        host_structure_id=host_a_id,
+        model=MagneticStructureModel(components=(z_moment_component("ca", "Co1", 0),)),
+    )
+    mag_b = create_magnetic_structure(
+        document,
+        name="FM B",
+        host_structure_id=host_b.id,
+        model=MagneticStructureModel(components=(z_moment_component("cb", "Si1", 0),)),
+    )
+
+    job_a, job_b = uuid4(), uuid4()
+    stop_a = StoppingSite(
+        name="Site A",
+        host_structure_id=host_a_id,
+        fractional_position=[0.5, 0.0, 0.0],
+        representative_job_id=job_a,
+    )
+    stop_b = StoppingSite(
+        name="Site B",
+        host_structure_id=host_a_id,
+        fractional_position=[0.25, 0.25, 0.25],
+        representative_job_id=job_b,
+    )
+    document.stopping_sites[stop_a.id] = stop_a
+    document.stopping_sites[stop_b.id] = stop_b
+
+    row_a = add_row_from_stopping_site(
+        document, stop_a.id, label="Active host row", magnetic_structure_id=mag_a.id
+    )
+    row_other = add_manual_row(
+        document,
+        (0.5, 0.5, 0.0),
+        label="Other host row",
+        host_structure_id=host_b.id,
+        magnetic_structure_id=mag_b.id,
+    )
+    store_row_field_result(
+        document, row_a.id, kind="commensurate", results=[_field((0.0, 0.0, 0.2), label="Row A")]
+    )
+    store_row_field_result(
+        document,
+        row_other.id,
+        kind="commensurate",
+        results=[_field((0.0, 0.0, 0.3), label="Row B")],
+    )
+
+    # Active host only lists row_a; row_other (host_b) is excluded and rejected by prepare.
+    listed_owners = {src.owner for src in field_sources(document)}
+    assert magnetic_field_row_owner(row_a.id) in listed_owners
+    assert magnetic_field_row_owner(row_other.id) not in listed_owners
+
+    settings = PolarisationSettings(end_time_us=1.0, time_points=32)
+    with pytest.raises(PolarisationError, match="different host structure"):
+        prepare_polarisation_simulation(
+            document,
+            title="Wrong host",
+            settings=settings,
+            sources=[SimulationSource(magnetic_field_row_owner(row_other.id), "", "", 1.0)],
+        )
+
+    # Simulate row_a at stop_a -> linked to job_a.
+    sim = run_polarisation_simulation(
+        document,
+        title="Site A sim",
+        settings=settings,
+        sources=[SimulationSource(magnetic_field_row_owner(row_a.id), "", "", 1.0)],
+    )
+    store_polarisation_simulation(document, sim)
+    assert simulation_source_job_ids(document, sim) == [job_a]
+
+    # Regrouping stop_a onto a new representative job must NOT retroactively re-attribute
+    # the earlier simulation to job_b (calculation-time source_job_id is preserved on the record).
+    stop_a.representative_job_id = job_b
+    assert simulation_source_job_ids(document, sim) == [job_a]
+
+    # Editing row_a to point at stop_b (without recalculating) keeps calculation-time job_a
+    # (and never links job_b); when a migrated record lacks source_job_id, edited rows omit job_b.
+    update_row(document, row_a.id, stopping_site_id=stop_b.id)
+    assert stale_sources(document, sim) == []
+    assert simulation_source_job_ids(document, sim) == [job_a]
+
+    # Remove source_job_id to simulate a migrated legacy record: edited row omits job_b.
+    field_rec = magnetic_field_result(
+        document, magnetic_field_row_owner(row_a.id), MAGNETIC_FIELD_RESULT_TYPE
+    )
+    assert field_rec is not None
+    field_rec.data.pop("source_job_id", None)
+    assert simulation_source_job_ids(document, sim) == []
+
+    # Switching active host to host_b must NOT expose host_a's migrated legacy alias!
+    migrated_host_a_row = MagneticFieldRow(
+        label="Migrated Host A page",
+        host_structure_id=host_a_id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag_a.id,
+        legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
+    )
+    document.magnetic_field_rows[migrated_host_a_row.id] = migrated_host_a_row
+    store_row_field_result(
+        document,
+        migrated_host_a_row.id,
+        kind="commensurate",
+        results=[_field((0.0, 0.0, 0.25), label="Host A page")],
+    )
+    document.project.host_structure_id = host_b.id
+    host_b_owners = {src.owner for src in field_sources(document)}
+    assert magnetic_field_row_owner(row_other.id) in host_b_owners
+    assert magnetic_field_row_owner(migrated_host_a_row.id) not in host_b_owners
+    assert MAGNETIC_FIELD_PAGE_OWNER not in host_b_owners

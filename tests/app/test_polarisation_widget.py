@@ -1025,3 +1025,68 @@ def test_polarisation_plot_follows_theme_switches_empty_and_plotted(
     finally:
         widget._plot_frame.show_here()
         widget.close()
+
+
+def test_select_sources_and_form_restore_resolve_legacy_owners_to_migrated_rows(
+    qapp, tmp_path
+) -> None:
+    from mufinder.domain.models import MagneticFieldRow, magnetic_field_row_owner
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+    from mufinder.services.magnetic_field_rows import store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_fields import coo_structure, z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "pol_legacy_owner.mufinder", "PolLegacyOwner")
+    host = coo_structure()
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(
+        doc,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Co1", 0),)),
+    )
+    row = MagneticFieldRow(
+        label="Migrated page",
+        host_structure_id=host.id,
+        manual_fractional_position=(0.5, 0.0, 0.0),
+        magnetic_structure_id=mag.id,
+        legacy_owner=MAGNETIC_FIELD_PAGE_OWNER,
+    )
+    doc.magnetic_field_rows[row.id] = row
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.25), label="Migrated page", position=(0.5, 0.0, 0.0))],
+    )
+    row_owner = magnetic_field_row_owner(row.id)
+
+    widget = PolarisationWidget()
+    try:
+        widget.set_document(doc)
+
+        # Selecting via legacy page owner checks the canonical migrated row.
+        widget.select_sources([MAGNETIC_FIELD_PAGE_OWNER])
+        checked = widget.collect_state()["sources"]
+        assert [src["owner"] for src in checked] == [row_owner]
+
+        # Restoring a form saved with a legacy owner also checks the migrated row with its weight.
+        widget.set_form_state(
+            {
+                "sources": [
+                    {
+                        "owner": MAGNETIC_FIELD_PAGE_OWNER,
+                        "record_id": "",
+                        "title": "Magnetic Fields",
+                        "weight": 0.4,
+                    }
+                ]
+            }
+        )
+        restored = widget.collect_state()["sources"]
+        assert [(src["owner"], src["weight"]) for src in restored] == [(row_owner, 0.4)]
+    finally:
+        widget.close()

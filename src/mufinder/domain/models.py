@@ -366,6 +366,119 @@ class StoppingSite:
     created_at: datetime = field(default_factory=utc_now)
 
 
+#: Default contact hyperfine coupling unit for :class:`MagneticFieldRow`.
+DEFAULT_CONTACT_COUPLING_UNIT = "angstrom^-3"
+#: Valid contact hyperfine coupling unit identifiers for :class:`MagneticFieldRow`.
+VALID_CONTACT_COUPLING_UNITS: tuple[str, ...] = (
+    "angstrom^-3",
+    "T_per_muB",
+    "MHz_per_muB",
+)
+#: Legacy aliases accepted for :data:`DEFAULT_CONTACT_COUPLING_UNIT`.
+CONTACT_COUPLING_UNIT_ALIASES: dict[str, str] = {
+    "a^-3": DEFAULT_CONTACT_COUPLING_UNIT,
+    "ang^-3": DEFAULT_CONTACT_COUPLING_UNIT,
+}
+
+
+def canonical_contact_coupling_unit(value: object, *, strict: bool = False) -> str:
+    """Return the canonical contact-coupling unit for ``value``.
+
+    Normalizes legacy aliases (``"a^-3"``, ``"ang^-3"`` -> ``"angstrom^-3"``).
+    With ``strict=True``, raises ``ValueError`` for unrecognized units; otherwise
+    falls back to :data:`DEFAULT_CONTACT_COUPLING_UNIT`.
+    """
+
+    cleaned = value.strip() if isinstance(value, str) else ""
+    if not cleaned:
+        return DEFAULT_CONTACT_COUPLING_UNIT
+    aliased = CONTACT_COUPLING_UNIT_ALIASES.get(cleaned.lower(), cleaned)
+    if aliased in VALID_CONTACT_COUPLING_UNITS:
+        return aliased
+    if strict:
+        raise ValueError(f"Unknown contact coupling unit: {value!r}.")
+    return DEFAULT_CONTACT_COUPLING_UNIT
+
+
+#: Valid range bounds for :class:`MagneticFieldRow` contact-shell settings.
+MAX_CONTACT_NEIGHBOURS = 64
+MIN_CONTACT_RADIUS_ANG = 0.1
+MAX_CONTACT_RADIUS_ANG = 100.0
+CONTACT_RADIUS_DECIMALS = 2
+#: ``Result.data["owner"]`` prefix for a durable :class:`MagneticFieldRow`.
+MAGNETIC_FIELD_ROW_OWNER_PREFIX = "magnetic_field_row:"
+
+
+def magnetic_field_row_owner(row_id: UUID | str) -> str:
+    """Return the ``Result.data["owner"]`` key for magnetic-field row ``row_id``."""
+
+    return f"{MAGNETIC_FIELD_ROW_OWNER_PREFIX}{row_id}"
+
+
+@dataclass(slots=True)
+class SavedMagneticStructure:
+    """A durable, host-scoped saved magnetic structure.
+
+    ``model`` holds a serialized ``MagneticStructureModel`` payload. Persisted
+    under ``entities/magnetic_structures/<id>.json``.
+    """
+
+    id: UUID = field(default_factory=uuid4)
+    name: str = ""
+    host_structure_id: UUID | None = None
+    model: dict[str, Any] = field(default_factory=dict)
+    created_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass(slots=True)
+class SavedSample:
+    """A durable, host-scoped saved demagnetizing sample geometry.
+
+    ``sample`` holds a serialized ``DemagnetizingSample`` payload (excluding
+    ``"none"``). Persisted under ``entities/magnetic_samples/<id>.json``.
+    """
+
+    id: UUID = field(default_factory=uuid4)
+    name: str = ""
+    host_structure_id: UUID | None = None
+    sample: dict[str, Any] = field(default_factory=dict)
+    created_at: datetime = field(default_factory=utc_now)
+
+
+@dataclass(slots=True)
+class MagneticFieldRow:
+    """One durable Magnetic Fields calculation row.
+
+    Targets either a catalogue :class:`StoppingSite` (``stopping_site_id``) or a
+    manual fractional coordinate (``manual_fractional_position``), paired with a
+    :class:`SavedMagneticStructure` and an optional :class:`SavedSample`
+    (``None`` means no demagnetizing field). Owned ``Result`` records carry
+    ``data["owner"] == magnetic_field_row_owner(row.id)``. Persisted under
+    ``entities/magnetic_field_rows/<id>.json``.
+    """
+
+    id: UUID = field(default_factory=uuid4)
+    label: str = ""
+    host_structure_id: UUID | None = None
+    stopping_site_id: UUID | None = None
+    manual_fractional_position: tuple[float, float, float] | None = None
+    magnetic_structure_id: UUID | None = None
+    sample_id: UUID | None = None
+    include_equivalent_sites: bool = True
+    include_distortion: bool = False
+    contact_coupling: float = 0.0
+    contact_coupling_unit: str = DEFAULT_CONTACT_COUPLING_UNIT
+    contact_nnn: int | None = None
+    contact_rcont: float | None = None
+    use_measured_magnetization: bool = False
+    measured_magnetization: tuple[float, float, float] | None = None
+    calculated_fingerprint: str | None = None
+    last_error: str = ""
+    position: int = 0
+    legacy_owner: str = ""
+    created_at: datetime = field(default_factory=utc_now)
+
+
 @dataclass(slots=True)
 class ProvenanceRecord:
     """Structured provenance event for reproducibility."""
@@ -409,7 +522,7 @@ def normalize_default_method(value: object) -> str | None:
 
 #: Saved-project schema version this code writes. Older projects are upgraded
 #: on load by ``mufinder.persistence.migrations``.
-PROJECT_SCHEMA_VERSION = 10
+PROJECT_SCHEMA_VERSION = 11
 
 
 @dataclass(slots=True)

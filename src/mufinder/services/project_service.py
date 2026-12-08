@@ -582,6 +582,18 @@ class ProjectService:
                 [(str(w.id), w) for w in document.analysis_workspaces.values()],
             ),
             ("stopping_sites", [(str(s.id), s) for s in document.stopping_sites.values()]),
+            (
+                "magnetic_structures",
+                [(str(m.id), m) for m in document.magnetic_structures.values()],
+            ),
+            (
+                "magnetic_samples",
+                [(str(s.id), s) for s in document.magnetic_samples.values()],
+            ),
+            (
+                "magnetic_field_rows",
+                [(str(r.id), r) for r in document.magnetic_field_rows.values()],
+            ),
             ("jobs", [(str(j.id), j) for j in document.jobs.values()]),
         ]
 
@@ -649,6 +661,9 @@ class ProjectService:
                 "generation_runs",
                 "analysis_workspaces",
                 "stopping_sites",
+                "magnetic_structures",
+                "magnetic_samples",
+                "magnetic_field_rows",
                 "jobs",
             )
         }
@@ -785,6 +800,35 @@ class ProjectService:
         for site_id in reconciled:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
             unsaved_keys.add(("stopping_sites", str(site_id)))
+        magnetic_finalization_warning: str | None = None
+        if stored_version < 11 and (
+            document.magnetic_structures
+            or document.magnetic_samples
+            or document.magnetic_field_rows
+        ):
+            from mufinder.services.magnetic_field_rows import (
+                finalize_migrated_magnetic_field_entities,
+            )
+
+            try:
+                finalized = finalize_migrated_magnetic_field_entities(document)
+            except Exception as exc:  # noqa: BLE001 - finalizing migrated magnetic rows must not stop a project opening.
+                _LOG.exception(
+                    "Could not finalize migrated magnetic-field entities of %s", project_root
+                )
+                finalized = set()
+                document.project.schema_version = min(document.project.schema_version, 10)
+                manifest["schema_version"] = document.project.schema_version
+                # Keep atomic migration journaling active so any already-migrated rows
+                # and re-owned results can never be partially committed on save.
+                needs_migration_journal = True
+                magnetic_finalization_warning = (
+                    "Could not finish upgrading Magnetic Fields records to schema 11; "
+                    f"keeping schema version {document.project.schema_version} so upgrade can retry ({exc})."
+                )
+            for entity_type, entity_id in finalized:
+                self._content_hashes.pop((root_key, entity_type, entity_id), None)
+                unsaved_keys.add((entity_type, entity_id))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)
@@ -809,6 +853,8 @@ class ProjectService:
         }
 
         document.integrity_warnings = self.validate_document(document)
+        if magnetic_finalization_warning is not None:
+            document.integrity_warnings.append(magnetic_finalization_warning)
         self.settle_ui_state(document)
         return document
 
@@ -2999,6 +3045,49 @@ class ProjectService:
                 issues.append(
                     "comparison table "
                     f"{table.id} references missing DFT structures: {', '.join(str(s) for s in missing_structures)}"
+                )
+
+        for mag_struct in document.magnetic_structures.values():
+            if (
+                mag_struct.host_structure_id is not None
+                and mag_struct.host_structure_id not in document.structures
+            ):
+                issues.append(
+                    "magnetic structure "
+                    f"{mag_struct.id} references missing host structure {mag_struct.host_structure_id}"
+                )
+
+        for sample in document.magnetic_samples.values():
+            if (
+                sample.host_structure_id is not None
+                and sample.host_structure_id not in document.structures
+            ):
+                issues.append(
+                    "magnetic sample "
+                    f"{sample.id} references missing host structure {sample.host_structure_id}"
+                )
+
+        for row in document.magnetic_field_rows.values():
+            if (
+                row.host_structure_id is not None
+                and row.host_structure_id not in document.structures
+            ):
+                issues.append(
+                    "magnetic field row "
+                    f"{row.id} references missing host structure {row.host_structure_id}"
+                )
+            if (
+                row.magnetic_structure_id is not None
+                and row.magnetic_structure_id not in document.magnetic_structures
+            ):
+                issues.append(
+                    "magnetic field row "
+                    f"{row.id} references missing magnetic structure {row.magnetic_structure_id}"
+                )
+            if row.sample_id is not None and row.sample_id not in document.magnetic_samples:
+                issues.append(
+                    "magnetic field row "
+                    f"{row.id} references missing magnetic sample {row.sample_id}"
                 )
 
         return issues

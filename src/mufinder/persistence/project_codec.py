@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
+import math
 from typing import Any
 from uuid import UUID
 
@@ -19,18 +20,26 @@ from mufinder._version import current_version
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import (
+    CONTACT_RADIUS_DECIMALS,
+    MAX_CONTACT_NEIGHBOURS,
+    MAX_CONTACT_RADIUS_ANG,
+    MIN_CONTACT_RADIUS_ANG,
     as_aware_utc,
+    canonical_contact_coupling_unit,
     CalculationDefinition,
     CalculationRun,
     ComparisonTable,
     GenerationRun,
     GenerationRunMove,
     Job,
+    MagneticFieldRow,
     MuonSite,
     Project,
     ProvenanceRecord,
     RelaxationAnalysisWorkspace,
     Result,
+    SavedMagneticStructure,
+    SavedSample,
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     StoppingSite,
@@ -455,6 +464,109 @@ def stopping_site_from_dict(payload: dict[str, Any]) -> StoppingSite:
     )
 
 
+def _nonbool_int_or_none(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    return int_or_none(value)
+
+
+def _finite_float_or_none(value: object) -> float | None:
+    if isinstance(value, bool):
+        return None
+    parsed = float_or_none(value)
+    if parsed is None or not math.isfinite(parsed):
+        return None
+    return parsed
+
+
+def _finite_triplet_or_none(value: object) -> tuple[float, float, float] | None:
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    if any(isinstance(item, bool) for item in value):
+        return None
+    triplet = float_triplet_or_none(value)
+    if triplet is None or not all(math.isfinite(item) for item in triplet):
+        return None
+    return triplet
+
+
+def magnetic_structure_from_dict(payload: dict[str, Any]) -> SavedMagneticStructure:
+    """Decode one saved magnetic structure; malformed optional fields use safe defaults."""
+
+    raw_model = payload.get("model")
+    return SavedMagneticStructure(
+        id=UUID(payload["id"]),
+        name=_text(payload.get("name")),
+        host_structure_id=uuid_or_none(payload.get("host_structure_id")),
+        model=dict(raw_model) if isinstance(raw_model, dict) else {},
+        created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
+    )
+
+
+def magnetic_sample_from_dict(payload: dict[str, Any]) -> SavedSample:
+    """Decode one saved demagnetizing sample; malformed optional fields use safe defaults."""
+
+    raw_sample = payload.get("sample")
+    return SavedSample(
+        id=UUID(payload["id"]),
+        name=_text(payload.get("name")),
+        host_structure_id=uuid_or_none(payload.get("host_structure_id")),
+        sample=dict(raw_sample) if isinstance(raw_sample, dict) else {},
+        created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
+    )
+
+
+def magnetic_field_row_from_dict(payload: dict[str, Any]) -> MagneticFieldRow:
+    """Decode one magnetic-field calculation row; malformed optional fields use safe defaults."""
+
+    raw_include_equiv = payload.get("include_equivalent_sites")
+    include_equivalent_sites = raw_include_equiv if isinstance(raw_include_equiv, bool) else True
+    coupling = _finite_float_or_none(payload.get("contact_coupling"))
+    unit = canonical_contact_coupling_unit(payload.get("contact_coupling_unit"), strict=False)
+    raw_nnn = _nonbool_int_or_none(payload.get("contact_nnn"))
+    contact_nnn = (
+        raw_nnn if raw_nnn is not None and 1 <= raw_nnn <= MAX_CONTACT_NEIGHBOURS else None
+    )
+    raw_rcont = _finite_float_or_none(payload.get("contact_rcont"))
+    contact_rcont = (
+        round(raw_rcont, CONTACT_RADIUS_DECIMALS)
+        if raw_rcont is not None and MIN_CONTACT_RADIUS_ANG <= raw_rcont <= MAX_CONTACT_RADIUS_ANG
+        else None
+    )
+    position = _nonbool_int_or_none(payload.get("position"))
+    raw_fingerprint = payload.get("calculated_fingerprint")
+    calculated_fingerprint = (
+        raw_fingerprint.strip()
+        if isinstance(raw_fingerprint, str) and raw_fingerprint.strip()
+        else None
+    )
+    raw_error = payload.get("last_error")
+    return MagneticFieldRow(
+        id=UUID(payload["id"]),
+        label=_text(payload.get("label")),
+        host_structure_id=uuid_or_none(payload.get("host_structure_id")),
+        stopping_site_id=uuid_or_none(payload.get("stopping_site_id")),
+        manual_fractional_position=_finite_triplet_or_none(
+            payload.get("manual_fractional_position")
+        ),
+        magnetic_structure_id=uuid_or_none(payload.get("magnetic_structure_id")),
+        sample_id=uuid_or_none(payload.get("sample_id")),
+        include_equivalent_sites=include_equivalent_sites,
+        include_distortion=payload.get("include_distortion") is True,
+        contact_coupling=0.0 if coupling is None else coupling,
+        contact_coupling_unit=unit,
+        contact_nnn=contact_nnn,
+        contact_rcont=contact_rcont,
+        use_measured_magnetization=payload.get("use_measured_magnetization") is True,
+        measured_magnetization=_finite_triplet_or_none(payload.get("measured_magnetization")),
+        calculated_fingerprint=calculated_fingerprint,
+        last_error=raw_error if isinstance(raw_error, str) else "",
+        position=position if position is not None else 0,
+        legacy_owner=_text(payload.get("legacy_owner")),
+        created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
+    )
+
+
 def _text(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
@@ -674,4 +786,7 @@ ENTITY_DECODERS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "generation_runs": generation_run_from_dict,
     "analysis_workspaces": analysis_workspace_from_dict,
     "stopping_sites": stopping_site_from_dict,
+    "magnetic_structures": magnetic_structure_from_dict,
+    "magnetic_samples": magnetic_sample_from_dict,
+    "magnetic_field_rows": magnetic_field_row_from_dict,
 }
