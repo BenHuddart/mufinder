@@ -16,14 +16,20 @@ from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
     Job,
+    MuonSite,
 )
 from mufinder.services.muon_sites_summary import (
     store_muon_sites_summary_snapshot,
     unpin_muon_sites,
 )
-from mufinder.services.magnetic_field_results import MAGNETIC_FIELD_PAGE_OWNER
+from mufinder.services.magnetic_field_results import (
+    MAGNETIC_FIELD_PAGE_OWNER,
+    UEP_SITE_SOURCE,
+)
+from mufinder.services.project_survey import SurveyMarkerKind
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     eligible_quantum_source_candidates,
@@ -32,6 +38,7 @@ from mufinder.services.source_candidates import (
 from mufinder.services.stopping_sites import (
     DELETED_ANALYSIS_TEXT,
     MAGNETIC_FIELDS_ROUTE,
+    NEEDS_RELAXED_STRUCTURE_REASON,
     NOT_ELIGIBLE_REASON,
     ON_PAGE_REASON,
     NOT_GROUPED_ANALYSIS,
@@ -43,12 +50,16 @@ from mufinder.services.stopping_sites import (
     STALE_REGROUPED_REASON,
     STALE_RELAXATION_REASON,
     STALE_REPRESENTATIVE_REASON,
+    STALE_UEP_REGROUPED_REASON,
+    STALE_UEP_SEARCH_REMOVED_REASON,
+    STALE_UEP_SITE_REMOVED_REASON,
     SiteBrowserRow,
     SiteCatalogueFilter,
     SiteSelectionRequest,
     SiteUseKind,
     chosen_source_keys,
     default_cluster_site_name,
+    default_uep_site_name,
     pinned_stopping_sites,
     preselected_sites,
     reconcile_after_relaxation_change,
@@ -72,6 +83,7 @@ from mufinder.services.stopping_sites import (
     stopping_sites,
     store_site_catalogue_filter,
 )
+from mufinder.services.uep_results import forget_uep_source_jobs, store_uep_batch_search
 from tests.support.muon_sites import (
     host_project,
     ClusterSpec,
@@ -1170,3 +1182,349 @@ def test_site_usage_points_to_result_row_key_for_orphaned_quantum_result(project
     (orphan_use,) = site_usage(doc, record)
     assert orphan_use.kind is SiteUseKind.QUANTUM_CORRECTIONS
     assert orphan_use.row_key == f"result:{result.id}"
+
+
+# --- UEP sites ---------------------------------------------------------------
+
+
+def _add_uep_search(
+    doc,
+    host,
+    *,
+    label: str = "UEP host",
+    sites: list[tuple[tuple[float, float, float], float, int]] | None = None,
+    threshold_ang: float = 0.25,
+    job: Job | None = None,
+) -> Job:
+    """Store a grouped UEP batch search on ``host`` and return its UEP source job."""
+
+    if job is None:
+        job = Job(
+            label=label,
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            status=JobStatus.COMPLETED,
+        )
+        doc.jobs[job.id] = job
+        definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.UEP,
+            calc_type="uep",
+            input_structure_ids=[host.id],
+            parameters={"job_ids_by_label": {label: str(job.id)}},
+        )
+        doc.calculations[definition.id] = definition
+    entries = sites or [((0.25, 0.25, 0.25), -16.0, 4), ((0.5, 0.0, 0.0), -15.6, 2)]
+    lattice = host.lattice_vectors
+    results = []
+    clusters = []
+    for index, (frac, energy, size) in enumerate(entries):
+        cart = [sum(frac[axis] * lattice[axis][coord] for axis in range(3)) for coord in range(3)]
+        results.append(
+            {
+                "optimized_fractional_position": list(frac),
+                "optimized_position_ang": cart,
+                "classical_energy_ev": energy,
+                "success": True,
+                "classification": {"label": "minimum"},
+            }
+        )
+        clusters.append(
+            {
+                "cluster_index": index + 1,
+                "size": size,
+                "representative_index": index,
+                "representative_fractional_position": list(frac),
+                "representative_position_ang": cart,
+                "minimum_energy_ev": energy,
+                "member_indexes": [index],
+            }
+        )
+    store_uep_batch_search(
+        doc,
+        job,
+        {
+            "settings": {},
+            "results": results,
+            "grouping": {
+                "clustering_method": "symmetry_distance",
+                "threshold_ang": threshold_ang,
+                "energy_tolerance_ev": 1e-3,
+                "clusters": clusters,
+            },
+            "log": "",
+        },
+    )
+    return job
+
+
+def _uep_records_of(doc):
+    return [
+        record for record in stopping_sites(doc) if record.origin_kind == STOPPING_SITE_UEP_ORIGIN
+    ]
+
+
+def test_uep_batch_search_sites_reconcile_with_wyckoff_energy_and_facts(project) -> None:
+    _service, doc, host = project
+    job = _add_uep_search(doc, host, label="FeO UEP")
+
+    records = _uep_records_of(doc)
+    assert len(records) == 2
+    first, second = records
+    assert first.origin_kind == STOPPING_SITE_UEP_ORIGIN
+    assert first.charge_state == ""
+    assert not first.pinned and not second.pinned
+    assert first.representative_job_id == job.id
+    assert first.source_key == f"uep:{job.id}:0"
+    assert second.source_key == f"uep:{job.id}:1"
+    assert first.wyckoff_label and first.multiplicity is not None
+    assert first.name == default_uep_site_name(first.wyckoff_label, 1)
+    assert first.relative_energy_ev == pytest.approx(0.0)
+    assert second.relative_energy_ev == pytest.approx(0.4)
+    # Idempotent on repeated reconcile.
+    assert reconcile_stopping_sites(doc) == set()
+
+    rows = site_browser_rows(doc)
+    assert [row.charge_label for row in rows] == ["—", "—"]
+    assert [row.analysis_name for row in rows] == ["UEP (FeO UEP)", "UEP (FeO UEP)"]
+    assert [row.member_count for row in rows] == [4, 2]
+    assert [row.pinned for row in rows] == [False, False]
+    facts = dict(item for group in rows[0].facts for item in group)
+    assert facts["UEP source job"] == "FeO UEP"
+    assert facts["Position"] == "0.2500, 0.2500, 0.2500"
+    assert "Å" in facts["Nearest atoms"]
+    assert site_relaxed_with_text(doc, rows[0], lambda _job: None) == "—"
+
+    charges, analyses = site_catalogue_choices(rows)
+    assert charges == []
+    assert analyses == [(f"uep:{job.id}", "UEP (FeO UEP)")]
+
+    layer = site_catalogue_survey_layer(rows)
+    assert layer is not None
+    assert [marker.kind for marker in layer.markers] == [
+        SurveyMarkerKind.UEP_MINIMUM,
+        SurveyMarkerKind.UEP_MINIMUM,
+    ]
+
+
+def test_uep_custom_name_and_notes_survive_regrouping_and_renumbering(project) -> None:
+    _service, doc, host = project
+    job = _add_uep_search(
+        doc,
+        host,
+        sites=[((0.25, 0.25, 0.25), -16.0, 3), ((0.5, 0.0, 0.0), -15.5, 2)],
+    )
+    first, second = _uep_records_of(doc)
+    assert rename_stopping_site(doc, first.id, "Tetrahedral UEP")
+    assert set_site_notes(doc, first.id, "Lowest electrostatic minimum")
+    assert rename_stopping_site(doc, second.id, "Face UEP")
+
+    # Regrouping swaps cluster ranks and shifts the first minimum slightly within tolerance.
+    _add_uep_search(
+        doc,
+        host,
+        job=job,
+        sites=[((0.5, 0.0, 0.0), -16.2, 5), ((0.26, 0.25, 0.25), -15.8, 4)],
+        threshold_ang=0.25,
+    )
+
+    by_id = {record.id: record for record in _uep_records_of(doc)}
+    assert set(by_id) == {first.id, second.id}
+    assert by_id[first.id].name == "Tetrahedral UEP"
+    assert by_id[first.id].notes == "Lowest electrostatic minimum"
+    assert by_id[first.id].rank == 2
+    assert by_id[second.id].name == "Face UEP"
+    assert by_id[second.id].rank == 1
+
+    # Clearing the custom name restores the default UEP name.
+    assert rename_stopping_site(doc, first.id, "")
+    assert doc.stopping_sites[first.id].name == default_uep_site_name(
+        doc.stopping_sites[first.id].wyckoff_label, 2
+    )
+
+
+def test_orphaned_generated_uep_sites_reconcile_without_duplicating_live_search(project) -> None:
+    service, doc, host = project
+    job = _add_uep_search(doc, host, label="FeO UEP", sites=[((0.5, 0.5, 0.5), -16.0, 3)])
+    (live_record,) = _uep_records_of(doc)
+    assert rename_stopping_site(doc, live_record.id, "Centre minimum")
+    assert set_site_notes(doc, live_record.id, "Keep across orphan transition")
+
+    # A generated UEP site at the same position as the live search is not duplicated.
+    matching_site = MuonSite(
+        label="UEP cluster 1",
+        generation_method="uep_cluster",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.5, 0.5, 0.5],
+        initial_cartesian_position=[2.0, 2.0, 2.0],
+        properties={
+            "source_job_id": str(job.id),
+            "source_job_label": "FeO UEP",
+            "cluster_index": 1,
+        },
+    )
+    shifted_site = MuonSite(
+        label="UEP site 2",
+        generation_method="uep_cluster",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+        initial_cartesian_position=[1.0, 1.0, 1.0],
+        properties={
+            "source_job_id": str(job.id),
+            "source_job_label": "FeO UEP",
+            "cluster_index": 2,
+        },
+    )
+    doc.sites[matching_site.id] = matching_site
+    doc.sites[shifted_site.id] = shifted_site
+    reconcile_stopping_sites(doc)
+
+    assert len(_uep_records_of(doc)) == 2
+    assert {record.source_key for record in _uep_records_of(doc)} == {
+        f"uep:{job.id}:0",
+        f"uep_site:{shifted_site.id}",
+    }
+
+    # Removing the live UEP search promotes the matching generated site and preserves its custom name & notes.
+    forget_uep_source_jobs(doc, {job.id})
+    records = _uep_records_of(doc)
+    assert len(records) == 2
+    promoted = next(
+        record for record in records if record.representative_site_id == matching_site.id
+    )
+    assert promoted.id == live_record.id
+    assert promoted.name == "Centre minimum"
+    assert promoted.notes == "Keep across orphan transition"
+
+    # Removing the orphaned generated site prunes its record.
+    service.remove_candidate_sites(doc, [matching_site.id, shifted_site.id])
+    assert _uep_records_of(doc) == []
+
+
+def test_uep_stale_record_kept_only_while_referenced_downstream(project) -> None:
+    _service, doc, host = project
+    job = _add_uep_search(
+        doc,
+        host,
+        label="FeO UEP",
+        sites=[((0.25, 0.25, 0.25), -16.0, 4), ((0.5, 0.0, 0.0), -15.6, 2)],
+    )
+    first, second = _uep_records_of(doc)
+    doc.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": {
+            "source": UEP_SITE_SOURCE,
+            "label": "UEP site 1",
+            "fractional_position": [0.25, 0.25, 0.25],
+            "properties": {
+                "source_job_id": str(job.id),
+                "cluster": {"cluster_index": 1, "representative_index": 0},
+            },
+        }
+    }
+
+    # Only the referenced UEP site reports Magnetic Fields usage.
+    assert [use.kind for use in site_usage(doc, first)] == [SiteUseKind.MAGNETIC_FIELDS]
+    assert site_usage(doc, second) == []
+
+    # Regrouping without the first site (keeping the search's results list, as regrouping does)
+    # keeps the referenced first site stale while the second stays live at representative index 1.
+    from mufinder.services.uep_results import uep_batch_search
+
+    current = uep_batch_search(doc, job.id)
+    assert current is not None
+    regrouped_payload = current.payload()
+    regrouped_payload["grouping"] = {
+        **regrouped_payload["grouping"],
+        "clusters": [
+            {
+                **regrouped_payload["grouping"]["clusters"][1],
+                "cluster_index": 1,
+            }
+        ],
+    }
+    store_uep_batch_search(doc, job, regrouped_payload)
+    assert first.id in doc.stopping_sites
+    assert doc.stopping_sites[first.id].stale_reason == STALE_UEP_REGROUPED_REASON
+
+    # Removing the entire UEP search keeps ONLY the referenced first site (now search-removed) and prunes the second.
+    forget_uep_source_jobs(doc, {job.id})
+    assert list(doc.stopping_sites) == [first.id]
+    stale = doc.stopping_sites[first.id]
+    assert stale.stale_reason == STALE_UEP_SEARCH_REMOVED_REASON
+    (row,) = site_browser_rows(doc)
+    assert row.member_count is None
+    assert row.analysis_name == "UEP (FeO UEP)"
+
+    # Clearing the downstream reference prunes the stale UEP site.
+    doc.ui_state.pop("magnetic_field_form")
+    reconcile_stopping_sites(doc)
+    assert doc.stopping_sites == {}
+
+
+def test_removed_referenced_generated_uep_site_stays_stale_until_unused(project) -> None:
+    service, doc, host = project
+    site = MuonSite(
+        label="UEP site 1",
+        generation_method="uep_cluster",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+        initial_cartesian_position=[1.0, 1.0, 1.0],
+        properties={"source_job_label": "Old UEP"},
+    )
+    doc.sites[site.id] = site
+    reconcile_stopping_sites(doc)
+    (record,) = _uep_records_of(doc)
+    doc.ui_state["magnetic_field_form"] = {
+        "selected_muon_site": {
+            "source": UEP_SITE_SOURCE,
+            "label": "Generated UEP site 1",
+            "fractional_position": [0.25, 0.25, 0.25],
+            "properties": {"generated_site_id": str(site.id)},
+        }
+    }
+
+    service.remove_candidate_sites(doc, [site.id])
+    assert record.id in doc.stopping_sites
+    assert doc.stopping_sites[record.id].stale_reason == STALE_UEP_SITE_REMOVED_REASON
+
+    doc.ui_state.pop("magnetic_field_form")
+    reconcile_stopping_sites(doc)
+    assert doc.stopping_sites == {}
+
+
+def test_uep_selection_eligibility_and_repeated_selection_rules(project) -> None:
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
+    _add_uep_search(doc, host, label="FeO UEP", sites=[((0.5, 0.5, 0.5), -16.0, 3)])
+    rows = site_browser_rows(doc)
+    relaxed_row = next(row for row in rows if row.name == "8c · site 1")
+    other_pinned_row = next(row for row in rows if row.name == "4b · site 2")
+    uep_row = next(row for row in rows if row.origin_kind == STOPPING_SITE_UEP_ORIGIN)
+
+    # Default CASTEP workflow request: rejects UEP sites with the relaxed-structure reason.
+    castep_req = _request(doc, on_page={str(low_a.id)})
+    assert site_selection_reason(doc, uep_row, castep_req) == NEEDS_RELAXED_STRUCTURE_REASON
+    assert site_selection_reason(doc, relaxed_row, castep_req) == ON_PAGE_REASON
+    assert site_selection_reason(doc, other_pinned_row, castep_req) == ""
+
+    # Magnetic-fields style request: allows both unrelaxed UEP sites and already-selected sites.
+    repeated_req = SiteSelectionRequest(
+        prompt="Select muon sites",
+        on_page=frozenset({str(low_a.id), doc.stopping_sites[uep_row.site_id].source_key}),
+        allow_unrelaxed=True,
+        allow_already_selected=True,
+    )
+    assert site_selection_reason(doc, uep_row, repeated_req) == ""
+    assert site_selection_reason(doc, relaxed_row, repeated_req) == ""
+    assert site_selection_reason(doc, other_pinned_row, repeated_req) == ""
+
+    # Sites already on the page start unticked so opening the picker does not duplicate them,
+    # while pinned sites not yet on the page still start ticked.
+    assert chosen_source_keys(doc, preselected_sites(doc, rows, repeated_req)) == [str(high.id)]
+
+    # Charge filter "All" includes UEP; specific charge states exclude UEP.
+    all_filter = SiteCatalogueFilter(pinned_only=False)
+    pos_filter = SiteCatalogueFilter(charge_state=POSITIVE_MUON_CHARGE_STATE, pinned_only=False)
+    assert all_filter.matches(uep_row, any_pinned=True)
+    assert not pos_filter.matches(uep_row, any_pinned=True)
+    assert pos_filter.matches(relaxed_row, any_pinned=True)

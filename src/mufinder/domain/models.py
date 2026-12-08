@@ -310,22 +310,33 @@ class RelaxationAnalysisWorkspace:
 STOPPING_SITE_CLUSTER_ORIGIN = "cluster"
 #: ``StoppingSite.origin_kind`` of a relaxed site that no grouped analysis includes.
 STOPPING_SITE_SINGLE_RELAXATION_ORIGIN = "single_relaxation"
+#: ``StoppingSite.origin_kind`` of an unrelaxed UEP electrostatic-potential minimum.
+STOPPING_SITE_UEP_ORIGIN = "uep"
 
 
 @dataclass(slots=True)
 class StoppingSite:
     """One distinct muon stopping site: a durable record with its own id and name.
 
-    A site is either one cluster of a relaxation analysis workspace's grouping
-    (``origin_kind`` :data:`STOPPING_SITE_CLUSTER_ORIGIN`, with ``workspace_id``,
-    ``cluster_index`` and ``grouping``) or one relaxed site that no grouped
-    workspace includes (:data:`STOPPING_SITE_SINGLE_RELAXATION_ORIGIN`). It
-    stands on a representative relaxation (``representative_job_id`` and the
-    :class:`MuonSite` ``representative_site_id``), and ``source_key`` is that
-    relaxation's source key, the key downstream rows store. ``pinned`` marks
-    the sites the Muon Sites summary shows; ``stale_reason`` says why a site
-    no longer stands for a live cluster or relaxed site. Records are kept in
-    step with the project by
+    A site is one of:
+
+    - one cluster of a relaxation analysis workspace's grouping
+      (``origin_kind`` :data:`STOPPING_SITE_CLUSTER_ORIGIN`, with ``workspace_id``,
+      ``cluster_index`` and ``grouping``);
+    - one relaxed site that no grouped workspace includes
+      (:data:`STOPPING_SITE_SINGLE_RELAXATION_ORIGIN`);
+    - one unrelaxed UEP electrostatic-potential minimum
+      (:data:`STOPPING_SITE_UEP_ORIGIN`), either from a grouped UEP batch search
+      or from an orphaned generated UEP cluster site.
+
+    Relaxed records stand on a representative relaxation (``representative_job_id``
+    and the :class:`MuonSite` ``representative_site_id``), and ``source_key`` is
+    that relaxation's source key, the key downstream rows store. UEP records carry
+    a ``""`` ``charge_state``, ``pinned = False``, their source UEP job id in
+    ``representative_job_id`` (when known), and a UEP ``source_key``. ``pinned``
+    marks the sites the Muon Sites summary shows; ``stale_reason`` says why a site
+    no longer stands for a live cluster, relaxed site or UEP site. Records are
+    kept in step with the project by
     :func:`mufinder.services.stopping_sites.reconcile_stopping_sites` and
     persisted under ``entities/stopping_sites/<id>.json``.
     """

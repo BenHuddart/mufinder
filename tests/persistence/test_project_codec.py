@@ -16,6 +16,7 @@ from mufinder.domain.models import (
     MANUAL_DEFAULT_METHOD,
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
     Job,
     MuonSite,
     ProvenanceRecord,
@@ -221,6 +222,35 @@ def test_stopping_site_round_trips_through_to_jsonable() -> None:
     )
 
     assert project_codec.stopping_site_from_dict(to_jsonable(record)) == record
+
+
+def test_uep_stopping_site_round_trips_with_blank_charge_state() -> None:
+    record = StoppingSite(
+        name="UEP site 1",
+        name_is_custom=True,
+        charge_state="",
+        host_structure_id=uuid4(),
+        fractional_position=[0.25, 0.25, 0.25],
+        wyckoff_label="1b",
+        multiplicity=1,
+        relative_energy_ev=0.0,
+        rank=1,
+        origin_kind=STOPPING_SITE_UEP_ORIGIN,
+        cluster_index=1,
+        grouping={"uep_kind": "batch", "method": "symmetry_distance", "threshold_ang": 0.25},
+        representative_job_id=uuid4(),
+        source_key="uep:job-1:0",
+        pinned=False,
+        notes="Unrelaxed UEP minimum",
+    )
+
+    assert project_codec.stopping_site_from_dict(to_jsonable(record)) == record
+    assert (
+        project_codec.stopping_site_from_dict(
+            {"id": str(uuid4()), "origin_kind": STOPPING_SITE_UEP_ORIGIN, "charge_state": " "}
+        ).charge_state
+        == ""
+    )
 
 
 def test_a_malformed_stopping_site_loads_with_safe_defaults() -> None:

@@ -2614,6 +2614,16 @@ class ProjectService:
         """Append a generation step's provenance and return the sites it touched."""
         for record in outcome.provenance:
             self.append_provenance(document, record)
+        if any(
+            site.generation_method in {"uep_cluster", "uep_cluster_member"}
+            for site in outcome.sites
+        ):
+            from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+            try:
+                reconcile_stopping_sites(document)
+            except Exception:  # noqa: BLE001 - the site change stands; records catch up on next reconcile.
+                _LOG.exception("Could not reconcile stopping sites after UEP site change")
         return outcome.sites
 
     def active_host_structure(self, document: ProjectDocument) -> Structure | None:

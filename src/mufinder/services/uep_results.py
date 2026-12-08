@@ -168,13 +168,25 @@ def _search_data(job_id: UUID, search: Mapping[str, Any]) -> dict[str, Any]:
     )
 
 
+def _reconcile_stopping_sites(document: ProjectDocument) -> None:
+    """Keep stopping sites in step with stored UEP searches; never undo a search change."""
+
+    # Deferred: ``stopping_sites`` imports :func:`uep_batch_searches` from this module.
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+    try:
+        reconcile_stopping_sites(document)
+    except Exception:  # noqa: BLE001 - the search change stands; records catch up on next reconcile.
+        _LOG.exception("Could not reconcile stopping sites after UEP search change")
+
+
 def store_uep_batch_search(
     document: ProjectDocument, job: Job, search: Mapping[str, Any] | None
 ) -> bool:
     """Store ``search`` as ``job``'s search, replacing the one before; return whether it changed.
 
     A search without results removes the stored one. New groups are also recorded in
-    the Journal as a finding.
+    the Journal as a finding, and the project's stopping sites are reconciled.
     """
 
     existing = _search_record(document, job.id)
@@ -182,6 +194,7 @@ def store_uep_batch_search(
         if existing is None:
             return False
         del document.results[existing.id]
+        _reconcile_stopping_sites(document)
         return True
     data = _search_data(job.id, search)
     previous = existing.data if existing is not None else None
@@ -193,6 +206,7 @@ def store_uep_batch_search(
     existing.calculation_run_id = _latest_run_id(document, job.id)
     existing.data = data
     record_uep_minima(document, job, previous, data)
+    _reconcile_stopping_sites(document)
     return True
 
 
@@ -236,17 +250,21 @@ def forget_uep_source_jobs(document: ProjectDocument, job_ids: Collection[UUID])
     """
 
     gone = {str(job_id) for job_id in job_ids}
+    dropped = False
     for record in _search_records(document):
         source_job_id = (
             record.data.get("source_job_id") if isinstance(record.data, Mapping) else None
         )
         if isinstance(source_job_id, str) and source_job_id in gone:
             del document.results[record.id]
+            dropped = True
     states = document.ui_state.get(UEP_ANALYSIS_STATES_KEY)
     if isinstance(states, dict) and not gone.isdisjoint(states):
         document.ui_state[UEP_ANALYSIS_STATES_KEY] = {
             key: state for key, state in states.items() if key not in gone
         }
+    if dropped:
+        _reconcile_stopping_sites(document)
 
 
 # --- Generation rows ----------------------------------------------------------

@@ -129,7 +129,10 @@ def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) ->
 
     # Deferred: both modules reach this one through the project service.
     from mufinder.services.analysis_workspaces import release_removed_relaxations
-    from mufinder.services.stopping_sites import reconcile_after_relaxation_change
+    from mufinder.services.stopping_sites import (
+        reconcile_after_relaxation_change,
+        reconcile_stopping_sites,
+    )
 
     relaxations = [job.id for job in jobs if job.workflow_stage == WorkflowStage.MUON_RELAXATION]
     if relaxations:
@@ -140,6 +143,12 @@ def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) ->
         else:
             if any(result.removed_job_ids for result in released):
                 return  # Storing the workspaces reconciled the stopping sites.
+    if any(job.workflow_stage == WorkflowStage.UEP for job in jobs):
+        try:
+            reconcile_stopping_sites(document)
+        except Exception:  # noqa: BLE001 - the job change stands; the records catch up on next reconcile.
+            LOGGER.exception("Could not reconcile stopping sites after UEP job change")
+        return
     reconcile_after_relaxation_change(document, jobs)
 
 
