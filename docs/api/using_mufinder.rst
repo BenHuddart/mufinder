@@ -113,18 +113,17 @@ octahedral site reproduces the ferromagnet in :ref:`magnetic-fields-worked-examp
 .. code-block:: text
 
    Muon site: (0.5, 0.0, 0.0)
-   Dipolar Bz: -0.9261 T
-   Lorentz Bz: 0.7243 T
-   Total Bz: -0.2018 T
-   |B|: 0.2018 T
+   Dipolar Bz: -0.9260 T
+   Lorentz Bz: 0.7245 T
+   Total Bz: -0.2015 T
+   |B|: 0.2015 T
 
 Without ``muesr`` installed the call raises
 :class:`~mufinder.science.magnetic_fields.MagneticFieldDependencyError`.
 A ``should_cancel`` callable, passed by keyword, is asked between the
 calculation's stages; when it returns ``True`` the call stops with
 :class:`~mufinder.science.magnetic_fields.MagneticFieldCancelled`, which is not
-a ``MagneticFieldError``. The approximant and distribution calculations take it
-too.
+a ``MagneticFieldError``. The distribution calculation takes it too.
 
 Build and export a magnetic structure
 -------------------------------------
@@ -299,15 +298,15 @@ evaluates the zero-field powder polarisation, its spectrum and the powder in a
 .. literalinclude:: examples/polarisation.py
    :language: python
 
-Two sites lie across the moment and see 0.2018 T; the third lies on the moment
+Two sites lie across the moment and see 0.2015 T; the third lies on the moment
 axis and sees 2.58 T. The spectrum's strongest line is the pair of sites at
-0.2018 T, ``γ_μ|B|/2π = 27.35 MHz``:
+0.2015 T, ``γ_μ|B|/2π = 27.31 MHz``:
 
 .. code-block:: text
 
-   |B| at each site: 0.2018 T, 0.2018 T, 2.5765 T
+   |B| at each site: 0.2015 T, 0.2015 T, 2.5766 T
    Zero-field P(0): 1.000
-   Spectrum peak: 27.36 MHz, 0.202 T
+   Spectrum peak: 27.30 MHz, 0.201 T
    P_z in 0.5 T, mean over the last 0.5 us: 0.71
 
 :func:`~mufinder.services.magnetic_field_results.store_polarisation_result`

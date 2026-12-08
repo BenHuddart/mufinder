@@ -10,9 +10,9 @@ import pytest
 
 import mufinder.services.magnetic_field_calculation as calculation_module
 from mufinder.science.magnetic_fields import (
+    DEFAULT_SPHERE_RADIUS_ANG,
     MagneticFieldError,
     MagneticFieldOptions,
-    calculate_commensurate_approximant_fields,
     calculate_commensurate_fields,
     calculate_dipolar_tensors_for_atoms,
     calculate_incommensurate_field_distributions,
@@ -32,9 +32,9 @@ from mufinder.services.magnetic_field_calculation import (
     COMMENSURATE_RESULTS,
     DISTRIBUTION_RESULTS,
     NonFiniteFieldError,
+    cancelled_status,
     equivalent_site_count,
     non_finite_field_label,
-    cancelled_status,
     prepare_dipolar_tensor_calculation,
     prepare_magnetic_field_calculation,
     prepare_nuclear_relaxation_calculation,
@@ -81,13 +81,13 @@ def _site(position) -> MagneticMuonSiteOption:
 
 
 def test_fe_fields_are_those_of_the_science_call(real_muesr) -> None:
-    options = MagneticFieldOptions(find_equivalent_sites=True, supercell=(30, 30, 30))
+    options = MagneticFieldOptions(find_equivalent_sites=True, radius=30.0)
     expected = calculate_commensurate_fields(
         _fe(), _fe_ferromagnet(), [_FE_TETRAHEDRAL], options=options, distorted_structures=[None]
     )
 
     calculation = run_magnetic_field_calculation(
-        None, _fe(), _fe_ferromagnet(), _site(_FE_TETRAHEDRAL), options, use_approximants=False
+        None, _fe(), _fe_ferromagnet(), _site(_FE_TETRAHEDRAL), options
     )
 
     assert calculation.kind == COMMENSURATE_RESULTS
@@ -97,13 +97,13 @@ def test_fe_fields_are_those_of_the_science_call(real_muesr) -> None:
 
 
 def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
-    options = mnsi_options(supercell=(30, 30, 30), approximant_max_period=64)
+    options = mnsi_options(radius=30.0)
     expected = calculate_incommensurate_field_distributions(
         mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=options, distorted_structures=[None]
     )
 
     calculation = run_magnetic_field_calculation(
-        None, mnsi_structure(), mnsi_helix(), _site(MNSI_MUON), options, use_approximants=False
+        None, mnsi_structure(), mnsi_helix(), _site(MNSI_MUON), options
     )
 
     assert calculation.kind == DISTRIBUTION_RESULTS
@@ -112,26 +112,7 @@ def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
     ]
     for result, reference in zip(calculation.results, expected, strict=True):
         np.testing.assert_array_equal(result.fields_T, reference.fields_T)
-    assert calculation.status.startswith("Results: sampled 4 incommensurate field distributions")
-    # MnSi's q is close to 1/64: the status says so and how to list its fields.
-    assert "turn on commensurate approximants" in calculation.status
-
-
-def test_mnsi_lists_its_approximant_when_the_settings_allow_one(real_muesr) -> None:
-    options = mnsi_options(
-        supercell=(8, 8, 8), find_equivalent_sites=False, approximant_max_period=64
-    )
-    expected = calculate_commensurate_approximant_fields(
-        mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=options, distorted_structures=[None]
-    )
-
-    calculation = run_magnetic_field_calculation(
-        None, mnsi_structure(), mnsi_helix(), _site(MNSI_MUON), options, use_approximants=True
-    )
-
-    assert calculation.kind == COMMENSURATE_RESULTS
-    assert calculation.results == expected
-    assert "of the commensurate approximant" in calculation.status
+    assert calculation.status == "Results: sampled 4 incommensurate field distributions."
 
 
 def test_a_field_at_a_uep_site_is_marked_as_an_estimate(real_muesr) -> None:
@@ -142,8 +123,7 @@ def test_a_field_at_a_uep_site_is_marked_as_an_estimate(real_muesr) -> None:
         _fe(),
         _fe_ferromagnet(),
         site,
-        MagneticFieldOptions(supercell=(10, 10, 10)),
-        use_approximants=False,
+        MagneticFieldOptions(radius=20.0),
     )
 
     assert calculation.status.endswith(UNRELAXED_ESTIMATE_SUFFIX)
@@ -169,7 +149,6 @@ def test_a_non_finite_field_is_refused_with_its_site(monkeypatch) -> None:
             _fe_ferromagnet(),
             _site((0.5, 0.0, 0.0)),
             MagneticFieldOptions(),
-            use_approximants=False,
         )
     assert non_finite_field_label([{"site_label": "saved", "total_T": [0.0, np.inf, 0.0]}]) == (
         "saved"
@@ -179,6 +158,15 @@ def test_a_non_finite_field_is_refused_with_its_site(monkeypatch) -> None:
         "fields_T_factors": {"continuous_T": [[0.0, 0.0, 1.0]], "listed_T": [[np.nan, 0.0, 0.0]]},
     }
     assert non_finite_field_label([factored]) == "factored"
+    harmonics = {
+        "site_label": "harmonics",
+        "fields_T_harmonics": {
+            "offset_T": [0.0, 0.0, 0.0],
+            "continuous_cos_T": [[np.nan, 0.0, 0.0]],
+            "continuous_sin_T": [[0.0, 0.0, 0.0]],
+        },
+    }
+    assert non_finite_field_label([harmonics]) == "harmonics"
 
 
 def test_a_prepared_calculation_does_not_see_later_changes_to_the_host() -> None:
@@ -189,7 +177,6 @@ def test_a_prepared_calculation_does_not_see_later_changes_to_the_host() -> None
         _fe_ferromagnet(),
         _site(_FE_TETRAHEDRAL),
         MagneticFieldOptions(find_equivalent_sites=True),
-        use_approximants=False,
     )
     host.species[0] = "Co"
 
@@ -209,7 +196,6 @@ def test_a_distortion_correction_needs_its_relaxed_structure(tmp_path) -> None:
             _fe_ferromagnet(),
             site,
             MagneticFieldOptions(),
-            use_approximants=False,
         )
 
 
@@ -227,31 +213,20 @@ def test_backend_errors_reach_the_caller(monkeypatch) -> None:
         _fe_ferromagnet(),
         _site((0.5, 0.0, 0.0)),
         MagneticFieldOptions(),
-        use_approximants=False,
     )
 
     with pytest.raises(RuntimeError, match="muLFC refused the cell"):
         run_prepared_magnetic_field_calculation(request)
 
 
-class _Approximant:
-    max_deviation_rlu = 0.001
-
-    def describe(self) -> str:
-        return "1 x 1 x 3"
-
-
 @pytest.mark.parametrize(
-    ("kind", "use_approximants", "science_call"),
+    ("kind", "science_call"),
     [
-        ("commensurate", False, "calculate_commensurate_fields"),
-        ("incommensurate", True, "calculate_commensurate_approximant_fields"),
-        ("incommensurate", False, "calculate_incommensurate_field_distributions"),
+        ("commensurate", "calculate_commensurate_fields"),
+        ("incommensurate", "calculate_incommensurate_field_distributions"),
     ],
 )
-def test_every_field_calculation_is_given_the_cancel_check(
-    monkeypatch, kind, use_approximants, science_call
-) -> None:
+def test_every_field_calculation_is_given_the_cancel_check(monkeypatch, kind, science_call) -> None:
     given: list[object] = []
 
     def _record(*_args, should_cancel=None, **_kwargs):
@@ -259,13 +234,8 @@ def test_every_field_calculation_is_given_the_cancel_check(
         return ()
 
     monkeypatch.setattr(calculation_module, "classify_magnetic_model", lambda *_a, **_k: kind)
-    monkeypatch.setattr(
-        calculation_module, "find_commensurate_approximant", lambda *_a, **_k: _Approximant()
-    )
-    monkeypatch.setattr(calculation_module, "approximant_lists_its_fields", lambda *_a, **_k: True)
     for name in (
         "calculate_commensurate_fields",
-        "calculate_commensurate_approximant_fields",
         "calculate_incommensurate_field_distributions",
     ):
         monkeypatch.setattr(
@@ -279,7 +249,6 @@ def test_every_field_calculation_is_given_the_cancel_check(
         _fe_ferromagnet(),
         _site((0.5, 0.0, 0.0)),
         MagneticFieldOptions(),
-        use_approximants=use_approximants,
     )
 
     def stop() -> bool:
@@ -312,16 +281,13 @@ def test_dipolar_tensors_are_those_of_the_science_call(real_muesr) -> None:
         _fe(),
         [_FE_TETRAHEDRAL],
         magnetic_ion_indices=[0, 1],
-        options=MagneticFieldOptions(
-            supercell=(20, 20, 20), find_equivalent_sites=True, include_lorentz=False
-        ),
+        options=MagneticFieldOptions(find_equivalent_sites=True, include_lorentz=False),
     )
 
     tensors = run_dipolar_tensor_calculation(
         _fe(),
         _site(_FE_TETRAHEDRAL),
         magnetic_ion_indices=(0, 1),
-        supercell=(20, 20, 20),
         include_equivalent_sites=True,
     )
 
@@ -357,14 +323,13 @@ def test_a_prepared_tensor_calculation_copies_the_host_and_counts_its_sites() ->
         host,
         _site(_FE_TETRAHEDRAL),
         magnetic_ion_indices=[0, 1],
-        supercell=(20, 20, 20),
         include_equivalent_sites=True,
     )
     host.species[0] = "Co"
 
     assert request.host.species == ["Fe", "Fe"]
     assert request.magnetic_ion_indices == (0, 1)
-    assert request.options.supercell == (20, 20, 20)
+    assert request.options.radius == DEFAULT_SPHERE_RADIUS_ANG
     assert not request.options.include_lorentz
     assert request.site_count == 12
 
@@ -397,8 +362,7 @@ def test_the_calculation_classifies_q_with_the_options_it_was_given(real_muesr) 
         _fe(),
         _fe_helix(1.0 / 13.0),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(supercell=(8, 8, 8), commensurate_max_period=13),
-        use_approximants=False,
+        MagneticFieldOptions(radius=20.0, commensurate_max_period=13),
     )
 
     assert calculation.kind == COMMENSURATE_RESULTS
@@ -428,13 +392,12 @@ def test_the_period_of_q_chooses_between_a_list_and_a_distribution(
         _fe(),
         _fe_helix(q),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(supercell=(12, 12, 12)),
-        use_approximants=False,
+        MagneticFieldOptions(radius=20.0),
     )
 
     assert calculation.kind == kind
     assert len(calculation.results) == rows
-    assert calculation.status.startswith(status)
+    assert calculation.status == status
 
 
 def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(real_muesr) -> None:
@@ -461,49 +424,11 @@ def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(rea
         _fe(),
         model,
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(supercell=(8, 8, 8)),
-        use_approximants=False,
+        MagneticFieldOptions(radius=20.0),
     )
 
     assert calculation.kind == DISTRIBUTION_RESULTS
     (distribution,) = calculation.results
     assert np.asarray(distribution.fields_T).shape == (729, 3)
     assert distribution.calculation_parameters["resolved_phase_sampling"] == "grid"
-
-
-def test_an_approximant_of_too_many_phase_sets_is_sampled_instead(real_muesr) -> None:
-    # With finite fields asked for near-commensurate q, the 729 phase sets are still a distribution.
-    q = 1.0 / 9.0
-    components = tuple(
-        build_magnetic_preset_component(
-            "helix",
-            lattice_vectors=_fe().lattice_vectors,
-            q_rlu=tuple(q if axis == index else 0.0 for axis in range(3)),
-            q_coeff=tuple(1.0 if axis == index else 0.0 for axis in range(3)),
-            moment=1.0,
-            reference_axis="abc"[(index + 1) % 3],
-            selector=AtomSelector.all(),
-        )
-        for index in range(3)
-    )
-    model = MagneticStructureModel(
-        q_basis_rlu=((q, 0.0, 0.0), (0.0, q, 0.0), (0.0, 0.0, q)), components=components
-    )
-
-    calculation = run_magnetic_field_calculation(
-        None,
-        _fe(),
-        model,
-        _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(supercell=(8, 8, 8)),
-        use_approximants=True,
-    )
-
-    assert calculation.kind == DISTRIBUTION_RESULTS
-    (distribution,) = calculation.results
-    assert np.asarray(distribution.fields_T).shape == (729, 3)
-    assert calculation.status.startswith("Results: sampled 1 incommensurate field distribution.")
-    assert calculation.status.endswith(
-        "gives more than 512 sets of phases, too many to list as finite fields, so it is sampled."
-    )
-    assert "turn on commensurate approximants" not in calculation.status
+    assert calculation.status == "Results: sampled 1 incommensurate field distribution."

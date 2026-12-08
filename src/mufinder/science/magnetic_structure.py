@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import math
 from uuid import uuid4
 
 from ase import Atoms
@@ -667,6 +668,174 @@ def q_basis_combination_rlu(model: MagneticStructureModel, q_coeff: Sequence[flo
             f"{q_coeff_expression(coeff)} gives q = 0; enter q = 0 directly instead of combining rows"
         )
     return q_rlu
+
+
+#: Tolerance (r.l.u.) within which a typed wavevector component snaps to ``p / n``.
+RATIONAL_Q_SNAP_TOLERANCE = 1e-4
+#: Largest denominator ``n`` considered when snapping near-rational wavevector components.
+RATIONAL_Q_SNAP_MAX_DENOMINATOR = 12
+
+
+def _rational_text(numerator: int, denominator: int) -> str:
+    if numerator == 0:
+        return "0"
+    if denominator == 1:
+        return str(numerator)
+    return f"{numerator}/{denominator}"
+
+
+def snap_wavevector_component(
+    value: float,
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[float, str | None]:
+    """Snap ``value`` to the lowest-denominator fraction ``p / n`` within ``tolerance``.
+
+    Returns ``(snapped_value, fraction_text)`` when ``value`` moves by more than
+    ``1e-12`` onto a fraction with ``1 <= n <= max_denominator``, and
+    ``(float(value), None)`` when it is already exact or no such fraction lies
+    within ``tolerance``.
+    """
+
+    scalar = float(value)
+    if not math.isfinite(scalar):
+        return scalar, None
+    tol = float(tolerance)
+    for denominator in range(1, int(max_denominator) + 1):
+        numerator = int(round(scalar * denominator))
+        exact = numerator / denominator
+        distance = abs(scalar - exact)
+        if distance <= tol + 1e-12:
+            if distance <= 1e-12:
+                return scalar, None
+            divisor = math.gcd(numerator, denominator)
+            return exact, _rational_text(numerator // divisor, denominator // divisor)
+    return scalar, None
+
+
+def snap_wavevector_rlu(
+    q_rlu: Sequence[float],
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[tuple[float, float, float], str | None]:
+    """Snap each component of ``q_rlu`` within ``tolerance`` of ``p / n`` (``n <= max_denominator``).
+
+    Returns ``(snapped_q, change_note)``. ``change_note`` is ``None`` when no
+    component changed, and otherwise formats ``(before) → (after)``.
+    """
+
+    raw = _as_float_tuple(q_rlu, "q_rlu")
+    snapped: list[float] = []
+    after_parts: list[str] = []
+    changed = False
+    for component in raw:
+        new_value, frac_text = snap_wavevector_component(
+            component, tolerance=tolerance, max_denominator=max_denominator
+        )
+        snapped.append(new_value)
+        if frac_text is not None:
+            changed = True
+            after_parts.append(frac_text)
+        else:
+            after_parts.append(f"{new_value:g}")
+    result = (snapped[0], snapped[1], snapped[2])
+    if not changed:
+        return result, None
+    before_text = ", ".join(f"{value:g}" for value in raw)
+    after_text = ", ".join(after_parts)
+    return result, f"({before_text}) → ({after_text})"
+
+
+def snap_model_wavevectors(
+    model: MagneticStructureModel,
+    *,
+    tolerance: float = RATIONAL_Q_SNAP_TOLERANCE,
+    max_denominator: int = RATIONAL_Q_SNAP_MAX_DENOMINATOR,
+) -> tuple[MagneticStructureModel, tuple[str, ...]]:
+    """Snap near-rational propagation-vector basis rows of ``model`` to exact fractions.
+
+    Only basis rows actually referenced by a component are considered, and every
+    proposed snap is validated through :func:`set_q_basis_vector` so model
+    invariants stay intact: an active row is never snapped to ``(0, 0, 0)``, two
+    distinct rows never collapse onto the same vector, texture rows are untouched,
+    no non-zero component term collapses to ``q = 0``, and direction-built
+    helices, cycloids or conical components never have their propagation direction
+    turned. Returns ``(updated_model, notes)`` where each note names the snapped
+    basis row, e.g. ``"q1: (0.3333, 0, 0) → (1/3, 0, 0)"``.
+    """
+
+    used_rows = {slot.index for slot in q_basis_slots(model) if slot.in_use}
+    candidates: list[tuple[int, tuple[float, float, float], str]] = []
+    for index, row in enumerate(model.q_basis_rlu):
+        if index not in used_rows:
+            continue
+        snapped, note = snap_wavevector_rlu(
+            row, tolerance=tolerance, max_denominator=max_denominator
+        )
+        if note is not None:
+            candidates.append((index, snapped, note))
+    if not candidates:
+        return model, ()
+
+    # Skip any candidate whose snapped vector collides with another candidate's
+    # snapped vector so two distinct rows near the same fraction never collapse.
+    colliding_indices: set[int] = set()
+    for pos, (index, snapped, _note) in enumerate(candidates):
+        snapped_arr = np.asarray(snapped, dtype=float)
+        if np.allclose(snapped_arr, 0.0, atol=_Q_COEFF_TOLERANCE):
+            continue
+        for other_index, other_snapped, _other_note in candidates[pos + 1 :]:
+            if np.allclose(
+                snapped_arr,
+                other_snapped,
+                atol=_Q_BASIS_MATCH_TOLERANCE,
+                rtol=0.0,
+            ):
+                colliding_indices.add(index)
+                colliding_indices.add(other_index)
+
+    current = model
+    notes: list[str] = []
+    for index, snapped, note in candidates:
+        if index in colliding_indices:
+            continue
+        if not _is_uniform_q_rlu(current.q_basis_rlu[index]) and _is_uniform_q_rlu(snapped):
+            continue
+        try:
+            edited = set_q_basis_vector(current, index, snapped)
+        except MagneticStructureError:
+            continue
+        if _any_modulated_term_collapsed_to_uniform(current, edited):
+            continue
+        current = edited
+        notes.append(f"q{index + 1}: {note}")
+    if not notes:
+        return model, ()
+    return current, tuple(notes)
+
+
+def _is_uniform_q_rlu(q_rlu: Sequence[float] | np.ndarray) -> bool:
+    """Return whether ``q_rlu`` is equivalent to ``(0, 0, 0)`` modulo a reciprocal lattice vector."""
+
+    arr = np.asarray(q_rlu, dtype=float)
+    return bool(np.allclose(arr - np.rint(arr), 0.0, atol=_Q_COEFF_TOLERANCE, rtol=0.0))
+
+
+def _any_modulated_term_collapsed_to_uniform(
+    before: MagneticStructureModel,
+    after: MagneticStructureModel,
+) -> bool:
+    for component in before.components:
+        for term in component.terms:
+            q_before = before.q_coeff_to_rlu(term.q_coeff)
+            if _is_uniform_q_rlu(q_before):
+                continue
+            q_after = after.q_coeff_to_rlu(term.q_coeff)
+            if _is_uniform_q_rlu(q_after):
+                return True
+    return False
 
 
 @dataclass(frozen=True, slots=True)

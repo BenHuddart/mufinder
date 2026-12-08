@@ -631,6 +631,19 @@ Compatibility ledger
        migration.
      - Current project data, not deprecated. It may not be dropped while saved host
        records without ``atom_index`` can still be read.
+   * - ``sphere_method_version`` key of a field result, a tensor result and a
+       simulation source
+     - ``data`` of a ``magnetic_field`` and a ``magnetic_dipolar_tensor`` result,
+       ``magnetic_field_results`` and each ``dipolar_tensor_results`` row in a form, and
+       each source of a polarisation simulation
+       (``mufinder.services.magnetic_field_results``, ``SPHERE_METHOD_VERSION``)
+     - Written for every dipolar-field and dipolar-tensor result and every simulation
+       source (version 2: fixed 100 Å summation sphere with plane-height cell counts and
+       full-cell margin). Nuclear-relaxation results do not record or check it. A stored
+       field result, tensor row or simulation source without the key counts as older
+       (version 1, box-based sums) until recalculated. Additive, so no migration.
+     - Current project data, not deprecated. It may not be dropped while saved field or
+       tensor results from box-based sums can still be read.
    * - ``generate_random_sites_by_distance``
      - ``mufinder.science.site_generation``, also exported from
        ``mufinder.science``
@@ -1214,18 +1227,50 @@ Compatibility ledger
      - Read-side repair. Current behaviour for any entry without the keys;
        keep until a saved-project schema version bump includes a migration
        that drops such entries or the page stops reading them.
-   * - ``fields_T_factors`` of a ``magnetic_field`` distribution entry
-     - ``mufinder.science.magnetic_fields`` (``MagneticFieldDistributionResult``,
-       ``distribution_fields_from_json``), read by the Magnetic Fields results
+   * - ``fields_T_harmonics``, ``fields_T_factors`` and ``fields_T`` of a
+       ``magnetic_field`` distribution entry
+     - ``mufinder.science.magnetic_fields`` (``FieldHarmonicDecomposition``,
+       ``MagneticFieldDistributionResult``, ``distribution_fields_from_json``,
+       ``distribution_has_samples``), read by the Magnetic Fields results
        table, Polarisation sources and the non-finite field check
-     - A grid distribution with exact phase sets stores ``continuous_T`` and
-       ``listed_T`` under ``fields_T_factors`` in place of ``fields_T``; every
-       sample is ``continuous_T[i] + listed_T[k]``, the sets varying fastest, and is
-       rebuilt bit for bit. Every other entry, and every entry an older project
-       holds, stores ``fields_T`` and loads unchanged. Readers take either through
-       ``distribution_fields_from_json``.
-     - Current project data, not deprecated. Additive, so no migration; it may not
-       be dropped without a migration that expands the factors into ``fields_T``.
+     - New distribution entries store compact harmonic coefficients under
+       ``fields_T_harmonics`` (``offset_T``, ``continuous_cos_T``,
+       ``continuous_sin_T``, ``listed_cos_T``, ``listed_sin_T``) together with
+       the deterministic phase-sampling parameters in
+       ``calculation_parameters`` (``phase_basis_rlu``, ``listed_phase_q_rlu``,
+       ``component_phase_coefficients``, ``phase_sample_count``,
+       ``phase_sampling``, ``phase_sampling_seed``), from which ``fields_T`` is
+       evaluated bit for bit on the same math runtime and deterministically to
+       float64 machine precision across platforms. Legacy entries storing
+       ``fields_T_factors`` (``continuous_T`` and ``listed_T``) or raw
+       ``fields_T`` arrays remain readable through
+       ``distribution_fields_from_json`` and ``distribution_has_samples``.
+     - Current project data for ``fields_T_harmonics``; read-side compatibility
+       for legacy ``fields_T_factors`` and ``fields_T`` entries. Keep the legacy
+       readers until a saved-project schema version bump drops or rewrites older
+       distribution entries.
+   * - Retired Magnetic Fields numerical and approximant settings keys and
+       aliases (``supercell``, ``phase_lookup_angles``,
+       ``incommensurate_samples``, ``phase_sampling``, ``histogram_bins``,
+       ``use_commensurate_approximants``, ``approximant_tolerance``,
+       ``approximant_max_period``, ``nangles``, ``phase_sample_count``,
+       ``monte_carlo``, ``random``)
+     - ``mufinder.services.magnetic_field_settings``
+       (``MagneticFieldCalculationSettings.with_state``,
+       ``RETIRED_CALCULATION_SETTING_KEYS``, ``phase_sampling_label``) and
+       ``mufinder.science.magnetic_fields`` (``regenerate_phase_samples``)
+     - Lattice-sum sphere radius (100 Å with box-margined plane-height cells),
+       exact harmonic phases, dimension-matched grid/Sobol sampling and
+       automatic histogram bin counts are chosen automatically and recorded with
+       each calculated result. Saved forms containing any of the retired
+       numerical or commensurate-approximant keys load cleanly and ignore them;
+       saving the form writes only the active contact-shell keys
+       (``contact_nnn``, ``contact_rcont``). Legacy ``monte_carlo`` / ``random``
+       sampling names remain readable in stored distribution results and journal
+       records via ``regenerate_phase_samples`` and ``phase_sampling_label``.
+     - Read-side ignore for retired form keys; keep until a saved-project schema
+       version bump migrates the Magnetic Fields form out of ``ui_state`` and
+       strips retired keys.
    * - ``magnetic_field`` commensurate entries without
        ``calculation_parameters``, and Magnetic Fields form state without
        ``contact_nnn`` or ``contact_rcont``
@@ -2351,6 +2396,27 @@ available as a pure science helper:
   uses the standard ``Phonon Jobs`` table and ``Run Jobs`` bar rather than the
   three-step header and inline Energy Barriers button; persisted projects and
   ``Result`` records are unchanged.
+- ``CommensurateApproximant``, ``find_commensurate_approximant``,
+  ``approximant_lists_its_fields`` and
+  ``calculate_commensurate_approximant_fields``
+  (``mufinder.science.magnetic_fields``, also exported from
+  ``mufinder.science``): commensurate approximant search is retired. Use
+  ``snap_model_wavevectors`` / ``snap_wavevector_rlu``
+  (``mufinder.science.magnetic_structure``) to snap typed near-rational
+  wavevectors to exact fractions up to denominator 12,
+  ``calculate_commensurate_fields`` for commensurate models up to period 12, and
+  ``calculate_incommensurate_field_distributions`` for longer-period or
+  incommensurate models. Saved projects ignore the retired approximant form
+  keys (see the Compatibility ledger above).
+- ``normalized_probabilities``, ``probability_steps_with_zero_baseline``,
+  ``summed_probability_steps`` and ``summed_probability_intervals``
+  (``mufinder.science.field_histograms``): the distribution plot and export now
+  compute normalised probability densities in ``T^-1`` and a site-average
+  density (integrating to 1 over the continuous and single-valued sites) rather
+  than summed per-site probability counts. Use ``normalized_density``,
+  ``density_steps_with_zero_baseline``, ``averaged_density_intervals`` and
+  ``prepare_distribution_plot`` instead; persisted distribution data is
+  unchanged.
 
 UEP generated-site coordinate frame
 -----------------------------------

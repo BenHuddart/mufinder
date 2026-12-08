@@ -27,6 +27,8 @@ from mufinder.services.magnetic_field_results import (
     HOST_MOMENT_METHOD_VERSION_KEY,
     MAGNETIC_FIELD_PAGE_OWNER,
     OLDER_METHOD_RESULTS_NOTE,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     attach_magnetic_field_results,
     store_magnetic_field_results,
 )
@@ -262,15 +264,29 @@ def test_tensor_and_nuclear_dialogs_with_no_result_or_a_current_one_show_no_olde
     qapp,
 ) -> None:
     site = _site_from("custom")
-    current = {CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    current_nuclear = {CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    current_tensor = {
+        **current_nuclear,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+    }
     for dialog in (
         _tensor_dialog(site),
         _nuclear_dialog(site),
-        _tensor_dialog(site, [{**_OLD_TENSOR, **current}]),
-        _nuclear_dialog(site, {**_OLD_NUCLEAR, **current}),
+        _tensor_dialog(site, [{**_OLD_TENSOR, **current_tensor}]),
+        _nuclear_dialog(site, {**_OLD_NUCLEAR, **current_nuclear}),
     ):
         assert dialog._older_method_note.isHidden()
         dialog.close()
+
+    # A box-era tensor (without sphere_method_version) shows the older-method note until recalculated.
+    box_era_tensor = _tensor_dialog(site, [{**_OLD_TENSOR, **current_nuclear}])
+    assert not box_era_tensor._older_method_note.isHidden()
+    assert box_era_tensor._older_method_note.text() == OLDER_METHOD_RESULTS_NOTE
+    assert box_era_tensor._settings_summary.text().startswith("New calculations use a 100 Å sphere")
+    box_era_tensor._calculate()
+    assert box_era_tensor._older_method_note.isHidden()
+    assert box_era_tensor.results_state()[0][SPHERE_METHOD_VERSION_KEY] == SPHERE_METHOD_VERSION
+    box_era_tensor.close()
 
 
 @pytest.mark.parametrize(
@@ -285,7 +301,11 @@ def test_tensor_and_nuclear_dialogs_with_no_result_or_a_current_one_show_no_olde
 def test_a_tensor_from_a_moved_host_moment_says_so_until_calculate(
     qapp, selector_state, older
 ) -> None:
-    row = {**_OLD_TENSOR, CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    row = {
+        **_OLD_TENSOR,
+        CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+    }
     dialog = _tensor_dialog(
         _site_from("custom"), [row], selector_state=selector_state, host_moments_moved=True
     )
@@ -304,7 +324,11 @@ def test_a_tensor_from_a_moved_host_moment_says_so_until_calculate(
 def test_a_moved_tensor_keeps_its_status_when_the_selection_changes_without_calculating(
     qapp,
 ) -> None:
-    row = {**_OLD_TENSOR, CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION}
+    row = {
+        **_OLD_TENSOR,
+        CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
+    }
     site = _site_from("custom")
     dialog = _tensor_dialog(
         site, [row], selector_state={"mode": "assigned"}, host_moments_moved=True
@@ -610,7 +634,6 @@ def test_dipolar_tensor_dialog_shows_and_updates_recent_results(qapp) -> None:
         MagneticStructureModel(components=(z_moment_component("one", "One", 0),)),
         custom_muon_site((0.25, 0.25, 0.25)),
         include_equivalent_sites=False,
-        supercell=(12, 24, 36),
         results_state=[
             {
                 "site_label": "site 1",
@@ -621,7 +644,7 @@ def test_dipolar_tensor_dialog_shows_and_updates_recent_results(qapp) -> None:
         calculate_callback=_calculate,
     )
 
-    assert "12 x 24 x 36" in dialog._settings_summary.text()
+    assert "100 Å sphere" in dialog._settings_summary.text()
     assert dialog._result_tables[0].item(0, 0).text() == "1"
 
     dialog._calculate()

@@ -157,6 +157,34 @@ def lattice_plane_heights(
     return volume / areas
 
 
+def sphere_summation_cells(
+    lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
+    radius: float,
+    *,
+    error: type[Exception] = LatticeError,
+) -> tuple[int, int, int]:
+    """Return odd cell counts along a, b and c whose box strictly encloses a sphere of ``radius`` Å.
+
+    The lattice sum places a home-cell muon at ``mu + floor(N / 2)`` inside cells
+    ``0 .. N_i - 1`` with ``mu`` in ``[0, 1)^3``. Choosing
+    ``half_i = ceil(radius / h_i) + 1`` and ``N_i = 2 * half_i + 1`` from
+    :func:`lattice_plane_heights` places every box face at least one full plane
+    spacing beyond ``radius`` for every home-cell muon position, so no atom inside
+    the sphere is clipped by the box boundary. Raises ``error`` for a singular
+    lattice or non-positive/non-finite radius.
+    """
+
+    radius_ang = float(radius)
+    if not math.isfinite(radius_ang) or radius_ang <= 0.0:
+        raise error("Sphere radius must be a positive finite number.")
+    heights = lattice_plane_heights(lattice_vectors, error=error)
+    return (
+        2 * (math.ceil(radius_ang / float(heights[0])) + 1) + 1,
+        2 * (math.ceil(radius_ang / float(heights[1])) + 1) + 1,
+        2 * (math.ceil(radius_ang / float(heights[2])) + 1) + 1,
+    )
+
+
 # Scalar helpers: one point, plain float arithmetic.
 
 
@@ -751,6 +779,7 @@ __all__ = [
     "nearest_image_distance_matrix",
     "reduced_lattice",
     "shortest_translation_length",
+    "sphere_summation_cells",
     "vector_length",
     "wrap_fractional",
 ]

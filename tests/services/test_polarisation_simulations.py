@@ -20,6 +20,8 @@ from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_RESULT_TYPE,
     PLATE_METHOD_NOT_USED,
     PLATE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION,
+    SPHERE_METHOD_VERSION_KEY,
     TRANSLATION_METHOD_NOT_USED,
     TRANSLATION_METHOD_VERSION,
     TRANSLATION_METHOD_VERSION_KEY,
@@ -119,6 +121,7 @@ def _current_fields() -> dict[str, object]:
     return {
         **_commensurate(_field((0.0, 0.0, 0.01))),
         CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+        SPHERE_METHOD_VERSION_KEY: SPHERE_METHOD_VERSION,
     }
 
 
@@ -179,6 +182,7 @@ def test_a_simulation_saved_before_the_plate_method_decides_from_the_saved_form(
                 "id",
                 "Page",
                 calculation_version=CALCULATION_METHOD_VERSION,
+                sphere_method_version=SPHERE_METHOD_VERSION,
             )
         ]
     )
@@ -239,6 +243,7 @@ def test_a_simulation_saved_before_the_translation_method_reads_the_record_it_ra
                 record_id,
                 "Page",
                 calculation_version=CALCULATION_METHOD_VERSION,
+                sphere_method_version=SPHERE_METHOD_VERSION,
             )
         ]
     )
@@ -846,6 +851,7 @@ def test_a_simulation_saved_before_the_host_moment_method_reads_the_host(tmp_pat
                 "id",
                 "Page",
                 calculation_version=CALCULATION_METHOD_VERSION,
+                sphere_method_version=SPHERE_METHOD_VERSION,
             )
         ]
     )
@@ -872,3 +878,25 @@ def test_a_simulation_saved_before_the_host_moment_method_keeps_its_mark_on_a_ho
     service.set_active_host_structure(document, other.id)
 
     assert older_method_sources(legacy, document) == list(legacy.sources)
+
+
+def test_a_simulation_from_pre_sphere_fields_is_marked_until_fields_and_simulation_update(
+    document,
+) -> None:
+    box_era = {
+        **_commensurate(_field((0.0, 0.0, 0.01))),
+        CALCULATION_VERSION_KEY: CALCULATION_METHOD_VERSION,
+    }
+    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, box_era)
+    older = _simulate_page(document)
+    assert older.sources[0].sphere_method_version == 1
+    assert older_method_sources(older, document) == list(older.sources)
+    assert SimulationSource.from_json(older.sources[0].to_json()) == older.sources[0]
+
+    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _current_fields())
+    stored = polarisation_simulation(document, older.simulation_id)
+    assert older_method_sources(stored, document) == list(stored.sources)
+
+    fresh = _simulate_page(document)
+    assert fresh.sources[0].sphere_method_version == SPHERE_METHOD_VERSION
+    assert older_method_sources(fresh, document) == []

@@ -515,15 +515,13 @@ def _comparison_job(ctx):
     return ComparisonJobDialog(jobs=[_job("job-a"), _job("job-b")], default_label="Comparison 1")
 
 
-def _field_settings(ctx):
+def _contact_shell(ctx):
     from mufinder.app.magnetic_field_widget import (
+        ContactShellDialog,
         MagneticFieldCalculationSettings,
-        MagneticFieldCalculationSettingsDialog,
     )
 
-    return MagneticFieldCalculationSettingsDialog(
-        MagneticFieldCalculationSettings(supercell=(12, 24, 36), nangles=4096)
-    )
+    return ContactShellDialog(MagneticFieldCalculationSettings(contact_nnn=3, contact_rcont=4.0))
 
 
 def _block_parameter(ctx):
@@ -598,6 +596,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ClusterSetupDialog": _cluster_setup,
     "ClusterSubmissionDialog": _cluster_submission,
     "ComparisonJobDialog": _comparison_job,
+    "ContactShellDialog": _contact_shell,
     "ContinueRelaxationDialog": _continue_relaxation,
     "ConvergenceExaminerDialog": _convergence_examiner,
     "ConvergenceExaminerDialog (narrow)": _convergence_examiner_narrow,
@@ -614,7 +613,6 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "KPointSpacingDialog": _kpoint_spacing,
     "LocalSubmissionDialog": _local_submission,
     "MagneticComponentDialog": _magnetic_component,
-    "MagneticFieldCalculationSettingsDialog": _field_settings,
     "MagneticFieldDistributionDialog": _field_distribution,
     "MagneticPresetDialog": _magnetic_preset,
     "MagneticStructureBuilderDialog": _structure_builder,

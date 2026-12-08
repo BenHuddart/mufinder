@@ -43,7 +43,6 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldOptions,
     MagneticFieldResult,
     assigned_magnetic_atom_indices,
-    calculate_commensurate_approximant_fields,
     calculate_commensurate_fields,
     calculate_distortion_field_correction,
     calculate_dipolar_tensors_for_atoms,
@@ -51,7 +50,6 @@ from mufinder.science.magnetic_fields import (
     calculate_incommensurate_field_distributions,
     classify_magnetic_model,
     contact_coupling_to_angstrom_minus3,
-    find_commensurate_approximant,
     find_equivalent_muon_sites,
     is_commensurate_propagation_vector,
     muon_site_clearance_error,
@@ -523,7 +521,7 @@ def test_calculate_commensurate_fields_reports_missing_muesr_cleanly(monkeypatch
             _structure(),
             _model(),
             [_SITE_A],
-            options=MagneticFieldOptions(supercell=(1, 1, 1)),
+            options=MagneticFieldOptions(),
         )
 
 
@@ -576,7 +574,6 @@ def test_muon_site_clearance_names_the_nearest_atom_and_its_distance() -> None:
     "calculate",
     [
         calculate_commensurate_fields,
-        calculate_commensurate_approximant_fields,
         calculate_incommensurate_field_distributions,
     ],
 )
@@ -588,7 +585,6 @@ def test_field_calculations_refuse_a_muon_site_on_an_atom(monkeypatch, calculate
             _two_atom_structure(),
             _model([0.0, 0.0, 0.5]),
             [[0.0, 0.0, 0.0]],
-            options=MagneticFieldOptions(supercell=(1, 1, 1)),
         )
 
 
@@ -600,8 +596,15 @@ def test_dipolar_tensors_refuse_a_muon_site_within_the_minimum_distance(monkeypa
             _two_atom_structure(),
             [MuonSite(label="Mu", initial_fractional_position=[0.6, 0.5, 0.5])],
             magnetic_ion_indices=[0],
-            options=MagneticFieldOptions(supercell=(1, 1, 1)),
         )
+
+
+def _unshifted_fc(sample, supercell) -> np.ndarray:
+    """Undo MuFinder's ``exp(+2π i k · floor(N/2))`` origin shift, matching muesr's cell origin."""
+
+    origin = np.asarray(supercell, dtype=int) // 2
+    phase = np.exp(-2j * np.pi * float(np.asarray(sample.mm.k, dtype=float) @ origin))
+    return np.asarray(sample.mm.fc, dtype=complex) * phase
 
 
 def test_commensurate_field_calculation_merges_equivalent_k_calls(monkeypatch) -> None:
@@ -626,8 +629,8 @@ def test_commensurate_field_calculation_merges_equivalent_k_calls(monkeypatch) -
     )
     calls: list[np.ndarray] = []
 
-    def _locfield(sample, *_args, **_kwargs):
-        calls.append(np.asarray(sample.mm.fc, dtype=complex).copy())
+    def _locfield(sample, _mode, supercell, *_args, **_kwargs):
+        calls.append(_unshifted_fc(sample, supercell))
         return [_Field(Dipolar=np.zeros(3), Lorentz=np.zeros(3), Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
@@ -636,7 +639,7 @@ def test_commensurate_field_calculation_merges_equivalent_k_calls(monkeypatch) -
         _structure(),
         model,
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     # One component; the phases of q = 1/2 never read the sum at a quarter turn.
@@ -655,7 +658,7 @@ def test_commensurate_fields_label_and_wrap_muon_positions(monkeypatch) -> None:
             [0.5, 0.5, 0.5],
             MuonSite(label="Mu1", initial_fractional_position=[0.1, 0.2, 0.3]),
         ],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     assert [result.site_label for result in results] == ["site 1", "site 2", "Mu1"]
@@ -672,7 +675,7 @@ def test_commensurate_fields_expand_symmetry_equivalent_sites(monkeypatch) -> No
         _structure(),
         _model([0.0, 0.0, 0.0]),
         [MuonSite(label="Mu", initial_fractional_position=[0.25, 0.25, 0.25])],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), find_equivalent_sites=True),
+        options=MagneticFieldOptions(find_equivalent_sites=True),
     )
 
     assert len(results) == 8
@@ -699,7 +702,7 @@ def test_commensurate_fields_read_each_muesr_field_layout(
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     assert result.dipolar == pytest.approx(expected_dipolar)
@@ -710,19 +713,20 @@ def test_commensurate_fields_applies_contact_coupling_and_radius(monkeypatch) ->
     captured: dict[str, object] = {}
     field = _Field(Dipolar=(1, 0, 0), Lorentz=(0, 1, 0), Contact=(0, 0, 1))
 
-    def _locfield(_sample, _mode, _supercell, radius, **_kwargs):
+    def _locfield(_sample, _mode, supercell, radius, **_kwargs):
+        captured["supercell"] = tuple(supercell)
         captured["radius"] = radius
         field.ACont = None
         return [field]
 
-    _install_fake_muesr(monkeypatch, locfield=_locfield, largest_sphere=lambda *_a: 7.5)
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
 
     results = calculate_commensurate_fields(
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [_SITE_A],
         options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
+            radius=7.5,
             include_lorentz=False,
             contact_coupling=0.42,
             demag_shape="sphere",
@@ -731,6 +735,8 @@ def test_commensurate_fields_applies_contact_coupling_and_radius(monkeypatch) ->
     )
 
     assert captured["radius"] == pytest.approx(7.5)
+    # 3 Å cubic lattice with R = 7.5 Å -> ceil(7.5/3) = 3 -> 2*(3+1)+1 = 9 cells per axis.
+    assert captured["supercell"] == (9, 9, 9)
     assert field.ACont == pytest.approx(0.42)
     result = results[0]
     # Lorentz excluded -> zero, contact carried through, applied field present.
@@ -739,17 +745,20 @@ def test_commensurate_fields_applies_contact_coupling_and_radius(monkeypatch) ->
     np.testing.assert_allclose(result.applied, [0.0, 0.0, 0.1])
     # The q = (0, 0, 1/2) order has no bulk magnetisation, so no demagnetizing field.
     np.testing.assert_allclose(result.demag, [0.0, 0.0, 0.0])
+    assert result.calculation_parameters["radius_ang"] == pytest.approx(7.5)
+    assert result.calculation_parameters["cells"] == [9, 9, 9]
 
 
-def test_commensurate_fields_explicit_radius_skips_largest_sphere(monkeypatch) -> None:
+def test_commensurate_fields_derives_cells_without_calling_largest_sphere(monkeypatch) -> None:
     seen: dict[str, object] = {}
 
-    def _locfield(_sample, _mode, _supercell, radius, **_kwargs):
+    def _locfield(_sample, _mode, supercell, radius, **_kwargs):
+        seen["supercell"] = tuple(supercell)
         seen["radius"] = radius
         return [_Field(Dipolar=np.zeros(3))]
 
     def _largest(*_a):
-        raise AssertionError("should not be called when radius is explicit")
+        raise AssertionError("find_largest_sphere should not be called")
 
     _install_fake_muesr(monkeypatch, locfield=_locfield, largest_sphere=_largest)
 
@@ -757,9 +766,10 @@ def test_commensurate_fields_explicit_radius_skips_largest_sphere(monkeypatch) -
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), radius=4.0),
+        options=MagneticFieldOptions(radius=4.0),
     )
     assert seen["radius"] == pytest.approx(4.0)
+    assert seen["supercell"] == (7, 7, 7)
 
 
 # The continuum outside the Lorentz sphere, -mu0 (3 q̂q̂ - 1) . M j1(qR) / (qR) for a mode
@@ -791,7 +801,7 @@ def test_commensurate_lorentz_term_includes_the_continuum_along_q(
     )
 
     result, *_ = calculate_commensurate_fields(
-        _structure(), _model(q), [_SITE_A], options=MagneticFieldOptions(supercell=(1, 1, 1))
+        _structure(), _model(q), [_SITE_A], options=MagneticFieldOptions()
     )
 
     assert result.dipolar == pytest.approx((0.5, 0.0, 0.0))
@@ -828,7 +838,7 @@ def test_commensurate_continuum_term_uses_the_shortest_equivalent_wavevector(
         _structure(lattice=lattice),
         _model(q),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     assert result.lorentz == pytest.approx(lorentz)
@@ -846,7 +856,7 @@ def test_commensurate_continuum_term_is_left_out_with_the_lorentz_field(monkeypa
         _structure(),
         _model((0.0, 0.0, 0.25)),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), include_lorentz=False),
+        options=MagneticFieldOptions(include_lorentz=False),
     )
 
     assert result.lorentz == (0.0, 0.0, 0.0)
@@ -854,13 +864,12 @@ def test_commensurate_continuum_term_is_left_out_with_the_lorentz_field(monkeypa
 
 
 def test_distribution_lorentz_term_includes_the_continuum_along_q(monkeypatch) -> None:
-    def _locfield(_sample, mode, *_args, **kwargs):
-        assert mode == "i"
-        nangles = int(kwargs["nangles"])
-        lorentz = np.tile([1.0, 1.0, 1.0], (nangles, 1))
-        return [
-            _Field(Dipolar=np.zeros((nangles, 3)), Lorentz=lorentz, Contact=np.zeros((nangles, 3)))
-        ]
+    def _locfield(sample, mode, supercell, *_args, **_kwargs):
+        assert mode == "s"
+        fc = _unshifted_fc(sample, supercell)
+        # First call (fc.real nonzero) returns (1, 1, 1); quadrature call (-1j*fc) returns 0.
+        lorentz = (1.0, 1.0, 1.0) if np.any(np.abs(fc.real) > 1e-9) else (0.0, 0.0, 0.0)
+        return [_Field(Dipolar=np.zeros(3), Lorentz=lorentz, Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
@@ -868,14 +877,15 @@ def test_distribution_lorentz_term_includes_the_continuum_along_q(monkeypatch) -
         _structure(),
         _model((0.12345, 0.0, 0.0)),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )
 
-    # Each circular part of the spin-density wave contributes (-2, 1, 1).
-    np.testing.assert_allclose(result.fields_T, np.tile([-4.0, 2.0, 2.0], (4, 1)), atol=1e-12)
-    assert result.terms["lorentz"].mean_T == pytest.approx((-4.0, 2.0, 2.0))
+    # Continuum projection along q = (0.12345, 0, 0) turns (1, 1, 1) into (-2, 1, 1);
+    # the SDW oscillates as cos(2*pi*theta) * (-2, 1, 1).
+    theta = np.arange(module.PHASE_GRID_1D_SAMPLES, dtype=float) / module.PHASE_GRID_1D_SAMPLES
+    expected = np.cos(2.0 * np.pi * theta)[:, None] * np.array([-2.0, 1.0, 1.0])
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
+    assert result.terms["lorentz"].mean_T == pytest.approx((0.0, 0.0, 0.0), abs=1e-12)
+    assert result.terms["lorentz"].rms_T == pytest.approx(np.sqrt(6.0 / 2.0), rel=1e-12)
     assert result.calculation_parameters["modulated"] is True
 
 
@@ -969,7 +979,7 @@ def test_commensurate_fields_add_the_distortion_correction(monkeypatch) -> None:
         _structure(),
         _antiferromagnet(),
         [_MU_X, _MU_X],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
         distorted_structures=[relaxed, None],
     )
 
@@ -994,7 +1004,7 @@ def test_distortion_correction_follows_each_symmetry_equivalent_site(monkeypatch
         _structure(),
         _antiferromagnet(),
         [MuonSite(label="Mu", initial_fractional_position=list(_MU_X))],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), find_equivalent_sites=True),
+        options=MagneticFieldOptions(find_equivalent_sites=True),
         distorted_structures=[relaxed],
     )
 
@@ -1067,7 +1077,7 @@ def test_commensurate_distortion_corrects_the_contact_term(monkeypatch, shift, a
     relaxed = relaxed_muon_supercell(
         _structure(), (3, 3, 3), _MU_X, {(1.0, 0.0, 0.0): (shift, 0.0, 0.0)}
     )
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=2, rcont=2.0)
+    options = MagneticFieldOptions(contact_coupling=0.1, nnn=2, rcont=2.0)
 
     result, *_ = calculate_commensurate_fields(
         _structure(), _antiferromagnet(), [_MU_X], options=options, distorted_structures=[relaxed]
@@ -1090,7 +1100,7 @@ def test_distortion_without_a_contact_coupling_leaves_the_contact_term(monkeypat
         _structure(),
         _antiferromagnet(),
         [_MU_X],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nnn=2, rcont=2.0),
+        options=MagneticFieldOptions(nnn=2, rcont=2.0),
         distorted_structures=[relaxed],
     )
 
@@ -1112,7 +1122,7 @@ def test_contact_distortion_needs_the_shell_inside_the_relaxed_supercell(monkeyp
             _structure(),
             _antiferromagnet(),
             [_MU_X],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=50),
+            options=MagneticFieldOptions(contact_coupling=0.1, nnn=50),
             distorted_structures=[relaxed],
         )
 
@@ -1131,7 +1141,7 @@ def test_a_full_contact_shell_past_the_relaxed_supercell_asks_for_fewer_neighbou
             _structure(),
             _antiferromagnet(),
             [_MU_X],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=6),
+            options=MagneticFieldOptions(contact_coupling=0.1, nnn=6),
             distorted_structures=[relaxed],
         )
 
@@ -1140,7 +1150,7 @@ def test_contact_distortion_tie_is_resolved_by_including_the_whole_tied_set(monk
     # The two Fe that tie 1.5 Å from the muon for one place both fit in a two-place shell.
     _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=(0, 0, 0)))
     relaxed = relaxed_muon_supercell(_structure(), (3, 3, 3), _MU_X)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=2, rcont=2.0)
+    options = MagneticFieldOptions(contact_coupling=0.1, nnn=2, rcont=2.0)
 
     result, *_ = calculate_commensurate_fields(
         _structure(), _antiferromagnet(), [_MU_X], options=options, distorted_structures=[relaxed]
@@ -1159,14 +1169,14 @@ def test_distribution_checks_the_contact_shell_before_any_lattice_sum(monkeypatc
             _structure(),
             _circular_helix_model(),
             [_MU_X],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=50),
+            options=MagneticFieldOptions(contact_coupling=0.1, nnn=50),
             distorted_structures=[relaxed_muon_supercell(_structure(), (2, 2, 2), _MU_X)],
         )
 
 
-def _zero_field_locfield(sample, mode, *_args, **kwargs):
-    rows = int(kwargs["nangles"]) if mode == "i" else 1
-    return [_Field(Dipolar=np.zeros((rows, 3))) for _ in sample.muons]
+def _zero_field_locfield(sample, mode, *_args, **_kwargs):
+    assert mode == "s"
+    return [_Field(Dipolar=np.zeros(3)) for _ in sample.muons]
 
 
 @pytest.mark.parametrize("coupling", [None, 0.1], ids=["dipolar", "with-contact"])
@@ -1178,7 +1188,7 @@ def test_distribution_of_a_uniform_order_gets_the_commensurate_correction(
     relaxed = relaxed_muon_supercell(
         _structure(), (3, 3, 3), _MU_X, {(1.0, 0.0, 0.0): (0.3, 0.1, 0.0)}
     )
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=coupling, rcont=2.0)
+    options = MagneticFieldOptions(contact_coupling=coupling, rcont=2.0)
 
     (distribution,) = calculate_incommensurate_field_distributions(
         _structure(), _ferromagnet(), [_MU_X], options=options, distorted_structures=[relaxed]
@@ -1195,12 +1205,11 @@ def test_distribution_of_a_uniform_order_gets_the_commensurate_correction(
 
 def _helix_distribution(monkeypatch, relaxed, **overrides) -> MagneticFieldDistributionResult:
     _install_fake_muesr(monkeypatch, locfield=_zero_field_locfield)
-    options = {"supercell": (1, 1, 1), "nangles": 16, "phase_sampling": "grid", **overrides}
     return calculate_incommensurate_field_distributions(
         _structure(),
         _circular_helix_model(),
         [_MU_X],
-        options=MagneticFieldOptions(**options),
+        options=MagneticFieldOptions(**overrides),
         distorted_structures=[relaxed],
     )[0]
 
@@ -1231,11 +1240,10 @@ def test_distribution_correction_walks_the_helix_phase(monkeypatch) -> None:
     transverse = abs(_axial_dipole_change(1.0, 1.5, 1.6))
     assert np.all(magnitudes <= radial * (1.0 + 1e-9))
     assert np.all(magnitudes >= transverse * (1.0 - 1e-9))
-    assert magnitudes.max() > 0.95 * radial
-    assert magnitudes.min() < 1.05 * transverse
+    assert magnitudes.max() > 0.99 * radial
+    assert magnitudes.min() < 1.01 * transverse
     assert result.terms["dipolar"].rms_T > 0.0
     assert {check.setting for check in result.convergence} == {
-        "nangles",
         "phase_sample_count",
         "histogram_bins",
     }
@@ -1264,7 +1272,7 @@ def _commensurate_demag(monkeypatch, model=None, **options) -> tuple[float, floa
         _structure(),
         model or _single_q_model((0.0, 0.0, 0.0), _UNIFORM_MOMENT),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), **options),
+        options=MagneticFieldOptions(**options),
     )
     return result.demag
 
@@ -1440,7 +1448,6 @@ def test_measured_magnetisation_counts_formula_units_per_cell(monkeypatch) -> No
         _single_q_model((0.0, 0.0, 0.0), _UNIFORM_MOMENT),
         [_SITE_A],
         options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
             demag_shape="sphere",
             measured_magnetization=_MEASURED_MOMENT,
         ),
@@ -1464,19 +1471,16 @@ def test_measured_magnetisation_is_validated(monkeypatch, measured, message) -> 
         _commensurate_demag(monkeypatch, demag_shape="sphere", measured_magnetization=measured)
 
 
-def test_measured_magnetisation_applies_to_every_approximant_translation(monkeypatch) -> None:
+def test_measured_magnetisation_applies_to_every_commensurate_translation(monkeypatch) -> None:
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
 
-    results = calculate_commensurate_approximant_fields(
+    results = calculate_commensurate_fields(
         _structure(),
-        _circular_helix_model((0.3334, 0.0, 0.0)),
+        _circular_helix_model((1.0 / 3.0, 0.0, 0.0)),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), demag_shape="sphere", measured_magnetization=_MEASURED_MOMENT
-        ),
+        options=MagneticFieldOptions(demag_shape="sphere", measured_magnetization=_MEASURED_MOMENT),
     )
 
-    # The 3 x 1 x 1 approximant holds three formula units in three times the volume.
     assert len(results) == 3
     for result in results:
         assert result.demag == pytest.approx(tuple(-_bulk_field(_MEASURED_MOMENT) / 3.0))
@@ -1488,26 +1492,23 @@ def test_measured_magnetisation_applies_to_every_approximant_translation(monkeyp
 def test_calculate_dipolar_tensors_for_atoms_uses_explicit_selector(monkeypatch) -> None:
     calls: dict[str, object] = {}
 
-    def _find_largest_sphere(_sample, supercell):
-        calls["supercell"] = tuple(supercell)
-        return 12.0
-
     def _dipten(sample, supercell, radius):
+        calls["supercell"] = tuple(supercell)
         calls["muons"] = list(sample.muons)
         calls["fc"] = np.asarray(sample.mm.fc).copy()
         calls["radius"] = radius
         return [np.eye(3)]
 
-    _install_fake_muesr(monkeypatch, largest_sphere=_find_largest_sphere, dipten=_dipten)
+    _install_fake_muesr(monkeypatch, dipten=_dipten)
 
     results = calculate_dipolar_tensors_for_atoms(
         _two_atom_structure(),
         [_SITE_A],
         magnetic_ion_selector=AtomSelector.species("Fe"),
-        options=MagneticFieldOptions(supercell=(2, 3, 4)),
+        options=MagneticFieldOptions(radius=12.0),
     )
 
-    assert calls["supercell"] == (2, 3, 4)
+    assert calls["supercell"] == (11, 11, 11)
     assert calls["radius"] == pytest.approx(12.0)
     assert calls["muons"] == [(0.25, 0.25, 0.25)]
     assert calls["fc"].shape == (2, 3)
@@ -1535,7 +1536,7 @@ def test_calculate_dipolar_tensors_for_atoms_dedupes_and_sorts_indices(monkeypat
         _two_atom_structure(),
         [_SITE_A],
         magnetic_ion_indices=[1, 0, 1],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     np.testing.assert_allclose(captured["fc"][:, 2].real, [1.0, 1.0])
@@ -1584,60 +1585,32 @@ def test_calculate_dipolar_tensors_for_atoms_rejects_malformed_muesr_output(
             _two_atom_structure(),
             [_SITE_A],
             magnetic_ion_indices=[0],
-            options=MagneticFieldOptions(supercell=(1, 1, 1)),
+            options=MagneticFieldOptions(),
         )
 
 
 # calculate_incommensurate_field_distributions: options and validation
 
 
-def test_incommensurate_distribution_options_use_fine_defaults() -> None:
+def test_incommensurate_distribution_options_use_automatic_defaults() -> None:
     options = MagneticFieldOptions()
 
-    assert options.nangles == 32_768
-    assert options.phase_sample_count == 200_000
-    assert options.phase_sampling == "auto"
-    assert options.max_grid_samples == 1_000_000
-    assert options.histogram_bins == 512
+    assert options.radius == pytest.approx(100.0)
+    assert module.PHASE_GRID_1D_SAMPLES == 2**15
+    assert module.PHASE_GRID_2D_AXIS == 512
+    assert module.PHASE_SOBOL_SAMPLES == 2**18
+    assert module.automatic_histogram_bins(100) == 64
+    assert module.automatic_histogram_bins(32_768) == 655
+    assert module.automatic_histogram_bins(262_144) == 1024
 
 
-def test_incommensurate_distribution_rejects_invalid_histogram_bins() -> None:
-    with pytest.raises(ValueError, match="histogram_bins must be positive"):
+def test_incommensurate_distribution_rejects_non_positive_radius() -> None:
+    with pytest.raises(MagneticFieldError, match="positive"):
         calculate_incommensurate_field_distributions(
             _structure(),
             _model([0.12345, 0.0, 0.0]),
             [_SITE_A],
-            options=MagneticFieldOptions(histogram_bins=0),
-        )
-
-
-def test_incommensurate_distribution_rejects_unknown_phase_sampling(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon())
-
-    with pytest.raises(MagneticFieldError, match="phase_sampling must be one of"):
-        calculate_incommensurate_field_distributions(
-            _structure(),
-            _circular_helix_model(),
-            [_SITE_A],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, phase_sampling="bogus"),
-        )
-
-
-def test_incommensurate_distribution_rejects_oversized_phase_grid(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon())
-
-    with pytest.raises(MagneticFieldError, match="grid phase sampling is too large"):
-        calculate_incommensurate_field_distributions(
-            _structure(),
-            _circular_helix_model(),
-            [_SITE_A],
-            options=MagneticFieldOptions(
-                supercell=(1, 1, 1),
-                nangles=8,
-                phase_sample_count=8,
-                phase_sampling="grid",
-                max_grid_samples=4,
-            ),
+            options=MagneticFieldOptions(radius=0.0),
         )
 
 
@@ -1649,14 +1622,15 @@ def test_incommensurate_distribution_rejects_non_finite_fields(monkeypatch) -> N
             _structure(),
             _circular_helix_model(),
             [_SITE_A],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, phase_sampling="grid"),
         )
 
 
-# calculate_incommensurate_field_distributions: muesr lookups
+# calculate_incommensurate_field_distributions: exact harmonic coefficients
 
 
-def test_incommensurate_distribution_splits_elliptical_components_before_muesr(monkeypatch) -> None:
+def test_incommensurate_distribution_evaluates_elliptical_components_directly_in_s_mode(
+    monkeypatch,
+) -> None:
     model = MagneticStructureModel(
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
         components=(
@@ -1676,48 +1650,43 @@ def test_incommensurate_distribution_splits_elliptical_components_before_muesr(m
     )
     captured_fcs: list[np.ndarray] = []
 
-    def _locfield(sample, mode, *_args, **_kwargs):
-        assert mode == "i"
-        captured_fcs.append(np.asarray(sample.mm.fc, dtype=complex).copy())
-        return [
-            _Field(Dipolar=np.zeros((4, 3)), Lorentz=np.zeros((4, 3)), Contact=np.zeros((4, 3)))
-        ]
+    def _locfield(sample, mode, supercell, *_args, **_kwargs):
+        assert mode == "s"
+        fc = _unshifted_fc(sample, supercell)
+        captured_fcs.append(fc)
+        return [_Field(Dipolar=fc[0].real, Lorentz=np.zeros(3), Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
-    calculate_incommensurate_field_distributions(
+    (result,) = calculate_incommensurate_field_distributions(
         _structure(),
         model,
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, histogram_bins=4),
     )
 
+    # Exact (C, S) needs only two commensurate sums (fc and -1j*fc), without helix splitting.
     assert len(captured_fcs) == 2
-    original_fc = np.asarray(captured_fcs).sum(axis=0)
-    for fc in captured_fcs:
-        real = fc[0].real
-        imag = fc[0].imag
-        assert np.linalg.norm(real) == pytest.approx(np.linalg.norm(imag), abs=1e-10)
-        assert float(np.dot(real, imag)) == pytest.approx(0.0, abs=1e-10)
-    np.testing.assert_allclose(original_fc[0], [1.0 + 0.3j, 0.2 + 0.5j, 0.1j], atol=1e-11)
-
-
-_LOOKUP = np.arange(12, dtype=float).reshape(4, 3)
+    np.testing.assert_allclose(captured_fcs[0][0], [1.0 + 0.3j, 0.2 + 0.5j, 0.1j], atol=1e-12)
+    np.testing.assert_allclose(captured_fcs[1][0], -1j * captured_fcs[0][0], atol=1e-12)
+    theta = 2.0 * np.pi * np.arange(module.PHASE_GRID_1D_SAMPLES) / module.PHASE_GRID_1D_SAMPLES
+    expected = np.cos(theta)[:, None] * np.array([1.0, 0.2, 0.0]) + np.sin(theta)[
+        :, None
+    ] * np.array([0.3, 0.5, 0.1])
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
 
 
 @pytest.mark.parametrize(
-    ("values", "expected"),
+    ("values", "expected_cos"),
     [
-        ({"Dipolar": _LOOKUP}, _LOOKUP),
-        ({"D": _LOOKUP}, _LOOKUP),
-        ({"Dipolar": (1.0, 2.0, 3.0)}, np.tile([1.0, 2.0, 3.0], (4, 1))),
-        ({"Dipolar": [[1.0, 2.0, 3.0]]}, np.tile([1.0, 2.0, 3.0], (4, 1))),
-        ({}, np.zeros((4, 3))),
+        ({"Dipolar": (1.0, 2.0, 3.0)}, (1.0, 2.0, 3.0)),
+        ({"D": (1.0, 2.0, 3.0)}, (1.0, 2.0, 3.0)),
+        ({"Dipolar": [[1.0, 2.0, 3.0]]}, (1.0, 2.0, 3.0)),
+        ({}, (0.0, 0.0, 0.0)),
     ],
-    ids=["per-angle", "fallback-attribute", "single-vector", "single-row", "missing"],
+    ids=["single-vector", "fallback-attribute", "single-row", "missing"],
 )
 def test_incommensurate_distribution_reads_each_muesr_field_layout(
-    monkeypatch, values, expected
+    monkeypatch, values, expected_cos
 ) -> None:
     _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(**values))
 
@@ -1725,13 +1694,12 @@ def test_incommensurate_distribution_reads_each_muesr_field_layout(
         _structure(),
         _circular_helix_model(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )
 
-    np.testing.assert_allclose(result.fields_T, expected)
-    assert int(np.sum(result.histogram_counts)) == 4
+    theta = 2.0 * np.pi * np.arange(module.PHASE_GRID_1D_SAMPLES) / module.PHASE_GRID_1D_SAMPLES
+    expected = (np.cos(theta) + np.sin(theta))[:, None] * np.asarray(expected_cos)
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
+    assert int(np.sum(result.histogram_counts)) == module.PHASE_GRID_1D_SAMPLES
 
 
 def test_incommensurate_distribution_rejects_unexpected_muesr_field_shape(monkeypatch) -> None:
@@ -1742,7 +1710,6 @@ def test_incommensurate_distribution_rejects_unexpected_muesr_field_shape(monkey
             _structure(),
             _circular_helix_model(),
             [_SITE_A],
-            options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, phase_sampling="grid"),
         )
 
 
@@ -1750,15 +1717,11 @@ def test_incommensurate_distribution_rejects_unexpected_muesr_field_shape(monkey
 
 
 def test_incommensurate_distribution_combines_independent_multi_q_phase_grid(monkeypatch) -> None:
-    def _locfield(sample, mode, *_args, **kwargs):
-        assert mode == "i"
-        nangles = int(kwargs["nangles"])
-        values = np.zeros((nangles, 3), dtype=float)
-        offset = 100.0 if abs(float(sample.mm.k[1])) > 0.0 else 0.0
-        values[:, 0] = offset + np.arange(nangles, dtype=float)
-        return [
-            _Field(Dipolar=values, Lorentz=np.zeros_like(values), Contact=np.zeros_like(values))
-        ]
+    def _locfield(sample, mode, supercell, *_args, **_kwargs):
+        assert mode == "s"
+        scale = 10.0 if abs(float(sample.mm.k[1])) > 0.0 else 1.0
+        vec = scale * _unshifted_fc(sample, supercell)[0].real
+        return [_Field(Dipolar=vec, Lorentz=np.zeros(3), Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
@@ -1766,44 +1729,48 @@ def test_incommensurate_distribution_combines_independent_multi_q_phase_grid(mon
         _structure(),
         _two_q_helix_model(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sampling="grid",
-            histogram_bins=4,
-        ),
     )[0]
 
-    assert result.fields_T.shape == (16, 3)
-    expected_x = []
-    for q1_index in range(4):
-        for q2_index in range(4):
-            expected_x.append(float(q1_index + 100.0 + q2_index))
-    np.testing.assert_allclose(result.fields_T[:, 0], np.asarray(expected_x), atol=1e-12)
+    assert result.fields_T.shape == (module.PHASE_GRID_2D_AXIS**2, 3)
     assert result.calculation_parameters["phase_sampling"] == "grid"
+    assert result.calculation_parameters["resolved_phase_sampling"] == "grid"
     assert result.calculation_parameters["independent_q_indices"] == [0, 1]
-    assert result.calculation_parameters["phase_sample_count"] == 16
+    assert result.calculation_parameters["phase_sample_count"] == module.PHASE_GRID_2D_AXIS**2
+    assert result.calculation_parameters["histogram_bins"] == 1024
+    # Spot-check a few (i, j) grid points against cos/sin formula.
+    n = module.PHASE_GRID_2D_AXIS
+    for i, j in ((0, 0), (17, 43), (n - 1, n // 2)):
+        t1 = 2.0 * np.pi * i / n
+        t2 = 2.0 * np.pi * j / n
+        expected = np.array([np.cos(t1) + 10.0 * np.cos(t2), np.sin(t1) + 10.0 * np.sin(t2), 0.0])
+        np.testing.assert_allclose(result.fields_T[i * n + j], expected, atol=1e-12)
 
 
-def test_incommensurate_distribution_grid_axis_count_follows_sample_budget(monkeypatch) -> None:
-    # Two phase dimensions with 9 samples: min(nangles=4, floor(sqrt(9))=3) per axis.
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
-
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(),
-        _two_q_helix_model(),
-        [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=9,
-            phase_sampling="grid",
-            histogram_bins=4,
+def test_incommensurate_distribution_uses_sobol_for_three_or_more_dimensions(monkeypatch) -> None:
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
+        components=(
+            _helix("q1", (1.0, 0.0, 0.0)),
+            _helix("q2", (0.0, 1.0, 0.0)),
+            _helix("q3", (0.0, 0.0, 1.0)),
         ),
     )
 
-    assert result.fields_T.shape == (9, 3)
-    assert result.calculation_parameters["phase_sample_count"] == 9
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions(random_seed=42)
+    )
+
+    assert result.fields_T.shape == (module.PHASE_SOBOL_SAMPLES, 3)
+    assert result.calculation_parameters["resolved_phase_sampling"] == "sobol"
+    assert result.calculation_parameters["phase_sampling"] == "sobol"
+    assert result.calculation_parameters["phase_sampling_seed"] == 42
+    assert result.calculation_parameters["histogram_bins"] == 1024
+    payload = json.loads(json.dumps(result.to_json()))
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+    restored = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(restored.fields_T, result.fields_T)
 
 
 def test_incommensurate_distribution_ignores_unused_q_basis_rows(monkeypatch) -> None:
@@ -1811,25 +1778,17 @@ def test_incommensurate_distribution_ignores_unused_q_basis_rows(monkeypatch) ->
         q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.0)),
         components=(_helix("q1", (1.0, 0.0, 0.0)),),
     )
-    _install_fake_muesr(
-        monkeypatch,
-        locfield=_fields_per_muon(
-            Dipolar=np.zeros((4, 3)), Lorentz=np.zeros((4, 3)), Contact=np.zeros((4, 3))
-        ),
-    )
+    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=(0.0, 0.0, 0.0)))
 
     result = calculate_incommensurate_field_distributions(
         _structure(),
         model,
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )[0]
 
-    assert result.fields_T.shape == (4, 3)
+    assert result.fields_T.shape == (module.PHASE_GRID_1D_SAMPLES, 3)
     assert result.calculation_parameters["independent_q_indices"] == [0]
-    assert result.calculation_parameters["phase_sample_count"] == 4
+    assert result.calculation_parameters["phase_sample_count"] == module.PHASE_GRID_1D_SAMPLES
 
 
 def test_incommensurate_distribution_collapses_dependent_physical_q_rows(monkeypatch) -> None:
@@ -1838,13 +1797,11 @@ def test_incommensurate_distribution_collapses_dependent_physical_q_rows(monkeyp
         components=(_helix("q1", (1.0, 0.0, 0.0)), _helix("q2", (0.0, 1.0, 0.0))),
     )
 
-    def _locfield(sample, *_args, **_kwargs):
-        offset = 100.0 if float(sample.mm.k[0]) > 0.2 else 0.0
-        values = np.zeros((4, 3), dtype=float)
-        values[:, 0] = offset + np.arange(4, dtype=float)
-        return [
-            _Field(Dipolar=values, Lorentz=np.zeros_like(values), Contact=np.zeros_like(values))
-        ]
+    def _locfield(sample, mode, supercell, *_args, **_kwargs):
+        assert mode == "s"
+        scale = 10.0 if float(sample.mm.k[0]) > 0.2 else 1.0
+        vec = scale * _unshifted_fc(sample, supercell)[0].real
+        return [_Field(Dipolar=vec, Lorentz=np.zeros(3), Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
@@ -1852,15 +1809,20 @@ def test_incommensurate_distribution_collapses_dependent_physical_q_rows(monkeyp
         _structure(),
         model,
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )[0]
 
-    assert result.fields_T.shape == (4, 3)
-    np.testing.assert_allclose(result.fields_T[:, 0], [100.0, 103.0, 102.0, 105.0], atol=1e-12)
+    assert result.fields_T.shape == (module.PHASE_GRID_1D_SAMPLES, 3)
+    theta = 2.0 * np.pi * np.arange(module.PHASE_GRID_1D_SAMPLES) / module.PHASE_GRID_1D_SAMPLES
+    expected = np.column_stack(
+        [
+            np.cos(theta) + 10.0 * np.cos(2.0 * theta),
+            np.sin(theta) + 10.0 * np.sin(2.0 * theta),
+            np.zeros_like(theta),
+        ]
+    )
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
     assert result.calculation_parameters["independent_q_indices"] == [0, 1]
-    assert result.calculation_parameters["phase_sample_count"] == 4
+    assert result.calculation_parameters["phase_sample_count"] == module.PHASE_GRID_1D_SAMPLES
 
 
 def test_incommensurate_distribution_samples_a_commensurate_component_at_each_translation(
@@ -1881,10 +1843,11 @@ def test_incommensurate_distribution_samples_a_commensurate_component_at_each_tr
         ),
     )
 
-    def _locfield(_sample, mode, *_args, **_kwargs):
-        if mode == "s":
+    def _locfield(sample, mode, *_args, **_kwargs):
+        assert mode == "s"
+        if abs(float(sample.mm.k[2]) - 0.5) < 1e-6:
             return [_Field(Dipolar=(0.0, 0.0, 7.0))]
-        return [_Field(Dipolar=np.column_stack([np.arange(4.0), np.zeros(4), np.zeros(4)]))]
+        return [_Field(Dipolar=np.asarray(sample.mm.fc, dtype=complex)[0].real)]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
@@ -1892,17 +1855,20 @@ def test_incommensurate_distribution_samples_a_commensurate_component_at_each_tr
         _structure(),
         model,
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )
 
     np.testing.assert_allclose(
         result.calculation_parameters["phase_basis_rlu"], [[0.12345, 0.0, 0.0]]
     )
     assert result.calculation_parameters["listed_phase_q_rlu"] == [[0.0, 0.0, 0.5]]
-    np.testing.assert_allclose(result.fields_T[:, 0], np.repeat(np.arange(4.0), 2))
-    np.testing.assert_allclose(result.fields_T[:, 2], np.tile([7.0, -7.0], 4))
+    assert result.fields_T.shape == (2 * module.PHASE_GRID_1D_SAMPLES, 3)
+    np.testing.assert_allclose(result.fields_T[:6, 2], [7.0, -7.0, 7.0, -7.0, 7.0, -7.0])
+    # Exact bit-for-bit reload from compact harmonic storage.
+    payload = json.loads(json.dumps(result.to_json()))
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+    restored = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(restored.fields_T, result.fields_T)
 
 
 def test_incommensurate_distribution_of_commensurate_model_takes_each_translation(
@@ -1914,7 +1880,6 @@ def test_incommensurate_distribution_of_commensurate_model_takes_each_translatio
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, histogram_bins=4),
     )
 
     assert result.calculation_parameters["phase_basis_rlu"] == []
@@ -1922,62 +1887,75 @@ def test_incommensurate_distribution_of_commensurate_model_takes_each_translatio
     np.testing.assert_allclose(result.fields_T, [[0.0, 0.0, 2.0], [0.0, 0.0, -2.0]])
 
 
-@pytest.mark.parametrize("sampling", ["montecarlo", "random"])
-def test_incommensurate_distribution_monte_carlo_sampling_is_seeded(
-    monkeypatch, sampling: str
-) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
-    options = MagneticFieldOptions(
-        supercell=(1, 1, 1),
-        nangles=4,
-        phase_sample_count=7,
-        phase_sampling=sampling,
-        random_seed=123,
-        histogram_bins=4,
+def test_incommensurate_distribution_sobol_sampling_is_seeded(monkeypatch) -> None:
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
+        components=(
+            _helix("q1", (1.0, 0.0, 0.0)),
+            _helix("q2", (0.0, 1.0, 0.0)),
+            _helix("q3", (0.0, 0.0, 1.0)),
+        ),
     )
+    options = MagneticFieldOptions(random_seed=123)
 
     first = calculate_incommensurate_field_distributions(
-        _structure(), _two_q_helix_model(), [_SITE_A], options=options
+        _structure(), model, [_SITE_A], options=options
     )
     second = calculate_incommensurate_field_distributions(
-        _structure(), _two_q_helix_model(), [_SITE_A], options=options
+        _structure(), model, [_SITE_A], options=options
     )
 
-    assert first[0].fields_T.shape == (7, 3)
+    assert first[0].fields_T.shape == (module.PHASE_SOBOL_SAMPLES, 3)
     np.testing.assert_array_equal(first[0].fields_T, second[0].fields_T)
 
 
 # calculate_incommensurate_field_distributions: term breakdown and phase sampling
 
 
-def _helix_term_locfield(_sample, mode, *_args, **kwargs):
-    """A fake ``locfield`` whose dipolar term rotates in the ab plane and whose
-    Lorentz and contact terms are fixed along c."""
+def _helix_term_locfield(sample, mode, *_args, **_kwargs):
+    """A fake ``locfield`` whose dipolar term rotates in the ab plane (0.2 T) and whose
+    Lorentz and contact terms are constant along c via a separate uniform component or test offset."""
 
-    assert mode == "i"
-    nangles = int(kwargs["nangles"])
-    angles = 2.0 * np.pi * np.arange(nangles) / nangles
-    dipolar = 0.2 * np.column_stack([np.cos(angles), np.sin(angles), np.zeros(nangles)])
-    lorentz = np.tile([0.0, 0.0, 0.01], (nangles, 1))
-    contact = np.tile([0.0, 0.0, -0.03], (nangles, 1))
-    return [_Field(Dipolar=dipolar, Lorentz=lorentz, Contact=contact)]
+    assert mode == "s"
+    if not np.any(np.abs(np.asarray(sample.mm.k, dtype=float)) > 1e-12):
+        return [
+            _Field(Dipolar=(0.0, 0.0, 0.0), Lorentz=(0.0, 0.0, 0.01), Contact=(0.0, 0.0, -0.03))
+        ]
+    dipolar = 0.2 * np.asarray(sample.mm.fc, dtype=complex)[0].real
+    return [_Field(Dipolar=dipolar, Lorentz=(0.0, 0.0, 0.0), Contact=(0.0, 0.0, 0.0))]
+
+
+def _helix_with_uniform_model() -> MagneticStructureModel:
+    return MagneticStructureModel(
+        q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(
+            _helix("helix", (1.0, 0.0, 0.0)),
+            MagneticComponent(
+                component_id="uniform",
+                label="Uniform",
+                kind="custom",
+                selector=AtomSelector.all(),
+                terms=(FourierTerm((0.0, 0.0, 0.0), ComplexVector.from_vector([0.0, 0.0, 1.0])),),
+            ),
+        ),
+    )
 
 
 def _helix_term_distribution(monkeypatch, **overrides) -> MagneticFieldDistributionResult:
     _install_fake_muesr(monkeypatch, locfield=_helix_term_locfield)
     options = {
-        "supercell": (1, 1, 1),
-        "nangles": 8,
-        "phase_sampling": "grid",
         "demag_shape": "infinite_plate",
         "plate_normal_axis": "a",
         "measured_magnetization": _MEASURED_MOMENT,
         "applied_field": (0.0, 0.0, 0.05),
-        "histogram_bins": 4,
     }
     options.update(overrides)
     return calculate_incommensurate_field_distributions(
-        _structure(), _circular_helix_model(), [_SITE_A], options=MagneticFieldOptions(**options)
+        _structure(),
+        _helix_with_uniform_model(),
+        [_SITE_A],
+        options=MagneticFieldOptions(**options),
     )[0]
 
 
@@ -2092,13 +2070,14 @@ def test_distribution_from_json_rejects_fields_that_are_not_vectors() -> None:
     ids=["entry-missing-rms", "term-missing", "unknown-term"],
 )
 def test_distribution_from_json_drops_a_malformed_breakdown_whole(monkeypatch, corrupt) -> None:
-    payload = json.loads(json.dumps(_helix_term_distribution(monkeypatch).to_json()))
+    original = _helix_term_distribution(monkeypatch)
+    payload = json.loads(json.dumps(original.to_json()))
     corrupt(payload["terms"])
 
     restored = MagneticFieldDistributionResult.from_json(payload)
 
     assert restored.terms == {}
-    np.testing.assert_array_equal(restored.fields_T, np.asarray(payload["fields_T"]))
+    np.testing.assert_array_equal(restored.fields_T, original.fields_T)
 
 
 @pytest.mark.parametrize(
@@ -2106,24 +2085,26 @@ def test_distribution_from_json_drops_a_malformed_breakdown_whole(monkeypatch, c
     [
         {"phase_sampling_seed": None},
         {"phase_sample_count": None},
-        {"component_phase_coefficients": [[1.0, 0.0, 5.0]]},
+        {"component_phase_coefficients": [[1.0, 0.0]]},
     ],
 )
 def test_regenerate_phase_samples_reports_malformed_parameters(
     monkeypatch, change: dict[str, object]
 ) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
+        components=(
+            _helix("q1", (1.0, 0.0, 0.0)),
+            _helix("q2", (0.0, 1.0, 0.0)),
+            _helix("q3", (0.0, 0.0, 1.0)),
+        ),
+    )
     (result,) = calculate_incommensurate_field_distributions(
         _structure(),
-        _two_q_helix_model(),
+        model,
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=7,
-            phase_sampling="montecarlo",
-            histogram_bins=4,
-        ),
+        options=MagneticFieldOptions(random_seed=7),
     )
     broken = replace(result, calculation_parameters={**result.calculation_parameters, **change})
 
@@ -2133,72 +2114,90 @@ def test_regenerate_phase_samples_reports_malformed_parameters(
 
 def _capture_phase_samples(monkeypatch) -> list[np.ndarray]:
     captured: list[np.ndarray] = []
-    build = module._build_phase_samples_turns
+    build = module._sample_phases
 
-    def _build(**kwargs):
-        phases = build(**kwargs)
-        captured.append(phases)
-        return phases
+    def _build(*args, **kwargs):
+        samples = build(*args, **kwargs)
+        captured.append(samples.continuous_turns)
+        return samples
 
-    monkeypatch.setattr(module, "_build_phase_samples_turns", _build)
+    monkeypatch.setattr(module, "_sample_phases", _build)
     return captured
 
 
 @pytest.mark.parametrize(
-    ("sampling", "sample_count", "seed"),
-    [("grid", 9, None), ("montecarlo", 7, 123), ("montecarlo", 7, None)],
+    ("dim", "seed", "expected_sampling", "expected_count"),
+    [
+        (1, None, "grid", module.PHASE_GRID_1D_SAMPLES),
+        (2, None, "grid", module.PHASE_GRID_2D_AXIS**2),
+        (3, 123, "sobol", module.PHASE_SOBOL_SAMPLES),
+        (3, None, "sobol", module.PHASE_SOBOL_SAMPLES),
+    ],
 )
 def test_regenerate_phase_samples_reproduces_the_sampling_bit_for_bit(
-    monkeypatch, sampling: str, sample_count: int, seed: int | None
+    monkeypatch, dim: int, seed: int | None, expected_sampling: str, expected_count: int
 ) -> None:
     captured = _capture_phase_samples(monkeypatch)
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
+    if dim == 1:
+        model = _circular_helix_model()
+    elif dim == 2:
+        model = _two_q_helix_model()
+    else:
+        model = MagneticStructureModel(
+            q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
+            components=(
+                _helix("q1", (1.0, 0.0, 0.0)),
+                _helix("q2", (0.0, 1.0, 0.0)),
+                _helix("q3", (0.0, 0.0, 1.0)),
+            ),
+        )
     (result,) = calculate_incommensurate_field_distributions(
         _structure(),
-        _two_q_helix_model(),
+        model,
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=sample_count,
-            phase_sampling=sampling,
-            random_seed=seed,
-            histogram_bins=4,
-        ),
+        options=MagneticFieldOptions(random_seed=seed),
     )
-    saved = MagneticFieldDistributionResult.from_json(json.loads(json.dumps(result.to_json())))
+    payload = json.loads(json.dumps(result.to_json()))
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+    saved = MagneticFieldDistributionResult.from_json(payload)
 
     regenerated = regenerate_phase_samples(saved)
 
+    np.testing.assert_array_equal(saved.fields_T, result.fields_T)
     np.testing.assert_array_equal(regenerated.phases_turns, captured[0])
-    assert regenerated.phases_turns.shape == (sample_count, 2)
-    np.testing.assert_allclose(regenerated.component_phase_coefficients, np.eye(2), atol=1e-12)
-    assert result.calculation_parameters["random_seed"] == seed
-    if sampling == "grid":
+    assert regenerated.phases_turns.shape == (expected_count, dim)
+    np.testing.assert_allclose(regenerated.component_phase_coefficients, np.eye(dim), atol=1e-12)
+    assert result.calculation_parameters["resolved_phase_sampling"] == expected_sampling
+    if expected_sampling == "grid":
         assert result.calculation_parameters["phase_sampling_seed"] is None
+    elif seed is not None:
+        assert result.calculation_parameters["phase_sampling_seed"] == seed
     else:
         assert isinstance(result.calculation_parameters["phase_sampling_seed"], int)
 
 
-def test_unseeded_monte_carlo_records_the_seed_that_reproduces_it(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
-    options = MagneticFieldOptions(
-        supercell=(1, 1, 1),
-        nangles=4,
-        phase_sample_count=7,
-        phase_sampling="montecarlo",
-        histogram_bins=4,
+def test_unseeded_sobol_records_the_seed_that_reproduces_it(monkeypatch) -> None:
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.12345, 0.0, 0.0), (0.0, 0.23456, 0.0), (0.0, 0.0, 0.34567)),
+        components=(
+            _helix("q1", (1.0, 0.0, 0.0)),
+            _helix("q2", (0.0, 1.0, 0.0)),
+            _helix("q3", (0.0, 0.0, 1.0)),
+        ),
     )
 
     (first,) = calculate_incommensurate_field_distributions(
-        _structure(), _two_q_helix_model(), [_SITE_A], options=options
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions()
     )
     seed = first.calculation_parameters["phase_sampling_seed"]
     (second,) = calculate_incommensurate_field_distributions(
         _structure(),
-        _two_q_helix_model(),
+        model,
         [_SITE_A],
-        options=replace(options, random_seed=seed),
+        options=MagneticFieldOptions(random_seed=seed),
     )
 
     assert 0 <= seed < 2**63
@@ -2211,7 +2210,6 @@ def test_regenerate_phase_samples_of_a_single_phase_is_one_empty_row(monkeypatch
         _structure(),
         _model([0.0, 0.0, 0.0]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, histogram_bins=4),
     )
 
     regenerated = regenerate_phase_samples(result)
@@ -2237,65 +2235,82 @@ def _helix_beside_a_listed_wave() -> MagneticStructureModel:
     )
 
 
-@pytest.mark.parametrize(("sampling", "sample_count"), [("grid", 12), ("montecarlo", 9)])
-def test_regenerate_phase_samples_rebuilds_the_listed_phases(
-    monkeypatch, sampling: str, sample_count: int
-) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=_LOOKUP))
+def test_regenerate_phase_samples_rebuilds_the_listed_phases(monkeypatch) -> None:
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     (result,) = calculate_incommensurate_field_distributions(
         _structure(),
         _helix_beside_a_listed_wave(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=sample_count,
-            phase_sampling=sampling,
-            random_seed=5,
-            histogram_bins=4,
-        ),
     )
-    saved = MagneticFieldDistributionResult.from_json(json.loads(json.dumps(result.to_json())))
+    payload = json.loads(json.dumps(result.to_json()))
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+    saved = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(saved.fields_T, result.fields_T)
 
     regenerated = regenerate_phase_samples(saved)
 
     listed = regenerated.listed_phases_turns
-    assert listed.shape == (sample_count, 1)
+    assert listed.shape == (4 * module.PHASE_GRID_1D_SAMPLES, 1)
     assert set(np.round(listed[:, 0] * 4).astype(int)) == {0, 1, 2, 3}
-    if sampling == "grid":
-        # Three helix phases, each with all four phases of the period-4 wave.
-        np.testing.assert_allclose(regenerated.phases_turns[:, 0], np.repeat([0, 1, 2], 4) / 3)
-        np.testing.assert_allclose(listed[:, 0], np.tile([0, 1, 2, 3], 3) / 4)
+    np.testing.assert_allclose(listed[:8, 0], [0.0, 0.25, 0.5, 0.75, 0.0, 0.25, 0.5, 0.75])
     regenerated_again = regenerate_phase_samples(saved)
     np.testing.assert_array_equal(regenerated_again.listed_phases_turns, listed)
 
 
-def test_auto_two_q_sampling_is_bounded_by_phase_sample_count() -> None:
-    phases = module._build_phase_samples_turns(
-        n_dim=2,
-        nangles=4096,
-        phase_sample_count=200_000,
-        sampling="auto",
-        random_seed=None,
-        max_grid_samples=1_000_000,
+def test_sobol_with_listed_phases_reloads_bit_for_bit() -> None:
+    # 3D Sobol continuous space combined with a listed period-3 component (exercises 3D+listed).
+    harmonics = module.FieldHarmonicDecomposition(
+        offset_T=np.asarray([0.1, -0.2, 0.3], dtype=float),
+        continuous_cos_T=np.asarray(
+            [
+                [0.5, 0.0, 0.0],
+                [0.0, 0.4, 0.0],
+                [0.0, 0.0, 0.3],
+            ],
+            dtype=float,
+        ),
+        continuous_sin_T=np.asarray(
+            [
+                [0.0, 0.5, 0.0],
+                [0.0, 0.0, 0.4],
+                [0.3, 0.0, 0.0],
+            ],
+            dtype=float,
+        ),
+        listed_cos_T=np.asarray([[0.2, 0.1, -0.1]], dtype=float),
+        listed_sin_T=np.asarray([[-0.1, 0.2, 0.05]], dtype=float),
     )
-
-    assert phases.shape == (199_809, 2)
-    assert phases.shape[0] < 4096**2
-
-
-def test_auto_two_q_sampling_ignores_large_legacy_grid_cap() -> None:
-    phases = module._build_phase_samples_turns(
-        n_dim=2,
-        nangles=4096,
-        phase_sample_count=200_000,
-        sampling="auto",
-        random_seed=None,
-        max_grid_samples=20_000_000,
+    params = {
+        "phase_basis_rlu": [[0.12345, 0.0, 0.0], [0.0, 0.23456, 0.0], [0.0, 0.0, 0.34567]],
+        "component_phase_coefficients": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "listed_phase_q_rlu": [[1.0 / 3.0, 0.0, 0.0]],
+        "resolved_phase_sampling": "sobol",
+        "phase_sample_count": 256,
+        "phase_sampling_seed": 99,
+    }
+    phase_samples = module._regenerate_phase_samples_from_params(params)
+    fields = module._evaluate_harmonic_fields(
+        harmonics,
+        phase_samples.phases_turns,
+        phase_samples.component_phase_coefficients,
+        phase_samples.listed_phases_turns,
     )
-
-    assert phases.shape == (199_809, 2)
-    assert phases.shape[0] < 4096**2
+    centres, counts = module.field_magnitude_histogram(np.linalg.norm(fields, axis=1), bins=64)
+    result = MagneticFieldDistributionResult(
+        site_label="3D+listed",
+        muon_position=(0.25, 0.25, 0.25),
+        fields_T=fields,
+        histogram_centres_T=centres,
+        histogram_counts=counts,
+        calculation_parameters=params,
+        fields_T_harmonics=harmonics,
+    )
+    payload = json.loads(json.dumps(result.to_json()))
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+    restored = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(restored.fields_T, fields)
 
 
 # calculate_incommensurate_field_distributions: demagnetising correction
@@ -2304,16 +2319,12 @@ def test_auto_two_q_sampling_ignores_large_legacy_grid_cap() -> None:
 def test_incommensurate_distribution_has_no_demag_field_without_a_uniform_moment(
     monkeypatch,
 ) -> None:
-    def _locfield(_sample, mode, *_args, **kwargs):
-        assert mode == "i"
-        nangles = int(kwargs["nangles"])
-        # A helix's moments, and so its Lorentz field, lie in the plane perpendicular to q.
-        lorentz = np.column_stack(
-            [np.zeros(nangles), 2.0 * np.arange(nangles), 3.0 * np.arange(nangles)]
-        )
-        return [
-            _Field(Dipolar=np.zeros((nangles, 3)), Lorentz=lorentz, Contact=np.zeros((nangles, 3)))
-        ]
+    def _locfield(sample, mode, supercell, *_args, **_kwargs):
+        assert mode == "s"
+        vec = _unshifted_fc(sample, supercell)[0].real
+        # Put the rotating field in the Lorentz channel, perpendicular to q = (0.12345, 0, 0).
+        lorentz = (0.0, 2.0 * vec[0], 3.0 * vec[1])
+        return [_Field(Dipolar=np.zeros(3), Lorentz=lorentz, Contact=np.zeros(3))]
 
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
@@ -2321,25 +2332,21 @@ def test_incommensurate_distribution_has_no_demag_field_without_a_uniform_moment
         _structure(),
         _circular_helix_model(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sampling="grid",
-            demag_shape="sphere",
-            histogram_bins=4,
-        ),
+        options=MagneticFieldOptions(demag_shape="sphere"),
     )[0]
 
-    # A helix has no bulk magnetisation: the sampled fields are muesr's Lorentz lookup alone.
-    lookup = np.column_stack([np.zeros(4), 2.0 * np.arange(4.0), 3.0 * np.arange(4.0)])
-    np.testing.assert_allclose(result.fields_T, lookup, atol=1e-12)
+    # A helix has no bulk magnetisation: demag is zero and the sampled fields match the Lorentz term.
+    assert result.demag_T == pytest.approx((0.0, 0.0, 0.0))
+    theta = 2.0 * np.pi * np.arange(module.PHASE_GRID_1D_SAMPLES) / module.PHASE_GRID_1D_SAMPLES
+    expected = np.column_stack([np.zeros_like(theta), 2.0 * np.cos(theta), 3.0 * np.sin(theta)])
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
 
 
 def test_incommensurate_distribution_applies_advanced_demag_sample_to_the_uniform_moment(
     monkeypatch,
 ) -> None:
-    def _locfield(sample, mode, *_args, **kwargs):
-        assert mode in {"i", "s"}
+    def _locfield(sample, mode, *_args, **_kwargs):
+        assert mode == "s"
         return [
             _Field(Dipolar=np.zeros(3), Lorentz=np.zeros(3), Contact=np.zeros(3))
             for _ in sample.muons
@@ -2365,11 +2372,7 @@ def test_incommensurate_distribution_applies_advanced_demag_sample_to_the_unifor
         model,
         [_SITE_A],
         options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=3,
-            phase_sampling="grid",
             demag_sample=DemagnetizingSample(shape="infinite_plate", plate_normal_axis="c"),
-            histogram_bins=4,
         ),
     )[0]
 
@@ -2381,12 +2384,13 @@ def test_incommensurate_distribution_applies_advanced_demag_sample_to_the_unifor
     assert result.calculation_parameters["demag_sample"]["shape"] == "infinite_plate"
 
 
-def _zero_lookup_locfield(_sample, mode, *_args, **kwargs):
-    """A fake incommensurate ``locfield`` whose lookup tables are all zero."""
+def _zero_lookup_locfield(sample, mode, *_args, **_kwargs):
+    """A fake commensurate ``locfield`` whose fields are all zero."""
 
-    assert mode == "i"
-    zeros = np.zeros((int(kwargs["nangles"]), 3))
-    return [_Field(Dipolar=zeros, Lorentz=zeros, Contact=zeros)]
+    assert mode == "s"
+    return [
+        _Field(Dipolar=np.zeros(3), Lorentz=np.zeros(3), Contact=np.zeros(3)) for _ in sample.muons
+    ]
 
 
 def test_incommensurate_distribution_applies_a_measured_magnetisation(monkeypatch) -> None:
@@ -2397,13 +2401,9 @@ def test_incommensurate_distribution_applies_a_measured_magnetisation(monkeypatc
         _circular_helix_model(),
         [_SITE_A],
         options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sampling="grid",
             demag_shape="infinite_plate",
             plate_normal_axis="a",
             measured_magnetization=_MEASURED_MOMENT,
-            histogram_bins=4,
         ),
     )[0]
 
@@ -2423,9 +2423,6 @@ def test_distribution_parameters_record_a_model_derived_magnetisation_as_none(mo
         _structure(),
         _circular_helix_model(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1), nangles=4, phase_sampling="grid", histogram_bins=4
-        ),
     )[0]
 
     assert result.calculation_parameters["measured_magnetization"] is None
@@ -2450,13 +2447,7 @@ def test_incommensurate_distribution_validates_a_measured_magnetisation(
             _structure(),
             _circular_helix_model(),
             [_SITE_A],
-            options=MagneticFieldOptions(
-                supercell=(1, 1, 1),
-                nangles=4,
-                phase_sampling="grid",
-                histogram_bins=4,
-                measured_magnetization=measured,
-            ),
+            options=MagneticFieldOptions(measured_magnetization=measured),
         )
 
 
@@ -2482,42 +2473,24 @@ def test_field_magnitude_histogram_handles_near_delta_distribution() -> None:
 
 
 def test_field_magnitude_histogram_guards_bin_count_and_empty_input() -> None:
-    # Private helper: the public entry point validates histogram_bins and always samples at least one phase.
     with pytest.raises(MagneticFieldError, match="histogram_bins must be positive"):
         module.field_magnitude_histogram(np.array([1.0, 2.0]), bins=0)
     with pytest.raises(MagneticFieldError, match="no samples"):
         module.field_magnitude_histogram(np.array([], dtype=float), bins=4)
 
 
-def test_phase_sampling_guards_angle_and_sample_counts() -> None:
-    # Private helper: calculate_incommensurate_field_distributions rejects these counts before sampling.
-    with pytest.raises(MagneticFieldError, match="nangles must be positive"):
-        module._build_phase_samples_turns(
-            n_dim=1,
-            nangles=0,
-            phase_sample_count=5,
-            sampling="grid",
-            random_seed=0,
-            max_grid_samples=100,
-        )
+def test_phase_sampling_guards_sample_count() -> None:
     with pytest.raises(MagneticFieldError, match="phase_sample_count must be positive"):
-        module._build_phase_samples_turns(
-            n_dim=1,
-            nangles=4,
-            phase_sample_count=0,
-            sampling="grid",
-            random_seed=0,
-            max_grid_samples=100,
-        )
+        module._sobol_phases(seed=0, sample_count=0, n_dim=1)
+    with pytest.raises(MagneticFieldError, match="phase_sample_count must be positive"):
+        module._monte_carlo_phases(seed=0, sample_count=0, n_dim=1)
 
 
 def test_phase_basis_skips_zero_q_vectors() -> None:
-    # Private helper: a zero q vector is commensurate, so the public path filters it out first.
     assert module._rank_increases([np.array([1.0, 0.0, 0.0])], np.zeros(3), tolerance=1e-9) is False
 
 
 def test_active_q_indices_skip_malformed_q_coefficients() -> None:
-    # Private helper: muesr model data built from a MagneticStructureModel always carries 3-vector q_coeffs.
     class _Model:
         def __init__(self, q_coeffs):
             self.q_coeffs = q_coeffs
@@ -2531,69 +2504,36 @@ def test_active_q_indices_skip_malformed_q_coefficients() -> None:
     assert module._active_component_q_indices(models) == (0, 1, 2)
 
 
-def test_component_sample_combination_guards_array_shapes() -> None:
-    # Private helper: the public path always builds 2-D phases, (nangles, 3) lookups and matching coefficients.
-    with pytest.raises(MagneticFieldError, match="phase_samples_turns must have shape"):
-        module._combine_component_samples([], [], np.zeros(3), nangles=4)
-    with pytest.raises(MagneticFieldError, match="component field lookup must have shape"):
-        module._combine_component_samples([np.zeros((4, 2))], [(1.0,)], np.zeros((2, 1)), nangles=4)
-    with pytest.raises(MagneticFieldError, match="phase coefficient length"):
-        module._combine_component_samples([np.zeros((4, 3))], [(1.0,)], np.zeros((2, 2)), nangles=4)
-    with pytest.raises(MagneticFieldError, match="lookup stride must divide"):
-        module._combine_component_samples(
-            [np.zeros((5, 3))], [(1.0,)], np.zeros((2, 1)), nangles=5, stride=2
-        )
+# Compact distribution storage and legacy compatibility
 
 
-# Commensurate approximants
-
-
-def _phase_recording_locfield(sample, mode, *_args, **_kwargs):
+def _phase_recording_locfield(sample, mode, supercell, *_args, **_kwargs):
     """A fake commensurate ``locfield``: the real part of the first ion's Fourier component."""
 
     assert mode == "s"
-    component = np.asarray(sample.mm.fc, dtype=complex)[0].real
+    component = _unshifted_fc(sample, supercell)[0].real
     return [
         _Field(Dipolar=component, Lorentz=(0.0, 0.0, 1.0), Contact=(0.0, 0.0, 0.0))
         for _ in sample.muons
     ]
 
 
-def _ramp_lookup_locfield(sample, mode, *_args, **kwargs):
-    """A fake ``locfield``: a ramp of ``nangles`` rows for 'i', the component's real part for 's'."""
-
-    if mode == "i":
-        rows = np.arange(int(kwargs["nangles"]), dtype=float)
-        values = np.column_stack([rows, 0.5 * rows, np.zeros_like(rows)])
-        return [_Field(Dipolar=values) for _ in sample.muons]
-    component = np.asarray(sample.mm.fc, dtype=complex)[0].real
-    return [_Field(Dipolar=component) for _ in sample.muons]
-
-
-def test_a_listed_distribution_stores_its_two_factors_and_restores_every_sample(
+def test_a_listed_distribution_stores_compact_harmonics_and_restores_every_sample(
     monkeypatch,
 ) -> None:
-    # Three helix phases with each of the period 4 wave's four: 12 samples from 3 + 4 rows.
-    _install_fake_muesr(monkeypatch, locfield=_ramp_lookup_locfield)
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
     (result,) = calculate_incommensurate_field_distributions(
         _structure(),
         _helix_beside_a_listed_wave(),
         [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=12,
-            phase_sampling="grid",
-            histogram_bins=4,
-        ),
+        options=MagneticFieldOptions(include_lorentz=False),
     )
 
     payload = json.loads(json.dumps(result.to_json()))
 
     assert "fields_T" not in payload
-    factors = payload["fields_T_factors"]
-    assert np.asarray(factors["continuous_T"]).shape == (3, 3)
-    assert np.asarray(factors["listed_T"]).shape == (4, 3)
+    assert "fields_T_factors" not in payload
+    assert "fields_T_harmonics" in payload
     np.testing.assert_array_equal(distribution_fields_from_json(payload), result.fields_T)
     restored = MagneticFieldDistributionResult.from_json(payload)
     np.testing.assert_array_equal(restored.fields_T, result.fields_T)
@@ -2602,26 +2542,24 @@ def test_a_listed_distribution_stores_its_two_factors_and_restores_every_sample(
     np.testing.assert_allclose(result.fields_T[0] - result.fields_T[2], [0.0, 0.0, 2.0])
 
 
-def test_a_monte_carlo_listed_distribution_stores_every_sample(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_ramp_lookup_locfield)
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(),
-        _helix_beside_a_listed_wave(),
-        [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=4,
-            phase_sample_count=9,
-            phase_sampling="montecarlo",
-            random_seed=3,
-            histogram_bins=4,
-        ),
-    )
-
-    payload = result.to_json()
-
-    assert "fields_T_factors" not in payload
-    np.testing.assert_array_equal(payload["fields_T"], result.fields_T)
+def test_legacy_fields_T_factors_payload_loads_cleanly() -> None:
+    payload = {
+        "site_label": "legacy",
+        "muon_position": [0.25, 0.25, 0.25],
+        "fields_T_factors": {
+            "continuous_T": [[1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            "listed_T": [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]],
+        },
+        "histogram_centres_T": [1.5],
+        "histogram_counts": [4.0],
+        "mean_T": [1.5, 0.0, 0.0],
+        "std_T": [0.5, 0.0, 1.0],
+        "calculation_parameters": {},
+    }
+    expected = np.asarray([[1.0, 0.0, 1.0], [1.0, 0.0, -1.0], [2.0, 0.0, 1.0], [2.0, 0.0, -1.0]])
+    np.testing.assert_array_equal(distribution_fields_from_json(payload), expected)
+    restored = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(restored.fields_T, expected)
 
 
 @pytest.mark.parametrize(
@@ -2651,9 +2589,7 @@ def test_an_exact_enumeration_says_so_instead_of_asking_for_samples(monkeypatch)
         ),
     )
 
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(), model, [_SITE_A], options=MagneticFieldOptions(supercell=(1, 1, 1))
-    )
+    (result,) = calculate_incommensurate_field_distributions(_structure(), model, [_SITE_A])
 
     (check,) = result.convergence
     assert result.fields_T.shape == (729, 3)
@@ -2662,73 +2598,13 @@ def test_an_exact_enumeration_says_so_instead_of_asking_for_samples(monkeypatch)
     assert check.message == "Exact: every one of the 729 sets of phases is a sample."
 
 
-def test_find_commensurate_approximant_rounds_each_axis_to_a_short_period() -> None:
-    approximant = find_commensurate_approximant(
-        _structure(), _circular_helix_model((0.3334, 0.2499, 0.0))
-    )
-
-    assert approximant is not None
-    np.testing.assert_allclose(approximant.approximant_rlu, [(1.0 / 3.0, 0.25, 0.0)])
-    assert approximant.denominators == ((3, 4, 1),)
-    assert approximant.periods == (3, 4, 1)
-    assert approximant.max_deviation_rlu == pytest.approx(1e-4, abs=1e-6)
-    assert approximant.is_exact is False
-    assert approximant.describe() == "q = (1/3, 1/4, 0) with a 3 x 4 x 1 magnetic supercell"
-    assert approximant.to_json()["periods"] == [3, 4, 1]
-
-
-def test_find_commensurate_approximant_combines_periods_across_wavevectors() -> None:
-    model = MagneticStructureModel(
-        q_basis_rlu=((0.5, 0.0, 0.0), (0.0, 0.3333, 0.0), (0.0, 0.0, 0.0)),
-        components=(_helix("q1", (1.0, 0.0, 0.0)), _helix("q2", (0.0, 1.0, 0.0))),
-    )
-
-    approximant = find_commensurate_approximant(_structure(), model)
-
-    assert approximant is not None
-    assert approximant.periods == (2, 3, 1)
-
-
-def test_find_commensurate_approximant_reports_a_genuinely_incommensurate_q() -> None:
-    # 0.12345 is 1.5e-3 from 1/8, outside the default 1e-3 tolerance.
-    assert find_commensurate_approximant(_structure(), _circular_helix_model()) is None
-    assert (
-        find_commensurate_approximant(_structure(), _circular_helix_model(), tolerance=2e-3)
-        is not None
-    )
-    assert (
-        find_commensurate_approximant(
-            _structure(), _circular_helix_model(), tolerance=2e-3, max_period=7
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"tolerance": -1.0}, "tolerance must not be negative"),
-        ({"max_period": 0}, "maximum period must be positive"),
-    ],
-)
-def test_find_commensurate_approximant_validates_its_limits(kwargs, message) -> None:
-    with pytest.raises(MagneticFieldError, match=message):
-        find_commensurate_approximant(_structure(), _circular_helix_model(), **kwargs)
-
-
-def test_find_commensurate_approximant_rejects_an_empty_model() -> None:
-    with pytest.raises(MagneticFieldError, match="no non-zero Fourier components"):
-        find_commensurate_approximant(_structure(), _empty_model())
-
-
-def test_approximant_fields_list_each_translation_with_advanced_phases(monkeypatch) -> None:
+def test_commensurate_fields_list_each_translation_with_advanced_phases(monkeypatch) -> None:
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
 
-    results = calculate_commensurate_approximant_fields(
+    results = calculate_commensurate_fields(
         _structure(),
-        _circular_helix_model((0.3334, 0.0, 0.0)),
+        _circular_helix_model((1.0 / 3.0, 0.0, 0.0)),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
     )
 
     assert [result.site_label for result in results] == [
@@ -2753,15 +2629,15 @@ def test_approximant_fields_list_each_translation_with_advanced_phases(monkeypat
     assert all(result.distortion is None for result in results)
 
 
-def test_approximant_fields_keep_one_translation_per_distinct_phase(monkeypatch) -> None:
+def test_commensurate_fields_keep_one_translation_per_distinct_phase(monkeypatch) -> None:
     # q = (1/2, 1/2, 0) has a 2 x 2 x 1 supercell but only two distinct phases, 0 and 1/2.
     _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
 
-    results = calculate_commensurate_approximant_fields(
+    results = calculate_commensurate_fields(
         _structure(),
-        _circular_helix_model((0.5, 0.4999, 0.0)),
+        _circular_helix_model((0.5, 0.5, 0.0)),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), find_equivalent_sites=False),
+        options=MagneticFieldOptions(find_equivalent_sites=False),
     )
 
     assert [result.site_label for result in results] == ["A + (0, 0, 0)", "A + (1, 0, 0)"]
@@ -2791,45 +2667,7 @@ def test_distinct_phase_translations_stop_at_the_limit() -> None:
     assert len(module._distinct_phase_translations(rationals, limit=11 * 12 * 13)) == 11 * 12 * 13
 
 
-def test_approximant_fields_of_a_single_phase_keep_the_site_label(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
-
-    (result,) = calculate_commensurate_approximant_fields(
-        _structure(),
-        _circular_helix_model((0.0002, 0.0, 0.0)),
-        [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
-    )
-
-    assert result.site_label == "A"
-    assert result.dipolar[1] == 0.0
-
-
-def test_approximant_fields_need_an_approximant(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
-
-    with pytest.raises(
-        MagneticFieldError, match="no commensurate approximant within 0.001 r.l.u. and period 12"
-    ):
-        calculate_commensurate_approximant_fields(_structure(), _circular_helix_model(), [_SITE_A])
-
-
-def test_approximant_fields_cap_the_number_of_translations(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
-
-    with pytest.raises(MagneticFieldError, match="more than 2 inequivalent translations"):
-        calculate_commensurate_approximant_fields(
-            _structure(),
-            _circular_helix_model((0.3334, 0.0, 0.0)),
-            [_SITE_A],
-            options=MagneticFieldOptions(max_approximant_fields=2),
-        )
-
-
-@pytest.mark.parametrize(
-    "calculate", [calculate_commensurate_approximant_fields, calculate_commensurate_fields]
-)
-def test_correction_follows_each_translated_site(monkeypatch, calculate) -> None:
+def test_correction_follows_each_translated_site(monkeypatch) -> None:
     # At r + T each ion carries the moment of its pristine site one translation along.
     _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=(0, 0, 0)))
     model = _circular_helix_model((0.25, 0.0, 0.0))
@@ -2837,11 +2675,10 @@ def test_correction_follows_each_translated_site(monkeypatch, calculate) -> None
         _structure(), (3, 3, 3), _MU_X, {(1.0, 0.0, 0.0): (0.1, 0.05, 0.0)}
     )
 
-    results = calculate(
+    results = calculate_commensurate_fields(
         _structure(),
         model,
         [_MU_X],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
         distorted_structures=[relaxed],
     )
 
@@ -2861,125 +2698,27 @@ def test_correction_follows_each_translated_site(monkeypatch, calculate) -> None
     assert len({tuple(np.round(result.distortion, 9)) for result in results}) == 4
 
 
-def test_approximant_fields_reject_an_empty_model(monkeypatch) -> None:
-    _forbid_muesr(monkeypatch)
-
-    with pytest.raises(MagneticFieldError, match="no non-zero Fourier components"):
-        calculate_commensurate_approximant_fields(_structure(), _empty_model(), [_SITE_A])
-
-
 # Distribution convergence checks
 
 
-def _ramp_locfield(sample, mode, *_args, **kwargs):
-    """A fake incommensurate lookup whose |B| rises smoothly with the phase angle."""
-
-    assert mode == "i"
-    nangles = int(kwargs["nangles"])
-    values = np.zeros((nangles, 3), dtype=float)
-    values[:, 0] = 1.0 + np.arange(nangles, dtype=float) / nangles
-    return [_Field(Dipolar=values) for _ in sample.muons]
-
-
-def _alternating_locfield(sample, mode, *_args, **kwargs):
-    """A fake lookup whose odd angles differ from its even ones, so half the angles miss half of p(|B|)."""
-
-    assert mode == "i"
-    nangles = int(kwargs["nangles"])
-    values = np.zeros((nangles, 3), dtype=float)
-    values[:, 0] = 1.0 + (np.arange(nangles) % 2)
-    return [_Field(Dipolar=values) for _ in sample.muons]
-
-
 def test_distribution_convergence_checks_pass_for_a_resolved_distribution(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_ramp_locfield)
+    _install_fake_muesr(monkeypatch, locfield=_phase_recording_locfield)
 
     (result,) = calculate_incommensurate_field_distributions(
         _structure(),
         _circular_helix_model(),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=1024, histogram_bins=16),
     )
 
     assert [check.setting for check in result.convergence] == [
-        "nangles",
         "phase_sample_count",
         "histogram_bins",
     ]
     assert all(check.converged for check in result.convergence)
-    assert result.convergence[0].message.startswith("Halving the lookup angles to 512 shifts")
-    assert result.convergence[2].metric == pytest.approx(64.0)
     assert result.calculation_parameters["resolved_phase_sampling"] == "grid"
     payload = result.to_json()["convergence"]
-    assert payload[0]["setting"] == "nangles"
+    assert payload[0]["setting"] == "phase_sample_count"
     assert payload[0]["converged"] is True
-
-
-def test_distribution_convergence_skips_the_lookup_check_for_an_odd_lookup_count(
-    monkeypatch,
-) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_ramp_locfield)
-
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(),
-        _circular_helix_model(),
-        [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=1023, histogram_bins=16),
-    )
-
-    assert [check.setting for check in result.convergence] == [
-        "phase_sample_count",
-        "histogram_bins",
-    ]
-
-
-def test_distribution_convergence_flags_a_coarse_lookup(monkeypatch) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_alternating_locfield)
-
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(),
-        _circular_helix_model(),
-        [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=1024, histogram_bins=16),
-    )
-
-    lookup = result.convergence[0]
-    assert lookup.converged is False
-    assert lookup.metric == pytest.approx(0.5)
-    assert lookup.message.endswith("(more than 1%); double Lookup angles per q.")
-
-
-@pytest.mark.parametrize(
-    ("sampling", "advice"),
-    [("grid", "more lookup angles per q"), ("montecarlo", "more distribution samples")],
-)
-def test_distribution_convergence_flags_sparse_histogram_bins(
-    monkeypatch, sampling, advice
-) -> None:
-    _install_fake_muesr(monkeypatch, locfield=_ramp_locfield)
-
-    (result,) = calculate_incommensurate_field_distributions(
-        _structure(),
-        _circular_helix_model(),
-        [_SITE_A],
-        options=MagneticFieldOptions(
-            supercell=(1, 1, 1),
-            nangles=64,
-            phase_sample_count=64,
-            phase_sampling=sampling,
-            random_seed=3,
-            histogram_bins=64,
-        ),
-    )
-
-    bins = result.convergence[-1]
-    assert bins.setting == "histogram_bins"
-    assert bins.converged is False
-    assert bins.message.endswith(f"use fewer histogram bins or {advice}.")
-    samples = result.convergence[1]
-    assert samples.converged is False
-    assert samples.message.endswith(f"use {advice}.")
-    assert result.calculation_parameters["resolved_phase_sampling"] == sampling
 
 
 def test_distribution_convergence_of_a_single_phase_checks_only_the_histogram(monkeypatch) -> None:
@@ -2989,7 +2728,6 @@ def test_distribution_convergence_of_a_single_phase_checks_only_the_histogram(mo
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), nangles=4, histogram_bins=4),
     )
 
     assert [check.setting for check in result.convergence] == ["histogram_bins"]
@@ -3000,16 +2738,18 @@ def test_half_resolution_grid_keeps_every_other_point_per_axis() -> None:
     axis = np.arange(4, dtype=float) / 4.0
     grid = np.stack([mesh.ravel() for mesh in np.meshgrid(axis, axis, indexing="ij")], axis=1)
 
-    def half(continuous, listed=None, sets=1):
+    def half(continuous, listed=None, sets=1, sampling="grid"):
         listed = np.zeros((len(continuous), 0)) if listed is None else listed
         selection = module._half_resolution_selection(
-            module._PhaseSamples(continuous, listed, "grid", sets, lookup_limited=False)
+            module._PhaseSamples(continuous, listed, sampling, sets)
         )
         return None if selection is None else continuous[selection]
 
     np.testing.assert_allclose(half(grid), [(0.0, 0.0), (0.0, 0.5), (0.5, 0.0), (0.5, 0.5)])
     assert half(grid[:15]) is None
     assert half(np.zeros((1, 0))) is None
+    # Sobol halving keeps the first half of the digital net.
+    np.testing.assert_allclose(half(grid, sampling="sobol"), grid[:8])
     # Each kept point keeps every listed phase set beside it; the sets alone have no half.
     paired, listed = module._grid_with_listed_sets(grid, np.array([[0.0], [0.5]]))
     np.testing.assert_allclose(
@@ -3033,30 +2773,19 @@ _CANCELLABLE_PLATE = DemagnetizingSample.image_plate(np.ones((8, 8), dtype=bool)
 def _cancellable_field_calculation(
     kind: str, monkeypatch, sums: list[int], demag_sample: DemagnetizingSample = _CANCELLABLE_PLATE
 ):
-    """One of the three calculations the page runs, counting its lattice sums in ``sums``."""
-
-    locfield = _ramp_lookup_locfield if kind == "distribution" else _phase_recording_locfield
+    """One of the calculations the page runs, counting its lattice sums in ``sums``."""
 
     def _counted(*args, **kwargs):
         sums.append(1)
-        return locfield(*args, **kwargs)
+        return _phase_recording_locfield(*args, **kwargs)
 
     _install_fake_muesr(monkeypatch, locfield=_counted)
     options = MagneticFieldOptions(
-        supercell=(1, 1, 1),
         find_equivalent_sites=True,
         demag_sample=demag_sample,
-        nangles=4,
-        phase_sample_count=12,
-        phase_sampling="grid",
-        histogram_bins=4,
     )
     calculate, model = {
         "commensurate": (calculate_commensurate_fields, _circular_helix_model((1 / 3, 0.0, 0.0))),
-        "approximant": (
-            calculate_commensurate_approximant_fields,
-            _circular_helix_model((0.3334, 0.0, 0.0)),
-        ),
         "distribution": (
             calculate_incommensurate_field_distributions,
             _helix_beside_a_listed_wave(),
@@ -3065,7 +2794,7 @@ def _cancellable_field_calculation(
     return partial(calculate, _structure(), model, [_SITE_A], options=options)
 
 
-_FIELD_CALCULATIONS = ("commensurate", "approximant", "distribution")
+_FIELD_CALCULATIONS = ("commensurate", "distribution")
 
 
 @pytest.mark.parametrize("kind", _FIELD_CALCULATIONS)
@@ -3296,15 +3025,14 @@ def test_real_muesr_antiferromagnet_has_no_demagnetizing_field(real_muesr) -> No
     ],
     ids=["ferromagnet", "a-type", "c-type", "quarter-helix", "elliptical-three-q", "bcc-third"],
 )
-@pytest.mark.parametrize("supercell", [(15, 15, 15), (14, 16, 17)], ids=["odd", "anisotropic"])
 def test_real_muesr_commensurate_dipolar_field_matches_a_direct_lattice_sum(
-    real_muesr, structure, model, supercell
+    real_muesr, structure, model
 ) -> None:
     results = calculate_commensurate_fields(
         structure(),
         model(),
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(supercell=supercell, radius=_RADIUS),
+        options=MagneticFieldOptions(radius=_RADIUS),
     )
 
     for result in results:
@@ -3312,29 +3040,27 @@ def test_real_muesr_commensurate_dipolar_field_matches_a_direct_lattice_sum(
         np.testing.assert_allclose(result.dipolar, expected, rtol=1e-6, atol=1e-9)
 
 
-def test_real_muesr_commensurate_field_does_not_depend_on_the_supercell_size(real_muesr) -> None:
-    # muesr puts the muon in cell floor(N / 2); with q = 1/3 every N in 14..16
-    # lands that cell on a different magnetic phase unless MuFinder compensates.
+def test_real_muesr_commensurate_field_compensates_muesr_cell_origin_across_radii(
+    real_muesr,
+) -> None:
+    # muesr puts the muon in cell floor(N / 2); varying radius steps N through all residues mod 3
+    # (11, 13, 15 for a = 3 Å) so q = 1/3 lands on every magnetic phase unless compensated.
     model = _single_q_model((0.0, 0.0, 1 / 3), (0.0, 0.0, 1.0))
 
-    dipolar = [
-        calculate_commensurate_fields(
+    for radius in (12.0, 15.0, 18.0):
+        (result, *_) = calculate_commensurate_fields(
             _structure(),
             model,
             [_GENERAL_SITE],
-            options=MagneticFieldOptions(supercell=(n, n, n), radius=_RADIUS),
-        )[0].dipolar
-        for n in (14, 15, 16)
-    ]
-
-    np.testing.assert_allclose(dipolar[1], dipolar[0], rtol=1e-6, atol=1e-9)
-    np.testing.assert_allclose(dipolar[2], dipolar[0], rtol=1e-6, atol=1e-9)
+            options=MagneticFieldOptions(radius=radius),
+        )
+        expected = _direct_lattice_field(_structure(), model, _GENERAL_SITE, radius)
+        np.testing.assert_allclose(result.dipolar, expected, rtol=1e-6, atol=1e-9)
 
 
 def test_real_muesr_contact_field_converts_the_coupling_unit(real_muesr) -> None:
     # A uniform 1 mu_B ferromagnet gives a contact field equal to the coupling in T per mu_B.
     options = MagneticFieldOptions(
-        supercell=(15, 15, 15),
         radius=_RADIUS,
         contact_coupling=contact_coupling_to_angstrom_minus3(0.5, "T_per_muB"),
     )
@@ -3372,9 +3098,7 @@ def _direct_contact_field(structure, model, muon_frac, coupling, nnn, rcont) -> 
 @pytest.mark.parametrize(("nnn", "rcont"), [(1, 10.0), (2, 10.0), (4, 10.0), (4, 2.5)])
 def test_real_muesr_contact_field_follows_the_contact_shell(real_muesr, nnn, rcont) -> None:
     model = _single_q_model((0.5, 0.0, 0.25), (0.0, 0.0, 1.0), (0.3, 0.0, 0.0))
-    options = MagneticFieldOptions(
-        supercell=(15, 15, 15), radius=_RADIUS, contact_coupling=0.1, nnn=nnn, rcont=rcont
-    )
+    options = MagneticFieldOptions(radius=_RADIUS, contact_coupling=0.1, nnn=nnn, rcont=rcont)
 
     result, *_ = calculate_commensurate_fields(
         _structure(), model, [_GENERAL_SITE], options=options
@@ -3392,7 +3116,6 @@ def test_real_muesr_ferromagnet_contact_field_does_not_depend_on_the_shell(
     real_muesr, nnn, rcont
 ) -> None:
     options = MagneticFieldOptions(
-        supercell=(15, 15, 15),
         radius=_RADIUS,
         contact_coupling=contact_coupling_to_angstrom_minus3(0.5, "T_per_muB"),
         nnn=nnn,
@@ -3418,7 +3141,7 @@ def test_real_muesr_distortion_corrected_field_matches_the_distorted_lattice(rea
         _structure(),
         model,
         [_MU_X],
-        options=MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS),
+        options=MagneticFieldOptions(radius=_RADIUS),
         distorted_structures=[relaxed],
     )
 
@@ -3431,30 +3154,24 @@ def test_real_muesr_distortion_corrected_field_matches_the_distorted_lattice(rea
     )
 
 
-def test_real_muesr_distribution_correction_matches_the_approximant_per_translation(
+def test_real_muesr_distribution_correction_matches_commensurate_per_translation(
     real_muesr,
 ) -> None:
     # q = 1/4 counts as incommensurate below period 4, so the distribution path
-    # samples the helix with muLFC's lookup rows while the approximant path sums
-    # it exactly at each of four translations. 40 lookup rows put a phase sample
-    # on every translation's phase, whatever muLFC's row offset. Matching the
-    # samples by their uncorrected field pins the row offset of the correction;
-    # test_approximant_correction_follows_each_translated_site pins its sign.
+    # evaluates exact harmonic phases while the commensurate path evaluates each
+    # of the four translations. The 2^15 1D grid hits every quarter-turn exactly.
     model = _single_q_model((0.25, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
     relaxed = relaxed_muon_supercell(
         _structure(), (3, 3, 3), _GENERAL_SITE, {(1.0, 0.0, 0.0): (0.1, 0.05, -0.05)}
     )
     common = {
-        "supercell": (15, 15, 15),
         "radius": _RADIUS,
         "contact_coupling": 0.1,
         "nnn": 2,
         "rcont": 3.0,
         "include_lorentz": False,
     }
-    distribution_options = MagneticFieldOptions(
-        **common, nangles=40, phase_sampling="grid", commensurate_max_period=2
-    )
+    distribution_options = MagneticFieldOptions(**common, commensurate_max_period=2)
 
     def _distribution(distorted):
         return calculate_incommensurate_field_distributions(
@@ -3467,7 +3184,7 @@ def test_real_muesr_distribution_correction_matches_the_approximant_per_translat
 
     plain = _distribution(None)
     corrected = _distribution([relaxed])
-    translated = calculate_commensurate_approximant_fields(
+    translated = calculate_commensurate_fields(
         _structure(),
         model,
         [_GENERAL_SITE],
@@ -3479,10 +3196,10 @@ def test_real_muesr_distribution_correction_matches_the_approximant_per_translat
     for result in translated:
         uncorrected = np.asarray(result.dipolar) + np.asarray(result.contact)
         sample = int(np.argmin(np.linalg.norm(plain - uncorrected, axis=1)))
-        np.testing.assert_allclose(plain[sample], uncorrected, rtol=1e-6, atol=1e-9)
+        np.testing.assert_allclose(plain[sample], uncorrected, rtol=1e-12, atol=1e-12)
         assert np.linalg.norm(result.distortion) > 1e-3
         np.testing.assert_allclose(
-            corrected[sample] - plain[sample], result.distortion, rtol=1e-6, atol=1e-9
+            corrected[sample] - plain[sample], result.distortion, rtol=1e-12, atol=1e-12
         )
 
 
@@ -3491,9 +3208,7 @@ def test_real_muesr_contact_shell_matches_the_contact_field(real_muesr) -> None:
     # average, 1/r^3-weighted over the nnn nearest moments, or the correction
     # would not difference cleanly against muesr's contact field.
     model = _single_q_model((0.5, 0.0, 0.25), (0.0, 0.0, 1.0), (0.3, 0.0, 0.0))
-    options = MagneticFieldOptions(
-        supercell=(15, 15, 15), radius=_RADIUS, contact_coupling=0.1, nnn=3, rcont=4.0
-    )
+    options = MagneticFieldOptions(radius=_RADIUS, contact_coupling=0.1, nnn=3, rcont=4.0)
     result, *_ = calculate_commensurate_fields(
         _structure(), model, [_GENERAL_SITE], options=options
     )
@@ -3522,16 +3237,14 @@ def test_real_muesr_contact_shell_matches_the_contact_field(real_muesr) -> None:
     np.testing.assert_allclose(result.contact, expected, rtol=1e-6, atol=1e-9)
 
 
-def test_real_muesr_approximant_lists_the_field_at_each_translated_site(real_muesr) -> None:
+def test_real_muesr_commensurate_lists_the_field_at_each_translated_site(real_muesr) -> None:
     model = _single_q_model((0.0, 0.0, 0.25), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
 
-    results = calculate_commensurate_approximant_fields(
+    results = calculate_commensurate_fields(
         _structure(),
         model,
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(
-            supercell=(15, 15, 15), radius=_RADIUS, contact_coupling=0.1, nnn=3, rcont=4.0
-        ),
+        options=MagneticFieldOptions(radius=_RADIUS, contact_coupling=0.1, nnn=3, rcont=4.0),
     )
 
     assert [result.site_label for result in results] == [
@@ -3540,12 +3253,12 @@ def test_real_muesr_approximant_lists_the_field_at_each_translated_site(real_mue
     for result in results:
         expected = _direct_lattice_field(_structure(), model, result.muon_position, _RADIUS)
         np.testing.assert_allclose(result.dipolar, expected, rtol=1e-6, atol=1e-9)
-        assert result.calculation_parameters == {
-            "contact_coupling": 0.1,
-            "nnn": 3,
-            "rcont": 4.0,
-            "modulated": True,
-        }
+        assert result.calculation_parameters["contact_coupling"] == 0.1
+        assert result.calculation_parameters["nnn"] == 3
+        assert result.calculation_parameters["rcont"] == 4.0
+        assert result.calculation_parameters["modulated"] is True
+        assert result.calculation_parameters["radius_ang"] == _RADIUS
+        assert len(result.calculation_parameters["cells"]) == 3
 
 
 @pytest.mark.parametrize(
@@ -3565,9 +3278,7 @@ def test_real_muesr_incommensurate_fields_trace_the_direct_sum_ellipse(
     q = (0.1234, 0.0, 0.0)
     coefficient = np.asarray(real) + 1j * np.asarray(imaginary)
     quarter = -1j * coefficient
-    options = MagneticFieldOptions(
-        supercell=(15, 15, 15), radius=_RADIUS, include_lorentz=False, nangles=360
-    )
+    options = MagneticFieldOptions(radius=_RADIUS, include_lorentz=False)
 
     (result,) = calculate_incommensurate_field_distributions(
         _structure(), _single_q_model(q, real, imaginary), [_GENERAL_SITE], options=options
@@ -3590,7 +3301,7 @@ def test_real_muesr_incommensurate_fields_trace_the_direct_sum_ellipse(
 
 
 def test_real_muesr_dipolar_tensor_maps_a_moment_onto_its_lattice_field(real_muesr) -> None:
-    options = MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS)
+    options = MagneticFieldOptions(radius=_RADIUS)
 
     (result,) = calculate_dipolar_tensors_for_atoms(
         _structure(), [_GENERAL_SITE], magnetic_ion_indices=[0], options=options
@@ -3679,8 +3390,7 @@ def _ab_plane_field_ellipse(model, q, muon_frac) -> np.ndarray:
 
 
 def _sc_options(radius: float, **changes) -> MagneticFieldOptions:
-    cells = int(2 * radius / _SC_LATTICE) + 4
-    return MagneticFieldOptions(supercell=(cells, cells, cells), radius=radius, **changes)
+    return MagneticFieldOptions(radius=radius, **changes)
 
 
 def test_ab_plane_sum_gives_the_continuum_fields_of_a_long_wavelength_mode() -> None:
@@ -3711,7 +3421,7 @@ def test_real_muesr_long_wavelength_distribution_matches_the_plane_sum_at_any_ra
         _sc_structure(),
         model,
         [_SC_BODY_CENTRE],
-        options=_sc_options(radius, nangles=1024, phase_sample_count=1024),
+        options=_sc_options(radius),
     )
 
     major, minor = _ab_plane_field_ellipse(model, _SC_WAVEVECTOR, _SC_BODY_CENTRE)
@@ -3754,12 +3464,12 @@ def test_real_muesr_commensurate_long_wavelength_field_matches_the_plane_sum(
 @pytest.mark.parametrize(
     "moment", [(0.0, 0.0, 1.0), (1.0, 0.0, 0.0)], ids=["longitudinal", "transverse"]
 )
-def test_real_muesr_approximant_field_matches_the_plane_sum_at_each_translation(
+def test_real_muesr_commensurate_field_matches_the_plane_sum_at_each_translation(
     real_muesr, moment
 ) -> None:
     model = _single_q_model((0.0, 0.0, 1 / 12), moment)
 
-    results = calculate_commensurate_approximant_fields(
+    results = calculate_commensurate_fields(
         _sc_structure(), model, [_SC_BODY_CENTRE], options=_sc_options(40.0)
     )
 
@@ -3816,7 +3526,6 @@ def _iron_model() -> MagneticStructureModel:
 
 def _iron_options(**changes) -> MagneticFieldOptions:
     return MagneticFieldOptions(
-        supercell=_FE_CELLS,
         contact_coupling=contact_coupling_to_angstrom_minus3(_FE_CONTACT_T_PER_MUB, "T_per_muB"),
         **changes,
     )
@@ -3825,9 +3534,7 @@ def _iron_options(**changes) -> MagneticFieldOptions:
 def test_worked_example_iron_dipolar_fields(real_muesr) -> None:
     sites = [_FE_OCTAHEDRAL, _FE_OCTAHEDRAL_ALONG_C, _FE_TETRAHEDRAL, _FE_TETRAHEDRAL_ALONG_C]
 
-    results = calculate_commensurate_fields(
-        _iron(), _iron_model(), sites, options=MagneticFieldOptions(supercell=_FE_CELLS)
-    )
+    results = calculate_commensurate_fields(_iron(), _iron_model(), sites)
 
     # Octahedral: +1.85 T where the Fe-Fe axis lies along M, -0.93 T for the other two sublattices.
     assert [result.dipolar[2] for result in results[:2]] == pytest.approx([-0.93, 1.85], abs=5e-3)
@@ -3836,6 +3543,8 @@ def test_worked_example_iron_dipolar_fields(real_muesr) -> None:
     for result in results:
         assert result.dipolar[:2] == pytest.approx((0.0, 0.0), abs=1e-9)
         assert result.lorentz[2] == pytest.approx(0.72, abs=5e-3)
+        direct = _direct_lattice_field(_iron(), _iron_model(), result.muon_position, 100.0)
+        np.testing.assert_allclose(result.dipolar, direct, atol=3e-4)
 
 
 @pytest.mark.parametrize(
@@ -3850,13 +3559,18 @@ def test_worked_example_iron_dipolar_field_averages_to_zero_over_the_equivalent_
         _iron(),
         _iron_model(),
         [site],
-        options=MagneticFieldOptions(supercell=_FE_CELLS, find_equivalent_sites=True),
+        options=MagneticFieldOptions(find_equivalent_sites=True),
     )
 
     assert len(results) == multiplicity
     assert np.mean([result.dipolar for result in results], axis=0) == pytest.approx(
         (0.0, 0.0, 0.0), abs=5e-3
     )
+    # Symmetry-equivalent orientations agree in |B_dip| to ~1e-13 T (float64 sum order) at R = 100 Å.
+    mags = sorted(float(np.linalg.norm(r.dipolar)) for r in results)
+    split = 2 * multiplicity // 3
+    for group in (mags[:split], mags[split:]):
+        assert max(group) - min(group) < 2e-13
 
 
 def test_worked_example_iron_lorentz_and_demagnetizing_fields_cancel_for_a_sphere(
@@ -3900,7 +3614,7 @@ def test_worked_example_iron_dipolar_tensors(real_muesr) -> None:
         _iron(),
         [_FE_OCTAHEDRAL, _FE_TETRAHEDRAL],
         magnetic_ion_indices=[0, 1],
-        options=MagneticFieldOptions(supercell=_FE_CELLS),
+        options=MagneticFieldOptions(),
     )
 
     np.testing.assert_allclose(
@@ -3923,10 +3637,10 @@ def test_worked_example_a_type_antiferromagnet(real_muesr) -> None:
     for (result, translated), total in zip(
         zip(results[::2], results[1::2], strict=True), (0.0, -0.5493, -0.8003), strict=True
     ):
-        # The finite sphere's count of the alternating layers leaves under 0.1 mT.
-        assert result.lorentz == pytest.approx((0.0, 0.0, 0.0), abs=1e-4)
-        assert result.total == pytest.approx((0.0, 0.0, total), abs=_DOC_PRECISION)
-        assert translated.total == pytest.approx((0.0, 0.0, -total), abs=_DOC_PRECISION)
+        # The finite sphere's count of the alternating layers leaves ~0.3 mT at R = 100 Å.
+        assert result.lorentz == pytest.approx((0.0, 0.0, 0.0), abs=5e-4)
+        assert result.total == pytest.approx((0.0, 0.0, total), abs=2e-4)
+        assert translated.total == pytest.approx((0.0, 0.0, -total), abs=2e-4)
 
 
 # --- MnSi, the incommensurate helix worked example (tests/support/mnsi.py) ---------
@@ -3975,12 +3689,14 @@ def test_worked_example_mnsi_site_two_terms_average_to_zero_but_not_their_size(
         options=mnsi_options(find_equivalent_sites=False),
     )
 
-    # Every term of the helix averages to zero over phase; its RMS keeps its size.
+    # Every term of the helix averages to zero over phase; Dipolar + Lorentz is independent of R.
     for name in ("dipolar", "lorentz", "contact"):
         assert np.linalg.norm(site_two.terms[name].mean_T) < 1e-9
-    assert site_two.terms["dipolar"].rms_T == pytest.approx(0.0810, abs=5e-4)
+    assert site_two.terms["dipolar"].rms_T == pytest.approx(0.0742, abs=5e-4)
+    assert site_two.terms["lorentz"].rms_T == pytest.approx(0.0128, abs=5e-4)
+    assert site_two.dipolar_lorentz is not None
+    assert site_two.dipolar_lorentz.rms_T == pytest.approx(0.0812, abs=5e-4)
     assert site_two.terms["contact"].rms_T == pytest.approx(0.1943, abs=5e-4)
-    assert site_two.terms["lorentz"].rms_T == pytest.approx(0.00036, abs=5e-5)
     assert site_two.total_rms_T == pytest.approx(0.1594, abs=5e-4)
 
 
@@ -4009,39 +3725,6 @@ def test_worked_example_mnsi_the_helix_sense_matters_for_sites_two_to_four(real_
     np.testing.assert_allclose(right[0].magnitudes_T, 0.0879, atol=5e-4)
     assert right[1].magnitudes_T.min() == pytest.approx(0.0856, abs=5e-4)
     assert right[1].magnitudes_T.max() == pytest.approx(0.2086, abs=5e-4)
-
-
-def test_worked_example_mnsi_has_a_commensurate_approximant_of_period_64(real_muesr) -> None:
-    approximant = find_commensurate_approximant(
-        mnsi_structure(), mnsi_helix(), tolerance=1e-3, max_period=64
-    )
-    nothing_shorter = find_commensurate_approximant(
-        mnsi_structure(), mnsi_helix(), tolerance=1e-3, max_period=12
-    )
-
-    assert nothing_shorter is None
-    assert approximant is not None
-    assert approximant.approximant_rlu == ((1 / 64,) * 3,)
-    assert approximant.periods == (64, 64, 64)
-    assert approximant.max_deviation_rlu == pytest.approx(0.000925)
-
-
-def test_worked_example_mnsi_approximant_fields_span_the_continuum(real_muesr) -> None:
-    results = calculate_commensurate_approximant_fields(
-        mnsi_structure(),
-        mnsi_helix(),
-        [MNSI_SITE_II],
-        options=mnsi_options(find_equivalent_sites=False, approximant_max_period=64),
-    )
-
-    magnitudes = np.array([result.magnitude for result in results])
-    # One field per translation of the 64 x 64 x 64 supercell with a distinct phase.
-    assert len(results) == 64
-    assert results[1].site_label == "site 1 + (1, 0, 0)"
-    assert results[1].muon_position == pytest.approx((1.968, 0.468, 0.032))
-    # The 64 sampled phases come within 0.7 mT of the analytic edges of the sampled distribution.
-    assert magnitudes.min() == pytest.approx(0.0897, abs=1e-3)
-    assert magnitudes.max() == pytest.approx(0.2072, abs=1e-3)
 
 
 # --- CoF2, the user guide's worked example ----------------------------------------
@@ -4191,7 +3874,7 @@ def _contact_warnings(result) -> list[str]:
 
 def test_a_contact_shell_that_splits_a_tie_of_different_moments_is_warned(monkeypatch) -> None:
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=_B2_COUPLING, nnn=2)
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING, nnn=2)
 
     (result,) = calculate_commensurate_fields(
         _b2_structure(), _b2_antiferromagnet(), [_B2_TETRAHEDRAL], options=options
@@ -4218,7 +3901,7 @@ def test_a_contact_shell_that_keeps_a_tie_whole_or_ties_equal_moments_is_not_war
     monkeypatch, model, nnn, coupling
 ) -> None:
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=coupling, nnn=nnn)
+    options = MagneticFieldOptions(contact_coupling=coupling, nnn=nnn)
 
     (result,) = calculate_commensurate_fields(
         _b2_structure(), model(), [_B2_TETRAHEDRAL], options=options
@@ -4231,7 +3914,7 @@ def test_the_tie_warning_names_ions_within_the_tolerance(monkeypatch) -> None:
     # Moving the site 0.0004 Å along b leaves the four ions within 1e-3 Å of each other.
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
     nudged = (0.5, 0.25 + 0.0004 / 2.868, 0.0)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=_B2_COUPLING, nnn=3)
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING, nnn=3)
 
     (result,) = calculate_commensurate_fields(
         _b2_structure(), _b2_antiferromagnet(), [nudged], options=options
@@ -4252,7 +3935,7 @@ def test_the_mnsi_contact_shell_warns_at_two_neighbours_and_not_at_three(monkeyp
             mnsi_structure(),
             mnsi_helix(),
             [MNSI_MUON],
-            options=mnsi_options(supercell=(1, 1, 1), nnn=nnn, nangles=16, phase_sample_count=16),
+            options=mnsi_options(nnn=nnn),
         )
         return [_contact_warnings(result) for result in results]
 
@@ -4304,7 +3987,7 @@ def test_contact_distortion_warns_of_a_tie_across_the_shell_edge(
     # Two Fe tie 1.5 Å from the muon in the relaxed supercell for one contact place.
     _install_fake_muesr(monkeypatch, locfield=_fields_per_muon(Dipolar=(0, 0, 0)))
     relaxed = relaxed_muon_supercell(_structure(), (3, 3, 3), _MU_X)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=0.1, nnn=1, rcont=2.0)
+    options = MagneticFieldOptions(contact_coupling=0.1, nnn=1, rcont=2.0)
 
     result, *_ = calculate_commensurate_fields(
         _structure(), model(), [_MU_X], options=options, distorted_structures=[relaxed]
@@ -4325,7 +4008,7 @@ def test_contact_distortion_warns_of_a_tie_across_the_shell_edge(
 
 def test_contact_shell_warnings_survive_a_save(monkeypatch) -> None:
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=_B2_COUPLING, nnn=2)
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING, nnn=2)
     (result,) = calculate_commensurate_fields(
         _b2_structure(), _b2_antiferromagnet(), [_B2_TETRAHEDRAL], options=options
     )
@@ -4341,9 +4024,7 @@ def test_real_muesr_distribution_contact_averages_one_shell_over_every_component
     # The Fe and Mn components are summed separately on the distribution path.
     # Averaging each component's own shell gave the Fe pair's -1000 mT plus the
     # Mn shell's +1000 mT; the octahedral shell holds only the two Fe.
-    options = MagneticFieldOptions(
-        supercell=(20, 20, 20), contact_coupling=_B2_COUPLING, nangles=16, phase_sample_count=16
-    )
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING)
 
     (commensurate,) = calculate_commensurate_fields(
         _b2_structure(), _b2_antiferromagnet(), [_B2_OCTAHEDRAL], options=options
@@ -4364,7 +4045,7 @@ def test_real_muesr_commensurate_contact_averages_one_shell_over_every_wavevecto
     # point up once the phase of its body-centre position is applied, so all
     # six ions are up and the octahedral shell gives -1000 mT, not twice that.
     model = _b2_antiferromagnet(mn_q=(0.0, 0.0, 1.0))
-    options = MagneticFieldOptions(supercell=(20, 20, 20), contact_coupling=_B2_COUPLING)
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING)
 
     (result,) = calculate_commensurate_fields(
         _b2_structure(), model, [_B2_OCTAHEDRAL], options=options
@@ -4381,13 +4062,9 @@ def test_real_muesr_shared_shell_matches_the_backend_when_every_call_sees_the_sh
     # must reproduce it row for row, which pins its lookup phases.
     model = _single_q_model((0.3, 0.0, 0.0), (0.0, 0.0, 1.0))
     options = MagneticFieldOptions(
-        supercell=(15, 15, 15),
         radius=_RADIUS,
         contact_coupling=0.1,
         nnn=3,
-        nangles=64,
-        phase_sampling="grid",
-        phase_sample_count=64,
     )
 
     def _contact():
@@ -4409,7 +4086,7 @@ def test_the_tie_warning_does_not_call_every_tied_moment_different(monkeypatch) 
     # The four ions tied at 1.603 Å are two Fe up and two Mn down: their
     # moments are not all different, only not all equal.
     _install_fake_muesr(monkeypatch, locfield=_zero_locfield)
-    options = MagneticFieldOptions(supercell=(1, 1, 1), contact_coupling=_B2_COUPLING, nnn=3)
+    options = MagneticFieldOptions(contact_coupling=_B2_COUPLING, nnn=3)
 
     (result,) = calculate_commensurate_fields(
         _b2_structure(), _b2_antiferromagnet(), [_B2_TETRAHEDRAL], options=options
@@ -4467,7 +4144,7 @@ def test_real_muesr_helix_lists_one_hand_checked_field_per_translation(real_mues
         _structure(),
         model,
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS),
+        options=MagneticFieldOptions(radius=_RADIUS),
     )
 
     assert [result.site_label for result in results] == [
@@ -4497,7 +4174,7 @@ def test_real_muesr_collinear_antiferromagnet_lists_plus_and_minus_the_field(rea
         _structure(),
         model,
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS),
+        options=MagneticFieldOptions(radius=_RADIUS),
     )
 
     assert plus.site_label == "site 1 + (0, 0, 0)"
@@ -4510,7 +4187,7 @@ def test_real_muesr_collinear_antiferromagnet_lists_plus_and_minus_the_field(rea
 def test_real_muesr_period_twelve_is_listed_and_period_thirteen_is_a_distribution(
     real_muesr,
 ) -> None:
-    options = MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS, include_lorentz=False)
+    options = MagneticFieldOptions(radius=_RADIUS, include_lorentz=False)
     twelve = _single_q_model((1.0 / 12.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
     thirteen = _single_q_model((1.0 / 13.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
 
@@ -4554,7 +4231,7 @@ def test_real_muesr_long_period_distribution_matches_the_sum_at_every_translatio
         _structure(),
         model,
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS, include_lorentz=False),
+        options=MagneticFieldOptions(radius=_RADIUS, include_lorentz=False),
     )
 
     direct = np.linalg.norm(
@@ -4646,12 +4323,8 @@ def test_real_muesr_complementary_q_fields_match_every_translation(
         model,
         [site],
         options=MagneticFieldOptions(
-            supercell=(15, 15, 15),
             radius=_RADIUS,
             include_lorentz=False,
-            nangles=40 * period,
-            phase_sample_count=10 * period,
-            phase_sampling="grid",
         ),
     )
     direct = np.array(
@@ -4660,21 +4333,25 @@ def test_real_muesr_complementary_q_fields_match_every_translation(
             for n in range(period)
         ]
     )
-    # Grid rows ascend in the first component's phase, rather than translation order.
-    phase_indices = np.rint(
-        np.mod(basis_q * (np.arange(period) + 14.1), 1.0) * (10 * period)
-    ).astype(int) % (10 * period)
-    # Allow sub-microtesla backend rounding at the non-origin atom.
-    np.testing.assert_allclose(result.fields_T[phase_indices], direct, rtol=1e-6, atol=3e-7)
     phases = regenerate_phase_samples(result)
     assert phases is not None
     assert phases.component_phase_coefficients.shape[1] == 1
     assert set(phases.component_phase_coefficients[:, 0]) == (
         {-2.0, 1.0, 2.0} if dependent else {-1.0, 1.0}
     )
+    assert result.fields_T_harmonics is not None
+    # Evaluate exact harmonic decomposition at every translation's exact phase.
+    translation_phases = np.mod(basis_q * np.arange(period), 1.0)[:, np.newaxis]
+    evaluated = module._evaluate_harmonic_fields(
+        result.fields_T_harmonics,
+        translation_phases,
+        phases.component_phase_coefficients,
+        np.zeros((period, 0), dtype=float),
+    )
+    np.testing.assert_allclose(evaluated, direct, rtol=1e-6, atol=3e-7)
 
     restored = MagneticFieldDistributionResult.from_json(result.to_json())
-    np.testing.assert_allclose(restored.fields_T, result.fields_T)
+    np.testing.assert_array_equal(restored.fields_T, result.fields_T)
     restored_phases = regenerate_phase_samples(restored)
     assert restored_phases is not None
     np.testing.assert_allclose(
@@ -4699,7 +4376,7 @@ def test_real_muesr_a_short_period_beside_a_long_one_is_sampled_at_every_transla
         _structure(),
         model,
         [_GENERAL_SITE],
-        options=MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS, include_lorentz=False),
+        options=MagneticFieldOptions(radius=_RADIUS, include_lorentz=False),
     )
 
     direct = np.array(
@@ -4740,7 +4417,7 @@ def test_real_muesr_too_many_phase_sets_to_list_are_a_distribution_over_all_of_t
 ) -> None:
     # Three helices of period 9 give 729 phase sets, more than the 512 a list holds.
     model = _three_q_helix_model(1.0 / 9.0)
-    options = MagneticFieldOptions(supercell=(15, 15, 15), radius=_RADIUS, include_lorentz=False)
+    options = MagneticFieldOptions(radius=_RADIUS, include_lorentz=False)
 
     assert classify_magnetic_model(_structure(), model) == "incommensurate"
     (result,) = calculate_incommensurate_field_distributions(
@@ -4810,18 +4487,17 @@ def test_real_muesr_mnsi_helix_translations_match_its_explicit_magnetic_supercel
         mnsi_structure(),
         model,
         [MNSI_SITE_II],
-        options=mnsi_options(find_equivalent_sites=False, radius=radius, supercell=(16, 16, 16)),
+        options=mnsi_options(find_equivalent_sites=False, radius=radius),
     )
     assert len(results) == repeats[0]
     supercell, explicit = _explicit_magnetic_supercell(mnsi_structure(), model, repeats)
 
-    cells = int(2 * radius / (mnsi_structure().lattice_vectors[0][0] * repeats[0])) + 3
     sites = [np.asarray(result.muon_position) / repeats for result in results]
     references = calculate_commensurate_fields(
         supercell,
         explicit,
         sites,
-        options=mnsi_options(find_equivalent_sites=False, radius=radius, supercell=(cells,) * 3),
+        options=mnsi_options(find_equivalent_sites=False, radius=radius),
     )
 
     assert len(references) == len(results)
@@ -4841,7 +4517,7 @@ def test_real_muesr_mnsi_distribution_matches_the_direct_sum_over_translations(r
         mnsi_structure(),
         mnsi_helix(),
         [MNSI_SITE_II],
-        options=MagneticFieldOptions(radius=radius, supercell=(10, 10, 10), include_lorentz=False),
+        options=MagneticFieldOptions(radius=radius, include_lorentz=False),
     )
 
     direct = np.linalg.norm(
@@ -4916,7 +4592,7 @@ def test_real_muesr_double_q_lists_every_pair_of_phases_with_one_contact_shell(r
         _gdru2si2(),
         model,
         [_GD_SITE],
-        options=MagneticFieldOptions(supercell=(8, 8, 4), radius=_RADIUS, **contact),
+        options=MagneticFieldOptions(radius=_RADIUS, **contact),
     )
 
     assert len(results) == 16
@@ -4954,9 +4630,7 @@ def test_real_muesr_long_period_double_q_samples_both_phases(real_muesr) -> None
         _gdru2si2(),
         model,
         [_GD_SITE],
-        options=MagneticFieldOptions(
-            supercell=(8, 8, 4), radius=_RADIUS, include_lorentz=False, phase_sample_count=40_000
-        ),
+        options=MagneticFieldOptions(radius=_RADIUS, include_lorentz=False),
     )
 
     assert len(result.calculation_parameters["phase_basis_rlu"]) == 2
@@ -4982,7 +4656,7 @@ def test_a_uniform_order_takes_one_lattice_sum_and_lists_one_row(monkeypatch) ->
     _install_fake_muesr(monkeypatch, locfield=_locfield)
 
     (result,) = calculate_commensurate_fields(
-        _structure(), _model(), [_SITE_A], options=MagneticFieldOptions(supercell=(1, 1, 1))
+        _structure(), _model(), [_SITE_A], options=MagneticFieldOptions()
     )
 
     assert len(calls) == 1
@@ -5006,7 +4680,7 @@ def test_a_modulated_order_needs_the_second_sum_only_when_a_phase_can_read_it(
         _structure(),
         _model([q, 0.0, 0.0]),
         [_SITE_A],
-        options=MagneticFieldOptions(supercell=(1, 1, 1)),
+        options=MagneticFieldOptions(),
     )
 
     assert len(calls) == sums
@@ -5019,7 +4693,7 @@ def test_equivalent_sites_and_translations_multiply(monkeypatch) -> None:
         _structure(),
         _model([0.0, 0.0, 0.5]),
         [MuonSite(label="Mu", initial_fractional_position=[0.25, 0.25, 0.25])],
-        options=MagneticFieldOptions(supercell=(1, 1, 1), find_equivalent_sites=True),
+        options=MagneticFieldOptions(find_equivalent_sites=True),
     )
 
     assert len(results) == 16
@@ -5042,5 +4716,379 @@ def test_too_many_translations_are_refused_by_name(monkeypatch) -> None:
 
     with pytest.raises(MagneticFieldError, match="more than 512 inequivalent translations"):
         calculate_commensurate_fields(
-            _structure(), model, [_SITE_A], options=MagneticFieldOptions(supercell=(1, 1, 1))
+            _structure(), model, [_SITE_A], options=MagneticFieldOptions()
         )
+
+
+def test_rational_half_turn_harmonic_preserves_exact_translation_locking(monkeypatch) -> None:
+    """Fix 1: rational q1=1/24 + q2=1/2 locks to the 24 real lattice translations where q2.T ∈ {0, 1/2}."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    q_fund = (1.0 / 24.0, 0.0, 0.0)
+    fundamental = MagneticComponent(
+        component_id="fund",
+        label="Fundamental",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(1.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(1.0, 0.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    # Purely imaginary q=1/2 harmonic has Re[2i * exp(-i pi T_x)] = 0 at every lattice translation,
+    # while real q=1/2 has Re[0.5 * exp(-i pi T_x)] = 0.5 * (-1)^T_x (mean-square 0.25, not 0.125).
+    twelfth = MagneticComponent(
+        component_id="h12",
+        label="12th harmonic",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(12.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 0.0, 0.5), imaginary=(0.0, 2.0, 0.0)),
+            ),
+        ),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=(q_fund, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(fundamental, twelfth),
+    )
+
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions()
+    )
+
+    translations = np.arange(24, dtype=float)
+    expected = np.column_stack(
+        [
+            np.cos(2.0 * np.pi * translations / 24.0),
+            np.zeros_like(translations),
+            0.5 * np.cos(np.pi * translations),
+        ]
+    )
+    assert result.fields_T.shape == (24, 3)
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
+    np.testing.assert_allclose(result.fields_T[:, 1], 0.0, atol=1e-12)
+    assert result.total_rms_T == pytest.approx(np.sqrt(0.5 + 0.25), rel=1e-12)
+    reloaded = MagneticFieldDistributionResult.from_json(result.to_json())
+    np.testing.assert_array_equal(reloaded.fields_T, result.fields_T)
+
+
+def test_irrational_fundamental_with_complex_harmonic_evaluates_sine_coefficient(
+    monkeypatch,
+) -> None:
+    """Fix 1: an irrational fundamental with a complex harmonic keeps continuous C and S evaluation."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    q_irr = (float(np.sqrt(2.0) / 10.0), 0.0, 0.0)
+    fundamental = MagneticComponent(
+        component_id="fund",
+        label="Fundamental",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(1.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(1.0, 0.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    second_harmonic = MagneticComponent(
+        component_id="h2",
+        label="2nd harmonic",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(2.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 0.0, 0.0), imaginary=(0.0, 2.0, 0.0)),
+            ),
+        ),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=(q_irr, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(fundamental, second_harmonic),
+    )
+
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions()
+    )
+
+    phases = regenerate_phase_samples(result).phases_turns[:, 0]
+    expected = np.column_stack(
+        [
+            np.cos(2.0 * np.pi * phases),
+            2.0 * np.sin(2.0 * np.pi * 2.0 * phases),
+            np.zeros_like(phases),
+        ]
+    )
+    np.testing.assert_allclose(result.fields_T, expected, atol=1e-12)
+    assert result.total_rms_T == pytest.approx(np.sqrt(0.5 + 2.0), rel=1e-6)
+
+
+def test_compact_harmonic_json_round_trip_reconstructs_exact_fields(monkeypatch) -> None:
+    """Fix 3: public to_json()/from_json() and distribution_fields_from_json() reload deterministically."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.137, 0.0, 0.0), (0.0, 0.25, 0.0), (0.0, 0.0, 0.0)),
+        components=(
+            MagneticComponent(
+                component_id="inc",
+                label="Incommensurate",
+                kind="custom",
+                selector=AtomSelector.all(),
+                terms=(
+                    FourierTerm(
+                        q_coeff=(1.0, 0.0, 0.0),
+                        coefficient=ComplexVector(
+                            real=(0.3, -0.1, 0.2), imaginary=(0.2, 0.6, -0.5)
+                        ),
+                    ),
+                ),
+            ),
+            MagneticComponent(
+                component_id="listed",
+                label="Listed quarter",
+                kind="custom",
+                selector=AtomSelector.all(),
+                terms=(
+                    FourierTerm(
+                        q_coeff=(0.0, 1.0, 0.0),
+                        coefficient=ComplexVector(
+                            real=(0.05, -0.02, 0.03), imaginary=(-0.01, 0.04, -0.06)
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    )
+    applied = (0.125, -0.25, 0.5)
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions(applied_field=applied)
+    )
+    payload = result.to_json()
+    assert "fields_T" not in payload
+    assert "fields_T_harmonics" in payload
+
+    reloaded = MagneticFieldDistributionResult.from_json(payload)
+    np.testing.assert_array_equal(reloaded.fields_T, result.fields_T)
+    np.testing.assert_array_equal(distribution_fields_from_json(payload), result.fields_T)
+
+    regen = regenerate_phase_samples(reloaded)
+    t_inc = 2.0 * np.pi * regen.phases_turns[:, 0]
+    t_list = 2.0 * np.pi * regen.listed_phases_turns[:, 0]
+    expected = (
+        np.asarray(applied, dtype=float)
+        + np.cos(t_inc)[:, None] * np.array([0.3, -0.1, 0.2])
+        + np.sin(t_inc)[:, None] * np.array([0.2, 0.6, -0.5])
+        + np.cos(t_list)[:, None] * np.array([0.05, -0.02, 0.03])
+        + np.sin(t_list)[:, None] * np.array([-0.01, 0.04, -0.06])
+    )
+    np.testing.assert_allclose(reloaded.fields_T, expected, atol=1e-14, rtol=0.0)
+
+
+def test_2d_high_order_harmonic_avoids_512_grid_aliasing_via_sobol(monkeypatch) -> None:
+    """Fix 5: a 512*q1 harmonic in a 2D model must not alias onto integer turns of a 512x512 grid."""
+
+    def _locfield(sample, _mode, cells, _radius, *_args, **_kwargs):
+        origin = np.asarray(cells, dtype=float) // 2
+        phase = np.exp(-2j * np.pi * float(np.dot(sample.mm.k, origin)))
+        fc = np.asarray(sample.mm.fc, dtype=complex)[0] * phase
+        return [
+            _Field(
+                Dipolar=tuple(float(v) for v in np.real(fc)), Lorentz=(0, 0, 0), Contact=(0, 0, 0)
+            )
+        ]
+
+    _install_fake_muesr(monkeypatch, locfield=_locfield)
+    q1 = (0.00073, 0.0, 0.0)
+    q2 = (0.0, 0.00117, 0.0)
+    c1 = MagneticComponent(
+        component_id="c1",
+        label="q1",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(1.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(1.0, 0.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    c2 = MagneticComponent(
+        component_id="c2",
+        label="q2",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(0.0, 1.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 1.0, 0.0), imaginary=(0.0, 0.0, 0.0)),
+            ),
+        ),
+    )
+    c512 = MagneticComponent(
+        component_id="c512",
+        label="512*q1",
+        kind="custom",
+        selector=AtomSelector.all(),
+        terms=(
+            FourierTerm(
+                q_coeff=(512.0, 0.0, 0.0),
+                coefficient=ComplexVector(real=(0.0, 0.0, 0.0), imaginary=(0.0, 0.0, 2.0)),
+            ),
+        ),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=(q1, q2, (0.0, 0.0, 0.0)),
+        components=(c1, c2, c512),
+    )
+
+    (result,) = calculate_incommensurate_field_distributions(
+        _structure(), model, [_SITE_A], options=MagneticFieldOptions(random_seed=42)
+    )
+
+    assert result.calculation_parameters["phase_sampling"] == "sobol"
+    assert result.total_rms_T == pytest.approx(np.sqrt(3.0), rel=5e-3)
+
+
+def test_distribution_fields_from_json_rejects_oversized_and_missing_offset_harmonics() -> None:
+    """Fixes 7 & 8: corrupt harmonic payloads raise ValueError without allocating huge arrays."""
+
+    from mufinder.science.magnetic_fields import MAX_HARMONIC_SAMPLE_COUNT, distribution_has_samples
+
+    valid_harmonics = {
+        "offset_T": [0.0, 0.0, 0.0],
+        "continuous_cos_T": [[1.0, 0.0, 0.0]],
+        "continuous_sin_T": [[0.0, 1.0, 0.0]],
+        "listed_cos_T": [],
+        "listed_sin_T": [],
+    }
+    oversized = {
+        "fields_T_harmonics": valid_harmonics,
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0]],
+            "phase_sample_count": MAX_HARMONIC_SAMPLE_COUNT + 1,
+            "phase_sampling": "grid",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(oversized) is False
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        distribution_fields_from_json(oversized)
+
+    too_many_dims = {
+        "fields_T_harmonics": valid_harmonics,
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]] * 20,
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0] * 20],
+            "phase_sample_count": 100,
+            "phase_sampling": "sobol",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(too_many_dims) is False
+    with pytest.raises(ValueError, match="exceeds maximum"):
+        distribution_fields_from_json(too_many_dims)
+
+    missing_offset = {
+        "fields_T_harmonics": {
+            "continuous_cos_T": [[1.0, 0.0, 0.0]],
+            "continuous_sin_T": [[0.0, 1.0, 0.0]],
+            "listed_cos_T": [],
+            "listed_sin_T": [],
+        },
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0]],
+            "phase_sample_count": 16,
+            "phase_sampling": "grid",
+            "phase_sampling_seed": 1,
+        },
+    }
+    assert distribution_has_samples(missing_offset) is False
+    with pytest.raises(ValueError, match="offset_T"):
+        distribution_fields_from_json(missing_offset)
+
+    # Fix 5: corrupt 2D grid geometry (10 is not a perfect square) returns False in
+    # distribution_has_samples() and raises ValueError on decode.
+    bad_2d_grid = {
+        "fields_T_harmonics": {
+            "offset_T": [0.0, 0.0, 0.0],
+            "continuous_cos_T": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            "continuous_sin_T": [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+            "listed_cos_T": [],
+            "listed_sin_T": [],
+        },
+        "calculation_parameters": {
+            "phase_basis_rlu": [[0.13, 0.0, 0.0], [0.0, 0.17, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0, 0.0], [0.0, 1.0]],
+            "phase_sample_count": 10,
+            "phase_sampling": "grid",
+            "phase_sampling_seed": None,
+        },
+    }
+    assert distribution_has_samples(bad_2d_grid) is False
+    with pytest.raises(ValueError, match="2-dimensional phase grid"):
+        distribution_fields_from_json(bad_2d_grid)
+
+
+def test_regenerate_phase_samples_allows_valid_legacy_sample_counts_above_harmonic_cap() -> None:
+    """Fix 4: public regenerate_phase_samples keeps valid legacy Monte Carlo counts above 2^20."""
+
+    legacy = MagneticFieldDistributionResult(
+        site_label="legacy",
+        muon_position=(0.1, 0.2, 0.3),
+        fields_T=np.zeros((1, 3), dtype=float),
+        histogram_centres_T=np.asarray([0.0], dtype=float),
+        histogram_counts=np.asarray([1.0], dtype=float),
+        calculation_parameters={
+            "phase_basis_rlu": [[0.13, 0.0, 0.0]],
+            "listed_phase_q_rlu": [],
+            "component_phase_coefficients": [[1.0]],
+            "phase_sample_count": 2_000_000,
+            "phase_sampling": "montecarlo",
+            "phase_sampling_seed": 7,
+        },
+    )
+
+    regen = regenerate_phase_samples(legacy)
+    assert regen.phases_turns.shape == (2_000_000, 1)

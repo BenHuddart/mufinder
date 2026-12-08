@@ -543,7 +543,7 @@ example (:doc:`/user_guide/examples/fe`). Each builder from ``fe_project`` saves
 the two-atom conventional cell with 2.2 μB per Fe along c, a Magnetic Fields
 form with the contact coupling that gives -1.11 T, every equivalent site and a
 spherical sample, and the octahedral or tetrahedral site as a custom position.
-The scenes run the ``muesr`` calculation with an 80 x 80 x 80 lattice sum, which keeps the cubic symmetry of the Lorentz sphere
+The scenes run the ``muesr`` calculation over the fixed 100 Å summation sphere (a 73 x 73 x 73 box of cells for bcc Fe), which keeps the cubic symmetry of the Lorentz sphere
 exactly, so components that vanish by symmetry print as ``0``. The results
 tables are made tall enough to list every equivalent site, the
 demagnetizing-shape, measured-magnetisation and equivalent-site scenes grab the
@@ -564,11 +564,9 @@ left-handed helix of 0.385 μB Mn moments along the typed vector
 q = (0.0147, 0.0147, 0.0147), which is stored in the first q-basis row. The scenes show the builder with its
 checklist, the ``Propagation-Vector Basis`` panel alone, the component dialog's
 ``q from`` choice, the preset helper opened on an empty builder,
-the results page and the distribution plot of the four sites, the
-``Calculation settings`` dialog with the approximant option on, and the finite
-fields of the approximant at site II. The distribution is sampled on a grid of
-phases, which is deterministic, so every render gives the same pixels. The
-approximant scene lists 64 fields and takes about a quarter of a minute.
+the results page, the distribution plot of the four sites, and the
+distribution breakdown at site II. The distribution is sampled on a grid of
+phases, which is deterministic, so every render gives the same pixels.
 
 The α-N₂ example
 ^^^^^^^^^^^^^^^^

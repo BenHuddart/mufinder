@@ -80,6 +80,7 @@ from mufinder.science.magnetic_structure import (
     q_basis_slots,
     set_magnetic_components_enabled,
     set_q_basis_vector,
+    snap_model_wavevectors,
     tiled_supercell_structure,
 )
 from mufinder.services.project_document import active_host_structure
@@ -102,6 +103,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._document: ProjectDocument | None = None
         self._host_structure: Structure | None = None
         self._model = MagneticStructureModel()
+        self._snapped_wavevector_notes: tuple[str, ...] = ()
         self._updating = False
         self._preview_atom_indices = np.empty((0,), dtype=int)
 
@@ -269,6 +271,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
             None if document is None else document.project.magnetic_structure,
             self._host_structure,
         )
+        self._snapped_wavevector_notes = ()
         self._populate_components()
         self._sync_enabled_state()
         self._refresh_preview()
@@ -284,6 +287,7 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._host_structure = host_structure
         self._preview_atom_indices = np.empty((0,), dtype=int)
         self._model = model if model is not None else MagneticStructureModel()
+        self._snapped_wavevector_notes = ()
         self._populate_components()
         self._sync_enabled_state()
         self._refresh_preview()
@@ -297,6 +301,17 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
 
     def model(self) -> MagneticStructureModel:
         return self._model
+
+    def accept(self) -> None:
+        snapped_model, notes = snap_model_wavevectors(self._model)
+        self._model = snapped_model
+        self._snapped_wavevector_notes = notes
+        super().accept()
+
+    def snapped_wavevector_notes(self) -> tuple[str, ...]:
+        """Return status notes for wavevector basis rows snapped to exact fractions on accept."""
+
+        return self._snapped_wavevector_notes
 
     @staticmethod
     def _repeat_spinbox(axis: str) -> QSpinBox:

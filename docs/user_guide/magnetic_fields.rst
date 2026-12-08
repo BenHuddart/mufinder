@@ -45,8 +45,8 @@ A typical pass through the page is:
    muon site`_). Tick ``Include equivalent sites`` to calculate all
    symmetry-equivalent positions of that site.
 3. In the ``Calculation`` card, choose a ``Demagnetizing field`` shape (see
-   `Set the demagnetizing field`_) and review ``Calculation settings…`` (see
-   `Set the calculation parameters`_).
+   `Set the demagnetizing field`_). Numerical summation and sampling settings
+   are chosen automatically (see `Set the calculation parameters`_).
 4. Click ``Calculate dipolar field``. Results appear in the table below
    (``Site``, ``Bx (T)``, ``By (T)``, ``Bz (T)``, ``|B| (T)``, ``Result``).
    While it runs, the status line names the number of sites, and a
@@ -75,23 +75,29 @@ A typical pass through the page is:
      of a relaxation cluster; ``none`` for a custom site), the time the file
      was written, the number of distributions, each site's position and
      calculation settings, then a ``# Columns:`` line (``B_T``, one ``p_``
-     column per site and ``p_sum`` when there are several) and a
-     ``# Units:`` line beneath it (``T``, and ``-`` for the dimensionless
-     probabilities).
+     column per continuous site, disambiguated on collision, and ``p_average``
+     when there are several sites) and a ``# Units:`` line beneath it (``T``,
+     and ``T^-1`` for the probability densities). Single-valued sites are noted
+     in the header with their exact field and site weight (or exported as
+     ``B_T`` and ``weight`` when every site is single-valued).
 
-     The plot shows the histogram saved with the result. A result without
-     one has its sampled fields binned into 10 to 80 bins (twice the square
-     root of the sample count) over the range of the samples, so a
-     distribution of a single field value shows as a narrow spike. When
+     The plot shows the probability density in :math:`\mathrm{T}^{-1}`
+     (integrating to 1 over the field axis for continuous distributions, and to
+     the continuous fraction when single-valued sites are also present).
+     Single-valued sites render as marked vertical lines with their field and
+     weight, identical curves merge in the legend, and multi-site overlays plot
+     the site-average density. A result without a stored histogram has its
+     sampled fields binned automatically with
+     :math:`\operatorname{clip}(\lfloor N / 50 \rfloor, 64, 1024)` bins. When
      those samples include a field that is not finite, the plot says
      ``Distribution unavailable`` with the reason, and ``Export data…`` is
      unavailable.
 
    .. figure:: ../_generated/screenshots/mnsi_distribution_breakdown.webp
       :alt: The Magnetic Fields page with the MnSi helix distribution at site
-            II selected: a mean |B| of 0.154144 T, every term mean 0, RMS
-            magnitudes of 0.0811718 T dipolar including Lorentz,
-            0.194286 T contact and 0.159397 T in total, and three passing
+            II selected: a mean |B| of 0.154149 T, every term mean 0, RMS
+            magnitudes of 0.081174 T dipolar including Lorentz,
+            0.194286 T contact and 0.159403 T in total, and two passing
             convergence checks.
 
       The distribution of the helix in :doc:`/user_guide/examples/mnsi` at
@@ -110,8 +116,7 @@ to the magnetic-field calculation helpers. Commensurate magnetic structures,
 those whose wavevectors have a period of 12 or less and give at most 512 sets of
 phases, produce finite vector field results. Incommensurate structures, including a
 fraction of longer period such as ``q = (0.22, 0, 0)`` and more sets of phases than
-that, produce sampled field-distribution summaries, or the finite field list of their commensurate
-approximant when that option is on. ``muesr``/``muLFC`` environment errors are
+that, produce sampled field-distribution summaries. ``muesr``/``muLFC`` environment errors are
 reported in the page status area rather than during application startup.
 
 A calculation that gives new values adds a ``Magnetic field calculated`` entry to
@@ -738,36 +743,30 @@ nuclear relaxation`_).
 Set the calculation parameters
 ------------------------------
 
-Click ``Calculation settings…`` in the ``Calculation`` card to open the
-``Calculation settings`` dialog. Under ``Numerical Parameters`` it sets:
+Numerical lattice-sum and phase-sampling parameters are chosen automatically
+and recorded on each calculated result (``radius_ang``, ``cells``,
+``phase_sample_count``, ``phase_sampling`` and ``histogram_bins``; see
+:ref:`Multi-q Incommensurate Sampling <magnetic-fields-incommensurate-sampling>`):
 
-- ``Cells along`` ``a``, ``b``, and ``c``: the number of unit-cell repeats
-  included in the ``muesr`` lattice summation, defaulting to
-  ``100 x 100 x 100``;
-- ``Lookup angles per q`` (default 32,768), which sets the angular lookup
-  resolution for each incommensurate Fourier component;
-- ``Distribution samples`` (default 200,000), which caps or targets the number
-  of sampled fields used for the final incommensurate distribution;
-- ``Sampling method``, the incommensurate phase-space sampling method, with
-  ``Auto`` (default), ``Grid``, and ``Monte Carlo`` options;
-- ``Histogram bins`` (default 512), the number of bins used when summarising
-  field magnitudes.
+- **Summation sphere:** a fixed 100 Å sphere inside an odd supercell box derived
+  from the lattice plane heights with a full-cell margin on every face, so
+  symmetry-equivalent sites agree to better than :math:`10^{-13}` T;
+- **Exact phases:** each Fourier component's complex field is summed once and
+  evaluated analytically as :math:`\cos(2\pi\theta)\mathbf{C} +
+  \sin(2\pi\theta)\mathbf{S}` at every sampled phase;
+- **Automatic sampling and bins:** a :math:`2^{15}` uniform grid in 1D,
+  :math:`512^2` in 2D, and :math:`2^{18}` scrambled Sobol points in 3D and
+  above, with :math:`\operatorname{clip}(\lfloor N / 50 \rfloor, 64, 1024)`
+  histogram bins and automatic sample-halving convergence checks (see
+  :ref:`Convergence Checks <magnetic-fields-convergence-checks>`);
+- **Rational wavevector snapping:** when a structure is accepted in the Magnetic
+  Structure Builder, wavevector components within :math:`10^{-4}` r.l.u. of
+  :math:`p/n` (:math:`n \le 12`) snap automatically to the exact fraction (for
+  example ``0.3333`` → ``1/3``), with a status note on the page.
 
-A note under these settings explains the convergence checks (see
-:ref:`Convergence Checks <magnetic-fields-convergence-checks>`). The
-``Commensurate Approximants`` group holds:
-
-- ``Report finite fields for near-commensurate q`` (default off), which lists
-  the finite fields of a commensurate approximant instead of sampling a
-  distribution when the structure has one (see :ref:`Commensurate Approximants
-  <magnetic-fields-commensurate-approximants>`);
-- ``Tolerance`` (default 0.001 r.l.u.), the largest change of any wavevector
-  component when it is replaced by a fraction;
-- ``Longest period`` (default 12, at most 64), the largest denominator allowed
-  for each wavevector component.
-
-The ``Contact Field`` group sets the shell of magnetic ions whose moments make
-up the contact field when a ``Hyperfine coupling`` is set (see
+Click ``Contact shell…`` beside ``Hyperfine coupling`` in the ``Magnetic
+Structure`` card to configure the shell of magnetic ions whose moments make up
+the contact field when a ``Hyperfine coupling`` is set (see
 :ref:`Choose the contact shell <magnetic-fields-contact-shell>`):
 
 - ``Contact neighbours (nnn)`` (default 2, from 1 to 64), the number of
@@ -781,43 +780,11 @@ splits ions that tie for its last place and whose moments are not all equal, a
 warning under the two values names the tied ions and the ``nnn`` that includes
 them all. It follows the values as you change them (a typed value once it is
 finished), and ``OK`` still accepts them. It checks the shell of the lattice
-sum for the model's own wavevectors; a tie in a relaxed supercell, or in the
-shell of a commensurate approximant, is reported on the result.
+sum for the model's own wavevectors; a tie in a relaxed supercell is reported
+on the result.
 
-The settings summary on the ``Calculation`` card names the approximant
-tolerance and period when the option is on, and the contact shell when a
-hyperfine coupling is set. Each commensurate result records the contact
-coupling and shell it used.
-
-.. figure:: ../_generated/screenshots/mnsi_calculation_settings.webp
-   :alt: The Calculation Settings dialog with 100 x 100 x 100 cells, 32768 lookup
-         angles per q, 200000 distribution samples, Auto sampling, 512 histogram
-         bins, the approximant option ticked with tolerance 0.001 r.l.u. and
-         longest period 64, and a contact shell of 3 neighbours within 10 Å.
-
-   The settings of the helix in :doc:`/user_guide/examples/mnsi`, whose q lies
-   0.0009 r.l.u. from 1/64, so a period of 64 is needed for its approximant.
-   Its contact shell is the three Mn that tie nearest the muon; the default of
-   2 neighbours would split them, and the dialog would warn under the values.
-
-With the option on and an approximant found, ``Calculate dipolar field`` lists
-the finite fields of the approximant, one row per translation of its magnetic
-supercell with a distinct phase and labelled with that translation, each with
-the full term breakdown of a commensurate result.
-
-.. figure:: ../_generated/screenshots/mnsi_approximant_fields.webp
-   :alt: The Magnetic Fields page listing 64 fields of the commensurate
-         approximant q = (1/64, 1/64, 1/64) of the MnSi helix at site II, the
-         first row's field of 0.116387 T and its dipolar (incl. Lorentz), contact,
-         demagnetizing and applied terms.
-
-   The 64 fields of the approximant of the helix in
-   :doc:`/user_guide/examples/mnsi` at site II, labelled ``site 1 + (n, 0, 0)``
-   by the translation along ``a``. The table scrolls; the first row is
-   selected and its terms are listed below it.
-
-The sampling method affects only incommensurate field distributions. It does not
-simulate muon spectra or time-dependent polarisation functions.
+Each commensurate and distribution result records the contact coupling and
+shell it used alongside the automatic numerical parameters.
 
 .. _magnetic-fields-contact-shell:
 
@@ -836,9 +803,9 @@ whatever the shell.
 
 Take whole sets of equidistant ions. When the shell's last places split ions
 that tie within 10\ :sup:`-3` Å of each other and whose moments are not all equal, the
-lattice sum keeps an arbitrary subset of them, which changes with ``Cells
-along``, and the contact field changes with it. MuFinder warns of such a shell
-in ``Calculation settings`` and, after a calculation, under the term breakdown
+lattice sum keeps an arbitrary subset of them, which changes with the summation
+box, and the contact field changes with it. MuFinder warns of such a shell
+in ``Contact shell…`` and, after a calculation, under the term breakdown
 of each result row it affects, for example::
 
    Contact shell: Contact neighbours (nnn) = 2 keeps 2 of the 4 magnetic ions
@@ -1075,8 +1042,8 @@ so a supercell of the host gives the same field as its primitive cell. A
 magnetisation quoted per magnetic ion becomes μB/f.u. by multiplying by the
 number of magnetic ions in the formula unit. An empty component counts as zero,
 and a component that is not a finite decimal number stops the calculation with
-an error. The measured value replaces the model value on the commensurate,
-commensurate-approximant and incommensurate paths alike, and has no effect when
+an error. The measured value replaces the model value on both the commensurate
+and incommensurate paths, and has no effect when
 the demagnetizing field is ``None``. Unticking the box returns to the model value
 and keeps the entered components. An incommensurate distribution records the
 value it used with its calculation parameters, or none when it used the model
@@ -1331,9 +1298,8 @@ correct for it:
    A distortion-corrected field at the CoF₂ 4c site; the relaxed structure is
    synthetic (see :doc:`/user_guide/examples/cof2`).
 
-The correction applies to commensurate fields, to every translated row of a
-commensurate approximant and to every phase sample of an incommensurate
-distribution. A distribution has no separate distortion term: its correction is
+The correction applies to commensurate fields and to every phase sample of an
+incommensurate distribution. A distribution has no separate distortion term: its correction is
 included in the ``Dipolar`` and ``Contact`` terms of the breakdown, and its row
 reads ``distribution mean (distortion-corrected)`` in the ``Result`` column, also
 after the project is reopened. Dipolar
@@ -1372,10 +1338,9 @@ moment :math:`\operatorname{Re}[\mathbf{F}\,e^{-2\pi i\,\mathbf{q}\cdot\mathbf{L
 of its pristine site. Shifting the component's order by a phase
 :math:`\theta_c` turns, as a phase sample of a distribution does, changes the
 field by :math:`\operatorname{Re}[e^{-2\pi i \theta_c}\,\Delta\mathbf{B}_c]`.
-MuFinder adds that change at the phase each lookup angle of the distribution
-samples, so the convergence checks run on the corrected distribution. A
-commensurate row at :math:`\mathbf{r} + \mathbf{T}`, whether of an exact
-wavevector or of an approximant, takes the phase
+MuFinder adds that change directly to the component's complex harmonic
+coefficients, so every sampled phase and the convergence checks include the
+correction. A commensurate row at :math:`\mathbf{r} + \mathbf{T}` takes the phase
 :math:`\theta_c = \mathbf{q}_c \cdot \mathbf{T}`.
 
 When a ``Hyperfine coupling`` :math:`A` is set, the contact term is corrected
@@ -1654,8 +1619,7 @@ commensurate result for such an order that lists only the field at
 structure has a component at ``q ≠ 0`` with a period up to the
 ``commensurate_max_period`` recorded in its calculation parameters (64 when none is
 recorded), which it held at :math:`\mathbf{T} = 0`; the page reads that from the
-structure it keeps, since choosing another structure clears the results. A result at ``q = 0``, any other distribution and
-the list of an approximant are not marked by that correction.
+structure it keeps, since choosing another structure clears the results. A result at ``q = 0`` and any other distribution are not marked by that correction.
 Distributions also record the correction that gives reciprocal-equivalent
 wavevectors their shared signed phase. A saved distribution with a long-period
 pair such as ``(q, 0, 0)`` and ``(1 − q, 0, 0)`` is marked older when it lacks
@@ -1694,19 +1658,18 @@ A ``magnetic_field`` record holds ``kind`` (``commensurate`` or
 ``distribution``) and one ``results`` entry per site: a commensurate entry
 stores ``site_label``, ``muon_position``, ``total_T``, ``magnitude_T`` and its
 field terms (the correction is stored as ``distortion_T`` beside the uncorrected
-``dipolar_T``), and ``calculation_parameters`` with the ``contact_coupling`` in
-``Å⁻³``, ``nnn`` and ``rcont`` of the contact shell it used, and
-``contact_shell_warnings``, the tie warnings of its site, when there are any;
-a distribution entry stores ``fields_T``, or for a grid with exact phase sets
-``fields_T_factors`` (see :ref:`Multi-q Incommensurate Sampling
+``dipolar_T``), and ``calculation_parameters`` with ``radius_ang``, ``cells``, ``contact_coupling``
+in ``Å⁻³``, ``nnn`` and ``rcont``, and ``contact_shell_warnings`` when there are
+any; a distribution entry stores compact harmonic coefficients under
+``fields_T_harmonics`` (see :ref:`Multi-q Incommensurate Sampling
 <magnetic-fields-incommensurate-sampling>`), the histogram,
-``calculation_parameters`` (with ``contact_shell_warnings`` as for a
-commensurate entry), its ``convergence`` checks, ``terms`` (each of
+``calculation_parameters`` (with ``radius_ang``, ``cells``,
+``phase_sample_count``, ``phase_sampling``, ``histogram_bins`` and
+``contact_shell_warnings``), its ``convergence`` checks, ``terms`` (each of
 ``dipolar``, ``lorentz``, ``contact``, ``demag`` and ``applied`` with its
 ``mean_T`` and ``rms_T``), ``total_rms_T``, and the constant ``applied_T`` and
-``demag_T`` vectors; the finite field
-list of a commensurate approximant is stored as ``commensurate`` entries, one per
-translation as for any commensurate result. Such a result with ``q ≠ 0``, and every
+``demag_T`` vectors. Legacy distribution entries storing ``fields_T_factors`` or
+``fields_T`` remain readable. Such a result with ``q ≠ 0``, and every
 distribution, records ``translation_method_version``. Every field result and
 every tensor row records ``host_moment_method_version``. A
 ``magnetic_dipolar_tensor`` record holds ``results`` and a
@@ -1737,13 +1700,12 @@ Current scope
 The implemented workflow covers the propagation-vector data model, the
 magnetic-structure builder and multi-q texture dialogs, commensurate local
 fields with optional muon-induced distortion corrections, incommensurate field
-distributions with convergence checks, finite field lists of commensurate
-approximants, dipolar tensors, demagnetizing corrections, applied fields, and
-nuclear dipolar linewidths. The :doc:`polarisation` page simulates the muon
-polarisation and its spectrum from these results; the library also provides the
-reference relaxation functions (see :doc:`/api/using_mufinder`). Distortion
-corrections apply to commensurate fields, commensurate approximants and
-incommensurate field distributions; dipolar tensors always use the pristine
+distributions with convergence checks, dipolar tensors, demagnetizing
+corrections, applied fields, and nuclear dipolar linewidths. The
+:doc:`polarisation` page simulates the muon polarisation and its spectrum from
+these results; the library also provides the reference relaxation functions (see
+:doc:`/api/using_mufinder`). Distortion corrections apply to commensurate fields
+and incommensurate field distributions; dipolar tensors always use the pristine
 host.
 
 .. toctree::

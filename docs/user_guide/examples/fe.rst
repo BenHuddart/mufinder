@@ -83,18 +83,17 @@ coupling of the muon to the spin density at its position.
 
 .. figure:: ../../_generated/screenshots/fe_magnetic_fields_page.webp
    :alt: The Magnetic Fields page for bcc iron at the octahedral site, listing six
-         equivalent sites with Bz of -2.03636 and 0.741952 T, and the breakdown of
-         the first: dipolar -0.926105 T, Lorentz 0.724304 T, contact -1.11 T,
+         equivalent sites with Bz of -2.03603 and 0.742032 T, and the breakdown of
+         the first: dipolar -0.926019 T, Lorentz 0.724549 T, contact -1.11 T,
          demagnetizing -0.724555 T.
 
    The octahedral site with every equivalent site and a sphere, computed by
    MuFinder from the model above. The first site's field along c is the sum of
-   -0.926 T dipolar, +0.724 T Lorentz, -1.110 T contact and -0.725 T
+   -0.926 T dipolar, +0.725 T Lorentz, -1.110 T contact and -0.725 T
    demagnetizing.
 
 The breakdown shows the four terms for the selected site. The Lorentz and
-demagnetizing terms are equal and opposite up to the 0.0003 T by which
-``muesr``'s finite Lorentz sphere differs from :math:`\mu_0 M / 3`. That leaves
+demagnetizing terms cancel within 0.0001 T for the 100 Å Lorentz sphere, leaving
 the dipolar and contact fields.
 
 The dipolar field and the equivalent sites
@@ -107,8 +106,8 @@ gives depends on the angle between that axis and the moment.
 
 .. figure:: ../../_generated/screenshots/fe_equivalent_sites.webp
    :alt: The Calculation card for bcc iron with no demagnetizing field, listing
-         six octahedral sites, four with Bz of -1.3118 T and two with 1.46651 T,
-         and the breakdown of the third, whose dipolar term is 1.8522 T.
+         six octahedral sites, four with Bz of -1.31147 T and two with 1.46659 T,
+         and the breakdown of the third, whose dipolar term is 1.85204 T.
 
    The six octahedral sites without a demagnetizing field. The two whose Fe-Fe
    axis lies along the moment have a dipolar field of +1.85 T; the other four,
@@ -127,8 +126,8 @@ their average.
 
 .. figure:: ../../_generated/screenshots/fe_tetrahedral_sites.webp
    :alt: The Magnetic Fields page for bcc iron at the tetrahedral site, listing
-         twelve equivalent sites with Bz of -0.847684 T for eight of them and
-         about -1.636 T for four, and the breakdown of the first.
+         twelve equivalent sites with Bz of -0.847285 T for eight of them and
+         -1.63497 T for four, and the breakdown of the first.
 
    The tetrahedral site with its twelve equivalent positions and a sphere,
    computed by MuFinder.
@@ -152,8 +151,8 @@ cancel for a spherical sample:
      - 0
      - 0
    * - Lorentz
-     - +0.7243
-     - +0.7243
+     - +0.7245
+     - +0.7247
    * - Demagnetizing (sphere)
      - -0.7246
      - -0.7246
@@ -161,8 +160,8 @@ cancel for a spherical sample:
      - -1.1100
      - -1.1100
    * - Mean total
-     - -1.1103
-     - -1.1103
+     - -1.1100
+     - -1.1098
 
 The two sites give the same mean field, so a field that is averaged over the
 sites cannot tell them apart.
@@ -178,10 +177,10 @@ moment in this example.
 
 .. figure:: ../../_generated/screenshots/fe_demagnetizing_shapes.webp
    :alt: The Calculation card for bcc iron with Infinite plate chosen, the
-         demagnetizing term -2.17367 T and the first site's total -3.48547 T.
+         demagnetizing term -2.17367 T and the first site's total -3.48514 T.
 
    An infinite plate normal to c. The demagnetizing term is -2.1737 T, so the
-   first octahedral site's total is -3.4855 T instead of the sphere's -2.0364 T.
+   first octahedral site's total is -3.4851 T instead of the sphere's -2.0360 T.
 
 The model's moment assumes a single-domain sample. Iron in zero field is
 multidomain, with a smaller bulk magnetisation, and for a real sample the
@@ -194,7 +193,7 @@ magnetisation`` takes it from magnetometry instead.
 
    A measured magnetisation of 2.0 μB per Fe along z, an illustrative value
    rather than a measurement. The sphere's demagnetizing term becomes -0.6587 T
-   and the first site's total -1.9705 T.
+   and the first site's total -1.9702 T.
 
 The contact field
 -----------------

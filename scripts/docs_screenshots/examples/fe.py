@@ -82,10 +82,6 @@ TETRAHEDRAL_SITE = (0.5, 0.25, 0.0)  # 12d
 # 1977). The two nearest Fe each carry 2.2 μB, so the contact term is the
 # coupling times 2.2 μB: -1.11 T / 2.2 μB.
 CONTACT_COUPLING_T_PER_MU_B = "-0.5045455"
-# An 80 x 80 x 80 lattice sum keeps the cubic symmetry of the Lorentz sphere
-# exactly, so the components that vanish by symmetry print as 0; the default
-# 100 x 100 x 100 sum leaves 1e-7 T of numerical noise in them.
-SUPERCELL = [80, 80, 80]
 MEASURED_MAGNETISATION_MU_B = 2.0  # μB per Fe: a sample short of saturation, illustrative
 # A hexagonal platelet photographed along its normal, c: illustrative, not a real crystal.
 PLATE_PHOTO_SIZE = (480, 640)  # pixels, rows x columns
@@ -130,7 +126,6 @@ def fe_project(name: str, form: dict[str, object]) -> ProjectBuilder:
     settings: dict[str, object] = {
         "demag_shape": "sphere",
         "include_equivalent_sites": True,
-        "supercell": SUPERCELL,
         "hyperfine_coupling": CONTACT_COUPLING_T_PER_MU_B,
         "hyperfine_coupling_unit": "T_per_muB",
         **form,

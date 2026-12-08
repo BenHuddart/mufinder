@@ -79,6 +79,9 @@ from mufinder.science.magnetic_structure import (
     reciprocal_axis_length,
     reciprocal_axis_q_rlu,
     skyrmion_q_basis_rlu,
+    snap_model_wavevectors,
+    snap_wavevector_component,
+    snap_wavevector_rlu,
     split_muesr_model_data_into_helices,
     texture_diagnostics,
     topological_charge_magnetic_unit_cell,
@@ -2813,3 +2816,143 @@ def test_a_stored_model_or_no_host_never_reads_as_moved() -> None:
 
     assert not host_spin_moments_moved_by_label(model, host)
     assert not host_spin_moments_moved_by_label(host.properties["magnetic_structure"], None)
+
+
+def test_snap_wavevector_component_snaps_nearby_low_denominator_rationals() -> None:
+    assert snap_wavevector_component(0.3333) == (pytest.approx(1.0 / 3.0), "1/3")
+    assert snap_wavevector_component(-0.3333) == (pytest.approx(-1.0 / 3.0), "-1/3")
+    assert snap_wavevector_component(0.50005) == (pytest.approx(0.5), "1/2")
+    assert snap_wavevector_component(0.1667) == (pytest.approx(1.0 / 6.0), "1/6")
+    # Already exact rational does not report a change.
+    assert snap_wavevector_component(1.0 / 3.0) == (pytest.approx(1.0 / 3.0), None)
+    # Incommensurate MnSi wavevector and values beyond 1e-4 remain untouched.
+    assert snap_wavevector_component(0.0147) == (pytest.approx(0.0147), None)
+    assert snap_wavevector_component(0.3335) == (pytest.approx(0.3335), None)
+
+
+def test_snap_model_wavevectors_snaps_only_used_basis_vectors_and_formats_notes() -> None:
+    component = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=_structure().lattice_vectors,
+        q_rlu=(0.3333, 0.0, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    model = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.0, 0.0), (0.3333, 0.0, 0.0), (0.0147, 0.0147, 0.0147)),
+        components=(component,),
+    )
+
+    snapped, notes = snap_model_wavevectors(model)
+
+    assert snapped.q_basis_rlu[0] == pytest.approx((1.0 / 3.0, 0.0, 0.0))
+    # Unused basis slot q2 is left untouched.
+    assert snapped.q_basis_rlu[1] == pytest.approx((0.3333, 0.0, 0.0))
+    assert notes == ("q1: (0.3333, 0, 0) → (1/3, 0, 0)",)
+
+    unchanged, empty_notes = snap_model_wavevectors(
+        MagneticStructureModel(
+            q_basis_rlu=((0.0147, 0.0147, 0.0147), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+            components=(component,),
+        )
+    )
+    assert unchanged.q_basis_rlu[0] == pytest.approx((0.0147, 0.0147, 0.0147))
+    assert empty_notes == ()
+    assert snap_wavevector_rlu((0.0147, 0.0147, 0.0147)) == (
+        pytest.approx((0.0147, 0.0147, 0.0147)),
+        None,
+    )
+
+
+def test_snap_model_wavevectors_preserves_model_invariants() -> None:
+    """Fix 2: snapping never zeros an active row, collapses distinct rows, or turns a helix."""
+
+    lattice = _structure().lattice_vectors
+
+    # 1. Long-wavelength helix near 0 must NOT snap its active q1 row to (0, 0, 0).
+    long_wave_helix = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=lattice,
+        q_rlu=(0.00008, 0.0, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    long_wave_model = MagneticStructureModel(
+        q_basis_rlu=((0.00008, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(long_wave_helix,),
+    )
+    snapped_lw, notes_lw = snap_model_wavevectors(long_wave_model)
+    assert snapped_lw.q_basis_rlu[0] == pytest.approx((0.00008, 0.0, 0.0))
+    assert notes_lw == ()
+
+    # 2. Two distinct active rows near 1/3 must NOT collapse onto the same vector.
+    c1 = build_collinear_component(
+        label="wave 1",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+    c2 = build_collinear_component(
+        label="wave 2",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(0.0, 1.0, 0.0),
+        moment=(0.0, 0.0, 0.5),
+    )
+    two_near_third = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.0, 0.0), (0.33335, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1, c2),
+    )
+    snapped_pair, notes_pair = snap_model_wavevectors(two_near_third)
+    assert snapped_pair.q_basis_rlu[0] == pytest.approx((0.3333, 0.0, 0.0))
+    assert snapped_pair.q_basis_rlu[1] == pytest.approx((0.33335, 0.0, 0.0))
+    assert notes_pair == ()
+
+    # 3. An oblique direction-built helix (0.3333, 0.25, 0) must stay unchanged because
+    #    snapping only the x-component would turn its propagation direction away from the
+    #    moment-plane normal.
+    oblique_helix = build_magnetic_preset_component(
+        "helix",
+        lattice_vectors=lattice,
+        q_rlu=(0.3333, 0.25, 0.0),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=1.0,
+        reference_axis="c",
+        selector=AtomSelector.species("Fe"),
+    )
+    oblique_model = MagneticStructureModel(
+        q_basis_rlu=((0.3333, 0.25, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(oblique_helix,),
+    )
+    snapped_oblique, notes_oblique = snap_model_wavevectors(oblique_model)
+    assert snapped_oblique.q_basis_rlu[0] == pytest.approx((0.3333, 0.25, 0.0))
+    assert notes_oblique == ()
+
+    # 4. A modulated wavevector near a non-zero reciprocal lattice vector such as (1.00005, 0, 0)
+    #    must NOT snap to (1, 0, 0) == (0, 0, 0) mod Z^3 (turning modulation into a uniform mode).
+    near_rlv_model = MagneticStructureModel(
+        q_basis_rlu=((1.00005, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1,),
+    )
+    snapped_rlv, notes_rlv = snap_model_wavevectors(near_rlv_model)
+    assert snapped_rlv.q_basis_rlu[0] == pytest.approx((1.00005, 0.0, 0.0))
+    assert notes_rlv == ()
+
+    # 5. A component term 2*q1 with q1 = (0.50005, 0, 0) must NOT snap q1 to (1/2, 0, 0) because
+    #    that collapses the modulated 2*q1 term onto the uniform (1, 0, 0) reciprocal lattice vector.
+    second_harmonic_comp = build_collinear_component(
+        label="2q1",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(2.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+    harmonic_collapse_model = MagneticStructureModel(
+        q_basis_rlu=((0.50005, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(c1, second_harmonic_comp),
+    )
+    snapped_hc, notes_hc = snap_model_wavevectors(harmonic_collapse_model)
+    assert snapped_hc.q_basis_rlu[0] == pytest.approx((0.50005, 0.0, 0.0))
+    assert notes_hc == ()

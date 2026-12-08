@@ -85,9 +85,9 @@ def test_uep_batch_cluster_is_offered_at_its_optimised_position(tmp_path) -> Non
 
 _COF2_MEMBERS = {
     # member position: (antiferromagnet field in T, |B| of a ferromagnet along a in T),
-    # both as calculated by main at f60fbf3 at the position main's option gives.
-    (0.081633, 0.611304, 0.299606): ((-0.0704, -0.1302, 0.1186), 0.5134),
-    (0.111304, 0.418367, 0.200394): ((-0.1302, 0.0704, -0.1186), 0.5178),
+    # both at the position the option gives with the 100 Å default summation sphere.
+    (0.081633, 0.611304, 0.299606): ((-0.070225, -0.130098, 0.118614), 0.513528),
+    (0.111304, 0.418367, 0.200394): ((-0.130098, 0.070225, -0.118614), 0.517826),
 }
 
 
@@ -212,8 +212,8 @@ def test_a_site_from_generation_and_the_uep_option_agree(real_muesr, tmp_path) -
     for model in (cof2_antiferromagnet(), cof2_ferromagnet()):
         _generated_field, generated = _field(host, model, by_label["Generated UEP site 1"])
         _option_field, offered = _field(host, model, option)
-        # They are two images of one site, whose fields differ by the sum's scatter, 6e-5 T.
-        assert offered == pytest.approx(generated, abs=1e-4)
+        # Two symmetry-equivalent images of one site agree to < 1e-13 T at R = 100 Å.
+        assert offered == pytest.approx(generated, abs=1e-12)
     assert _field(host, cof2_antiferromagnet(), option)[1] == pytest.approx(0.0, abs=1e-6)
 
 

@@ -1070,3 +1070,42 @@ def test_magnetic_structure_builder_preview_cells_sit_in_the_viewer_controls(
         assert dialog._viewer.isAncestorOf(spinbox)
         assert spinbox.accessibleName() == f"Preview cells along {axis}"
     dialog.close()
+
+
+def test_magnetic_structure_builder_snaps_near_rational_wavevector_on_accept(
+    qapp, tmp_path
+) -> None:
+    dialog = _builder_with_components(tmp_path)
+    model = two_row_helix_model()
+    dialog._set_model(
+        replace(
+            model,
+            q_basis_rlu=((0.3333, 0.0, 0.0), (0.0147, 0.0147, 0.0147), (0.0, 0.0, 0.0)),
+        )
+    )
+
+    dialog.accept()
+
+    assert dialog.model().q_basis_rlu[0] == pytest.approx((1.0 / 3.0, 0.0, 0.0))
+    assert dialog.model().q_basis_rlu[1] == pytest.approx((0.0147, 0.0147, 0.0147))
+    assert dialog.snapped_wavevector_notes() == ("q1: (0.3333, 0, 0) → (1/3, 0, 0)",)
+    dialog.close()
+
+
+def test_magnetic_structure_builder_leaves_incommensurate_wavevector_unchanged_on_accept(
+    qapp, tmp_path
+) -> None:
+    dialog = _builder_with_components(tmp_path)
+    model = two_row_helix_model()
+    dialog._set_model(
+        replace(
+            model,
+            q_basis_rlu=((0.0147, 0.0147, 0.0147), (0.0, 0.12345, 0.0), (0.0, 0.0, 0.0)),
+        )
+    )
+
+    dialog.accept()
+
+    assert dialog.model().q_basis_rlu[0] == pytest.approx((0.0147, 0.0147, 0.0147))
+    assert dialog.snapped_wavevector_notes() == ()
+    dialog.close()

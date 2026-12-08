@@ -1142,7 +1142,14 @@ def _field_settings_lines(settings: Mapping[str, Any]) -> list[str]:
             line += f", shell of {ions} within {radius:g} Å"
         lines.append(line)
     parts = []
-    if supercell := _grid_text(settings.get("supercell")):
+    radius_ang = _number(settings.get("radius_ang"))
+    cells = _grid_text(settings.get("cells"))
+    if radius_ang is not None:
+        sphere_text = f"Sphere {radius_ang:g} Å"
+        if cells:
+            sphere_text += f" ({cells} cells)"
+        parts.append(sphere_text)
+    elif supercell := _grid_text(settings.get("supercell")):
         parts.append(f"Supercell {supercell}")
     if settings.get("equivalent_sites"):
         parts.append("equivalent sites included")

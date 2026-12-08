@@ -10,6 +10,7 @@ import math
 from typing import Any
 
 import numpy as np
+from scipy.stats import qmc
 
 from mufinder.domain.constants import (
     BOHR_MAGNETON_J_PER_T,
@@ -25,6 +26,7 @@ from mufinder.science.lattice import (
     lattice_plane_heights,
     nearest_image_distance,
     reduced_lattice,
+    sphere_summation_cells,
     wrap_fractional,
 )
 from mufinder.science.spglib_compat import (
@@ -48,7 +50,6 @@ from mufinder.science.magnetic_structure import (
     enabled_magnetic_components,
     get_muesr_model_data,
     resolve_atom_selector,
-    split_muesr_model_data_into_helices,
 )
 from mufinder.science.muon_distortion import (
     MuonDistortion,
@@ -114,6 +115,29 @@ def _each_unless_cancelled[T](
         yield item
 
 
+#: Fixed dipolar summation sphere radius, in Å. The enclosing cell box is sized
+#: from the lattice plane heights with a full-cell margin (:func:`sphere_summation_cells`).
+DEFAULT_SPHERE_RADIUS_ANG = 100.0
+#: Uniform phase-grid sample count for a 1D incommensurate phase space (2^15).
+PHASE_GRID_1D_SAMPLES = 2**15
+#: Points per phase axis for a 2D incommensurate phase space (512^2 = 2^18).
+PHASE_GRID_2D_AXIS = 512
+#: Scrambled Sobol sample count for >=3D incommensurate phase spaces (2^18).
+PHASE_SOBOL_SAMPLES = 2**18
+#: Maximum total points on a deterministic phase grid (2^18).
+MAX_GRID_SAMPLES = 2**18
+#: Upper bound on reconstructed sample counts for compact harmonic payloads (2^20).
+MAX_HARMONIC_SAMPLE_COUNT = 2**20
+#: Upper bound on phase-space dimensions for compact harmonic payloads.
+MAX_HARMONIC_PHASE_DIM = 16
+#: Upper bound on period when locking rational fundamentals with half-turn harmonics.
+_MAX_RATIONAL_LOCKED_PERIOD = 4096
+#: Minimum grid points per harmonic cycle on the half-resolution grid (8 -> 16 on full grid).
+_MIN_GRID_STEPS_PER_HARMONIC_CYCLE = 16
+#: Bounds on automatic distribution histogram bin counts.
+MIN_HISTOGRAM_BINS = 64
+MAX_HISTOGRAM_BINS = 1024
+
 #: The longest period of a wavevector whose translations are listed as separate fields. The
 #: period of ``q`` is the smallest ``n`` that makes ``n q`` a reciprocal lattice vector, which is
 #: the number of distinct phases ``q . T``. Beyond it the phases are sampled as a distribution.
@@ -123,16 +147,25 @@ MAX_LISTED_TRANSLATION_PERIOD = 12
 MAX_LISTED_TRANSLATIONS = 512
 
 
+def automatic_histogram_bins(sample_count: int) -> int:
+    """Return the automatic histogram bin count ``clip(N // 50, 64, 1024)``."""
+
+    return max(MIN_HISTOGRAM_BINS, min(MAX_HISTOGRAM_BINS, int(sample_count) // 50))
+
+
 @dataclass(frozen=True, slots=True)
 class MagneticFieldOptions:
     """Calculation options for a magnetic field run.
 
-    A wavevector counts as commensurate up to ``commensurate_max_period``, so its
-    translations are listed as separate fields; a longer period is sampled as a distribution.
+    The dipolar lattice sum runs over a sphere of ``radius`` Å (100 Å by default)
+    inside an odd cell box derived from the lattice plane heights with a full-cell
+    margin (:func:`~mufinder.science.lattice.sphere_summation_cells`). A wavevector
+    counts as commensurate up to ``commensurate_max_period``, so its translations
+    are listed as separate fields; a longer period is sampled as a distribution
+    with dimension-matched automatic sampling.
     """
 
-    supercell: tuple[int, int, int] = (100, 100, 100)
-    radius: float | None = None
+    radius: float = DEFAULT_SPHERE_RADIUS_ANG
     include_lorentz: bool = True
     demag_shape: str = "none"
     plate_normal_axis: str = "c"
@@ -147,15 +180,7 @@ class MagneticFieldOptions:
     equivalent_tolerance: float = 1e-3
     commensurate_tolerance: float = 1e-8
     commensurate_max_period: int = MAX_LISTED_TRANSLATION_PERIOD
-    nangles: int = 32_768
-    phase_sample_count: int = 200_000
-    phase_sampling: str = "auto"
     random_seed: int | None = None
-    max_grid_samples: int = 1_000_000
-    histogram_bins: int = 512
-    approximant_tolerance: float = 1e-3
-    approximant_max_period: int = 12
-    max_approximant_fields: int = MAX_LISTED_TRANSLATIONS
 
 
 #: The closest a muon site may sit to any host atom, in Angstrom. The dipolar and
@@ -303,12 +328,11 @@ class MagneticFieldResult:
 class DistributionConvergenceCheck:
     """How sensitive one sampled ``p(|B|)`` distribution is to one numerical setting.
 
-    ``setting`` names the :class:`MagneticFieldOptions` field (``nangles``,
-    ``phase_sample_count`` or ``histogram_bins``). For ``nangles`` and
-    ``phase_sample_count``, ``metric`` is the largest difference between the
-    cumulative distributions of ``|B|`` with the full setting and with half of it
-    (the Kolmogorov-Smirnov distance); for ``histogram_bins`` it is the mean
-    number of samples per occupied bin.
+    ``setting`` names the parameter checked (``phase_sample_count`` or
+    ``histogram_bins``). For ``phase_sample_count``, ``metric`` is the largest
+    difference between the cumulative distributions of ``|B|`` with the full
+    sample set and with half of it (the Kolmogorov-Smirnov distance); for
+    ``histogram_bins`` it is the mean number of samples per occupied bin.
     """
 
     setting: str
@@ -361,6 +385,79 @@ class FieldTermStatistics:
 
 
 @dataclass(frozen=True, slots=True)
+class FieldHarmonicDecomposition:
+    """Compact exact Fourier representation of one site's sampled field distribution.
+
+    Each sample is evaluated as::
+
+        offset_T
+        + sum_j (cos(2 pi theta_j) * continuous_cos_T[j] + sin(2 pi theta_j) * continuous_sin_T[j])
+        + sum_k (cos(2 pi psi_k) * listed_cos_T[k] + sin(2 pi psi_k) * listed_sin_T[k])
+
+    where ``theta_j = phases_turns @ component_phase_coefficients[j]`` and
+    ``psi_k = listed_phases_turns[:, k]``, both regenerated deterministically
+    from ``calculation_parameters``.
+    """
+
+    offset_T: tuple[float, float, float]
+    continuous_cos_T: np.ndarray
+    continuous_sin_T: np.ndarray
+    listed_cos_T: np.ndarray
+    listed_sin_T: np.ndarray
+
+    def to_json(self) -> dict[str, object]:
+        return {
+            "offset_T": list(self.offset_T),
+            "continuous_cos_T": np.asarray(self.continuous_cos_T, dtype=float)
+            .reshape(-1, 3)
+            .tolist(),
+            "continuous_sin_T": np.asarray(self.continuous_sin_T, dtype=float)
+            .reshape(-1, 3)
+            .tolist(),
+            "listed_cos_T": np.asarray(self.listed_cos_T, dtype=float).reshape(-1, 3).tolist(),
+            "listed_sin_T": np.asarray(self.listed_sin_T, dtype=float).reshape(-1, 3).tolist(),
+        }
+
+    @classmethod
+    def from_json(cls, payload: Mapping[str, Any]) -> FieldHarmonicDecomposition:
+        if "offset_T" not in payload:
+            raise ValueError("fields_T_harmonics is missing offset_T")
+        try:
+            offset = _tuple3(payload["offset_T"])
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"fields_T_harmonics offset_T is malformed: {exc}") from exc
+        arrays = {}
+        for key in ("continuous_cos_T", "continuous_sin_T", "listed_cos_T", "listed_sin_T"):
+            if key not in payload:
+                raise ValueError(f"fields_T_harmonics is missing {key}")
+            raw = payload[key]
+            try:
+                arr = np.asarray(raw, dtype=float)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"fields_T_harmonics {key} is malformed: {exc}") from exc
+            if arr.size == 0:
+                arr = np.zeros((0, 3), dtype=float)
+            elif arr.ndim != 2 or arr.shape[1] != 3:
+                raise ValueError(
+                    f"fields_T_harmonics {key} must have shape (n, 3), got {arr.shape}"
+                )
+            arrays[key] = arr
+        if arrays["continuous_cos_T"].shape != arrays["continuous_sin_T"].shape:
+            raise ValueError(
+                "fields_T_harmonics continuous_cos_T and continuous_sin_T shapes differ"
+            )
+        if arrays["listed_cos_T"].shape != arrays["listed_sin_T"].shape:
+            raise ValueError("fields_T_harmonics listed_cos_T and listed_sin_T shapes differ")
+        return cls(
+            offset_T=offset,
+            continuous_cos_T=arrays["continuous_cos_T"],
+            continuous_sin_T=arrays["continuous_sin_T"],
+            listed_cos_T=arrays["listed_cos_T"],
+            listed_sin_T=arrays["listed_sin_T"],
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class MagneticFieldDistributionResult:
     """Field distribution for an incommensurate magnetic structure.
 
@@ -373,10 +470,11 @@ class MagneticFieldDistributionResult:
     is independent of the sphere radius. A result saved before the breakdown
     existed has empty ``terms`` and ``None`` for the rest.
 
-    ``fields_T_factors`` is set for a grid with listed phase sets: its
-    ``(continuous, listed)`` rows give every sample as
-    ``continuous[i] + listed[k]``, the sets varying fastest, which is how the
-    samples were summed. It is stored in their place (:func:`distribution_fields_from_json`).
+    ``fields_T_harmonics`` stores the compact Fourier harmonic coefficients
+    from which ``fields_T`` is evaluated bit for bit on load using the
+    deterministic phase-sampling metadata in ``calculation_parameters``. Legacy
+    ``fields_T_factors`` and raw ``fields_T`` payloads remain readable through
+    :func:`distribution_fields_from_json`.
     """
 
     site_label: str
@@ -392,6 +490,7 @@ class MagneticFieldDistributionResult:
     demag_T: tuple[float, float, float] | None = None
     dipolar_lorentz: FieldTermStatistics | None = None
     fields_T_factors: tuple[np.ndarray, np.ndarray] | None = None
+    fields_T_harmonics: FieldHarmonicDecomposition | None = None
 
     @property
     def magnitudes_T(self) -> np.ndarray:
@@ -401,7 +500,7 @@ class MagneticFieldDistributionResult:
         payload: dict[str, object] = {
             "site_label": self.site_label,
             "muon_position": list(self.muon_position),
-            **_fields_payload(self.fields_T, self.fields_T_factors),
+            **_fields_payload(self.fields_T, self.fields_T_factors, self.fields_T_harmonics),
             "histogram_centres_T": np.asarray(self.histogram_centres_T, dtype=float).tolist(),
             "histogram_counts": np.asarray(self.histogram_counts, dtype=float).tolist(),
             "mean_T": np.mean(self.fields_T, axis=0).tolist(),
@@ -425,6 +524,7 @@ class MagneticFieldDistributionResult:
     def from_json(cls, payload: Mapping[str, Any]) -> MagneticFieldDistributionResult:
         """Rebuild a result from :meth:`to_json` output, including one saved without a breakdown."""
 
+        harmonics = _field_harmonics_from_json(payload)
         factors = _field_factors_from_json(payload)
         fields = distribution_fields_from_json(payload)
         terms = _terms_from_json(payload.get("terms"))
@@ -452,12 +552,17 @@ class MagneticFieldDistributionResult:
             demag_T=None if payload.get("demag_T") is None else _tuple3(payload["demag_T"]),
             dipolar_lorentz=_optional_term_from_json(payload.get("dipolar_lorentz")),
             fields_T_factors=factors,
+            fields_T_harmonics=harmonics,
         )
 
 
 def _fields_payload(
-    fields: np.ndarray, factors: tuple[np.ndarray, np.ndarray] | None
+    fields: np.ndarray,
+    factors: tuple[np.ndarray, np.ndarray] | None,
+    harmonics: FieldHarmonicDecomposition | None = None,
 ) -> dict[str, object]:
+    if harmonics is not None:
+        return {"fields_T_harmonics": harmonics.to_json()}
     if factors is None:
         return {"fields_T": np.asarray(fields, dtype=float).tolist()}
     continuous, listed = factors
@@ -467,6 +572,15 @@ def _fields_payload(
             "listed_T": np.asarray(listed, dtype=float).tolist(),
         }
     }
+
+
+def _field_harmonics_from_json(payload: Mapping[str, Any]) -> FieldHarmonicDecomposition | None:
+    raw = payload.get("fields_T_harmonics")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("fields_T_harmonics must be a mapping")
+    return FieldHarmonicDecomposition.from_json(raw)
 
 
 def _field_factors_from_json(payload: Mapping[str, Any]) -> tuple[np.ndarray, np.ndarray] | None:
@@ -491,14 +605,79 @@ def _expand_field_factors(continuous: np.ndarray, listed: np.ndarray) -> np.ndar
     )
 
 
+def _evaluate_harmonic_fields(
+    harmonics: FieldHarmonicDecomposition,
+    phases_turns: np.ndarray,
+    component_phase_coefficients: np.ndarray,
+    listed_phases_turns: np.ndarray,
+) -> np.ndarray:
+    """Evaluate exact fields from harmonic coefficients and sampled phases in turns.
+
+    Uses an explicit fixed-order float64 elementwise accumulation rather than BLAS
+    matrix multiplication so reconstructed fields are bit-for-bit identical on the
+    same platform/math runtime and deterministic to float64 machine precision
+    (``< 1e-15 T``) across CPU/libm math dispatches.
+    """
+
+    sample_count = int(phases_turns.shape[0])
+    total = np.broadcast_to(
+        np.asarray(harmonics.offset_T, dtype=np.float64), (sample_count, 3)
+    ).copy()
+    n_dim = int(phases_turns.shape[1]) if phases_turns.ndim == 2 else 0
+    two_pi = 2.0 * np.pi
+    for comp_idx in range(harmonics.continuous_cos_T.shape[0]):
+        phase = np.zeros(sample_count, dtype=np.float64)
+        coeffs = component_phase_coefficients[comp_idx]
+        for axis in range(n_dim):
+            coeff = float(coeffs[axis])
+            if coeff != 0.0:
+                phase += coeff * phases_turns[:, axis]
+        angles = two_pi * phase
+        total += np.cos(angles)[:, np.newaxis] * harmonics.continuous_cos_T[comp_idx]
+        total += np.sin(angles)[:, np.newaxis] * harmonics.continuous_sin_T[comp_idx]
+    for listed_idx in range(harmonics.listed_cos_T.shape[0]):
+        angles = two_pi * listed_phases_turns[:, listed_idx]
+        total += np.cos(angles)[:, np.newaxis] * harmonics.listed_cos_T[listed_idx]
+        total += np.sin(angles)[:, np.newaxis] * harmonics.listed_sin_T[listed_idx]
+    return total
+
+
 def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
     """Return the sampled fields, shape ``(n, 3)``, of a saved distribution entry.
 
-    An entry stores ``fields_T``, or, for a grid with listed phase sets, ``fields_T_factors``
-    (:class:`MagneticFieldDistributionResult`), from which every sample is rebuilt bit for bit.
-    Raises :class:`ValueError` for a malformed entry.
+    Supports compact harmonic entries (``fields_T_harmonics``), legacy
+    factorised entries (``fields_T_factors``) and legacy raw ``fields_T`` arrays,
+    rebuilding every sample bit for bit on the same math runtime and to float64
+    machine precision across platforms. Raises :class:`ValueError` for a
+    malformed entry.
     """
 
+    harmonics = _field_harmonics_from_json(payload)
+    if harmonics is not None:
+        raw_params = payload.get("calculation_parameters")
+        if not isinstance(raw_params, Mapping):
+            raise ValueError("fields_T_harmonics requires calculation_parameters")
+        _sample_count, n_continuous, n_listed = _validate_phase_sampling_params(
+            raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+        )
+        if harmonics.continuous_cos_T.shape[0] != n_continuous:
+            raise ValueError(
+                "fields_T_harmonics continuous component count does not match "
+                "component_phase_coefficients"
+            )
+        if harmonics.listed_cos_T.shape[0] != n_listed:
+            raise ValueError(
+                "fields_T_harmonics listed component count does not match listed_phase_q_rlu"
+            )
+        regenerated = _regenerate_phase_samples_from_params(
+            raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+        )
+        return _evaluate_harmonic_fields(
+            harmonics,
+            regenerated.phases_turns,
+            regenerated.component_phase_coefficients,
+            regenerated.listed_phases_turns,
+        )
     factors = _field_factors_from_json(payload)
     if factors is not None:
         return _expand_field_factors(*factors)
@@ -508,6 +687,41 @@ def distribution_fields_from_json(payload: Mapping[str, Any]) -> np.ndarray:
     if fields.ndim != 2 or fields.shape[1] != 3:
         raise ValueError(f"fields_T must have shape (n, 3), got {fields.shape}")
     return fields
+
+
+def distribution_has_samples(payload: Mapping[str, Any]) -> bool:
+    """Return whether a saved distribution entry holds valid samples without expanding large arrays."""
+
+    if "fields_T_harmonics" in payload:
+        try:
+            harmonics = _field_harmonics_from_json(payload)
+            raw_params = payload.get("calculation_parameters")
+            if harmonics is None or not isinstance(raw_params, Mapping):
+                return False
+            sample_count, n_continuous, n_listed = _validate_phase_sampling_params(
+                raw_params, max_sample_count=MAX_HARMONIC_SAMPLE_COUNT
+            )
+            return (
+                sample_count > 0
+                and harmonics.continuous_cos_T.shape[0] == n_continuous
+                and harmonics.listed_cos_T.shape[0] == n_listed
+            )
+        except (MagneticFieldError, TypeError, ValueError):
+            return False
+    if "fields_T_factors" in payload:
+        try:
+            factors = _field_factors_from_json(payload)
+            return factors is not None and factors[0].shape[0] * factors[1].shape[0] > 0
+        except (TypeError, ValueError):
+            return False
+    if "fields_T" not in payload or not (
+        isinstance(payload["fields_T"], list) and payload["fields_T"]
+    ):
+        return False
+    try:
+        return distribution_fields_from_json(payload).shape[0] > 0
+    except (TypeError, ValueError):
+        return False
 
 
 def _optional_term_from_json(raw_term: object) -> FieldTermStatistics | None:
@@ -561,30 +775,117 @@ def regenerate_phase_samples(
     """Rebuild the phase samples a distribution was evaluated at, bit for bit.
 
     A grid is a function of the sample count, the number of independent
-    wavevectors and the listed wavevectors; Monte Carlo samples come from the recorded
-    ``phase_sampling_seed``. Raises :class:`MagneticFieldError` for a result
-    saved before the seed and phase coefficients were recorded.
+    wavevectors and the listed wavevectors; scrambled Sobol and legacy Monte Carlo
+    samples come from the recorded ``phase_sampling_seed``. Raises
+    :class:`MagneticFieldError` for a result saved before the seed and phase
+    coefficients were recorded.
     """
 
-    params = result.calculation_parameters
+    return _regenerate_phase_samples_from_params(result.calculation_parameters)
+
+
+def _validate_phase_sampling_params(
+    params: Mapping[str, Any],
+    *,
+    max_sample_count: int | None = None,
+) -> tuple[int, int, int]:
+    """Validate phase-sampling metadata without generating large arrays.
+
+    Returns ``(sample_count, n_continuous, n_listed)``. When ``max_sample_count``
+    is provided (compact ``fields_T_harmonics`` payloads), rejects sample counts
+    above that budget before allocation; legacy ``regenerate_phase_samples`` calls
+    leave ``max_sample_count`` unbounded. Grid geometry and seed validity are
+    checked here so :func:`distribution_has_samples` and
+    :func:`_regenerate_phase_samples_from_params` agree.
+    """
+
     if "phase_sampling_seed" not in params or "component_phase_coefficients" not in params:
         raise MagneticFieldError(
             "this distribution was saved without its phase sampling; recalculate it"
         )
-    grid = params.get("resolved_phase_sampling") == "grid"
+    sampling = (
+        str(params.get("resolved_phase_sampling", params.get("phase_sampling", ""))).strip().lower()
+    )
+    if sampling not in {"grid", "sobol", "montecarlo", "monte_carlo", "random"}:
+        raise MagneticFieldError(f"unknown phase sampling method {sampling!r}")
     try:
         n_dim = len(params.get("phase_basis_rlu") or [])
+        if max_sample_count is not None and n_dim > MAX_HARMONIC_PHASE_DIM:
+            raise ValueError(f"phase dimension {n_dim} exceeds maximum {MAX_HARMONIC_PHASE_DIM}")
         raw_coefficients = list(params["component_phase_coefficients"])
         coefficients = np.asarray(raw_coefficients, dtype=float).reshape(
             len(raw_coefficients), n_dim
         )
-        sample_count = int(params["phase_sample_count"])
+        raw_count = params["phase_sample_count"]
+        if isinstance(raw_count, bool):
+            raise ValueError("phase_sample_count must be an integer")
+        sample_count = int(raw_count)
+        if sample_count < 1:
+            raise ValueError("phase_sample_count must be positive")
+        if max_sample_count is not None and sample_count > max_sample_count:
+            raise ValueError(
+                f"phase_sample_count {sample_count} exceeds maximum {max_sample_count}"
+            )
         rationals = _listed_phase_rationals(params)
-        seed = (
-            None if grid or (n_dim == 0 and not rationals) else int(params["phase_sampling_seed"])
-        )
+        if not rationals and n_dim == 0:
+            if sample_count != 1:
+                raise ValueError(
+                    f"{sample_count} samples do not match a zero-dimensional phase space"
+                )
+        elif sampling == "grid":
+            if not rationals:
+                set_count = 1
+            else:
+                sets = _listed_phase_sets(rationals, limit=max(sample_count, 1))
+                if sets is None or len(sets) == 0:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not match the listed phase sets"
+                    )
+                set_count = len(sets)
+            if sample_count % set_count != 0:
+                raise ValueError(
+                    f"{sample_count} grid samples do not form a {n_dim}-dimensional phase grid"
+                )
+            points = sample_count // set_count
+            if n_dim == 0:
+                if points != 1:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not match the {set_count} listed phase sets"
+                    )
+            else:
+                axis_count = int(round(points ** (1.0 / n_dim)))
+                if axis_count < 1 or axis_count**n_dim != points:
+                    raise ValueError(
+                        f"{sample_count} grid samples do not form a {n_dim}-dimensional phase grid"
+                    )
+        else:
+            raw_seed = params["phase_sampling_seed"]
+            if raw_seed is None or isinstance(raw_seed, bool):
+                raise ValueError("phase_sampling_seed is required")
+            int(raw_seed)
+    except MagneticFieldError:
+        raise
     except (KeyError, TypeError, ValueError) as exc:
         raise MagneticFieldError(f"this distribution's phase sampling is malformed: {exc}") from exc
+    return sample_count, coefficients.shape[0], len(rationals)
+
+
+def _regenerate_phase_samples_from_params(
+    params: Mapping[str, Any],
+    *,
+    max_sample_count: int | None = None,
+) -> RegeneratedPhaseSamples:
+    _validate_phase_sampling_params(params, max_sample_count=max_sample_count)
+    sampling = (
+        str(params.get("resolved_phase_sampling", params.get("phase_sampling", ""))).strip().lower()
+    )
+    grid = sampling == "grid"
+    n_dim = len(params.get("phase_basis_rlu") or [])
+    raw_coefficients = list(params["component_phase_coefficients"])
+    coefficients = np.asarray(raw_coefficients, dtype=float).reshape(len(raw_coefficients), n_dim)
+    sample_count = int(params["phase_sample_count"])
+    rationals = _listed_phase_rationals(params)
+    seed = None if grid or (n_dim == 0 and not rationals) else int(params["phase_sampling_seed"])
     if not rationals and n_dim == 0:
         phases = np.zeros((1, 0), dtype=float)
         listed = np.zeros((1, 0), dtype=float)
@@ -602,8 +903,12 @@ def regenerate_phase_samples(
             )
         continuous = _phase_grid(axis_count, n_dim) if n_dim else np.zeros((1, 0), dtype=float)
         phases, listed = _grid_with_listed_sets(continuous, sets)
-    else:
+    elif sampling == "sobol":
+        phases, listed = _sobol_phase_samples(int(seed), sample_count, n_dim, rationals)
+    elif sampling in {"montecarlo", "monte_carlo", "random"}:
         phases, listed = _monte_carlo_phase_samples(int(seed), sample_count, n_dim, rationals)
+    else:
+        raise MagneticFieldError(f"unknown phase sampling method {sampling!r}")
     return RegeneratedPhaseSamples(
         phases_turns=phases, component_phase_coefficients=coefficients, listed_phases_turns=listed
     )
@@ -612,12 +917,26 @@ def regenerate_phase_samples(
 def _listed_phase_rationals(params: Mapping[str, Any]) -> list[tuple[np.ndarray, np.ndarray]]:
     """Return the exact wavevectors of a distribution's listed components, from its parameters."""
 
+    raw_listed = params.get("listed_phase_q_rlu") or []
+    if not raw_listed:
+        return []
+    raw_max_period = params.get(
+        "listed_phase_max_period",
+        params.get("commensurate_max_period", MAX_LISTED_TRANSLATION_PERIOD),
+    )
+    if isinstance(raw_max_period, bool):
+        raise MagneticFieldError("listed_phase_max_period must be an integer")
+    max_period = int(raw_max_period)
+    if max_period < 1 or max_period > _MAX_RATIONAL_LOCKED_PERIOD:
+        raise MagneticFieldError(
+            f"listed_phase_max_period {max_period} is outside 1..{_MAX_RATIONAL_LOCKED_PERIOD}"
+        )
     rationals = []
-    for q_rlu in params.get("listed_phase_q_rlu") or []:
+    for q_rlu in raw_listed:
         rational = _rational_propagation_vector(
             q_rlu,
             tolerance=float(params.get("commensurate_tolerance", 1e-8)),
-            max_period=int(params.get("commensurate_max_period", MAX_LISTED_TRANSLATION_PERIOD)),
+            max_period=max_period,
         )
         if rational is None:
             raise MagneticFieldError(
@@ -625,49 +944,6 @@ def _listed_phase_rationals(params: Mapping[str, Any]) -> list[tuple[np.ndarray,
             )
         rationals.append(rational)
     return rationals
-
-
-@dataclass(frozen=True, slots=True)
-class CommensurateApproximant:
-    """Rational propagation vectors that approximate an incommensurate model.
-
-    ``q_rlu`` holds the model's distinct component wavevectors and
-    ``approximant_rlu`` the rational wavevector that replaces each one.
-    ``periods`` is the magnetic supercell, in host-cell repeats along a, b and c,
-    over which the approximant repeats, and ``max_deviation_rlu`` the largest
-    change of any wavevector component.
-    """
-
-    q_rlu: tuple[tuple[float, float, float], ...]
-    approximant_rlu: tuple[tuple[float, float, float], ...]
-    denominators: tuple[tuple[int, int, int], ...]
-    periods: tuple[int, int, int]
-    max_deviation_rlu: float
-
-    @property
-    def is_exact(self) -> bool:
-        return self.max_deviation_rlu == 0.0
-
-    def describe(self) -> str:
-        """Return a short human-readable description, e.g. ``q = (1/3, 0, 0)``."""
-
-        vectors = "; ".join(
-            "q = ("
-            + ", ".join(_fraction_text(value, denominator) for value, denominator in zip(q, dens))
-            + ")"
-            for q, dens in zip(self.approximant_rlu, self.denominators, strict=True)
-        )
-        a, b, c = self.periods
-        return f"{vectors} with a {a} x {b} x {c} magnetic supercell"
-
-    def to_json(self) -> dict[str, object]:
-        return {
-            "q_rlu": [list(q) for q in self.q_rlu],
-            "approximant_rlu": [list(q) for q in self.approximant_rlu],
-            "denominators": [list(d) for d in self.denominators],
-            "periods": list(self.periods),
-            "max_deviation_rlu": float(self.max_deviation_rlu),
-        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -806,78 +1082,6 @@ def has_reciprocal_phase_aliases(
             _reciprocal_phase_representatives(vectors, tolerance=tolerance, max_period=max_period),
             strict=True,
         )
-    )
-
-
-def approximant_lists_its_fields(
-    structure: Structure,
-    model: MagneticStructureModel,
-    *,
-    tolerance: float = 1e-3,
-    max_period: int = 12,
-    max_fields: int = MAX_LISTED_TRANSLATIONS,
-) -> bool:
-    """Return whether the approximant of ``model`` has at most ``max_fields`` sets of phases.
-
-    :func:`calculate_commensurate_approximant_fields` lists one row per set, and refuses more.
-    A model with no approximant within ``tolerance`` and ``max_period`` gives ``False``.
-    """
-
-    models = get_muesr_model_data(structure, model, merge_equivalent_k=True)
-    rationals = [
-        _rational_propagation_vector(m.k_rlu, tolerance=tolerance, max_period=max_period)
-        for m in models
-    ]
-    if not models or any(rational is None for rational in rationals):
-        return False
-    return _distinct_phase_translations(rationals, limit=int(max_fields)) is not None
-
-
-def find_commensurate_approximant(
-    structure: Structure,
-    model: MagneticStructureModel,
-    *,
-    tolerance: float = 1e-3,
-    max_period: int = 12,
-) -> CommensurateApproximant | None:
-    """Return the shortest-period rational approximant of every component wavevector.
-
-    Each wavevector component ``q_i`` is replaced by the fraction ``p/n`` with the
-    smallest ``n <= max_period`` for which ``|q_i - p/n| <= tolerance`` (in
-    reciprocal-lattice units). Returns ``None`` when any component has no such
-    fraction, so the model is genuinely incommensurate at that tolerance.
-    """
-
-    if float(tolerance) < 0.0:
-        raise MagneticFieldError("approximant tolerance must not be negative")
-    if int(max_period) < 1:
-        raise MagneticFieldError("approximant maximum period must be positive")
-    models = get_muesr_model_data(structure, model, merge_equivalent_k=True)
-    if not models:
-        raise MagneticFieldError("magnetic structure has no non-zero Fourier components")
-    q_vectors: list[tuple[float, float, float]] = []
-    approximants: list[tuple[float, float, float]] = []
-    denominators: list[tuple[int, int, int]] = []
-    for model_data in models:
-        rational = _rational_propagation_vector(
-            model_data.k_rlu, tolerance=tolerance, max_period=max_period
-        )
-        if rational is None:
-            return None
-        q_vectors.append(_tuple3(model_data.k_rlu))
-        approximants.append(_tuple3(rational[0] / rational[1]))
-        denominators.append((int(rational[1][0]), int(rational[1][1]), int(rational[1][2])))
-    periods = tuple(math.lcm(*(dens[axis] for dens in denominators)) for axis in range(3))
-    deviation = max(
-        float(np.max(np.abs(np.asarray(q) - np.asarray(approx))))
-        for q, approx in zip(q_vectors, approximants, strict=True)
-    )
-    return CommensurateApproximant(
-        q_rlu=tuple(q_vectors),
-        approximant_rlu=tuple(approximants),
-        denominators=tuple(denominators),
-        periods=(int(periods[0]), int(periods[1]), int(periods[2])),
-        max_deviation_rlu=deviation,
     )
 
 
@@ -1046,7 +1250,7 @@ def contact_shell_mean(
         raise MagneticFieldError(
             f"the contact shell reaches {reach:.2f} Å from the muon but the relaxed supercell only holds "
             f"every ion within {reach_limit:.2f} Å; use a larger relaxed supercell, or {remedy} in "
-            "Calculation settings"
+            "Contact shell"
         )
     return _weighted_shell_mean(distances[shell], np.asarray(coefficients)[shell])
 
@@ -1455,22 +1659,16 @@ def contact_shell_reach_limit(supercell_lattice: np.ndarray) -> float:
     return 0.5 * float(np.min(lattice_plane_heights(supercell_lattice)))
 
 
-def _lookup_row_phases_turns(
-    k_rlu: Sequence[float], muon_fractional: Sequence[float], supercell: Sequence[int], nangles: int
-) -> np.ndarray:
-    """Return the order phase, in turns, that each row of a muLFC incommensurate lookup samples.
+def _resolve_sphere_and_cells(
+    structure: Structure, options: MagneticFieldOptions
+) -> tuple[float, tuple[int, int, int]]:
+    """Return ``(radius_ang, cells)`` for the lattice-sum sphere with full-cell box margin."""
 
-    muLFC measures the incommensurate phase from a reference point displaced by
-    the muon's position and twice the cell it places the muon in, so with
-    :func:`_muesr_fourier_components` row ``j`` holds the field of the order
-    shifted by ``j / nangles - q . (mu + 2 floor(supercell / 2))``.
-    """
-
-    reference = np.asarray(muon_fractional, dtype=float) + 2.0 * np.floor(
-        np.asarray(supercell, dtype=float) / 2.0
-    )
-    offset = -float(np.dot(np.asarray(k_rlu, dtype=float), reference))
-    return np.arange(int(nangles), dtype=float) / float(nangles) + offset
+    radius = float(options.radius)
+    if not math.isfinite(radius) or radius <= 0.0:
+        raise MagneticFieldError("sphere radius must be a positive finite number")
+    cells = sphere_summation_cells(structure.lattice_vectors, radius, error=MagneticFieldError)
+    return radius, cells
 
 
 def _phase_shifted_fields(change: np.ndarray, phases_turns: np.ndarray) -> np.ndarray:
@@ -1577,56 +1775,6 @@ def calculate_commensurate_fields(
     )
 
 
-def calculate_commensurate_approximant_fields(
-    structure: Structure,
-    model: MagneticStructureModel,
-    muon_sites: Sequence[MuonSite | Sequence[float]],
-    *,
-    options: MagneticFieldOptions | None = None,
-    distorted_structures: Sequence[Structure | None] | None = None,
-    should_cancel: ShouldCancel | None = None,
-) -> tuple[MagneticFieldResult, ...]:
-    """Calculate the finite field list of a model's commensurate approximant.
-
-    Every component wavevector is replaced by its rational approximant
-    (:func:`find_commensurate_approximant` with ``options.approximant_tolerance``
-    and ``options.approximant_max_period``), and the fields are then listed as for
-    an exactly commensurate structure (:func:`calculate_commensurate_fields`).
-
-    ``distorted_structures`` works as for :func:`calculate_commensurate_fields`;
-    the correction at ``r + T`` uses the approximant order advanced by ``q . T``, and
-    ``should_cancel`` as for :func:`calculate_commensurate_fields`.
-    """
-
-    opts = options or MagneticFieldOptions()
-    distortions = _site_distortions(structure, muon_sites, distorted_structures, opts)
-    models = get_muesr_model_data(structure, model, merge_equivalent_k=True)
-    if not models:
-        raise MagneticFieldError("magnetic structure has no non-zero Fourier components")
-    rationals: list[tuple[np.ndarray, np.ndarray]] = []
-    for model_data in models:
-        rational = _rational_propagation_vector(
-            model_data.k_rlu,
-            tolerance=opts.approximant_tolerance,
-            max_period=opts.approximant_max_period,
-        )
-        if rational is None:
-            raise MagneticFieldError(
-                "magnetic structure has no commensurate approximant within "
-                f"{float(opts.approximant_tolerance):g} r.l.u. and period {int(opts.approximant_max_period)}"
-            )
-        rationals.append(rational)
-    translations = _distinct_phase_translations(rationals, limit=int(opts.max_approximant_fields))
-    if translations is None:
-        raise MagneticFieldError(
-            f"the commensurate approximant has more than {int(opts.max_approximant_fields)} inequivalent "
-            "translations; lower the approximant period or sample a distribution instead"
-        )
-    return _translated_field_results(
-        structure, models, rationals, translations, muon_sites, distortions, opts, should_cancel
-    )
-
-
 def _translated_field_results(
     structure: Structure,
     models: Sequence[MuesrModelData],
@@ -1649,23 +1797,26 @@ def _translated_field_results(
         replace(model_data, k_rlu=numerators / denominators)
         for model_data, (numerators, denominators) in zip(models, rationals, strict=True)
     ]
-    locfield, find_largest_sphere, _dipten = _load_muesr_engines()
+    locfield, _find_largest_sphere, _dipten = _load_muesr_engines()
     muons = _expanded_muon_positions(structure, muon_sites, options)
     positions = [position for _label, position in muons]
-    sample = _build_muesr_sample(structure, positions)
     _stop_if_cancelled(should_cancel)
-    radius = (
-        float(options.radius)
-        if options.radius is not None
-        else float(find_largest_sphere(sample, list(options.supercell)))
-    )
+    radius, cells = _resolve_sphere_and_cells(structure, options)
     applied = _as_vector(options.applied_field, "applied_field")
     _stop_if_cancelled(should_cancel)
     demag = _demag_field(structure, exact_models, options, should_cancel)
-    parameters = _contact_calculation_parameters(options)
+    parameters = _contact_calculation_parameters(options, radius, cells)
     parameters["modulated"] = _has_modulated_component(exact_models)
     coefficients = _commensurate_field_coefficients(
-        structure, exact_models, positions, options, radius, locfield, should_cancel
+        structure,
+        exact_models,
+        positions,
+        options,
+        cells,
+        radius,
+        locfield,
+        should_cancel,
+        only_half_turn=[True] * len(exact_models),
     )
 
     results: list[MagneticFieldResult] = []
@@ -1795,31 +1946,43 @@ def _commensurate_field_coefficients(
     models: Sequence[MuesrModelData],
     positions: Sequence[np.ndarray],
     options: MagneticFieldOptions,
+    cells: tuple[int, int, int],
     radius: float,
     locfield,
     should_cancel: ShouldCancel | None = None,
+    *,
+    only_half_turn: Sequence[bool] | None = None,
 ) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
     """Return each model's complex dipolar, Lorentz and contact fields at each position.
 
     Every field is linear in the moments, so advancing a model's Fourier phase by ``theta``
-    turns gives ``Re[exp(-2 pi i theta) B]`` with ``B = B(0) + i B(1/4)``. That makes every
-    translation of the muon cost no further lattice sum: a modulated model takes two sums. A model
-    whose phases ``q . T`` are only 0 and 1/2 takes one, since they never read ``B(1/4)``, and so
-    does one at ``q = 0``, whose phase never advances. Each array has shape ``(n, 3)``.
-    ``should_cancel`` is asked before each lattice sum.
+    turns gives ``Re[exp(-2 pi i theta) B] = cos(2 pi theta) C + sin(2 pi theta) S`` with
+    ``B = C + i S = B(0) + i B(1/4)``. That evaluates every commensurate translation and
+    every sampled incommensurate phase exactly without further lattice sums. A model at
+    ``q = 0`` (modulo a reciprocal lattice vector) always takes one sum; a model with
+    ``2 q`` integral takes one sum only when ``only_half_turn`` confirms the caller will
+    evaluate it exclusively at half-turn phases ``0`` and ``1/2`` (never on a continuous
+    harmonic phase). Each array has shape ``(n, 3)``. ``should_cancel`` is asked before
+    each lattice sum.
     """
 
+    half_turn_flags = [False] * len(models) if only_half_turn is None else list(only_half_turn)
     coefficients = []
-    for model_data in models:
+    for index, model_data in enumerate(models):
         _stop_if_cancelled(should_cancel)
-        real = _model_field_terms(structure, model_data, positions, options, radius, locfield)
-        if _is_uniform_wavevector(2.0 * np.asarray(model_data.k_rlu, dtype=float)):
+        real = _model_field_terms(
+            structure, model_data, positions, options, cells, radius, locfield
+        )
+        k_rlu = np.asarray(model_data.k_rlu, dtype=float)
+        if _is_uniform_wavevector(k_rlu) or (
+            half_turn_flags[index] and _is_uniform_wavevector(2.0 * k_rlu)
+        ):
             coefficients.append(tuple(np.asarray(term, dtype=complex) for term in real))
             continue
         quarter_turn = replace(model_data, fc=-1j * np.asarray(model_data.fc, dtype=complex))
         _stop_if_cancelled(should_cancel)
         imaginary = _model_field_terms(
-            structure, quarter_turn, positions, options, radius, locfield
+            structure, quarter_turn, positions, options, cells, radius, locfield
         )
         coefficients.append(tuple(re + 1j * im for re, im in zip(real, imaginary, strict=True)))
     if options.contact_coupling is not None and _needs_shared_contact_shell(models):
@@ -1839,6 +2002,7 @@ def _model_field_terms(
     model_data: MuesrModelData,
     positions: Sequence[np.ndarray],
     options: MagneticFieldOptions,
+    cells: tuple[int, int, int],
     radius: float,
     locfield,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -1851,12 +2015,12 @@ def _model_field_terms(
     sample = _build_muesr_sample(structure, positions)
     sample.new_mm()
     sample.mm.k = model_data.k_rlu
-    sample.mm.fc = _muesr_fourier_components(model_data, options.supercell)
+    sample.mm.fc = _muesr_fourier_components(model_data, cells)
     sample.mm.phi = model_data.phi
     fields = locfield(
         sample,
         "s",
-        list(options.supercell),
+        list(cells),
         radius,
         nnn=int(options.nnn),
         rcont=float(options.rcont),
@@ -1965,14 +2129,9 @@ def calculate_dipolar_tensors_for_atoms(
         magnetic_ion_selector=magnetic_ion_selector,
     )
 
-    _locfield, find_largest_sphere, dipten = _load_muesr_engines()
+    _locfield, _find_largest_sphere, dipten = _load_muesr_engines()
     muons = _expanded_muon_positions(structure, muon_sites, opts)
-    radius_sample = _build_muesr_sample(structure, [position for _label, position in muons])
-    radius = (
-        float(opts.radius)
-        if opts.radius is not None
-        else float(find_largest_sphere(radius_sample, list(opts.supercell)))
-    )
+    radius, cells = _resolve_sphere_and_cells(structure, opts)
     sample = _build_muesr_sample(structure, [position for _label, position in muons])
     sample.new_mm()
     sample.mm.k = np.zeros(3, dtype=float)
@@ -1980,7 +2139,7 @@ def calculate_dipolar_tensors_for_atoms(
     sample.mm.phi = np.zeros(len(structure.species), dtype=float)
     tensors = [
         np.asarray(tensor, dtype=float) * DIPOLAR_TENSOR_T_PER_MUB_PER_ANGSTROM_MINUS3
-        for tensor in dipten(sample, list(opts.supercell), radius)
+        for tensor in dipten(sample, list(cells), radius)
     ]
     if len(tensors) != len(muons):
         raise MagneticFieldError("muesr returned an unexpected number of dipolar tensors")
@@ -2005,33 +2164,29 @@ def calculate_incommensurate_field_distributions(
 ) -> tuple[MagneticFieldDistributionResult, ...]:
     """Calculate field distributions for incommensurate structures.
 
-    The phases of the incommensurate wavevectors are sampled as continuous phases. Every other
-    component at ``q != 0`` takes the phases its translations give: a whole multiple of the
-    basis keeps that multiple of the phase, and any other short period is sampled at its exact
-    phases ``q . T``, every set of them equally at each continuous phase (:class:`_PhaseBasis`,
-    :func:`_sample_phases`).
+    Each Fourier component's exact complex field ``B = C + i S = B(0) + i B(1/4)``
+    is summed once inside the fixed-radius sphere and evaluated exactly at every
+    sampled phase as ``cos(2 pi theta) C + sin(2 pi theta) S``.
+
+    The phases of independent incommensurate wavevectors are sampled automatically:
+    a ``2^15`` uniform grid in 1D, ``512^2`` in 2D, and ``2^18`` scrambled Sobol
+    points in 3D and above. Any short-period ``q != 0`` component that is not a
+    whole multiple of the continuous basis is sampled at its exact translation
+    phases ``q . T`` (:class:`_PhaseBasis`, :func:`_sample_phases`).
 
     ``distorted_structures`` works as for :func:`calculate_commensurate_fields`.
-    Each component's complex distortion change ``dB`` is added to its dipolar
-    and contact lookup tables as ``Re[exp(-2 pi i theta) dB]`` at the phase
-    ``theta`` each lookup row samples, so every phase sample, term and
-    convergence check includes the correction.
+    Each component's complex distortion change ``dB`` is added to its dipolar and
+    contact harmonic coefficients ``B``, so every sampled phase, term statistic
+    and convergence check includes the correction.
 
-    ``should_cancel`` is asked before each stage: the sphere-radius search, each
-    muon position's distortion changes and contact shell, each lattice sum, the
-    demagnetizing tensor (and between the stages of a Fourier-method one) and
+    ``should_cancel`` is asked before each stage: each muon position's distortion
+    changes and contact shell, each lattice sum, the demagnetizing tensor and
     each muon position's distribution. When it returns ``True`` the calculation
     stops with :class:`MagneticFieldCancelled` and caches no Fourier tensor.
     """
 
     opts = options or MagneticFieldOptions()
-    if int(opts.nangles) < 1:
-        raise MagneticFieldError("nangles must be positive")
-    if int(opts.phase_sample_count) < 1:
-        raise MagneticFieldError("phase_sample_count must be positive")
-    if int(opts.histogram_bins) < 1:
-        raise MagneticFieldError("histogram_bins must be positive")
-    locfield, find_largest_sphere, _dipten = _load_muesr_engines()
+    locfield, _find_largest_sphere, _dipten = _load_muesr_engines()
     models = get_muesr_model_data(structure, model, merge_equivalent_k=False)
     if not models:
         raise MagneticFieldError("magnetic structure has no non-zero Fourier components")
@@ -2047,14 +2202,8 @@ def calculate_incommensurate_field_distributions(
 
     muons = _expanded_muon_positions(structure, muon_sites, opts)
     distortions = _site_distortions(structure, muon_sites, distorted_structures, opts)
-    radius_sample = _build_muesr_sample(structure, [position for _label, position in muons])
     _stop_if_cancelled(should_cancel)
-    radius = (
-        float(opts.radius)
-        if opts.radius is not None
-        else float(find_largest_sphere(radius_sample, list(opts.supercell)))
-    )
-    calculation_parameters = _distribution_calculation_parameters(opts, radius)
+    radius, cells = _resolve_sphere_and_cells(structure, opts)
     phase_basis = _active_phase_basis_and_coefficients(
         models,
         tolerance=opts.commensurate_tolerance,
@@ -2062,83 +2211,74 @@ def calculate_incommensurate_field_distributions(
     )
     phase_basis_rlu = phase_basis.basis_rlu
     n_dim = phase_basis_rlu.shape[0]
+    listed_set = set(phase_basis.listed)
     listed_models = [models[index] for index in phase_basis.listed]
+    continuous_indices = [index for index in range(len(models)) if index not in listed_set]
     listed_rationals = [
         _rational_propagation_vector(
             model_data.k_rlu,
             tolerance=opts.commensurate_tolerance,
-            max_period=opts.commensurate_max_period,
+            max_period=phase_basis.listed_max_period,
         )
         for model_data in listed_models
     ]
     active_q_indices = _active_component_q_indices(models)
-    # Monte Carlo always runs from a recorded seed, so the samples can be rebuilt later.
+    # Scrambled Sobol and seeded listed-translation draws record their seed so samples rebuild bit for bit.
     seed = (
         int(opts.random_seed)
         if opts.random_seed is not None
         else int(np.random.SeedSequence().entropy) % 2**63
     )
+    component_phase_coeffs = [
+        tuple(float(value) for value in phase_basis.coefficients[index])
+        for index in continuous_indices
+    ]
+    component_phase_coeff_array = np.asarray(component_phase_coeffs, dtype=float).reshape(
+        len(component_phase_coeffs), n_dim
+    )
     samples = _sample_phases(
         n_dim=n_dim,
         listed_rationals=listed_rationals,
-        nangles=int(opts.nangles),
-        phase_sample_count=int(opts.phase_sample_count),
-        sampling=opts.phase_sampling,
         random_seed=seed,
-        max_grid_samples=int(opts.max_grid_samples),
+        component_phase_coefficients=component_phase_coeff_array,
     )
     resolved_sampling = samples.sampling
     phase_sampling_seed = None if resolved_sampling == "grid" else seed
     phase_samples_turns = samples.continuous_turns
+    listed_phases_turns = samples.listed_turns
     sample_count = phase_samples_turns.shape[0]
+    histogram_bins = automatic_histogram_bins(sample_count)
+
+    calculation_parameters = _distribution_calculation_parameters(
+        opts,
+        radius,
+        cells,
+        sample_count=sample_count,
+        phase_sampling=resolved_sampling,
+        histogram_bins=histogram_bins,
+    )
     calculation_parameters["modulated"] = _has_modulated_component(models)
     calculation_parameters["independent_q_indices"] = list(active_q_indices)
     calculation_parameters["phase_basis_rlu"] = phase_basis_rlu.tolist()
     calculation_parameters["listed_phase_q_rlu"] = [
         [float(value) for value in model_data.k_rlu] for model_data in listed_models
     ]
-    calculation_parameters["phase_sample_count"] = int(sample_count)
+    if phase_basis.listed_max_period > opts.commensurate_max_period:
+        calculation_parameters["listed_phase_max_period"] = phase_basis.listed_max_period
     calculation_parameters["resolved_phase_sampling"] = resolved_sampling
     calculation_parameters["phase_sampling_seed"] = phase_sampling_seed
-    component_totals_by_site: list[list[np.ndarray]] = [[] for _ in muons]
-    # Per site, the dipolar, Lorentz and contact lookup tables of every component.
-    component_terms_by_site: list[dict[str, list[np.ndarray]]] = [
-        {"dipolar": [], "lorentz": [], "contact": []} for _ in muons
+    calculation_parameters["component_phase_coefficients"] = [
+        list(coeff) for coeff in component_phase_coeffs
     ]
-    # Per site, the dipolar, Lorentz and contact fields of the listed components at each sample.
-    listed_terms_by_site: list[dict[str, np.ndarray]] = [
-        {
-            name: np.zeros((sample_count, 3), dtype=float)
-            for name in ("dipolar", "lorentz", "contact")
-        }
-        for _ in muons
-    ]
-    component_phase_coeffs: list[tuple[float, ...]] = []
 
-    # One backend call per entry: incommensurate components split into circular helices. A
-    # listed component is summed as a commensurate list sums it, at no phase and a quarter turn.
-    listed_columns = {model_index: column for column, model_index in enumerate(phase_basis.listed)}
-    backend_entries: list[tuple[str, Sequence[float], MuesrModelData, int | None]] = []
-    for model_index, (model_data, phase_coeff) in enumerate(
-        zip(models, phase_basis.coefficients, strict=True)
-    ):
-        if model_index in listed_columns:
-            backend_entries.append(("s", phase_coeff, model_data, listed_columns[model_index]))
-            continue
-        mode = "s" if _is_uniform_wavevector(model_data.k_rlu) else "i"
-        model_entries = (
-            split_muesr_model_data_into_helices(model_data) if mode == "i" else (model_data,)
-        )
-        backend_entries.extend((mode, phase_coeff, entry, None) for entry in model_entries)
-    # The distortion changes, and so the contact-shell checks, come before any lattice sum.
-    entry_models = [entry for _mode, _coeff, entry, _column in backend_entries]
-    magnetic_atoms = _magnetic_atom_mask(entry_models, len(structure.species))
+    # Distortion changes and contact-shell tie checks run before lattice sums.
+    magnetic_atoms = _magnetic_atom_mask(models, len(structure.species))
     changes_by_site = [
         None
         if distortion is None
         else [
             _component_distortion_changes(entry, distortion, opts, magnetic_atoms)
-            for entry in entry_models
+            for entry in models
         ]
         for distortion in _each_unless_cancelled(distortions, should_cancel)
     ]
@@ -2148,92 +2288,23 @@ def calculate_incommensurate_field_distributions(
             zip(muons, distortions, strict=True), should_cancel
         )
     ]
-    # One contact shell over every entry's ions, averaged once, when the backend
-    # would average each entry's own shell (see _needs_shared_contact_shell).
-    shared_contact_by_site = (
-        [
-            _shared_contact_coefficients(structure, entry_models, position, opts)
-            for _label, position in _each_unless_cancelled(muons, should_cancel)
-        ]
-        if opts.contact_coupling is not None and _needs_shared_contact_shell(entry_models)
-        else None
-    )
     positions = [position for _label, position in muons]
-
-    for entry_index, (mode, phase_coeff, model_entry, listed_column) in enumerate(backend_entries):
-        if listed_column is not None:
-            ((dip_c, lor_c, con_c),) = _commensurate_field_coefficients(
-                structure, [model_entry], positions, opts, radius, locfield, should_cancel
-            )
-            listed_phases = samples.listed_turns[:, listed_column]
-            for index in range(len(muons)):
-                dip = dip_c[index]
-                con = (
-                    con_c[index]
-                    if shared_contact_by_site is None
-                    else shared_contact_by_site[index][entry_index]
-                )
-                site_changes = changes_by_site[index]
-                if site_changes is not None:
-                    dip = dip + site_changes[entry_index][0]
-                    con = con + site_changes[entry_index][1]
-                site_terms = listed_terms_by_site[index]
-                site_terms["dipolar"] += _phase_shifted_fields(dip, listed_phases)
-                site_terms["lorentz"] += _phase_shifted_fields(lor_c[index], listed_phases)
-                site_terms["contact"] += _phase_shifted_fields(con, listed_phases)
-            continue
-        _stop_if_cancelled(should_cancel)
-        continuum = _continuum_field_projector(structure, model_entry.k_rlu)
-        sample = _build_muesr_sample(structure, positions)
-        sample.new_mm()
-        sample.mm.k = model_entry.k_rlu
-        sample.mm.fc = _muesr_fourier_components(model_entry, opts.supercell)
-        sample.mm.phi = model_entry.phi
-        kwargs: dict[str, Any] = {}
-        if mode == "i":
-            kwargs["nangles"] = int(opts.nangles)
-        fields = locfield(
-            sample,
-            mode,
-            list(opts.supercell),
-            radius,
-            nnn=int(opts.nnn),
-            rcont=float(opts.rcont),
-            **kwargs,
-        )
-        for index, local_field in enumerate(fields):
-            if opts.contact_coupling is not None:
-                local_field.ACont = float(opts.contact_coupling)
-            dip = _field_array(local_field, "Dipolar", "D", nangles=int(opts.nangles))
-            lor = (
-                _field_array(local_field, "Lorentz", "L", nangles=int(opts.nangles)) @ continuum.T
-                if opts.include_lorentz
-                else np.zeros_like(dip)
-            )
-            con = _field_array(local_field, "Contact", "C", nangles=int(opts.nangles))
-            site_changes = changes_by_site[index]
-            row_phases = (
-                _lookup_row_phases_turns(
-                    model_entry.k_rlu, muons[index][1], opts.supercell, int(opts.nangles)
-                )
-                if mode == "i"
-                else np.zeros(int(opts.nangles), dtype=float)
-            )
-            if shared_contact_by_site is not None:
-                con = _phase_shifted_fields(shared_contact_by_site[index][entry_index], row_phases)
-            if site_changes is not None:
-                dip_change, con_change = site_changes[entry_index]
-                dip = dip + _phase_shifted_fields(dip_change, row_phases)
-                con = con + _phase_shifted_fields(con_change, row_phases)
-            component_totals_by_site[index].append(dip + lor + con)
-            site_terms = component_terms_by_site[index]
-            site_terms["dipolar"].append(dip)
-            site_terms["lorentz"].append(lor)
-            site_terms["contact"].append(con)
-        component_phase_coeffs.append(tuple(float(value) for value in phase_coeff))
-    calculation_parameters["component_phase_coefficients"] = [
-        list(coeff) for coeff in component_phase_coeffs
-    ]
+    # Exact complex harmonic coefficients B = C + i S for every component in one shared pass.
+    # Only listed components (evaluated strictly at lattice translations q.T) may take the
+    # 2q ∈ Z^3 one-sum shortcut; continuously sampled harmonics (e.g. 12*(1/24) = 1/2) visit
+    # quarter turns and need both C and S.
+    listed_index_set = set(phase_basis.listed)
+    all_coefficients = _commensurate_field_coefficients(
+        structure,
+        models,
+        positions,
+        opts,
+        cells,
+        radius,
+        locfield,
+        should_cancel,
+        only_half_turn=[index in listed_index_set for index in range(len(models))],
+    )
 
     # The demagnetizing field depends only on the bulk magnetisation, so it is
     # the same at every sampled phase point.
@@ -2242,82 +2313,84 @@ def calculate_incommensurate_field_distributions(
     demag = _demag_field(structure, models, opts, should_cancel)
     offset = applied + demag
     half_selection = _half_resolution_selection(samples)
-    # The lookup rows each phase sample reads depend only on the phases, so every
-    # site and term shares them.
-    full_indices = _component_lookup_indices(
-        component_phase_coeffs, phase_samples_turns, nangles=int(opts.nangles)
-    )
-    half_lookup_indices = (
-        _component_lookup_indices(
-            component_phase_coeffs, phase_samples_turns, nangles=int(opts.nangles), stride=2
-        )
-        if n_dim and int(opts.nangles) % 2 == 0
-        else None
-    )
-    half_sample_indices = (
-        [rows[half_selection] for rows in full_indices] if half_selection is not None else None
-    )
     results: list[MagneticFieldDistributionResult] = []
     for index, (label, position) in enumerate(muons):
         _stop_if_cancelled(should_cancel)
-        listed_terms = listed_terms_by_site[index]
-        listed_total = listed_terms["dipolar"] + listed_terms["lorentz"] + listed_terms["contact"]
-        lookup_fields = {
-            name: _sum_component_lookups(tables, full_indices, sample_count=sample_count)
-            for name, tables in component_terms_by_site[index].items()
+        site_changes = changes_by_site[index]
+        term_coeffs: dict[str, list[np.ndarray]] = {"dipolar": [], "lorentz": [], "contact": []}
+        for model_index, (dip_c, lor_c, con_c) in enumerate(all_coefficients):
+            dip = dip_c[index]
+            lor = lor_c[index]
+            con = con_c[index]
+            if site_changes is not None:
+                dip = dip + site_changes[model_index][0]
+                con = con + site_changes[model_index][1]
+            term_coeffs["dipolar"].append(dip)
+            term_coeffs["lorentz"].append(lor)
+            term_coeffs["contact"].append(con)
+
+        def _pack_harmonics(
+            coeffs_by_model: Sequence[np.ndarray], *, base_offset: tuple[float, float, float]
+        ) -> FieldHarmonicDecomposition:
+            cont_c = (
+                np.array([coeffs_by_model[i].real for i in continuous_indices], dtype=float)
+                if continuous_indices
+                else np.zeros((0, 3), dtype=float)
+            )
+            cont_s = (
+                np.array([coeffs_by_model[i].imag for i in continuous_indices], dtype=float)
+                if continuous_indices
+                else np.zeros((0, 3), dtype=float)
+            )
+            list_c = (
+                np.array([coeffs_by_model[i].real for i in phase_basis.listed], dtype=float)
+                if phase_basis.listed
+                else np.zeros((0, 3), dtype=float)
+            )
+            list_s = (
+                np.array([coeffs_by_model[i].imag for i in phase_basis.listed], dtype=float)
+                if phase_basis.listed
+                else np.zeros((0, 3), dtype=float)
+            )
+            return FieldHarmonicDecomposition(
+                offset_T=base_offset,
+                continuous_cos_T=cont_c,
+                continuous_sin_T=cont_s,
+                listed_cos_T=list_c,
+                listed_sin_T=list_s,
+            )
+
+        term_fields = {
+            name: _evaluate_harmonic_fields(
+                _pack_harmonics(coeffs, base_offset=(0.0, 0.0, 0.0)),
+                phase_samples_turns,
+                component_phase_coeff_array,
+                listed_phases_turns,
+            )
+            for name, coeffs in term_coeffs.items()
         }
-        factors = None
-        if not phase_basis.listed:
-            term_fields = lookup_fields
-            fields = sum(term_fields.values()) + offset[np.newaxis, :]
-        else:
-            term_fields = {name: lookup_fields[name] + listed_terms[name] for name in lookup_fields}
-            continuous_total = sum(lookup_fields.values()) + offset[np.newaxis, :]
-            fields = continuous_total + listed_total
-            if resolved_sampling == "grid":
-                # Every continuous point repeats with each listed set, so two factors hold it all.
-                sets = samples.listed_set_count
-                factors = (continuous_total[::sets].copy(), listed_total[:sets].copy())
-                fields = _expand_field_factors(*factors)
+        total_model_coeffs = [
+            term_coeffs["dipolar"][i] + term_coeffs["lorentz"][i] + term_coeffs["contact"][i]
+            for i in range(len(models))
+        ]
+        harmonics = _pack_harmonics(total_model_coeffs, base_offset=_tuple3(offset))
+        fields = _evaluate_harmonic_fields(
+            harmonics,
+            phase_samples_turns,
+            component_phase_coeff_array,
+            listed_phases_turns,
+        )
         magnitudes = np.linalg.norm(fields, axis=1)
         terms = {name: _sampled_term_statistics(values) for name, values in term_fields.items()}
         terms["demag"] = _constant_term_statistics(demag)
         terms["applied"] = _constant_term_statistics(applied)
-        centres, counts = field_magnitude_histogram(magnitudes, bins=int(opts.histogram_bins))
+        centres, counts = field_magnitude_histogram(magnitudes, bins=histogram_bins)
         convergence = _distribution_convergence_checks(
             magnitudes,
             counts,
-            half_lookup_magnitudes=(
-                np.linalg.norm(
-                    _sum_component_lookups(
-                        component_totals_by_site[index],
-                        half_lookup_indices,
-                        stride=2,
-                        sample_count=sample_count,
-                    )
-                    + listed_total
-                    + offset,
-                    axis=1,
-                )
-                if half_lookup_indices is not None
-                else None
-            ),
             half_sample_magnitudes=(
-                np.linalg.norm(
-                    _sum_component_lookups(
-                        component_totals_by_site[index],
-                        half_sample_indices,
-                        sample_count=len(half_selection),
-                    )
-                    + listed_total[half_selection]
-                    + offset,
-                    axis=1,
-                )
-                if half_sample_indices is not None
-                else None
+                magnitudes[half_selection] if half_selection is not None else None
             ),
-            nangles=int(opts.nangles),
-            lookup_limited=samples.lookup_limited,
             exact_sets=(
                 samples.listed_set_count
                 if resolved_sampling == "grid" and n_dim == 0 and phase_basis.listed
@@ -2334,7 +2407,7 @@ def calculate_incommensurate_field_distributions(
                 calculation_parameters=_with_contact_warnings(
                     {
                         **calculation_parameters,
-                        "distortion_corrected": changes_by_site[index] is not None,
+                        "distortion_corrected": site_changes is not None,
                     },
                     contact_warnings_by_site[index],
                 ),
@@ -2346,7 +2419,7 @@ def calculate_incommensurate_field_distributions(
                 dipolar_lorentz=_sampled_term_statistics(
                     term_fields["dipolar"] + term_fields["lorentz"]
                 ),
-                fields_T_factors=factors,
+                fields_T_harmonics=harmonics,
             )
         )
     return tuple(results)
@@ -2366,6 +2439,7 @@ def _constant_term_statistics(vector: np.ndarray) -> FieldTermStatistics:
 def _half_resolution_selection(samples: _PhaseSamples) -> np.ndarray | None:
     """Return which samples make up half the sample budget, or ``None`` when nothing halves.
 
+    A scrambled Sobol sequence keeps its first half (a complete ``2^(m-1)`` digital net).
     Monte Carlo keeps every other sample. A grid keeps every other point along each continuous
     phase axis, with every listed phase set at each; a grid of listed phase sets alone already
     holds every set, so it has no half.
@@ -2376,6 +2450,8 @@ def _half_resolution_selection(samples: _PhaseSamples) -> np.ndarray | None:
     total = phases.shape[0]
     if total < 2:
         return None
+    if samples.sampling == "sobol":
+        return np.arange(0, total // 2)
     if samples.sampling != "grid":
         if n_dim == 0 and samples.listed_turns.shape[1] == 0:
             return None
@@ -2395,43 +2471,18 @@ def _distribution_convergence_checks(
     magnitudes: np.ndarray,
     counts: np.ndarray,
     *,
-    half_lookup_magnitudes: np.ndarray | None,
     half_sample_magnitudes: np.ndarray | None,
-    nangles: int,
-    lookup_limited: bool,
     exact_sets: int | None = None,
 ) -> tuple[DistributionConvergenceCheck, ...]:
-    """Check a p(|B|) distribution against half the lookup angles, half the samples and its bin filling.
+    """Check a p(|B|) distribution against half the samples and its bin filling.
 
-    ``half_lookup_magnitudes`` is ``None`` for a single phase or an odd lookup
-    count, which has no uniform half-resolution lookup. ``lookup_limited`` marks a grid whose axes already use every lookup angle, so
-    more samples need more lookup angles. ``exact_sets`` is the number of phase sets of a
-    distribution that takes each of them once, which no further samples change: its histogram
-    check passes and says it is exact.
+    ``exact_sets`` is the number of phase sets of a distribution that takes each of
+    them once, which no further samples change: its histogram check passes and says
+    it is exact.
     """
 
     checks: list[DistributionConvergenceCheck] = []
     tolerance_percent = 100.0 * CONVERGENCE_TOLERANCE
-    more_samples = "more lookup angles per q" if lookup_limited else "more distribution samples"
-    if half_lookup_magnitudes is not None:
-        distance = _cdf_distance(magnitudes, half_lookup_magnitudes)
-        converged = distance <= CONVERGENCE_TOLERANCE
-        checks.append(
-            DistributionConvergenceCheck(
-                setting="nangles",
-                label="Lookup angles per q",
-                converged=converged,
-                metric=distance,
-                message=(
-                    f"Halving the lookup angles to {nangles // 2} shifts the |B| distribution by {100.0 * distance:.2g}%"
-                    + (
-                        "."
-                        if converged
-                        else f" (more than {tolerance_percent:g}%); double Lookup angles per q."
-                    )
-                ),
-            )
-        )
     if half_sample_magnitudes is not None:
         distance = _cdf_distance(magnitudes, half_sample_magnitudes)
         converged = distance <= CONVERGENCE_TOLERANCE
@@ -2444,11 +2495,7 @@ def _distribution_convergence_checks(
                 message=(
                     f"Halving the samples to {int(half_sample_magnitudes.size)} shifts the |B| distribution "
                     f"by {100.0 * distance:.2g}%"
-                    + (
-                        "."
-                        if converged
-                        else f" (more than {tolerance_percent:g}%); use {more_samples}."
-                    )
+                    + ("." if converged else f" (more than {tolerance_percent:g}%).")
                 ),
             )
         )
@@ -2474,11 +2521,7 @@ def _distribution_convergence_checks(
             metric=per_bin,
             message=(
                 f"{per_bin:.0f} samples per occupied histogram bin"
-                + (
-                    "."
-                    if converged
-                    else f" (fewer than {MIN_SAMPLES_PER_OCCUPIED_BIN:g}); use fewer histogram bins or {more_samples}."
-                )
+                + ("." if converged else f" (fewer than {MIN_SAMPLES_PER_OCCUPIED_BIN:g}).")
             ),
         )
     )
@@ -2511,6 +2554,7 @@ class _PhaseBasis:
     basis_rlu: np.ndarray
     coefficients: list[tuple[float, ...]]
     listed: tuple[int, ...]
+    listed_max_period: int = MAX_LISTED_TRANSLATION_PERIOD
 
 
 def _active_phase_basis_and_coefficients(
@@ -2522,10 +2566,14 @@ def _active_phase_basis_and_coefficients(
     """Build the independent physical phase basis used to combine lookup tables.
 
     A short-period component that is a whole multiple of the basis, such as a 1/12 harmonic
-    of a 1/24 helix, keeps that multiple of the phase, as its translations do. Any other
-    ``q != 0`` component of period up to ``max_period`` is listed (:class:`_PhaseBasis`).
-    Vectors differing by a reciprocal lattice vector share a phase; a vector equivalent
-    to the negative of a basis vector takes the opposite phase, including q and 1 - q.
+    of a 1/24 helix, keeps that multiple of the phase, as its translations do. When a
+    half-turn harmonic (``2 q`` integral, such as ``1/2 = 12 * (1/24)``) is locked to a
+    rational basis vector, sweeping a continuous phase would visit unphysical quarter-turn
+    phases, so those locked rational axes and the components spanning them move into exact
+    discrete translation sampling (:attr:`_PhaseBasis.listed`). Any other ``q != 0``
+    component of period up to ``max_period`` is listed. Vectors differing by a reciprocal
+    lattice vector share a phase; a vector equivalent to the negative of a basis vector
+    takes the opposite phase, including q and 1 - q.
     """
 
     q_vectors: list[np.ndarray] = []
@@ -2568,7 +2616,78 @@ def _active_phase_basis_and_coefficients(
                 "could not express component q vector in the sampled phase basis"
             )
         coeffs.append(tuple(float(value) for value in solved))
-    return _PhaseBasis(basis_rlu=basis, coefficients=coeffs, listed=tuple(listed))
+
+    listed_max_period = int(max_period)
+    if basis.shape[0] > 0:
+        listed_set = set(listed)
+        locked_axes: set[int] = set()
+        for index, model_data in enumerate(models):
+            if index in listed_set:
+                continue
+            q_rlu = np.asarray(model_data.k_rlu, dtype=float).reshape(3)
+            if _is_uniform_wavevector(q_rlu) or not _is_uniform_wavevector(2.0 * q_rlu):
+                continue
+            for axis, value in enumerate(coeffs[index]):
+                if abs(float(value)) > 1e-9:
+                    locked_axes.add(axis)
+        if locked_axes:
+            locked_limit = max(int(max_period), _MAX_RATIONAL_LOCKED_PERIOD)
+            move_components: list[int] = []
+            needed_period = int(max_period)
+            can_lock = True
+            for axis in locked_axes:
+                rat = _rational_propagation_vector(
+                    basis[axis], tolerance=tolerance, max_period=locked_limit
+                )
+                if rat is None:
+                    can_lock = False
+                    break
+                needed_period = max(needed_period, int(math.lcm(*(int(d) for d in rat[1]))))
+            if can_lock:
+                for index, model_data in enumerate(models):
+                    if index in listed_set:
+                        continue
+                    row = coeffs[index]
+                    if not any(abs(float(row[axis])) > 1e-9 for axis in locked_axes):
+                        continue
+                    if any(
+                        abs(float(row[axis])) > 1e-9
+                        for axis in range(basis.shape[0])
+                        if axis not in locked_axes
+                    ):
+                        can_lock = False
+                        break
+                    rat = _rational_propagation_vector(
+                        np.asarray(model_data.k_rlu, dtype=float).reshape(3),
+                        tolerance=tolerance,
+                        max_period=locked_limit,
+                    )
+                    if rat is None:
+                        can_lock = False
+                        break
+                    needed_period = max(needed_period, int(math.lcm(*(int(d) for d in rat[1]))))
+                    move_components.append(index)
+            if can_lock and move_components:
+                keep_axes = [axis for axis in range(basis.shape[0]) if axis not in locked_axes]
+                basis = basis[keep_axes] if keep_axes else np.zeros((0, 3), dtype=float)
+                move_set = set(move_components)
+                listed = sorted(listed_set | move_set)
+                listed_set = set(listed)
+                zero_kept = tuple(0.0 for _ in keep_axes)
+                coeffs = [
+                    zero_kept
+                    if index in listed_set
+                    else tuple(float(row[axis]) for axis in keep_axes)
+                    for index, row in enumerate(coeffs)
+                ]
+                listed_max_period = needed_period
+
+    return _PhaseBasis(
+        basis_rlu=basis,
+        coefficients=coeffs,
+        listed=tuple(listed),
+        listed_max_period=listed_max_period,
+    )
 
 
 def _reciprocal_phase_representatives(
@@ -2657,47 +2776,6 @@ def _active_component_q_indices(
     return tuple(sorted(active))
 
 
-def _build_phase_samples_turns(
-    *,
-    n_dim: int,
-    nangles: int,
-    phase_sample_count: int,
-    sampling: str,
-    random_seed: int | None,
-    max_grid_samples: int,
-) -> np.ndarray:
-    n_dim = int(n_dim)
-    if n_dim == 0:
-        return np.zeros((1, 0), dtype=float)
-    if int(nangles) < 1:
-        raise MagneticFieldError("nangles must be positive")
-    if int(phase_sample_count) < 1:
-        raise MagneticFieldError("phase_sample_count must be positive")
-
-    mode = _resolved_phase_sampling(
-        n_dim=n_dim,
-        nangles=int(nangles),
-        phase_sample_count=int(phase_sample_count),
-        sampling=sampling,
-        max_grid_samples=int(max_grid_samples),
-    )
-
-    if mode == "grid":
-        axis_count = _grid_axis_count(
-            n_dim=n_dim,
-            nangles=int(nangles),
-            phase_sample_count=int(phase_sample_count),
-        )
-        sample_count = axis_count**n_dim
-        if sample_count > int(max_grid_samples):
-            raise MagneticFieldError(
-                "requested grid phase sampling is too large; reduce incommensurate samples "
-                "or use Monte Carlo sampling"
-            )
-        return _phase_grid(axis_count, n_dim)
-    return _monte_carlo_phases(random_seed, int(phase_sample_count), n_dim)
-
-
 @dataclass(frozen=True, slots=True)
 class _PhaseSamples:
     """The phases a distribution is evaluated at, one row per sample.
@@ -2712,103 +2790,143 @@ class _PhaseSamples:
     listed_turns: np.ndarray
     sampling: str
     listed_set_count: int
-    lookup_limited: bool
+
+
+def _even_axis_count(value: int) -> int:
+    """Round ``value >= 2`` down to an even integer so grid halving stays exact."""
+
+    count = max(1, int(value))
+    return count - (count % 2) if count > 2 else count
+
+
+def _grid_resolves_harmonics(
+    axis_count: int, component_phase_coefficients: np.ndarray | None
+) -> bool:
+    """Return whether a uniform grid of ``axis_count`` per axis resolves every harmonic cleanly.
+
+    A harmonic with phase multiplier ``m`` along an axis needs at least
+    :data:`_MIN_GRID_STEPS_PER_HARMONIC_CYCLE` steps per cycle on the full grid
+    (at least 8 per cycle on the half-resolution grid), avoiding aliasing such
+    as a ``512*q1`` component landing on integer turns at every point of a
+    ``512 x 512`` grid.
+    """
+
+    if component_phase_coefficients is None or component_phase_coefficients.size == 0:
+        return True
+    max_multiplier = float(np.max(np.abs(component_phase_coefficients)))
+    if max_multiplier <= 1e-12:
+        return True
+    return float(axis_count) >= _MIN_GRID_STEPS_PER_HARMONIC_CYCLE * max_multiplier
 
 
 def _sample_phases(
     *,
     n_dim: int,
     listed_rationals: Sequence[tuple[np.ndarray, np.ndarray]],
-    nangles: int,
-    phase_sample_count: int,
-    sampling: str,
     random_seed: int,
-    max_grid_samples: int,
+    component_phase_coefficients: np.ndarray | None = None,
 ) -> _PhaseSamples:
-    """Sample the continuous phases and, beside them, the listed components' phase sets.
+    """Choose deterministic dimension-matched phase samples and pair any listed phase sets.
 
-    A grid pairs every listed phase set with each continuous point, within the same budget of
-    samples, so it has fewer points per continuous axis. The sets are enumerated for a grid;
-    more of them than ``max_grid_samples`` turns ``auto`` into Monte Carlo, which draws a
-    lattice translation for each sample instead.
+    - 0D continuous without listed phases: 1 point (``grid``).
+    - 0D continuous with listed phases: exact listed sets (``grid``) up to ``MAX_GRID_SAMPLES``,
+      otherwise ``PHASE_SOBOL_SAMPLES`` seeded uniform lattice translations (``montecarlo``).
+    - 1D continuous: ``2^15`` uniform grid (or largest even grid paired with listed sets within
+      ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when harmonics would alias on the grid or
+      there are too many listed sets).
+    - 2D continuous: ``512^2`` uniform grid (or largest even 2D grid paired with listed sets
+      within ``MAX_GRID_SAMPLES``; falls back to ``sobol`` when harmonics would alias on the grid
+      or there are too many listed sets).
+    - >=3D continuous: ``2^18`` scrambled Sobol sequence (``sobol``), paired with seeded uniform
+      lattice translations when listed components are present.
     """
 
-    requested = _resolved_phase_sampling(
-        n_dim=n_dim,
-        nangles=nangles,
-        phase_sample_count=phase_sample_count,
-        sampling=sampling,
-        max_grid_samples=max_grid_samples,
-    )
+    n_dim = int(n_dim)
     if not listed_rationals:
-        phases = _build_phase_samples_turns(
-            n_dim=n_dim,
-            nangles=nangles,
-            phase_sample_count=phase_sample_count,
-            sampling=sampling,
-            random_seed=None if requested == "grid" else random_seed,
-            max_grid_samples=max_grid_samples,
-        )
+        if n_dim == 0:
+            return _PhaseSamples(
+                continuous_turns=np.zeros((1, 0), dtype=float),
+                listed_turns=np.zeros((1, 0), dtype=float),
+                sampling="grid",
+                listed_set_count=1,
+            )
+        if n_dim == 1 and _grid_resolves_harmonics(
+            PHASE_GRID_1D_SAMPLES, component_phase_coefficients
+        ):
+            phases = _phase_grid(PHASE_GRID_1D_SAMPLES, 1)
+            return _PhaseSamples(
+                continuous_turns=phases,
+                listed_turns=np.zeros((phases.shape[0], 0), dtype=float),
+                sampling="grid",
+                listed_set_count=1,
+            )
+        if n_dim == 2 and _grid_resolves_harmonics(
+            PHASE_GRID_2D_AXIS, component_phase_coefficients
+        ):
+            phases = _phase_grid(PHASE_GRID_2D_AXIS, 2)
+            return _PhaseSamples(
+                continuous_turns=phases,
+                listed_turns=np.zeros((phases.shape[0], 0), dtype=float),
+                sampling="grid",
+                listed_set_count=1,
+            )
+        phases = _sobol_phases(random_seed, PHASE_SOBOL_SAMPLES, n_dim)
         return _PhaseSamples(
             continuous_turns=phases,
             listed_turns=np.zeros((phases.shape[0], 0), dtype=float),
-            sampling=requested,
+            sampling="sobol",
             listed_set_count=1,
-            lookup_limited=_grid_reaches_lookup(requested, n_dim, nangles, phase_sample_count),
         )
-    sets = _listed_phase_sets(listed_rationals, limit=max(int(max_grid_samples), 1))
-    if sets is None:
-        if requested == "grid" and str(sampling).strip().lower() == "grid":
-            raise MagneticFieldError(
-                f"these wavevectors give more than {int(max_grid_samples)} phase sets, too many "
-                "for a grid; use Monte Carlo sampling"
+
+    if n_dim == 0:
+        sets = _listed_phase_sets(listed_rationals, limit=MAX_GRID_SAMPLES)
+        if sets is not None:
+            continuous, listed = _grid_with_listed_sets(np.zeros((1, 0), dtype=float), sets)
+            return _PhaseSamples(
+                continuous_turns=continuous,
+                listed_turns=listed,
+                sampling="grid",
+                listed_set_count=len(sets),
             )
-        mode = "montecarlo"
-    else:
-        mode = _resolved_phase_sampling(
-            n_dim=n_dim,
-            nangles=nangles,
-            phase_sample_count=max(1, int(phase_sample_count) // len(sets)),
-            sampling=sampling,
-            max_grid_samples=max(1, int(max_grid_samples) // len(sets)),
+        continuous, listed = _monte_carlo_phase_samples(
+            random_seed, PHASE_SOBOL_SAMPLES, 0, listed_rationals
         )
-    if mode == "grid" and sets is not None:
-        budget = max(1, int(phase_sample_count) // len(sets))
-        continuous = _build_phase_samples_turns(
-            n_dim=n_dim,
-            nangles=nangles,
-            phase_sample_count=budget,
-            sampling="grid",
-            random_seed=None,
-            max_grid_samples=max(1, int(max_grid_samples) // len(sets)),
-        )
-        continuous, listed = _grid_with_listed_sets(continuous, sets)
         return _PhaseSamples(
             continuous_turns=continuous,
             listed_turns=listed,
-            sampling="grid",
-            listed_set_count=len(sets),
-            lookup_limited=_grid_reaches_lookup("grid", n_dim, nangles, budget),
+            sampling="montecarlo",
+            listed_set_count=1,
         )
-    continuous, listed = _monte_carlo_phase_samples(
-        random_seed, int(phase_sample_count), n_dim, listed_rationals
+
+    if n_dim in (1, 2):
+        max_sets = MAX_GRID_SAMPLES // (2**n_dim)
+        sets = _listed_phase_sets(listed_rationals, limit=max_sets)
+        if sets is not None:
+            if n_dim == 1:
+                axis_count = _even_axis_count(
+                    min(PHASE_GRID_1D_SAMPLES, MAX_GRID_SAMPLES // len(sets))
+                )
+            else:
+                axis_count = _even_axis_count(
+                    min(PHASE_GRID_2D_AXIS, math.isqrt(MAX_GRID_SAMPLES // len(sets)))
+                )
+            if _grid_resolves_harmonics(axis_count, component_phase_coefficients):
+                continuous, listed = _grid_with_listed_sets(_phase_grid(axis_count, n_dim), sets)
+                return _PhaseSamples(
+                    continuous_turns=continuous,
+                    listed_turns=listed,
+                    sampling="grid",
+                    listed_set_count=len(sets),
+                )
+
+    continuous, listed = _sobol_phase_samples(
+        random_seed, PHASE_SOBOL_SAMPLES, n_dim, listed_rationals
     )
     return _PhaseSamples(
         continuous_turns=continuous,
         listed_turns=listed,
-        sampling="montecarlo",
+        sampling="sobol",
         listed_set_count=1,
-        lookup_limited=False,
-    )
-
-
-def _grid_reaches_lookup(sampling: str, n_dim: int, nangles: int, budget: int) -> bool:
-    """Return whether a grid's continuous axes already use every lookup angle."""
-
-    return (
-        sampling == "grid"
-        and n_dim > 0
-        and _grid_axis_count(n_dim=n_dim, nangles=nangles, phase_sample_count=budget) == nangles
     )
 
 
@@ -2846,26 +2964,15 @@ def _grid_with_listed_sets(
     )
 
 
-def _monte_carlo_phase_samples(
+def _seeded_listed_phases(
     seed: int,
     sample_count: int,
-    n_dim: int,
     rationals: Sequence[tuple[np.ndarray, np.ndarray]],
-) -> tuple[np.ndarray, np.ndarray]:
-    """Draw the continuous phases and, per sample, a lattice translation for the listed ones.
+) -> np.ndarray:
+    """Draw uniform lattice translations for ``rationals`` from stream ``(seed, 1)``."""
 
-    The translations are uniform over one period along each axis, so every listed phase set is
-    drawn equally often. They come from their own stream of ``seed``, which leaves the
-    continuous phases what the same seed gives without listed components.
-    """
-
-    continuous = (
-        _monte_carlo_phases(seed, sample_count, n_dim)
-        if n_dim
-        else np.zeros((sample_count, 0), dtype=float)
-    )
     if not rationals:
-        return continuous, np.zeros((sample_count, 0), dtype=float)
+        return np.zeros((sample_count, 0), dtype=float)
     periods = [
         math.lcm(*(int(denominators[axis]) for _numerators, denominators in rationals))
         for axis in range(3)
@@ -2880,7 +2987,51 @@ def _monte_carlo_phase_samples(
             dtype=np.int64,
         )
         columns.append(np.mod(translations @ weights, common) / float(common))
-    return continuous, np.stack(columns, axis=1)
+    return np.stack(columns, axis=1)
+
+
+def _sobol_phases(seed: int, sample_count: int, n_dim: int) -> np.ndarray:
+    """Return ``sample_count`` deterministic scrambled Sobol points in ``[0, 1)^n_dim``."""
+
+    count = int(sample_count)
+    if count <= 0:
+        raise MagneticFieldError("phase_sample_count must be positive")
+    if n_dim == 0:
+        return np.zeros((count, 0), dtype=float)
+    sampler = qmc.Sobol(d=int(n_dim), scramble=True, rng=int(seed))
+    if (count & (count - 1)) == 0:
+        return sampler.random_base2(m=count.bit_length() - 1)
+    return sampler.random(n=count)
+
+
+def _sobol_phase_samples(
+    seed: int,
+    sample_count: int,
+    n_dim: int,
+    rationals: Sequence[tuple[np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return scrambled Sobol continuous phases paired with seeded listed translations."""
+
+    continuous = _sobol_phases(seed, sample_count, n_dim)
+    listed = _seeded_listed_phases(seed, sample_count, rationals)
+    return continuous, listed
+
+
+def _monte_carlo_phase_samples(
+    seed: int,
+    sample_count: int,
+    n_dim: int,
+    rationals: Sequence[tuple[np.ndarray, np.ndarray]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Draw pseudo-random continuous phases and uniform lattice translations for listed ones."""
+
+    continuous = (
+        _monte_carlo_phases(seed, sample_count, n_dim)
+        if n_dim
+        else np.zeros((sample_count, 0), dtype=float)
+    )
+    listed = _seeded_listed_phases(seed, sample_count, rationals)
+    return continuous, listed
 
 
 def _phase_grid(axis_count: int, n_dim: int) -> np.ndarray:
@@ -2892,119 +3043,11 @@ def _phase_grid(axis_count: int, n_dim: int) -> np.ndarray:
 
 
 def _monte_carlo_phases(seed: int | None, sample_count: int, n_dim: int) -> np.ndarray:
+    count = int(sample_count)
+    if count <= 0:
+        raise MagneticFieldError("phase_sample_count must be positive")
     rng = np.random.default_rng(seed=seed)
-    return rng.random((int(sample_count), n_dim), dtype=float)
-
-
-def _resolved_phase_sampling(
-    *,
-    n_dim: int,
-    nangles: int,
-    phase_sample_count: int,
-    sampling: str,
-    max_grid_samples: int,
-) -> str:
-    """Return ``grid`` or ``montecarlo``: the method a requested sampling mode runs as."""
-
-    mode = str(sampling).strip().lower()
-    if mode not in {"auto", "grid", "montecarlo", "monte_carlo", "random"}:
-        raise MagneticFieldError("phase_sampling must be one of 'auto', 'grid', or 'montecarlo'")
-    if mode in {"monte_carlo", "random"}:
-        return "montecarlo"
-    if mode != "auto":
-        return mode
-    if int(n_dim) == 0:
-        return "grid"
-    grid_axis_count = _grid_axis_count(
-        n_dim=int(n_dim),
-        nangles=int(nangles),
-        phase_sample_count=int(phase_sample_count),
-    )
-    grid_count = grid_axis_count ** int(n_dim)
-    return "grid" if int(n_dim) <= 2 and grid_count <= int(max_grid_samples) else "montecarlo"
-
-
-def _grid_axis_count(*, n_dim: int, nangles: int, phase_sample_count: int) -> int:
-    target = max(1, int(phase_sample_count))
-    axis_count = int(np.floor(target ** (1.0 / float(n_dim))))
-    return max(1, min(int(nangles), axis_count))
-
-
-def _combine_component_samples(
-    component_fields: Sequence[np.ndarray],
-    component_q_coeffs: Sequence[Sequence[float]],
-    phase_samples_turns: np.ndarray,
-    *,
-    nangles: int,
-    stride: int = 1,
-) -> np.ndarray:
-    """Sum component lookup fields at each sampled phase point.
-
-    ``stride`` keeps every ``stride``-th lookup row, which evaluates the
-    distribution at ``nangles / stride`` lookup angles without new backend calls;
-    it must divide ``nangles`` so the kept rows stay uniformly spaced.
-    """
-
-    indices = _component_lookup_indices(
-        component_q_coeffs, phase_samples_turns, nangles=nangles, stride=stride
-    )
-    return _sum_component_lookups(component_fields, indices, stride=stride)
-
-
-def _component_lookup_indices(
-    component_q_coeffs: Sequence[Sequence[float]],
-    phase_samples_turns: np.ndarray,
-    *,
-    nangles: int,
-    stride: int = 1,
-) -> list[np.ndarray]:
-    """Return, per component, the lookup row each phase sample reads.
-
-    The rows index a lookup table of ``nangles`` angles thinned to every
-    ``stride``-th row; ``stride`` must divide ``nangles``.
-    """
-
-    if int(stride) < 1 or int(nangles) % int(stride) != 0:
-        raise MagneticFieldError("lookup stride must divide the number of lookup angles")
-    phases = np.asarray(phase_samples_turns, dtype=float)
-    if phases.ndim != 2:
-        raise MagneticFieldError("phase_samples_turns must have shape (n, n_phase_dimensions)")
-    rows = int(nangles) // int(stride)
-    indices: list[np.ndarray] = []
-    for q_coeff in component_q_coeffs:
-        coeff = np.asarray(q_coeff, dtype=float)
-        if coeff.shape != (phases.shape[1],):
-            raise MagneticFieldError(
-                "component phase coefficient length does not match sampled phase dimensions"
-            )
-        phase_turns = np.mod(phases @ coeff, 1.0)
-        indices.append(np.rint(phase_turns * float(rows)).astype(int) % rows)
-    return indices
-
-
-def _sum_component_lookups(
-    component_fields: Sequence[np.ndarray],
-    indices: Sequence[np.ndarray],
-    *,
-    stride: int = 1,
-    sample_count: int | None = None,
-) -> np.ndarray:
-    """Sum each component's lookup field at the rows :func:`_component_lookup_indices` chose.
-
-    ``sample_count`` sizes the sum when there are no lookup components at all.
-    """
-
-    if sample_count is None:
-        sample_count = indices[0].shape[0] if indices else 0
-    combined = np.zeros((sample_count, 3), dtype=float)
-    for fields, rows in zip(component_fields, indices, strict=True):
-        lookup = np.asarray(fields, dtype=float)
-        if lookup.ndim != 2 or lookup.shape[1] != 3:
-            raise MagneticFieldError(
-                f"component field lookup must have shape (nangles, 3), got {lookup.shape}"
-            )
-        combined += lookup[:: int(stride)][rows]
-    return combined
+    return rng.random((count, n_dim), dtype=float)
 
 
 def field_magnitude_histogram(
@@ -3057,8 +3100,14 @@ def field_magnitude_histogram(
     return centres, counts
 
 
-def _contact_calculation_parameters(options: MagneticFieldOptions) -> dict[str, object]:
+def _contact_calculation_parameters(
+    options: MagneticFieldOptions,
+    radius: float,
+    cells: tuple[int, int, int],
+) -> dict[str, object]:
     return {
+        "radius_ang": float(radius),
+        "cells": list(cells),
         "contact_coupling": (
             None if options.contact_coupling is None else float(options.contact_coupling)
         ),
@@ -3068,11 +3117,17 @@ def _contact_calculation_parameters(options: MagneticFieldOptions) -> dict[str, 
 
 
 def _distribution_calculation_parameters(
-    options: MagneticFieldOptions, radius: float
+    options: MagneticFieldOptions,
+    radius: float,
+    cells: tuple[int, int, int],
+    *,
+    sample_count: int,
+    phase_sampling: str,
+    histogram_bins: int,
 ) -> dict[str, object]:
     return {
-        "supercell": list(options.supercell),
-        "radius": float(radius),
+        "radius_ang": float(radius),
+        "cells": list(cells),
         "include_lorentz": bool(options.include_lorentz),
         "demag_shape": options.demag_shape,
         "plate_normal_axis": options.plate_normal_axis,
@@ -3092,12 +3147,9 @@ def _distribution_calculation_parameters(
         "equivalent_tolerance": float(options.equivalent_tolerance),
         "commensurate_tolerance": float(options.commensurate_tolerance),
         "commensurate_max_period": int(options.commensurate_max_period),
-        "nangles": int(options.nangles),
-        "phase_sample_count": int(options.phase_sample_count),
-        "phase_sampling": str(options.phase_sampling),
-        "random_seed": options.random_seed,
-        "max_grid_samples": int(options.max_grid_samples),
-        "histogram_bins": int(options.histogram_bins),
+        "phase_sample_count": int(sample_count),
+        "phase_sampling": str(phase_sampling),
+        "histogram_bins": int(histogram_bins),
     }
 
 
@@ -3377,35 +3429,11 @@ def _field_vector(local_field: object, primary: str, fallback: str) -> np.ndarra
     if value is None:
         return np.zeros(3, dtype=float)
     arr = np.asarray(value, dtype=float)
-    if arr.ndim == 2:
-        arr = arr[0]
-    return arr.reshape(3)
-
-
-def _field_array(local_field: object, primary: str, fallback: str, *, nangles: int) -> np.ndarray:
-    value = getattr(local_field, primary, None)
-    if value is None:
-        value = getattr(local_field, fallback, None)
-    if value is None:
-        return np.zeros((nangles, 3), dtype=float)
-    arr = np.asarray(value, dtype=float)
     if arr.shape == (3,):
-        return np.repeat(arr[np.newaxis, :], nangles, axis=0)
-    if arr.ndim == 2 and arr.shape[1] == 3:
-        if arr.shape[0] == nangles:
-            return arr
-        if arr.shape[0] == 1:
-            return np.repeat(arr, nangles, axis=0)
+        return arr.astype(float, copy=False)
+    if arr.shape == (1, 3):
+        return arr[0].astype(float, copy=False)
     raise MagneticFieldError(f"muesr returned unexpected field shape {arr.shape}")
-
-
-def _fraction_text(value: float, denominator: int) -> str:
-    numerator = int(round(float(value) * int(denominator)))
-    if numerator == 0:
-        return "0"
-    if int(denominator) == 1:
-        return str(numerator)
-    return f"{numerator}/{int(denominator)}"
 
 
 def _muon_home_cell_position(position: Sequence[float]) -> np.ndarray:
