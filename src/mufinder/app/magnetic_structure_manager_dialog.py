@@ -289,7 +289,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             return
         focused = self.focusWidget()
         if isinstance(focused, QPushButton) and focused.isEnabled():
-            focused.animateClick()
+            focused.click()
             event.accept()
             return
         for button in (
@@ -299,7 +299,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             self._close_button,
         ):
             if button.isDefault() and button.isVisible() and button.isEnabled():
-                button.animateClick()
+                button.click()
                 event.accept()
                 return
         event.accept()
@@ -422,8 +422,13 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._refresh_action_state()
 
     def _clear_table_selection(self) -> None:
-        self._asset_table.clearSelection()
-        self._asset_table.setCurrentItem(None)
+        was_updating = self._updating_table
+        self._updating_table = True
+        try:
+            self._asset_table.clearSelection()
+            self._asset_table.setCurrentItem(None)
+        finally:
+            self._updating_table = was_updating
 
     def _restore_table_selection(self, asset_id: UUID | None) -> None:
         self._updating_table = True
@@ -508,10 +513,11 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if not self._confirm_discard_unsaved_changes():
             self._restore_table_selection(self._current_asset_id)
             return
-        self._current_asset_id = asset_id
         if asset_id is None:
-            self._refresh_action_state()
+            self._load_new_draft()
+            self._status_label.setText("")
             return
+        self._current_asset_id = asset_id
         entry = self._document.magnetic_structures.get(asset_id)
         if entry is None:
             self._refresh_action_state()
@@ -627,6 +633,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         )
 
     def _save_current(self) -> SavedMagneticStructure | None:
+        if self._closing or self.viewers_shut_down():
+            return None
         if self._host_structure is None or self._current_asset_id is None:
             return None
         entry = self._document.magnetic_structures.get(self._current_asset_id)
@@ -687,7 +695,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         return saved
 
     def _save_as_asset(self) -> SavedMagneticStructure | None:
-        if self._host_structure is None:
+        if self._closing or self.viewers_shut_down() or self._host_structure is None:
             return None
         label = self._name_edit.text().strip()
         try:
@@ -797,7 +805,12 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             self._status_label.setText(f"Deleted '{removed.name}'")
 
     def _use_selected(self) -> None:
-        if not self._use_button.isEnabled() or self._current_asset_id is None:
+        if (
+            self._closing
+            or self.viewers_shut_down()
+            or not self._use_button.isEnabled()
+            or self._current_asset_id is None
+        ):
             return
         self._selected_magnetic_structure_id = self._current_asset_id
         self.accept()

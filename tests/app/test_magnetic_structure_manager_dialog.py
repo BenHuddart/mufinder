@@ -27,18 +27,11 @@ from mufinder.services.magnetic_structures import (
 )
 from mufinder.services.project_service import ProjectService
 from tests.support.field_results import field_result
-from tests.support.magnetic_field_sites import feo_host_structure
-from tests.support.magnetic_fields import collinear_waves_model
-from tests.support.structures import si_pair_host
+from tests.support.magnetic_fields import collinear_waves_model, feo_host_project
 
 
 def _make_project(tmp_path, *, with_spins: bool = True):
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "mag_manager.mufinder", "MagManager")
-    host = feo_host_structure() if with_spins else si_pair_host(label="Si")
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    return service, doc, host
+    return feo_host_project(tmp_path, "MagManager", with_spins=with_spins)
 
 
 def _simple_model(moment: float = 2.0) -> MagneticStructureModel:
@@ -305,6 +298,32 @@ def test_manager_protects_unsaved_edits_before_leaving_draft(qapp, tmp_path, mon
         dialog._asset_table.selectRow(1)
         assert dialog.current_structure_id() == second.id
         assert dialog._name_edit.text() == "Beta"
+
+        # Clicking New on a dirty saved asset prompts ONCE (not twice).
+        prompts.clear()
+        dialog._name_edit.setText("Beta dirty")
+        dialog._new_button.click()
+        assert len(prompts) == 1
+        assert dialog.current_structure_id() is None
+        assert not dialog._has_unsaved_changes()
+
+        # User deselection (Ctrl-click) on a dirty saved asset prompts once:
+        # declining restores selection, confirming transitions to a fresh draft.
+        dialog._asset_table.selectRow(0)
+        assert dialog.current_structure_id() == first.id
+        dialog._name_edit.setText("Alpha dirty")
+        prompts.clear()
+        answer[0] = False
+        dialog._asset_table.selectionModel().clearSelection()
+        assert len(prompts) == 1
+        assert dialog.current_structure_id() == first.id
+        assert dialog._name_edit.text() == "Alpha dirty"
+
+        answer[0] = True
+        dialog._asset_table.selectionModel().clearSelection()
+        assert len(prompts) == 2
+        assert dialog.current_structure_id() is None
+        assert not dialog._has_unsaved_changes()
     finally:
         answer[0] = True
         dialog.close()
@@ -503,7 +522,7 @@ def test_manager_shuts_viewer_down_once_however_closed(qapp, tmp_path, monkeypat
     assert shutdowns == [1]
 
 
-def test_manager_return_key_presses_safe_default_and_clicks_focused_button_once(
+def test_manager_return_key_presses_safe_default_synchronously_and_clicks_focused_button_once(
     qapp, tmp_path
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
@@ -511,12 +530,11 @@ def test_manager_return_key_presses_safe_default_and_clicks_focused_button_once(
     dialog.show()
     qapp.processEvents()
     try:
-        # Editing name makes Save as the default button; Return saves rather than clicking New.
+        # Editing name makes Save as the default button; Return executes synchronously.
         dialog._name_edit.setText("Typed name")
         assert dialog._save_as_button.isDefault()
         dialog._name_edit.setFocus()
         QTest.keyClick(dialog._name_edit, Qt.Key.Key_Return)
-        QTest.qWait(150)
         assert dialog._asset_table.rowCount() == 1
         assert dialog._asset_table.item(0, dialog._NAME_COLUMN).text() == "Typed name"
 
@@ -532,7 +550,15 @@ def test_manager_return_key_presses_safe_default_and_clicks_focused_button_once(
                 autorep=auto_repeat,
             )
             QApplication.sendEvent(dialog._save_as_button, event)
-        QTest.qWait(150)
         assert dialog._asset_table.rowCount() == 2
+
+        # Pressing Return on a focused button (Duplicate) executes synchronously; a subsequent
+        # Escape after dismissal never runs a deferred queued click.
+        dialog._new_asset()
+        dialog._name_edit.setText("Discarded")
+        dialog._close_button.setFocus()
+        QTest.keyClick(dialog._close_button, Qt.Key.Key_Return)
+        assert len(doc.magnetic_structures) == 2
     finally:
+        dialog._discard_confirmed = True
         dialog.close()

@@ -386,15 +386,9 @@ def _structure_builder(ctx):
 def _magnetic_structure_manager(ctx):
     from mufinder.app.magnetic_structure_manager_dialog import MagneticStructureManagerDialog
     from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.project_service import ProjectService
-    from tests.support.magnetic_field_sites import feo_host_structure
-    from tests.support.magnetic_fields import two_row_helix_model
+    from tests.support.magnetic_fields import feo_host_project, two_row_helix_model
 
-    service = ProjectService()
-    doc = service.create_project(ctx.tmp / "mag_manager_kb.mufinder", "MagManagerKB")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    _service, doc, host = feo_host_project(ctx.tmp, "MagManagerKB")
     create_magnetic_structure(doc, name="Helix", model=two_row_helix_model())
     return MagneticStructureManagerDialog(document=doc, source_structure=host, select_mode=True)
 
@@ -404,18 +398,12 @@ def _sample_editor(ctx):
     from mufinder.app.sample_editor_dialog import SampleEditorDialog
     from mufinder.science.demagnetization import DemagnetizingSample
     from mufinder.services.magnetic_samples import create_sample
-    from mufinder.services.project_service import ProjectService
-    from tests.support.magnetic_field_sites import feo_host_structure
-    from tests.support.magnetic_fields import fake_sample_preview_canvas_class
+    from tests.support.magnetic_fields import fake_sample_preview_canvas_class, feo_host_project
 
     ctx.monkeypatch.setattr(
         demag_mod, "_DemagnetizingPyVistaCanvas", fake_sample_preview_canvas_class()
     )
-    service = ProjectService()
-    doc = service.create_project(ctx.tmp / "sample_editor_kb.mufinder", "SampleEditorKB")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    _service, doc, host = feo_host_project(ctx.tmp, "SampleEditorKB")
     create_sample(
         doc,
         name="Ellipsoid",

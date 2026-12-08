@@ -251,18 +251,16 @@ def test_magnetic_structure_manager_and_sample_editor_name_every_control(
     from mufinder.science.demagnetization import DemagnetizingSample
     from mufinder.services.magnetic_samples import create_sample
     from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.project_service import ProjectService
-    from tests.support.magnetic_field_sites import feo_host_structure
-    from tests.support.magnetic_fields import fake_sample_preview_canvas_class, two_row_helix_model
+    from tests.support.magnetic_fields import (
+        fake_sample_preview_canvas_class,
+        feo_host_project,
+        two_row_helix_model,
+    )
 
     monkeypatch.setattr(
         demag_mod, "_DemagnetizingPyVistaCanvas", fake_sample_preview_canvas_class()
     )
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "assets_a11y.mufinder", "AssetsA11y")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
+    _service, doc, host = feo_host_project(tmp_path, "AssetsA11y")
     create_magnetic_structure(doc, name="Helix", model=two_row_helix_model())
     create_sample(
         doc,

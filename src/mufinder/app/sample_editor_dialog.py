@@ -201,6 +201,12 @@ class SampleEditorDialog(StructureViewerDialog):
         self._draft_sample_payload = canonical_sample_payload(DemagnetizingSample(shape="sphere"))
         self._loaded_entry_sample: dict[str, object] | None = None
         self._geometry_dirty = False
+        self._loaded_semi_axes: tuple[float, float, float] | None = None
+        self._loaded_prism_lengths: tuple[float, float, float] | None = None
+        self._ellipsoid_dirty = [False, False, False]
+        self._prism_dirty = [False, False, False]
+        self._active_fft_stop: threading.Event | None = None
+        self._sync_generation = 0
 
         self._seed = DemagnetizingSample(shape="sphere")
         self._loaded_plate_axis = "c"
@@ -371,15 +377,14 @@ class SampleEditorDialog(StructureViewerDialog):
         self._shape.currentIndexChanged.connect(self._on_shape_changed)
         self._shape.activated.connect(self._on_shape_picked)
         self._plate_axis_combo.currentIndexChanged.connect(self._on_geometry_control_changed)
-        for widget in (
-            self._ellipsoid_a,
-            self._ellipsoid_b,
-            self._ellipsoid_c,
-            self._prism_a,
-            self._prism_b,
-            self._prism_c,
-        ):
-            widget.valueChanged.connect(self._on_geometry_control_changed)
+        for index, widget in enumerate((self._ellipsoid_a, self._ellipsoid_b, self._ellipsoid_c)):
+            widget.valueChanged.connect(
+                lambda *_args, axis=index: self._on_dimension_changed("ellipsoid", axis)
+            )
+        for index, widget in enumerate((self._prism_a, self._prism_b, self._prism_c)):
+            widget.valueChanged.connect(
+                lambda *_args, axis=index: self._on_dimension_changed("prism", axis)
+            )
         self._orientation_mode.currentIndexChanged.connect(self._on_geometry_control_changed)
         for edit in (*self._normal_inputs, *self._in_plane_inputs):
             edit.textChanged.connect(self._on_geometry_control_changed)
@@ -519,7 +524,6 @@ class SampleEditorDialog(StructureViewerDialog):
         splitter = QSplitter(Qt.Orientation.Horizontal)
 
         library_panel = QWidget()
-        library_panel.setMinimumWidth(260)
         library_layout = QVBoxLayout(library_panel)
         library_layout.setContentsMargins(QMargins(0, 0, SPACING.sm, 0))
         library_layout.setSpacing(form_spacing())
@@ -534,6 +538,9 @@ class SampleEditorDialog(StructureViewerDialog):
         list_actions.addWidget(self._delete_button)
         list_actions.addStretch(1)
         library_layout.addLayout(list_actions)
+        library_layout.activate()
+        library_panel.setMinimumWidth(list_actions.minimumSize().width() + SPACING.sm)
+        self._library_panel = library_panel
 
         editor_panel = QWidget()
         editor_layout = QVBoxLayout(editor_panel)
@@ -629,7 +636,7 @@ class SampleEditorDialog(StructureViewerDialog):
             return
         focused = self.focusWidget()
         if isinstance(focused, QPushButton) and focused.isEnabled():
-            focused.animateClick()
+            focused.click()
             event.accept()
             return
         for button in (
@@ -639,7 +646,7 @@ class SampleEditorDialog(StructureViewerDialog):
             self._close_button,
         ):
             if button.isDefault() and button.isVisible() and button.isEnabled():
-                button.animateClick()
+                button.click()
                 event.accept()
                 return
         event.accept()
@@ -654,11 +661,17 @@ class SampleEditorDialog(StructureViewerDialog):
         self._discard_confirmed = True
         super().reject()
 
+    def _abort_active_fft(self) -> None:
+        stop = self._active_fft_stop
+        if stop is not None:
+            stop.set()
+
     def done(self, result: int) -> None:  # noqa: D401 - Qt API override.
         """Finish the dialog after stopping any queued preview redraw and shutting down PyVista."""
 
         self._discard_confirmed = True
         self._closing = True
+        self._abort_active_fft()
         self._preview_timer.stop()
         self._pending_preview = None
         super().done(result)
@@ -674,6 +687,7 @@ class SampleEditorDialog(StructureViewerDialog):
             return
         self._discard_confirmed = True
         self._closing = True
+        self._abort_active_fft()
         self._preview_timer.stop()
         self._pending_preview = None
         super().closeEvent(event)
@@ -757,8 +771,13 @@ class SampleEditorDialog(StructureViewerDialog):
         self._refresh_action_state()
 
     def _clear_table_selection(self) -> None:
-        self._asset_table.clearSelection()
-        self._asset_table.setCurrentItem(None)
+        was_updating = self._updating_table
+        self._updating_table = True
+        try:
+            self._asset_table.clearSelection()
+            self._asset_table.setCurrentItem(None)
+        finally:
+            self._updating_table = was_updating
 
     def _restore_table_selection(self, asset_id: UUID | None) -> None:
         self._updating_table = True
@@ -815,6 +834,10 @@ class SampleEditorDialog(StructureViewerDialog):
         self._voxel_sample = sample if sample.shape == DEMAG_VOXEL_GRID_OPTION[0] else None
         self._cancelled_shape = None
         self._geometry_dirty = False
+        self._loaded_semi_axes = tuple(float(v) for v in sample.semi_axes)
+        self._loaded_prism_lengths = tuple(float(v) for v in sample.prism_lengths)
+        self._ellipsoid_dirty = [False, False, False]
+        self._prism_dirty = [False, False, False]
 
         widgets = (
             self._shape,
@@ -942,10 +965,11 @@ class SampleEditorDialog(StructureViewerDialog):
         if not self._confirm_discard_unsaved_changes():
             self._restore_table_selection(self._current_asset_id)
             return
-        self._current_asset_id = asset_id
         if asset_id is None:
-            self._refresh_action_state()
+            self._load_new_draft()
+            self._status_label.setText("")
             return
+        self._current_asset_id = asset_id
         entry = self._document.magnetic_samples.get(asset_id)
         if entry is None:
             self._refresh_action_state()
@@ -967,18 +991,34 @@ class SampleEditorDialog(StructureViewerDialog):
             return replace(self._plate_sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
         if shape == DEMAG_VOXEL_GRID_OPTION[0] and self._voxel_sample is not None:
             return replace(self._voxel_sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
+        ellipsoid_boxes = (self._ellipsoid_a, self._ellipsoid_b, self._ellipsoid_c)
+        semi_axes = (
+            float(ellipsoid_boxes[0].value())
+            if self._ellipsoid_dirty[0] or self._loaded_semi_axes is None
+            else self._loaded_semi_axes[0],
+            float(ellipsoid_boxes[1].value())
+            if self._ellipsoid_dirty[1] or self._loaded_semi_axes is None
+            else self._loaded_semi_axes[1],
+            float(ellipsoid_boxes[2].value())
+            if self._ellipsoid_dirty[2] or self._loaded_semi_axes is None
+            else self._loaded_semi_axes[2],
+        )
+        prism_boxes = (self._prism_a, self._prism_b, self._prism_c)
+        prism_lengths = (
+            float(prism_boxes[0].value())
+            if self._prism_dirty[0] or self._loaded_prism_lengths is None
+            else self._loaded_prism_lengths[0],
+            float(prism_boxes[1].value())
+            if self._prism_dirty[1] or self._loaded_prism_lengths is None
+            else self._loaded_prism_lengths[1],
+            float(prism_boxes[2].value())
+            if self._prism_dirty[2] or self._loaded_prism_lengths is None
+            else self._loaded_prism_lengths[2],
+        )
         return DemagnetizingSample(
             shape=shape,
-            semi_axes=(
-                float(self._ellipsoid_a.value()),
-                float(self._ellipsoid_b.value()),
-                float(self._ellipsoid_c.value()),
-            ),
-            prism_lengths=(
-                float(self._prism_a.value()),
-                float(self._prism_b.value()),
-                float(self._prism_c.value()),
-            ),
+            semi_axes=semi_axes,
+            prism_lengths=prism_lengths,
             plate_normal_axis=self._current_plate_axis(),
         )
 
@@ -1076,6 +1116,8 @@ class SampleEditorDialog(StructureViewerDialog):
             raise BlockingCallCancelled("the tensor of this shape was cancelled")
         if self._principal is None or self._principal[0] != shape:
             stop = threading.Event()
+            previous_stop = self._active_fft_stop
+            self._active_fft_stop = stop
             try:
                 result = (
                     run_blocking_call(
@@ -1091,8 +1133,12 @@ class SampleEditorDialog(StructureViewerDialog):
                     else None
                 )
             except BlockingCallCancelled:
-                self._cancelled_shape = shape
+                if not self._is_closed():
+                    self._cancelled_shape = shape
                 raise
+            finally:
+                if self._active_fft_stop is stop:
+                    self._active_fft_stop = previous_stop
             self._fourier_result = result
             self._principal = (
                 shape,
@@ -1121,6 +1167,14 @@ class SampleEditorDialog(StructureViewerDialog):
                 demag_sample_summary(self._voxel_sample)
                 + ". A voxel grid is set through the Python API and cannot be edited here."
             )
+
+    def _on_dimension_changed(self, kind: str, axis: int) -> None:
+        if kind == "ellipsoid":
+            self._ellipsoid_dirty[axis] = True
+        else:
+            self._prism_dirty[axis] = True
+        self._geometry_dirty = True
+        self._sync_editor()
 
     def _on_geometry_control_changed(self, *_args: object) -> None:
         self._geometry_dirty = True
@@ -1158,6 +1212,8 @@ class SampleEditorDialog(StructureViewerDialog):
     def _sync_editor(self, *_args: object) -> None:
         if self._is_closed():
             return
+        self._sync_generation += 1
+        generation = self._sync_generation
         shape = str(self._shape.currentData() or "sphere")
         self._stack.setCurrentIndex(_STACK_ORDER.index(shape) if shape in _STACK_ORDER else 0)
         self._sync_voxel_summaries()
@@ -1185,19 +1241,19 @@ class SampleEditorDialog(StructureViewerDialog):
         try:
             principal = self._principal_tensor(sample)
         except BlockingCallCancelled:
-            if self._is_closed():
+            if self._is_closed() or generation != self._sync_generation:
                 return
             self._set_tensor_grid(None)
             self._tensor_readout.setText("Tensor unavailable: its calculation was cancelled.")
         except DemagnetizationError as exc:
-            if self._is_closed():
+            if self._is_closed() or generation != self._sync_generation:
                 return
             self._set_tensor_grid(None)
             self._tensor_readout.setText(f"Tensor unavailable: {exc}")
         else:
-            if self._is_closed():
+            if self._is_closed() or generation != self._sync_generation:
                 return
-            tensor = sample.rotate(principal)
+            tensor = principal if sample.shape == "sphere" else sample.rotate(principal)
             self._set_tensor_grid(tensor)
             trace = float(np.trace(tensor))
             if self._fourier_result is not None and sample.uses_fourier_method:
@@ -1350,8 +1406,18 @@ class SampleEditorDialog(StructureViewerDialog):
                 return None
         return self._resolved_sample
 
+    def _sync_loaded_baseline(self, saved: SavedSample) -> None:
+        self._last_auto_name = None
+        self._geometry_dirty = False
+        self._loaded_entry_sample = copy.deepcopy(saved.sample)
+        parsed = DemagnetizingSample.from_json(saved.sample)
+        self._loaded_semi_axes = tuple(float(v) for v in parsed.semi_axes)
+        self._loaded_prism_lengths = tuple(float(v) for v in parsed.prism_lengths)
+        self._ellipsoid_dirty = [False, False, False]
+        self._prism_dirty = [False, False, False]
+
     def _save_current(self) -> SavedSample | None:
-        if self._host_structure is None or self._current_asset_id is None:
+        if self._is_closed() or self._host_structure is None or self._current_asset_id is None:
             return None
         entry = self._document.magnetic_samples.get(self._current_asset_id)
         if entry is None:
@@ -1365,8 +1431,7 @@ class SampleEditorDialog(StructureViewerDialog):
             except (DemagnetizationError, ValueError) as exc:
                 QMessageBox.warning(self, "Cannot save sample", str(exc))
                 return None
-            self._last_auto_name = None
-            self._loaded_entry_sample = copy.deepcopy(saved.sample)
+            self._sync_loaded_baseline(saved)
             self._current_asset_id = saved.id
             self._refresh_assets(select_id=saved.id)
             self._name_edit.setText(saved.name)
@@ -1395,9 +1460,7 @@ class SampleEditorDialog(StructureViewerDialog):
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None
 
-        self._last_auto_name = None
-        self._geometry_dirty = False
-        self._loaded_entry_sample = copy.deepcopy(saved.sample)
+        self._sync_loaded_baseline(saved)
         self._current_asset_id = saved.id
         self._refresh_assets(select_id=saved.id)
         self._name_edit.setText(saved.name)
@@ -1405,7 +1468,7 @@ class SampleEditorDialog(StructureViewerDialog):
         return saved
 
     def _save_as_asset(self) -> SavedSample | None:
-        if self._host_structure is None:
+        if self._is_closed() or self._host_structure is None:
             return None
         sample = self._validated_sample_for_save()
         if sample is None:
@@ -1423,9 +1486,7 @@ class SampleEditorDialog(StructureViewerDialog):
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None
 
-        self._last_auto_name = None
-        self._geometry_dirty = False
-        self._loaded_entry_sample = copy.deepcopy(saved.sample)
+        self._sync_loaded_baseline(saved)
         self._current_asset_id = saved.id
         self._refresh_assets(select_id=saved.id)
         self._name_edit.setText(saved.name)
@@ -1498,7 +1559,7 @@ class SampleEditorDialog(StructureViewerDialog):
             self._status_label.setText(f"Deleted '{removed.name}'")
 
     def _use_selected(self) -> None:
-        if not self._use_button.isEnabled() or self._current_asset_id is None:
+        if self._is_closed() or not self._use_button.isEnabled() or self._current_asset_id is None:
             return
         self._selected_sample_id = self._current_asset_id
         self.accept()

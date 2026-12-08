@@ -196,3 +196,18 @@ def fake_sample_preview_canvas_class():
     if _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS is None:
         _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS = make_fake_sample_preview_canvas_class()
     return _FAKE_SAMPLE_PREVIEW_CANVAS_CLASS
+
+
+def feo_host_project(tmp_path, name: str = "FeOProject", *, with_spins: bool = True):
+    """Create a project with the shared FeO (or spin-free Si) host set as active."""
+
+    from mufinder.services.project_service import ProjectService
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.structures import si_pair_host
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / f"{name.lower()}.mufinder", name)
+    host = feo_host_structure() if with_spins else si_pair_host(label="Si")
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    return service, doc, host

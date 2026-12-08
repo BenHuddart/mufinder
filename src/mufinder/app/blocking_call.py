@@ -16,8 +16,8 @@ import threading
 import time
 from typing import Callable, TypeVar
 
-from PySide6.QtCore import QEventLoop, QTimer, Qt
-from PySide6.QtWidgets import QProgressDialog, QWidget
+from PySide6.QtCore import QEvent, QEventLoop, QObject, QTimer, Qt
+from PySide6.QtWidgets import QApplication, QDialog, QProgressDialog, QPushButton, QWidget
 
 T = TypeVar("T")
 
@@ -82,6 +82,7 @@ def run_blocking_call(
             description=description,
             cancellable=cancellable,
             busy_delay_seconds=busy_delay_seconds,
+            cancel_event=cancel_event,
             confirm_cancel=confirm_cancel,
         )
         if cancelled:
@@ -139,6 +140,7 @@ def _wait_with_busy_dialog(
     cancellable: bool,
     busy_delay_seconds: float,
     deadline: float | None = None,
+    cancel_event: threading.Event | None = None,
     confirm_cancel: Callable[[QWidget], bool] | None = None,
 ) -> bool:
     """Pump the event loop until ``done`` is set; return whether the user cancelled.
@@ -147,6 +149,9 @@ def _wait_with_busy_dialog(
     """
 
     cancelled = False
+
+    def _externally_aborted() -> bool:
+        return cancel_event is not None and cancel_event.is_set()
 
     def _remaining_ms(limit_ms: int | None) -> int | None:
         if deadline is None:
@@ -164,8 +169,14 @@ def _wait_with_busy_dialog(
         deadline_ms: int | None,
         on_tick: Callable[[], None] | None = None,
     ) -> None:
+        nonlocal cancelled
+
         def _tick() -> None:
+            nonlocal cancelled
             if done.is_set() or cancelled:
+                loop.quit()
+            elif _externally_aborted():
+                cancelled = True
                 loop.quit()
             elif on_tick is not None:
                 on_tick()
@@ -173,18 +184,20 @@ def _wait_with_busy_dialog(
         poll = QTimer()
         poll.setInterval(_POLL_INTERVAL_MS)
         poll.timeout.connect(_tick)
-        deadline = QTimer()
-        deadline.setSingleShot(True)
-        deadline.timeout.connect(loop.quit)
+        deadline_timer = QTimer()
+        deadline_timer.setSingleShot(True)
+        deadline_timer.timeout.connect(loop.quit)
         poll.start()
         if deadline_ms is not None:
-            deadline.start(deadline_ms)
+            deadline_timer.start(deadline_ms)
         try:
-            if not done.is_set():
+            if not done.is_set() and not cancelled and not _externally_aborted():
                 loop.exec(flags)
+            elif _externally_aborted() and not done.is_set():
+                cancelled = True
         finally:
             poll.stop()
-            deadline.stop()
+            deadline_timer.stop()
 
     # Phase 1: repaint but hold back user input until the dialog is worth showing.
     _pump(
@@ -192,7 +205,11 @@ def _wait_with_busy_dialog(
         QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents,
         deadline_ms=_remaining_ms(max(0, int(busy_delay_seconds * 1000))),
     )
-    if done.is_set() or _expired():
+    if done.is_set():
+        return False
+    if cancelled or _externally_aborted():
+        return True
+    if _expired():
         return False
 
     # Phase 2: an application-modal busy dialog, which blocks input elsewhere.
@@ -205,30 +222,112 @@ def _wait_with_busy_dialog(
     loop = QEventLoop()
 
     confirming = False
+    closing_progress = False
+    resetting_progress = False
 
-    def _watch_dialog() -> None:
-        nonlocal cancelled, confirming
-        if confirming:
+    def _dismiss_active_confirmation() -> None:
+        modal = QApplication.activeModalWidget()
+        if isinstance(modal, QDialog) and modal is not progress:
+            modal.reject()
+
+    def _request_cancel() -> None:
+        nonlocal cancelled, confirming, resetting_progress
+        if closing_progress or confirming or cancelled:
             return
-        # The Cancel button sets wasCanceled(); Escape only hides the dialog.
-        # Closing the dialog later emits canceled, so the signal is not used.
-        if cancellable and (progress.wasCanceled() or not progress.isVisible()):
-            if confirm_cancel is not None:
-                confirming = True
-                try:
-                    keep_cancelling = confirm_cancel(progress)
-                finally:
-                    confirming = False
-                if done.is_set():
-                    loop.quit()
-                    return
-                if not keep_cancelling:
-                    progress.reset()
-                    progress.setRange(0, 0)
-                    progress.show()
-                    return
+        if done.is_set():
+            loop.quit()
+            return
+        if _externally_aborted():
             cancelled = True
             loop.quit()
+            return
+        if not cancellable:
+            return
+        if confirm_cancel is None:
+            cancelled = True
+            loop.quit()
+            return
+
+        # Keep the busy dialog visible and application-modal while asking to confirm,
+        # and auto-dismiss the confirmation if the worker finishes in the meantime.
+        confirming = True
+        watch_done = QTimer()
+        watch_done.setInterval(_POLL_INTERVAL_MS)
+
+        def _check_finished_during_confirm() -> None:
+            if done.is_set() or _externally_aborted():
+                _dismiss_active_confirmation()
+
+        watch_done.timeout.connect(_check_finished_during_confirm)
+        watch_done.start()
+        try:
+            keep_cancelling = confirm_cancel(progress)
+        finally:
+            watch_done.stop()
+            confirming = False
+
+        if done.is_set():
+            loop.quit()
+            return
+        if _externally_aborted() or keep_cancelling:
+            cancelled = True
+            loop.quit()
+            return
+        if progress.wasCanceled() or not progress.isVisible():
+            resetting_progress = True
+            try:
+                progress.reset()
+                progress.setRange(0, 0)
+                progress.show()
+            finally:
+                resetting_progress = False
+
+    class _BusyDialogGuard(QObject):
+        def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
+            nonlocal resetting_progress
+            if watched is not progress or closing_progress or resetting_progress:
+                return False
+            kind = event.type()
+            if kind == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape:
+                event.accept()
+                if cancellable:
+                    _request_cancel()
+                return True
+            if kind == QEvent.Type.Close:
+                event.ignore()
+                if cancellable:
+                    _request_cancel()
+                return True
+            if kind == QEvent.Type.Hide and not confirming:
+                # Programmatic progress.cancel() or reject() hides the dialog; re-show
+                # immediately when confirming so the parent window stays blocked.
+                if not done.is_set() and not cancelled:
+                    if cancellable:
+                        if confirm_cancel is not None and not _externally_aborted():
+                            resetting_progress = True
+                            try:
+                                progress.reset()
+                                progress.setRange(0, 0)
+                                progress.show()
+                            finally:
+                                resetting_progress = False
+                        _request_cancel()
+                    else:
+                        progress.show()
+            return False
+
+    guard = _BusyDialogGuard(progress)
+    progress.installEventFilter(guard)
+    cancel_button = progress.findChild(QPushButton)
+    if cancel_button is not None and cancellable:
+        cancel_button.clicked.disconnect()
+        cancel_button.clicked.connect(_request_cancel)
+
+    def _watch_dialog() -> None:
+        if confirming or closing_progress:
+            return
+        if cancellable and (progress.wasCanceled() or not progress.isVisible()):
+            _request_cancel()
         elif not progress.isVisible():
             # Keep a dialog without a Cancel button up, so input to other
             # windows stays blocked until the call finishes.
@@ -243,6 +342,8 @@ def _wait_with_busy_dialog(
             on_tick=_watch_dialog,
         )
     finally:
+        closing_progress = True
+        progress.removeEventFilter(guard)
         progress.close()
         progress.deleteLater()
     # A call that finished as the user cancelled still returns its result.
