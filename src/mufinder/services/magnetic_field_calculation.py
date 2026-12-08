@@ -34,11 +34,11 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
     MagneticFieldResult,
+    _resolve_orbit_images,
     calculate_commensurate_fields,
     calculate_dipolar_tensors_for_atoms,
     calculate_incommensurate_field_distributions,
     classify_magnetic_model,
-    find_equivalent_muon_sites,
 )
 from mufinder.science.magnetic_structure import MagneticStructureModel
 from mufinder.science.nuclear_relaxation import (
@@ -87,9 +87,49 @@ def non_finite_field_label(results: Sequence[object]) -> str | None:
                     harmonics.get("listed_cos_T"),
                     harmonics.get("listed_sin_T"),
                 ]
+            raw_members = result.get("members")
+            if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+                for member in raw_members:
+                    if isinstance(member, Mapping):
+                        arrays += [
+                            member.get("total_T"),
+                            member.get("magnitude_T"),
+                            member.get("mean_T"),
+                            member.get("total_rms_T"),
+                            member.get("fields_T"),
+                        ]
+                        m_factors = member.get("fields_T_factors")
+                        if isinstance(m_factors, Mapping):
+                            arrays += [m_factors.get("continuous_T"), m_factors.get("listed_T")]
+                        m_harmonics = member.get("fields_T_harmonics")
+                        if isinstance(m_harmonics, Mapping):
+                            arrays += [
+                                m_harmonics.get("offset_T"),
+                                m_harmonics.get("continuous_cos_T"),
+                                m_harmonics.get("continuous_sin_T"),
+                                m_harmonics.get("listed_cos_T"),
+                                m_harmonics.get("listed_sin_T"),
+                            ]
         else:
             label = getattr(result, "site_label", None)
             arrays = [getattr(result, key, None) for key in ("total", "magnitude", "fields_T")]
+            for member in getattr(result, "members", ()) or ():
+                arrays += [
+                    getattr(member, key, None)
+                    for key in ("total", "magnitude", "total_rms_T", "fields_T")
+                ]
+                m_factors = getattr(member, "fields_T_factors", None)
+                if m_factors is not None:
+                    arrays += [m_factors[0], m_factors[1]]
+                m_harmonics = getattr(member, "fields_T_harmonics", None)
+                if m_harmonics is not None:
+                    arrays += [
+                        m_harmonics.offset_T,
+                        m_harmonics.continuous_cos_T,
+                        m_harmonics.continuous_sin_T,
+                        m_harmonics.listed_cos_T,
+                        m_harmonics.listed_sin_T,
+                    ]
         for values in arrays:
             if values is None:
                 continue
@@ -120,11 +160,7 @@ def equivalent_site_count(
     if not options.find_equivalent_sites:
         return 1
     try:
-        return len(
-            find_equivalent_muon_sites(
-                host, site.fractional_position, tolerance=float(options.equivalent_tolerance)
-            )
-        )
+        return len(_resolve_orbit_images(host, site.fractional_position, options))
     except MagneticFieldError:
         return None
 
@@ -235,11 +271,18 @@ def run_prepared_magnetic_field_calculation(
             should_cancel=should_cancel,
         )
         _raise_for_non_finite_fields(results)
+        total_sites = sum(max(1, int(getattr(item, "multiplicity", 1))) for item in results)
+        if total_sites > len(results):
+            summary = (
+                f"Results: calculated {plural(len(results), 'unique commensurate field value')} "
+                f"across {plural(total_sites, 'equivalent site')}{corrected}."
+            )
+        else:
+            summary = f"Results: calculated {plural(len(results), 'commensurate field value')}{corrected}."
         return MagneticFieldCalculation(
             COMMENSURATE_RESULTS,
             results,
-            f"Results: calculated {plural(len(results), 'commensurate field value')}{corrected}."
-            + suffix,
+            summary + suffix,
         )
     distributions = calculate_incommensurate_field_distributions(
         host,
@@ -250,7 +293,14 @@ def run_prepared_magnetic_field_calculation(
         should_cancel=should_cancel,
     )
     _raise_for_non_finite_fields(distributions)
-    status = f"Results: sampled {plural(len(distributions), 'incommensurate field distribution')}{corrected}"
+    total_dist_sites = sum(max(1, int(getattr(item, "multiplicity", 1))) for item in distributions)
+    if total_dist_sites > len(distributions):
+        status = (
+            f"Results: sampled {plural(len(distributions), 'unique incommensurate field distribution')} "
+            f"across {plural(total_dist_sites, 'equivalent site')}{corrected}"
+        )
+    else:
+        status = f"Results: sampled {plural(len(distributions), 'incommensurate field distribution')}{corrected}"
     flagged = sum(
         1
         for result in distributions

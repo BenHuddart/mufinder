@@ -12,12 +12,15 @@ Before you start
 ----------------
 
 Calculate fields on the Magnetic Fields page, or in a saved workspace, with
-``Calculate dipolar field``. Each page and workspace holds one field result: the
-field at its muon site, or at the site and its symmetry equivalents when
-``Include equivalent sites`` is on. A commensurate structure gives one field per
-site and per translation with a distinct magnetic phase (see :ref:`What a commensurate
-result lists <magnetic-fields-translations>`), and every row counts equally; an
-incommensurate one gives a field distribution per site.
+``Calculate dipolar field``. Each page and workspace holds one internal-field
+result: the field at its muon site, or grouped by unique ``|B|`` (with
+multiplicity weights) across its symmetry equivalents when ``Include equivalent
+sites`` is on (the default). A commensurate structure evaluates each site and
+translation with a distinct magnetic phase (see :ref:`What a commensurate result
+lists <magnetic-fields-translations>`); an incommensurate one evaluates a field
+distribution per orbit group. Each group's multiplicity weights its share in the
+simulation, and every member's vector field is retained for single-crystal,
+applied-field and nuclear-width calculations.
 
 Simulate the polarisation
 -------------------------
@@ -79,12 +82,11 @@ Settings
        the crystal's Cartesian frame for a cell with ``a`` along :math:`x` and
        ``c`` along :math:`z`.
    * - ``Applied field`` / ``Add applied field (T)``
-     - The applied field comes with the field results (the ``Applied field`` row
-       of the Calculation card). When every ticked result is a zero-field one,
-       an applied field in tesla, in the crystal frame, can be added here
-       instead, so one zero-field calculation serves a longitudinal- or
-       transverse-field simulation. Results with different applied fields
-       cannot be simulated together.
+     - Magnetic Fields calculates internal fields only, so an external applied
+       field in tesla, in the crystal frame, is added here for longitudinal- or
+       transverse-field simulations. Legacy saved field results that carry a
+       non-zero applied field use that field directly; results with different
+       applied fields cannot be simulated together.
    * - ``Sample``
      - ``Single crystal`` or ``Polycrystal``. In zero field the polycrystal
        average is exact. In an applied field the field's direction in the

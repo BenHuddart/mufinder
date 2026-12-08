@@ -284,10 +284,17 @@ def lists_only_one_translation(result: Mapping[str, Any]) -> bool:
 
 
 def _lies_beyond_home_cell(row: object) -> bool:
-    position = row.get("muon_position") if isinstance(row, Mapping) else None
-    return isinstance(position, list) and any(
+    if not isinstance(row, Mapping):
+        return False
+    position = row.get("muon_position")
+    if isinstance(position, list) and any(
         isinstance(value, (int, float)) and value >= 1.0 for value in position
-    )
+    ):
+        return True
+    members = row.get("members")
+    if isinstance(members, list):
+        return any(_lies_beyond_home_cell(member) for member in members)
+    return False
 
 
 def distribution_held_a_short_period_at_zero(
@@ -961,26 +968,27 @@ def _field_calculated_record(
         for result in results
     ]
     settings = _field_settings(results, site, form_state)
+    params: dict[str, Any] = {
+        "owner": owner,
+        "owner_title": title,
+        "kind": kind,
+        "site_label": site_label,
+        "estimate": is_unrelaxed_site_source(data.get("site_source")),
+        "terms": [name for key, name in _FIELD_TERMS if any(row["terms"].get(key) for row in rows)],
+        "results": rows,
+        "settings": settings,
+        SUBJECT_KEY: owner,
+        FINGERPRINT_KEY: input_fingerprint(owner, rows, settings),
+    }
+    raw_applied = to_jsonable(form_state.get("applied_field_T"))
+    if _is_nonzero(raw_applied):
+        params["applied_field_T"] = raw_applied
     return ProvenanceRecord(
         action="field_calculated",
         workflow_stage=WorkflowStage.MAGNETIC_FIELD,
         actor="user",
         description=f"Calculated the magnetic field at {site_label} on '{title}'",
-        parameters={
-            "owner": owner,
-            "owner_title": title,
-            "kind": kind,
-            "site_label": site_label,
-            "estimate": is_unrelaxed_site_source(data.get("site_source")),
-            "terms": [
-                name for key, name in _FIELD_TERMS if any(row["terms"].get(key) for row in rows)
-            ],
-            "results": rows,
-            "applied_field_T": to_jsonable(form_state.get("applied_field_T")),
-            "settings": settings,
-            SUBJECT_KEY: owner,
-            FINGERPRINT_KEY: input_fingerprint(owner, rows, settings),
-        },
+        parameters=params,
     )
 
 
@@ -1019,7 +1027,7 @@ def _is_nonzero(vector: object) -> bool:
 def _commensurate_row(result: Mapping[str, Any]) -> dict[str, Any]:
     """One equivalent site's field: its size, its vector and the terms that contribute."""
 
-    return {
+    row: dict[str, Any] = {
         "site_label": result.get("site_label"),
         "muon_position": result.get("muon_position"),
         "magnitude_T": result.get("magnitude_T"),
@@ -1030,6 +1038,13 @@ def _commensurate_row(result: Mapping[str, Any]) -> dict[str, Any]:
             if _is_nonzero(result.get(f"{key}_T"))
         },
     }
+    raw_mult = result.get("multiplicity")
+    if isinstance(raw_mult, int) and not isinstance(raw_mult, bool) and raw_mult > 1:
+        row["multiplicity"] = raw_mult
+    raw_group_mean = result.get("group_mean_magnitude_T")
+    if isinstance(raw_group_mean, (int, float)) and not isinstance(raw_group_mean, bool):
+        row["group_mean_magnitude_T"] = float(raw_group_mean)
+    return row
 
 
 def _distribution_row(result: Mapping[str, Any]) -> dict[str, Any]:
@@ -1038,7 +1053,7 @@ def _distribution_row(result: Mapping[str, Any]) -> dict[str, Any]:
     raw_terms = result.get("terms")
     terms = raw_terms if isinstance(raw_terms, Mapping) else {}
     checks = result.get("convergence")
-    return {
+    row: dict[str, Any] = {
         "site_label": result.get("site_label"),
         "muon_position": result.get("muon_position"),
         "total_rms_T": result.get("total_rms_T"),
@@ -1054,6 +1069,10 @@ def _distribution_row(result: Mapping[str, Any]) -> dict[str, Any]:
             if isinstance(check, Mapping) and not check.get("converged", True)
         ],
     }
+    raw_mult = result.get("multiplicity")
+    if isinstance(raw_mult, int) and not isinstance(raw_mult, bool) and raw_mult > 1:
+        row["multiplicity"] = raw_mult
+    return row
 
 
 def attach_magnetic_field_results(

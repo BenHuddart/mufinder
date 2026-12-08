@@ -11,13 +11,17 @@ export column names.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import re
 
 import numpy as np
 
-from mufinder.science.magnetic_fields import automatic_histogram_bins, field_magnitude_histogram
+from mufinder.science.magnetic_fields import (
+    FIELD_GROUP_TOLERANCE_T,
+    automatic_histogram_bins,
+    field_magnitude_histogram,
+)
 
 #: One distribution: bin centres (T), probability densities (T^-1), sampled magnitudes (T), label.
 DistributionSeries = tuple[np.ndarray, np.ndarray, np.ndarray, str]
@@ -33,10 +37,11 @@ class MergedContinuousCurve:
     densities_per_T: np.ndarray
     labels: tuple[str, ...]
     merged_label: str
+    multiplicity: int | None = None
 
     @property
     def count(self) -> int:
-        return len(self.labels)
+        return len(self.labels) if self.multiplicity is None else int(self.multiplicity)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +51,11 @@ class MergedSingleValuedLine:
     field_T: float
     labels: tuple[str, ...]
     merged_label: str
+    multiplicity: int | None = None
 
     @property
     def count(self) -> int:
-        return len(self.labels)
+        return len(self.labels) if self.multiplicity is None else int(self.multiplicity)
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +75,8 @@ class PreparedDistributionPlot:
     average_density: np.ndarray
     show_average: bool
     bins_are_uniform: bool = True
+    continuous_multiplicities: tuple[int, ...] = ()
+    single_valued_multiplicities: tuple[int, ...] = ()
 
 
 def field_magnitudes(result: object) -> np.ndarray:
@@ -112,6 +120,65 @@ def single_valued_field(centres: np.ndarray, magnitudes: np.ndarray) -> float | 
     return None
 
 
+def _result_multiplicity(result: object) -> int:
+    raw = (
+        result.get("multiplicity", 1)
+        if isinstance(result, Mapping)
+        else getattr(result, "multiplicity", 1)
+    )
+    if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+        return 1
+    return max(1, int(raw))
+
+
+def _distribution_entries(results: Sequence[object]) -> list[tuple[DistributionSeries, int]]:
+    entries: list[tuple[DistributionSeries, int]] = []
+    for index, result in enumerate(results):
+        centres = np.asarray(
+            result.get("histogram_centres_T", [])
+            if isinstance(result, Mapping)
+            else getattr(result, "histogram_centres_T", []),
+            dtype=float,
+        )
+        counts = np.asarray(
+            result.get("histogram_counts", [])
+            if isinstance(result, Mapping)
+            else getattr(result, "histogram_counts", []),
+            dtype=float,
+        )
+        magnitudes = field_magnitudes(result)
+        if centres.size == 0 or counts.size != centres.size:
+            if magnitudes.size == 0:
+                continue
+            bins = automatic_histogram_bins(magnitudes.size)
+            centres, counts = field_magnitude_histogram(magnitudes, bins=bins)
+        if not centres.size or not counts.size:
+            continue
+        low, high = field_axis_limits(centres, magnitudes)
+        edges = histogram_edges_from_centres(centres, low, high)
+        densities = normalized_density(counts, np.diff(edges))
+        raw_label = (
+            result.get("site_label")
+            if isinstance(result, Mapping)
+            else getattr(result, "site_label", None)
+        )
+        label = str(raw_label if raw_label is not None else f"site {index + 1}")
+        entries.append(((centres, densities, magnitudes, label), _result_multiplicity(result)))
+    return entries
+
+
+def distribution_series_with_multiplicities(
+    results: Sequence[object],
+) -> tuple[list[DistributionSeries], list[int]]:
+    """Return ``(series, multiplicities)`` from a single pass over ``results``."""
+
+    entries = _distribution_entries(results)
+    return (
+        [series for series, _multiplicity in entries],
+        [multiplicity for _series, multiplicity in entries],
+    )
+
+
 def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
     """Return one probability-density series (T^-1) per distribution result with a histogram or samples.
 
@@ -124,24 +191,15 @@ def distribution_series(results: Sequence[object]) -> list[DistributionSeries]:
     samples it bins include a non-finite magnitude.
     """
 
-    series: list[DistributionSeries] = []
-    for index, result in enumerate(results):
-        centres = np.asarray(getattr(result, "histogram_centres_T", []), dtype=float)
-        counts = np.asarray(getattr(result, "histogram_counts", []), dtype=float)
-        magnitudes = field_magnitudes(result)
-        if centres.size == 0 or counts.size != centres.size:
-            if magnitudes.size == 0:
-                continue
-            bins = automatic_histogram_bins(magnitudes.size)
-            centres, counts = field_magnitude_histogram(magnitudes, bins=bins)
-        if not centres.size or not counts.size:
-            continue
-        low, high = field_axis_limits(centres, magnitudes)
-        edges = histogram_edges_from_centres(centres, low, high)
-        densities = normalized_density(counts, np.diff(edges))
-        label = str(getattr(result, "site_label", f"site {index + 1}"))
-        series.append((centres, densities, magnitudes, label))
+    series, _multiplicities = distribution_series_with_multiplicities(results)
     return series
+
+
+def series_multiplicities(results: Sequence[object]) -> list[int]:
+    """Return the multiplicity weight matching each entry of :func:`distribution_series`."""
+
+    _series, multiplicities = distribution_series_with_multiplicities(results)
+    return multiplicities
 
 
 def partition_single_valued_series(
@@ -281,12 +339,13 @@ def averaged_density_intervals(
     high: float,
     *,
     total_sites: int | None = None,
+    weights: Sequence[float] | None = None,
 ) -> tuple[np.ndarray, list[np.ndarray], np.ndarray]:
     """Split ``low``-``high`` at every series' bin edges and read each series on the pieces.
 
     Returns the interval edges, one density array per input series (preserving
     order even when labels collide) and the site-average density divided by
-    ``total_sites`` (defaulting to ``len(series)``).
+    ``total_sites`` (defaulting to ``sum(weights)`` or ``len(series)``).
     """
 
     source_edges = [
@@ -315,22 +374,32 @@ def averaged_density_intervals(
                 mask = (midpoints >= left) & (midpoints < right)
             values[mask] = float(density)
         values_list.append(values)
-    denom = float(total_sites if total_sites is not None else max(len(series), 1))
-    average_values = (
-        np.sum(values_list, axis=0) / denom
-        if values_list and denom > 0.0
-        else np.zeros_like(midpoints)
+    weight_values = (
+        [float(w) for w in weights]
+        if weights is not None and len(weights) == len(values_list)
+        else [1.0] * len(values_list)
     )
+    denom = float(total_sites if total_sites is not None else max(sum(weight_values), 1.0))
+    if values_list and denom > 0.0:
+        weighted_sum = sum(
+            weight * values for weight, values in zip(weight_values, values_list, strict=True)
+        )
+        average_values = weighted_sum / denom
+    else:
+        average_values = np.zeros_like(midpoints)
     return edges, values_list, average_values
 
 
-def merged_series_label(labels: Sequence[str]) -> str:
+def merged_series_label(labels: Sequence[str], *, count: int | None = None) -> str:
     """Format a compact legend label for one or more identical curves."""
 
     items = [str(label) for label in labels]
     if not items:
         return ""
+    effective_count = len(items) if count is None else max(len(items), int(count))
     if len(items) == 1:
+        if effective_count > 1 and not items[0].endswith(f"(×{effective_count})"):
+            return f"{items[0]} (×{effective_count})"
         return items[0]
     parsed = [_TRAILING_INT_RE.match(label) for label in items]
     if all(match is not None for match in parsed):
@@ -338,10 +407,10 @@ def merged_series_label(labels: Sequence[str]) -> str:
         numbers = [int(match.group(2)) for match in parsed if match is not None]
         if len(prefixes) == 1 and numbers == list(range(numbers[0], numbers[0] + len(numbers))):
             prefix = prefixes.pop()
-            return f"{prefix}{numbers[0]}–{numbers[-1]} (×{len(items)})"
+            return f"{prefix}{numbers[0]}–{numbers[-1]} (×{effective_count})"
     if len(items) <= 3:
-        return f"{', '.join(items)} (×{len(items)})"
-    return f"{items[0]} + {len(items) - 1} identical (×{len(items)})"
+        return f"{', '.join(items)} (×{effective_count})"
+    return f"{items[0]} + {len(items) - 1} identical (×{effective_count})"
 
 
 def _histogram_cdf_on_edges(
@@ -432,23 +501,110 @@ def _histogram_cdfs_agree(
     return w1 <= w1_tol * span
 
 
-def _sorted_quantiles_agree(
-    finite_a: np.ndarray,
-    bounds_a: tuple[float, float] | None,
-    finite_b: np.ndarray,
-    bounds_b: tuple[float, float] | None,
-) -> bool:
-    """Return whether two pre-sorted magnitude arrays match phase-insensitively."""
+@dataclass(frozen=True, slots=True)
+class PreparedDistributionComparison:
+    """Cached sorted magnitudes, moments and grid-resolution metrics for one distribution."""
 
-    if bounds_a is None or bounds_b is None:
+    centres_T: np.ndarray
+    densities_per_T: np.ndarray
+    single_valued_T: float | None
+    sorted_magnitudes_T: np.ndarray
+    bounds_T: tuple[float, float] | None
+    mean_T: float
+    rms_T: float
+    grid_resolution: tuple[float, float, float, float]
+
+
+def _grid_resolution(finite: np.ndarray, span: float) -> tuple[float, float, float, float]:
+    """Return ``(edge_low, edge_high, max_gap, mean_half_gap)`` for a sorted magnitude grid.
+
+    Captures the quadrature step size of a finite phase grid (including the case
+    where one axis cancels on a 2D/3D grid so many samples repeat a smaller set
+    of distinct values) while returning zeros for genuinely discrete distributions
+    with fewer than 16 distinct values or large interior gaps.
+    """
+
+    if finite.size < 16 or span <= 0.0:
+        return (0.0, 0.0, 0.0, 0.0)
+    unique, counts = np.unique(np.round(finite, 12), return_counts=True)
+    if unique.size < 16:
+        return (0.0, 0.0, 0.0, 0.0)
+    diffs = np.diff(unique)
+    max_gap = float(np.max(diffs))
+    if max_gap > 0.1 * span:
+        return (0.0, 0.0, 0.0, 0.0)
+    edge_low = float(diffs[0])
+    edge_high = float(diffs[-1])
+    local_gap = np.empty_like(unique)
+    local_gap[0] = diffs[0]
+    local_gap[-1] = diffs[-1]
+    local_gap[1:-1] = np.maximum(diffs[:-1], diffs[1:])
+    mean_half_gap = 0.5 * float(np.sum(counts * local_gap) / finite.size)
+    return (edge_low, edge_high, max_gap, mean_half_gap)
+
+
+def prepare_distribution_comparison(
+    centres: np.ndarray,
+    densities: np.ndarray,
+    magnitudes: np.ndarray,
+) -> PreparedDistributionComparison:
+    """Precompute sorted magnitudes, support bounds, moments and grid resolution once."""
+
+    centres_arr = np.asarray(centres, dtype=float)
+    densities_arr = np.asarray(densities, dtype=float)
+    mags_arr = np.asarray(magnitudes, dtype=float)
+    single = single_valued_field(centres_arr, mags_arr)
+    finite = (
+        np.sort(mags_arr[np.isfinite(mags_arr)]) if mags_arr.size else np.asarray([], dtype=float)
+    )
+    if finite.size:
+        bounds: tuple[float, float] | None = (float(finite[0]), float(finite[-1]))
+        span = max(bounds[1] - bounds[0], 1e-12)
+        mean_val = float(np.mean(finite))
+        rms_val = float(np.sqrt(np.mean(finite * finite)))
+        resolution = _grid_resolution(finite, span) if single is None else (0.0, 0.0, 0.0, 0.0)
+    else:
+        bounds = None
+        mean_val = 0.0
+        rms_val = 0.0
+        resolution = (0.0, 0.0, 0.0, 0.0)
+    return PreparedDistributionComparison(
+        centres_T=centres_arr,
+        densities_per_T=densities_arr,
+        single_valued_T=single,
+        sorted_magnitudes_T=finite,
+        bounds_T=bounds,
+        mean_T=mean_val,
+        rms_T=rms_val,
+        grid_resolution=resolution,
+    )
+
+
+def _sorted_quantiles_agree_prepared(
+    prep_a: PreparedDistributionComparison,
+    prep_b: PreparedDistributionComparison,
+) -> bool:
+    """Return whether two prepared magnitude distributions match phase-insensitively."""
+
+    if prep_a.bounds_T is None or prep_b.bounds_T is None:
         return True
-    min_a, max_a = bounds_a
-    min_b, max_b = bounds_b
+    min_a, max_a = prep_a.bounds_T
+    min_b, max_b = prep_b.bounds_T
     span = max(max_a - min_a, max_b - min_b, 1e-12)
     scale = max(abs(min_a), abs(max_a), abs(min_b), abs(max_b), 1.0)
-    support_tol = max(1e-3 * span, 1e-6 * scale)
-    if abs(min_a - min_b) > support_tol or abs(max_a - max_b) > support_tol:
+    el_a, eh_a, mg_a, mhg_a = prep_a.grid_resolution
+    el_b, eh_b, mg_b, mhg_b = prep_b.grid_resolution
+    low_tol = max(1e-3 * span, 1e-6 * scale, 0.75 * max(el_a, el_b))
+    high_tol = max(1e-3 * span, 1e-6 * scale, 0.75 * max(eh_a, eh_b))
+    if abs(min_a - min_b) > low_tol or abs(max_a - max_b) > high_tol:
         return False
+    moment_tol = max(5e-4 * span, 1e-6 * scale)
+    if abs(prep_a.mean_T - prep_b.mean_T) > moment_tol:
+        return False
+    if abs(prep_a.rms_T - prep_b.rms_T) > moment_tol:
+        return False
+    finite_a = prep_a.sorted_magnitudes_T
+    finite_b = prep_b.sorted_magnitudes_T
     if finite_a.size == finite_b.size:
         diff = np.abs(finite_a - finite_b)
     else:
@@ -459,7 +615,67 @@ def _sorted_quantiles_agree(
         diff = np.abs(qa - qb)
     w1 = float(np.mean(diff))
     max_q = float(np.max(diff))
-    return w1 <= max(5e-4 * span, 1e-6 * scale) and max_q <= max(2e-3 * span, 1e-6 * scale)
+    w1_tol = max(5e-4 * span, 1e-6 * scale, 1.25 * max(mhg_a, mhg_b))
+    max_q_tol = max(2e-3 * span, 1e-6 * scale, 0.75 * max(mg_a, mg_b))
+    return w1 <= w1_tol and max_q <= max_q_tol
+
+
+def distributions_agree_prepared(
+    prep_a: PreparedDistributionComparison,
+    prep_b: PreparedDistributionComparison,
+    *,
+    common_edges: np.ndarray | None = None,
+    single_valued_tol_T: float = FIELD_GROUP_TOLERANCE_T,
+    cdf_tol: float = 5e-3,
+    w1_tol: float = 2e-3,
+) -> bool:
+    """Compare two :class:`PreparedDistributionComparison` objects phase-insensitively."""
+
+    if prep_a.single_valued_T is not None or prep_b.single_valued_T is not None:
+        if prep_a.single_valued_T is None or prep_b.single_valued_T is None:
+            return False
+        return abs(prep_a.single_valued_T - prep_b.single_valued_T) <= float(single_valued_tol_T)
+    if prep_a.bounds_T is not None and prep_b.bounds_T is not None:
+        return _sorted_quantiles_agree_prepared(prep_a, prep_b)
+    return _histogram_cdfs_agree(
+        prep_a.centres_T,
+        prep_a.densities_per_T,
+        prep_b.centres_T,
+        prep_b.densities_per_T,
+        common_edges=common_edges,
+        cdf_tol=cdf_tol,
+        w1_tol=w1_tol,
+    )
+
+
+def distributions_agree(
+    centres_a: np.ndarray,
+    densities_a: np.ndarray,
+    magnitudes_a: np.ndarray,
+    centres_b: np.ndarray,
+    densities_b: np.ndarray,
+    magnitudes_b: np.ndarray,
+    *,
+    single_valued_tol_T: float = FIELD_GROUP_TOLERANCE_T,
+    cdf_tol: float = 5e-3,
+    w1_tol: float = 2e-3,
+) -> bool:
+    """Return whether two field-magnitude distributions agree phase-insensitively.
+
+    Single-valued distributions agree when their field magnitudes lie within
+    ``single_valued_tol_T``; a single-valued distribution never agrees with a
+    continuous one; continuous distributions agree via grid-resolution-aware
+    sorted quantile / moment comparison when raw magnitudes are available, or
+    histogram CDF comparison for histogram-only payloads.
+    """
+
+    return distributions_agree_prepared(
+        prepare_distribution_comparison(centres_a, densities_a, magnitudes_a),
+        prepare_distribution_comparison(centres_b, densities_b, magnitudes_b),
+        single_valued_tol_T=single_valued_tol_T,
+        cdf_tol=cdf_tol,
+        w1_tol=w1_tol,
+    )
 
 
 def merge_identical_curves(
@@ -468,74 +684,84 @@ def merge_identical_curves(
     common_edges: np.ndarray | None = None,
     cdf_tol: float = 5e-3,
     w1_tol: float = 2e-3,
+    multiplicities: Sequence[int] | None = None,
 ) -> list[MergedContinuousCurve]:
     """Group continuous curves whose distributions agree phase-insensitively.
 
-    Comparison uses empirical quantile / Wasserstein-1 distance when raw
-    magnitudes are available together with cumulative-distribution (KS + W1)
-    agreement on the histogram bins, so symmetry-equivalent sites with shifted
-    phase origins on a finite grid merge cleanly while genuinely distinct
-    distributions remain separate.
+    Comparison uses grid-resolution-aware empirical quantile / Wasserstein-1
+    distance and moments when raw magnitudes are available, and histogram CDF
+    agreement for histogram-only series, so symmetry-equivalent sites with
+    shifted phase origins on a finite grid merge cleanly while genuinely
+    distinct distributions remain separate.
     """
 
-    cached_samples: list[tuple[np.ndarray, tuple[float, float] | None]] = []
-    for _centres, _densities, magnitudes, _label in series:
-        finite = (
-            np.sort(magnitudes[np.isfinite(magnitudes)])
-            if magnitudes.size
-            else np.asarray([], dtype=float)
-        )
-        bounds = (float(finite[0]), float(finite[-1])) if finite.size else None
-        cached_samples.append((finite, bounds))
+    weights = (
+        [max(1, int(m)) for m in multiplicities]
+        if multiplicities is not None
+        else [1] * len(series)
+    )
+    prepared_items = [
+        prepare_distribution_comparison(centres, densities, magnitudes)
+        for centres, densities, magnitudes, _label in series
+    ]
 
     groups: list[
         tuple[
             DistributionSeries,
-            np.ndarray,
-            tuple[float, float] | None,
-            list[np.ndarray],
+            PreparedDistributionComparison,
+            list[tuple[np.ndarray, int]],
             list[str],
+            list[int],
         ]
     ] = []
-    for item, (sorted_mags, bounds) in zip(series, cached_samples, strict=True):
+    for item, weight, prep in zip(series, weights, prepared_items, strict=True):
         centres, densities, _magnitudes, label = item
         placed = False
-        for ref_item, ref_sorted, ref_bounds, group_densities, group_labels in groups:
-            ref_centres, ref_densities, _ref_magnitudes, _ref_label = ref_item
-            if (
-                bounds is not None
-                and ref_bounds is not None
-                and not _sorted_quantiles_agree(ref_sorted, ref_bounds, sorted_mags, bounds)
-            ):
-                continue
-            if not _histogram_cdfs_agree(
-                ref_centres,
-                ref_densities,
-                centres,
-                densities,
+        for (
+            ref_item,
+            ref_prep,
+            group_densities,
+            group_labels,
+            group_weights,
+        ) in groups:
+            ref_centres = ref_item[0]
+            if not distributions_agree_prepared(
+                ref_prep,
+                prep,
                 common_edges=common_edges,
                 cdf_tol=cdf_tol,
                 w1_tol=w1_tol,
             ):
                 continue
             group_labels.append(label)
+            group_weights.append(weight)
             if ref_centres.shape == centres.shape and np.allclose(
                 ref_centres, centres, rtol=1e-6, atol=1e-9
             ):
-                group_densities.append(densities)
+                group_densities.append((densities, weight))
             placed = True
             break
         if not placed:
-            groups.append((item, sorted_mags, bounds, [densities], [label]))
-    return [
-        MergedContinuousCurve(
-            centres_T=ref_item[0],
-            densities_per_T=np.mean(group_densities, axis=0),
-            labels=tuple(labels),
-            merged_label=merged_series_label(labels),
+            groups.append((item, prep, [(densities, weight)], [label], [weight]))
+    out: list[MergedContinuousCurve] = []
+    for ref_item, _ref_prep, group_densities, labels, group_weights in groups:
+        total_weight = sum(group_weights)
+        density_weight_sum = float(sum(w for _d, w in group_densities))
+        mean_density = (
+            sum(d * float(w) for d, w in group_densities) / density_weight_sum
+            if density_weight_sum > 0.0
+            else ref_item[1]
         )
-        for ref_item, _ref_sorted, _ref_bounds, group_densities, labels in groups
-    ]
+        out.append(
+            MergedContinuousCurve(
+                centres_T=ref_item[0],
+                densities_per_T=mean_density,
+                labels=tuple(labels),
+                merged_label=merged_series_label(labels, count=total_weight),
+                multiplicity=total_weight if multiplicities is not None else None,
+            )
+        )
+    return out
 
 
 def _edges_are_uniform(edges: np.ndarray) -> bool:
@@ -547,16 +773,26 @@ def _edges_are_uniform(edges: np.ndarray) -> bool:
 
 def prepare_distribution_plot(
     series: Sequence[DistributionSeries],
+    *,
+    multiplicities: Sequence[int] | None = None,
 ) -> PreparedDistributionPlot:
     """Prepare binned densities, merged curves/lines and site average for plotting and export.
 
     Both the distribution plot dialog and its tabular export consume this helper
     so the plotted site average and exported ``p_average`` column always match.
     ``interval_edges`` covers the unpadded histogram support (never adding
-    wide plot-padding bins to the density table).
+    wide plot-padding bins to the density table). When ``multiplicities`` are
+    provided, each series is weighted by its orbit multiplicity.
     """
 
-    total_sites = len(series)
+    if multiplicities is not None and len(multiplicities) != len(series):
+        raise ValueError("multiplicities must have the same length as series")
+    mults = (
+        [max(1, int(m)) for m in multiplicities]
+        if multiplicities is not None
+        else [1] * len(series)
+    )
+    total_sites = sum(mults)
     if total_sites == 0:
         empty = np.asarray([], dtype=float)
         return PreparedDistributionPlot(
@@ -575,7 +811,20 @@ def prepare_distribution_plot(
             bins_are_uniform=True,
         )
 
-    continuous, single_valued = partition_single_valued_series(series)
+    continuous: list[DistributionSeries] = []
+    continuous_mults: list[int] = []
+    single_valued: list[tuple[float, str]] = []
+    single_valued_mults: list[int] = []
+    for item, weight in zip(series, mults, strict=True):
+        centres, _densities, magnitudes, label = item
+        value = single_valued_field(centres, magnitudes)
+        if value is not None:
+            single_valued.append((value, label))
+            single_valued_mults.append(weight)
+        else:
+            continuous.append(item)
+            continuous_mults.append(weight)
+
     common_edges: np.ndarray | None = None
     if len(continuous) > 1:
         common = common_binned_series(continuous)
@@ -593,8 +842,20 @@ def prepare_distribution_plot(
             plot_low = min(plot_low, float(edges[0]))
             plot_high = max(plot_high, float(edges[-1]))
 
-    merged_curves = tuple(merge_identical_curves(continuous, common_edges=common_edges))
-    merged_lines = tuple(merge_identical_single_valued(single_valued))
+    use_mults = multiplicities is not None
+    merged_curves = tuple(
+        merge_identical_curves(
+            continuous,
+            common_edges=common_edges,
+            multiplicities=continuous_mults if use_mults else None,
+        )
+    )
+    merged_lines = tuple(
+        merge_identical_single_valued(
+            single_valued,
+            multiplicities=single_valued_mults if use_mults else None,
+        )
+    )
     show_average = (
         total_sites > 1 and bool(continuous) and (len(merged_curves) > 1 or bool(merged_lines))
     )
@@ -608,13 +869,17 @@ def prepare_distribution_plot(
     elif common_edges is not None:
         interval_edges = common_edges
         site_densities = tuple(densities for _c, densities, _m, _l in continuous)
-        average_density = np.sum(site_densities, axis=0) / float(total_sites)
+        weighted = sum(
+            float(weight) * densities
+            for weight, densities in zip(continuous_mults, site_densities, strict=True)
+        )
+        average_density = weighted / float(total_sites)
         bins_are_uniform = True
     elif len(continuous) == 1:
         centres, densities, _m, _l = continuous[0]
         interval_edges = histogram_edges_from_centres(centres, plot_low, plot_high)
         site_densities = (densities,)
-        average_density = densities / float(total_sites)
+        average_density = densities * (float(continuous_mults[0]) / float(total_sites))
         bins_are_uniform = _edges_are_uniform(interval_edges)
     else:
         native_edges = [
@@ -624,7 +889,11 @@ def prepare_distribution_plot(
         data_low = min(float(edges[0]) for edges in native_edges)
         data_high = max(float(edges[-1]) for edges in native_edges)
         interval_edges, values_list, average_density = averaged_density_intervals(
-            continuous, data_low, data_high, total_sites=total_sites
+            continuous,
+            data_low,
+            data_high,
+            total_sites=total_sites,
+            weights=continuous_mults,
         )
         site_densities = tuple(values_list)
         bins_are_uniform = _edges_are_uniform(interval_edges)
@@ -643,6 +912,8 @@ def prepare_distribution_plot(
         average_density=average_density,
         show_average=show_average,
         bins_are_uniform=bins_are_uniform,
+        continuous_multiplicities=tuple(continuous_mults),
+        single_valued_multiplicities=tuple(single_valued_mults),
     )
 
 
@@ -651,29 +922,44 @@ def merge_identical_single_valued(
     *,
     rtol: float = 1e-6,
     atol: float = 1e-9,
+    multiplicities: Sequence[int] | None = None,
 ) -> list[MergedSingleValuedLine]:
     """Group single-valued sites whose field magnitudes agree within tolerance."""
 
-    groups: list[tuple[list[float], list[str]]] = []
-    for field_T, label in items:
+    weights = (
+        [max(1, int(m)) for m in multiplicities] if multiplicities is not None else [1] * len(items)
+    )
+    groups: list[tuple[list[float], list[str], list[int]]] = []
+    for (field_T, label), weight in zip(items, weights, strict=True):
         placed = False
-        for fields, labels in groups:
+        for fields, labels, group_weights in groups:
             ref = fields[0]
             if abs(field_T - ref) <= max(abs(ref) * rtol, atol):
                 fields.append(field_T)
                 labels.append(label)
+                group_weights.append(weight)
                 placed = True
                 break
         if not placed:
-            groups.append(([field_T], [label]))
-    return [
-        MergedSingleValuedLine(
-            field_T=float(np.mean(fields)),
-            labels=tuple(labels),
-            merged_label=merged_series_label(labels),
+            groups.append(([field_T], [label], [weight]))
+    out: list[MergedSingleValuedLine] = []
+    for fields, labels, group_weights in groups:
+        total_weight = sum(group_weights)
+        mean_field = (
+            sum(f * float(w) for f, w in zip(fields, group_weights, strict=True))
+            / float(total_weight)
+            if total_weight > 0
+            else float(np.mean(fields))
         )
-        for fields, labels in groups
-    ]
+        out.append(
+            MergedSingleValuedLine(
+                field_T=mean_field,
+                labels=tuple(labels),
+                merged_label=merged_series_label(labels, count=total_weight),
+                multiplicity=total_weight if multiplicities is not None else None,
+            )
+        )
+    return out
 
 
 def sanitize_column_name(label: str) -> str:

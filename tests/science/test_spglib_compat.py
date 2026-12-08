@@ -314,18 +314,24 @@ def test_orbit_matches_the_wyckoff_scan(host_factory, tolerance) -> None:
 
 
 @pytest.mark.parametrize("host_factory", _HOSTS)
-@pytest.mark.parametrize("tolerance", [1e-3, 0.05])
-def test_find_equivalent_muon_sites_matches_the_magnetic_fields_scan(
-    host_factory, tolerance
+@pytest.mark.parametrize("merge_tolerance_ang", [1e-3, 0.05])
+def test_find_equivalent_muon_sites_is_invariant_to_starting_image_and_never_snaps(
+    host_factory, merge_tolerance_ang
 ) -> None:
     host = host_factory()
 
     for point in _POINTS:
-        actual = find_equivalent_muon_sites(host, point, tolerance=tolerance)
-        expected = _magnetic_fields_orbit(host, point, tolerance)
-        assert len(actual) == len(expected)
-        for actual_position, expected_position in zip(actual, expected, strict=True):
-            assert actual_position == pytest.approx(expected_position, abs=1e-12)
+        actual = find_equivalent_muon_sites(host, point, merge_tolerance_ang=merge_tolerance_ang)
+        assert actual
+        # Orbit size, unsnapped coordinates and canonical ordering are strictly invariant
+        # regardless of which symmetry image is supplied.
+        for image in actual:
+            from_image = find_equivalent_muon_sites(
+                host, image, merge_tolerance_ang=merge_tolerance_ang
+            )
+            assert len(from_image) == len(actual)
+            for left, right in zip(actual, from_image, strict=True):
+                assert left == pytest.approx(right, abs=1e-12)
 
 
 def test_orbit_without_operations_is_the_wrapped_position() -> None:

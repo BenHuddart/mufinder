@@ -102,10 +102,12 @@ call the Magnetic Fields page makes for a commensurate structure.
    :language: python
 
 The function returns one
-:class:`~mufinder.science.magnetic_fields.MagneticFieldResult` per muon site and
-per translation with a distinct magnetic phase, which at ``q = 0`` is one per site,
-with the dipolar, Lorentz, contact, demagnetizing and applied terms as
-Cartesian vectors in tesla, and their sum as ``total``. With no contact
+:class:`~mufinder.science.magnetic_fields.MagneticFieldResult` per unique ``|B|``
+group of each muon site's symmetry orbit and commensurate translations (pass
+``find_equivalent_sites=False`` to evaluate the exact supplied coordinates
+alone), with the dipolar, Lorentz, contact and demagnetizing terms as
+Cartesian vectors in tesla, their sum as ``total``, and ``multiplicity`` /
+``members`` recording the orbit weights and member vectors. With no contact
 coupling and no demagnetizing field, the defaults of
 :class:`~mufinder.science.magnetic_fields.MagneticFieldOptions`, the
 octahedral site reproduces the ferromagnet in :ref:`magnetic-fields-worked-examples`:
@@ -244,11 +246,12 @@ equivalent sites and for the translations of an order with ``q ≠ 0``). The rul
 - **Directions.** ``polarisation_direction`` and ``detector_direction`` (default:
   the same) are laboratory directions; ``crystal_rotation`` takes the
   crystal-frame Cartesian axes of the fields to the laboratory.
-- **Applied field.** The applied field is part of the field result, set through
-  :class:`~mufinder.science.magnetic_fields.MagneticFieldOptions`. For results
-  calculated without one, ``applied_field`` adds it, so one zero-field
-  calculation serves a longitudinal-field scan; the call refuses
-  ``applied_field`` when a result already carries an applied field.
+- **Applied field.** Magnetic Fields calculates internal fields only; pass
+  ``applied_field`` here to add an external field in the crystal frame, so one
+  internal-field calculation serves a longitudinal- or transverse-field scan.
+  Legacy field results that already carry a non-zero ``applied`` /
+  ``applied_T`` vector keep it, and the call refuses ``applied_field`` when a
+  result already carries one.
   :func:`~mufinder.science.polarisation.calculate_lf_polarisation` puts the spin
   and detector along the applied field (``P_z``),
   :func:`~mufinder.science.polarisation.calculate_tf_polarisation` across it

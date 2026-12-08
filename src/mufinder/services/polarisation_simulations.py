@@ -56,6 +56,8 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
 
+import numpy as np
+
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord, Result, Structure
 from mufinder.science.magnetic_fields import (
@@ -67,7 +69,11 @@ from mufinder.science.nuclear_relaxation import (
     NuclearWidthTensors,
     calculate_nuclear_width_tensors,
 )
-from mufinder.science.polarisation import FieldResult, PolarisationError
+from mufinder.science.polarisation import (
+    FieldResult,
+    PolarisationError,
+    expand_grouped_field_results,
+)
 from mufinder.science.polarisation_simulation import (
     PolarisationSettings,
     PolarisationSimulation,
@@ -112,9 +118,7 @@ MAGNETIC_FIELD_PAGE_TITLE = "Magnetic Fields"
 
 # The keys each kind of field entry needs to be decoded.
 _FIELD_KEYS = {
-    "commensurate": frozenset(
-        {"muon_position", "dipolar_T", "lorentz_T", "contact_T", "demag_T", "applied_T"}
-    ),
+    "commensurate": frozenset({"muon_position", "dipolar_T", "lorentz_T", "contact_T", "demag_T"}),
     "distribution": frozenset(),
 }
 # How each kind of field record decodes its entries.
@@ -399,6 +403,13 @@ def prepare_polarisation_simulation(
     )
 
 
+def _entry_multiplicity(entry: FieldResult) -> int:
+    raw = getattr(entry, "multiplicity", 1)
+    if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+        return 1
+    return max(1, int(raw))
+
+
 def run_prepared_polarisation_simulation(
     request: PolarisationSimulationRequest,
 ) -> PolarisationSimulationRecord:
@@ -407,13 +418,28 @@ def run_prepared_polarisation_simulation(
     settings = request.settings
     host = request.host
     site_sources = request.site_sources
-    results: list[FieldResult] = []
-    weights: list[float] = []
+    raw_results: list[FieldResult] = []
+    raw_weights: list[float] = []
     for source, entries in zip(request.sources, request.field_results, strict=True):
-        results.extend(entries)
-        weights.extend([float(source.weight) / len(entries)] * len(entries))
-    if sum(weights) <= 0.0:
+        total_mult = sum(_entry_multiplicity(entry) for entry in entries)
+        if total_mult <= 0:
+            continue
+        for entry in entries:
+            mult = _entry_multiplicity(entry)
+            raw_results.append(entry)
+            raw_weights.append(float(source.weight) * float(mult) / float(total_mult))
+    if sum(raw_weights) <= 0.0:
         raise PolarisationError("at least one source needs a positive weight")
+    added = settings.added_applied_field_T
+    if added is not None and not any(value != 0.0 for value in added):
+        added = None
+    results, weights, _tensors = expand_grouped_field_results(
+        raw_results,
+        site_weights=raw_weights,
+        applied_field=added,
+        polycrystalline=bool(settings.polycrystalline),
+        expand_for_nuclear_widths=bool(settings.sigma_from_nuclear_widths),
+    )
     tensors = None
     if settings.sigma_from_nuclear_widths and host is not None:
         # The nuclei repeat with the host cell, so the translated rows of one site share

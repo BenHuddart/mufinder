@@ -28,8 +28,14 @@ import numpy as np
 
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T, MUON_GAMMA_RAD_US_T
 from mufinder.science.magnetic_fields import (
+    MagneticFieldDistributionMember,
     MagneticFieldDistributionResult,
+    MagneticFieldGroupMember,
     MagneticFieldResult,
+    automatic_histogram_bins,
+    distribution_member_fields,
+    effective_distribution_member_parameters,
+    field_magnitude_histogram,
 )
 from mufinder.science.nuclear_relaxation import NuclearWidthTensors
 
@@ -418,13 +424,20 @@ def _polarisation(
         raise PolarisationError(
             "sigma_nuclear='auto' needs nuclear_width_tensors, one per field result"
         )
-    weights = _site_weights(site_weights, len(results))
     applied = _applied_field(results, applied_field)
+    results, weights, expanded_tensors = expand_grouped_field_results(
+        results,
+        site_weights=site_weights,
+        applied_field=applied_field,
+        polycrystalline=polycrystalline,
+        expand_for_nuclear_widths=auto_sigma,
+        nuclear_width_tensors=nuclear_width_tensors if auto_sigma else None,
+    )
     sites = [
         _Site(
             label=result.site_label,
             internal=_field_samples(result) - _stored_applied(result),
-            tensors=nuclear_width_tensors[index] if auto_sigma and nuclear_width_tensors else None,
+            tensors=expanded_tensors[index] if auto_sigma and expanded_tensors else None,
         )
         for index, result in enumerate(results)
     ]
@@ -818,6 +831,255 @@ def _rotation(rotation: Sequence[Sequence[float]] | np.ndarray | None) -> np.nda
     ):
         raise PolarisationError("crystal_rotation must be a proper 3 x 3 rotation matrix")
     return matrix
+
+
+#: Maximum member ``|B|`` spread (T) for taking the ZF-powder single-trace multiplicity shortcut.
+_ZF_POWDER_EXACT_MAGNITUDE_TOL_T = 1e-9
+#: Maximum member vector difference (T) for treating commensurate members as vector-identical.
+_EXACT_VECTOR_TOL_T = 1e-12
+
+
+def _entry_multiplicity(entry: FieldResult) -> int:
+    raw = getattr(entry, "multiplicity", 1)
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    members = getattr(entry, "members", ())
+    return len(members) if members else 1
+
+
+def _commensurate_members_same_vector(members: Sequence[MagneticFieldGroupMember]) -> bool:
+    if len(members) <= 1:
+        return True
+    ref = np.asarray(members[0].total, dtype=float)
+    return all(
+        float(np.linalg.norm(np.asarray(member.total, dtype=float) - ref)) <= _EXACT_VECTOR_TOL_T
+        for member in members[1:]
+    )
+
+
+def _commensurate_members_same_magnitude(members: Sequence[MagneticFieldGroupMember]) -> bool:
+    if len(members) <= 1:
+        return True
+    magnitudes = [member.magnitude for member in members]
+    return max(magnitudes) - min(magnitudes) <= _ZF_POWDER_EXACT_MAGNITUDE_TOL_T
+
+
+def _members_share_home_cell_position(
+    members: Sequence[MagneticFieldGroupMember | MagneticFieldDistributionMember],
+) -> bool:
+    if len(members) <= 1:
+        return True
+    ref = np.mod(np.asarray(members[0].muon_position, dtype=float), 1.0)
+    for member in members[1:]:
+        pos = np.mod(np.asarray(member.muon_position, dtype=float), 1.0)
+        delta = pos - ref
+        delta -= np.round(delta)
+        if np.any(np.abs(delta) > 1e-9):
+            return False
+    return True
+
+
+def _distribution_members_same_magnitudes(member_fields: Sequence[np.ndarray]) -> bool:
+    """Return whether reconstructed member field arrays share identical ``|B|`` distributions."""
+
+    if len(member_fields) <= 1:
+        return True
+    mag_arrays = [np.linalg.norm(fields, axis=1) for fields in member_fields]
+    means = [float(np.mean(mags)) for mags in mag_arrays]
+    rmss = [float(np.sqrt(np.mean(mags * mags))) for mags in mag_arrays]
+    mins = [float(np.min(mags)) for mags in mag_arrays]
+    maxs = [float(np.max(mags)) for mags in mag_arrays]
+    tol = _ZF_POWDER_EXACT_MAGNITUDE_TOL_T
+    if (
+        max(means) - min(means) > tol
+        or max(rmss) - min(rmss) > tol
+        or max(mins) - min(mins) > tol
+        or max(maxs) - min(maxs) > tol
+    ):
+        return False
+    span = max(maxs) - min(mins)
+    if span <= tol:
+        return True
+    ref_sorted = np.sort(mag_arrays[0])
+    for other in mag_arrays[1:]:
+        other_sorted = np.sort(other)
+        if ref_sorted.size == other_sorted.size:
+            w1 = float(np.mean(np.abs(ref_sorted - other_sorted)))
+        else:
+            n_q = min(max(ref_sorted.size, other_sorted.size, 64), 2048)
+            u = np.linspace(0.0, 1.0, n_q)
+            qa = np.interp(u, np.linspace(0.0, 1.0, ref_sorted.size), ref_sorted)
+            qb = np.interp(u, np.linspace(0.0, 1.0, other_sorted.size), other_sorted)
+            w1 = float(np.mean(np.abs(qa - qb)))
+        if w1 > 5e-4 * span:
+            return False
+    return True
+
+
+def _expand_distribution_member(
+    parent: MagneticFieldDistributionResult,
+    member: MagneticFieldDistributionMember,
+    *,
+    fields: np.ndarray | None = None,
+) -> MagneticFieldDistributionResult | None:
+    member_fields = fields if fields is not None else distribution_member_fields(parent, member)
+    if member_fields is None or member_fields.shape[0] == 0:
+        return None
+    params = effective_distribution_member_parameters(
+        parent.calculation_parameters, member.calculation_parameters
+    )
+    magnitudes = np.linalg.norm(member_fields, axis=1)
+    centres, counts = field_magnitude_histogram(
+        magnitudes, bins=automatic_histogram_bins(magnitudes.size)
+    )
+    rms_T = float(np.sqrt(np.mean(magnitudes * magnitudes)))
+    return MagneticFieldDistributionResult(
+        site_label=member.site_label,
+        muon_position=member.muon_position,
+        fields_T=member_fields,
+        histogram_centres_T=centres,
+        histogram_counts=counts,
+        calculation_parameters=params,
+        terms=dict(member.terms),
+        total_rms_T=rms_T,
+        applied_T=parent.applied_T,
+        demag_T=parent.demag_T,
+        dipolar_lorentz=member.dipolar_lorentz,
+        fields_T_harmonics=member.fields_T_harmonics,
+        fields_T_factors=member.fields_T_factors,
+        multiplicity=1,
+    )
+
+
+def expand_grouped_field_results(
+    field_results: Sequence[FieldResult],
+    *,
+    site_weights: Sequence[float] | None = None,
+    applied_field: Sequence[float] | None = None,
+    polycrystalline: bool = False,
+    expand_for_nuclear_widths: bool = False,
+    nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
+) -> tuple[list[FieldResult], np.ndarray, list[NuclearWidthTensors] | None]:
+    """Resolve grouped field results into weighted simulation inputs.
+
+    When ``site_weights`` is ``None``, each entry is weighted by its
+    ``multiplicity`` (so grouped orbits weight automatically by site count);
+    when ``site_weights`` is supplied, it sets the total weight of each entry.
+
+    Entries with multiple ``members`` remain unexpanded (a single trace weighted
+    by multiplicity) whenever that is exact: in zero-field powder mode without
+    per-site nuclear widths when member ``|B|`` values (or ``|B|``
+    distributions) agree within ``1e-9 T``, or in vector-sensitive modes when
+    all commensurate member vectors agree within ``1e-12 T``. Otherwise
+    ``members`` are expanded (weighted by member multiplicity) so distinct
+    frequencies and distinct field directions are preserved without error.
+
+    When ``expand_for_nuclear_widths`` is set and per-group
+    ``nuclear_width_tensors`` are supplied, raises :class:`PolarisationError`
+    if any grouped entry contains symmetry-related members at distinct home-cell
+    positions rather than broadcasting one anisotropic tensor across rotated
+    sites.
+    """
+
+    results = list(field_results)
+    if not results:
+        raise PolarisationError("provide at least one field result")
+    if site_weights is None:
+        base_weights = np.asarray(
+            [float(_entry_multiplicity(entry)) for entry in results], dtype=float
+        )
+        base_weights = base_weights / base_weights.sum()
+    else:
+        base_weights = _site_weights(site_weights, len(results))
+    if nuclear_width_tensors is not None and len(nuclear_width_tensors) != len(results):
+        raise PolarisationError("nuclear_width_tensors must have one entry per field result")
+
+    applied = _applied_field(results, applied_field)
+    vector_sensitive = (not polycrystalline) or bool(np.any(applied != 0.0))
+
+    expanded_results: list[FieldResult] = []
+    expanded_weights: list[float] = []
+    expanded_tensors: list[NuclearWidthTensors] | None = (
+        [] if nuclear_width_tensors is not None else None
+    )
+
+    for index, (entry, entry_weight) in enumerate(zip(results, base_weights, strict=True)):
+        tensor = nuclear_width_tensors[index] if nuclear_width_tensors is not None else None
+        if (
+            expand_for_nuclear_widths
+            and tensor is not None
+            and len(entry.members) > 1
+            and not _members_share_home_cell_position(entry.members)
+        ):
+            raise PolarisationError(
+                "sigma_nuclear='auto' needs one nuclear width tensor per symmetry-equivalent "
+                "member; expand grouped field results with expand_grouped_field_results first "
+                "and supply per-member tensors"
+            )
+        if isinstance(entry, MagneticFieldResult) and len(entry.members) > 1:
+            should_expand = (
+                expand_for_nuclear_widths
+                or (vector_sensitive and not _commensurate_members_same_vector(entry.members))
+                or (
+                    not vector_sensitive and not _commensurate_members_same_magnitude(entry.members)
+                )
+            )
+            if should_expand:
+                member_weight = float(entry_weight) / float(len(entry.members))
+                for member in entry.members:
+                    expanded_results.append(
+                        MagneticFieldResult(
+                            site_label=member.site_label,
+                            muon_position=member.muon_position,
+                            dipolar=member.dipolar,
+                            lorentz=member.lorentz,
+                            contact=member.contact,
+                            demag=member.demag,
+                            applied=member.applied,
+                            distortion=member.distortion,
+                            calculation_parameters=dict(entry.calculation_parameters),
+                        )
+                    )
+                    expanded_weights.append(member_weight)
+                    if expanded_tensors is not None and tensor is not None:
+                        expanded_tensors.append(tensor)
+                continue
+        elif isinstance(entry, MagneticFieldDistributionResult) and len(entry.members) > 1:
+            raw_fields = [distribution_member_fields(entry, member) for member in entry.members]
+            can_reconstruct = all(
+                fields is not None and fields.shape[0] > 0 for fields in raw_fields
+            )
+            if can_reconstruct:
+                fields_list = [fields for fields in raw_fields if fields is not None]
+                should_expand_dist = (
+                    vector_sensitive
+                    or expand_for_nuclear_widths
+                    or not _distribution_members_same_magnitudes(fields_list)
+                )
+                if should_expand_dist:
+                    member_mults = [max(1, int(member.multiplicity)) for member in entry.members]
+                    total_member_mult = float(sum(member_mults))
+                    for member, fields, m_mult in zip(
+                        entry.members, fields_list, member_mults, strict=True
+                    ):
+                        rebuilt = _expand_distribution_member(entry, member, fields=fields)
+                        assert rebuilt is not None
+                        expanded_results.append(rebuilt)
+                        expanded_weights.append(
+                            float(entry_weight) * float(m_mult) / total_member_mult
+                        )
+                        if expanded_tensors is not None and tensor is not None:
+                            expanded_tensors.append(tensor)
+                    continue
+
+        expanded_results.append(entry)
+        expanded_weights.append(float(entry_weight))
+        if expanded_tensors is not None and tensor is not None:
+            expanded_tensors.append(tensor)
+
+    weights_arr = np.asarray(expanded_weights, dtype=float)
+    weights_arr = weights_arr / weights_arr.sum()
+    return expanded_results, weights_arr, expanded_tensors
 
 
 def _site_weights(weights: Sequence[float] | None, count: int) -> np.ndarray:

@@ -577,3 +577,30 @@ def test_distribution_export_preserves_bin_widths_and_unit_integral(qapp) -> Non
         assert float(np.sum(cols["p_average"] * widths)) == pytest.approx(1.0, rel=1e-9)
     finally:
         dialog_nonuniform.close()
+
+
+def test_grouped_continuous_distribution_export_records_multiplicity_and_weight(qapp) -> None:
+    site_i = SimpleNamespace(
+        site_label="site 1 group 1",
+        fields_T=np.asarray([[0.0, 0.0, 0.088]] * 8, dtype=float),
+        histogram_centres_T=np.asarray([0.088], dtype=float),
+        histogram_counts=np.asarray([8.0], dtype=float),
+        multiplicity=1,
+    )
+    site_ii = SimpleNamespace(
+        site_label="site 1 group 2",
+        fields_T=np.asarray([[0.0, 0.0, 0.09], [0.0, 0.0, 0.15], [0.0, 0.0, 0.21]], dtype=float),
+        histogram_centres_T=np.asarray([0.10, 0.15, 0.20], dtype=float),
+        histogram_counts=np.asarray([1.0, 2.0, 1.0], dtype=float),
+        multiplicity=3,
+    )
+    dialog = MagneticFieldDistributionDialog((site_i, site_ii))
+    try:
+        export = dialog._table_export()
+        assert any(
+            "Continuous distribution:" in note and "multiplicity 3" in note and "weight 3/4" in note
+            for note in export.notes
+        )
+        assert any("Single-valued site:" in note and "weight 1/4" in note for note in export.notes)
+    finally:
+        dialog.close()

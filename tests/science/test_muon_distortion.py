@@ -236,3 +236,12 @@ def test_equivalent_site_must_be_in_the_symmetry_orbit() -> None:
 
     with pytest.raises(MuonDistortionError, match="not symmetry-equivalent"):
         equivalent_site_distortion(_IRON, distortion, (0.25, 0.0, 0.0))
+
+    # Passing an explicit operation that does not map the source site onto the target raises.
+    with pytest.raises(MuonDistortionError, match="does not map"):
+        equivalent_site_distortion(
+            _IRON,
+            distortion,
+            (0.25, 0.0, 0.0),
+            operation=(np.eye(3), np.zeros(3)),
+        )

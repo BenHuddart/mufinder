@@ -23,6 +23,7 @@ from mufinder.science.field_histograms import (
     partition_single_valued_series,
     prepare_distribution_plot,
     sanitize_column_name,
+    series_multiplicities,
     single_valued_field,
     unique_column_names,
 )
@@ -280,8 +281,33 @@ def test_prepare_distribution_plot_merges_real_mnsi_sites_and_normalises_average
     from mufinder.science.magnetic_fields import calculate_incommensurate_field_distributions
     from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
 
-    results = calculate_incommensurate_field_distributions(
+    # Grouped results (default): 2 entries with multiplicities [1, 3].
+    grouped = calculate_incommensurate_field_distributions(
         mnsi_structure(), mnsi_helix(), [MNSI_MUON], options=mnsi_options()
+    )
+    assert len(grouped) == 2
+    assert [r.multiplicity for r in grouped] == [1, 3]
+    prepared_grouped = prepare_distribution_plot(
+        distribution_series(grouped), multiplicities=series_multiplicities(grouped)
+    )
+    assert prepared_grouped.total_sites == 4
+    assert len(prepared_grouped.merged_lines) == 1
+    assert prepared_grouped.merged_lines[0].count == 1
+    assert len(prepared_grouped.merged_curves) == 1
+    assert prepared_grouped.merged_curves[0].count == 3
+    assert "(×3)" in prepared_grouped.merged_curves[0].merged_label
+    assert prepared_grouped.show_average is True
+    widths_grouped = np.diff(prepared_grouped.interval_edges)
+    assert np.sum(prepared_grouped.average_density * widths_grouped) == pytest.approx(
+        0.75, rel=1e-6
+    )
+
+    # Ungrouped 4 sites also merge identically.
+    results = calculate_incommensurate_field_distributions(
+        mnsi_structure(),
+        mnsi_helix(),
+        [MNSI_MUON],
+        options=mnsi_options(group_equivalent_sites=False),
     )
     prepared = prepare_distribution_plot(distribution_series(results))
 
@@ -313,3 +339,31 @@ def test_piecewise_linear_abs_integral_splits_at_zero_crossings() -> None:
     ) == pytest.approx(2.5)
     # Same-sign interval reduces to standard trapezoid.
     assert _piecewise_linear_abs_integral(edges, np.asarray([0.2, 0.6])) == pytest.approx(0.4)
+
+
+def test_distributions_agree_handles_half_step_phase_shift_on_512x512_grid() -> None:
+    from mufinder.science.field_histograms import distributions_agree
+    from mufinder.science.magnetic_fields import (
+        automatic_histogram_bins,
+        field_magnitude_histogram,
+    )
+
+    # Second axis cancels so 512x512 samples collapse to a 512-point 1D |cos(phi)| grid;
+    # shifting by half a grid step (0.5 / 512) must still agree, while scaling by 1 % must not.
+    phi = np.linspace(0.0, 1.0, 512, endpoint=False)
+    g1, _g2 = np.meshgrid(phi, phi, indexing="ij")
+    mags_a = np.abs(np.cos(2.0 * np.pi * g1)).ravel()
+    mags_b = np.abs(np.cos(2.0 * np.pi * (g1 + 0.5 / 512.0))).ravel()
+    mags_scaled = 1.01 * mags_b
+
+    def _density(mags: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        centres, counts = field_magnitude_histogram(mags, bins=automatic_histogram_bins(mags.size))
+        low, high = field_axis_limits(centres, mags)
+        edges = histogram_edges_from_centres(centres, low, high)
+        return centres, normalized_density(counts, np.diff(edges))
+
+    ca, da = _density(mags_a)
+    cb, db = _density(mags_b)
+    cs, ds = _density(mags_scaled)
+    assert distributions_agree(ca, da, mags_a, cb, db, mags_b) is True
+    assert distributions_agree(ca, da, mags_a, cs, ds, mags_scaled) is False

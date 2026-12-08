@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import math
 from typing import Any
+import warnings
 
 import numpy as np
 from scipy.stats import qmc
@@ -23,14 +24,17 @@ from mufinder.domain.models import MuonSite, Structure
 from mufinder.science.ase_bridge import reduced_formula
 from mufinder.science.lattice import (
     MUON_FRACTIONAL_SNAP_TOLERANCE,
+    NEAR_TIE_RTOL,
     lattice_plane_heights,
     nearest_image_distance,
+    nearest_image_distance_matrix,
     reduced_lattice,
     sphere_summation_cells,
     wrap_fractional,
 )
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
+    operation_images,
     spglib_cell,
     symmetry_operations,
     symmetry_orbit,
@@ -147,6 +151,14 @@ MAX_LISTED_TRANSLATION_PERIOD = 12
 MAX_LISTED_TRANSLATIONS = 512
 
 
+#: Nearest-image Cartesian distance (Angstrom) within which symmetry images of a
+#: muon site merge into one orbit position without snapping the supplied site.
+ORBIT_MERGE_TOLERANCE_ANG = 0.05
+#: Field-magnitude difference (Tesla, 0.25 mT) within which symmetry-equivalent
+#: commensurate site/translation results are grouped into one unique ``|B|`` entry.
+FIELD_GROUP_TOLERANCE_T = 2.5e-4
+
+
 def automatic_histogram_bins(sample_count: int) -> int:
     """Return the automatic histogram bin count ``clip(N // 50, 64, 1024)``."""
 
@@ -163,6 +175,12 @@ class MagneticFieldOptions:
     counts as commensurate up to ``commensurate_max_period``, so its translations
     are listed as separate fields; a longer period is sampled as a distribution
     with dimension-matched automatic sampling.
+
+    By default ``find_equivalent_sites`` is ``True`` (expanding each muon site's
+    symmetry orbit, merging near-coincident images within
+    ``orbit_merge_tolerance_ang`` without snapping the supplied coordinate) and
+    ``group_equivalent_sites`` is ``True`` (grouping orbit/translation results
+    whose ``|B|`` agrees within ``field_group_tolerance_T``).
     """
 
     radius: float = DEFAULT_SPHERE_RADIUS_ANG
@@ -176,11 +194,14 @@ class MagneticFieldOptions:
     rcont: float = 10.0
     contact_coupling: float | None = None
     applied_field: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    find_equivalent_sites: bool = False
+    find_equivalent_sites: bool = True
     equivalent_tolerance: float = 1e-3
     commensurate_tolerance: float = 1e-8
     commensurate_max_period: int = MAX_LISTED_TRANSLATION_PERIOD
     random_seed: int | None = None
+    orbit_merge_tolerance_ang: float = ORBIT_MERGE_TOLERANCE_ANG
+    group_equivalent_sites: bool = True
+    field_group_tolerance_T: float = FIELD_GROUP_TOLERANCE_T
 
 
 #: The closest a muon site may sit to any host atom, in Angstrom. The dipolar and
@@ -249,14 +270,20 @@ def contact_coupling_to_angstrom_minus3(value: float, unit: str) -> float:
     return float(value) * factor
 
 
-@dataclass(frozen=True, slots=True)
-class MagneticFieldResult:
-    """One vector magnetic-field result in Tesla.
+def _parse_multiplicity(raw: object, *, default: int = 1) -> int:
+    if raw is None:
+        return int(default)
+    if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+        raise ValueError("multiplicity must be a positive integer")
+    value = int(raw)
+    if value < 1:
+        raise ValueError("multiplicity must be >= 1")
+    return value
 
-    ``calculation_parameters`` records the contact coupling and contact shell
-    (``nnn``, ``rcont``) the contact term used; a result saved without them has
-    an empty mapping.
-    """
+
+@dataclass(frozen=True, slots=True)
+class MagneticFieldGroupMember:
+    """One symmetry/translation image inside a grouped :class:`MagneticFieldResult`."""
 
     site_label: str
     muon_position: tuple[float, float, float]
@@ -264,9 +291,8 @@ class MagneticFieldResult:
     lorentz: tuple[float, float, float]
     contact: tuple[float, float, float]
     demag: tuple[float, float, float]
-    applied: tuple[float, float, float]
+    applied: tuple[float, float, float] = (0.0, 0.0, 0.0)
     distortion: tuple[float, float, float] | None = None
-    calculation_parameters: dict[str, object] = field(default_factory=dict)
 
     @property
     def total(self) -> tuple[float, float, float]:
@@ -285,6 +311,112 @@ class MagneticFieldResult:
     def magnitude(self) -> float:
         return float(np.linalg.norm(np.asarray(self.total, dtype=float)))
 
+    @property
+    def terms(self) -> dict[str, tuple[float, float, float]]:
+        out: dict[str, tuple[float, float, float]] = {
+            "dipolar": self.dipolar,
+            "lorentz": self.lorentz,
+            "contact": self.contact,
+            "demag": self.demag,
+        }
+        if self.distortion is not None:
+            out["distortion"] = self.distortion
+        if any(value != 0.0 for value in self.applied):
+            out["applied"] = self.applied
+        return out
+
+    def to_json(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "site_label": self.site_label,
+            "muon_position": list(self.muon_position),
+            "dipolar_T": list(self.dipolar),
+            "lorentz_T": list(self.lorentz),
+            "contact_T": list(self.contact),
+            "demag_T": list(self.demag),
+            "total_T": list(self.total),
+            "magnitude_T": self.magnitude,
+        }
+        if any(value != 0.0 for value in self.applied):
+            payload["applied_T"] = list(self.applied)
+        if self.distortion is not None:
+            payload["distortion_T"] = list(self.distortion)
+        return payload
+
+    @classmethod
+    def from_json(cls, payload: Mapping[str, Any]) -> MagneticFieldGroupMember:
+        distortion = payload.get("distortion_T")
+        applied = payload.get("applied_T")
+        return cls(
+            site_label=str(payload.get("site_label", "")),
+            muon_position=_tuple3(payload["muon_position"]),
+            dipolar=_tuple3(payload["dipolar_T"]),
+            lorentz=_tuple3(payload["lorentz_T"]),
+            contact=_tuple3(payload["contact_T"]),
+            demag=_tuple3(payload["demag_T"]),
+            applied=(0.0, 0.0, 0.0) if applied is None else _tuple3(applied),
+            distortion=None if distortion is None else _tuple3(distortion),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class MagneticFieldResult:
+    """One vector magnetic-field result (or grouped unique-``|B|`` entry) in Tesla.
+
+    ``calculation_parameters`` records the contact coupling and contact shell
+    (``nnn``, ``rcont``) the contact term used; a result saved without them has
+    an empty mapping. ``multiplicity`` is the count of symmetry/translation
+    images represented by this entry (``1`` for an ungrouped result), and
+    ``members`` holds each member image's full vector and term breakdown.
+    """
+
+    site_label: str
+    muon_position: tuple[float, float, float]
+    dipolar: tuple[float, float, float]
+    lorentz: tuple[float, float, float]
+    contact: tuple[float, float, float]
+    demag: tuple[float, float, float]
+    applied: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    distortion: tuple[float, float, float] | None = None
+    calculation_parameters: dict[str, object] = field(default_factory=dict)
+    multiplicity: int = 1
+    members: tuple[MagneticFieldGroupMember, ...] = ()
+
+    @property
+    def total(self) -> tuple[float, float, float]:
+        total = (
+            np.asarray(self.dipolar, dtype=float)
+            + np.asarray(self.lorentz, dtype=float)
+            + np.asarray(self.contact, dtype=float)
+            + np.asarray(self.demag, dtype=float)
+            + np.asarray(self.applied, dtype=float)
+        )
+        if self.distortion is not None:
+            total = total + np.asarray(self.distortion, dtype=float)
+        return _tuple3(total)
+
+    @property
+    def magnitude(self) -> float:
+        """Magnitude ``|total|`` of this representative field vector in Tesla."""
+
+        return float(np.linalg.norm(np.asarray(self.total, dtype=float)))
+
+    @property
+    def group_mean_magnitude(self) -> float:
+        """Mean ``|B|`` across grouped ``members`` (equals :attr:`magnitude` when ungrouped)."""
+
+        if self.members:
+            return float(np.mean([member.magnitude for member in self.members]))
+        return self.magnitude
+
+    @property
+    def group_magnitude_spread(self) -> float:
+        """Full ``max(|B|) - min(|B|)`` spread across grouped ``members`` in Tesla."""
+
+        if len(self.members) <= 1:
+            return 0.0
+        magnitudes = [member.magnitude for member in self.members]
+        return float(max(magnitudes) - min(magnitudes))
+
     def to_json(self) -> dict[str, object]:
         payload: dict[str, object] = {
             "site_label": self.site_label,
@@ -301,6 +433,12 @@ class MagneticFieldResult:
             payload["distortion_T"] = list(self.distortion)
         if self.calculation_parameters:
             payload["calculation_parameters"] = dict(self.calculation_parameters)
+        if self.multiplicity != 1 or self.members:
+            payload["multiplicity"] = int(self.multiplicity)
+        if self.members:
+            payload["members"] = [member.to_json() for member in self.members]
+            if self.group_magnitude_spread > 1e-9:
+                payload["group_mean_magnitude_T"] = self.group_mean_magnitude
         return payload
 
     @classmethod
@@ -308,7 +446,20 @@ class MagneticFieldResult:
         """Rebuild a result from :meth:`to_json` output; ``total_T`` and ``magnitude_T`` are derived."""
 
         distortion = payload.get("distortion_T")
+        raw_applied = payload.get("applied_T")
         raw_parameters = payload.get("calculation_parameters")
+        raw_members = payload.get("members")
+        members: tuple[MagneticFieldGroupMember, ...] = ()
+        if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+            members = tuple(
+                MagneticFieldGroupMember.from_json(item)
+                for item in raw_members
+                if isinstance(item, Mapping)
+            )
+        multiplicity = _parse_multiplicity(
+            payload.get("multiplicity"),
+            default=len(members) if members else 1,
+        )
         return cls(
             site_label=str(payload.get("site_label", "")),
             muon_position=_tuple3(payload["muon_position"]),
@@ -316,11 +467,13 @@ class MagneticFieldResult:
             lorentz=_tuple3(payload["lorentz_T"]),
             contact=_tuple3(payload["contact_T"]),
             demag=_tuple3(payload["demag_T"]),
-            applied=_tuple3(payload["applied_T"]),
+            applied=(0.0, 0.0, 0.0) if raw_applied is None else _tuple3(raw_applied),
             distortion=None if distortion is None else _tuple3(distortion),
             calculation_parameters=(
                 dict(raw_parameters) if isinstance(raw_parameters, Mapping) else {}
             ),
+            multiplicity=multiplicity,
+            members=members,
         )
 
 
@@ -362,7 +515,8 @@ class DistributionConvergenceCheck:
 
 
 # Field terms of a distribution, in the order they are reported.
-DISTRIBUTION_FIELD_TERMS = ("dipolar", "lorentz", "contact", "demag", "applied")
+INTERNAL_DISTRIBUTION_FIELD_TERMS = ("dipolar", "lorentz", "contact", "demag")
+DISTRIBUTION_FIELD_TERMS = (*INTERNAL_DISTRIBUTION_FIELD_TERMS, "applied")
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,11 +611,234 @@ class FieldHarmonicDecomposition:
         )
 
 
+#: Keys in ``calculation_parameters`` required to regenerate harmonic phase samples.
+_HARMONIC_SAMPLING_KEYS: tuple[str, ...] = (
+    "phase_sampling",
+    "resolved_phase_sampling",
+    "phase_sampling_seed",
+    "phase_sample_count",
+    "phase_basis_rlu",
+    "component_phase_coefficients",
+    "listed_phase_q_rlu",
+    "listed_phase_max_period",
+    "commensurate_max_period",
+    "commensurate_tolerance",
+)
+
+
+def _sampling_parameters(params: Mapping[str, object]) -> dict[str, object]:
+    return {key: params[key] for key in _HARMONIC_SAMPLING_KEYS if key in params}
+
+
+def effective_distribution_member_parameters(
+    parent_params: Mapping[str, object],
+    member_params: Mapping[str, object],
+) -> dict[str, object]:
+    """Return effective ``calculation_parameters`` for one member, replacing sampling keys."""
+
+    if not member_params:
+        return dict(parent_params)
+    merged = {
+        key: value for key, value in parent_params.items() if key not in _HARMONIC_SAMPLING_KEYS
+    }
+    merged.update(member_params)
+    return merged
+
+
+@dataclass(frozen=True, slots=True)
+class MagneticFieldDistributionMember:
+    """One symmetry image (or weighted sub-group) inside a grouped distribution."""
+
+    site_label: str
+    muon_position: tuple[float, float, float]
+    mean_T: tuple[float, float, float]
+    std_T: tuple[float, float, float]
+    total_rms_T: float | None = None
+    terms: Mapping[str, FieldTermStatistics] = field(default_factory=dict)
+    dipolar_lorentz: FieldTermStatistics | None = None
+    fields_T_harmonics: FieldHarmonicDecomposition | None = None
+    fields_T_factors: tuple[np.ndarray, np.ndarray] | None = None
+    fields_T: np.ndarray | None = None
+    calculation_parameters: Mapping[str, object] = field(default_factory=dict)
+    multiplicity: int = 1
+
+    def to_json(self) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "site_label": self.site_label,
+            "muon_position": list(self.muon_position),
+            "mean_T": list(self.mean_T),
+            "std_T": list(self.std_T),
+        }
+        if self.total_rms_T is not None:
+            payload["total_rms_T"] = float(self.total_rms_T)
+        if self.terms:
+            payload["terms"] = {name: term.to_json() for name, term in self.terms.items()}
+        if self.dipolar_lorentz is not None:
+            payload["dipolar_lorentz"] = self.dipolar_lorentz.to_json()
+        if self.fields_T_harmonics is not None:
+            payload["fields_T_harmonics"] = self.fields_T_harmonics.to_json()
+        elif self.fields_T_factors is not None:
+            continuous, listed = self.fields_T_factors
+            payload["fields_T_factors"] = {
+                "continuous_T": np.asarray(continuous, dtype=float).tolist(),
+                "listed_T": np.asarray(listed, dtype=float).tolist(),
+            }
+        elif self.fields_T is not None and np.asarray(self.fields_T, dtype=float).size > 0:
+            payload["fields_T"] = np.asarray(self.fields_T, dtype=float).tolist()
+        if self.calculation_parameters:
+            payload["calculation_parameters"] = dict(self.calculation_parameters)
+        if self.multiplicity != 1:
+            payload["multiplicity"] = int(self.multiplicity)
+        return payload
+
+    @classmethod
+    def from_json(cls, payload: Mapping[str, Any]) -> MagneticFieldDistributionMember:
+        harmonics = _field_harmonics_from_json(payload)
+        factors = _field_factors_from_json(payload) if harmonics is None else None
+        raw_fields = (
+            payload.get("fields_T")
+            if harmonics is None and factors is None and "fields_T" in payload
+            else None
+        )
+        fields: np.ndarray | None = None
+        if raw_fields is not None:
+            arr = np.asarray(raw_fields, dtype=float)
+            if arr.size > 0:
+                if arr.ndim != 2 or arr.shape[1] != 3:
+                    raise ValueError(f"member fields_T must have shape (n, 3), got {arr.shape}")
+                fields = arr
+        raw_params = payload.get("calculation_parameters")
+        return cls(
+            site_label=str(payload.get("site_label", "")),
+            muon_position=_tuple3(payload.get("muon_position", (0.0, 0.0, 0.0))),
+            mean_T=_tuple3(payload.get("mean_T", (0.0, 0.0, 0.0))),
+            std_T=_tuple3(payload.get("std_T", (0.0, 0.0, 0.0))),
+            total_rms_T=(
+                None if payload.get("total_rms_T") is None else float(payload["total_rms_T"])
+            ),
+            terms=_terms_from_json(payload.get("terms")),
+            dipolar_lorentz=_optional_term_from_json(payload.get("dipolar_lorentz")),
+            fields_T_harmonics=harmonics,
+            fields_T_factors=factors,
+            fields_T=fields,
+            calculation_parameters=dict(raw_params) if isinstance(raw_params, Mapping) else {},
+            multiplicity=_parse_multiplicity(payload.get("multiplicity"), default=1),
+        )
+
+
+def distribution_member_fields(
+    parent: MagneticFieldDistributionResult,
+    member: MagneticFieldDistributionMember,
+) -> np.ndarray | None:
+    """Reconstruct ``(n, 3)`` field samples for one member of a grouped distribution, or ``None``."""
+
+    if member.fields_T_harmonics is not None:
+        params = effective_distribution_member_parameters(
+            parent.calculation_parameters, member.calculation_parameters
+        )
+        return distribution_fields_from_json(
+            {
+                "fields_T_harmonics": member.fields_T_harmonics.to_json(),
+                "calculation_parameters": params,
+            }
+        )
+    if member.fields_T_factors is not None:
+        return _expand_field_factors(*member.fields_T_factors)
+    if member.fields_T is not None and np.asarray(member.fields_T, dtype=float).size > 0:
+        return np.asarray(member.fields_T, dtype=float)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CommensurateGroupSummary:
+    """Direction-variation and group-mean summary for a grouped commensurate entry."""
+
+    directions_vary: bool
+    group_mean_magnitude_T: float | None
+
+
+def summarize_commensurate_group(
+    entry: MagneticFieldResult | Mapping[str, object],
+    *,
+    spread_tolerance_T: float = 1e-9,
+) -> CommensurateGroupSummary:
+    """Return direction variation and optional group mean ``|B|`` for a commensurate group."""
+
+    if isinstance(entry, MagneticFieldResult):
+        vectors = [member.total for member in entry.members]
+        directions_vary = len(vectors) > 1 and field_directions_vary(vectors)
+        mean_mag = (
+            entry.group_mean_magnitude
+            if entry.group_magnitude_spread > spread_tolerance_T
+            else None
+        )
+        return CommensurateGroupSummary(
+            directions_vary=directions_vary,
+            group_mean_magnitude_T=mean_mag,
+        )
+
+    raw_members = entry.get("members")
+    vectors_list: list[np.ndarray] = []
+    member_mags: list[float] = []
+    if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+        for member in raw_members:
+            if isinstance(member, Mapping):
+                vec = np.asarray(member.get("total_T", ()), dtype=float)
+                if vec.shape == (3,) and np.all(np.isfinite(vec)):
+                    vectors_list.append(vec)
+                    member_mags.append(float(np.linalg.norm(vec)))
+    directions_vary = len(vectors_list) > 1 and field_directions_vary(vectors_list)
+    raw_group_mean = entry.get("group_mean_magnitude_T")
+    mean_mag: float | None = None
+    if isinstance(raw_group_mean, (int, float)) and not isinstance(raw_group_mean, bool):
+        mean_mag = float(raw_group_mean)
+    elif len(member_mags) > 1 and max(member_mags) - min(member_mags) > spread_tolerance_T:
+        mean_mag = float(np.mean(member_mags))
+    return CommensurateGroupSummary(
+        directions_vary=directions_vary,
+        group_mean_magnitude_T=mean_mag,
+    )
+
+
+def field_directions_vary(
+    vectors: Sequence[Sequence[float]],
+    *,
+    cos_tolerance: float = 1e-6,
+    zero_tolerance_T: float = 1e-12,
+) -> bool:
+    """Return whether 3D field vectors have differing unit directions (with zero-field handling).
+
+    Parallel vectors of slightly different magnitudes return ``False``; antiparallel
+    or non-collinear vectors (even with tiny magnitudes above ``zero_tolerance_T``)
+    return ``True``; mixing zero and non-zero vectors returns ``True``; all-zero
+    vectors return ``False``.
+    """
+
+    unit_vectors: list[np.ndarray] = []
+    saw_zero = False
+    for raw in vectors:
+        vec = np.asarray(raw, dtype=float)
+        if vec.shape != (3,) or not np.all(np.isfinite(vec)):
+            continue
+        norm = float(np.linalg.norm(vec))
+        if norm <= zero_tolerance_T:
+            saw_zero = True
+        else:
+            unit_vectors.append(vec / norm)
+    if not unit_vectors:
+        return False
+    if saw_zero:
+        return True
+    ref = unit_vectors[0]
+    return any(float(np.dot(unit, ref)) < 1.0 - cos_tolerance for unit in unit_vectors[1:])
+
+
 @dataclass(frozen=True, slots=True)
 class MagneticFieldDistributionResult:
     """Field distribution for an incommensurate magnetic structure.
 
-    ``terms`` maps each name in :data:`DISTRIBUTION_FIELD_TERMS` to its
+    ``terms`` maps each name in :data:`DISTRIBUTION_FIELD_TERMS` (or
+    :data:`INTERNAL_DISTRIBUTION_FIELD_TERMS`) to its
     statistics over the samples, and ``total_rms_T`` is the RMS of ``|B|``.
     ``applied_T`` and ``demag_T`` are the constant applied and demagnetizing
     vectors included in every row of ``fields_T``. ``dipolar_lorentz`` is the
@@ -475,6 +852,10 @@ class MagneticFieldDistributionResult:
     deterministic phase-sampling metadata in ``calculation_parameters``. Legacy
     ``fields_T_factors`` and raw ``fields_T`` payloads remain readable through
     :func:`distribution_fields_from_json`.
+
+    ``multiplicity`` is the count of symmetry images sharing this ``|B|``
+    distribution (``1`` for an ungrouped result), and ``members`` holds each
+    member image's metadata and compact harmonics.
     """
 
     site_label: str
@@ -491,6 +872,8 @@ class MagneticFieldDistributionResult:
     dipolar_lorentz: FieldTermStatistics | None = None
     fields_T_factors: tuple[np.ndarray, np.ndarray] | None = None
     fields_T_harmonics: FieldHarmonicDecomposition | None = None
+    multiplicity: int = 1
+    members: tuple[MagneticFieldDistributionMember, ...] = ()
 
     @property
     def magnitudes_T(self) -> np.ndarray:
@@ -518,6 +901,10 @@ class MagneticFieldDistributionResult:
             payload["demag_T"] = list(self.demag_T)
         if self.dipolar_lorentz is not None:
             payload["dipolar_lorentz"] = self.dipolar_lorentz.to_json()
+        if self.multiplicity != 1 or self.members:
+            payload["multiplicity"] = int(self.multiplicity)
+        if self.members:
+            payload["members"] = [member.to_json() for member in self.members]
         return payload
 
     @classmethod
@@ -530,6 +917,18 @@ class MagneticFieldDistributionResult:
         terms = _terms_from_json(payload.get("terms"))
         raw_parameters = payload.get("calculation_parameters")
         raw_checks = payload.get("convergence")
+        raw_members = payload.get("members")
+        members: tuple[MagneticFieldDistributionMember, ...] = ()
+        if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+            members = tuple(
+                MagneticFieldDistributionMember.from_json(item)
+                for item in raw_members
+                if isinstance(item, Mapping)
+            )
+        multiplicity = _parse_multiplicity(
+            payload.get("multiplicity"),
+            default=len(members) if members else 1,
+        )
         return cls(
             site_label=str(payload.get("site_label", "")),
             muon_position=_tuple3(payload.get("muon_position", (0.0, 0.0, 0.0))),
@@ -553,6 +952,8 @@ class MagneticFieldDistributionResult:
             dipolar_lorentz=_optional_term_from_json(payload.get("dipolar_lorentz")),
             fields_T_factors=factors,
             fields_T_harmonics=harmonics,
+            multiplicity=multiplicity,
+            members=members,
         )
 
 
@@ -736,18 +1137,24 @@ def _optional_term_from_json(raw_term: object) -> FieldTermStatistics | None:
 def _terms_from_json(raw_terms: object) -> dict[str, FieldTermStatistics]:
     """Return the saved term statistics, or none unless every term is present and well formed.
 
+    Accepts both internal-only breakdowns (:data:`INTERNAL_DISTRIBUTION_FIELD_TERMS`)
+    and breakdowns including ``applied`` (:data:`DISTRIBUTION_FIELD_TERMS`).
     A partial breakdown would not sum to the total, so a missing, unknown or
     malformed term drops it whole and the result reads as one saved without a
-    breakdown. The terms come back in :data:`DISTRIBUTION_FIELD_TERMS` order.
+    breakdown.
     """
 
-    if not isinstance(raw_terms, Mapping) or set(raw_terms) != set(DISTRIBUTION_FIELD_TERMS):
+    if not isinstance(raw_terms, Mapping):
+        return {}
+    keys = set(raw_terms)
+    if keys == set(DISTRIBUTION_FIELD_TERMS):
+        order: tuple[str, ...] = DISTRIBUTION_FIELD_TERMS
+    elif keys == set(INTERNAL_DISTRIBUTION_FIELD_TERMS):
+        order = INTERNAL_DISTRIBUTION_FIELD_TERMS
+    else:
         return {}
     try:
-        return {
-            name: FieldTermStatistics.from_json(raw_terms[name])
-            for name in DISTRIBUTION_FIELD_TERMS
-        }
+        return {name: FieldTermStatistics.from_json(raw_terms[name]) for name in order}
     except (KeyError, TypeError, ValueError):
         return {}
 
@@ -1085,15 +1492,54 @@ def has_reciprocal_phase_aliases(
     )
 
 
-def find_equivalent_muon_sites(
+#: Default value of deprecated ``MagneticFieldOptions.equivalent_tolerance`` (fractional).
+_DEFAULT_EQUIVALENT_TOLERANCE = 1e-3
+
+
+def _mod1_position(position: Sequence[float]) -> np.ndarray:
+    """Wrap fractional coordinates into ``[0, 1)`` without cell-face snapping.
+
+    Uses ``1e-12`` only to fold IEEE-754 wrap-around roundoff (such as ``-1e-16 % 1``)
+    back to ``0.0`` while keeping physical near-face coordinates (e.g. ``-5e-7``)
+    unsnapped so orbit generation commutes with centring translations.
+    """
+
+    return np.asarray(
+        wrap_fractional(np.asarray(position, dtype=float).reshape(3), snap_tolerance=1e-12),
+        dtype=float,
+    )
+
+
+def _orbit_position_key(
+    position: tuple[float, float, float],
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    return (
+        (round(float(position[0]), 8), round(float(position[1]), 8), round(float(position[2]), 8)),
+        position,
+    )
+
+
+def _equivalent_muon_site_images(
     structure: Structure,
     muon_position: Sequence[float],
     *,
-    tolerance: float = 1e-3,
-) -> tuple[tuple[float, float, float], ...]:
-    """Return unique symmetry-equivalent fractional muon positions."""
+    merge_tolerance_ang: float = ORBIT_MERGE_TOLERANCE_ANG,
+) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
+    """Return ``(position, rotation, translation)`` for each canonical merged orbit image.
 
-    mu = _muon_home_cell_position(muon_position)
+    Wraps inputs and symmetry images modulo 1 without cell-face snapping so
+    orbit generation commutes with centring translations and preserves exact
+    ``op(mu) == target (mod Z^3)``. Single-linkage connected components within
+    ``merge_tolerance_ang`` Å each select their lexicographically smallest
+    wrapped fractional coordinate, and all components are sorted by that same
+    canonical key so coordinates, order and labels are strictly invariant to
+    which symmetry image was supplied.
+    """
+
+    tol = float(merge_tolerance_ang)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise MagneticFieldError("merge_tolerance_ang must be finite and >= 0")
+    mu = _mod1_position(muon_position)
     cell = spglib_cell(structure)
     if cell is None:
         raise MagneticFieldError(
@@ -1102,9 +1548,570 @@ def find_equivalent_muon_sites(
     operations = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
     if operations is None:
         raise MagneticFieldError("spglib could not determine symmetry operations")
-    # ``tolerance`` is a fractional-coordinate distance, so the orbit is deduplicated without a lattice.
-    unique = symmetry_orbit(mu, operations, lattice_vectors=None, tolerance=tolerance)
-    return tuple(_tuple3(_muon_home_cell_position(value)) for value in unique)
+    rotations, translations = operations
+    raw_images = operation_images(mu, rotations, translations)
+
+    # Deduplicate exact wrapped positions while preserving each position's generating (R, t).
+    unique_entries: dict[tuple[float, float, float], tuple[np.ndarray, np.ndarray]] = {
+        _tuple3(mu): (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    }
+    for image, rot, trans in zip(raw_images, rotations, translations, strict=True):
+        wrapped = _tuple3(_mod1_position(image))
+        if wrapped not in unique_entries:
+            unique_entries[wrapped] = (
+                np.asarray(rot, dtype=float),
+                np.asarray(trans, dtype=float),
+            )
+    unique_raw = list(unique_entries.keys())
+    if len(unique_raw) <= 1:
+        pos = unique_raw[0]
+        rot, trans = unique_entries[pos]
+        return ((pos, rot, trans),)
+
+    lattice = structure.lattice_vectors
+    distances = nearest_image_distance_matrix(unique_raw, unique_raw, lattice)
+    effective_tol = max(tol, 1e-12)
+    within = distances <= effective_tol
+    tie_slack = abs(effective_tol) * NEAR_TIE_RTOL
+    for left, right in np.argwhere(np.abs(distances - effective_tol) <= tie_slack):
+        if left < right:
+            close = (
+                nearest_image_distance(unique_raw[left], unique_raw[right], lattice)
+                <= effective_tol
+            )
+            within[left, right] = close
+            within[right, left] = close
+    within |= within.T
+
+    visited = [False] * len(unique_raw)
+    representatives: list[tuple[tuple[float, float, float], np.ndarray, np.ndarray]] = []
+    for start in range(len(unique_raw)):
+        if visited[start]:
+            continue
+        queue = deque([start])
+        visited[start] = True
+        component: list[tuple[float, float, float]] = []
+        while queue:
+            current = queue.popleft()
+            component.append(unique_raw[current])
+            for neighbour in np.flatnonzero(within[current]):
+                idx = int(neighbour)
+                if not visited[idx]:
+                    visited[idx] = True
+                    queue.append(idx)
+        chosen = min(component, key=_orbit_position_key)
+        rot, trans = unique_entries[chosen]
+        representatives.append((chosen, rot, trans))
+    representatives.sort(key=lambda entry: _orbit_position_key(entry[0]))
+    return tuple(representatives)
+
+
+def _equivalent_muon_site_images_fractional(
+    structure: Structure,
+    muon_position: Sequence[float],
+    *,
+    tolerance: float,
+) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
+    """Legacy fractional-tolerance orbit deduplication carrying generating ``(R, t)``."""
+
+    tol = float(tolerance)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise MagneticFieldError("equivalent_tolerance must be finite and >= 0")
+    mu = _mod1_position(muon_position)
+    cell = spglib_cell(structure)
+    if cell is None:
+        raise MagneticFieldError(
+            "spglib could not determine symmetry operations: a species is not an element"
+        )
+    operations = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
+    if operations is None:
+        raise MagneticFieldError("spglib could not determine symmetry operations")
+    rotations, translations = operations
+    raw_images = operation_images(mu, rotations, translations)
+    unique_entries: dict[tuple[float, float, float], tuple[np.ndarray, np.ndarray]] = {
+        _tuple3(mu): (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    }
+    for image, rot, trans in zip(raw_images, rotations, translations, strict=True):
+        wrapped = _tuple3(_mod1_position(image))
+        if wrapped not in unique_entries:
+            unique_entries[wrapped] = (
+                np.asarray(rot, dtype=float),
+                np.asarray(trans, dtype=float),
+            )
+    unique_raw = list(unique_entries.keys())
+    if len(unique_raw) <= 1:
+        pos = unique_raw[0]
+        rot, trans = unique_entries[pos]
+        return ((pos, rot, trans),)
+    coords = np.asarray(unique_raw, dtype=float)
+    diff = coords[:, np.newaxis, :] - coords[np.newaxis, :, :]
+    diff -= np.round(diff)
+    frac_dist = np.linalg.norm(diff, axis=2)
+    within = frac_dist <= max(tol, 1e-12)
+    within |= within.T
+    visited = [False] * len(unique_raw)
+    representatives: list[tuple[tuple[float, float, float], np.ndarray, np.ndarray]] = []
+    for start in range(len(unique_raw)):
+        if visited[start]:
+            continue
+        queue = deque([start])
+        visited[start] = True
+        component: list[tuple[float, float, float]] = []
+        while queue:
+            current = queue.popleft()
+            component.append(unique_raw[current])
+            for neighbour in np.flatnonzero(within[current]):
+                idx = int(neighbour)
+                if not visited[idx]:
+                    visited[idx] = True
+                    queue.append(idx)
+        chosen = min(component, key=_orbit_position_key)
+        rot, trans = unique_entries[chosen]
+        representatives.append((chosen, rot, trans))
+    representatives.sort(key=lambda entry: _orbit_position_key(entry[0]))
+    return tuple(representatives)
+
+
+def find_equivalent_muon_sites(
+    structure: Structure,
+    muon_position: Sequence[float],
+    *,
+    merge_tolerance_ang: float | None = None,
+    tolerance: float | None = None,
+) -> tuple[tuple[float, float, float], ...]:
+    """Return unique symmetry-equivalent fractional muon positions.
+
+    Images closer than ``merge_tolerance_ang`` (nearest-image Cartesian distance,
+    default :data:`ORBIT_MERGE_TOLERANCE_ANG` = ``0.05`` Å) are merged via
+    single-linkage connected components without snapping onto special positions.
+    Each component selects a starting-image-independent canonical representative
+    (its lexicographically smallest wrapped fractional coordinate), so both the
+    orbit size and every returned coordinate are invariant to which symmetry
+    image was supplied.
+
+    The legacy ``tolerance`` keyword (fractional-coordinate distance) is
+    deprecated and retained only for backward compatibility; pass
+    ``merge_tolerance_ang`` instead.
+    """
+
+    if tolerance is not None:
+        if merge_tolerance_ang is not None:
+            raise MagneticFieldError(
+                "specify merge_tolerance_ang or deprecated fractional tolerance, not both"
+            )
+        frac_tol = float(tolerance)
+        if not math.isfinite(frac_tol) or frac_tol < 0.0:
+            raise MagneticFieldError("tolerance must be finite and >= 0")
+        warnings.warn(
+            "The tolerance keyword of find_equivalent_muon_sites is deprecated; "
+            "use merge_tolerance_ang (in Angstrom) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        mu = _muon_home_cell_position(muon_position)
+        cell = spglib_cell(structure)
+        if cell is None:
+            raise MagneticFieldError(
+                "spglib could not determine symmetry operations: a species is not an element"
+            )
+        operations = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
+        if operations is None:
+            raise MagneticFieldError("spglib could not determine symmetry operations")
+        unique = symmetry_orbit(mu, operations, lattice_vectors=None, tolerance=frac_tol)
+        return tuple(_tuple3(_muon_home_cell_position(value)) for value in unique)
+
+    effective_tol = (
+        ORBIT_MERGE_TOLERANCE_ANG if merge_tolerance_ang is None else merge_tolerance_ang
+    )
+    return tuple(
+        position
+        for position, _rot, _trans in _equivalent_muon_site_images(
+            structure, muon_position, merge_tolerance_ang=float(effective_tol)
+        )
+    )
+
+
+def _strip_orbit_suffix(label: str) -> str:
+    base = str(label).strip()
+    if " + (" in base:
+        base = base.split(" + (", 1)[0].strip()
+    if " equiv " in base:
+        prefix, suffix = base.rsplit(" equiv ", 1)
+        if suffix.isdigit():
+            base = prefix.strip()
+    return base or str(label)
+
+
+def _member_from_commensurate(result: MagneticFieldResult) -> MagneticFieldGroupMember:
+    return MagneticFieldGroupMember(
+        site_label=result.site_label,
+        muon_position=result.muon_position,
+        dipolar=result.dipolar,
+        lorentz=result.lorentz,
+        contact=result.contact,
+        demag=result.demag,
+        applied=result.applied,
+        distortion=result.distortion,
+    )
+
+
+def _canonical_position_key(position: Sequence[float]) -> tuple[float, float, float]:
+    return (
+        round(float(position[0]), 6),
+        round(float(position[1]), 6),
+        round(float(position[2]), 6),
+    )
+
+
+def _merged_contact_warnings(sources: Sequence[Mapping[str, object]]) -> list[str]:
+    seen: list[str] = []
+    for params in sources:
+        raw = params.get("contact_shell_warnings")
+        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)):
+            for warning in raw:
+                if isinstance(warning, str) and warning not in seen:
+                    seen.append(warning)
+    return seen
+
+
+def _merged_convergence_checks(
+    items: Sequence[MagneticFieldDistributionResult],
+) -> tuple[DistributionConvergenceCheck, ...]:
+    if not items:
+        return ()
+    by_setting: dict[str, DistributionConvergenceCheck] = {}
+    order: list[str] = []
+    for item in items:
+        for check in item.convergence:
+            if check.setting not in by_setting:
+                by_setting[check.setting] = check
+                order.append(check.setting)
+            elif by_setting[check.setting].converged and not check.converged:
+                by_setting[check.setting] = check
+    return tuple(by_setting[setting] for setting in order)
+
+
+def group_commensurate_field_results(
+    results: Sequence[MagneticFieldResult],
+    *,
+    base_label: str | None = None,
+    tolerance_T: float = FIELD_GROUP_TOLERANCE_T,
+) -> tuple[MagneticFieldResult, ...]:
+    """Group commensurate field results whose ``|B|`` spans at most ``tolerance_T``.
+
+    Uses deterministic bounded-diameter clustering on sorted ``|B|``
+    (``max(|B|) - min(|B|) <= tolerance_T``) so transitive chaining cannot merge
+    distant fields and groups and their ordering (ascending ``|B|`` with
+    canonical position tie-break) are invariant to which symmetry image was
+    supplied. Each group carries its ``multiplicity`` and full per-image
+    ``members`` breakdown.
+    """
+
+    tol = float(tolerance_T)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise MagneticFieldError("tolerance_T must be finite and >= 0")
+    if not results:
+        return ()
+
+    raw_items: list[tuple[MagneticFieldGroupMember, MagneticFieldResult]] = []
+    for result in results:
+        if result.members:
+            for member in result.members:
+                raw_items.append((member, result))
+        else:
+            member = _member_from_commensurate(result)
+            count = max(1, int(result.multiplicity))
+            for _ in range(count):
+                raw_items.append((member, result))
+
+    sorted_items = sorted(
+        raw_items,
+        key=lambda item: (
+            item[0].magnitude,
+            _canonical_position_key(item[0].muon_position),
+            item[0].site_label,
+        ),
+    )
+
+    clusters: list[list[tuple[MagneticFieldGroupMember, MagneticFieldResult]]] = [[sorted_items[0]]]
+    for item in sorted_items[1:]:
+        if item[0].magnitude - clusters[-1][0][0].magnitude <= tol:
+            clusters[-1].append(item)
+        else:
+            clusters.append([item])
+
+    label_root = (
+        base_label if base_label is not None else _strip_orbit_suffix(results[0].site_label)
+    )
+
+    # Sort each cluster's members deterministically by canonical position (independent of orbit order),
+    # then order clusters by mean |B| ascending with canonical position tie-break.
+    ordered_clusters: list[
+        tuple[
+            float,
+            tuple[float, float, float],
+            list[tuple[MagneticFieldGroupMember, MagneticFieldResult]],
+        ]
+    ] = []
+    for cluster in clusters:
+        members_sorted = sorted(
+            cluster,
+            key=lambda item: (
+                _canonical_position_key(item[0].muon_position),
+                tuple(round(float(v), 6) for v in item[0].total),
+                item[0].site_label,
+            ),
+        )
+        mean_mag = float(np.mean([item[0].magnitude for item in members_sorted]))
+        pos_key = _canonical_position_key(members_sorted[0][0].muon_position)
+        ordered_clusters.append((mean_mag, pos_key, members_sorted))
+    ordered_clusters.sort(key=lambda entry: (entry[0], entry[1]))
+
+    grouped: list[MagneticFieldResult] = []
+    multiple_groups = len(ordered_clusters) > 1
+    for group_index, (_mean_mag, _pos_key, members_sorted) in enumerate(ordered_clusters, start=1):
+        rep_member, rep_source = members_sorted[0]
+        group_label = f"{label_root} group {group_index}" if multiple_groups else label_root
+        members_tuple = tuple(member for member, _source in members_sorted)
+        merged_params = dict(rep_source.calculation_parameters)
+        merged_warnings = _merged_contact_warnings(
+            [source.calculation_parameters for _member, source in members_sorted]
+        )
+        if merged_warnings:
+            merged_params["contact_shell_warnings"] = merged_warnings
+        grouped.append(
+            MagneticFieldResult(
+                site_label=group_label,
+                muon_position=rep_member.muon_position,
+                dipolar=rep_member.dipolar,
+                lorentz=rep_member.lorentz,
+                contact=rep_member.contact,
+                demag=rep_member.demag,
+                applied=rep_member.applied,
+                distortion=rep_member.distortion,
+                calculation_parameters=merged_params,
+                multiplicity=len(members_tuple),
+                members=members_tuple,
+            )
+        )
+    return tuple(grouped)
+
+
+def _member_from_distribution(
+    result: MagneticFieldDistributionResult,
+    *,
+    parent_sampling_params: Mapping[str, object] | None = None,
+) -> MagneticFieldDistributionMember:
+    fields = np.asarray(result.fields_T, dtype=float)
+    mean = _tuple3(np.mean(fields, axis=0)) if fields.size else (0.0, 0.0, 0.0)
+    std = _tuple3(np.std(fields, axis=0)) if fields.size else (0.0, 0.0, 0.0)
+    harmonics = result.fields_T_harmonics
+    factors = result.fields_T_factors if harmonics is None else None
+    raw_fields = (
+        fields.copy() if harmonics is None and factors is None and fields.size > 0 else None
+    )
+    member_sampling = (
+        _sampling_parameters(result.calculation_parameters) if harmonics is not None else {}
+    )
+    if parent_sampling_params is not None and member_sampling == dict(parent_sampling_params):
+        member_sampling = {}
+    return MagneticFieldDistributionMember(
+        site_label=result.site_label,
+        muon_position=result.muon_position,
+        mean_T=mean,
+        std_T=std,
+        total_rms_T=result.total_rms_T,
+        terms=dict(result.terms),
+        dipolar_lorentz=result.dipolar_lorentz,
+        fields_T_harmonics=harmonics,
+        fields_T_factors=factors,
+        fields_T=raw_fields,
+        calculation_parameters=member_sampling,
+        multiplicity=max(1, int(result.multiplicity)),
+    )
+
+
+def _compatible_applied_T(
+    left: tuple[float, float, float] | None,
+    right: tuple[float, float, float] | None,
+    *,
+    tol_T: float = 1e-12,
+) -> bool:
+    vec_left = np.zeros(3, dtype=float) if left is None else np.asarray(left, dtype=float)
+    vec_right = np.zeros(3, dtype=float) if right is None else np.asarray(right, dtype=float)
+    return bool(np.allclose(vec_left, vec_right, rtol=0.0, atol=tol_T))
+
+
+def group_incommensurate_field_distributions(
+    results: Sequence[MagneticFieldDistributionResult],
+    *,
+    base_label: str | None = None,
+    tolerance_T: float = FIELD_GROUP_TOLERANCE_T,
+    should_cancel: ShouldCancel | None = None,
+) -> tuple[MagneticFieldDistributionResult, ...]:
+    """Group incommensurate distributions whose ``|B|`` distributions agree phase-insensitively.
+
+    Reuses the phase-insensitive distribution comparison helpers in
+    :mod:`mufinder.science.field_histograms`. Precomputes sorted magnitudes,
+    bounds and grid resolution once per site, polls ``should_cancel`` between
+    comparisons, preserves lossless member samples for both harmonic and legacy
+    raw/factorised inputs, and retains per-member sampling parameters whenever
+    grouped distributions come from different sampling grids.
+    """
+
+    from mufinder.science.field_histograms import (
+        distributions_agree_prepared,
+        field_axis_limits,
+        histogram_edges_from_centres,
+        normalized_density,
+        prepare_distribution_comparison,
+    )
+
+    tol = float(tolerance_T)
+    if not math.isfinite(tol) or tol < 0.0:
+        raise MagneticFieldError("tolerance_T must be finite and >= 0")
+    if not results:
+        return ()
+
+    items = list(results)
+    n = len(items)
+    prepared = []
+    for item in items:
+        _stop_if_cancelled(should_cancel)
+        centres = np.asarray(item.histogram_centres_T, dtype=float)
+        counts = np.asarray(item.histogram_counts, dtype=float)
+        magnitudes = item.magnitudes_T
+        if centres.size == 0 or counts.size != centres.size:
+            if magnitudes.size:
+                centres, counts = field_magnitude_histogram(
+                    magnitudes, bins=automatic_histogram_bins(magnitudes.size)
+                )
+        if centres.size and counts.size == centres.size:
+            low, high = field_axis_limits(centres, magnitudes)
+            edges = histogram_edges_from_centres(centres, low, high)
+            densities = normalized_density(counts, np.diff(edges))
+        else:
+            densities = np.asarray([], dtype=float)
+        prepared.append(prepare_distribution_comparison(centres, densities, magnitudes))
+
+    within = np.eye(n, dtype=bool)
+    for i in range(n):
+        _stop_if_cancelled(should_cancel)
+        prep_i = prepared[i]
+        applied_i = items[i].applied_T
+        for j in range(i + 1, n):
+            if _compatible_applied_T(
+                applied_i, items[j].applied_T
+            ) and distributions_agree_prepared(prep_i, prepared[j], single_valued_tol_T=tol):
+                within[i, j] = True
+                within[j, i] = True
+
+    # Deterministic complete-linkage (clique) clustering over canonically ordered indices so
+    # every pair in a group satisfies the agreement criterion without transitive chaining.
+    canonical_order = sorted(
+        range(n),
+        key=lambda idx: (
+            prepared[idx].mean_T,
+            prepared[idx].rms_T,
+            _canonical_position_key(items[idx].muon_position),
+            items[idx].site_label,
+        ),
+    )
+    index_groups: list[list[int]] = []
+    for idx in canonical_order:
+        placed = False
+        for group in index_groups:
+            if all(within[idx, member_idx] for member_idx in group):
+                group.append(idx)
+                placed = True
+                break
+        if not placed:
+            index_groups.append([idx])
+    components = [[items[idx] for idx in group] for group in index_groups]
+
+    label_root = base_label if base_label is not None else _strip_orbit_suffix(items[0].site_label)
+
+    ordered_components: list[
+        tuple[float, float, tuple[float, float, float], list[MagneticFieldDistributionResult]]
+    ] = []
+    for component in components:
+        sorted_comp = sorted(
+            component,
+            key=lambda item: (
+                _canonical_position_key(item.muon_position),
+                item.site_label,
+            ),
+        )
+        mean_mag = float(
+            np.mean(
+                [
+                    float(np.mean(item.magnitudes_T)) if item.magnitudes_T.size else 0.0
+                    for item in sorted_comp
+                ]
+            )
+        )
+        mean_rms = float(
+            np.mean(
+                [
+                    float(item.total_rms_T) if item.total_rms_T is not None else 0.0
+                    for item in sorted_comp
+                ]
+            )
+        )
+        pos_key = _canonical_position_key(sorted_comp[0].muon_position)
+        ordered_components.append((mean_mag, mean_rms, pos_key, sorted_comp))
+    ordered_components.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+
+    grouped: list[MagneticFieldDistributionResult] = []
+    multiple_groups = len(ordered_components) > 1
+    for group_index, (_mean_mag, _mean_rms, _pos_key, sorted_comp) in enumerate(
+        ordered_components, start=1
+    ):
+        rep = sorted_comp[0]
+        rep_sampling = _sampling_parameters(rep.calculation_parameters)
+        group_label = f"{label_root} group {group_index}" if multiple_groups else label_root
+        member_list: list[MagneticFieldDistributionMember] = []
+        total_mult = 0
+        for item in sorted_comp:
+            if item.members:
+                item_sampling = _sampling_parameters(item.calculation_parameters)
+                member_mult_sum = 0
+                for member in item.members:
+                    if member.fields_T_harmonics is not None:
+                        effective_sampling = (
+                            dict(member.calculation_parameters)
+                            if member.calculation_parameters
+                            else item_sampling
+                        )
+                        if effective_sampling != rep_sampling:
+                            member = replace(member, calculation_parameters=effective_sampling)
+                        elif member.calculation_parameters:
+                            member = replace(member, calculation_parameters={})
+                    member_list.append(member)
+                    member_mult_sum += max(1, int(member.multiplicity))
+                total_mult += max(int(item.multiplicity), member_mult_sum)
+            else:
+                member_list.append(
+                    _member_from_distribution(item, parent_sampling_params=rep_sampling)
+                )
+                total_mult += max(1, int(item.multiplicity))
+        merged_params = dict(rep.calculation_parameters)
+        merged_warnings = _merged_contact_warnings(
+            [item.calculation_parameters for item in sorted_comp]
+        )
+        if merged_warnings:
+            merged_params["contact_shell_warnings"] = merged_warnings
+        grouped.append(
+            replace(
+                rep,
+                site_label=group_label,
+                calculation_parameters=merged_params,
+                convergence=_merged_convergence_checks(sorted_comp),
+                multiplicity=total_mult,
+                members=tuple(member_list),
+            )
+        )
+    return tuple(grouped)
 
 
 def calculate_finite_dipolar_field(
@@ -1798,7 +2805,8 @@ def _translated_field_results(
         for model_data, (numerators, denominators) in zip(models, rationals, strict=True)
     ]
     locfield, _find_largest_sphere, _dipten = _load_muesr_engines()
-    muons = _expanded_muon_positions(structure, muon_sites, options)
+    by_site = _expanded_muon_positions_by_site(structure, muon_sites, options)
+    muons = [entry for _base_label, entries in by_site for entry in entries]
     positions = [position for _label, position in muons]
     _stop_if_cancelled(should_cancel)
     radius, cells = _resolve_sphere_and_cells(structure, options)
@@ -1830,6 +2838,7 @@ def _translated_field_results(
         ]
         for translation in translations
     ]
+    raw_by_position: list[list[MagneticFieldResult]] = []
     for index, (label, position) in enumerate(muons):
         _stop_if_cancelled(should_cancel)
         changes = (
@@ -1840,6 +2849,7 @@ def _translated_field_results(
         warnings = _contact_shell_warnings(
             structure, exact_models, position, options, distortions[index]
         )
+        pos_results: list[MagneticFieldResult] = []
         for translation, phases in zip(translations, phases_by_translation, strict=True):
             dipolar, lorentz, contact = (
                 sum(
@@ -1854,7 +2864,7 @@ def _translated_field_results(
             site_label = label
             if len(translations) > 1:
                 site_label = f"{label} + ({translation[0]}, {translation[1]}, {translation[2]})"
-            results.append(
+            pos_results.append(
                 MagneticFieldResult(
                     site_label=site_label,
                     muon_position=_tuple3(
@@ -1871,6 +2881,29 @@ def _translated_field_results(
                     calculation_parameters=_with_contact_warnings(parameters, warnings),
                 )
             )
+        raw_by_position.append(pos_results)
+
+    offset = 0
+    for base_label, entries in by_site:
+        site_raw = [
+            item
+            for pos_results in raw_by_position[offset : offset + len(entries)]
+            for item in pos_results
+        ]
+        offset += len(entries)
+        if options.group_equivalent_sites:
+            if len(site_raw) > 1:
+                results.extend(
+                    group_commensurate_field_results(
+                        site_raw,
+                        base_label=base_label,
+                        tolerance_T=float(options.field_group_tolerance_T),
+                    )
+                )
+            elif site_raw:
+                results.append(replace(site_raw[0], site_label=base_label))
+        else:
+            results.extend(site_raw)
     return tuple(results)
 
 
@@ -2200,7 +3233,8 @@ def calculate_incommensurate_field_distributions(
         replace(entry, k_rlu=q_rlu) for entry, q_rlu in zip(models, representatives, strict=True)
     )
 
-    muons = _expanded_muon_positions(structure, muon_sites, opts)
+    by_site = _expanded_muon_positions_by_site(structure, muon_sites, opts)
+    muons = [entry for _base_label, entries in by_site for entry in entries]
     distortions = _site_distortions(structure, muon_sites, distorted_structures, opts)
     _stop_if_cancelled(should_cancel)
     radius, cells = _resolve_sphere_and_cells(structure, opts)
@@ -2422,7 +3456,25 @@ def calculate_incommensurate_field_distributions(
                 fields_T_harmonics=harmonics,
             )
         )
-    return tuple(results)
+    if not opts.group_equivalent_sites:
+        return tuple(results)
+    grouped: list[MagneticFieldDistributionResult] = []
+    pos_offset = 0
+    for base_label, entries in by_site:
+        site_raw = results[pos_offset : pos_offset + len(entries)]
+        pos_offset += len(entries)
+        if len(site_raw) > 1:
+            grouped.extend(
+                group_incommensurate_field_distributions(
+                    site_raw,
+                    base_label=base_label,
+                    tolerance_T=float(opts.field_group_tolerance_T),
+                    should_cancel=should_cancel,
+                )
+            )
+        elif site_raw:
+            grouped.append(replace(site_raw[0], site_label=base_label))
+    return tuple(grouped)
 
 
 def _sampled_term_statistics(fields: np.ndarray) -> FieldTermStatistics:
@@ -3210,35 +4262,90 @@ def _build_muesr_sample(structure: Structure, muon_positions_frac: Sequence[Sequ
     return sample
 
 
+def _resolve_orbit_images(
+    structure: Structure,
+    position: Sequence[float],
+    options: MagneticFieldOptions,
+) -> tuple[tuple[tuple[float, float, float], np.ndarray, np.ndarray], ...]:
+    legacy_set = float(options.equivalent_tolerance) != _DEFAULT_EQUIVALENT_TOLERANCE
+    merge_set = float(options.orbit_merge_tolerance_ang) != ORBIT_MERGE_TOLERANCE_ANG
+    if legacy_set and merge_set:
+        raise MagneticFieldError(
+            "specify orbit_merge_tolerance_ang or deprecated fractional equivalent_tolerance, "
+            "not both"
+        )
+    if legacy_set:
+        return _equivalent_muon_site_images_fractional(
+            structure,
+            position,
+            tolerance=float(options.equivalent_tolerance),
+        )
+    return _equivalent_muon_site_images(
+        structure,
+        position,
+        merge_tolerance_ang=float(options.orbit_merge_tolerance_ang),
+    )
+
+
+def _expanded_muon_positions_by_site_with_operations(
+    structure: Structure,
+    muon_sites: Sequence[MuonSite | Sequence[float]],
+    options: MagneticFieldOptions,
+) -> list[tuple[str, list[tuple[str, np.ndarray, tuple[np.ndarray, np.ndarray]]]]]:
+    identity = (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    by_site: list[tuple[str, list[tuple[str, np.ndarray, tuple[np.ndarray, np.ndarray]]]]] = []
+    for index, site in enumerate(muon_sites, start=1):
+        if isinstance(site, MuonSite):
+            label = site.label or f"site {index}"
+            raw_position = site.current_fractional_position()
+        else:
+            label = f"site {index}"
+            raw_position = site
+        position = (
+            _mod1_position(raw_position)
+            if options.find_equivalent_sites
+            else _muon_home_cell_position(raw_position)
+        )
+        clearance_error = muon_site_clearance_error(structure, position, label=label)
+        if clearance_error is not None:
+            raise MagneticFieldError(clearance_error)
+        if not options.find_equivalent_sites:
+            by_site.append((label, [(label, position, identity)]))
+            continue
+        equivalents = _resolve_orbit_images(structure, position, options)
+        entries = [
+            (f"{label} equiv {equiv_index}", np.asarray(equiv, dtype=float), (rot, trans))
+            for equiv_index, (equiv, rot, trans) in enumerate(equivalents, start=1)
+        ]
+        by_site.append((label, entries))
+    if not by_site or not any(entries for _label, entries in by_site):
+        raise MagneticFieldError("no muon positions provided")
+    return by_site
+
+
+def _expanded_muon_positions_by_site(
+    structure: Structure,
+    muon_sites: Sequence[MuonSite | Sequence[float]],
+    options: MagneticFieldOptions,
+) -> list[tuple[str, list[tuple[str, np.ndarray]]]]:
+    return [
+        (base_label, [(label, pos) for label, pos, _op in entries])
+        for base_label, entries in _expanded_muon_positions_by_site_with_operations(
+            structure, muon_sites, options
+        )
+    ]
+
+
 def _expanded_muon_positions(
     structure: Structure,
     muon_sites: Sequence[MuonSite | Sequence[float]],
     options: MagneticFieldOptions,
 ) -> list[tuple[str, np.ndarray]]:
-    expanded: list[tuple[str, np.ndarray]] = []
-    for index, site in enumerate(muon_sites, start=1):
-        if isinstance(site, MuonSite):
-            label = site.label or f"site {index}"
-            position = _muon_home_cell_position(site.current_fractional_position())
-        else:
-            label = f"site {index}"
-            position = _muon_home_cell_position(site)
-        clearance_error = muon_site_clearance_error(structure, position, label=label)
-        if clearance_error is not None:
-            raise MagneticFieldError(clearance_error)
-        if not options.find_equivalent_sites:
-            expanded.append((label, position))
-            continue
-        equivalents = find_equivalent_muon_sites(
-            structure,
-            position,
-            tolerance=float(options.equivalent_tolerance),
-        )
-        for equiv_index, equiv in enumerate(equivalents, start=1):
-            expanded.append((f"{label} equiv {equiv_index}", np.asarray(equiv, dtype=float)))
-    if not expanded:
-        raise MagneticFieldError("no muon positions provided")
-    return expanded
+    return [
+        entry
+        for _base_label, entries in _expanded_muon_positions_by_site(structure, muon_sites, options)
+        for entry in entries
+    ]
 
 
 def _site_distortions(
@@ -3255,15 +4362,25 @@ def _site_distortions(
         raise MagneticFieldError("distorted_structures must have one entry per muon site")
     out: list[MuonDistortion | None] = []
     for site, distorted in zip(muon_sites, distorted_structures, strict=True):
-        positions = [
-            position for _label, position in _expanded_muon_positions(structure, [site], options)
+        expanded = [
+            (position, operation)
+            for _base_label, entries in _expanded_muon_positions_by_site_with_operations(
+                structure, [site], options
+            )
+            for _label, position, operation in entries
         ]
         if distorted is None:
-            out.extend([None] * len(positions))
+            out.extend([None] * len(expanded))
             continue
         representative = site.current_fractional_position() if isinstance(site, MuonSite) else site
         distortion = map_muon_distortion(
-            structure, distorted, representative, error=MagneticFieldError
+            structure,
+            distorted,
+            representative,
+            snap_tolerance=1e-12
+            if options.find_equivalent_sites
+            else MUON_FRACTIONAL_SNAP_TOLERANCE,
+            error=MagneticFieldError,
         )
         out.extend(
             equivalent_site_distortion(
@@ -3271,9 +4388,10 @@ def _site_distortions(
                 distortion,
                 position,
                 tolerance=float(options.equivalent_tolerance),
+                operation=operation,
                 error=MagneticFieldError,
             )
-            for position in positions
+            for position, operation in expanded
         )
     return out
 

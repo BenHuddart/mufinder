@@ -92,8 +92,12 @@ def test_fe_fields_are_those_of_the_science_call(real_muesr) -> None:
 
     assert calculation.kind == COMMENSURATE_RESULTS
     assert calculation.results == expected
-    assert len(expected) == 12
-    assert calculation.status == "Results: calculated 12 commensurate field values."
+    assert len(expected) == 2
+    assert sum(item.multiplicity for item in expected) == 12
+    assert (
+        calculation.status
+        == "Results: calculated 2 unique commensurate field values across 12 equivalent sites."
+    )
 
 
 def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
@@ -110,9 +114,13 @@ def test_mnsi_distributions_are_those_of_the_science_call(real_muesr) -> None:
     assert [result.site_label for result in calculation.results] == [
         result.site_label for result in expected
     ]
+    assert [result.multiplicity for result in calculation.results] == [1, 3]
     for result, reference in zip(calculation.results, expected, strict=True):
         np.testing.assert_array_equal(result.fields_T, reference.fields_T)
-    assert calculation.status == "Results: sampled 4 incommensurate field distributions."
+    assert (
+        calculation.status
+        == "Results: sampled 2 unique incommensurate field distributions across 4 equivalent sites."
+    )
 
 
 def test_a_field_at_a_uep_site_is_marked_as_an_estimate(real_muesr) -> None:
@@ -362,7 +370,12 @@ def test_the_calculation_classifies_q_with_the_options_it_was_given(real_muesr) 
         _fe(),
         _fe_helix(1.0 / 13.0),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0, commensurate_max_period=13),
+        MagneticFieldOptions(
+            radius=20.0,
+            commensurate_max_period=13,
+            find_equivalent_sites=False,
+            group_equivalent_sites=False,
+        ),
     )
 
     assert calculation.kind == COMMENSURATE_RESULTS
@@ -392,7 +405,9 @@ def test_the_period_of_q_chooses_between_a_list_and_a_distribution(
         _fe(),
         _fe_helix(q),
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0),
+        MagneticFieldOptions(
+            radius=20.0, find_equivalent_sites=False, group_equivalent_sites=False
+        ),
     )
 
     assert calculation.kind == kind
@@ -424,7 +439,7 @@ def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(rea
         _fe(),
         model,
         _site((0.1, 0.2, 0.3)),
-        MagneticFieldOptions(radius=20.0),
+        MagneticFieldOptions(radius=20.0, find_equivalent_sites=False),
     )
 
     assert calculation.kind == DISTRIBUTION_RESULTS
@@ -432,3 +447,84 @@ def test_more_phase_sets_than_a_list_holds_are_a_distribution_over_every_set(rea
     assert np.asarray(distribution.fields_T).shape == (729, 3)
     assert distribution.calculation_parameters["resolved_phase_sampling"] == "grid"
     assert calculation.status == "Results: sampled 1 incommensurate field distribution."
+
+
+def test_non_finite_field_label_validates_distribution_member_samples() -> None:
+    from mufinder.science.magnetic_fields import (
+        FieldHarmonicDecomposition,
+        MagneticFieldDistributionMember,
+        MagneticFieldDistributionResult,
+    )
+    from mufinder.services.magnetic_field_calculation import non_finite_field_label
+
+    good_fields = [[0.0, 0.0, 0.1]]
+    base_payload = {
+        "site_label": "grouped site",
+        "fields_T": good_fields,
+        "members": [{"site_label": "m1", "mean_T": [0.0, 0.0, 0.1], "fields_T": good_fields}],
+    }
+    assert non_finite_field_label([base_payload]) is None
+
+    nan_raw = {
+        **base_payload,
+        "members": [{"site_label": "m1", "fields_T": [[0.0, float("nan"), 0.1]]}],
+    }
+    assert non_finite_field_label([nan_raw]) == "grouped site"
+
+    nan_factors = {
+        **base_payload,
+        "members": [
+            {
+                "site_label": "m1",
+                "fields_T_factors": {
+                    "continuous_T": [[0.0, 0.0, float("inf")]],
+                    "listed_T": [[0.0, 0.0, 0.0]],
+                },
+            }
+        ],
+    }
+    assert non_finite_field_label([nan_factors]) == "grouped site"
+
+    nan_harmonics = {
+        **base_payload,
+        "members": [
+            {
+                "site_label": "m1",
+                "fields_T_harmonics": {
+                    "offset_T": [0.0, 0.0, 0.0],
+                    "continuous_cos_T": [[0.0, float("nan"), 0.0]],
+                    "continuous_sin_T": [[0.0, 0.0, 0.0]],
+                    "listed_cos_T": [],
+                    "listed_sin_T": [],
+                },
+            }
+        ],
+    }
+    assert non_finite_field_label([nan_harmonics]) == "grouped site"
+
+    # Object form also checks member harmonics coefficients.
+    bad_harmonics = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.0),
+        continuous_cos_T=np.asarray([[0.0, float("nan"), 0.0]]),
+        continuous_sin_T=np.asarray([[0.0, 0.0, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    bad_obj = MagneticFieldDistributionResult(
+        site_label="obj site",
+        muon_position=(0.1, 0.2, 0.3),
+        fields_T=np.asarray(good_fields, dtype=float),
+        histogram_centres_T=np.asarray([0.1]),
+        histogram_counts=np.asarray([1.0]),
+        multiplicity=2,
+        members=(
+            MagneticFieldDistributionMember(
+                site_label="m1",
+                muon_position=(0.1, 0.2, 0.3),
+                mean_T=(0.0, 0.0, 0.1),
+                std_T=(0.0, 0.0, 0.0),
+                fields_T_harmonics=bad_harmonics,
+            ),
+        ),
+    )
+    assert non_finite_field_label([bad_obj]) == "obj site"

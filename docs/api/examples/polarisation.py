@@ -41,7 +41,9 @@ model = MagneticStructureModel(
     ),
 )
 sites = [(0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, 0.5)]
-fields = calculate_commensurate_fields(host, model, sites, options=MagneticFieldOptions())
+fields = calculate_commensurate_fields(
+    host, model, sites, options=MagneticFieldOptions(find_equivalent_sites=False)
+)
 
 # The nuclear width along each site's field, from one lattice sum per site.
 widths = [calculate_nuclear_width_tensors(host, site) for site in sites]

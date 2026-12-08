@@ -82,6 +82,7 @@ from mufinder.science.magnetic_fields import (
     contact_coupling_to_angstrom_minus3,
     contact_shell_tie_checker,
     muon_site_clearance_error,
+    summarize_commensurate_group,
 )
 from mufinder.science.magnetic_structure import (
     MagneticStructureModel,
@@ -165,7 +166,7 @@ def _distribution_label(calculation_parameters: object) -> str:
 
 
 _DISTRIBUTION_RESULT_ROLE = int(Qt.ItemDataRole.UserRole) + 42
-# The page's measured-magnetisation and applied-field boxes: their range and width, and the
+# The page's measured-magnetisation boxes: their range and width, and the
 # unit label that follows them in the row.
 _PAGE_VECTOR_BOXES: dict[str, Any] = {
     "text": "0.0",
@@ -373,8 +374,10 @@ class MagneticFieldWidget(QWidget):
         self._select_site_button = QPushButton("Select muon site…")
         self._select_site_button.clicked.connect(self._open_muon_site_dialog)
         self._include_equivalent_sites = QCheckBox("Include equivalent sites")
+        self._include_equivalent_sites.setChecked(True)
         self._include_equivalent_sites.setToolTip(
-            "Calculate fields for all symmetry-equivalent positions of the selected muon site."
+            "Calculate internal fields for all symmetry-equivalent positions of the selected "
+            "muon site, grouped by unique |B|."
         )
         self._include_equivalent_sites.toggled.connect(self._on_form_setting_changed)
 
@@ -412,14 +415,6 @@ class MagneticFieldWidget(QWidget):
         self._measured_magnetization_input.textChanged.connect(self._on_form_setting_changed)
         self._measured_magnetization_unit = QLabel("μB per formula unit")
         style_hint_text(self._measured_magnetization_unit)
-        self._applied_field_input = VectorInput(
-            name="Applied Field",
-            tooltip=lambda axis: f"Cartesian {axis} component of the applied field, in T.",
-            **_PAGE_VECTOR_BOXES,
-        )
-        self._applied_field_input.textChanged.connect(self._on_form_setting_changed)
-        self._applied_field_unit = QLabel("T (Cartesian x, y, z)")
-        style_hint_text(self._applied_field_unit)
 
         self._settings = MagneticFieldCalculationSettings()
         self._hyperfine_coupling = self._hyperfine_coupling_input()
@@ -552,17 +547,6 @@ class MagneticFieldWidget(QWidget):
         magnetization_row.addWidget(self._measured_magnetization_unit)
         magnetization_row.addStretch(1)
         results_layout.addLayout(magnetization_row)
-        applied_row = QHBoxLayout()
-        applied_label = QLabel("Applied field")
-        applied_label.setToolTip(
-            "Applied field added to every muon site, in the crystal Cartesian frame. "
-            "It appears as the Applied row of the field breakdown."
-        )
-        applied_row.addWidget(applied_label)
-        applied_row.addWidget(self._applied_field_input)
-        applied_row.addWidget(self._applied_field_unit)
-        applied_row.addStretch(1)
-        results_layout.addLayout(applied_row)
         action_row = QHBoxLayout()
         action_row.addWidget(self._calculate_button)
         action_row.addWidget(self._dipolar_tensor_button)
@@ -625,7 +609,6 @@ class MagneticFieldWidget(QWidget):
             "demag_sample": self._demag_sample_state(),
             "use_measured_magnetization": self._measured_magnetization_check.isChecked(),
             "measured_magnetization": list(self._measured_magnetization_input.value_or_zero()),
-            "applied_field_T": list(self._applied_field_input.value_or_zero()),
             "include_equivalent_sites": self._include_equivalent_sites.isChecked(),
             **self._settings.state_items(),
             "hyperfine_coupling": self._hyperfine_coupling.text().strip(),
@@ -728,13 +711,10 @@ class MagneticFieldWidget(QWidget):
                 state.get("measured_magnetization"),
                 preserve_edits=preserve_edits,
             )
-            self._applied_field_input.set_value(
-                state.get("applied_field_T"), preserve_edits=preserve_edits
-            )
 
             self._settings = self._settings.with_state(state)
             self._include_equivalent_sites.setChecked(
-                bool(state.get("include_equivalent_sites", False))
+                bool(state.get("include_equivalent_sites", True))
             )
             raw_hyperfine = state.get("hyperfine_coupling")
             if raw_hyperfine is not None:
@@ -787,9 +767,8 @@ class MagneticFieldWidget(QWidget):
             self._none_radio.setChecked(True)
             self._demag_sample = DemagnetizingSample()
             self._set_measured_magnetization_from_state(False, None)
-            self._applied_field_input.set_value(None)
             self._settings = MagneticFieldCalculationSettings()
-            self._include_equivalent_sites.setChecked(False)
+            self._include_equivalent_sites.setChecked(True)
             self._hyperfine_coupling.setText("0.0")
             self._set_hyperfine_unit("angstrom^-3")
             self._selected_muon_site = self._default_muon_site()
@@ -830,7 +809,6 @@ class MagneticFieldWidget(QWidget):
         self._measured_magnetization_check.setEnabled(has_host)
         measured = has_host and self._measured_magnetization_check.isChecked()
         self._measured_magnetization_input.setEnabled(measured)
-        self._applied_field_input.setEnabled(has_host)
 
     def _refresh_summary(self) -> None:
         if self._host_structure is None:
@@ -1282,7 +1260,6 @@ class MagneticFieldWidget(QWidget):
             demag_shape=self._demag_shape(),
             demag_sample=self._active_demag_sample(),
             measured_magnetization=self._measured_magnetization(),
-            applied_field=self._applied_field(),
             find_equivalent_sites=self._include_equivalent_sites.isChecked(),
             contact_coupling=self._contact_coupling_angstrom_minus3(),
             **self._settings.option_values(),
@@ -1346,9 +1323,6 @@ class MagneticFieldWidget(QWidget):
         if not self._measured_magnetization_check.isChecked():
             return None
         return self._measured_magnetization_input.value("measured magnetisation")
-
-    def _applied_field(self) -> tuple[float, float, float]:
-        return self._applied_field_input.value("applied field")
 
     def _set_measured_magnetization_from_state(
         self, enabled: object, values: object, *, preserve_edits: bool = False
@@ -1529,9 +1503,12 @@ class MagneticFieldWidget(QWidget):
                 rows = self._distribution_breakdown_rows(payload)
                 contact_warnings = self._contact_shell_warning_lines(payload)
                 lines = []
+                member_hint = self._group_member_hint(payload, kind="distribution")
+                if member_hint:
+                    lines.append(member_hint)
                 checks = self._convergence_lines(payload.get("convergence"))
                 if checks:
-                    lines = ["Convergence checks:", *checks]
+                    lines.extend(["Convergence checks:", *checks])
                 if not rows:
                     lines.append(
                         "This saved distribution has no term breakdown; recalculate to see it."
@@ -1549,6 +1526,8 @@ class MagneticFieldWidget(QWidget):
                 if merge and key == "lorentz_T":
                     continue
                 vector = np.asarray(payload.get(key, ()), dtype=float)
+                if key == "applied_T" and (vector.shape != (3,) or not np.any(vector != 0.0)):
+                    continue
                 if merge and key == "dipolar_T":
                     label = self._MERGED_DIPOLAR_LORENTZ_LABEL
                     lorentz = np.asarray(payload.get("lorentz_T", ()), dtype=float)
@@ -1575,8 +1554,15 @@ class MagneticFieldWidget(QWidget):
                         format_table_number(np.linalg.norm(total)),
                     )
                 )
+                hint_lines = []
+                member_hint = self._group_member_hint(payload, kind="commensurate")
+                if member_hint:
+                    hint_lines.append(member_hint)
                 if len(selected_rows) > 1:
-                    hint = f"Showing {payload.get('site_label', 'the first selected site')}."
+                    hint_lines.append(
+                        f"Showing {payload.get('site_label', 'the first selected site')}."
+                    )
+                hint = "\n".join(hint_lines)
         self._breakdown_table.setHorizontalHeaderLabels(list(headers))
         self._set_summary_rows(self._breakdown_table, rows)
         self._breakdown_label.setVisible(bool(rows))
@@ -1599,6 +1585,19 @@ class MagneticFieldWidget(QWidget):
         for label, key in cls._DISTRIBUTION_BREAKDOWN_TERMS:
             if merge and key == "lorentz":
                 continue
+            if key == "applied":
+                term = terms.get(key)
+                if not isinstance(term, Mapping):
+                    continue
+                try:
+                    applied_mean = np.asarray(term.get("mean_T"), dtype=float)
+                    applied_rms = float(term.get("rms_T"))
+                except (TypeError, ValueError):
+                    continue
+                if applied_mean.shape != (3,) or (
+                    applied_rms == 0.0 and not np.any(applied_mean != 0.0)
+                ):
+                    continue
             if merge and key == "dipolar":
                 entries.append((cls._MERGED_DIPOLAR_LORENTZ_LABEL, merged))
             else:
@@ -1657,21 +1656,109 @@ class MagneticFieldWidget(QWidget):
             )
         return lines
 
+    @staticmethod
+    def _entry_multiplicity(item: object) -> int:
+        raw = (
+            item.get("multiplicity", 1)
+            if isinstance(item, Mapping)
+            else getattr(item, "multiplicity", 1)
+        )
+        if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+            return 1
+        return max(1, int(raw))
+
+    @staticmethod
+    def _site_display_label(label: str, multiplicity: int, *, show_multiplicity: bool) -> str:
+        if multiplicity > 1 or (show_multiplicity and multiplicity >= 1):
+            return f"{label} (×{multiplicity})"
+        return label
+
+    @classmethod
+    def _member_tooltip(cls, item: object, *, kind: str) -> str:
+        raw_members = (
+            item.get("members") if isinstance(item, Mapping) else getattr(item, "members", ())
+        )
+        if not isinstance(raw_members, Sequence) or isinstance(raw_members, (str, bytes)):
+            return ""
+        if len(raw_members) <= 1:
+            return ""
+        lines = [f"{plural(len(raw_members), 'equivalent site')} in this group:"]
+        limit = 12
+        for member in raw_members[:limit]:
+            if isinstance(member, Mapping):
+                m_label = str(member.get("site_label", ""))
+                pos = member.get("muon_position")
+                vec = member.get("total_T") if kind == "commensurate" else member.get("mean_T")
+                rms = member.get("total_rms_T")
+            else:
+                m_label = str(getattr(member, "site_label", ""))
+                pos = getattr(member, "muon_position", None)
+                vec = (
+                    getattr(member, "total", None)
+                    if kind == "commensurate"
+                    else getattr(member, "mean_T", None)
+                )
+                rms = getattr(member, "total_rms_T", None)
+            pos_text = (
+                f"({pos[0]:.4f}, {pos[1]:.4f}, {pos[2]:.4f})"
+                if isinstance(pos, Sequence) and len(pos) == 3
+                else "-"
+            )
+            if kind == "commensurate" and isinstance(vec, Sequence) and len(vec) == 3:
+                vec_text = ", ".join(format_vector_components(np.asarray(vec, dtype=float)))
+                lines.append(f"{m_label}: {pos_text}, B = ({vec_text}) T")
+            elif rms is not None:
+                lines.append(
+                    f"{m_label}: {pos_text}, RMS |B| = {format_table_number(float(rms))} T"
+                )
+            else:
+                lines.append(f"{m_label}: {pos_text}")
+        if len(raw_members) > limit:
+            lines.append(f"… and {len(raw_members) - limit} more.")
+        return "\n".join(lines)
+
+    @classmethod
+    def _group_member_hint(cls, payload: Mapping[str, object], *, kind: str) -> str:
+        mult = cls._entry_multiplicity(payload)
+        if mult <= 1:
+            return ""
+        if kind != "commensurate":
+            return f"Group of {plural(mult, 'equivalent site')} with matching |B| distribution."
+        summary = summarize_commensurate_group(payload)
+        parts: list[str] = []
+        if summary.directions_vary:
+            parts.append(
+                f"Group of {plural(mult, 'equivalent site')} with matching |B| "
+                "(field vector directions vary across members)."
+            )
+        else:
+            parts.append(f"Group of {plural(mult, 'equivalent site')} with matching |B|.")
+        if summary.group_mean_magnitude_T is not None:
+            parts.append(
+                "Representative vector shown; group mean |B| = "
+                f"{format_table_number(summary.group_mean_magnitude_T)} T."
+            )
+        return " ".join(parts)
+
     def _populate_commensurate_results(self, results: object, *, site_source: str) -> None:
         self._distribution_results = []
+        result_list = list(results)
         self._field_results_state = self._field_results_to_state(
-            "commensurate", results, site_source=site_source
+            "commensurate", result_list, site_source=site_source
         )
         self._result_table.setRowCount(0)
-        for result in results:
+        mults = [self._entry_multiplicity(result) for result in result_list]
+        show_mult = any(mult > 1 for mult in mults)
+        for result, mult in zip(result_list, mults, strict=True):
             total = np.asarray(result.total, dtype=float)
             self._append_result_row(
-                result.site_label,
+                self._site_display_label(result.site_label, mult, show_multiplicity=show_mult),
                 total,
                 float(result.magnitude),
                 self._result_type_label(
                     "field" if result.distortion is None else _DISTORTION_CORRECTED_FIELD
                 ),
+                tooltip=self._member_tooltip(result, kind="commensurate"),
             )
         self._finish_result_rows()
 
@@ -1681,18 +1768,21 @@ class MagneticFieldWidget(QWidget):
             "distribution", self._distribution_results, site_source=site_source
         )
         self._result_table.setRowCount(0)
-        for index, result in enumerate(self._distribution_results):
+        mults = [self._entry_multiplicity(result) for result in self._distribution_results]
+        show_mult = any(mult > 1 for mult in mults)
+        for index, (result, mult) in enumerate(zip(self._distribution_results, mults, strict=True)):
             fields = np.asarray(result.fields_T, dtype=float)
             mean = np.mean(fields, axis=0)
             magnitudes = np.linalg.norm(fields, axis=1)
             self._append_result_row(
-                result.site_label,
+                self._site_display_label(result.site_label, mult, show_multiplicity=show_mult),
                 mean,
                 float(np.mean(magnitudes)),
                 self._result_type_label(
                     _distribution_label(getattr(result, "calculation_parameters", None))
                 ),
                 distribution_index=index,
+                tooltip=self._member_tooltip(result, kind="distribution"),
             )
         self._finish_result_rows()
         self._sync_distribution_plot_button()
@@ -1719,8 +1809,11 @@ class MagneticFieldWidget(QWidget):
             )
             self._sync_distribution_plot_button()
             return
+        mults = [self._entry_multiplicity(result) for result in result_payloads]
+        show_mult = any(mult > 1 for mult in mults)
+        total_sites = sum(mults)
         if kind == "commensurate":
-            for result in result_payloads:
+            for result, mult in zip(result_payloads, mults, strict=True):
                 total = np.asarray(result.get("total_T", (0.0, 0.0, 0.0)), dtype=float)
                 if total.shape != (3,):
                     total = np.zeros(3, dtype=float)
@@ -1729,18 +1822,30 @@ class MagneticFieldWidget(QWidget):
                     _DISTORTION_CORRECTED_FIELD if "distortion_T" in result else "field"
                 )
                 self._append_result_row(
-                    str(result.get("site_label", "site")), total, magnitude, result_type
+                    self._site_display_label(
+                        str(result.get("site_label", "site")), mult, show_multiplicity=show_mult
+                    ),
+                    total,
+                    magnitude,
+                    result_type,
+                    tooltip=self._member_tooltip(result, kind="commensurate"),
                 )
             self._finish_result_rows()
-            self._calculation_status.setText(
-                f"Results: restored {plural(len(result_payloads), 'commensurate field value')}."
-                + self._estimate_status_suffix()
-            )
+            if total_sites > len(result_payloads):
+                status = (
+                    f"Results: restored {plural(len(result_payloads), 'unique commensurate field value')} "
+                    f"across {plural(total_sites, 'equivalent site')}."
+                )
+            else:
+                status = (
+                    f"Results: restored {plural(len(result_payloads), 'commensurate field value')}."
+                )
+            self._calculation_status.setText(status + self._estimate_status_suffix())
         elif kind == "distribution":
             self._distribution_results = [
                 self._distribution_result_from_payload(result) for result in result_payloads
             ]
-            for index, result in enumerate(result_payloads):
+            for index, (result, mult) in enumerate(zip(result_payloads, mults, strict=True)):
                 try:
                     fields = distribution_fields_from_json(result)
                 except (TypeError, ValueError):
@@ -1752,19 +1857,28 @@ class MagneticFieldWidget(QWidget):
                     mean = np.zeros(3, dtype=float)
                     magnitude = 0.0
                 self._append_result_row(
-                    str(result.get("site_label", f"site {index + 1}")),
+                    self._site_display_label(
+                        str(result.get("site_label", f"site {index + 1}")),
+                        mult,
+                        show_multiplicity=show_mult,
+                    ),
                     mean,
                     magnitude,
                     self._result_type_label(
                         _distribution_label(result.get("calculation_parameters"))
                     ),
                     distribution_index=index,
+                    tooltip=self._member_tooltip(result, kind="distribution"),
                 )
             self._finish_result_rows()
-            self._calculation_status.setText(
-                f"Results: restored {plural(len(result_payloads), 'incommensurate distribution')}."
-                + self._estimate_status_suffix()
-            )
+            if total_sites > len(result_payloads):
+                status = (
+                    f"Results: restored {plural(len(result_payloads), 'unique incommensurate distribution')} "
+                    f"across {plural(total_sites, 'equivalent site')}."
+                )
+            else:
+                status = f"Results: restored {plural(len(result_payloads), 'incommensurate distribution')}."
+            self._calculation_status.setText(status + self._estimate_status_suffix())
         self._sync_distribution_plot_button()
 
     @staticmethod
@@ -1854,6 +1968,7 @@ class MagneticFieldWidget(QWidget):
         result_type: str,
         *,
         distribution_index: int | None = None,
+        tooltip: str = "",
     ) -> None:
         """Add one result row; end a fill with ``_finish_result_rows``, which fits the rows."""
 
@@ -1870,6 +1985,8 @@ class MagneticFieldWidget(QWidget):
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             if distribution_index is not None:
                 item.setData(_DISTRIBUTION_RESULT_ROLE, int(distribution_index))
+            if tooltip:
+                item.setToolTip(tooltip)
             self._result_table.setItem(row, column, item)
 
     def _finish_result_rows(self) -> None:

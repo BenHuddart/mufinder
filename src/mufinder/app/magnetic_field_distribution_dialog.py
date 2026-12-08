@@ -26,7 +26,7 @@ from mufinder.persistence.codec import float_triplet
 from mufinder.science.field_histograms import (
     DistributionSeries,
     density_steps_with_zero_baseline,
-    distribution_series,
+    distribution_series_with_multiplicities,
     interval_steps_with_zero_baseline,
     prepare_distribution_plot,
     unique_column_names,
@@ -102,10 +102,11 @@ class MagneticFieldDistributionDialog(QDialog):
         axis.xaxis.set_major_formatter(x_formatter)
 
         try:
-            series = self._distribution_series()
+            series, multiplicities = self._distribution_series_with_multiplicities()
         except MagneticFieldError as exc:
             # Samples binned here (no stored histogram) may hold a non-finite field.
             series = []
+            multiplicities = []
             self._series_error = str(exc)
 
         if not series:
@@ -123,7 +124,10 @@ class MagneticFieldDistributionDialog(QDialog):
             self._canvas.draw_idle()
             return
 
-        prepared = prepare_distribution_plot(series)
+        prepared = prepare_distribution_plot(
+            series,
+            multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
+        )
         total_sites = prepared.total_sites
         low, high = prepared.plot_low, prepared.plot_high
 
@@ -233,8 +237,14 @@ class MagneticFieldDistributionDialog(QDialog):
         ]
         return f"{label} ({', '.join(marks)})" if marks else label
 
+    def _distribution_series_with_multiplicities(
+        self,
+    ) -> tuple[list[DistributionSeries], list[int]]:
+        return distribution_series_with_multiplicities(self._results)
+
     def _distribution_series(self) -> list[DistributionSeries]:
-        return distribution_series(self._results)
+        series, _multiplicities = self._distribution_series_with_multiplicities()
+        return series
 
     def _export_data(self) -> None:
         path = ask_save_path(
@@ -251,32 +261,43 @@ class MagneticFieldDistributionDialog(QDialog):
     def _table_export(self) -> TableExport:
         """The plotted distributions as columns: field centres, each site's density and their average."""
 
-        series = self._distribution_series()
-        prepared = prepare_distribution_plot(series)
+        series, multiplicities = self._distribution_series_with_multiplicities()
+        prepared = prepare_distribution_plot(
+            series,
+            multiplicities=multiplicities if any(m > 1 for m in multiplicities) else None,
+        )
         total_sites = prepared.total_sites
-        notes = self._export_notes(
-            series, single_valued=prepared.single_valued, total_sites=total_sites
-        )
-        export = TableExport(
-            title="MuFinder field distribution export",
-            sections=(),
-            provenance=self._provenance,
-            notes=notes,
-        )
         if not series:
-            return export
+            notes = self._export_notes(series, total_sites=total_sites)
+            return TableExport(
+                title="MuFinder field distribution export",
+                sections=(),
+                provenance=self._provenance,
+                notes=notes,
+            )
         if not prepared.continuous:
+            notes = self._export_notes(
+                series,
+                single_valued=prepared.single_valued,
+                single_valued_multiplicities=prepared.single_valued_multiplicities,
+                total_sites=total_sites,
+            )
             fields = np.asarray([value for value, _label in prepared.single_valued], dtype=float)
-            weights = np.full(len(prepared.single_valued), 1.0 / float(total_sites), dtype=float)
+            sv_mults = (
+                prepared.single_valued_multiplicities
+                if len(prepared.single_valued_multiplicities) == len(prepared.single_valued)
+                else (1,) * len(prepared.single_valued)
+            )
+            weights = np.asarray(sv_mults, dtype=float) / float(total_sites)
             columns = [
                 TableColumn("B_T", fields, unit="T"),
                 TableColumn("weight", weights),
             ]
             return TableExport(
-                title=export.title,
+                title="MuFinder field distribution export",
                 sections=(TableSection(columns),),
-                provenance=export.provenance,
-                notes=export.notes,
+                provenance=self._provenance,
+                notes=notes,
             )
 
         centres = 0.5 * (prepared.interval_edges[:-1] + prepared.interval_edges[1:])
@@ -290,6 +311,24 @@ class MagneticFieldDistributionDialog(QDialog):
         if total_sites > 1:
             reserved_base.append("p_average")
         col_names = unique_column_names(raw_labels, reserved=tuple(reserved_base))
+        cont_mults = (
+            prepared.continuous_multiplicities
+            if len(prepared.continuous_multiplicities) == len(prepared.continuous)
+            else (1,) * len(prepared.continuous)
+        )
+        continuous_meta = [
+            (col_name, label, int(mult))
+            for col_name, (_c, _d, _m, label), mult in zip(
+                col_names, prepared.continuous, cont_mults, strict=True
+            )
+        ]
+        notes = self._export_notes(
+            series,
+            single_valued=prepared.single_valued,
+            single_valued_multiplicities=prepared.single_valued_multiplicities,
+            continuous_columns=continuous_meta,
+            total_sites=total_sites,
+        )
         columns.extend(
             TableColumn(name, values, unit="T^-1")
             for name, values in zip(col_names, prepared.site_densities, strict=True)
@@ -297,10 +336,10 @@ class MagneticFieldDistributionDialog(QDialog):
         if total_sites > 1:
             columns.append(TableColumn("p_average", prepared.average_density, unit="T^-1"))
         return TableExport(
-            title=export.title,
+            title="MuFinder field distribution export",
             sections=(TableSection(columns),),
-            provenance=export.provenance,
-            notes=export.notes,
+            provenance=self._provenance,
+            notes=notes,
         )
 
     def _export_notes(
@@ -308,15 +347,30 @@ class MagneticFieldDistributionDialog(QDialog):
         series: Sequence[DistributionSeries],
         *,
         single_valued: Sequence[tuple[float, str]] = (),
+        single_valued_multiplicities: Sequence[int] = (),
+        continuous_columns: Sequence[tuple[str, str, int]] = (),
         total_sites: int = 0,
     ) -> list[str]:
         lines = [f"Distributions: {len(series)}"]
+        if total_sites > len(series):
+            lines.append(f"Total equivalent sites: {total_sites}")
         if self._estimate:
             lines.append(f"Estimate: {UNRELAXED_SITE_NOTE}")
         if self._older_method:
             lines.append(f"Older method: {OLDER_METHOD_RESULTS_NOTE}")
-        for field_T, label in single_valued:
-            weight = f" (weight 1/{total_sites})" if total_sites > 1 else ""
+        for col_name, label, mult in continuous_columns:
+            if total_sites > 1 or mult > 1:
+                lines.append(
+                    f"Continuous distribution: {col_name} ({label}, multiplicity {mult}, "
+                    f"weight {mult}/{total_sites})"
+                )
+        sv_mults = (
+            list(single_valued_multiplicities)
+            if len(single_valued_multiplicities) == len(single_valued)
+            else [1] * len(single_valued)
+        )
+        for (field_T, label), mult in zip(single_valued, sv_mults, strict=True):
+            weight = f" (weight {mult}/{total_sites})" if total_sites > 1 else ""
             lines.append(f"Single-valued site: {label} B_T = {field_T:.12g} T{weight}")
         for index, result in enumerate(self._results, start=1):
             label = str(getattr(result, "site_label", f"site {index}"))

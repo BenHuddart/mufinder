@@ -79,6 +79,7 @@ def map_muon_distortion(
     muon_position: Sequence[float],
     *,
     muon_tolerance_ang: float = DEFAULT_MUON_TOLERANCE_ANG,
+    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
     error: type[Exception] = MuonDistortionError,
 ) -> MuonDistortion:
     """Pair the host ions of a relaxed muon supercell with their pristine sites.
@@ -130,7 +131,7 @@ def map_muon_distortion(
     site = np.asarray(
         wrap_fractional(
             np.asarray(muon_position, dtype=float).reshape(3),
-            snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE,
+            snap_tolerance=float(snap_tolerance),
         )
     )
     lattice_shift = np.round(muon_unit - site)
@@ -174,24 +175,56 @@ def equivalent_site_distortion(
     muon_position: Sequence[float],
     *,
     tolerance: float = 1e-3,
+    operation: tuple[np.ndarray, np.ndarray] | None = None,
     error: type[Exception] = MuonDistortionError,
 ) -> MuonDistortion:
     """Carry ``distortion`` to a symmetry-equivalent muon site of the pristine host.
 
     The host symmetry operation that maps the original site onto
-    ``muon_position`` (within ``tolerance`` in fractional units) rotates the
-    displacement pattern and relabels the pristine sites. Magnetic moments are
-    not part of the host symmetry, so callers evaluate them at the relabelled
+    ``muon_position`` rotates the displacement pattern and relabels the pristine
+    sites. When ``operation`` is supplied as ``(rotation, translation)`` from
+    the orbit generator, that exact operation is applied directly instead of
+    rematching coordinates within ``tolerance`` (fractional). Magnetic moments
+    are not part of the host symmetry, so callers evaluate them at the relabelled
     sites.
     """
 
+    source = np.asarray(distortion.muon_fractional, dtype=float)
+    if operation is not None:
+        target = np.asarray(
+            wrap_fractional(np.asarray(muon_position, dtype=float).reshape(3), snap_tolerance=1e-12)
+        )
+        rotation = np.asarray(operation[0], dtype=float)
+        translation = np.asarray(operation[1], dtype=float)
+        image = source @ rotation.T + translation
+        delta = target - image
+        shift = np.round(delta)
+        if np.any(np.abs(delta - shift) > 1e-5):
+            raise error(
+                "The supplied symmetry operation does not map the distorted structure's site "
+                "onto the requested muon position."
+            )
+        total_translation = translation + shift
+        if (
+            np.allclose(rotation, np.eye(3), atol=1e-12)
+            and np.allclose(total_translation, 0.0, atol=1e-12)
+            and np.allclose(source, target, atol=1e-12)
+        ):
+            return distortion
+        return _apply_operation(
+            pristine_structure,
+            distortion,
+            rotation,
+            total_translation,
+            target,
+            error=error,
+        )
     target = np.asarray(
         wrap_fractional(
             np.asarray(muon_position, dtype=float).reshape(3),
             snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE,
         )
     )
-    source = np.asarray(distortion.muon_fractional, dtype=float)
     if _same_fractional(source, target, tolerance):
         return distortion
     cell = spglib_cell(pristine_structure)

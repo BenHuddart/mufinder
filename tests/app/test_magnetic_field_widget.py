@@ -187,7 +187,6 @@ def test_decimal_inputs_accept_the_same_text_as_before(qapp) -> None:
     assert _accepted(texture._normalise_threshold) == ("0.001", 1e-8, 1.0, 8, False)
     assert _accepted(nuclear._direction_z) == ("1.0", -1e6, 1e6, 12, True)
     assert _accepted(site._custom_x) == ("0.0", 0.0, 1.0, 8, True)
-    assert _accepted(page._applied_field_input.edits[0]) == ("0.0", -1000.0, 1000.0, 6, True)
     assert _accepted(page._measured_magnetization_input.edits[1]) == (
         "0.0",
         -1000.0,
@@ -1128,6 +1127,7 @@ def test_magnetic_field_widget_corrects_an_incommensurate_distribution(
     _fake_muesr_without_lattice_field(monkeypatch)
     document = relaxation_cluster_document(tmp_path, displaced_iron_supercell())
     widget = _distortion_widget(document, include_distortion=True)
+    widget._include_equivalent_sites.setChecked(False)
     helix = MagneticComponent(
         component_id="fe",
         label="Fe",
@@ -2062,11 +2062,11 @@ def test_magnetic_field_widget_measured_magnetisation_reaches_the_options_and_ro
     restored.close()
 
 
-def test_magnetic_field_widget_applied_field_reaches_the_calculation_and_round_trips(
+def test_magnetic_field_widget_computes_internal_fields_only_and_displays_legacy_applied_term(
     qapp, tmp_path, monkeypatch
 ) -> None:
     service = ProjectService()
-    document = service.create_project(tmp_path / "applied-field.mufinder", "Applied Field")
+    document = service.create_project(tmp_path / "internal-field.mufinder", "Internal Field")
     service.add_structure(document, feo_host_structure())
     seen_options: list[object] = []
 
@@ -2096,43 +2096,53 @@ def test_magnetic_field_widget_applied_field_reaches_the_calculation_and_round_t
     widget.set_document(document)
     widget.set_model(MagneticStructureModel(components=(z_moment_component("one", "One", 0),)))
     widget._selected_muon_site = custom_muon_site((0.25, 0.5, 0.75))
-    emitted: list[dict] = []
-    widget.form_state_changed.connect(emitted.append)
 
+    assert not hasattr(widget, "_applied_field_input")
     assert widget.field_options().applied_field == (0.0, 0.0, 0.0)
-    assert all(edit.isEnabled() for edit in widget._applied_field_input.edits)
-    x, y, z = widget._applied_field_input.edits
-    x.setText("")
-    y.setText("0.01")
-    z.setText("-0.25")
-    assert emitted[-1]["applied_field_T"] == [0.0, 0.01, -0.25]
+    assert "applied_field_T" not in widget.collect_state()
     assert not widget._polarisation_button.isEnabled()
 
     widget.calculate_fields()
 
-    assert seen_options[-1].applied_field == (0.0, 0.01, -0.25)
+    assert seen_options[-1].applied_field == (0.0, 0.0, 0.0)
     assert widget._polarisation_button.isEnabled()
     requested: list[bool] = []
     widget.open_polarisation_requested.connect(lambda: requested.append(True))
     widget._polarisation_button.click()
     assert requested == [True]
-    assert _breakdown_rows(widget)[4][:4] == ["Applied", "0", "0.01", "-0.25"]
+    # Zero applied field is omitted from internal-field breakdowns.
+    assert "Applied" not in [row[0] for row in _breakdown_rows(widget)]
 
+    # Legacy saved form keys applied_field_T / applied_field are ignored and not written back,
+    # while a legacy saved result with non-zero applied_T still shows its Applied row.
+    legacy_result = magnetic_fields_module.MagneticFieldResult(
+        site_label="muon 1",
+        muon_position=(0.25, 0.5, 0.75),
+        dipolar=(0.1, 0.0, 0.0),
+        lorentz=(0.0, 0.0, 0.0),
+        contact=(0.0, 0.0, 0.0),
+        demag=(0.0, 0.0, 0.0),
+        applied=(0.0, 0.01, -0.25),
+    )
     restored = MagneticFieldWidget()
     restored.set_document(document)
-    restored.set_form_state(widget.collect_state())
-    assert restored.field_options().applied_field == (0.0, 0.01, -0.25)
+    restored.set_form_state(
+        {
+            "applied_field_T": [0.0, 0.01, -0.25],
+            "applied_field": [0.0, 0.0, 0.1],
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [legacy_result.to_json()],
+            },
+        }
+    )
+    assert restored.field_options().applied_field == (0.0, 0.0, 0.0)
+    assert "applied_field_T" not in restored.collect_state()
+    assert "applied_field" not in restored.collect_state()
     assert _breakdown_rows(restored)[4][:4] == ["Applied", "0", "0.01", "-0.25"]
 
-    # Changing the field invalidates the shown results.
-    restored._applied_field_input.edits[2].setText("0.5")
-    assert restored.collect_state()["magnetic_field_results"] is None
-    assert not restored._polarisation_button.isEnabled()
-
-    restored.set_form_state({"applied_field_T": ["a", 1.0, 2.0]})
-    assert restored.field_options().applied_field == (0.0, 0.0, 0.0)
     restored.set_form_state({})
-    assert restored.collect_state()["applied_field_T"] == [0.0, 0.0, 0.0]
+    assert "applied_field_T" not in restored.collect_state()
     widget.close()
     restored.close()
 
@@ -2203,7 +2213,7 @@ def test_magnetic_field_widget_empty_form_state_resets_previous_project_values(
         {
             "demag_shape": "sphere",
             "supercell": [24, 36, 48],
-            "include_equivalent_sites": True,
+            "include_equivalent_sites": False,
             "incommensurate_samples": 8192,
             "histogram_bins": 1024,
             "hyperfine_coupling": "2.5",
@@ -2237,7 +2247,7 @@ def test_magnetic_field_widget_empty_form_state_resets_previous_project_values(
     assert "supercell" not in widget.collect_state()
     assert widget._demag_shape() == "none"
     assert widget.field_options().radius == pytest.approx(100.0)
-    assert widget._include_equivalent_sites.isChecked() is False
+    assert widget._include_equivalent_sites.isChecked() is True
     assert widget.calculation_settings() == MagneticFieldCalculationSettings()
     assert widget.field_options().nnn == 2
     assert widget.field_options().rcont == 10.0
@@ -2889,7 +2899,6 @@ def test_magnetic_field_widget_breaks_a_commensurate_field_into_its_terms(
         ["Lorentz", "0", "0.2", "0", "0.2"],
         ["Contact", "0", "0", "0.3", "0.3"],
         ["Demagnetizing", "0", "-0.4", "0", "0.4"],
-        ["Applied", "0", "0", "0", "0"],
         ["Total", "0.1", "-0.2", "0.3", f"{np.linalg.norm([0.1, -0.2, 0.3]):.6g}"],
     ]
     assert not widget._breakdown_table.isHidden()
@@ -2951,7 +2960,6 @@ def test_magnetic_field_widget_shows_numerically_zero_field_components_as_zero(
         ["Lorentz", "0", "0", "0.143831", "0.143831"],
         ["Contact", "0", "0", "0", "0"],
         ["Demagnetizing", "0", "0", "0", "0"],
-        ["Applied", "0", "0", "0", "0"],
         ["Total", "0", "0", "-0.153881", "0.153881"],
     ]
     assert _breakdown_rows(widget) == expected_breakdown
@@ -3440,7 +3448,6 @@ def test_magnetic_field_widget_merges_distribution_dipolar_and_lorentz_rows(
         assert [row[0] for row in rows][1:] == [
             "Contact",
             "Demagnetizing",
-            "Applied",
             "Total",
         ]
     else:
@@ -3878,14 +3885,16 @@ def test_the_page_checks_the_selected_site_contact_shell_only_with_a_coupling(
 ) -> None:
     widget = _b2_widget(tmp_path)
 
+    # Include equivalent sites defaults to True (12 tetrahedral images).
+    assert len(widget._contact_tie_checker()(2, 10.0)) == 12
+    assert widget._contact_tie_checker()(4, 10.0) == ()
+    widget._include_equivalent_sites.setChecked(False)
     check = widget._contact_tie_checker()
 
     (warning,) = check(2, 10.0)
     assert "keeps 2 of the 4 magnetic ions" in warning
     assert "(2 × Fe 1, 2 × Mn 2)" in warning
     assert check(4, 10.0) == ()
-    widget._include_equivalent_sites.setChecked(True)
-    assert len(widget._contact_tie_checker()(2, 10.0)) == 12
     widget._hyperfine_coupling.setText("")
     assert widget._contact_tie_checker() is None
     widget.close()
@@ -3908,7 +3917,8 @@ def test_the_contact_shell_dialog_opened_from_the_page_warns_of_its_site(
     widget._open_contact_shell_dialog()
 
     (text,) = shown
-    assert text.startswith("Contact neighbours (nnn) = 2 keeps 2 of the 4 magnetic ions")
+    assert "Contact neighbours (nnn) = 2 keeps 2 of the 4 magnetic ions" in text
+    assert "11 more sites" in text
     widget.close()
 
 
@@ -4432,3 +4442,152 @@ def test_magnetic_field_widget_reports_snapped_wavevector_from_builder(
         )
     finally:
         widget.close()
+
+
+def test_magnetic_field_widget_displays_grouped_multiplicities_and_member_hints(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document = service.create_project(tmp_path / "grouped-fields.mufinder", "Grouped Fields")
+    service.add_structure(document, feo_host_structure())
+    member_neg = magnetic_fields_module.MagneticFieldGroupMember(
+        site_label="site 1 equiv 1",
+        muon_position=(0.5, 0.0, 0.0),
+        dipolar=(0.0, 0.0, -0.25),
+        lorentz=(0.0, 0.0, 0.0),
+        contact=(0.0, 0.0, 0.0),
+        demag=(0.0, 0.0, 0.0),
+    )
+    member_pos = magnetic_fields_module.MagneticFieldGroupMember(
+        site_label="site 1 equiv 2",
+        muon_position=(0.5, 0.0, 0.5),
+        dipolar=(0.0, 0.0, 0.25),
+        lorentz=(0.0, 0.0, 0.0),
+        contact=(0.0, 0.0, 0.0),
+        demag=(0.0, 0.0, 0.0),
+    )
+    grouped_result = magnetic_fields_module.MagneticFieldResult(
+        site_label="Custom site",
+        muon_position=(0.5, 0.0, 0.0),
+        dipolar=(0.0, 0.0, -0.25),
+        lorentz=(0.0, 0.0, 0.0),
+        contact=(0.0, 0.0, 0.0),
+        demag=(0.0, 0.0, 0.0),
+        multiplicity=2,
+        members=(member_neg, member_pos),
+    )
+    monkeypatch.setattr(
+        magnetic_field_calculation_module,
+        "classify_magnetic_model",
+        lambda *_args, **_kwargs: "commensurate",
+    )
+    monkeypatch.setattr(
+        magnetic_field_calculation_module,
+        "calculate_commensurate_fields",
+        lambda *_args, **_kwargs: (grouped_result,),
+    )
+    widget = MagneticFieldWidget()
+    widget.set_document(document)
+    widget.set_model(MagneticStructureModel(components=(z_moment_component("one", "One", 0),)))
+    widget._selected_muon_site = custom_muon_site((0.5, 0.0, 0.0))
+    try:
+        assert widget._include_equivalent_sites.isChecked() is True
+        widget.calculate_fields()
+
+        assert widget._result_table.rowCount() == 1
+        site_item = widget._result_table.item(0, 0)
+        assert site_item.text() == "Custom site (×2)"
+        assert "2 equivalent sites in this group" in site_item.toolTip()
+        assert "field vector directions vary across members" in widget._breakdown_hint.text()
+        assert (
+            widget._calculation_status.text()
+            == "Results: calculated 1 unique commensurate field value across 2 equivalent sites."
+        )
+
+        # Save and restore keeps multiplicity label, tooltip, hint, and status.
+        restored = MagneticFieldWidget()
+        restored.set_document(document)
+        restored.set_form_state(widget.collect_state())
+        try:
+            assert restored._result_table.item(0, 0).text() == "Custom site (×2)"
+            assert "2 equivalent sites in this group" in restored._result_table.item(0, 0).toolTip()
+            assert (
+                restored._calculation_status.text()
+                == "Results: restored 1 unique commensurate field value across 2 equivalent sites."
+            )
+        finally:
+            restored.close()
+    finally:
+        widget.close()
+
+    # Parallel members with a small magnitude spread report aligned directions plus group mean |B|,
+    # while tiny antiparallel members report varying directions — exercised via public form restore.
+    parallel_widget = MagneticFieldWidget()
+    parallel_widget.set_document(document)
+    try:
+        parallel_widget.set_form_state(
+            {
+                "magnetic_field_results": {
+                    "kind": "commensurate",
+                    "results": [
+                        {
+                            "site_label": "Parallel group",
+                            "muon_position": [0.1, 0.0, 0.0],
+                            "dipolar_T": [0.0, 0.0, 0.2000],
+                            "lorentz_T": [0.0, 0.0, 0.0],
+                            "contact_T": [0.0, 0.0, 0.0],
+                            "demag_T": [0.0, 0.0, 0.0],
+                            "total_T": [0.0, 0.0, 0.2000],
+                            "magnitude_T": 0.2000,
+                            "group_mean_magnitude_T": 0.2001,
+                            "multiplicity": 2,
+                            "members": [
+                                {
+                                    "site_label": "m1",
+                                    "muon_position": [0.1, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 0.2000],
+                                },
+                                {
+                                    "site_label": "m2",
+                                    "muon_position": [0.2, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 0.2002],
+                                },
+                            ],
+                        },
+                        {
+                            "site_label": "Tiny antiparallel",
+                            "muon_position": [0.3, 0.0, 0.0],
+                            "dipolar_T": [0.0, 0.0, 1e-6],
+                            "lorentz_T": [0.0, 0.0, 0.0],
+                            "contact_T": [0.0, 0.0, 0.0],
+                            "demag_T": [0.0, 0.0, 0.0],
+                            "total_T": [0.0, 0.0, 1e-6],
+                            "magnitude_T": 1e-6,
+                            "multiplicity": 2,
+                            "members": [
+                                {
+                                    "site_label": "m1",
+                                    "muon_position": [0.3, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, 1e-6],
+                                },
+                                {
+                                    "site_label": "m2",
+                                    "muon_position": [0.4, 0.0, 0.0],
+                                    "total_T": [0.0, 0.0, -1e-6],
+                                },
+                            ],
+                        },
+                    ],
+                }
+            }
+        )
+        parallel_widget._result_table.selectRow(0)
+        assert "field vector directions vary" not in parallel_widget._breakdown_hint.text()
+        assert "group mean |B| =" in parallel_widget._breakdown_hint.text()
+
+        parallel_widget._result_table.selectRow(1)
+        assert (
+            "field vector directions vary across members" in parallel_widget._breakdown_hint.text()
+        )
+    finally:
+        parallel_widget.close()

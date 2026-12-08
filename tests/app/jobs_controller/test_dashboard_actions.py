@@ -1543,7 +1543,7 @@ def test_an_empty_dashboard_opens_one_row_tall(
         window.hide()
 
 
-@pytest.mark.parametrize("field_name", ["propagation", "applied", "hyperfine", "measured"])
+@pytest.mark.parametrize("field_name", ["propagation", "hyperfine", "measured"])
 def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
     project_with_host, monkeypatch, qapp, field_name
 ) -> None:
@@ -1563,9 +1563,7 @@ def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
         edit = window._host_structure_view._propagation_x
     else:
         select_route(window, "magnetic_fields")
-        if field_name == "applied":
-            edit = magnetic._applied_field_input.edits[0]
-        elif field_name == "hyperfine":
+        if field_name == "hyperfine":
             edit = magnetic._hyperfine_coupling
         else:
             magnetic._measured_magnetization_check.setChecked(True)
@@ -1596,7 +1594,6 @@ def test_dismiss_flush_preserves_typing_and_saves_the_typed_value(
     else:
         state = loaded.ui_state[window._MAGNETIC_FIELD_FORM_KEY]
         key = {
-            "applied": "applied_field_T",
             "hyperfine": "hyperfine_coupling",
             "measured": "measured_magnetization",
         }[field_name]

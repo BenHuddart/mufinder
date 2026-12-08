@@ -1227,6 +1227,72 @@ Compatibility ledger
      - Read-side repair. Current behaviour for any entry without the keys;
        keep until a saved-project schema version bump includes a migration
        that drops such entries or the page stops reading them.
+   * - ``multiplicity``, ``members`` and ``group_mean_magnitude_T`` on
+       ``magnetic_field`` result entries
+     - ``mufinder.science.magnetic_fields`` (``MagneticFieldResult``,
+       ``MagneticFieldGroupMember``, ``MagneticFieldDistributionResult``,
+       ``MagneticFieldDistributionMember``, ``group_commensurate_field_results``,
+       ``group_incommensurate_field_distributions``),
+       ``mufinder.science.polarisation`` (``expand_grouped_field_results``),
+       ``mufinder.services.polarisation_simulations``,
+       ``mufinder.science.field_histograms``
+     - Grouped symmetry-orbit and commensurate-translation results record
+       ``multiplicity`` (positive integer count of equivalent images represented
+       by the group) and ``members`` (per-image site label, fractional position,
+       and full vector/term breakdown for commensurate entries or compact
+       ``fields_T_harmonics``—and optional per-member sampling parameters or
+       legacy raw/factorised samples—for distribution entries). On commensurate
+       results, ``magnitude_T`` always equals ``|total_T|`` of the displayed
+       representative vector; when grouped members span a non-zero magnitude
+       spread (> ``1e-9 T``), ``group_mean_magnitude_T`` records the group mean
+       separately. Legacy entries saved without ``multiplicity`` or ``members``
+       load with ``multiplicity = 1`` and empty ``members``.
+     - Current project data, not deprecated. Keep the read defaults for entries
+       without ``multiplicity`` or ``members`` while older projects may be loaded.
+   * - Deprecated fractional ``tolerance`` keyword on
+       ``find_equivalent_muon_sites``
+     - ``mufinder.science.magnetic_fields.find_equivalent_muon_sites``
+     - ``find_equivalent_muon_sites`` now merges near-coincident symmetry images
+       by nearest-image Cartesian distance via ``merge_tolerance_ang`` (in Å,
+       default ``0.05`` Å). Passing the legacy ``tolerance`` keyword (a
+       fractional-coordinate distance, not Å) remains accepted for backward
+       compatibility, emits ``DeprecationWarning`` and delegates to the legacy
+       fractional deduplication path; passing both ``merge_tolerance_ang`` and
+       ``tolerance`` raises ``MagneticFieldError``. Not persisted.
+     - Deprecated public keyword alias. Keep for one minor release or until the
+       next major release, whichever comes first; then drop ``tolerance``.
+   * - Retired Magnetic Fields ``applied_field_T`` / ``applied_field`` form
+       settings; legacy ``applied_T`` in stored field results
+     - ``ui_state["magnetic_field_form"]``, saved workspaces;
+       ``mufinder.services.magnetic_field_settings``
+       (``RETIRED_CALCULATION_SETTING_KEYS``),
+       ``mufinder.science.magnetic_fields``
+       (``MagneticFieldOptions.applied_field``, ``MagneticFieldResult.from_json``,
+       ``MagneticFieldDistributionResult.from_json``),
+       ``mufinder.services.polarisation_simulations``,
+       ``mufinder.app.magnetic_field_widget``
+     - Magnetic Fields calculates internal fields only, leaving Polarisation as
+       the single home for external applied fields. Saved forms holding
+       ``applied_field_T`` or ``applied_field`` ignore those keys on load and do
+       not write them back. ``MagneticFieldOptions.applied_field`` remains
+       defaulted to ``(0, 0, 0)`` in the low-level science API for backward
+       compatibility. Legacy saved field results carrying non-zero ``applied_T``
+       (and legacy provenance records with ``applied_field_T``) remain readable:
+       their ``Applied`` row still appears in the field breakdown and Polarisation
+       simulates them unchanged; zero ``Applied`` rows are omitted from
+       internal-field breakdowns.
+     - Read-and-drop for form keys; read-side compatibility for legacy non-zero
+       ``applied_T`` payloads. Keep until a schema migration retires stored
+       applied-field results.
+   * - ``include_equivalent_sites`` absent from Magnetic Fields form state
+     - ``ui_state["magnetic_field_form"]``, saved workspaces;
+       ``mufinder.app.magnetic_field_widget``
+     - New calculations and forms saved without ``include_equivalent_sites``
+       default to ``true`` (expanding the site's symmetry orbit with a 0.05 Å
+       nearest-image merge without snapping and grouping unique ``|B|`` values
+       within 0.25 mT). Saved forms that explicitly record ``false`` keep
+       ``false`` on load.
+     - Settings read default. Keep while forms without the key may be loaded.
    * - ``fields_T_harmonics``, ``fields_T_factors`` and ``fields_T`` of a
        ``magnetic_field`` distribution entry
      - ``mufinder.science.magnetic_fields`` (``FieldHarmonicDecomposition``,

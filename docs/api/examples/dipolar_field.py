@@ -34,7 +34,7 @@ model = MagneticStructureModel(
 )
 
 # The octahedral site (1/2, 0, 0), summed over the fixed 100 Å sphere (73 x 73 x 73 cells for bcc Fe).
-options = MagneticFieldOptions()
+options = MagneticFieldOptions(find_equivalent_sites=False)
 (result,) = calculate_commensurate_fields(host, model, [(0.5, 0.0, 0.0)], options=options)
 
 print(f"Muon site: {result.muon_position}")
