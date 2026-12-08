@@ -224,6 +224,17 @@ def _wait_with_busy_dialog(
     confirming = False
     closing_progress = False
     resetting_progress = False
+    cancel_pending = False
+
+    def _reset_and_show_progress() -> None:
+        nonlocal resetting_progress
+        resetting_progress = True
+        try:
+            progress.reset()
+            progress.setRange(0, 0)
+            progress.show()
+        finally:
+            resetting_progress = False
 
     def _dismiss_active_confirmation() -> None:
         modal = QApplication.activeModalWidget()
@@ -231,7 +242,7 @@ def _wait_with_busy_dialog(
             modal.reject()
 
     def _request_cancel() -> None:
-        nonlocal cancelled, confirming, resetting_progress
+        nonlocal cancelled, confirming
         if closing_progress or confirming or cancelled:
             return
         if done.is_set():
@@ -274,17 +285,27 @@ def _wait_with_busy_dialog(
             loop.quit()
             return
         if progress.wasCanceled() or not progress.isVisible():
-            resetting_progress = True
-            try:
-                progress.reset()
-                progress.setRange(0, 0)
-                progress.show()
-            finally:
-                resetting_progress = False
+            _reset_and_show_progress()
+
+    def _run_deferred_cancel() -> None:
+        nonlocal cancel_pending, cancelled
+        cancel_pending = False
+        if closing_progress or confirming or cancelled:
+            return
+        if done.is_set():
+            loop.quit()
+            return
+        if _externally_aborted():
+            cancelled = True
+            loop.quit()
+            return
+        if progress.wasCanceled() or not progress.isVisible():
+            _reset_and_show_progress()
+        _request_cancel()
 
     class _BusyDialogGuard(QObject):
         def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802
-            nonlocal resetting_progress
+            nonlocal cancel_pending, resetting_progress
             if watched is not progress or closing_progress or resetting_progress:
                 return False
             kind = event.type()
@@ -299,21 +320,29 @@ def _wait_with_busy_dialog(
                     _request_cancel()
                 return True
             if kind == QEvent.Type.Hide and not confirming:
-                # Programmatic progress.cancel() or reject() hides the dialog; re-show
-                # immediately when confirming so the parent window stays blocked.
+                # Programmatic progress.cancel() or reject() hides the dialog before
+                # cancel() sets wasCanceled(). Keep the dialog visible synchronously so
+                # the parent stays blocked, then clear wasCanceled() and confirm once
+                # cancel() returns.
                 if not done.is_set() and not cancelled:
                     if cancellable:
                         if confirm_cancel is not None and not _externally_aborted():
                             resetting_progress = True
                             try:
-                                progress.reset()
-                                progress.setRange(0, 0)
                                 progress.show()
                             finally:
                                 resetting_progress = False
-                        _request_cancel()
+                            if not cancel_pending:
+                                cancel_pending = True
+                                QTimer.singleShot(0, _run_deferred_cancel)
+                        else:
+                            _request_cancel()
                     else:
-                        progress.show()
+                        resetting_progress = True
+                        try:
+                            progress.show()
+                        finally:
+                            resetting_progress = False
             return False
 
     guard = _BusyDialogGuard(progress)
@@ -324,7 +353,7 @@ def _wait_with_busy_dialog(
         cancel_button.clicked.connect(_request_cancel)
 
     def _watch_dialog() -> None:
-        if confirming or closing_progress:
+        if confirming or closing_progress or cancel_pending or cancelled:
             return
         if cancellable and (progress.wasCanceled() or not progress.isVisible()):
             _request_cancel()

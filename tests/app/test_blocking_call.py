@@ -305,31 +305,33 @@ def test_run_blocking_call_confirm_cancel_keeps_waiting_when_declined_and_cancel
         poller.start()
         return poller
 
-    # 1. Declining confirm_cancel keeps the busy dialog visible/modal and returns the result.
-    release = threading.Event()
-    prompts: list[tuple[bool, bool]] = []
+    # 1. Declining confirm_cancel keeps the busy dialog visible/modal and returns the result
+    #    for both Cancel button clicks and programmatic progress.cancel().
+    for label, click_button in (("Confirm keep waiting", True), ("Confirm cancel method", False)):
+        release = threading.Event()
+        prompts: list[tuple[bool, bool]] = []
 
-    def _decline_then_finish(progress) -> bool:
-        prompts.append((progress.isVisible(), progress.isModal()))
-        QTimer.singleShot(20, release.set)
-        return False
+        def _decline_then_finish(progress, *, _prompts=prompts, _release=release) -> bool:
+            _prompts.append((progress.isVisible(), progress.isModal()))
+            QTimer.singleShot(80, _release.set)
+            return False
 
-    poller = _start_cancel_poller("Confirm keep waiting", click_button=True)
-    try:
-        result = run_blocking_call(
-            None,
-            lambda: release.wait(5) and "completed",
-            title="Confirm keep waiting",
-            description="Calculating…",
-            cancellable=True,
-            busy_delay_seconds=0.05,
-            confirm_cancel=_decline_then_finish,
-        )
-        assert result == "completed"
-        assert prompts == [(True, True)]
-    finally:
-        poller.stop()
-        release.set()
+        poller = _start_cancel_poller(label, click_button=click_button)
+        try:
+            result = run_blocking_call(
+                None,
+                lambda _release=release: _release.wait(5) and "completed",
+                title=label,
+                description="Calculating…",
+                cancellable=True,
+                busy_delay_seconds=0.05,
+                confirm_cancel=_decline_then_finish,
+            )
+            assert result == "completed"
+            assert prompts == [(True, True)]
+        finally:
+            poller.stop()
+            release.set()
 
     # 2. If the worker finishes while a modal confirmation dialog is open, it is dismissed automatically.
     release_fast = threading.Event()

@@ -489,15 +489,22 @@ def test_sample_editor_confirms_cancelling_slow_tensor_calculation(
             _parent, title, _text, detail="", accept_label="", reject_label=""
         ):
             prompts.append((title, accept_label, reject_label))
-            QTimer.singleShot(20, release.set)
+            # Release after multiple busy-dialog poll ticks so a stale wasCanceled()
+            # flag would deterministically re-trigger a second prompt.
+            QTimer.singleShot(80, release.set)
             return False
 
         poller = QTimer()
         poller.setInterval(10)
+        cancelled_once = [False]
 
         def _cancel_own_busy_dialog() -> None:
+            if cancelled_once[0]:
+                poller.stop()
+                return
             for w in QApplication.topLevelWidgets():
                 if isinstance(w, QProgressDialog) and w.isVisible() and w.parentWidget() is dialog:
+                    cancelled_once[0] = True
                     poller.stop()
                     w.cancel()
                     return
@@ -538,11 +545,35 @@ def test_sample_editor_controls_do_not_clip_horizontally_at_minimum_size(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
+    sample = create_sample(
+        doc,
+        name="cuboid_sample",
+        sample=DemagnetizingSample(
+            shape="rectangular_prism",
+            prism_lengths=(1.0, 2.0, 3.0),
+            normal_hkl=(0, 0, 1),
+            in_plane_uvw=(1, 0, 0),
+        ),
+    )
+    add_manual_row(doc, (0.25, 0.25, 0.25), label="Row 1", sample_id=sample.id)
     dialog = _make_dialog(monkeypatch, doc, host, select_mode=True)
-    dialog.resize(960, 620)
     dialog.show()
     qapp.processEvents()
     try:
+        # At default 1200x760, Name gets comfortable width with zero horizontal overflow.
+        dialog.resize(1200, 760)
+        qapp.processEvents()
+        assert dialog._asset_table.item(0, dialog._SHAPE_COLUMN).text() == "Rectangular prism"
+        assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Used by 1 row"
+        assert dialog._asset_table.columnWidth(dialog._NAME_COLUMN) >= 120
+        assert dialog._asset_table.horizontalScrollBar().maximum() == 0
+
+        # At minimum 960x620, Name stays readable, no table overflow, and controls/buttons fit.
+        dialog.resize(960, 620)
+        qapp.processEvents()
+        assert dialog._asset_table.columnWidth(dialog._NAME_COLUMN) >= 45
+        assert dialog._asset_table.horizontalScrollBar().maximum() == 0
+
         # Left library panel buttons fit without clipping.
         for btn in (dialog._new_button, dialog._duplicate_button, dialog._delete_button):
             assert btn.width() >= btn.minimumSizeHint().width()

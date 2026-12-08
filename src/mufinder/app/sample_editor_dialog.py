@@ -600,7 +600,7 @@ class SampleEditorDialog(StructureViewerDialog):
         controls_scroll.setMinimumWidth(controls_content.minimumSizeHint().width() + SPACING.lg)
         controls_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        self._preview.setMinimumSize(220, 240)
+        self._preview.setMinimumSize(180, 240)
         self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
         body = QSplitter(Qt.Orientation.Horizontal)
@@ -608,16 +608,16 @@ class SampleEditorDialog(StructureViewerDialog):
         body.addWidget(self._preview)
         body.setChildrenCollapsible(False)
         body.setStretchFactor(0, 5)
-        body.setStretchFactor(1, 5)
-        body.setSizes([380, 420])
+        body.setStretchFactor(1, 4)
+        body.setSizes([380, 360])
         editor_layout.addWidget(body, 1)
 
         splitter.addWidget(library_panel)
         splitter.addWidget(editor_panel)
         splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 3)
+        splitter.setStretchFactor(0, 4)
         splitter.setStretchFactor(1, 7)
-        splitter.setSizes([320, 860])
+        splitter.setSizes([450, 750])
         outer.addWidget(splitter, 1)
 
         bottom_row = QHBoxLayout()

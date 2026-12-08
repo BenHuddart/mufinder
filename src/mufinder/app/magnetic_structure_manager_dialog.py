@@ -269,8 +269,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         splitter.addWidget(editor_panel)
         splitter.setChildrenCollapsible(False)
         splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 7)
-        splitter.setSizes([420, 780])
+        splitter.setStretchFactor(1, 6)
+        splitter.setSizes([450, 750])
         outer.addWidget(splitter, 1)
 
         bottom_row = QHBoxLayout()
