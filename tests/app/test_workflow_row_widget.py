@@ -35,7 +35,7 @@ from mufinder.services.stopping_sites import (
     STALE_RELAXATION_REASON,
     STALE_REPRESENTATIVE_REASON,
 )
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, select_table_rows
 from tests.support.row_menu import install_fake_menu, open_row_menu, trigger
 
 STALE_REASON = "Its relaxation was run again, so this site no longer stands."
@@ -633,9 +633,8 @@ def test_removal_revalidates_targets_when_table_rebuilds_during_confirmation(
 
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _confirm_with_rebuild)
     open_and_take_focus(widget)
-    widget._sources_table.selectRow(0)
-    widget._sources_table.selectRow(1)
-    widget._remove_source_keys(["a", "b"])
+    select_table_rows(widget._sources_table, (0, 1))
+    widget._remove_selected_button.click()
 
     assert removed == [["a"]]
     assert [row.key for row in widget._source_rows] == ["result:orphan-b", "c"]

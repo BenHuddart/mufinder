@@ -52,6 +52,7 @@ from mufinder.domain.text import plural
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import (
+    JOB_ROW_PREFIX,
     RESULT_ROW_PREFIX,
     SELECTED_SOURCES_KEY,
     QuantumSourceCandidate,
@@ -237,6 +238,20 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             return []
         job = self.row_job(definition, key)
         return [job] if job is not None else []
+
+    def orphan_companion_jobs_for_key(
+        self, definition: CalculationDefinition, key: str, orphan_job: Job
+    ) -> Sequence[Job]:
+        """Return any companion jobs removed alongside ``orphan_job`` on ``(definition, key)``.
+
+        Default: ``()``. Subclasses override this narrowly (for example,
+        Quantum Corrections includes a legacy singlepoint companion only when
+        ``orphan_job`` is the row's canonical phonon job, never pulling in a
+        second phonon job).
+        """
+
+        del definition, key, orphan_job
+        return ()
 
     def drop_job_mappings_for_keys(
         self, definition: CalculationDefinition, keys: Collection[str]
@@ -717,7 +732,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         seen = set()
         for raw_key in keys:
             key = str(raw_key)
-            if key.startswith(RESULT_ROW_PREFIX):
+            if key.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX)):
                 row_jobs, _bound_def, _bound_key = self._orphan_removal_jobs(key)
                 for job in row_jobs:
                     if job.id not in seen:
@@ -744,43 +759,54 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                 listed_job = self.row_job(active_def, row.key)
                 if listed_job is not None and listed_job.id == job_id:
                     return row.key
-        if job.status != JobStatus.COMPLETED:
-            return None
-        newest_by_job, _standalone = self.newest_results(document)
-        result = newest_by_job.get(job_id)
-        return result_row_key(result.id) if result is not None else None
+        if job.status == JobStatus.COMPLETED:
+            newest_by_job, _standalone = self.newest_results(document)
+            result = newest_by_job.get(job_id)
+            if result is not None:
+                return result_row_key(result.id)
+        return self.orphan_job_row_key(job)
 
-    def _job_for_orphan_result_key(self, key: str) -> Job | None:
+    def orphan_job_row_key(self, job: Job) -> str | None:
+        """Return ``job:<id>`` when ``job`` is rendered as a read-only orphaned job row, else ``None``."""
+
+        del job
+        return None
+
+    def _job_for_orphan_row_key(self, key: str) -> Job | None:
         document = self._context.document()
-        if document is None or not key.startswith(RESULT_ROW_PREFIX):
+        if document is None:
             return None
-        result = self.result_for_id(key.removeprefix(RESULT_ROW_PREFIX))
-        run = run_for_result(document, result)
-        if run is None or run.job_id is None:
-            return None
-        return document.jobs.get(run.job_id)
+        if key.startswith(RESULT_ROW_PREFIX):
+            result = self.result_for_id(key.removeprefix(RESULT_ROW_PREFIX))
+            run = run_for_result(document, result)
+            if run is None or run.job_id is None:
+                return None
+            return document.jobs.get(run.job_id)
+        if key.startswith(JOB_ROW_PREFIX):
+            try:
+                job_id = UUID(key.removeprefix(JOB_ROW_PREFIX))
+            except ValueError:
+                return None
+            return document.jobs.get(job_id)
+        return None
 
     def _orphan_removal_jobs(
         self, key: str
     ) -> tuple[list[Job], CalculationDefinition | None, str | None]:
-        """Return ``(jobs, bound_def, bound_key)`` owned by an orphan ``result:<id>`` row.
+        """Return ``(jobs, bound_def, bound_key)`` owned by an orphan ``result:<id>`` or ``job:<id>`` row.
 
-        When the orphan result's job is bound to ``(bound_def, bound_key)``,
-        every job :meth:`removal_jobs_for_key` names for that row (such as a
-        legacy singlepoint alongside a phonon job) is included so removing the
-        row cleans up all of them together.
+        When the orphan job is bound to ``(bound_def, bound_key)``, any
+        companion jobs returned by :meth:`orphan_companion_jobs_for_key` are
+        included without pulling in unrelated jobs.
         """
 
-        job = self._job_for_orphan_result_key(key)
+        job = self._job_for_orphan_row_key(key)
         if job is None:
             return [], None, None
         bound_def, bound_key = self.definition_and_key_for_job(job)
         if bound_def is not None and bound_key:
-            return (
-                dedupe_jobs([job, *self.removal_jobs_for_key(bound_def, bound_key)]),
-                bound_def,
-                bound_key,
-            )
+            companions = self.orphan_companion_jobs_for_key(bound_def, bound_key, job)
+            return dedupe_jobs([job, *companions]), bound_def, bound_key
         return [job], bound_def, bound_key
 
     def keys_leaving_catalogue_for_removal(self, keys: Sequence[object]) -> set[str]:
@@ -795,13 +821,15 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             key = str(raw_key).strip()
             if not key:
                 continue
-            if key.startswith(RESULT_ROW_PREFIX):
-                job = self._job_for_orphan_result_key(key)
-                if job is None:
-                    continue
-                bound_def, bound_key = self.definition_and_key_for_job(job)
+            if key.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX)):
+                orphan_jobs, bound_def, bound_key = self._orphan_removal_jobs(key)
                 if bound_def is not None and bound_key:
-                    row_to_pair[key] = (bound_def.id, bound_key)
+                    removed_ids = {job.id for job in orphan_jobs}
+                    if not any(
+                        bound_job.id not in removed_ids
+                        for bound_job in self.removal_jobs_for_key(bound_def, bound_key)
+                    ):
+                        row_to_pair[key] = (bound_def.id, bound_key)
             elif active_def is not None:
                 row_to_pair[key] = (active_def.id, key)
         if not row_to_pair:
@@ -815,7 +843,8 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
                 continue
             current = representative.get(source_key)
             if current is None or (
-                current.startswith(RESULT_ROW_PREFIX) and not row_key.startswith(RESULT_ROW_PREFIX)
+                current.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX))
+                and not row_key.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX))
             ):
                 representative[source_key] = row_key
         return set(representative.values())
@@ -847,7 +876,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         output_directory = self._context.definition_output_directory
 
         def row_jobs(key: str) -> list[tuple[Job, Path | None]]:
-            if key.startswith(RESULT_ROW_PREFIX):
+            if key.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX)):
                 orphan_jobs, bound_def, bound_key = self._orphan_removal_jobs(key)
                 if not orphan_jobs:
                     self._orphan_removal_bindings.pop(key, None)
@@ -886,13 +915,27 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             if key.startswith(RESULT_ROW_PREFIX):
                 result = self.result_for_id(key.removeprefix(RESULT_ROW_PREFIX))
                 if result is not None:
-                    job = self._job_for_orphan_result_key(key)
+                    job = self._job_for_orphan_row_key(key)
                     bound_def, bound_key = (
                         self.definition_and_key_for_job(job) if job is not None else (None, None)
                     )
                     return orphan_result_site_label(
                         document,
                         result,
+                        job,
+                        names,
+                        records=records,
+                        bound_def=bound_def if self.orphan_labels_from_definition else None,
+                        bound_key=bound_key,
+                        fallback=self.orphan_result_fallback_label or self.page_title or "Site",
+                    )
+            if key.startswith(JOB_ROW_PREFIX):
+                job = self._job_for_orphan_row_key(key)
+                if job is not None:
+                    bound_def, bound_key = self.definition_and_key_for_job(job)
+                    return orphan_result_site_label(
+                        document,
+                        None,
                         job,
                         names,
                         records=records,
@@ -922,16 +965,19 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         keys = removed_row_keys(removed)
         source_keys: list[str] = []
         for key in keys:
-            if key.startswith(RESULT_ROW_PREFIX):
-                try:
-                    result_id = UUID(key.removeprefix(RESULT_ROW_PREFIX))
-                except ValueError:
-                    continue
-                result = document.results.pop(result_id, None)
-                if result is not None:
-                    run = run_for_result(document, result)
-                    if run is not None and (run.job_id is None or run.job_id not in document.jobs):
-                        document.runs.pop(run.id, None)
+            if key.startswith((RESULT_ROW_PREFIX, JOB_ROW_PREFIX)):
+                if key.startswith(RESULT_ROW_PREFIX):
+                    try:
+                        result_id = UUID(key.removeprefix(RESULT_ROW_PREFIX))
+                    except ValueError:
+                        continue
+                    result = document.results.pop(result_id, None)
+                    if result is not None:
+                        run = run_for_result(document, result)
+                        if run is not None and (
+                            run.job_id is None or run.job_id not in document.jobs
+                        ):
+                            document.runs.pop(run.id, None)
                 binding = self._orphan_removal_bindings.pop(key, None)
                 if binding is not None:
                     bound_def_id, bound_key = binding

@@ -65,7 +65,12 @@ from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
 from mufinder.persistence.project_codec import stopping_site_from_dict
 from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.analysis_grouping import grouping_settings
-from mufinder.services.job_paths import folder_seed_owners, job_seed_name, normalized_dir_key
+from mufinder.services.job_paths import (
+    QUANTUM_SINGLEPOINT_JOB_MAPPING,
+    folder_seed_owners,
+    job_seed_name,
+    normalized_dir_key,
+)
 from mufinder.services.job_results import extract_total_energy
 from mufinder.services.muon_sites_summary import (
     SUMMARY_CHARGE_STATES,
@@ -89,6 +94,7 @@ from mufinder.services.source_candidates import (
     completed_muon_relaxation_sources,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
+    job_row_key,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
     quantum_source_relative_energies,
@@ -423,7 +429,15 @@ def _downstream_uses(document: ProjectDocument) -> list[tuple[SiteUse, str, froz
                     by_job = _newest_results_by_job_for_kind(document, kind)
                     results_by_kind[kind] = by_job
                 row_key = (
-                    _result_row_key_for_definition(document, kind, definition, key, by_job) or key
+                    _result_row_key_for_definition(
+                        document,
+                        kind,
+                        definition,
+                        key,
+                        by_job,
+                        ineligible=key not in eligible_keys,
+                    )
+                    or key
                 )
             use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, row_key)
             uses.append((use, key, frozenset()))
@@ -475,13 +489,28 @@ def _result_row_key_for_definition(
     definition: CalculationDefinition,
     key: str,
     by_job: Mapping[UUID, Result],
+    *,
+    ineligible: bool = False,
 ) -> str:
     if kind is SiteUseKind.QUANTUM_CORRECTIONS:
         job = phonon_job_for_row(document, definition, key)
-    else:
-        mapping = definition.parameters.get("job_ids_by_label")
-        job_id = uuid_or_none(mapping.get(key)) if isinstance(mapping, Mapping) else None
-        job = document.jobs.get(job_id) if job_id is not None else None
+        if job is not None:
+            if job.status == JobStatus.COMPLETED:
+                result = by_job.get(job.id)
+                if result is not None:
+                    return result_row_key(result.id)
+            if ineligible:
+                return job_row_key(job.id)
+            return ""
+        if ineligible:
+            sp_mapping = definition.parameters.get(QUANTUM_SINGLEPOINT_JOB_MAPPING)
+            sp_id = uuid_or_none(sp_mapping.get(key)) if isinstance(sp_mapping, Mapping) else None
+            if sp_id is not None and sp_id in document.jobs:
+                return job_row_key(sp_id)
+        return ""
+    mapping = definition.parameters.get("job_ids_by_label")
+    job_id = uuid_or_none(mapping.get(key)) if isinstance(mapping, Mapping) else None
+    job = document.jobs.get(job_id) if job_id is not None else None
     if job is None or job.status != JobStatus.COMPLETED:
         return ""
     result = by_job.get(job.id)

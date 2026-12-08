@@ -3599,17 +3599,23 @@ def test_quantum_controller_remove_keys_drops_phonon_and_legacy_singlepoint_and_
     assert controller._view.sources[-1] == []
 
 
-def test_quantum_controller_shows_result_linked_only_via_run_result_id(tmp_path: Path) -> None:
+def test_quantum_controller_shows_result_linked_only_via_run_result_id(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_controllers import quantum_corrections as qc_mod
     from mufinder.domain.models import Result
 
     service = ProjectService()
     document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
     key = next(iter(candidates))
     job = _bind_phonon(service, document, definition, key, status=JobStatus.COMPLETED)
+    output_root.mkdir(parents=True, exist_ok=True)
+    phonon_file = output_root / "quantum_reverse.phonon"
+    phonon_file.write_text(_QUANTUM_PHONON_TEXT, encoding="utf-8")
     result = Result(
         calculation_run_id=None,
         result_type=QUANTUM_PHONON_CALC_TYPE,
-        data={"muon_zpe_total_eV": 0.42},
+        data={"muon_zpe_total_eV": 0.42, "phonon_file": str(phonon_file)},
     )
     run = CalculationRun(job_id=job.id, result_id=result.id, status=JobStatus.COMPLETED)
     document.runs[run.id] = run
@@ -3622,6 +3628,41 @@ def test_quantum_controller_shows_result_linked_only_via_run_result_id(tmp_path:
     assert rows[0].key == key
     assert rows[0].result_id == str(result.id)
     assert rows[0].zpe == "0.420"
+
+    host, relaxed_site, zpe_mark, zpe_note = controller._analysis_site_context(result)
+    assert host is document.structures[document.project.host_structure_id]
+    assert relaxed_site is candidates[key].structure
+    assert (zpe_mark, zpe_note) == ("", "")
+
+    opened: list[dict[str, object]] = []
+
+    class _FakeSignal:
+        def connect(self, _slot) -> None:
+            pass
+
+    class _FakeAnalysisDialog:
+        def __init__(self, **kwargs) -> None:
+            opened.append(kwargs)
+            self.destroyed = _FakeSignal()
+
+        def setAttribute(self, *_args) -> None:
+            pass
+
+        def show(self) -> None:
+            pass
+
+        def raise_(self) -> None:
+            pass
+
+        def activateWindow(self) -> None:
+            pass
+
+    monkeypatch.setattr(qc_mod, "QuantumPhononAnalysisDialog", _FakeAnalysisDialog)
+    controller.open_analysis(str(result.id))
+    assert len(opened) == 1
+    assert opened[0]["relaxed_site"] is candidates[key].structure
+    assert opened[0]["host"] is host
+    assert opened[0]["site_label"] == controller.site_title(key)
 
 
 def test_quantum_controller_removing_orphan_row_also_removes_legacy_singlepoint(
@@ -3752,3 +3793,211 @@ def test_quantum_controller_build_result_records_input_time_provenance_after_rer
     assert built_b.payload["source_site_id"] == str(cand_b.site.id)
     assert built_b.payload["source_relaxation_job_id"] == str(cand_b.job.id)
     assert built_b.payload["charge_state"] == "positive_muon"
+
+
+def test_quantum_controller_removing_alias_orphan_keeps_canonical_phonon_job(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.zpe_ranking import PHONON_JOB_MAPPING
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    canonical = _bind_phonon(service, document, definition, key, status=JobStatus.COMPLETED)
+    canonical_result = _store_phonon_result(document, canonical, {"muon_zpe_total_eV": 0.51})
+    singlepoint = _bind_legacy_singlepoint(
+        service, document, definition, key, status=JobStatus.COMPLETED
+    )
+    alias = _quantum_job(service, document, "quantum_phonon_alias", QUANTUM_PHONON_CALC_TYPE)
+    set_job_state(alias, JobStatus.COMPLETED)
+    alias_result = _store_phonon_result(document, alias, {"muon_zpe_total_eV": 0.33})
+    # Distinct job bound under the legacy ``job_ids_by_label`` alias on the same row.
+    definition.parameters["job_ids_by_label"] = {key: str(alias.id)}
+
+    controller = _quantum_document_controller(service, document, output_root)
+    choose_page_sites(controller, [key])
+    controller.refresh_view()
+
+    alias_key = f"result:{alias_result.id}"
+    rows = {row.key: row for row in controller._view.sources[-1]}
+    assert set(rows) == {key, alias_key}
+    assert rows[alias_key].read_only is True
+    assert rows[alias_key].leaves_catalogue is False
+    assert controller.jobs_for_keys([alias_key]) == [alias]
+    assert controller.keys_leaving_catalogue_for_removal([alias_key]) == set()
+
+    controller.remove_keys([alias_key])
+
+    assert alias.id not in document.jobs
+    assert alias_result.id not in document.results
+    assert canonical.id in document.jobs
+    assert canonical_result.id in document.results
+    assert singlepoint.id in document.jobs
+    assert definition.parameters[PHONON_JOB_MAPPING][key] == str(canonical.id)
+    assert [row.key for row in controller._view.sources[-1]] == [key]
+
+
+def test_quantum_controller_keeps_retryable_row_when_orphan_singlepoint_cleanup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from mufinder.services.job_paths import (
+        QUANTUM_SINGLEPOINT_JOB_MAPPING,
+        QUANTUM_SINGLEPOINT_SEED_MAPPING,
+    )
+    from mufinder.services.stopping_sites import (
+        reconcile_stopping_sites,
+        site_usage,
+        stopping_sites_by_key,
+    )
+    from tests.support.controllers import RecordingSweepWindow
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key = next(iter(candidates))
+    phonon = _bind_phonon(service, document, definition, key, status=JobStatus.COMPLETED)
+    result = _store_phonon_result(document, phonon, {"muon_zpe_total_eV": 0.55})
+    singlepoint = _bind_legacy_singlepoint(
+        service, document, definition, key, status=JobStatus.COMPLETED
+    )
+    phonon_dir = output_root / "quantum_phonon_siteA"
+    phonon_dir.mkdir(parents=True, exist_ok=True)
+    (phonon_dir / "quantum_phonon_siteA.castep").write_text("ok\n", encoding="utf-8")
+    sp_dir = _write_legacy_seed_directory(output_root, "quantum_sp_siteA")
+    definition.parameters["job_seed_names_by_label"] = {key: "quantum_phonon_siteA"}
+    definition.parameters[QUANTUM_SINGLEPOINT_SEED_MAPPING] = {key: "quantum_sp_siteA"}
+
+    job_dirs = {phonon.id: phonon_dir, singlepoint.id: sp_dir}
+    job_seeds = {phonon.id: "quantum_phonon_siteA", singlepoint.id: "quantum_sp_siteA"}
+    window = RecordingSweepWindow(file_answer="delete")
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        window=window,
+        job_output_directory=lambda job: job_dirs.get(job.id),
+        job_seed_name=lambda job: job_seeds.get(job.id, job.label),
+    )
+    choose_page_sites(controller, [key])
+    reconcile_stopping_sites(document)
+
+    candidates[key].site.clear_relaxation()
+    reconcile_stopping_sites(document)
+    controller.refresh_view()
+
+    orphan_key = f"result:{result.id}"
+    assert [row.key for row in controller._view.sources[-1]] == [orphan_key]
+
+    real_rmtree = shutil.rmtree
+    block_singlepoint = True
+
+    def _flaky_rmtree(path, *args, **kwargs):
+        if block_singlepoint and Path(path) == sp_dir:
+            raise PermissionError("busy folder")
+        return real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", _flaky_rmtree)
+    controller.remove_keys([orphan_key])
+
+    # Phonon job and result are gone, while singlepoint survived -> retryable ``job:<id>`` row.
+    assert phonon.id not in document.jobs
+    assert result.id not in document.results
+    assert singlepoint.id in document.jobs
+    retry_key = f"job:{singlepoint.id}"
+    rows = controller._view.sources[-1]
+    assert [row.key for row in rows] == [retry_key]
+    assert rows[0].read_only is True
+    assert rows[0].removable is True
+    assert rows[0].has_job is True
+    assert controller.key_for_job(singlepoint.id) == retry_key
+    assert site_usage(document, stopping_sites_by_key(document)[key])[0].row_key == retry_key
+
+    # Retrying removal once the folder lock clears finishes cleanup and drops the row.
+    block_singlepoint = False
+    controller.remove_keys([retry_key])
+
+    assert singlepoint.id not in document.jobs
+    assert key not in definition.parameters.get(QUANTUM_SINGLEPOINT_JOB_MAPPING, {})
+    assert key not in stopping_sites_by_key(document)
+    assert controller._view.sources[-1] == []
+
+
+def test_quantum_controller_build_result_omits_provenance_when_recorded_source_run_was_deleted(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.zpe_ranking import PHONON_SOURCE_RUN_MAPPING
+
+    service = ProjectService()
+    document, definition, candidates, output_root = _seed_quantum_document(service, tmp_path)
+    key_a, key_b = list(candidates)
+    cand_a, cand_b = candidates[key_a], candidates[key_b]
+
+    job_a = _bind_phonon(service, document, definition, key_a, status=JobStatus.COMPLETED)
+    definition.parameters[PHONON_SOURCE_RUN_MAPPING] = {key_a: str(cand_a.run.id)}
+
+    # Delete the recorded source run and replace site A with a brand-new relaxation
+    # (and overwrite configuration["sources"] with the replacement).
+    document.runs.pop(cand_a.run.id)
+    replacement_job = service.add_job(
+        document,
+        label="relax_siteA_replacement",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    replacement_job.status = JobStatus.COMPLETED
+    replacement_run = CalculationRun(job_id=replacement_job.id, status=JobStatus.COMPLETED)
+    replacement_res = Result(
+        calculation_run_id=replacement_run.id,
+        result_type=replacement_job.calc_type,
+        derived_structure_ids=[cand_a.structure.id],
+    )
+    replacement_run.result_id = replacement_res.id
+    document.runs[replacement_run.id] = replacement_run
+    document.results[replacement_res.id] = replacement_res
+    cand_a.site.relaxation_run_id = replacement_run.id
+    definition.parameters["configuration"] = {
+        "sources": [
+            {
+                "key": key_a,
+                "site_id": str(cand_a.site.id),
+                "source_relaxation_run_id": str(replacement_run.id),
+                "charge_state": "positive_muon",
+            }
+        ]
+    }
+
+    # Case B: legacy job with no recorded source run and a newer candidate relaxation
+    # (phonon created before candidate completed -> not PhononZpeSource.CURRENT).
+    now = datetime(2026, 6, 1, 12, 0, tzinfo=timezone.utc)
+    job_b = _bind_phonon(
+        service, document, definition, key_b, status=JobStatus.COMPLETED, recorded_source=False
+    )
+    job_b.created_at = now - timedelta(hours=1)
+    cand_b.job.completed_at = now
+
+    job_dir = output_root / "quantum_phonon_out"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "quantum_s.phonon").write_text(_QUANTUM_PHONON_TEXT, encoding="utf-8")
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=lambda _job: job_dir,
+        job_seed_name=lambda _job: "quantum_s",
+    )
+    artifacts = collect_job_artifacts(job_dir, "quantum_s", want_phonon=True)
+
+    built_a = controller.build_result(
+        job_a, completed_castep_result(), CalculationRun(job_id=job_a.id), artifacts
+    )
+    assert "source_site_id" not in built_a.payload
+    assert "source_relaxation_job_id" not in built_a.payload
+    assert "charge_state" not in built_a.payload
+
+    built_b = controller.build_result(
+        job_b, completed_castep_result(), CalculationRun(job_id=job_b.id), artifacts
+    )
+    assert "source_site_id" not in built_b.payload
+    assert "source_relaxation_job_id" not in built_b.payload
+    assert "charge_state" not in built_b.payload

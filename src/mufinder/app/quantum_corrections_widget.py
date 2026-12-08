@@ -119,8 +119,6 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         self.setAccessibleName("Quantum Corrections workflow")
         self._source_rows: list[QuantumSourceRow]
 
-        self._open_analysis_button = QPushButton("Open analysis", self)
-        self._open_analysis_button.clicked.connect(self._emit_open_analysis)
         self._build_unified_jobs_layout(
             title="Quantum Corrections",
             subtitle=(
@@ -130,8 +128,14 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             jobs_group_title="Phonon Jobs",
             columns=SITE_COLUMNS,
             flex_column_weights={0: 2, 6: 2},
-            primary_action_button=self._open_analysis_button,
+            primary_action_factory=self._make_open_analysis_button,
         )
+
+    def _make_open_analysis_button(self, parent: QWidget) -> QPushButton:
+        button = QPushButton("Open analysis", parent)
+        button.clicked.connect(self._emit_open_analysis)
+        self._open_analysis_button = button
+        return button
 
     def source_row_values(self, row: QuantumSourceRow) -> tuple[str, ...]:
         zpe = marked_result_value(row.zpe, row.warnings)

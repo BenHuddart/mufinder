@@ -2940,7 +2940,7 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         jobs_group_title: str,
         columns: Sequence[tuple[str, str]],
         flex_column_weights: Mapping[int, int],
-        primary_action_button: QPushButton | None = None,
+        primary_action_factory: Callable[[QWidget], QPushButton] | None = None,
     ) -> None:
         """Build the standard header, ``Jobs`` table groupbox and bottom ``Run Jobs`` bar."""
 
@@ -2989,8 +2989,8 @@ class RelaxedSiteSourceTableWidget(SourceTableWidget):
         actions = QHBoxLayout()
         actions.setSpacing(form_spacing())
         actions.addWidget(self._make_add_sites_button(sources_group))
-        if primary_action_button is not None:
-            actions.addWidget(primary_action_button)
+        if primary_action_factory is not None:
+            actions.addWidget(primary_action_factory(sources_group))
         actions.addStretch(1)
         self._selection_count_label = QLabel("", sources_group)
         style_hint_text(self._selection_count_label)

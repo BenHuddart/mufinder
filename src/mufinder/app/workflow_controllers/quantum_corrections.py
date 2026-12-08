@@ -63,7 +63,7 @@ from uuid import UUID
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.charge_states import canonical_charge_state, is_muonium
+from mufinder.domain.charge_states import is_muonium
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -90,14 +90,18 @@ from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_SEED_MAPPING,
 )
 from mufinder.services.source_candidates import (
+    PhononZpeSource,
     QuantumSourceCandidate,
     charge_state_for_job,
+    job_row_key,
     newest_results_for_calc_type,
     orphan_result_charge_label,
     orphan_result_site_label,
+    phonon_zpe_source_state,
     quantum_seed_name_for_key,
     quantum_source_label,
     quantum_source_relative_energies,
+    relaxed_site_job_keys,
     result_row_key,
     run_for_result,
     source_relaxation_parameter_values,
@@ -463,6 +467,31 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         ]
         return dedupe_jobs(jobs)
 
+    def orphan_companion_jobs_for_key(
+        self, definition: CalculationDefinition, key: str, orphan_job: Job
+    ) -> Sequence[Job]:
+        """Return the legacy singlepoint only when ``orphan_job`` is the row's canonical phonon job."""
+
+        if self.phonon_job_for_key(definition, key) is not orphan_job:
+            return ()
+        singlepoint = self.legacy_singlepoint_job_for_key(definition, key)
+        return (singlepoint,) if singlepoint is not None else ()
+
+    def orphan_job_row_key(self, job: Job) -> str | None:
+        """Return ``job:<id>`` for an unlisted bound job on an ineligible site."""
+
+        bound_def, bound_key = self.definition_and_key_for_job(job)
+        if bound_def is None or bound_key is None:
+            return None
+        if self.candidate_by_key(bound_key) is not None:
+            return None
+        phonon = self.phonon_job_for_key(bound_def, bound_key)
+        if phonon is job:
+            return job_row_key(job.id)
+        if phonon is None and self.legacy_singlepoint_job_for_key(bound_def, bound_key) is job:
+            return job_row_key(job.id)
+        return None
+
     def drop_job_mappings_for_keys(
         self, definition: CalculationDefinition, keys: Collection[str]
     ) -> None:
@@ -817,11 +846,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             return None, None, "", ""
         host_id = document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
-        run = (
-            document.runs.get(result.calculation_run_id)
-            if result.calculation_run_id is not None
-            else None
-        )
+        run = run_for_result(document, result)
         job = document.jobs.get(run.job_id) if run is not None and run.job_id else None
         key = self.definition_and_key_for_job(job)[1] if job is not None else None
         candidate = self.candidate_by_key(key) if key else None
@@ -1320,88 +1345,61 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         warnings = [] if mass_warning is None else [mass_warning]
         return ControllerResult(payload=payload, warnings=warnings)
 
-    def _input_source_provenance(self, job: Job) -> dict[str, str | None]:
+    def _input_source_provenance(self, job: Job) -> dict[str, str]:
         """Resolve input-time source site, relaxation job and charge state for ``job``.
 
-        Reads the owning definition's ``phonon_source_run_ids_by_label`` and
-        stored ``configuration["sources"]`` entry first so a site that was
-        re-relaxed or became ineligible while the phonon job ran still records
-        the relaxation that actually seeded its inputs, falling back to the
-        current eligible candidate only for fields not recorded there.
+        When ``phonon_source_run_ids_by_label`` records the exact relaxation run
+        that seeded ``job``'s inputs, reads provenance strictly from that
+        recorded run (omitting everything if that run is gone rather than
+        attributing the result to a replacement relaxation). Without a recorded
+        run, records provenance from the live candidate only when timestamps
+        prove it seeded ``job`` (:data:`PhononZpeSource.CURRENT`).
         """
 
-        source_site_id: str | None = None
-        source_relaxation_job_id: str | None = None
-        charge_state: str | None = None
         document = self._context.document()
         definition, key = self.definition_and_key_for_job(job)
+        if document is None or definition is None or key is None:
+            return {}
 
-        if document is not None and definition is not None and key is not None:
-            source_runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)
-            raw_run_id = source_runs.get(key) if isinstance(source_runs, Mapping) else None
-            if isinstance(raw_run_id, str) and raw_run_id.strip():
-                try:
-                    source_run = document.runs.get(UUID(raw_run_id.strip()))
-                except ValueError:
-                    source_run = None
-                if source_run is not None and source_run.job_id is not None:
-                    source_relaxation_job_id = str(source_run.job_id)
-                    source_job = document.jobs.get(source_run.job_id)
-                    charge_state = charge_state_for_job(source_job)
+        source_runs = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING)
+        raw_run_id = source_runs.get(key) if isinstance(source_runs, Mapping) else None
+        if isinstance(raw_run_id, str) and raw_run_id.strip():
+            run_id_text = raw_run_id.strip()
+            try:
+                source_run = document.runs.get(UUID(run_id_text))
+            except ValueError:
+                return {}
+            if source_run is None:
+                # Recorded source run was deleted: never attribute to a replacement relaxation.
+                return {}
+            provenance: dict[str, str] = {}
+            source_job = (
+                document.jobs.get(source_run.job_id) if source_run.job_id is not None else None
+            )
+            if source_run.job_id is not None:
+                provenance["source_relaxation_job_id"] = str(source_run.job_id)
+            charge_state = charge_state_for_job(source_job)
+            if charge_state is not None:
+                provenance["charge_state"] = charge_state
+            source_site_id = _proven_site_id_for_run(document, definition, key, source_run)
+            if source_site_id is not None:
+                provenance["source_site_id"] = source_site_id
+            return provenance
 
-            config = definition.parameters.get("configuration")
-            sources = config.get("sources") if isinstance(config, Mapping) else None
-            if isinstance(sources, list):
-                for entry in sources:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    entry_key = str(entry.get("key") or entry.get("site_id") or "").strip()
-                    if entry_key != key:
-                        continue
-                    raw_site = entry.get("site_id")
-                    if isinstance(raw_site, str) and raw_site.strip():
-                        source_site_id = raw_site.strip()
-                    if source_relaxation_job_id is None:
-                        raw_job = entry.get("source_relaxation_job_id")
-                        if isinstance(raw_job, str) and raw_job.strip():
-                            source_relaxation_job_id = raw_job.strip()
-                    if charge_state is None:
-                        raw_charge = entry.get("charge_state")
-                        if isinstance(raw_charge, str) and raw_charge.strip():
-                            charge_state = canonical_charge_state(raw_charge)
-                        elif source_relaxation_job_id is not None:
-                            try:
-                                entry_job = document.jobs.get(UUID(source_relaxation_job_id))
-                            except ValueError:
-                                entry_job = None
-                            charge_state = charge_state_for_job(entry_job)
-                    break
-
-            if source_site_id is None:
-                raw_prefix, _sep, charge_suffix = key.partition(":")
-                try:
-                    parsed_site_id = UUID(raw_prefix)
-                except ValueError:
-                    parsed_site_id = None
-                if parsed_site_id is not None and parsed_site_id in document.sites:
-                    source_site_id = str(parsed_site_id)
-                if charge_state is None and charge_suffix:
-                    charge_state = canonical_charge_state(charge_suffix)
-
-        if key is not None and (
-            source_site_id is None or source_relaxation_job_id is None or charge_state is None
+        candidate = self.candidate_by_key(key)
+        if (
+            candidate is not None
+            and phonon_zpe_source_state(candidate, job, None) is PhononZpeSource.CURRENT
         ):
-            candidate = self.candidate_by_key(key)
-            if candidate is not None:
-                source_site_id = source_site_id or str(candidate.site.id)
-                source_relaxation_job_id = source_relaxation_job_id or str(candidate.job.id)
-                charge_state = charge_state or charge_state_for_job(candidate.job)
-
-        return {
-            "source_site_id": source_site_id,
-            "source_relaxation_job_id": source_relaxation_job_id,
-            "charge_state": charge_state,
-        }
+            provenance = {
+                "source_site_id": str(candidate.site.id),
+                "source_relaxation_job_id": str(candidate.job.id),
+            }
+            charge_state = charge_state_for_job(candidate.job)
+            if charge_state is not None:
+                provenance["charge_state"] = charge_state
+            return provenance
+        return {}
 
     # --- view contract ---
 
@@ -1500,6 +1498,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             standalone_results,
             listed_job_ids,
             listed_result_ids,
+            {candidate.key for candidate in candidates},
             names,
             records,
         )
@@ -1527,18 +1526,22 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         standalone_results: Sequence[Result],
         listed_job_ids: set[UUID],
         listed_result_ids: set[UUID],
+        eligible_keys: set[str],
         names: Mapping[str, str],
         records: Mapping[str, StoppingSite],
     ) -> list[QuantumSourceRow]:
-        """Return read-only rows for completed phonon results without a listed site.
+        """Return read-only rows for completed phonon results and surviving orphan jobs.
 
         Each keeps its numbers, its analysis window and full removal under
-        ``result:<id>``; it has no energy to rank, so it takes no part in
-        ``Δ(E + ZPE)``. A job that is running again or was reset no longer
-        stands behind its result, and the Job Dashboard shows it, so it gets no row.
+        ``result:<id>`` (or ``job:<id>`` for a surviving legacy singlepoint
+        whose phonon sibling was removed); it has no energy to rank, so it takes
+        no part in ``Δ(E + ZPE)``. A phonon job that is running again or was
+        reset no longer stands behind its result, and the Job Dashboard shows
+        it, so it gets no row.
         """
 
         rows: list[tuple[tuple[object, ...], QuantumSourceRow]] = []
+        covered_def_keys: set[tuple[UUID, str]] = set()
         for job_id, result in newest_by_job.items():
             if job_id in listed_job_ids or result.id in listed_result_ids:
                 continue
@@ -1548,6 +1551,18 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             bound_def, bound_key = (
                 self.definition_and_key_for_job(job) if job is not None else (None, None)
             )
+            clears_binding = False
+            if bound_def is not None and bound_key and job is not None:
+                if self.phonon_job_for_key(bound_def, bound_key) is job:
+                    covered_def_keys.add((bound_def.id, bound_key))
+                removed_ids = {
+                    job.id,
+                    *(c.id for c in self.orphan_companion_jobs_for_key(bound_def, bound_key, job)),
+                }
+                clears_binding = not any(
+                    bound_job.id not in removed_ids
+                    for bound_job in self.removal_jobs_for_key(bound_def, bound_key)
+                )
             label = orphan_result_site_label(
                 document,
                 result,
@@ -1567,7 +1582,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 fallback=NO_VALUE_TEXT,
             )
             leaves_catalogue = bool(
-                bound_def is not None
+                clears_binding
+                and bound_def is not None
                 and bound_key
                 and bound_key in keys_leaving_catalogue(document, bound_def, [bound_key])
             )
@@ -1622,7 +1638,93 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 **_result_cells(result),
             )
             rows.append(((True, natural_sort_key(label), str(result.id)), row))
+        seen_orphan_jobs: set[UUID] = set()
+        for definition in self.definitions():
+            for bound_key in relaxed_site_job_keys(document, definition):
+                if bound_key in eligible_keys or (definition.id, bound_key) in covered_def_keys:
+                    continue
+                orphan_job = self.phonon_job_for_key(
+                    definition, bound_key
+                ) or self.legacy_singlepoint_job_for_key(definition, bound_key)
+                if (
+                    orphan_job is None
+                    or orphan_job.id in listed_job_ids
+                    or orphan_job.id in seen_orphan_jobs
+                ):
+                    continue
+                seen_orphan_jobs.add(orphan_job.id)
+                label = orphan_result_site_label(
+                    document,
+                    None,
+                    orphan_job,
+                    names,
+                    records=records,
+                    bound_def=definition,
+                    bound_key=bound_key,
+                    fallback=self.orphan_result_fallback_label,
+                )
+                charge_label = orphan_result_charge_label(
+                    document,
+                    None,
+                    records=records,
+                    bound_def=definition,
+                    bound_key=bound_key,
+                    fallback=NO_VALUE_TEXT,
+                )
+                leaves_catalogue = bound_key in keys_leaving_catalogue(
+                    document, definition, [bound_key]
+                )
+                row = QuantumSourceRow(
+                    key=job_row_key(orphan_job.id),
+                    label=label,
+                    charge_state=charge_label,
+                    relative_energy=NO_VALUE_TEXT,
+                    displacements="",
+                    source_job="",
+                    num_farms_display=NO_VALUE_TEXT,
+                    status=job_status_word(orphan_job),
+                    notes=(ORPHAN_ROW_NOTE,),
+                    read_only=True,
+                    removable=True,
+                    leaves_catalogue=leaves_catalogue,
+                    has_job=True,
+                )
+                rows.append(((False, natural_sort_key(label), str(orphan_job.id)), row))
         return [row for _order, row in sorted(rows, key=lambda pair: pair[0])]
+
+
+def _proven_site_id_for_run(
+    document: ProjectDocument,
+    definition: CalculationDefinition,
+    key: str,
+    source_run: CalculationRun,
+) -> str | None:
+    """Return the site id proven to belong to ``source_run`` for row ``key``, else ``None``."""
+
+    run_id_text = str(source_run.id)
+    config = definition.parameters.get("configuration")
+    sources = config.get("sources") if isinstance(config, Mapping) else None
+    if isinstance(sources, list):
+        for entry in sources:
+            if not isinstance(entry, Mapping):
+                continue
+            entry_key = str(entry.get("key") or entry.get("site_id") or "").strip()
+            entry_run = str(entry.get("source_relaxation_run_id") or "").strip()
+            if entry_key == key and entry_run == run_id_text:
+                raw_site = entry.get("site_id")
+                if isinstance(raw_site, str) and raw_site.strip():
+                    return raw_site.strip()
+    for site in document.sites.values():
+        if site.relaxation_run_id == source_run.id:
+            return str(site.id)
+    raw_prefix = key.partition(":")[0]
+    try:
+        parsed_site_id = UUID(raw_prefix)
+    except ValueError:
+        return None
+    if parsed_site_id in document.sites:
+        return str(parsed_site_id)
+    return None
 
 
 def _definition_mapping(definition: CalculationDefinition, name: str) -> dict[str, object]:

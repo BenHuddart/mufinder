@@ -549,3 +549,26 @@ def test_set_sources_preserves_keyboard_focus_on_row_button_across_rebuild(qapp)
         assert QApplication.focusWidget() is moved_remove
     finally:
         widget.close()
+
+
+def test_tab_order_follows_visual_layout(qapp) -> None:
+    widget = HyperfineCouplingWidget()
+    expected = [
+        widget._sources_table,
+        widget._add_sites_button,
+        widget._use_in_magnetic_fields_button,
+        widget._remove_selected_button,
+        widget._batch_configure_button,
+        widget._submit_local_button,
+        widget._submit_cluster_button,
+    ]
+    seen: list[object] = []
+    node = widget._sources_table
+    for _ in range(100):
+        if node in expected and node not in seen:
+            seen.append(node)
+        node = node.nextInFocusChain()
+        if node is None or node is widget._sources_table:
+            break
+    assert seen == expected
+    widget.close()

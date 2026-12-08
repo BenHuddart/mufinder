@@ -105,8 +105,6 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
         self.setAccessibleName("Hyperfine Coupling workflow")
         self._source_rows: list[HyperfineSourceRow]
 
-        self._use_in_magnetic_fields_button = QPushButton(USE_IN_MAGNETIC_FIELDS_TEXT, self)
-        self._use_in_magnetic_fields_button.clicked.connect(self._emit_use_in_magnetic_fields)
         self._build_unified_jobs_layout(
             title="Hyperfine Coupling",
             subtitle=(
@@ -116,8 +114,14 @@ class HyperfineCouplingWidget(RelaxedSiteSourceTableWidget):
             jobs_group_title="Hyperfine Jobs",
             columns=HYPERFINE_COLUMNS,
             flex_column_weights={0: 2, 5: 2},
-            primary_action_button=self._use_in_magnetic_fields_button,
+            primary_action_factory=self._make_use_in_magnetic_fields_button,
         )
+
+    def _make_use_in_magnetic_fields_button(self, parent: QWidget) -> QPushButton:
+        button = QPushButton(USE_IN_MAGNETIC_FIELDS_TEXT, parent)
+        button.clicked.connect(self._emit_use_in_magnetic_fields)
+        self._use_in_magnetic_fields_button = button
+        return button
 
     def source_row_values(self, row: HyperfineSourceRow) -> tuple[str, ...]:
         return (

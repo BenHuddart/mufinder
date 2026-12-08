@@ -630,3 +630,26 @@ def test_page_needs_less_width_than_the_default_window(qapp) -> None:
     # The default window is 1333 px wide, and the navigator takes its share of it.
     assert widget.minimumSizeHint().width() <= 1000
     widget.close()
+
+
+def test_tab_order_follows_visual_layout(qapp) -> None:
+    widget = QuantumCorrectionsWidget()
+    expected = [
+        widget._sources_table,
+        widget._add_sites_button,
+        widget._open_analysis_button,
+        widget._remove_selected_button,
+        widget._batch_configure_button,
+        widget._submit_local_button,
+        widget._submit_cluster_button,
+    ]
+    seen: list[object] = []
+    node = widget._sources_table
+    for _ in range(100):
+        if node in expected and node not in seen:
+            seen.append(node)
+        node = node.nextInFocusChain()
+        if node is None or node is widget._sources_table:
+            break
+    assert seen == expected
+    widget.close()
