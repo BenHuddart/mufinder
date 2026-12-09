@@ -325,8 +325,8 @@ class TestReferencesBlockRemoval:
 
         assert any("energy-barrier path" in item for item in find_references(document, refs))
 
-    def test_a_relaxation_analysis_workspace_blocks_removal(self, imported) -> None:
-        """Workspaces reference jobs, not sites or structures."""
+    def test_a_relaxation_analysis_workspace_does_not_block_removal(self, imported) -> None:
+        """Analysis workspaces release removed imported relaxations instead of blocking."""
 
         from mufinder.services.analysis_workspaces import set_analysis_workspaces
 
@@ -343,25 +343,17 @@ class TestReferencesBlockRemoval:
         )
         refs = imported_relaxations_in_batch(document, outcome.batch_id)
 
-        assert any("workspace" in item for item in find_references(document, refs))
+        assert find_references(document, refs) == []
 
     def test_references_are_reported_once_each(self, imported) -> None:
-        from mufinder.services.analysis_workspaces import set_analysis_workspaces
-
         document, outcome = imported
-        set_analysis_workspaces(
-            document,
-            [
-                {
-                    "id": str(uuid4()),
-                    "name": "analysis",
-                    "job_ids": [str(item.job_id) for item in outcome.imported],
-                }
-            ],
+        document.comparison_tables[uuid4()] = ComparisonTable(
+            label="Shared comparison",
+            dft_structure_ids=[item.structure_id for item in outcome.imported],
         )
         refs = imported_relaxations_in_batch(document, outcome.batch_id)
 
-        assert len(find_references(document, refs)) == 1
+        assert find_references(document, refs) == ["comparison table 'Shared comparison'"]
 
 
 class TestRemoval:
@@ -410,6 +402,44 @@ class TestRemoval:
         assert not any(path.exists() for path in directories)
         # The host survives.
         assert document.project.host_structure_id in document.structures
+
+    def test_removal_clears_affected_analysis_grouping_and_summary_pin(self, imported) -> None:
+        from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+        from mufinder.services.analysis_grouping import has_applied_grouping
+        from mufinder.services.analysis_workspaces import (
+            find_analysis_workspace,
+            pin_analysis_workspace,
+            set_analysis_workspaces,
+        )
+        from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+        from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+        document, outcome = imported
+        host = document.structures[document.project.host_structure_id]
+        workspace = clustered_workspace(
+            host,
+            [
+                ClusterSpec(1, outcome.imported[0].job_id, (0.25, 0.25, 0.25), 0.0, "8c"),
+                ClusterSpec(2, outcome.imported[1].job_id, (0.5, 0.0, 0.0), 0.2, "4b"),
+            ],
+        )
+        workspace["clustering"]["tolerance_scan"] = [{"tolerance": 0.5, "clusters": 2}]
+        set_analysis_workspaces(document, [workspace])
+        pin_analysis_workspace(document, workspace["id"])
+        assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(document)
+
+        plan = self._plan(document, outcome)
+        assert plan.allowed
+        result = remove_imported_relaxations(document, plan, batch_id=outcome.batch_id)
+
+        assert result.removed == 2
+        updated = find_analysis_workspace(document, workspace["id"])
+        assert updated is not None
+        assert updated["job_ids"] == []
+        assert not has_applied_grouping(updated["clustering"])
+        assert updated["clustering"]["tolerance_scan"] == []
+        assert muon_sites_summary_snapshots(document) == {}
+        assert not any(record.pinned for record in document.stopping_sites.values())
 
     def test_removal_can_keep_the_files(self, imported) -> None:
         document, outcome = imported

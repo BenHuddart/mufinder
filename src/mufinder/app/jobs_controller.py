@@ -47,6 +47,7 @@ from mufinder.services.cluster_status import (
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.job_paths import job_output_files
 from mufinder.services.job_reconcile import JobEvidence, OutputState, about_this_submission
+from mufinder.services.analysis_workspaces import relaxation_removal_note
 from mufinder.services.ssh_client import (
     SSHAuthenticationError,
     SSHUnknownHostKeyError,
@@ -1846,14 +1847,21 @@ class JobsController(QObject):
         if self._document is None:
             return None
 
-        replaced = frozenset(
-            job.id for job in jobs if job.status == JobStatus.COMPLETED and not job_is_imported(job)
-        )
+        replaced_jobs = [
+            job for job in jobs if job.status == JobStatus.COMPLETED and not job_is_imported(job)
+        ]
+        replaced = frozenset(job.id for job in replaced_jobs)
         ended_jobs = [
             job for job in jobs if job.status == JobStatus.ENDED and not job_is_imported(job)
         ]
+        affected_jobs = [*ended_jobs, *replaced_jobs]
+        analysis_note = self._analysis_note_for_jobs(affected_jobs)
         if not ended_jobs:
             if replaced:
+                if analysis_note and not self._confirm_start_again(
+                    replaced_jobs, analysis_note=analysis_note
+                ):
+                    return None
                 return RunAgainPlan(start_again_job_ids=replaced, apply=self._apply_run_again)
             return RunAgainPlan()
 
@@ -1865,7 +1873,9 @@ class JobsController(QObject):
         continue_ids: frozenset[UUID] = frozenset()
         kept: dict[UUID, JobInputTexts] = {}
         if continuable:
-            answer = self._ask_continue_or_start_again(continuable, probes, ended_jobs)
+            answer = self._ask_continue_or_start_again(
+                continuable, probes, ended_jobs, analysis_note=analysis_note
+            )
             if answer is None:
                 return None
             if answer == "continue":
@@ -1874,8 +1884,8 @@ class JobsController(QObject):
                 if kept_inputs is None:
                     return None
                 kept = kept_inputs
-        elif any(has_unretrieved_cluster_output(job) for job in ended_jobs):
-            if not self._confirm_start_again_over_unretrieved_output(ended_jobs):
+        elif any(has_unretrieved_cluster_output(job) for job in ended_jobs) or analysis_note:
+            if not self._confirm_start_again(affected_jobs, analysis_note=analysis_note):
                 return None
         return RunAgainPlan(
             continue_job_ids=continue_ids,
@@ -1883,6 +1893,14 @@ class JobsController(QObject):
             apply=self._apply_run_again,
             keep_continued_inputs=partial(self._write_kept_inputs, kept),
         )
+
+    def _analysis_note_for_jobs(self, jobs: Sequence[Job]) -> str:
+        """Return the grouped-analysis warning sentence for muon relaxations in ``jobs``, or ``""``."""
+
+        muon_ids = [job.id for job in jobs if job.workflow_stage == WorkflowStage.MUON_RELAXATION]
+        if not muon_ids:
+            return ""
+        return relaxation_removal_note(self._document, muon_ids)
 
     def _workflow_controller_for_stage(self, stage: WorkflowStage) -> WorkflowJobController | None:
         return controller_for_stage(self._deps.workflow_controllers(), stage)
@@ -2046,6 +2064,8 @@ class JobsController(QObject):
         continuable: Sequence[Job],
         probes: Mapping[UUID, CheckpointProbeResult],
         ended_jobs: Sequence[Job],
+        *,
+        analysis_note: str = "",
     ) -> str | None:
         """Ask whether ``continuable`` continue from their previous run's files.
 
@@ -2054,8 +2074,8 @@ class JobsController(QObject):
         ``ended_jobs`` start again whatever the answer. Returns ``"continue"``,
         ``"start_again"``, or ``None`` when the user cancels. ``Continue``,
         which deletes nothing, is the default, unless a job's output may still
-        be on its cluster unretrieved: then the question says so and ``Cancel``
-        is the default.
+        be on its cluster unretrieved or an affected grouped analysis will be
+        cleared: then the question says so and ``Cancel`` is the default.
         """
 
         count = len(continuable)
@@ -2091,38 +2111,45 @@ class JobsController(QObject):
         note = unretrieved_output_note(list(ended_jobs), action="Starting again")
         if note:
             lines.append(note)
+        if analysis_note:
+            lines.append(analysis_note)
         answer = workflow_table_utils.confirm_choice(
             self._parent(),
             "Run again",
             f"{subject} did not finish. Continue from the previous run's files, or start again?",
             [("continue", "Continue"), ("start_again", "Start again"), ("cancel", "Cancel")],
-            default="cancel" if note else "continue",
+            default="cancel" if (note or analysis_note) else "continue",
             escape="cancel",
             detail="\n\n".join(lines),
             destructive=("start_again",),
         )
         return None if answer == "cancel" else answer
 
-    def _confirm_start_again_over_unretrieved_output(self, jobs: Sequence[Job]) -> bool:
-        """Confirm starting ``jobs`` again when some may have unretrieved cluster output.
+    def _confirm_start_again(self, jobs: Sequence[Job], *, analysis_note: str = "") -> bool:
+        """Confirm starting ``jobs`` again when output may be unretrieved or an analysis is cleared.
 
-        Starting again gives a cluster job a fresh remote folder, so output that
-        finished there but was never retrieved could no longer be fetched.
-        ``Cancel`` is the default.
+        Starting again gives a cluster job a fresh remote folder (so output that
+        finished there but was never retrieved could no longer be fetched) and
+        clears any grouped relaxation analysis holding a restarted muon
+        relaxation. ``Cancel`` is the default.
         """
 
         subject = f"'{jobs[0].label}'" if len(jobs) == 1 else plural(len(jobs), "job")
+        lines: list[str] = []
+        output_note = unretrieved_output_note(list(jobs), action="Starting again")
+        if output_note:
+            lines.append(output_note)
+        if analysis_note:
+            lines.append(analysis_note)
+        lines.append(
+            "Starting again deletes the previous run's output and rebuilds the "
+            "inputs from the row's current settings."
+        )
         return workflow_table_utils.confirm_destructive(
             self._parent(),
             "Run again",
             f"Start {subject} again?",
-            "\n\n".join(
-                [
-                    unretrieved_output_note(list(jobs), action="Starting again"),
-                    "Starting again deletes the previous run's output and rebuilds the "
-                    "inputs from the row's current settings.",
-                ]
-            ),
+            "\n\n".join(lines),
             "Start again",
         )
 
@@ -2283,6 +2310,7 @@ class JobsController(QObject):
             checkpoint_probe=checkpoint_probe,
             execution_target=job.execution_target,
             reused_directory=reused_directory,
+            analysis_note=self._analysis_note_for_jobs([job]),
             parent=self._parent(),
         )
         try:
@@ -2300,10 +2328,10 @@ class JobsController(QObject):
             else None
         )
         if continued_job is None or continuation_inputs is None:
-            # The row's parameters may already be mutated (update_row_parameters
-            # ran before materialize failed), but nothing was submitted: warn
-            # rather than fail silently, since the user just accepted a diff
-            # that promised the new parameters would run.
+            # The row's parameters and analysis state may already be updated
+            # (before materialize failed), so keep views in step even on error.
+            if continuation_inputs is not None:
+                self._refresh_all_workflow_views()
             QMessageBox.warning(
                 self._parent(),
                 "Continue relaxation failed",
@@ -2320,6 +2348,7 @@ class JobsController(QObject):
                 output_dir, self._deps.job_seed_name(continued_job), continuation_inputs
             )
         except OSError as error:
+            self._refresh_all_workflow_views()
             show_detailed_warning(
                 self._parent(),
                 "Relaxation not continued",

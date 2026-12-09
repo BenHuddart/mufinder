@@ -1060,8 +1060,9 @@ Verification checklist
   mapping.
 - Re-importing the same folder does not duplicate entities. *(Not yet
   implemented; see Provenance.)*
-- Removal is refused while a phonon, NEB, comparison table, or relaxation
-  analysis workspace references the site.
+- Removal is refused while a phonon, NEB, or comparison table references the
+  site. Relaxation-analysis workspaces release removed imported relaxations,
+  clearing applied groupings and summary pins.
 - Round trip: save, close and reopen the project; imported rows, their statuses
   and their flags survive.
 

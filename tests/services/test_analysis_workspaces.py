@@ -58,6 +58,7 @@ from tests.support.muon_sites import (
     ClusterSpec,
     add_relaxed_muon_site,
     clustered_workspace,
+    host_project,
     relaxation_job_id,
     remove_relaxation_jobs,
     store_workspaces,
@@ -815,3 +816,52 @@ def test_a_job_in_two_analyses_keeps_the_first_record_a_downstream_row_uses(proj
     assert kept.stale_reason == STALE_RELAXATION_REASON
     for workspace in (first, second):
         assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is None
+
+
+def test_release_and_reconcile_relaxations_covers_workspace_single_and_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.enums import JobStatus
+    from mufinder.domain.models import Job
+    from mufinder.services import analysis_workspaces as workspaces_module
+    from mufinder.services.analysis_workspaces import release_and_reconcile_relaxations
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+    _service, doc, host = host_project(tmp_path)
+    low_a, low_b, high, workspace = two_site_project(doc, host)
+    pin_analysis_workspace(doc, workspace["id"])
+    high_job = doc.jobs[relaxation_job_id(doc, high)]
+    low_b_job = doc.jobs[relaxation_job_id(doc, low_b)]
+
+    # Non-muon jobs do nothing.
+    other_job = Job(label="pristine", workflow_stage=WorkflowStage.PRISTINE_RELAXATION)
+    assert release_and_reconcile_relaxations(doc, [other_job]) == ()
+    assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is not None
+
+    # A muon relaxation NOT in any workspace still reconciles its single-relaxation site.
+    assert any(r.representative_job_id == low_b_job.id for r in stopping_sites(doc))
+    low_b_job.status = JobStatus.DEFINED
+    assert release_and_reconcile_relaxations(doc, [low_b_job]) == ()
+    assert not any(r.representative_job_id == low_b_job.id for r in stopping_sites(doc))
+    assert find_analysis_workspace(doc, workspace["id"])["clustering"]["result"] is not None
+
+    # A member relaxation leaves the workspace, clears its grouping, unpins, and is idempotent.
+    high_job.status = JobStatus.DEFINED
+    released = release_and_reconcile_relaxations(doc, [high_job])
+    assert len(released) == 1
+    assert released[0].grouping_cleared is True
+    assert released[0].unpinned_charge_states == (POSITIVE_MUON_CHARGE_STATE,)
+    assert muon_sites_summary_snapshots(doc) == {}
+    assert reconcile_stopping_sites(doc) == set()
+    assert release_and_reconcile_relaxations(doc, [high_job]) == ()
+
+    # If release_removed_relaxations raises, fallback reconciliation still runs without raising.
+    low_a_job = doc.jobs[relaxation_job_id(doc, low_a)]
+    low_a_job.status = JobStatus.DEFINED
+    monkeypatch.setattr(
+        workspaces_module,
+        "release_removed_relaxations",
+        lambda _doc, _ids: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+    assert release_and_reconcile_relaxations(doc, [low_a_job]) == ()
+    assert not any(r.representative_job_id == low_a_job.id for r in stopping_sites(doc))

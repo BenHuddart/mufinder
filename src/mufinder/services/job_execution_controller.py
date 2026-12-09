@@ -55,12 +55,21 @@ LOGGER = logging.getLogger(__name__)
 
 
 def _reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) -> None:
-    """Keep the stopping sites in step when a muon relaxation completes or is reset."""
+    """Keep the stopping sites in step when a muon relaxation completes."""
 
     # Deferred: ``stopping_sites`` reaches this module through the project service.
     from mufinder.services.stopping_sites import reconcile_after_relaxation_change
 
     reconcile_after_relaxation_change(document, jobs)
+
+
+def _release_and_reconcile_stopping_sites(document: ProjectDocument, jobs: Sequence[Job]) -> None:
+    """Release restarted or continued muon relaxations from analyses and reconcile stopping sites."""
+
+    # Deferred: ``analysis_workspaces`` reaches this module through the project service.
+    from mufinder.services.analysis_workspaces import release_and_reconcile_relaxations
+
+    release_and_reconcile_relaxations(document, jobs)
 
 
 @dataclass(frozen=True, slots=True)
@@ -827,6 +836,11 @@ class JobExecutionController:
                     document, job=job, cleaned_output_directory=job.id in cleaned_job_ids
                 )
             reset_job_ids.append(job.id)
+        if document is not None and reset_job_ids:
+            reset_set = set(reset_job_ids)
+            _release_and_reconcile_stopping_sites(
+                document, [job for job in jobs if job.id in reset_set]
+            )
         return tuple(reset_job_ids)
 
     def reset_completed_jobs(
@@ -865,8 +879,11 @@ class JobExecutionController:
                     removed_result=True,
                 )
             reset_job_ids.append(job.id)
-        if document is not None:
-            _reconcile_stopping_sites(document, [job for job in jobs if job.id in reset_job_ids])
+        if document is not None and reset_job_ids:
+            reset_set = set(reset_job_ids)
+            _release_and_reconcile_stopping_sites(
+                document, [job for job in jobs if job.id in reset_set]
+            )
         return tuple(reset_job_ids)
 
     def continue_ended_jobs(self, jobs: Sequence[Job]) -> tuple[UUID, ...]:
@@ -894,6 +911,11 @@ class JobExecutionController:
                     document, job=job, remote_directory=job.remote_directory
                 )
             continued.append(job.id)
+        if document is not None and continued:
+            continued_set = set(continued)
+            _release_and_reconcile_stopping_sites(
+                document, [job for job in jobs if job.id in continued_set]
+            )
         return tuple(continued)
 
     def note_submission_cut_off(self, job_id: UUID) -> LifecycleUpdate:

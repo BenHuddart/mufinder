@@ -49,11 +49,11 @@ from mufinder.domain.models import (
     Structure,
 )
 from mufinder.domain.text import plural
+from mufinder.services.analysis_workspaces import release_and_reconcile_relaxations
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_paths import folder_seed_owners, normalized_dir_key
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import CONTINUABLE_JOB_STATUSES
-from mufinder.services.stopping_sites import reconcile_after_relaxation_change
 from mufinder.workflow import StructureBridgeError, render_job
 from mufinder.workflow.types import JobSpec
 
@@ -940,8 +940,9 @@ class RelaxationController(LabelledRowController):
         if not self.update_row_parameters(key, parameter_values, added_advanced):
             return None
         self._context.project_service.prepare_job_continuation(job)
-        # A continued muon relaxation is no longer a relaxed source until it completes again.
-        reconcile_after_relaxation_change(document, [job])
+        # A continued muon relaxation leaves any analysis holding it (clearing
+        # applied groupings and summary pins) and reconciles stopping sites.
+        release_and_reconcile_relaxations(document, [job])
         if not self.materialize([key]):
             return None
         self._context.project_service.record_job_continuation(

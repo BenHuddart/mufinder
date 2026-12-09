@@ -21,9 +21,13 @@ Comparison tables                ``ComparisonTable.dft_structure_ids`` and
                                  ``experimental_structure_id``
 Energy-barrier path sources      ``ui_state["energy_barriers_form"]``,
                                  ``generated_sources`` entries
-Relaxation-analysis workspaces   ``ProjectDocument.analysis_workspaces``,
-                                 ``job_ids``
 ===============================  =========================================
+
+Relaxation-analysis workspaces do not block removal: removing an imported
+relaxation takes it out of every workspace holding it via
+:func:`~mufinder.services.analysis_workspaces.release_removed_relaxations`,
+clearing any applied grouping and unpinning any Muon Sites summary pin taken
+from that workspace.
 
 The muon-relaxation definition that *owns* the imported rows is deliberately not
 treated as a referrer: it is the thing being removed from, not a dependant.
@@ -43,7 +47,8 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.text import plain_error, plural
 from mufinder.persistence.codec import uuid_or_none
-from mufinder.services.analysis_workspaces import analysis_workspaces
+from mufinder.services.analysis_workspaces import release_removed_relaxations
+from mufinder.services.stopping_sites import reconcile_stopping_sites
 from mufinder.services.job_paths import (
     job_directory_label,
     job_directory_misplaced,
@@ -363,16 +368,7 @@ def find_references(document: Any, targets: Sequence[ImportedRelaxationRef]) -> 
                         f"energy-barrier path '{entry.get('label', entry.get('key', 'path'))}'"
                     )
 
-    for workspace in analysis_workspaces(document):
-        raw_jobs = workspace.get("job_ids")
-        if not isinstance(raw_jobs, list):
-            continue
-        if {uuid_or_none(value) for value in raw_jobs}.intersection(job_ids):
-            references.append(
-                f"relaxation analysis workspace '{workspace.get('name', 'workspace')}'"
-            )
-
-    # Stable, de-duplicated: the same workspace can reference several targets.
+    # Stable, de-duplicated: one referrer can reference several targets.
     return list(dict.fromkeys(references))
 
 
@@ -599,6 +595,11 @@ def remove_imported_relaxations(
         removed += 1
         removed_labels.append(ref.label)
         removed_job_ids.add(ref.job_id)
+
+    if removed_job_ids:
+        released = release_removed_relaxations(document, removed_job_ids)
+        if not any(item.removed_job_ids for item in released):
+            reconcile_stopping_sites(document)
 
     deleted: list[Path] = []
     undeleted: list[Path] = []

@@ -772,8 +772,8 @@ def test_muon_controller_continue_job_returns_to_defined_and_rewrites_directory(
     reconciled: list[list] = []
     monkeypatch.setattr(
         relaxation_module,
-        "reconcile_after_relaxation_change",
-        lambda _document, jobs: reconciled.append(list(jobs)),
+        "release_and_reconcile_relaxations",
+        lambda _document, jobs: reconciled.append(list(jobs)) or (),
     )
 
     service = ProjectService()
@@ -920,6 +920,94 @@ def test_muon_controller_continue_job_returns_none_when_materialize_fails(
     assert job.remote_directory == "/scratch/user/site1"
     assert param_path.read_text(encoding="utf-8") == original_rendered
     assert not any(record.action == "job_continuation" for record in document.provenance)
+
+
+def test_muon_controller_continue_job_clears_grouped_analysis_and_unpins(tmp_path: Path) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.models import CalculationDefinition, CalculationRun, Result, Structure
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        pin_analysis_workspace,
+        set_analysis_workspaces,
+    )
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from mufinder.services.stopping_sites import STALE_RELAXATION_REASON, stopping_sites
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+    service = ProjectService()
+    document, _definition, job, deps, view, output_root = _muon_parameter_edit_fixture(
+        service, tmp_path
+    )
+    persists: list[dict] = []
+    controller = _muon_edit_controller(service, document, deps, view, output_root, persists)
+    controller.materialize(["positivemuon:Site 1"])
+
+    host = document.structures[document.project.host_structure_id]
+    relaxed = Structure(
+        label="Relaxed Site 1",
+        origin="muon_relaxation",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, [0.25, 0.25, 0.25]],
+        parent_structure_id=host.id,
+        properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+    )
+    document.structures[relaxed.id] = relaxed
+    run = CalculationRun(
+        job_id=job.id, run_index=1, status=JobStatus.COMPLETED, convergence_achieved=True
+    )
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=job.calc_type,
+        derived_structure_ids=[relaxed.id],
+        data={"total_energy": -100.0},
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    site = next(iter(document.sites.values()))
+    site.status = "relaxed"
+    site.relaxation_run_id = run.id
+    site.relaxed_fractional_position = [0.25, 0.25, 0.25]
+    job.status = JobStatus.COMPLETED
+    workspace = clustered_workspace(
+        host,
+        [ClusterSpec(1, job.id, (0.25, 0.25, 0.25), 0.0, "8c")],
+    )
+    workspace["clustering"]["tolerance_scan"] = [{"tolerance": 0.5, "clusters": 1}]
+    set_analysis_workspaces(document, [workspace])
+    pin_analysis_workspace(document, workspace["id"])
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(document)
+    record = next(item for item in stopping_sites(document) if item.representative_job_id == job.id)
+    assert record.pinned
+    assert record.source_key
+    document.calculations[uuid4()] = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "sources": [{"key": record.source_key, "label": "Site 1"}],
+                "selected_sources": [record.source_key],
+            }
+        },
+    )
+
+    continued = controller.continue_job("positivemuon:Site 1", {"geom_max_iter": 400})
+
+    assert continued is job
+    assert job.status == JobStatus.DEFINED
+    updated = find_analysis_workspace(document, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    assert not has_applied_grouping(updated["clustering"])
+    assert updated["clustering"]["tolerance_scan"] == []
+    assert muon_sites_summary_snapshots(document) == {}
+    kept = document.stopping_sites[record.id]
+    assert kept.stale_reason == STALE_RELAXATION_REASON
+    assert not kept.pinned
+    assert not any(item.pinned for item in document.stopping_sites.values())
 
 
 def test_muon_controller_submit_cluster_reaches_cluster_backend(tmp_path: Path) -> None:

@@ -792,3 +792,28 @@ def test_diff_tracks_spin_polarized_true_to_unspecified_and_reset(qapp) -> None:
         assert dialog._diff_no_changes_label.isHidden() is False
     finally:
         dialog.close()
+
+
+def test_analysis_note_shows_warning_above_parameter_changes_and_omits_when_empty(qapp) -> None:
+    note = (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    )
+    plain = _make_dialog()
+    warned = _make_dialog(analysis_note=note)
+    try:
+        assert plain._analysis_note_label is None
+        assert warned._analysis_note_label is not None
+        assert warned._analysis_note_label.text() == note
+        assert warned._analysis_note_label.accessibleName() == "Affected analysis warning"
+        assert warned._analysis_note_label.objectName() == "warningText"
+
+        root = warned.layout()
+        assert root is not None
+        note_idx = root.indexOf(warned._analysis_note_label)
+        diff_idx = root.indexOf(warned._diff_group)
+        summary_idx = root.indexOf(warned._summary_label)
+        assert summary_idx < note_idx < diff_idx
+    finally:
+        plain.close()
+        warned.close()

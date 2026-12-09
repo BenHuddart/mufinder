@@ -1489,6 +1489,90 @@ def test_an_imported_job_is_never_reset(tmp_path: Path) -> None:
     assert (folders["a"] / "a.castep").is_file()
 
 
+@pytest.mark.parametrize("mode", ["reset_completed", "reset_ended", "continue_ended"])
+def test_restarting_or_continuing_a_member_relaxation_clears_grouping_and_unpins(
+    tmp_path: Path, mode: str
+) -> None:
+    from types import SimpleNamespace
+
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.models import CalculationDefinition, Structure
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        pin_analysis_workspace,
+    )
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from mufinder.services.stopping_sites import (
+        STALE_RELAXATION_REASON,
+        stopping_sites,
+    )
+    from mufinder.workflow.hyperfine import HYPERFINE_SET_CALC_TYPE
+    from tests.support.muon_sites import (
+        relaxation_job_id,
+        two_site_project,
+    )
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "project", "RestartMember")
+    host = Structure(
+        label="Host",
+        origin="imported",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    low_a, low_b, high, workspace = two_site_project(document, host)
+    pin_analysis_workspace(document, workspace["id"])
+    high_job = document.jobs[relaxation_job_id(document, high)]
+    high_record = next(
+        record for record in stopping_sites(document) if record.representative_job_id == high_job.id
+    )
+    document.calculations[uuid4()] = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "sources": [{"key": high_record.source_key, "label": "High site"}],
+                "selected_sources": [high_record.source_key],
+            }
+        },
+    )
+
+    controller = JobExecutionController(
+        document_getter=lambda: document,
+        project_service=service,
+        local_runner=SimpleNamespace(),
+        cluster_runner=SimpleNamespace(),
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+    if mode == "reset_completed":
+        changed = controller.reset_completed_jobs([high_job])
+    elif mode == "reset_ended":
+        set_job_state(high_job, "failed")
+        changed = controller.reset_ended_jobs([high_job])
+    else:
+        set_job_state(high_job, "failed")
+        changed = controller.continue_ended_jobs([high_job])
+
+    assert changed == (high_job.id,)
+    assert high_job.status is JobStatus.DEFINED
+    updated = find_analysis_workspace(document, workspace["id"])
+    assert updated is not None
+    assert str(high_job.id) not in updated["job_ids"]
+    assert not has_applied_grouping(updated["clustering"])
+    assert POSITIVE_MUON_CHARGE_STATE not in muon_sites_summary_snapshots(document)
+    kept = document.stopping_sites[high_record.id]
+    assert kept.stale_reason == STALE_RELAXATION_REASON
+    assert not kept.pinned
+    assert not any(record.pinned for record in document.stopping_sites.values())
+    assert updated["job_ids"] == [str(relaxation_job_id(document, low_a))]
+
+
 # --- Local jobs checked against the runner and their output folder -------------
 
 _COMPLETE_OUTPUT = Path(__file__).parents[1] / "fixtures" / "uep" / "Si2.castep"

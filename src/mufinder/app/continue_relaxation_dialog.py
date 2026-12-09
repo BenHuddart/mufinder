@@ -155,6 +155,8 @@ class ContinueRelaxationDialog(ParameterDialog):
       definition's structure (positions are not edited here);
     * a checkpoint-probe status line;
     * a submit summary (execution target + reused directory);
+    * an optional warning notice when continuing a muon relaxation clears a
+      grouped analysis workspace (and any Muon Sites summary pin);
     * a live ``Parameter changes`` table listing every keyword and block, in
       the ``.cell`` and the ``.param``, that continuing would add, change or
       remove, refreshed on every parameter edit. The ``.cell`` structure
@@ -197,6 +199,7 @@ class ContinueRelaxationDialog(ParameterDialog):
         checkpoint_probe: CheckpointProbeResult,
         execution_target: str,
         reused_directory: str,
+        analysis_note: str = "",
         parent: QWidget | None = None,
     ) -> None:
         # Task is always fixed by locked_values for these workflows; drop it
@@ -258,6 +261,13 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._summary_label.set_tooltip_text(reused_directory)
         style_hint_text(self._summary_label)
 
+        cleaned_analysis_note = str(analysis_note).strip()
+        self._analysis_note_label: QLabel | None = None
+        if cleaned_analysis_note:
+            self._analysis_note_label = self._make_wrapped_label(cleaned_analysis_note)
+            self._analysis_note_label.setAccessibleName("Affected analysis warning")
+            style_warning_text(self._analysis_note_label)
+
         self._diff_group = QGroupBox("Parameter changes", self)
         diff_layout = QVBoxLayout(self._diff_group)
         self._diff_table = TabStopTable(0, 4, self._diff_group)
@@ -286,8 +296,13 @@ class ContinueRelaxationDialog(ParameterDialog):
 
         insert_index = root.count() - 1
         root.insertWidget(insert_index, self._checkpoint_label)
-        root.insertWidget(insert_index + 1, self._summary_label)
-        root.insertWidget(insert_index + 2, self._diff_group)
+        insert_index += 1
+        root.insertWidget(insert_index, self._summary_label)
+        insert_index += 1
+        if self._analysis_note_label is not None:
+            root.insertWidget(insert_index, self._analysis_note_label)
+            insert_index += 1
+        root.insertWidget(insert_index, self._diff_group)
 
         self._refresh_diff()
 

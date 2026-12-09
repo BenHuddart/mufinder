@@ -151,12 +151,15 @@ STALE_ANALYSIS_DELETED_REASON = "Its analysis was deleted."
 #: relaxation remains; a relaxation gone or started again reads
 #: :data:`STALE_RELAXATION_REASON` instead.
 STALE_GROUPING_CLEARED_REASON = "Its analysis's grouping was cleared."
-#: Why a kept record is stale once its analysis was regrouped without it.
+#: Why a kept record is stale once its analysis was regrouped without it while its
+#: relaxation remains; a relaxation gone or started again reads
+#: :data:`STALE_RELAXATION_REASON` instead.
 STALE_REGROUPED_REASON = "Its analysis was regrouped without it."
 #: Why a kept single-relaxation record is stale once its relaxation joined a grouping.
 STALE_GROUPED_REASON = "Its relaxation was grouped in an analysis."
-#: Why a kept record is stale once its relaxation is no longer eligible: a single
-#: relaxation's, or a cluster's representative once its grouping was cleared.
+#: Why a kept record is stale once its relaxation is gone or no longer completed:
+#: a single relaxation's, or a cluster's representative even after its analysis
+#: has been cleared or regrouped.
 STALE_RELAXATION_REASON = "Its relaxation was started again or removed."
 #: Why a kept UEP record is stale once its UEP search or source job is gone.
 STALE_UEP_SEARCH_REMOVED_REASON = "Its UEP search was removed."
@@ -1900,15 +1903,16 @@ def _orphan_reason(
     )
     if workspace is None:
         return STALE_ANALYSIS_DELETED_REASON
+    # A relaxation gone or no longer completed says so, even after its analysis
+    # has been cleared or regrouped without it.
+    job = (
+        document.jobs.get(record.representative_job_id)
+        if record.representative_job_id is not None
+        else None
+    )
+    if job is None or job.status != JobStatus.COMPLETED:
+        return STALE_RELAXATION_REASON
     if _workspace_result(workspace) is None:
-        # A relaxation gone or started again says so, however the grouping came to be cleared.
-        job = (
-            document.jobs.get(record.representative_job_id)
-            if record.representative_job_id is not None
-            else None
-        )
-        if job is None or job.status != JobStatus.COMPLETED:
-            return STALE_RELAXATION_REASON
         return STALE_GROUPING_CLEARED_REASON
     return STALE_REGROUPED_REASON
 

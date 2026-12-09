@@ -31,6 +31,7 @@ from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Structure
 from mufinder.domain.text import KeptFolder, folder_outcome_status, plain_error, plural
+from mufinder.services.analysis_workspaces import relaxation_removal_note
 from mufinder.services.definition_mappings import ensure_job_mapping
 from mufinder.services.job_file_cleanup import KEPT_AS_NOT_ITS_OWN
 from mufinder.services.job_paths import job_directory_label
@@ -123,8 +124,9 @@ class ImportedRelaxationsDeps:
     the status bar. ``active_muon_relaxation_definition`` is the definition the
     imported rows join. ``refresh_muon_relaxation_rows``,
     ``refresh_jobs_table`` and ``refresh_muon_sites_summary`` bring the pages
-    in step after an import or a removal. ``show_kept_folders`` says why
-    folders stayed after a removal.
+    (including the Muon Sites summary and pinned-site consumers) in step after
+    an import or a removal. ``show_kept_folders`` says why folders stayed after
+    a removal.
     """
 
     dialog_parent: Callable[[], QWidget]
@@ -675,13 +677,17 @@ class ImportedRelaxationsController:
         orphaned = self._in_row_order(
             [ref for ref in plan.targets if ref.job_id in plan.orphaned_job_ids]
         )
+        analysis_note = relaxation_removal_note(document, [ref.job_id for ref in plan.targets])
+        detail = "MuFinder did not run these calculations and cannot recreate them."
+        if analysis_note:
+            detail = f"{detail}\n\n{analysis_note}"
         if not workflow_table_utils.confirm_destructive(
             parent,
             "Remove imported relaxations?",
             self._removal_question(plan)
             + self._orphaned_text([ref.label for ref in orphaned])
             + self._left_in_batch_text(left),
-            "MuFinder did not run these calculations and cannot recreate them.",
+            detail,
             accept_label=(f"Remove {plural(len(plan.targets), 'relaxation', 'relaxations')}"),
             detailed_text=self._names_in_details(orphaned, left),
         ):
