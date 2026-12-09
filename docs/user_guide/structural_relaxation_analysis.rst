@@ -468,7 +468,7 @@ listed sites, the selected one ringed. Below it the facts panel gives:
 - ``Notes``: your own notes on the site, saved as you type.
 
 To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1`` or ``4c · UEP site 1``).
-Names and notes are kept with the project and survive regrouping of both relaxation analyses and UEP batch searches.
+Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches.
 
 A site whose representative relaxation was started again, reset or removed is
 **stale**: its row is greyed, ``Members`` reads ``—`` because its cluster is

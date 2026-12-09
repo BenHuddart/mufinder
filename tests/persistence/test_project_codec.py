@@ -444,6 +444,17 @@ def test_a_generation_run_with_malformed_moves_and_site_ids_still_loads() -> Non
 def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fields() -> None:
     host_id = uuid4()
     job_id = uuid4()
+    site_id = uuid4()
+    notes_only_id = uuid4()
+    annotation = {
+        "site_id": str(site_id),
+        "name": "Interstitial A",
+        "name_is_custom": True,
+        "notes": "Near O",
+        "representative_job_id": str(job_id),
+        "member_job_ids": [str(job_id)],
+        "fractional_position": [0.25, 0.25, 0.25],
+    }
     workspace = RelaxationAnalysisWorkspace(
         name="Positive muon analysis",
         charge_state="positive_muon",
@@ -451,10 +462,33 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
         job_ids=[job_id],
         clustering={"method": "connected", "result": {"clusters": []}},
         position=2,
+        preserved_site_annotations=[annotation],
     )
 
     assert project_codec.analysis_workspace_from_dict(to_jsonable(workspace)) == workspace
     assert project_codec.ENTITY_DECODERS["analysis_workspaces"](to_jsonable(workspace)) == workspace
+
+    # Existing 8-argument positional construction keeps created_at at position 8.
+    created = datetime(2026, 2, 1, tzinfo=UTC)
+    positional = RelaxationAnalysisWorkspace(
+        workspace.id,
+        "Positional",
+        "positive_muon",
+        host_id,
+        [job_id],
+        {},
+        1,
+        created,
+    )
+    assert positional.created_at == created
+    assert positional.preserved_site_annotations == []
+
+    # Older schema-11 workspaces without preserved_site_annotations decode cleanly as [].
+    legacy_payload = to_jsonable(workspace)
+    legacy_payload.pop("preserved_site_annotations")
+    assert (
+        project_codec.analysis_workspace_from_dict(legacy_payload).preserved_site_annotations == []
+    )
 
     sparse = project_codec.analysis_workspace_from_dict(
         {
@@ -464,6 +498,7 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
             "job_ids": [str(job_id), "bad", None],
             "clustering": "not a dict",
             "position": "not an int",
+            "preserved_site_annotations": "not a list",
             "created_at": "not a date",
         }
     )
@@ -473,6 +508,69 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
     assert sparse.job_ids == [job_id]
     assert sparse.clustering == {}
     assert sparse.position == 0
+    assert sparse.preserved_site_annotations == []
+
+    # Malformed entries in preserved_site_annotations are skipped; valid ones are normalized.
+    mixed = project_codec.analysis_workspace_from_dict(
+        {
+            "id": str(uuid4()),
+            "preserved_site_annotations": [
+                "not a dict",
+                {
+                    "site_id": "bad-uuid",
+                    "name": "A",
+                    "name_is_custom": True,
+                    "fractional_position": [0.0, 0.0, 0.0],
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "name": "NaN pos",
+                    "name_is_custom": True,
+                    "fractional_position": [float("nan"), 0.0, 0.0],
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "name": "Overflow pos",
+                    "name_is_custom": True,
+                    "fractional_position": [10**400, 0.0, 0.0],
+                },
+                {
+                    "site_id": str(uuid4()),
+                    "name": "   ",
+                    "name_is_custom": True,
+                    "notes": "   ",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                },
+                {
+                    "site_id": str(notes_only_id),
+                    "name": "Ignored default",
+                    "name_is_custom": False,
+                    "notes": "Keep note",
+                    "representative_job_id": str(job_id),
+                    "member_job_ids": [],
+                    "fractional_position": [0.1, 0.2, 0.3],
+                },
+                {
+                    "site_id": str(notes_only_id),
+                    "name": "Duplicate",
+                    "name_is_custom": True,
+                    "notes": "Should be ignored",
+                    "fractional_position": [0.5, 0.5, 0.5],
+                },
+            ],
+        }
+    )
+    assert mixed.preserved_site_annotations == [
+        {
+            "site_id": str(notes_only_id),
+            "name": "",
+            "name_is_custom": False,
+            "notes": "Keep note",
+            "representative_job_id": str(job_id),
+            "member_job_ids": [str(job_id)],
+            "fractional_position": [0.1, 0.2, 0.3],
+        }
+    ]
 
 
 def test_project_from_dict_decodes_muon_sites_summary_and_ignores_malformed_entries() -> None:

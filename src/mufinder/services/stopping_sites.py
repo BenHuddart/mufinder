@@ -17,7 +17,13 @@ pin is stored or removed, and when a muon relaxation completes, is reset or is
 removed. A record follows its cluster across regrouping: it is matched first by
 its representative relaxation job, then by the nearest-image distance of its
 position within the grouping's tolerance, so its id, its custom name and its
-notes survive. A record nothing matches is removed, unless a downstream row
+notes survive. When an analysis's grouping is cleared, custom-annotated cluster
+records that are pruned are remembered on the workspace
+(``RelaxationAnalysisWorkspace.preserved_site_annotations``) while at least one
+member relaxation remains in the workspace and eligible, so re-applying a
+grouping restores their custom names, notes and ids by the same matching rule
+without leaving dormant entries in ``document.stopping_sites``. A record
+nothing matches is removed, unless a downstream row
 uses its ``source_key`` (:func:`site_usage`) and no live record carries that
 key; it then stays, marked stale with the reason. A record that follows its
 cluster to a new representative takes that representative's key; a row that
@@ -37,7 +43,7 @@ from enum import StrEnum
 import logging
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID, uuid4
 
 import numpy as np
@@ -70,7 +76,10 @@ from mufinder.persistence.codec import (
     uuid_or_none,
 )
 from mufinder.persistence.migrations import SUMMARY_PIN_KEYS
-from mufinder.persistence.project_codec import stopping_site_from_dict
+from mufinder.persistence.project_codec import (
+    decode_preserved_site_annotations,
+    stopping_site_from_dict,
+)
 from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
 from mufinder.science.relaxation_analysis import RelaxationClusterSummary, RelaxedMuonSite
 from mufinder.science.spglib_compat import (
@@ -181,6 +190,16 @@ _ORPHAN_REASONS = frozenset(
         STALE_UEP_SITE_REMOVED_REASON,
     }
 )
+
+#: Orphan stale reasons for records already superseded by a regrouping or deleted analysis.
+_SUPERSEDED_STALE_REASONS = frozenset(
+    {
+        STALE_REGROUPED_REASON,
+        STALE_ANALYSIS_DELETED_REASON,
+    }
+)
+#: Marker stored in a kept cluster record's ``grouping`` once its workspace was regrouped or deleted.
+_GROUPING_SUPERSEDED_KEY = "superseded"
 
 #: Position-matching tolerance, in ångström, when a grouping records none or an invalid one.
 _DEFAULT_MATCH_TOLERANCE_ANG = 0.25
@@ -1203,57 +1222,251 @@ def _position_spread(
 
 def _match_records(
     previous: Sequence[StoppingSite],
+    preserved: Sequence[Mapping[str, Any]],
     clusters: Sequence[Mapping[str, object]],
     lattice: np.ndarray | None,
     tolerance: float,
-) -> dict[int, StoppingSite]:
-    """Pair each ranked cluster with a previous record of its workspace.
+) -> tuple[dict[int, StoppingSite], dict[int, Mapping[str, Any]]]:
+    """Pair each ranked cluster with a previous record or remembered annotation of its workspace.
 
-    By representative relaxation job first; then the remaining pairs nearest
-    first, within ``tolerance`` (nearest-image distance in ångström), each
-    record and cluster used once. A record of a current cluster is always
-    preferred to one kept only because a downstream row uses it.
+    Stage 1 matches by exact representative relaxation job across both sources:
+    live previous records first, then kept orphan records, then remembered
+    workspace annotations. Stage 2 matches remaining clusters by nearest-image
+    distance within ``tolerance`` (in ångström), preferring live previous
+    records first and then the closest remaining kept orphan or remembered
+    annotation, with each cluster and candidate used at most once.
     """
 
     def orphan(record: StoppingSite) -> bool:
         return record.stale_reason in _ORPHAN_REASONS
 
-    matched: dict[int, StoppingSite] = {}
-    used: set[UUID] = set()
+    matched_records: dict[int, StoppingSite] = {}
+    matched_preserved: dict[int, Mapping[str, Any]] = {}
+    used_record_ids: set[UUID] = set()
+    used_preserved_indices: set[int] = set()
+
     # Orphans first, so a current record with the same job replaces them.
-    by_job = {
+    by_job_record = {
         record.representative_job_id: record
         for record in sorted(previous, key=lambda item: not orphan(item))
         if record.representative_job_id is not None
     }
+    by_job_preserved: dict[UUID, int] = {}
+    for entry_index, entry in enumerate(preserved):
+        rep_id = uuid_or_none(entry.get("representative_job_id"))
+        if rep_id is not None:
+            by_job_preserved.setdefault(rep_id, entry_index)
+
     for index, cluster in enumerate(clusters):
-        record = by_job.get(uuid_or_none(cluster.get("representative_job_id")))
-        if record is not None and record.id not in used:
-            matched[index] = record
-            used.add(record.id)
-    if lattice is None:
-        return matched
-    pairs: list[tuple[float, int, int]] = []
-    for index, cluster in enumerate(clusters):
-        if index in matched:
+        rep_id = uuid_or_none(cluster.get("representative_job_id"))
+        if rep_id is None:
             continue
+        record = by_job_record.get(rep_id)
+        if record is not None and record.id not in used_record_ids:
+            matched_records[index] = record
+            used_record_ids.add(record.id)
+            continue
+        entry_index = by_job_preserved.get(rep_id)
+        if entry_index is not None and entry_index not in used_preserved_indices:
+            matched_preserved[index] = preserved[entry_index]
+            used_preserved_indices.add(entry_index)
+
+    if lattice is None:
+        return matched_records, matched_preserved
+
+    # Tuple layout: (is_not_live, distance, source_rank, cluster_index, candidate_index).
+    # source_rank: 0 = previous StoppingSite, 1 = preserved annotation.
+    pairs: list[tuple[int, float, int, int, int]] = []
+    for index, cluster in enumerate(clusters):
+        if index in matched_records or index in matched_preserved:
+            continue
+        cluster_pos = cluster["fractional_position"]
         for record_index, record in enumerate(previous):
-            if record.id in used:
+            if record.id in used_record_ids:
                 continue
             distance = nearest_image_distance(
                 record.fractional_position,
-                cluster["fractional_position"],  # type: ignore[arg-type]
+                cluster_pos,  # type: ignore[arg-type]
                 lattice,
             )
             if distance <= tolerance:
-                pairs.append((orphan(record), distance, index, record_index))
-    for _orphan, _distance, index, record_index in sorted(pairs):
-        record = previous[record_index]
-        if index in matched or record.id in used:
+                pairs.append((1 if orphan(record) else 0, distance, 0, index, record_index))
+        for entry_index, entry in enumerate(preserved):
+            if entry_index in used_preserved_indices:
+                continue
+            position = float_triplet_or_none(entry.get("fractional_position"))
+            if position is None or not all(math.isfinite(value) for value in position):
+                continue
+            distance = nearest_image_distance(
+                position,
+                cluster_pos,  # type: ignore[arg-type]
+                lattice,
+            )
+            if distance <= tolerance:
+                pairs.append((1, distance, 1, index, entry_index))
+
+    for _not_live, _distance, source_rank, index, candidate_index in sorted(pairs):
+        if index in matched_records or index in matched_preserved:
             continue
-        matched[index] = record
-        used.add(record.id)
-    return matched
+        if source_rank == 0:
+            record = previous[candidate_index]
+            if record.id in used_record_ids:
+                continue
+            matched_records[index] = record
+            used_record_ids.add(record.id)
+        else:
+            if candidate_index in used_preserved_indices:
+                continue
+            matched_preserved[index] = preserved[candidate_index]
+            used_preserved_indices.add(candidate_index)
+    return matched_records, matched_preserved
+
+
+def _has_custom_annotation(record: StoppingSite) -> bool:
+    """Return whether ``record`` carries a user-entered custom name or note."""
+
+    return (record.name_is_custom and bool(record.name.strip())) or bool(record.notes.strip())
+
+
+def _preserved_annotation_from_record(record: StoppingSite) -> dict[str, Any] | None:
+    """Serialize a custom-annotated cluster record for workspace-scoped preservation."""
+
+    if not _has_custom_annotation(record):
+        return None
+    position = float_triplet_or_none(record.fractional_position)
+    if position is None or not all(math.isfinite(value) for value in position):
+        return None
+    name_is_custom = record.name_is_custom and bool(record.name.strip())
+    member_ids: list[str] = []
+    seen: set[UUID] = set()
+    for job_id in record.member_job_ids:
+        if job_id not in seen:
+            seen.add(job_id)
+            member_ids.append(str(job_id))
+    if not member_ids and record.representative_job_id is not None:
+        member_ids.append(str(record.representative_job_id))
+    return {
+        "site_id": str(record.id),
+        "name": record.name.strip() if name_is_custom else "",
+        "name_is_custom": name_is_custom,
+        "notes": record.notes if record.notes.strip() else "",
+        "representative_job_id": (
+            str(record.representative_job_id) if record.representative_job_id is not None else None
+        ),
+        "member_job_ids": member_ids,
+        "fractional_position": [float(value) for value in position],
+    }
+
+
+def _preserved_entry_member_ids(entry: Mapping[str, object]) -> set[UUID]:
+    raw_members = entry.get("member_job_ids")
+    members = (
+        {job_id for job_id in map(uuid_or_none, raw_members) if job_id is not None}
+        if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes))
+        else set()
+    )
+    if not members:
+        rep_id = uuid_or_none(entry.get("representative_job_id"))
+        if rep_id is not None:
+            members.add(rep_id)
+    return members
+
+
+def _surviving_workspace_jobs(
+    workspace: RelaxationAnalysisWorkspace, context: _Context
+) -> set[UUID]:
+    eligible_jobs = set(context.completed_by_job) | set(context.candidates_by_job)
+    return {job_id for job_id in workspace.job_ids if job_id in eligible_jobs}
+
+
+def _eligible_preserved_annotations(
+    workspace: RelaxationAnalysisWorkspace, context: _Context
+) -> list[dict[str, Any]]:
+    """Return normalized remembered annotations whose members still survive in ``workspace``."""
+
+    surviving_workspace_jobs = _surviving_workspace_jobs(workspace, context)
+    if not surviving_workspace_jobs:
+        return []
+    return [
+        entry
+        for entry in decode_preserved_site_annotations(workspace.preserved_site_annotations)
+        if _preserved_entry_member_ids(entry) & surviving_workspace_jobs
+    ]
+
+
+def _compute_preserved_annotations(
+    workspace: RelaxationAnalysisWorkspace,
+    pruned_records: Sequence[StoppingSite],
+    workspace_active_site_ids: Collection[UUID],
+    context: _Context,
+) -> list[dict[str, Any]]:
+    """Compute the canonical remembered custom annotations for an ungrouped workspace."""
+
+    surviving_workspace_jobs = _surviving_workspace_jobs(workspace, context)
+    workspace_charge = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
+    workspace_active = set(workspace_active_site_ids)
+    by_id: dict[str, dict[str, Any]] = {}
+
+    def _consider(entry: dict[str, Any]) -> None:
+        site_id = uuid_or_none(entry.get("site_id"))
+        if site_id is None or site_id in workspace_active:
+            return
+        site_id_text = str(site_id)
+        if site_id_text in by_id:
+            return
+        if not (_preserved_entry_member_ids(entry) & surviving_workspace_jobs):
+            return
+        by_id[site_id_text] = entry
+
+    ordered_pruned = sorted(
+        pruned_records, key=lambda record: record.stale_reason in _ORPHAN_REASONS
+    )
+    live_rep_jobs = {
+        record.representative_job_id
+        for record in ordered_pruned
+        if record.stale_reason not in _ORPHAN_REASONS
+        and record.representative_job_id is not None
+        and record.host_structure_id == workspace.host_structure_id
+        and (canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE)
+        == workspace_charge
+    }
+    for record in ordered_pruned:
+        if record.id in workspace_active:
+            continue
+        if (
+            record.stale_reason in _SUPERSEDED_STALE_REASONS
+            or record.grouping.get(_GROUPING_SUPERSEDED_KEY) is True
+        ):
+            continue
+        if record.stale_reason in _ORPHAN_REASONS and record.representative_job_id in live_rep_jobs:
+            continue
+        if record.host_structure_id != workspace.host_structure_id:
+            continue
+        record_charge = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        if record_charge != workspace_charge:
+            continue
+        entry = _preserved_annotation_from_record(record)
+        if entry is not None:
+            _consider(entry)
+    for entry in decode_preserved_site_annotations(workspace.preserved_site_annotations):
+        _consider(entry)
+
+    return [by_id[site_id] for site_id in sorted(by_id)]
+
+
+def _update_preserved_annotations(
+    workspace: RelaxationAnalysisWorkspace,
+    pruned_records: Sequence[StoppingSite],
+    workspace_active_site_ids: Collection[UUID],
+    context: _Context,
+) -> None:
+    """Capture pruned custom cluster annotations on an ungrouped workspace and prune stale entries."""
+
+    updated = _compute_preserved_annotations(
+        workspace, pruned_records, workspace_active_site_ids, context
+    )
+    if workspace.preserved_site_annotations != updated:
+        workspace.preserved_site_annotations = updated
 
 
 def _set(record: StoppingSite, **values: object) -> None:
@@ -1267,6 +1480,8 @@ def _cluster_records(
     result: Mapping[str, object],
     previous: Sequence[StoppingSite],
     context: _Context,
+    *,
+    reserved_ids: set[UUID],
 ) -> tuple[list[StoppingSite], set[UUID]]:
     """Return the records of ``workspace``'s clusters and its ungrouped relaxation jobs."""
 
@@ -1282,12 +1497,45 @@ def _cluster_records(
     grouping = relaxed_site_grouping(workspace.clustering, host)
     multiplicities = _wyckoff_multiplicities(result)
     members, ungrouped = _member_job_ids(workspace, result, context)
-    matched = _match_records(previous, ranked, lattice, _match_tolerance_ang(workspace.clustering))
+    tolerance = _match_tolerance_ang(workspace.clustering)
+    eligible_preserved = (
+        _eligible_preserved_annotations(workspace, context)
+        if workspace.preserved_site_annotations
+        else []
+    )
+    matched, preserved_matched = _match_records(
+        previous, eligible_preserved, ranked, lattice, tolerance
+    )
     charge_state = canonical_charge_state(workspace.charge_state) or POSITIVE_MUON_CHARGE_STATE
     records: list[StoppingSite] = []
     for index, site in enumerate(ranked):
         rank = index + 1
-        record = matched.get(index) or StoppingSite(id=uuid4(), created_at=utc_now())
+        existing_match = matched.get(index)
+        if existing_match is not None:
+            record = existing_match
+            reserved_ids.add(record.id)
+        elif (preserved := preserved_matched.get(index)) is not None:
+            entry_site_id = uuid_or_none(preserved.get("site_id"))
+            record_id = (
+                entry_site_id
+                if entry_site_id is not None and entry_site_id not in reserved_ids
+                else uuid4()
+            )
+            reserved_ids.add(record_id)
+            raw_name = str(preserved.get("name", "")).strip()
+            name_is_custom = preserved.get("name_is_custom") is True and bool(raw_name)
+            raw_notes = preserved.get("notes")
+            notes = raw_notes if isinstance(raw_notes, str) else ""
+            record = StoppingSite(
+                id=record_id,
+                name=raw_name if name_is_custom else "",
+                name_is_custom=name_is_custom,
+                notes=notes,
+                created_at=utc_now(),
+            )
+        else:
+            record = StoppingSite(id=uuid4(), created_at=utc_now())
+            reserved_ids.add(record.id)
         cluster_index = int(site["cluster_index"])  # type: ignore[call-overload]
         wyckoff_label = str(site.get("wyckoff_label", ""))
         job_id = uuid_or_none(site.get("representative_job_id"))
@@ -1968,8 +2216,11 @@ def reconcile_stopping_sites(
 
     Builds one record per cluster of every grouped workspace and one per
     eligible relaxed site that no grouped workspace includes, matching
-    existing records so ids, custom names and notes survive; refreshes default
-    names; keeps an unmatched record only while a downstream row uses it and
+    existing records and any workspace-remembered custom annotations from a
+    cleared grouping so ids, custom names and notes survive; refreshes default
+    names; remembers pruned custom-annotated cluster records on ungrouped
+    workspaces while at least one member relaxation remains eligible in the
+    workspace; keeps an unmatched record only while a downstream row uses it and
     no live record carries its key, marked stale; drops a summary pin whose
     analysis is gone or holds no grouping and refreshes each pin's grouping;
     and sets ``pinned`` on the records of each pinned analysis. Returns the
@@ -1994,18 +2245,25 @@ def reconcile_stopping_sites(
         elif record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
             previous_uep.append(record)
 
+    ordered_workspaces = sorted(
+        document.analysis_workspaces.values(),
+        key=lambda item: (item.position, item.created_at, str(item.id)),
+    )
+    reserved_ids: set[UUID] = {record.id for record in existing}
     live: list[StoppingSite] = []
     grouped: dict[UUID, RelaxationAnalysisWorkspace] = {}
     grouped_job_ids: set[UUID] = set()
-    for workspace in sorted(
-        document.analysis_workspaces.values(),
-        key=lambda item: (item.position, item.created_at, str(item.id)),
-    ):
+    for workspace in ordered_workspaces:
         result = _workspace_result(workspace)
         if result is None:
             continue
         records, ungrouped = _cluster_records(
-            document, workspace, result, previous_by_workspace.get(workspace.id, []), context
+            document,
+            workspace,
+            result,
+            previous_by_workspace.get(workspace.id, []),
+            context,
+            reserved_ids=reserved_ids,
         )
         if records:
             grouped[workspace.id] = workspace
@@ -2045,6 +2303,18 @@ def reconcile_stopping_sites(
             record.created_at = utc_now()
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
+        if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+            workspace = (
+                document.analysis_workspaces.get(record.workspace_id)
+                if record.workspace_id is not None
+                else None
+            )
+            if (
+                workspace is None
+                or workspace.id in grouped
+                or _workspace_result(workspace) is not None
+            ):
+                record.grouping = {**record.grouping, _GROUPING_SUPERSEDED_KEY: True}
         if not record.name_is_custom:
             if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
                 record.name = default_cluster_site_name(record.wyckoff_label, record.rank)
@@ -2057,6 +2327,21 @@ def reconcile_stopping_sites(
     document.stopping_sites = {
         record.id: record for record in _sorted_records(document, live + kept)
     }
+    active_ids_by_workspace: dict[UUID, set[UUID]] = {}
+    for record in document.stopping_sites.values():
+        if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN and record.workspace_id is not None:
+            active_ids_by_workspace.setdefault(record.workspace_id, set()).add(record.id)
+    for workspace in ordered_workspaces:
+        if workspace.id in grouped:
+            if workspace.preserved_site_annotations:
+                workspace.preserved_site_annotations = []
+            continue
+        _update_preserved_annotations(
+            workspace,
+            previous_by_workspace.get(workspace.id, ()),
+            active_ids_by_workspace.get(workspace.id, ()),
+            context,
+        )
     pins = _settled_pins(document, grouped)
     if pins != muon_sites_summary_snapshots(document):
         document.project.muon_sites_summary = pins
@@ -2104,11 +2389,45 @@ def reconcile_after_magnetic_field_change(document: ProjectDocument | None) -> b
         return False
     try:
         used_ids = _usage_index(document).used_record_ids(all_records)
-        stale_to_drop = [record.id for record in orphans if record.id not in used_ids]
+        stale_to_drop = [record for record in orphans if record.id not in used_ids]
         if not stale_to_drop:
             return False
-        for record_id in stale_to_drop:
-            document.stopping_sites.pop(record_id, None)
+        drop_ids = {record.id for record in stale_to_drop}
+        dropped_by_workspace: dict[UUID, list[StoppingSite]] = {}
+        for record in stale_to_drop:
+            if (
+                record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+                and record.workspace_id is not None
+                and _has_custom_annotation(record)
+            ):
+                workspace = document.analysis_workspaces.get(record.workspace_id)
+                if workspace is not None and _workspace_result(workspace) is None:
+                    dropped_by_workspace.setdefault(workspace.id, []).append(record)
+        staged_updates: dict[UUID, list[dict[str, Any]]] = {}
+        if dropped_by_workspace:
+            context = _context(document)
+            remaining_by_workspace: dict[UUID, set[UUID]] = {}
+            for record in document.stopping_sites.values():
+                if (
+                    record.id not in drop_ids
+                    and record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+                    and record.workspace_id is not None
+                ):
+                    remaining_by_workspace.setdefault(record.workspace_id, set()).add(record.id)
+            for workspace_id, dropped in dropped_by_workspace.items():
+                workspace = document.analysis_workspaces[workspace_id]
+                staged_updates[workspace_id] = _compute_preserved_annotations(
+                    workspace,
+                    dropped,
+                    remaining_by_workspace.get(workspace_id, ()),
+                    context,
+                )
+        for record in stale_to_drop:
+            document.stopping_sites.pop(record.id, None)
+        for workspace_id, updated in staged_updates.items():
+            workspace = document.analysis_workspaces[workspace_id]
+            if workspace.preserved_site_annotations != updated:
+                workspace.preserved_site_annotations = updated
         return True
     except Exception:  # noqa: BLE001 - the form/workspace change stands; records catch up later.
         LOGGER.exception("Could not prune stale stopping sites after Magnetic Fields change")
@@ -2436,9 +2755,13 @@ def _row_facts(
         ],
     )
     if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+        has_grouping_info = any(key != _GROUPING_SUPERSEDED_KEY for key in record.grouping)
         origin = (
             ("Origin", f"{analysis_name}, cluster {record.cluster_index}"),
-            ("Grouped by", grouping_method_text(record.grouping) if record.grouping else "—"),
+            (
+                "Grouped by",
+                grouping_method_text(record.grouping) if has_grouping_info else "—",
+            ),
         )
     else:
         origin = (("Origin", "Single relaxation"),)
