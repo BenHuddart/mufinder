@@ -2593,6 +2593,13 @@ available as a pure science helper:
   ``density_steps_with_zero_baseline``, ``averaged_density_intervals`` and
   ``prepare_distribution_plot`` instead; persisted distribution data is
   unchanged.
+- ``MagneticPresetDialog`` (``mufinder.app.magnetic_component_dialogs``):
+  retired; crystal-axis directions, reciprocal-axis wavevectors in ``r.l.u.``
+  or ``Å⁻¹``, typed propagation vectors and basis-row selection live in the
+  unified ``MagneticComponentDialog``. ``mufinder.app`` is not in the API
+  reference, no persisted project data depends on the dialog class, and
+  ``mufinder.science.magnetic_structure.build_magnetic_preset_component``
+  remains available.
 
 UEP generated-site coordinate frame
 -----------------------------------

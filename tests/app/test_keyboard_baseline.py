@@ -560,9 +560,23 @@ def _cluster_submission(ctx):
 
 
 def _magnetic_component(ctx):
-    from tests.app.test_table_keyboard import _magnetic_component_dialog
+    from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
+    from tests.support.magnetic_fields import coo_structure
 
-    return _magnetic_component_dialog()
+    return MagneticComponentDialog(coo_structure())
+
+
+def _magnetic_component_conical(ctx):
+    from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import select_combo_data, two_row_helix_model
+
+    dialog = MagneticComponentDialog(feo_host_structure(), model=two_row_helix_model())
+    select_combo_data(dialog._kind_combo, "conical")
+    select_combo_data(dialog._direction_combo, MagneticComponentDialog._DIRECTION_CUSTOM)
+    select_combo_data(dialog._q_source_combo, MagneticComponentDialog._Q_SOURCE_COMBINATION)
+    dialog._q_coeff_inputs[0].setText("1")
+    return dialog
 
 
 def _atom_phase(ctx):
@@ -571,12 +585,10 @@ def _atom_phase(ctx):
     return _atom_phase_dialog()
 
 
-def _magnetic_preset(ctx):
-    from mufinder.app.magnetic_component_dialogs import MagneticPresetDialog
-    from mufinder.science.magnetic_structure import MagneticStructureModel
-    from tests.support.magnetic_field_sites import feo_host_structure
+def _q_basis(ctx):
+    from tests.app.test_table_keyboard import _q_basis_dialog
 
-    return MagneticPresetDialog(feo_host_structure(), model=MagneticStructureModel())
+    return _q_basis_dialog()
 
 
 def _demagnetizing(ctx):
@@ -727,6 +739,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "KPointSpacingDialog": _kpoint_spacing,
     "LocalSubmissionDialog": _local_submission,
     "MagneticComponentDialog": _magnetic_component,
+    "MagneticComponentDialog (conical)": _magnetic_component_conical,
     "MagneticFieldConfigureDialog": _magnetic_field_configure,
     "MagneticFieldConfigureDialog (multi-row)": lambda ctx: _magnetic_field_configure(
         ctx, multi=True
@@ -736,7 +749,6 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MagneticFieldResultsDialog (distribution)": lambda ctx: _magnetic_field_results(
         ctx, distribution=True
     ),
-    "MagneticPresetDialog": _magnetic_preset,
     "MagneticStructureBuilderDialog": _structure_builder,
     "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
@@ -751,6 +763,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
     "ProjectDefaultsDialog": _project_defaults,
+    "QBasisDialog": _q_basis,
     "QuantumAnalysisHelpDialog": _quantum_help,
     "QuantumCorrectionsConfigDialog": _quantum_corrections_config,
     "QuantumPhononAnalysisDialog": _quantum_analysis,

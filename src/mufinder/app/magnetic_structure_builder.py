@@ -33,13 +33,13 @@ from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.magnetic_component_dialogs import (
     MagneticComponentDialog,
     MagneticComponentTable,
-    MagneticPresetDialog,
     component_kind_label,
     component_moment_label,
     component_q_label,
+    configure_editable_q_basis_table,
     create_q_basis_table,
-    fill_q_basis_table,
     inline_group,
+    parse_q_vector_text,
     q_vector_text,
     selector_label,
 )
@@ -78,7 +78,6 @@ from mufinder.science.magnetic_structure import (
     moments_in_supercell,
     move_magnetic_components,
     q_basis_placeholder,
-    q_basis_slots,
     set_magnetic_components_enabled,
     set_q_basis_vector,
     snap_model_wavevectors,
@@ -156,11 +155,6 @@ class MagneticStructureBuilderPanel(QWidget):
         add_menu.setToolTipsVisible(True)
         self._add_component_action = add_menu.addAction("Single moment or modulation…")
         self._add_component_action.triggered.connect(self._add_component)
-        self._add_preset_action = add_menu.addAction("Helix, cycloid or SDW from a preset…")
-        self._add_preset_action.setToolTip(
-            "Build a helix, conical, cycloid or spin-density wave from a propagation direction and crystal axes."
-        )
-        self._add_preset_action.triggered.connect(self._add_preset)
         self._add_texture_action = add_menu.addAction("Multi-q texture…")
         self._add_texture_action.triggered.connect(self._add_texture)
         self._build_from_host_action = add_menu.addAction("From host spins")
@@ -404,28 +398,7 @@ class MagneticStructureBuilderPanel(QWidget):
         self._q_basis_placeholder.setVisible(placeholder is not None)
         self._q_basis_placeholder.setText(placeholder or "")
         table = self._q_basis_table
-        fill_q_basis_table(table, self._model)
-        for slot in q_basis_slots(self._model):
-            vector_item = table.item(slot.index, self._Q_BASIS_VECTOR_COLUMN)
-            if not slot.texture_component_ids:
-                vector_item.setFlags(vector_item.flags() | Qt.ItemFlag.ItemIsEditable)
-            if slot.texture_component_ids:
-                vector_item.setToolTip(
-                    "Used by a texture, whose moment directions follow its q vectors: edit the texture to change it."
-                )
-            elif slot.direction_component_ids:
-                vector_item.setToolTip(
-                    "Double-click to change the wavelength: a helix, cycloid or conical component uses this row, "
-                    "so only edits that keep its wavevector directions are accepted."
-                )
-            elif slot.in_use:
-                vector_item.setToolTip(
-                    "Double-click to edit; every component that uses this row changes wavevector with it."
-                )
-            else:
-                vector_item.setToolTip(
-                    "Unused: double-click to edit. Adding a component with a new q fills an unused row."
-                )
+        configure_editable_q_basis_table(table, self._model)
         self._highlight_selected_q_basis_rows()
         if self._split_orientation == Qt.Orientation.Vertical:
             table.resizeRowsToContents()
@@ -476,7 +449,7 @@ class MagneticStructureBuilderPanel(QWidget):
         index = item.row()
         changed = False
         try:
-            q_rlu = _parse_q_vector_text(item.text())
+            q_rlu = parse_q_vector_text(item.text())
             if not np.allclose(q_rlu, self._model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
                 self._model = set_q_basis_vector(self._model, index, q_rlu)
                 changed = True
@@ -602,22 +575,7 @@ class MagneticStructureBuilderPanel(QWidget):
             return
         self._append_dialog_component(dialog)
 
-    def _add_preset(self) -> None:
-        if self._host_structure is None:
-            return
-        dialog = MagneticPresetDialog(
-            self._host_structure,
-            model=self._model,
-            selected_indices=self._selected_base_atom_indices(),
-            parent=self,
-        )
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        self._append_dialog_component(dialog)
-
-    def _append_dialog_component(
-        self, dialog: MagneticComponentDialog | MagneticPresetDialog
-    ) -> None:
+    def _append_dialog_component(self, dialog: MagneticComponentDialog) -> None:
         resolved = self._dialog_q_coefficients(dialog)
         if resolved is None:
             return
@@ -635,7 +593,7 @@ class MagneticStructureBuilderPanel(QWidget):
 
     def _dialog_q_coefficients(
         self,
-        dialog: MagneticComponentDialog | MagneticPresetDialog,
+        dialog: MagneticComponentDialog,
         *,
         ignored_component_ids: set[str] | None = None,
     ) -> tuple[tuple[tuple[float, float, float], ...], tuple[float, float, float]] | None:
@@ -996,7 +954,6 @@ class MagneticStructureBuilderDialog(StructureViewerDialog):
         self._checklist_labels = self._panel._checklist_labels
         self._add_menu_button = self._panel._add_menu_button
         self._add_component_action = self._panel._add_component_action
-        self._add_preset_action = self._panel._add_preset_action
         self._add_texture_action = self._panel._add_texture_action
         self._build_from_host_action = self._panel._build_from_host_action
         self._edit_button = self._panel._edit_button
@@ -1093,17 +1050,3 @@ def _with_kept_atom_phases(
             structure, original.atom_phase_turns, updated.selector
         ),
     )
-
-
-def _parse_q_vector_text(text: str) -> tuple[float, float, float]:
-    """Read ``h, k, l`` (commas, spaces and surrounding brackets are all accepted)."""
-
-    parts = text.strip().strip("()[]").replace(",", " ").split()
-    if len(parts) != 3:
-        raise ValueError(
-            "Enter three numbers h, k, l in reciprocal-lattice units, for example 0.25, 0, 0."
-        )
-    try:
-        return (float(parts[0]), float(parts[1]), float(parts[2]))
-    except ValueError:
-        raise ValueError(f"'{text.strip()}' is not three numbers h, k, l.") from None

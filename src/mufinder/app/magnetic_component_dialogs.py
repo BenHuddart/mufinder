@@ -1,8 +1,9 @@
-"""Magnetic Structure Builder component dialogs and the helpers they share.
+"""Magnetic Structure Builder component, atom-phase and q-basis dialogs and shared helpers.
 
-The component, atom-phase and preset dialogs, the component table, the q-basis
-table, the direction and decimal inputs, and the labels of atom selectors,
-components and moments.
+The unified component dialog, the atom-phase dialog, the propagation-vector
+basis dialog, the reusable ``AtomTargetCombo`` selector, the component table,
+the q-basis table, the direction and decimal inputs, and the labels of atom
+selectors, components and moments.
 """
 
 from __future__ import annotations
@@ -16,13 +17,11 @@ from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QButtonGroup,
     QComboBox,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
     QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -40,14 +39,19 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app.table_keyboard import TabStopTable, keep_tab_on_chosen_option
 from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.icons import icon
 from mufinder.app.screen_utils import clamped_size
+from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import (
+    card_margins,
     current_palette,
     feature_dialog_stylesheet,
+    form_spacing,
+    page_margins,
+    scaled_to_text,
     set_option_card_state,
     style_help_button,
     style_hint_text,
@@ -70,23 +74,24 @@ from mufinder.science.magnetic_structure import (
     build_conical_component,
     build_cycloid_component,
     build_helix_component,
-    build_magnetic_preset_component,
     build_spin_density_wave_component,
     conical_component_geometry,
     constrained_secondary_direction,
+    crystal_axis_direction,
     default_preset_reference_axis,
     is_texture_component,
     nonzero_unit_direction,
-    perpendicular_unit_direction,
     propagation_direction,
     q_basis_combination_rlu,
     q_basis_slots,
+    q_cartesian_direction,
     q_coeff_expression,
     reciprocal_axis_length,
     reciprocal_axis_q_rlu,
     reference_direction_perpendicular_to,
     resolve_atom_selector,
     rotation_handedness,
+    set_q_basis_vector,
     unit_direction_or,
     unit_q_coeff,
     viable_atom_selectors,
@@ -94,6 +99,7 @@ from mufinder.science.magnetic_structure import (
 )
 
 _Q_BASIS_HEADERS = ("Row", "q (r.l.u.)", "Used by")
+_AXIS_MATCH_TOLERANCE = 1e-5
 
 
 #: The x, y and z fields of a direction or vector.
@@ -101,7 +107,7 @@ DecimalTriple = tuple[DecimalLineEdit, DecimalLineEdit, DecimalLineEdit]
 
 
 class AtomTargetCardsMixin:
-    """The atom-target cards a component or texture dialog shows, and their selector.
+    """The atom-target cards a texture dialog shows, and their selector.
 
     A dialog that mixes this in builds ``_all_atoms_radio``, ``_species_radio`` with
     ``_species_combo``, ``_equivalent_radio`` with ``_equivalent_combo`` and
@@ -183,11 +189,249 @@ class AtomTargetCardsMixin:
         self._all_atoms_radio.setChecked(True)
 
 
-class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
-    """Dialog for creating a propagation-vector magnetic component."""
+def atom_target_label(selector: AtomSelector, structure: Structure | None = None) -> str:
+    """Format ``selector`` clearly for :class:`AtomTargetCombo` entries and tooltips."""
 
+    if selector.kind == "all":
+        return "All atoms"
+    if selector.kind == "species":
+        return "Element: " + ", ".join(str(value) for value in selector.values)
+    if selector.kind == "indices":
+        return "Selected atoms: " + ", ".join(str(int(value) + 1) for value in selector.values)
+    if selector.kind == "symmetry_equivalent" and selector.values:
+        representative = int(selector.values[0])
+        if structure is not None and 0 <= representative < len(structure.species):
+            species = str(structure.species[representative])
+            position = _fractional_position_label(structure.fractional_positions[representative])
+            try:
+                indices = resolve_atom_selector(structure, selector)
+            except ValueError:
+                indices = (representative,)
+            index_label = ", ".join(str(index + 1) for index in indices)
+            return (
+                f"Equivalent site: {species} at ({position}), "
+                f"{plural(len(indices), 'atom')} ({index_label})"
+            )
+        return f"Equivalent site: atom {representative + 1}"
+    return selector.kind.replace("_", " ").title()
+
+
+class AtomTargetCombo(ElidingComboBox):
+    """Reusable eliding combo box over a structure's viable :class:`AtomSelector` options."""
+
+    def __init__(
+        self,
+        structure: Structure,
+        *,
+        selected_indices: Sequence[int] = (),
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._structure = structure
+        atom_count = len(structure.species)
+        valid_selected = tuple(
+            sorted({int(index) for index in selected_indices if 0 <= int(index) < atom_count})
+        )
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.setMinimumWidth(scaled_to_text(160))
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setAccessibleName("Apply to")
+
+        for selector in viable_atom_selectors(structure, selected_indices=valid_selected):
+            self._append_selector(selector)
+
+        if valid_selected:
+            self.setCurrentIndex(self.count() - 1)
+        else:
+            first_species = next(
+                (
+                    index
+                    for index in range(self.count())
+                    if isinstance(self.itemData(index), AtomSelector)
+                    and self.itemData(index).kind == "species"
+                ),
+                None,
+            )
+            self.setCurrentIndex(first_species if first_species is not None else 0)
+
+        self.currentTextChanged.connect(self.setToolTip)
+        self.setToolTip(self.currentText())
+
+    def _append_selector(self, selector: AtomSelector) -> int:
+        label = atom_target_label(selector, self._structure)
+        self.addItem(label, selector)
+        index = self.count() - 1
+        self.setItemData(index, label, Qt.ItemDataRole.ToolTipRole)
+        return index
+
+    def selector(self) -> AtomSelector:
+        """Return the currently selected :class:`AtomSelector`."""
+
+        value = self.currentData()
+        return value if isinstance(value, AtomSelector) else AtomSelector.all()
+
+    def set_selector(self, selector: AtomSelector) -> None:
+        """Select the entry matching ``selector``, adding it when valid and not yet listed."""
+
+        if selector.kind == "all":
+            self.setCurrentIndex(0)
+            self.setToolTip(self.currentText())
+            return
+
+        if selector.kind == "indices":
+            atom_count = len(self._structure.species)
+            wanted = tuple(
+                sorted({int(value) for value in selector.values if 0 <= int(value) < atom_count})
+            )
+            if not wanted:
+                self.setCurrentIndex(0)
+                self.setToolTip(self.currentText())
+                return
+            normalized = AtomSelector.indices(wanted)
+            for index in range(self.count()):
+                candidate = self.itemData(index)
+                if isinstance(candidate, AtomSelector) and candidate.kind == "indices":
+                    candidate_indices = tuple(
+                        sorted(
+                            {
+                                int(value)
+                                for value in candidate.values
+                                if 0 <= int(value) < atom_count
+                            }
+                        )
+                    )
+                    if candidate_indices == wanted:
+                        self.setCurrentIndex(index)
+                        self.setToolTip(self.currentText())
+                        return
+            self.setCurrentIndex(self._append_selector(normalized))
+            self.setToolTip(self.currentText())
+            return
+
+        for index in range(self.count()):
+            candidate = self.itemData(index)
+            if candidate == selector:
+                self.setCurrentIndex(index)
+                self.setToolTip(self.currentText())
+                return
+
+        if selector.kind == "symmetry_equivalent" and selector.values:
+            try:
+                target_indices = resolve_atom_selector(self._structure, selector)
+            except ValueError:
+                target_indices = ()
+            if target_indices:
+                for index in range(self.count()):
+                    candidate = self.itemData(index)
+                    if (
+                        isinstance(candidate, AtomSelector)
+                        and candidate.kind == "symmetry_equivalent"
+                    ):
+                        try:
+                            if resolve_atom_selector(self._structure, candidate) == target_indices:
+                                self.setCurrentIndex(index)
+                                self.setToolTip(self.currentText())
+                                return
+                        except ValueError:
+                            continue
+            self.setCurrentIndex(self._append_selector(selector))
+            self.setToolTip(self.currentText())
+            return
+
+        if selector.kind == "species" and selector.values:
+            self.setCurrentIndex(self._append_selector(selector))
+            self.setToolTip(self.currentText())
+            return
+
+        self.setCurrentIndex(0)
+        self.setToolTip(self.currentText())
+
+
+class QBasisDialog(QDialog):
+    """Focused dialog for editing a model's three-row propagation-vector basis."""
+
+    _VECTOR_COLUMN = 1
+
+    def __init__(
+        self,
+        model: MagneticStructureModel,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._model = model
+        self._updating = False
+
+        self.setWindowTitle("Edit propagation-vector basis")
+        self.resize(clamped_size(self, 620, 260))
+        self.setStyleSheet(feature_dialog_stylesheet())
+
+        self._table = create_q_basis_table(editable=True)
+        self._table.setAccessibleName("Propagation-vector basis")
+        self._updating = True
+        configure_editable_q_basis_table(self._table, self._model)
+        self._table.resizeRowsToContents()
+        workflow_table_utils.fit_table_height_to_rows(self._table, minimum_rows=3, maximum_rows=3)
+        self._table.setCurrentCell(0, self._VECTOR_COLUMN)
+        self._updating = False
+        self._table.itemChanged.connect(self._on_basis_row_changed)
+
+        self._build_layout()
+
+    def _build_layout(self) -> None:
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+
+        title = QLabel("Edit propagation-vector basis", self)
+        style_section_title(title)
+        layout.addWidget(title)
+
+        hint = QLabel(
+            "Double-click a q vector to edit it; every component using that row follows it. "
+            "Rows used by a texture change through 'Edit…'.",
+            self,
+        )
+        hint.setWordWrap(True)
+        style_hint_text(hint)
+        layout.addWidget(hint)
+        layout.addWidget(self._table)
+        layout.addStretch(1)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def _on_basis_row_changed(self, item: QTableWidgetItem) -> None:
+        if self._updating or item.column() != self._VECTOR_COLUMN:
+            return
+        index = item.row()
+        try:
+            q_rlu = parse_q_vector_text(item.text())
+            if not np.allclose(q_rlu, self._model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
+                self._model = set_q_basis_vector(self._model, index, q_rlu)
+        except (MagneticStructureError, ValueError) as exc:
+            QMessageBox.warning(self, "Invalid propagation vector", str(exc))
+        self._updating = True
+        item.setText(q_vector_text(self._model.q_basis_rlu[index]))
+        self._updating = False
+
+    def model(self) -> MagneticStructureModel:
+        """Return the model with any validated propagation-vector edits applied."""
+
+        return self._model
+
+
+class MagneticComponentDialog(QDialog):
+    """Unified, adaptive dialog for creating or editing a propagation-vector component."""
+
+    _DELTA_LIMIT_RLU = 4.0
+    _Q_SOURCE_NONE = "none"
     _Q_SOURCE_VECTOR = "vector"
     _Q_SOURCE_COMBINATION = "combination"
+    _DIRECTION_CUSTOM = "custom"
     _TEXTURE_KINDS = {
         "Collinear": "collinear",
         "Spin-density wave": "spin_density_wave",
@@ -195,6 +439,21 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         "Cycloid": "cycloid",
         "Conical": "conical",
     }
+    _COLLINEAR_DIRECTIONS = (
+        ("Along +a", "+a"),
+        ("Along −a", "-a"),
+        ("Along +b", "+b"),
+        ("Along −b", "-b"),
+        ("Along +c", "+c"),
+        ("Along −c", "-c"),
+        ("Custom vector (x, y, z)", _DIRECTION_CUSTOM),
+    )
+    _MODULATED_DIRECTIONS = (
+        ("Crystal axis a", "a"),
+        ("Crystal axis b", "b"),
+        ("Crystal axis c", "c"),
+        ("Custom vector (x, y, z)", _DIRECTION_CUSTOM),
+    )
 
     def __init__(
         self,
@@ -208,17 +467,12 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(
+        self._title_text = (
             "Edit magnetic component" if component is not None else "Add magnetic component"
         )
-        self.resize(clamped_size(self, 760, 820))
+        self.setWindowTitle(self._title_text)
         self._structure = structure
         self._model = model if model is not None else MagneticStructureModel()
-        if component is not None and component.selector.kind == "indices":
-            selected_indices = (
-                *selected_indices,
-                *(int(value) for value in component.selector.values),
-            )
         self._selected_indices = tuple(
             sorted(
                 {
@@ -229,273 +483,266 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             )
         )
         self._editing_component_id = component.component_id if component is not None else None
-        self._selector_rows: list[tuple[QRadioButton, QFrame, QLabel]] = []
-        self._syncing_constrained_inputs = False
-        self.setStyleSheet(feature_dialog_stylesheet(emphasised_radio_buttons=True))
+        self._loading = False
+        self._label_edited = component is not None
+        self._direction_chosen = component is not None
+        self._propagation_chosen = component is not None
+        # Exact value behind the text a unit switch wrote, so rounding the text never moves q.
+        self._converted_wavevector: tuple[str, float] | None = None
+        self._last_direction_choice: str | None = "+c"
+        self._stored_q_rows = tuple(
+            slot
+            for slot in q_basis_slots(self._model)
+            if not np.allclose(slot.q_rlu, 0.0, atol=1e-12)
+        )
+        self._atom_phase_turns: dict[int, float] = (
+            dict(component.atom_phase_turns) if component is not None else {}
+        )
+        self.setStyleSheet(feature_dialog_stylesheet())
 
-        self._label_edit = QLineEdit("Magnetic component")
-        self._label_edit.setMinimumWidth(420)
+        # Controls are created in top-to-bottom, left-to-right layout order so natural Tab order matches.
         self._kind_combo = QComboBox()
-        self._kind_combo.addItems(list(self._TEXTURE_KINDS))
+        self._kind_combo.setAccessibleName("Type")
+        for label, kind in self._TEXTURE_KINDS.items():
+            self._kind_combo.addItem(label, kind)
+
         self._component_info_button = QToolButton()
         style_help_button(self._component_info_button)
         self._component_info_button.setIcon(icon("help"))
         self._component_info_button.setIconSize(QSize(22, 22))
+        self._component_info_button.setAccessibleName("Info on component representation")
         self._component_info_button.setToolTip(
             "Explain this component in the propagation-vector formalism."
         )
         self._component_info_button.clicked.connect(self._show_component_info)
 
+        self._target_combo = AtomTargetCombo(structure, selected_indices=self._selected_indices)
+
         self._amplitude = DecimalLineEdit(
             standard_notation=True, text="1.0", minimum=0.0, maximum=1000.0, placeholder="1.0"
         )
-        self._cone_angle = DecimalLineEdit(
-            standard_notation=True, text="45.0", minimum=0.0, maximum=180.0, placeholder="45"
-        )
+        self._amplitude.setAccessibleName("Moment")
 
+        self._direction_row_label = QLabel("Direction")
+        self._direction_combo = QComboBox()
+        self._direction_combo.setAccessibleName("Direction")
+        self._populate_direction_options("collinear", preferred="+c")
+
+        self._custom_direction_row_label = QLabel("Vector (x, y, z)")
         self._primary_direction = direction_inputs((0.0, 0.0, 1.0))
-        self._secondary_direction = direction_inputs((1.0, 0.0, 0.0))
-        self._handedness_combo = QComboBox()
-        self._handedness_combo.addItem("Right-handed", 1)
-        self._handedness_combo.addItem("Left-handed", -1)
-        self._constraint_hint = QLabel("")
-        self._constraint_hint.setWordWrap(True)
-        style_hint_text(self._constraint_hint)
-
-        self._target_group = QButtonGroup(self)
-        self._all_atoms_radio = QRadioButton("All atoms")
-        self._species_radio = QRadioButton("Element")
-        self._equivalent_radio = QRadioButton("Equivalent site")
-        self._selected_radio = QRadioButton("Current selection")
-        self._target_group.addButton(self._all_atoms_radio)
-        self._target_group.addButton(self._species_radio)
-        self._target_group.addButton(self._equivalent_radio)
-        self._target_group.addButton(self._selected_radio)
-        keep_tab_on_chosen_option(self._target_group)
-
-        self._species_combo = QComboBox()
-        for species in sorted(set(str(symbol) for symbol in structure.species)):
-            self._species_combo.addItem(species)
-
-        self._equivalent_combo = QComboBox()
-        for selector in viable_atom_selectors(structure):
-            if selector.kind == "symmetry_equivalent" and selector.values:
-                self._equivalent_combo.addItem(selector_label(selector, structure), selector)
-
-        self._q_x = DecimalLineEdit(
-            standard_notation=True, text="0.0", minimum=-4.0, maximum=4.0, placeholder="qx"
+        for edit, axis in zip(self._primary_direction, "xyz", strict=True):
+            edit.setAccessibleName(f"Direction {axis}")
+        self._custom_direction_group = direction_group(self._primary_direction)
+        self._custom_direction_group.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        self._q_y = DecimalLineEdit(
-            standard_notation=True, text="0.0", minimum=-4.0, maximum=4.0, placeholder="qy"
-        )
-        self._q_z = DecimalLineEdit(
-            standard_notation=True, text="0.0", minimum=-4.0, maximum=4.0, placeholder="qz"
-        )
+
         self._q_source_combo = QComboBox()
-        self._q_source_combo.addItem("Enter a vector (r.l.u.)", self._Q_SOURCE_VECTOR)
-        stored_rows = [
-            slot
-            for slot in q_basis_slots(self._model)
-            if not np.allclose(slot.q_rlu, 0.0, atol=1e-12)
-        ]
-        for slot in stored_rows:
-            self._q_source_combo.addItem(
-                f"{slot.label} = ({q_vector_text(slot.q_rlu)})", slot.index
-            )
-        if stored_rows:
-            self._q_source_combo.addItem("Combination of basis rows", self._Q_SOURCE_COMBINATION)
-        else:
-            self._q_source_combo.setToolTip(
-                "No propagation vector is stored yet; enter q as a vector."
-            )
+        self._q_source_combo.setAccessibleName("Propagation")
+        self._populate_propagation_options("collinear", preferred=self._Q_SOURCE_NONE)
+
+        self._wavevector_row_label = QLabel("Wavevector δ (r.l.u.)")
+        self._wavevector = DecimalLineEdit(
+            standard_notation=True,
+            text="0.25",
+            minimum=-self._DELTA_LIMIT_RLU,
+            maximum=self._DELTA_LIMIT_RLU,
+            placeholder="δ",
+        )
+        self._wavevector.setAccessibleName("Wavevector")
+        self._wavevector_unit = QComboBox()
+        self._wavevector_unit.addItem("r.l.u.", "rlu")
+        self._wavevector_unit.addItem("Å⁻¹", "inverse_angstrom")
+        self._wavevector_unit.setAccessibleName("Wavevector unit")
+        self._wavevector_group = QWidget()
+        style_inline_group(self._wavevector_group)
+        self._wavevector_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        wavevector_layout = QHBoxLayout(self._wavevector_group)
+        wavevector_layout.setContentsMargins(0, 0, 0, 0)
+        wavevector_layout.setSpacing(form_spacing())
+        wavevector_layout.addWidget(self._wavevector, 1)
+        wavevector_layout.addWidget(self._wavevector_unit)
+
+        self._typed_q_row_label = QLabel("q (r.l.u.)")
+        self._typed_q = direction_inputs(
+            (0.0, 0.0, 0.0),
+            minimum=-self._DELTA_LIMIT_RLU,
+            maximum=self._DELTA_LIMIT_RLU,
+            placeholders=("qx", "qy", "qz"),
+        )
+        for edit, axis in zip(self._typed_q, "xyz", strict=True):
+            edit.setAccessibleName(f"q{axis} in r.l.u.")
+        self._q_x, self._q_y, self._q_z = self._typed_q
+        self._typed_q_group = direction_group(self._typed_q)
+        self._typed_q_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+        self._q_coeff_row_label = QLabel("Basis coefficients")
         self._q_coeff_inputs = tuple(
             DecimalLineEdit(
                 standard_notation=True,
                 text="0",
-                minimum=-4.0,
-                maximum=4.0,
+                minimum=-self._DELTA_LIMIT_RLU,
+                maximum=self._DELTA_LIMIT_RLU,
                 placeholder=f"n{index + 1}",
             )
             for index in range(3)
         )
         for index, edit in enumerate(self._q_coeff_inputs):
-            stored = any(slot.index == index for slot in stored_rows)
+            stored = any(slot.index == index for slot in self._stored_q_rows)
             edit.setEnabled(stored)
+            edit.setAccessibleName(f"q{index + 1} coefficient")
             edit.setToolTip(
-                f"Multiple of q{index + 1}"
+                f"Multiple of q{index + 1}."
                 if stored
-                else f"q{index + 1} holds no propagation vector"
+                else f"q{index + 1} holds no propagation vector."
             )
+        self._q_coeff_group = QWidget()
+        style_inline_group(self._q_coeff_group)
+        self._q_coeff_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        coeff_layout = QHBoxLayout(self._q_coeff_group)
+        coeff_layout.setContentsMargins(0, 0, 0, 0)
+        coeff_layout.setSpacing(form_spacing())
+        for index, edit in enumerate(self._q_coeff_inputs):
+            coeff_layout.addWidget(edit)
+            coeff_layout.addWidget(QLabel(f"q{index + 1}" + (" +" if index < 2 else "")))
+
         self._q_expression = QLabel("")
         self._q_expression.setWordWrap(True)
         style_hint_text(self._q_expression)
-        self._q_basis_table = create_q_basis_table(editable=False)
-        fill_q_basis_table(self._q_basis_table, self._model)
-        self._q_basis_table.resizeRowsToContents()
-        self._q_basis_table.setFixedHeight(
-            self._q_basis_table.horizontalHeader().sizeHint().height()
-            + sum(self._q_basis_table.rowHeight(row) for row in range(3))
-            + 2 * self._q_basis_table.frameWidth()
+
+        self._handedness_row_label = QLabel("Handedness")
+        self._handedness_combo = QComboBox()
+        self._handedness_combo.setAccessibleName("Handedness")
+        self._handedness_combo.addItem("Right-handed", 1)
+        self._handedness_combo.addItem("Left-handed", -1)
+
+        self._cone_angle_row_label = QLabel("Cone angle (degrees)")
+        self._cone_angle = DecimalLineEdit(
+            standard_notation=True, text="45.0", minimum=0.0, maximum=180.0, placeholder="45"
         )
+        self._cone_angle.setAccessibleName("Cone angle (degrees)")
 
         self._phase = DecimalLineEdit(
             standard_notation=True, text="0.0", minimum=-10.0, maximum=10.0, placeholder="0.0"
         )
-        self._atom_phase_turns: dict[int, float] = (
-            dict(component.atom_phase_turns) if component is not None else {}
-        )
-        self._atom_phase_summary = QLabel("")
-        self._atom_phase_summary.setWordWrap(True)
-        self._atom_phase_summary.setSizePolicy(
-            QSizePolicy.Policy.Preferred, QSizePolicy.Policy.MinimumExpanding
-        )
-        style_hint_text(self._atom_phase_summary)
+        self._phase.setAccessibleName("Phase (turns)")
         self._atom_phase_button = QPushButton("Per-atom phases…")
         self._atom_phase_button.setToolTip(
             "Give single atoms an extra phase in turns, added to the component's phase."
         )
         self._atom_phase_button.clicked.connect(self._edit_atom_phases)
+        self._atom_phase_summary = QLabel("")
+        self._atom_phase_summary.setWordWrap(True)
+        style_hint_text(self._atom_phase_summary)
+
+        self._label_edit = QLineEdit()
+        self._label_edit.setAccessibleName("Label")
+
+        self._summary = QLabel("")
+        self._summary.setWordWrap(True)
+        style_hint_text(self._summary)
+        self._summary.setMinimumHeight(self._summary.fontMetrics().lineSpacing() * 2)
 
         self._build_layout()
-        self._refresh_target_options()
-        for button, _card, _hint in self._selector_rows:
-            button.toggled.connect(lambda *_: self._refresh_atom_phase_summary())
-        for combo in (self._species_combo, self._equivalent_combo):
-            combo.currentIndexChanged.connect(lambda *_: self._refresh_atom_phase_summary())
-        self._q_source_combo.currentIndexChanged.connect(lambda *_: self._sync_q_from_basis())
+
+        self._kind_combo.currentIndexChanged.connect(self._on_kind_changed)
+        self._target_combo.currentIndexChanged.connect(self._on_target_changed)
+        self._amplitude.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._direction_combo.activated.connect(self._on_direction_activated)
+        self._direction_combo.currentIndexChanged.connect(self._on_direction_changed)
+        for edit in self._primary_direction:
+            edit.textEdited.connect(self._on_direction_activated)
+            edit.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._q_source_combo.activated.connect(self._on_propagation_activated)
+        self._q_source_combo.currentIndexChanged.connect(self._on_propagation_changed)
+        self._wavevector.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._wavevector_unit.currentIndexChanged.connect(self._on_wavevector_unit_changed)
+        for edit in self._typed_q:
+            edit.textChanged.connect(self._on_typed_q_changed)
         for edit in self._q_coeff_inputs:
-            edit.textChanged.connect(lambda *_: self._sync_q_from_basis())
-        self._kind_combo.currentTextChanged.connect(self._refresh_texture_controls)
+            edit.textChanged.connect(self._on_q_coeff_changed)
         self._handedness_combo.currentIndexChanged.connect(
-            lambda *_: self._sync_constrained_direction_inputs()
+            lambda *_: self._refresh_component_form()
         )
-        for edit in (*self._primary_direction, self._q_x, self._q_y, self._q_z):
-            edit.textChanged.connect(lambda *_: self._sync_constrained_direction_inputs())
+        self._cone_angle.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._phase.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._label_edit.textEdited.connect(self._on_label_edited)
+
         if component is not None:
-            self._load_component(component, q_vector or (0.0, 0.0, 0.0))
-            self._select_q_source(q_coeff)
-        self._sync_q_from_basis()
-        self._refresh_texture_controls()
+            self._load_component(component, q_vector or (0.0, 0.0, 0.0), q_coeff)
+        self._refresh_component_form()
         self._refresh_atom_phase_summary()
+        self.resize(clamped_size(self, 660, 520))
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(14)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
 
-        title = QLabel("Add magnetic component", self)
+        title = QLabel(self._title_text, self)
         style_section_title(title)
         layout.addWidget(title)
 
-        form_group = QGroupBox("Component")
+        form_group = QGroupBox("Component", self)
+        form_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         form = QFormLayout(form_group)
+        form.setContentsMargins(card_margins())
+        form.setSpacing(form_spacing())
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow("Label", self._label_edit)
-        component_type_group = QWidget()
-        style_inline_group(component_type_group)
-        component_type_layout = QHBoxLayout(component_type_group)
-        component_type_layout.setContentsMargins(0, 0, 0, 0)
-        component_type_layout.addWidget(self._kind_combo, 1)
-        component_type_layout.addWidget(self._component_info_button)
-        form.addRow("Component type", component_type_group)
-        amplitude_group = QWidget()
-        style_inline_group(amplitude_group)
-        amplitude_layout = QHBoxLayout(amplitude_group)
-        amplitude_layout.setContentsMargins(0, 0, 0, 0)
-        amplitude_layout.addWidget(self._amplitude)
+        self._form = form
+
+        type_group = QWidget()
+        style_inline_group(type_group)
+        type_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        type_layout = QHBoxLayout(type_group)
+        type_layout.setContentsMargins(0, 0, 0, 0)
+        type_layout.setSpacing(form_spacing())
+        type_layout.addWidget(self._kind_combo, 1)
+        type_layout.addWidget(self._component_info_button)
+        form.addRow("Type", type_group)
+
+        form.addRow("Apply to", self._target_combo)
+
+        moment_group = QWidget()
+        style_inline_group(moment_group)
+        moment_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        moment_layout = QHBoxLayout(moment_group)
+        moment_layout.setContentsMargins(0, 0, 0, 0)
+        moment_layout.setSpacing(form_spacing())
+        moment_layout.addWidget(self._amplitude, 1)
         bohr_label = QLabel("μ<sub>B</sub>")
         bohr_label.setTextFormat(Qt.TextFormat.RichText)
-        amplitude_layout.addWidget(bohr_label)
-        form.addRow("Amplitude", amplitude_group)
-        self._primary_direction_row_label = QLabel("Direction (x, y, z)")
-        self._primary_direction_group = direction_group(self._primary_direction)
-        form.addRow(self._primary_direction_row_label, self._primary_direction_group)
-        self._secondary_direction_row_label = QLabel("Derived direction (x, y, z)")
-        self._secondary_direction_group = direction_group(self._secondary_direction)
-        form.addRow(self._secondary_direction_row_label, self._secondary_direction_group)
-        self._handedness_row_label = QLabel("Handedness")
-        form.addRow(self._handedness_row_label, self._handedness_combo)
-        form.addRow("", self._constraint_hint)
-        self._cone_angle_row_label = QLabel("Cone angle (degrees)")
-        form.addRow(self._cone_angle_row_label, self._cone_angle)
-        q_group = QWidget()
-        style_inline_group(q_group)
-        q_layout = QHBoxLayout(q_group)
-        q_layout.setContentsMargins(0, 0, 0, 0)
-        q_layout.addWidget(self._q_x)
-        q_layout.addWidget(self._q_y)
-        q_layout.addWidget(self._q_z)
-        form.addRow("q from", self._q_source_combo)
-        coeff_group = QWidget()
-        style_inline_group(coeff_group)
-        coeff_layout = QHBoxLayout(coeff_group)
-        coeff_layout.setContentsMargins(0, 0, 0, 0)
-        for index, edit in enumerate(self._q_coeff_inputs):
-            coeff_layout.addWidget(edit)
-            row_label = QLabel(f"q{index + 1}" + (" +" if index < 2 else ""))
-            coeff_layout.addWidget(row_label)
-        self._q_coeff_row_label = QLabel("Basis coefficients")
-        self._q_coeff_group = coeff_group
-        form.addRow(self._q_coeff_row_label, coeff_group)
-        form.addRow("q (r.l.u.)", q_group)
+        moment_layout.addWidget(bohr_label)
+        form.addRow("Moment", moment_group)
+
+        form.addRow(self._direction_row_label, self._direction_combo)
+        form.addRow(self._custom_direction_row_label, self._custom_direction_group)
+
+        form.addRow("Propagation", self._q_source_combo)
+        form.addRow(self._wavevector_row_label, self._wavevector_group)
+        form.addRow(self._typed_q_row_label, self._typed_q_group)
+        form.addRow(self._q_coeff_row_label, self._q_coeff_group)
         form.addRow("", self._q_expression)
-        form.addRow("Phase (turns)", self._phase)
-        atom_phase_group = QWidget()
-        style_inline_group(atom_phase_group)
-        atom_phase_layout = QHBoxLayout(atom_phase_group)
-        atom_phase_layout.setContentsMargins(0, 0, 0, 0)
-        atom_phase_layout.addWidget(self._atom_phase_summary, 1)
-        atom_phase_layout.addWidget(self._atom_phase_button)
-        form.addRow("Per-atom phases", atom_phase_group)
+
+        form.addRow(self._handedness_row_label, self._handedness_combo)
+        form.addRow(self._cone_angle_row_label, self._cone_angle)
+
+        phase_group = QWidget()
+        style_inline_group(phase_group)
+        phase_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        phase_layout = QHBoxLayout(phase_group)
+        phase_layout.setContentsMargins(0, 0, 0, 0)
+        phase_layout.setSpacing(form_spacing())
+        phase_layout.addWidget(self._phase, 1)
+        phase_layout.addWidget(self._atom_phase_button)
+        form.addRow("Phase (turns)", phase_group)
+        form.addRow("", self._atom_phase_summary)
+
+        form.addRow("Label", self._label_edit)
+
         layout.addWidget(form_group)
-
-        q_basis_group = QGroupBox("Propagation-Vector Basis")
-        q_basis_layout = QVBoxLayout(q_basis_group)
-        q_basis_layout.addWidget(self._q_basis_table)
-        layout.addWidget(q_basis_group)
-
-        target_group = QGroupBox("Apply Component To")
-        target_layout = QGridLayout(target_group)
-        target_layout.setContentsMargins(14, 12, 14, 12)
-        target_layout.setHorizontalSpacing(10)
-        target_layout.setVerticalSpacing(10)
-        target_layout.addWidget(
-            self._build_target_card(
-                self._all_atoms_radio,
-                "Apply this component to every atom in the host structure.",
-            ),
-            0,
-            0,
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._species_radio,
-                "Apply to all atoms of one chemical species.",
-                self._species_combo,
-            ),
-            0,
-            1,
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._equivalent_radio,
-                "Apply to the atoms in one symmetry-equivalent site.",
-                self._equivalent_combo,
-            ),
-            1,
-            0,
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._selected_radio,
-                "Apply to the atoms selected in the preview.",
-            ),
-            1,
-            1,
-        )
-        target_layout.setColumnStretch(0, 1)
-        target_layout.setColumnStretch(1, 1)
-        layout.addWidget(target_group)
+        layout.addWidget(self._summary)
+        layout.addStretch(1)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -504,98 +751,404 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _refresh_texture_controls(self) -> None:
-        kind = self._TEXTURE_KINDS.get(self._kind_combo.currentText(), "collinear")
-        rotating = kind in {"helix", "cycloid", "conical"}
-        self._secondary_direction_group.setVisible(rotating)
-        self._secondary_direction_row_label.setVisible(rotating)
-        self._handedness_combo.setVisible(rotating)
-        self._handedness_row_label.setVisible(rotating)
-        self._constraint_hint.setVisible(rotating)
-        for edit in self._secondary_direction:
-            edit.setEnabled(rotating)
-            edit.setReadOnly(rotating)
-        if kind == "helix":
-            self._primary_direction_row_label.setText("Reference direction in plane (x, y, z)")
-            self._secondary_direction_row_label.setText("Derived transverse direction (x, y, z)")
-            self._constraint_hint.setText(
-                "The rotation plane is perpendicular to q. The reference direction is projected into that plane; "
-                "the second axis is then fixed by q and the selected handedness."
+    def _kind(self) -> str:
+        value = self._kind_combo.currentData()
+        if isinstance(value, str):
+            return value
+        return self._TEXTURE_KINDS.get(self._kind_combo.currentText(), "collinear")
+
+    def _populate_direction_options(self, kind: str, *, preferred: str | None = None) -> None:
+        options = self._COLLINEAR_DIRECTIONS if kind == "collinear" else self._MODULATED_DIRECTIONS
+        self._direction_combo.blockSignals(True)
+        self._direction_combo.clear()
+        for label, data in options:
+            self._direction_combo.addItem(label, data)
+        if preferred is not None:
+            index = self._direction_combo.findData(preferred)
+            if index >= 0:
+                self._direction_combo.setCurrentIndex(index)
+        self._direction_combo.blockSignals(False)
+        self._last_direction_choice = str(self._direction_combo.currentData())
+
+    def _populate_propagation_options(self, kind: str, *, preferred: object = None) -> None:
+        self._q_source_combo.blockSignals(True)
+        self._q_source_combo.clear()
+        if kind == "collinear":
+            self._q_source_combo.addItem("None (q = 0)", self._Q_SOURCE_NONE)
+        for axis in ("a", "b", "c"):
+            self._q_source_combo.addItem(f"Along {axis}*", f"{axis}*")
+        self._q_source_combo.addItem("Enter a vector (r.l.u.)", self._Q_SOURCE_VECTOR)
+        for slot in self._stored_q_rows:
+            self._q_source_combo.addItem(
+                f"{slot.label} = ({q_vector_text(slot.q_rlu)})", slot.index
             )
-        elif kind == "cycloid":
-            self._primary_direction_row_label.setText("Transverse direction (x, y, z)")
-            self._secondary_direction_row_label.setText("Propagation-axis direction (x, y, z)")
-            self._constraint_hint.setText(
-                "The cycloid plane contains q. The transverse direction is projected perpendicular to q; "
-                "the second axis is the propagation direction, with sign set by handedness."
-            )
-        elif kind == "conical":
-            self._primary_direction_row_label.setText("Reference direction around cone (x, y, z)")
-            self._secondary_direction_row_label.setText("Derived transverse direction (x, y, z)")
-            self._constraint_hint.setText(
-                "The cone axis is fixed parallel to q. The rotating axes lie in the plane perpendicular to q "
-                "and are completed from the reference direction and handedness."
+        if self._stored_q_rows:
+            self._q_source_combo.addItem("Combination of basis rows", self._Q_SOURCE_COMBINATION)
+        if preferred is not None:
+            index = self._q_source_combo.findData(preferred)
+            if index >= 0:
+                self._q_source_combo.setCurrentIndex(index)
+        self._q_source_combo.blockSignals(False)
+
+    def _on_kind_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        kind = self._kind()
+        previous_direction = str(self._direction_combo.currentData() or "")
+        if kind == "collinear":
+            mapped_direction = {
+                "a": "+a",
+                "b": "+b",
+                "c": "+c",
+                self._DIRECTION_CUSTOM: self._DIRECTION_CUSTOM,
+            }.get(
+                previous_direction,
+                previous_direction if previous_direction.startswith(("+", "-")) else "+c",
             )
         else:
-            self._primary_direction_row_label.setText("Direction (x, y, z)")
-        conical = kind == "conical"
-        self._cone_angle.setVisible(conical)
-        self._cone_angle_row_label.setVisible(conical)
-        self._sync_constrained_direction_inputs()
+            mapped_direction = {
+                "+a": "a",
+                "-a": "a",
+                "+b": "b",
+                "-b": "b",
+                "+c": "c",
+                "-c": "c",
+                self._DIRECTION_CUSTOM: self._DIRECTION_CUSTOM,
+            }.get(
+                previous_direction,
+                previous_direction if previous_direction in {"a", "b", "c"} else "a",
+            )
+        self._populate_direction_options(kind, preferred=mapped_direction)
+
+        previous_propagation = self._q_source()
+        if kind == "collinear":
+            preferred_propagation = (
+                self._Q_SOURCE_NONE if not self._propagation_chosen else previous_propagation
+            )
+            self._populate_propagation_options(kind, preferred=preferred_propagation)
+            if self._q_source_combo.currentIndex() < 0:
+                self._q_source_combo.setCurrentIndex(0)
+        else:
+            preferred_propagation = (
+                "c*" if previous_propagation == self._Q_SOURCE_NONE else previous_propagation
+            )
+            self._populate_propagation_options(kind, preferred=preferred_propagation)
+            if self._q_source_combo.findData(preferred_propagation) < 0:
+                self._q_source_combo.setCurrentIndex(self._q_source_combo.findData("c*"))
+
+        self._auto_pick_reference_axis_if_needed()
+        self._refresh_component_form()
+
+    def _on_target_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._refresh_atom_phase_summary()
+        self._refresh_component_form()
+
+    def _on_direction_activated(self, *_args: object) -> None:
+        if not self._loading:
+            self._direction_chosen = True
+
+    def _on_direction_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        current = str(self._direction_combo.currentData() or "")
+        previous = self._last_direction_choice
+        self._last_direction_choice = current
+        if (
+            current == self._DIRECTION_CUSTOM
+            and previous is not None
+            and previous != self._DIRECTION_CUSTOM
+        ):
+            axis_vec = self._crystal_axis_vector(previous)
+            if axis_vec is not None:
+                for edit in self._primary_direction:
+                    edit.blockSignals(True)
+                set_direction_inputs(self._primary_direction, axis_vec)
+                for edit in self._primary_direction:
+                    edit.blockSignals(False)
+        self._refresh_component_form()
+
+    def _on_propagation_activated(self, *_args: object) -> None:
+        if not self._loading:
+            self._propagation_chosen = True
+
+    def _on_propagation_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._auto_pick_reference_axis_if_needed()
+        self._refresh_component_form()
+
+    def _on_typed_q_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._auto_pick_reference_axis_if_needed()
+        self._refresh_component_form()
+
+    def _on_q_coeff_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._auto_pick_reference_axis_if_needed()
+        self._refresh_component_form()
+
+    def _on_label_edited(self, *_args: object) -> None:
+        if not self._loading:
+            self._label_edited = bool(self._label_edit.text().strip())
+
+    def _auto_pick_reference_axis_if_needed(self) -> None:
+        if (
+            self._loading
+            or self._direction_chosen
+            or self._kind() not in {"helix", "cycloid", "conical"}
+            or self._direction_combo.currentData() == self._DIRECTION_CUSTOM
+        ):
+            return
+        self._set_wavevector_range()
+        try:
+            axis_source = self._axis_source()
+            q_rlu = (
+                reciprocal_axis_q_rlu(axis_source, 1.0)
+                if axis_source is not None
+                else self.q_vector()
+            )
+            axis = default_preset_reference_axis(self._structure.lattice_vectors, q_rlu)
+        except (MagneticStructureError, ValueError):
+            return
+        index = self._direction_combo.findData(axis)
+        if index >= 0:
+            self._direction_combo.blockSignals(True)
+            self._direction_combo.setCurrentIndex(index)
+            self._direction_combo.blockSignals(False)
+            self._last_direction_choice = axis
+
+    def _crystal_axis_vector(self, choice: str) -> np.ndarray | None:
+        if not choice or choice == self._DIRECTION_CUSTOM:
+            return None
+        sign = -1.0 if choice.startswith("-") else 1.0
+        axis_name = choice.lstrip("+-")
+        try:
+            return sign * crystal_axis_direction(self._structure.lattice_vectors, axis_name)
+        except MagneticStructureError:
+            return None
+
+    def _axis_source(self) -> str | None:
+        """Return ``'a*'``, ``'b*'`` or ``'c*'`` when propagating along a reciprocal axis."""
+
+        source = self._q_source()
+        if isinstance(source, str) and source in {"a*", "b*", "c*"}:
+            return source
+        return None
+
+    def _q_source(self) -> object:
+        return self._q_source_combo.currentData()
+
+    def _wavevector_in_inverse_angstrom(self) -> bool:
+        return self._wavevector_unit.currentData() == "inverse_angstrom"
+
+    def _wavevector_value(self, label: str) -> float:
+        converted = self._converted_wavevector
+        if converted is not None and converted[0] == self._wavevector.text():
+            # The rounded text may sit a hair past the range its exact value lies on the edge of.
+            limit = self._wavevector.maximum()
+            if abs(converted[1]) <= limit * (1.0 + 1e-12):
+                return converted[1]
+        return decimal_value(self._wavevector, label)
+
+    def _wavevector_value_in_previous_unit(self) -> float:
+        text = self._wavevector.text().strip()
+        converted = self._converted_wavevector
+        if converted is not None and converted[0] == text:
+            return converted[1]
+        return float(text)
+
+    def _on_wavevector_unit_changed(self, *_args: object) -> None:
+        """Convert the typed wavevector to the new unit, so q stays exact."""
+
+        if self._loading:
+            return
+        inverse_angstrom = self._wavevector_in_inverse_angstrom()
+        axis = self._axis_source()
+        previous: float | None = None
+        if axis is not None:
+            try:
+                previous = self._wavevector_value_in_previous_unit()
+                axis_length = reciprocal_axis_length(self._structure.lattice_vectors, axis)
+            except (MagneticStructureError, ValueError):
+                previous = None
+        if previous is not None:
+            converted = previous * axis_length if inverse_angstrom else previous / axis_length
+            text = f"{converted:.6g}"
+            self._wavevector.blockSignals(True)
+            self._wavevector.setText(text)
+            self._wavevector.blockSignals(False)
+            self._converted_wavevector = (text, converted)
+        self._refresh_component_form()
+
+    def _set_wavevector_range(self) -> None:
+        """δ spans ±4 r.l.u.; k spans the same wavevectors, ±4 |a*| along the chosen axis."""
+
+        limit = self._DELTA_LIMIT_RLU
+        axis = self._axis_source()
+        if self._wavevector_in_inverse_angstrom() and axis is not None:
+            try:
+                limit *= reciprocal_axis_length(self._structure.lattice_vectors, axis)
+            except MagneticStructureError:
+                pass
+        self._wavevector.setRange(-limit, limit, keep_text=True)
 
     def _load_component(
-        self, component: MagneticComponent, q_vector: tuple[float, float, float]
+        self,
+        component: MagneticComponent,
+        q_vector: tuple[float, float, float],
+        q_coeff: Sequence[float] | None,
     ) -> None:
-        self._label_edit.setText(component.label)
-        kind_label = next(
-            (label for label, kind in self._TEXTURE_KINDS.items() if kind == component.kind),
-            "Collinear",
-        )
-        self._kind_combo.setCurrentText(kind_label)
-        self._set_selector(component.selector)
-        for edit, value in zip((self._q_x, self._q_y, self._q_z), q_vector, strict=True):
-            edit.setText(f"{float(value):.8g}")
-        self._phase.setText(f"{float(component.phase_turns):.8g}")
-        self._load_component_vectors(component)
+        self._loading = True
+        try:
+            self._label_edited = True
+            self._direction_chosen = True
+            self._propagation_chosen = True
+            self._label_edit.setText(component.label)
+            kind_label = next(
+                (label for label, kind in self._TEXTURE_KINDS.items() if kind == component.kind),
+                "Collinear",
+            )
+            self._kind_combo.setCurrentText(kind_label)
+            kind = self._kind()
+            self._populate_direction_options(kind, preferred="+c" if kind == "collinear" else "a")
+            self._populate_propagation_options(
+                kind, preferred=self._Q_SOURCE_NONE if kind == "collinear" else "c*"
+            )
+            self._target_combo.set_selector(component.selector)
+            self._phase.setText(f"{float(component.phase_turns):.8g}")
+            self._load_propagation(kind, q_vector, q_coeff)
+            self._load_component_vectors(component, kind)
+        finally:
+            self._loading = False
 
-    def _load_component_vectors(self, component: MagneticComponent) -> None:
+    def _load_propagation(
+        self,
+        kind: str,
+        q_vector: tuple[float, float, float],
+        q_coeff: Sequence[float] | None,
+    ) -> None:
+        q_vec = float_triplet(q_vector)
+        for edit, value in zip(self._typed_q, q_vec, strict=True):
+            edit.setText(f"{float(value):.8g}")
+
+        coeff = tuple(float(value) for value in tuple(q_coeff)[:3]) if q_coeff is not None else None
+        coeff_is_zero = coeff is None or np.allclose(coeff, 0.0, atol=1e-12)
+        q_is_zero = np.allclose(q_vec, 0.0, atol=1e-12)
+
+        if kind == "collinear" and q_is_zero and coeff_is_zero:
+            row = self._q_source_combo.findData(self._Q_SOURCE_NONE)
+            if row >= 0:
+                self._q_source_combo.setCurrentIndex(row)
+            return
+
+        if coeff is not None and not coeff_is_zero:
+            used = [index for index, value in enumerate(coeff) if abs(value) > 1e-12]
+            if len(used) == 1 and abs(coeff[used[0]] - 1.0) <= 1e-12:
+                row = self._q_source_combo.findData(used[0])
+                if row >= 0:
+                    self._q_source_combo.setCurrentIndex(row)
+                    return
+            combo_row = self._q_source_combo.findData(self._Q_SOURCE_COMBINATION)
+            if combo_row >= 0:
+                for edit, value in zip(self._q_coeff_inputs, coeff, strict=True):
+                    edit.setText(f"{value:.8g}")
+                self._q_source_combo.setCurrentIndex(combo_row)
+                return
+
+        vector_row = self._q_source_combo.findData(self._Q_SOURCE_VECTOR)
+        if vector_row >= 0:
+            self._q_source_combo.setCurrentIndex(vector_row)
+
+    def _load_component_vectors(self, component: MagneticComponent, kind: str) -> None:
         if not component.terms:
             return
-        if component.kind == "conical" and len(component.terms) >= 2:
+        if kind == "conical" and len(component.terms) >= 2:
+            q_direction = self._q_cartesian_direction(allow_fallback=True)
             amplitude, cone_angle, real_direction, imag_direction, axis = (
-                conical_component_geometry(
-                    component, self._q_cartesian_direction(allow_fallback=True)
-                )
+                conical_component_geometry(component, q_direction)
             )
             self._amplitude.setText(f"{amplitude:.8g}")
             self._cone_angle.setText(f"{cone_angle:.8g}")
-            set_direction_inputs(self._primary_direction, real_direction)
             self._set_handedness_from_axes(real_direction, imag_direction, axis)
-            self._sync_constrained_direction_inputs()
+            self._select_matching_direction(kind, real_direction, axis)
             return
+
         coefficient = component.terms[0].coefficient
         real = np.asarray(coefficient.real, dtype=float)
         imag = np.asarray(coefficient.imaginary, dtype=float)
         real_norm = float(np.linalg.norm(real))
         imag_norm = float(np.linalg.norm(imag))
-        if component.kind in {"helix", "cycloid"}:
+        primary = np.asarray(unit_direction_or(real, (0.0, 0.0, 1.0)), dtype=float)
+        if kind in {"helix", "cycloid"}:
             self._amplitude.setText(f"{(0.5 * (real_norm + imag_norm)):.8g}")
-            set_direction_inputs(self._primary_direction, unit_direction_or(real, (0.0, 0.0, 1.0)))
             q_direction = self._q_cartesian_direction(allow_fallback=True)
             if q_direction is not None:
-                if component.kind == "cycloid":
+                if kind == "cycloid":
                     self._set_handedness(1 if float(np.dot(imag, q_direction)) >= 0.0 else -1)
                 else:
                     self._set_handedness_from_axes(
-                        np.asarray(unit_direction_or(real, (0.0, 0.0, 1.0)), dtype=float),
+                        primary,
                         np.asarray(unit_direction_or(imag, (1.0, 0.0, 0.0)), dtype=float),
                         q_direction,
                     )
-            self._sync_constrained_direction_inputs()
+            self._select_matching_direction(kind, primary, q_direction)
             return
+
         self._amplitude.setText(f"{real_norm:.8g}")
-        set_direction_inputs(self._primary_direction, unit_direction_or(real, (0.0, 0.0, 1.0)))
-        set_direction_inputs(self._secondary_direction, (1.0, 0.0, 0.0))
+        self._select_matching_direction(kind, primary, None)
+
+    def _select_matching_direction(
+        self, kind: str, primary: np.ndarray, q_direction: np.ndarray | None
+    ) -> None:
+        lattice = self._structure.lattice_vectors
+        if kind == "collinear":
+            for axis in ("a", "b", "c"):
+                try:
+                    axis_vec = crystal_axis_direction(lattice, axis)
+                except MagneticStructureError:
+                    continue
+                if np.allclose(primary, axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    self._select_direction_data(f"+{axis}")
+                    return
+                if np.allclose(primary, -axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    self._select_direction_data(f"-{axis}")
+                    return
+        elif kind == "spin_density_wave":
+            for axis in ("a", "b", "c"):
+                try:
+                    axis_vec = crystal_axis_direction(lattice, axis)
+                except MagneticStructureError:
+                    continue
+                if np.allclose(primary, axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    self._select_direction_data(axis)
+                    return
+        elif q_direction is not None:
+            for axis in ("a", "b", "c"):
+                try:
+                    axis_vec = crystal_axis_direction(lattice, axis)
+                except MagneticStructureError:
+                    continue
+                # Skip axes parallel to q: reference_direction_perpendicular_to falls back there.
+                projected = axis_vec - float(axis_vec @ q_direction) * q_direction
+                if float(np.linalg.norm(projected)) <= 1e-6:
+                    continue
+                candidate = reference_direction_perpendicular_to(axis_vec, q_direction)
+                if np.allclose(primary, candidate, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    self._select_direction_data(axis)
+                    return
+
+        set_direction_inputs(self._primary_direction, primary)
+        self._select_direction_data(self._DIRECTION_CUSTOM)
+
+    def _select_direction_data(self, data: str) -> None:
+        index = self._direction_combo.findData(data)
+        if index >= 0:
+            self._direction_combo.setCurrentIndex(index)
+            self._last_direction_choice = data
 
     def _set_handedness(self, sign: int) -> None:
         target = 1 if int(sign) >= 0 else -1
@@ -621,60 +1174,354 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
     def _q_cartesian_direction(self, *, allow_fallback: bool = False) -> np.ndarray | None:
         try:
             q_rlu = self.q_vector()
-        except ValueError:
+        except (MagneticStructureError, ValueError):
             return None
         return propagation_direction(
             self._structure.lattice_vectors, q_rlu, allow_fallback=allow_fallback
         )
 
-    def _projected_reference_direction(self, q_direction: np.ndarray) -> np.ndarray:
-        try:
-            raw = np.asarray(
-                [
-                    decimal_value(edit, "reference direction component")
-                    for edit in self._primary_direction
-                ],
-                dtype=float,
+    def q_basis_coefficients(self) -> tuple[float, float, float] | None:
+        """Return the chosen combination of q-basis rows, or ``None`` for a new or zero q."""
+
+        source = self._q_source()
+        if isinstance(source, int):
+            return unit_q_coeff(source)
+        if source == self._Q_SOURCE_COMBINATION:
+            values = tuple(
+                decimal_value(edit, f"q{index + 1} coefficient") if edit.isEnabled() else 0.0
+                for index, edit in enumerate(self._q_coeff_inputs)
             )
-        except ValueError:
-            return perpendicular_unit_direction(q_direction)
-        return reference_direction_perpendicular_to(raw, q_direction)
+            return (values[0], values[1], values[2])
+        return None
+
+    def q_vector(self) -> tuple[float, float, float]:
+        """Return the current propagation vector in reciprocal lattice units."""
+
+        source = self._q_source()
+        if source == self._Q_SOURCE_NONE:
+            return (0.0, 0.0, 0.0)
+        if isinstance(source, int):
+            return float_triplet(self._model.q_basis_rlu[source])
+        if source == self._Q_SOURCE_COMBINATION:
+            coeff = self.q_basis_coefficients() or (0.0, 0.0, 0.0)
+            q_rlu = q_basis_combination_rlu(self._model, coeff)
+            return (float(q_rlu[0]), float(q_rlu[1]), float(q_rlu[2]))
+        if source == self._Q_SOURCE_VECTOR:
+            return direction_value(self._typed_q, "q")
+        try:
+            if self._wavevector_in_inverse_angstrom():
+                return wavevector_rlu_from_inverse_angstrom(
+                    self._structure.lattice_vectors,
+                    self._wavevector_value("k"),
+                    reciprocal_axis_q_rlu(str(source), 1.0),
+                )
+            return reciprocal_axis_q_rlu(str(source), self._wavevector_value("δ"))
+        except MagneticStructureError as exc:
+            raise ValueError(str(exc)) from None
+
+    def selector(self) -> AtomSelector:
+        """Return the currently selected :class:`AtomSelector`."""
+
+        return self._target_combo.selector()
+
+    def _raw_unit_direction(self) -> np.ndarray:
+        choice = str(self._direction_combo.currentData() or self._DIRECTION_CUSTOM)
+        if choice == self._DIRECTION_CUSTOM:
+            return unit_direction(self._primary_direction, "direction")
+        axis_vec = self._crystal_axis_vector(choice)
+        if axis_vec is None:
+            raise ValueError("choose a valid direction")
+        return axis_vec
 
     def _constrained_component_directions(
         self, kind: str
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        q_direction = self._q_cartesian_direction()
-        if q_direction is None:
-            raise ValueError("q must be valid for helical, cycloidal, and conical components")
-        primary = self._projected_reference_direction(q_direction)
+        q_rlu = self.q_vector()
+        q_direction = q_cartesian_direction(self._structure.lattice_vectors, q_rlu)
+        raw = self._raw_unit_direction()
+        projected = raw - float(raw @ q_direction) * q_direction
+        norm = float(np.linalg.norm(projected))
+        if norm <= 1e-6:
+            choice = str(self._direction_combo.currentData() or self._DIRECTION_CUSTOM)
+            if choice == self._DIRECTION_CUSTOM:
+                raise MagneticStructureError(
+                    "the reference direction is parallel to q; choose a direction that is not"
+                )
+            raise MagneticStructureError(
+                f"axis {choice} is parallel to q; choose a reference axis that is not"
+            )
+        primary = projected / norm
         secondary = constrained_secondary_direction(
             kind, q_direction, primary, float(self._handedness_sign())
         )
         return primary, secondary, q_direction
 
-    def _sync_constrained_direction_inputs(self) -> None:
-        if self._syncing_constrained_inputs:
+    def _moment_value(self, kind: str) -> float:
+        moment = decimal_value(self._amplitude, "moment")
+        if kind != "collinear" and moment <= 0.0:
+            raise ValueError("moment must be positive")
+        return moment
+
+    def _propagation_text(self) -> str:
+        source = self._q_source()
+        if source == self._Q_SOURCE_NONE:
+            return "q = 0"
+        if isinstance(source, int):
+            return f"q{source + 1}"
+        if source == self._Q_SOURCE_COMBINATION:
+            try:
+                coeff = self.q_basis_coefficients() or (0.0, 0.0, 0.0)
+                expr = q_coeff_expression(coeff)
+                return expr if expr != "0" else "a basis combination"
+            except ValueError:
+                return "a basis combination"
+        if source == self._Q_SOURCE_VECTOR:
+            try:
+                return f"({q_vector_text(self.q_vector())})"
+            except ValueError:
+                return "a typed q"
+        return str(source)
+
+    def _direction_short_text(self) -> str:
+        choice = str(self._direction_combo.currentData() or self._DIRECTION_CUSTOM)
+        if choice == self._DIRECTION_CUSTOM:
+            try:
+                raw = self._raw_unit_direction()
+                return f"({q_vector_text(raw)})"
+            except ValueError:
+                return self._direction_display(self._primary_direction)
+        if choice.startswith("-"):
+            return f"−{choice[1:]}"
+        return choice
+
+    def _default_label(self) -> str:
+        kind = self._kind()
+        if kind == "collinear":
+            selector = self.selector()
+            species_part = (
+                " " + ", ".join(str(value) for value in selector.values)
+                if selector.kind == "species" and selector.values
+                else ""
+            )
+            return f"Collinear{species_part} along {self._direction_short_text()}"
+        return f"{self._kind_combo.currentText()} along {self._propagation_text()}"
+
+    def _refresh_component_form(self) -> None:
+        if self._loading:
             return
-        kind = self._TEXTURE_KINDS.get(self._kind_combo.currentText(), "collinear")
-        if kind not in {"helix", "cycloid", "conical"}:
+        kind = self._kind()
+        rotating = kind in {"helix", "cycloid", "conical"}
+        conical = kind == "conical"
+        direction_label = "Reference direction" if rotating else "Direction"
+        self._direction_row_label.setText(direction_label)
+        self._direction_combo.setAccessibleName(direction_label)
+
+        custom_direction = self._direction_combo.currentData() == self._DIRECTION_CUSTOM
+        self._form.setRowVisible(self._custom_direction_group, custom_direction)
+
+        source = self._q_source()
+        from_axis = self._axis_source() is not None
+        typed = source == self._Q_SOURCE_VECTOR
+        combination = source == self._Q_SOURCE_COMBINATION
+        self._form.setRowVisible(self._wavevector_group, from_axis)
+        self._form.setRowVisible(self._typed_q_group, typed)
+        self._form.setRowVisible(self._q_coeff_group, combination)
+        self._form.setRowVisible(self._q_expression, combination)
+
+        inverse_angstrom = self._wavevector_in_inverse_angstrom()
+        wavevector_label = "Wavevector k (Å⁻¹)" if inverse_angstrom else "Wavevector δ (r.l.u.)"
+        self._wavevector_row_label.setText(wavevector_label)
+        self._wavevector.setPlaceholderText("k" if inverse_angstrom else "δ")
+        self._wavevector.setAccessibleName(wavevector_label)
+        self._set_wavevector_range()
+
+        if combination:
+            try:
+                coeff = self.q_basis_coefficients() or (0.0, 0.0, 0.0)
+                q_rlu = q_basis_combination_rlu(self._model, coeff)
+                self._q_expression.setText(
+                    f"q = {q_coeff_expression(coeff)} = ({q_vector_text(q_rlu)}); "
+                    "the component follows these rows if they are edited."
+                )
+            except (MagneticStructureError, ValueError) as exc:
+                self._q_expression.setText(_ensure_period(str(exc)))
+        else:
+            self._q_expression.setText("")
+
+        self._form.setRowVisible(self._handedness_combo, rotating)
+        self._form.setRowVisible(self._cone_angle, conical)
+
+        if not self._label_edited:
+            self._label_edit.setText(self._default_label())
+
+        self._refresh_summary(kind)
+        self._ensure_height_fits()
+
+    def _ensure_height_fits(self) -> None:
+        if not self.isVisible():
             return
+        needed = self.layout().totalHeightForWidth(self.width())
+        if needed > self.height():
+            self.resize(self.width(), needed)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        self._ensure_height_fits()
+
+    def _refresh_summary(self, kind: str) -> None:
         try:
-            primary, secondary, _q_direction = self._constrained_component_directions(kind)
-        except ValueError:
+            q_rlu, _component = self._validated_state()
+        except (MagneticStructureError, ValueError) as exc:
+            self._summary.setText(_ensure_period(f"Cannot build this component: {exc}"))
             return
-        self._syncing_constrained_inputs = True
-        try:
-            set_direction_inputs(self._primary_direction, primary)
-            set_direction_inputs(self._secondary_direction, secondary)
-        finally:
-            self._syncing_constrained_inputs = False
+
+        choice = str(self._direction_combo.currentData() or self._DIRECTION_CUSTOM)
+        if choice == self._DIRECTION_CUSTOM:
+            direction_desc = f"({q_vector_text(self._raw_unit_direction())})"
+        else:
+            axis_display = f"−{choice[1:]}" if choice.startswith("-") else choice
+            direction_desc = f"axis {axis_display}"
+
+        source = self._q_source()
+        if isinstance(source, int):
+            q_text = f"q = q{source + 1} = ({q_vector_text(q_rlu)})"
+        elif source == self._Q_SOURCE_COMBINATION:
+            coeff = self.q_basis_coefficients() or (0.0, 0.0, 0.0)
+            q_text = f"q = {q_coeff_expression(coeff)} = ({q_vector_text(q_rlu)})"
+        else:
+            q_text = f"q = ({q_vector_text(q_rlu)})"
+
+        handed = "right-handed" if self._handedness_sign() > 0 else "left-handed"
+        if kind == "collinear":
+            moment_text = f"{decimal_value(self._amplitude, 'moment'):.6g}"
+            if np.allclose(q_rlu, 0.0, atol=1e-12):
+                text = f"Uniform {moment_text} μB moment along {direction_desc} (q = 0)."
+            else:
+                text = (
+                    f"Collinear {moment_text} μB moment along {direction_desc}, "
+                    f"modulated by {q_text}."
+                )
+        elif kind == "spin_density_wave":
+            text = f"Moments along {direction_desc} are modulated in size with {q_text}."
+        elif kind == "helix":
+            text = (
+                f"Moments rotate ({handed}) in the plane perpendicular to {q_text}, "
+                f"starting along {direction_desc}, projected into it."
+            )
+        elif kind == "cycloid":
+            text = (
+                f"Moments rotate ({handed}) in the plane that holds {q_text} and {direction_desc}."
+            )
+        else:
+            angle_text = f"{decimal_value(self._cone_angle, 'cone angle'):.6g}"
+            text = (
+                f"Moments precess ({handed}, {angle_text}°) on a cone about {q_text}; "
+                f"the rotating part starts along {direction_desc}, projected perpendicular to q."
+            )
+        self._summary.setText(text)
+
+    def _target_atom_phases(self) -> dict[int, float]:
+        """Return the per-atom phases on the atoms the current target selects."""
+
+        return atom_phases_for_selection(self._structure, self._atom_phase_turns, self.selector())
+
+    def _refresh_atom_phase_summary(self) -> None:
+        phases = self._target_atom_phases()
+        if phases:
+            self._atom_phase_summary.setText(f"Per-atom: {_atom_phase_text(phases)}")
+            self._form.setRowVisible(self._atom_phase_summary, True)
+        else:
+            self._atom_phase_summary.setText("")
+            self._form.setRowVisible(self._atom_phase_summary, False)
+        self._ensure_height_fits()
+
+    def _edit_atom_phases(self) -> None:
+        targeted = resolve_atom_selector(self._structure, self.selector())
+        dialog = AtomPhaseDialog(self._structure, targeted, self._target_atom_phases(), parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        targeted_set = set(targeted)
+        kept = {
+            index: phase
+            for index, phase in self._atom_phase_turns.items()
+            if index not in targeted_set
+        }
+        self._atom_phase_turns = {**kept, **dialog.atom_phase_turns()}
+        self._refresh_atom_phase_summary()
+
+    def component(self, q_coeff: Sequence[float]) -> MagneticComponent:
+        """Build the configured :class:`MagneticComponent` with ``q_coeff``."""
+
+        return replace(
+            self._component_without_atom_phases(q_coeff),
+            atom_phase_turns=self._target_atom_phases(),
+        )
+
+    def _component_without_atom_phases(self, q_coeff: Sequence[float]) -> MagneticComponent:
+        kind = self._kind()
+        amplitude = self._moment_value(kind)
+        label = self._label_edit.text().strip() or self._default_label()
+        selector = self.selector()
+        phase_turns = decimal_value(self._phase, "phase")
+        kwargs = {
+            "label": label,
+            "selector": selector,
+            "q_coeff": q_coeff,
+            "phase_turns": phase_turns,
+            "component_id": self._editing_component_id,
+        }
+        if kind == "collinear":
+            primary_direction = self._raw_unit_direction()
+            return build_collinear_component(moment=amplitude * primary_direction, **kwargs)
+        if kind == "spin_density_wave":
+            q_cartesian_direction(self._structure.lattice_vectors, self.q_vector())
+            primary_direction = self._raw_unit_direction()
+            return build_spin_density_wave_component(
+                amplitude_vector=amplitude * primary_direction, **kwargs
+            )
+        primary_direction, secondary_direction, q_direction = (
+            self._constrained_component_directions(kind)
+        )
+        primary = amplitude * primary_direction
+        secondary = amplitude * secondary_direction
+        if kind == "helix":
+            return build_helix_component(
+                real_axis_vector=primary, imaginary_axis_vector=secondary, **kwargs
+            )
+        if kind == "cycloid":
+            return build_cycloid_component(
+                real_axis_vector=primary, imaginary_axis_vector=secondary, **kwargs
+            )
+        return build_conical_component(
+            total_moment=amplitude,
+            real_axis_direction=primary_direction,
+            imaginary_axis_direction=secondary_direction,
+            static_axis_direction=q_direction,
+            cone_angle_degrees=decimal_value(self._cone_angle, "cone angle"),
+            **kwargs,
+        )
+
+    def _validated_state(self) -> tuple[tuple[float, float, float], MagneticComponent]:
+        coeff = self.q_basis_coefficients()
+        if coeff is not None:
+            q_basis_combination_rlu(self._model, coeff)
+        q_rlu = self.q_vector()
+        effective_coeff = (
+            coeff
+            if coeff is not None
+            else ((0.0, 0.0, 0.0) if np.allclose(q_rlu, 0.0, atol=1e-12) else (1.0, 0.0, 0.0))
+        )
+        return q_rlu, self.component(effective_coeff)
 
     def _show_component_info(self) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle("Component representation")
-        dialog.resize(720, 620)
+        dialog.resize(clamped_size(dialog, 720, 620))
+        dialog.setStyleSheet(feature_dialog_stylesheet())
 
         layout = QVBoxLayout(dialog)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
         title = QLabel("Propagation-vector representation", dialog)
         style_section_title(title)
         layout.addWidget(title)
@@ -691,25 +1538,51 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
 
     def _component_help_html(self) -> str:
         kind_label = self._kind_combo.currentText()
-        kind = self._TEXTURE_KINDS.get(kind_label, "collinear")
+        kind = self._kind()
         amplitude = escape(self._amplitude.text().strip() or "A")
-        primary = escape(self._direction_display(self._primary_direction))
-        secondary = escape(self._direction_display(self._secondary_direction))
-        q = tuple(
-            escape(field.text().strip() or "0") for field in (self._q_x, self._q_y, self._q_z)
-        )
+        try:
+            q_rlu = self.q_vector()
+            q_display = escape(f"({q_vector_text(q_rlu)})")
+        except (MagneticStructureError, ValueError):
+            q_display = escape(self._direction_display(self._typed_q))
+
+        try:
+            if kind in {"helix", "cycloid", "conical"}:
+                primary_vec, secondary_vec, _q_dir = self._constrained_component_directions(kind)
+            else:
+                primary_vec = self._raw_unit_direction()
+                secondary_vec = np.asarray((1.0, 0.0, 0.0), dtype=float)
+            primary = escape(f"({q_vector_text(primary_vec)})")
+            secondary = escape(f"({q_vector_text(secondary_vec)})")
+        except (MagneticStructureError, ValueError):
+            q_dir = self._q_cartesian_direction(allow_fallback=True)
+            fallback_raw = np.asarray((1.0, 0.0, 0.0), dtype=float)
+            if q_dir is not None and kind in {"helix", "cycloid", "conical"}:
+                primary_vec = reference_direction_perpendicular_to(fallback_raw, q_dir)
+                secondary_vec = constrained_secondary_direction(
+                    kind, q_dir, primary_vec, float(self._handedness_sign())
+                )
+                primary = escape(f"({q_vector_text(primary_vec)})")
+                secondary = escape(f"({q_vector_text(secondary_vec)})")
+            else:
+                primary = escape(self._direction_display(self._primary_direction))
+                secondary = "(1, 0, 0)"
+
         phase = escape(self._phase.text().strip() or "0")
-        selector = escape(selector_label(self.selector(), self._structure))
+        selector = escape(atom_target_label(self.selector(), self._structure))
 
         if kind == "spin_density_wave":
-            coefficient = f"<b>S</b> = {amplitude} μ<sub>B</sub> <b>u</b><sub>1</sub>, where <b>u</b><sub>1</sub> = {primary}"
+            coefficient = (
+                f"<b>S</b> = {amplitude} μ<sub>B</sub> <b>u</b><sub>1</sub>, "
+                f"where <b>u</b><sub>1</sub> = {primary}"
+            )
             real_space = (
                 f"<b>m</b>(<b>r</b>) = {amplitude} μ<sub>B</sub> "
                 f"cos[2π(<b>q</b>·<b>r</b> + {phase})] <b>u</b><sub>1</sub>"
             )
             example = (
                 f"If <b>q</b> = (0, 0, 1/2), neighbouring cells along c alternate between "
-                f"+{amplitude} μ<sub>B</sub> and -{amplitude} μ<sub>B</sub> along {primary}."
+                f"+{amplitude} μ<sub>B</sub> and −{amplitude} μ<sub>B</sub> along {primary}."
             )
         elif kind == "helix":
             coefficient = (
@@ -719,10 +1592,10 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             )
             real_space = (
                 f"<b>m</b>(<b>r</b>) = {amplitude} μ<sub>B</sub> "
-                f"[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
+                "[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
             )
             example = (
-                "The spin keeps approximately constant size and rotates in the plane perpendicular to "
+                "The spin keeps constant size and rotates in the plane perpendicular to "
                 "<b>q</b>. MuFinder projects the reference direction into this plane, then derives "
                 "the second axis from <b>q</b> and the selected handedness."
             )
@@ -734,7 +1607,7 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             )
             real_space = (
                 f"<b>m</b>(<b>r</b>) = {amplitude} μ<sub>B</sub> "
-                f"[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
+                "[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
             )
             example = (
                 "The cycloidal rotation plane contains <b>q</b>. MuFinder projects the reference "
@@ -751,7 +1624,7 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             real_space = (
                 f"<b>m</b>(<b>r</b>) = {amplitude} cos({cone_angle}°) μ<sub>B</sub> <b>u</b><sub>3</sub> + "
                 f"{amplitude} sin({cone_angle}°) μ<sub>B</sub> "
-                f"[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
+                "[cos θ <b>u</b><sub>1</sub> + sin θ <b>u</b><sub>2</sub>]"
             )
             example = (
                 "This is stored as two Fourier terms in one component: a uniform q=0 moment along "
@@ -759,7 +1632,10 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
                 "cone axis parallel to <b>q</b> and derives the second transverse axis from handedness."
             )
         else:
-            coefficient = f"<b>S</b> = {amplitude} μ<sub>B</sub> <b>u</b><sub>1</sub>, where <b>u</b><sub>1</sub> = {primary}"
+            coefficient = (
+                f"<b>S</b> = {amplitude} μ<sub>B</sub> <b>u</b><sub>1</sub>, "
+                f"where <b>u</b><sub>1</sub> = {primary}"
+            )
             real_space = (
                 f"<b>m</b>(<b>r</b>) = {amplitude} μ<sub>B</sub> "
                 f"cos[2π(<b>q</b>·<b>r</b> + {phase})] <b>u</b><sub>1</sub>"
@@ -774,10 +1650,10 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         <body style="font-size: 13px;">
           <h2>{escape(kind_label)}</h2>
           <p>
-            This component is applied to <b>{selector}</b>. The propagation vector entered in the dialog is
+            This component is applied to <b>{selector}</b>. The propagation vector in the dialog is
           </p>
           <p style="text-align: center; font-size: 15px;">
-            <b>q</b> = ({q[0]}, {q[1]}, {q[2]}) in reciprocal lattice units.
+            <b>q</b> = {q_display} in reciprocal lattice units.
           </p>
           <p>
             MuFinder stores the component as a complex Fourier coefficient. For a selected atom at fractional
@@ -791,13 +1667,14 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
             shift and 0.5 reverses a cosine component.
           </p>
           <p>
-            Direction vectors are entered as Cartesian x, y, z components and are normalized before the amplitude
-            is applied. For helical, cycloidal, and conical presets, MuFinder constrains these directions using
-            the propagation-vector geometry before storing the Cartesian moment vector in μ<sub>B</sub>.
+            Directions are chosen along crystal axes or entered as Cartesian x, y, z components and normalized
+            before the moment is applied. For helical, cycloidal, and conical components, MuFinder constrains
+            these directions using the propagation-vector geometry before storing the Cartesian moment vector
+            in μ<sub>B</sub>.
           </p>
-          <h3>Coefficient Stored For This Preset</h3>
+          <h3>Coefficient stored for this component</h3>
           <p style="text-align: center; font-size: 15px;">{coefficient}</p>
-          <h3>Equivalent Real-Space Form</h3>
+          <h3>Equivalent real-space form</h3>
           <p style="text-align: center; font-size: 15px;">{real_space}</p>
           <p>
             Here θ = -2π(<b>q</b>·<b>r</b> + {phase}). The sign convention matches the complex exponential used by
@@ -809,195 +1686,15 @@ class MagneticComponentDialog(AtomTargetCardsMixin, QDialog):
         </html>
         """
 
-    def _q_source(self) -> object:
-        return self._q_source_combo.currentData()
-
-    def _select_q_source(self, q_coeff: Sequence[float] | None) -> None:
-        """Show an edited component's q as the basis row or combination it is stored as."""
-
-        if q_coeff is None or self._q_source_combo.count() < 2:
-            return
-        coeff = tuple(float(value) for value in tuple(q_coeff)[:3])
-        used = [index for index, value in enumerate(coeff) if abs(value) > 1e-12]
-        if not used:
-            return
-        if len(used) == 1 and abs(coeff[used[0]] - 1.0) <= 1e-12:
-            row = self._q_source_combo.findData(used[0])
-            if row >= 0:
-                self._q_source_combo.setCurrentIndex(row)
-                return
-        row = self._q_source_combo.findData(self._Q_SOURCE_COMBINATION)
-        if row < 0:
-            return
-        for edit, value in zip(self._q_coeff_inputs, coeff, strict=True):
-            edit.setText(f"{value:.8g}")
-        self._q_source_combo.setCurrentIndex(row)
-
-    def q_basis_coefficients(self) -> tuple[float, float, float] | None:
-        """Return the chosen combination of q-basis rows, or ``None`` when q was entered as a vector."""
-
-        source = self._q_source()
-        if isinstance(source, int):
-            return unit_q_coeff(source)
-        if source == self._Q_SOURCE_COMBINATION:
-            values = tuple(
-                decimal_value(edit, f"q{index + 1} coefficient") if edit.isEnabled() else 0.0
-                for index, edit in enumerate(self._q_coeff_inputs)
-            )
-            return (values[0], values[1], values[2])
-        return None
-
-    def _sync_q_from_basis(self) -> None:
-        """Fill the r.l.u. fields from the chosen basis row or combination, and lock them while one is chosen."""
-
-        source = self._q_source()
-        from_basis = source != self._Q_SOURCE_VECTOR
-        combination = source == self._Q_SOURCE_COMBINATION
-        self._q_coeff_group.setVisible(combination)
-        self._q_coeff_row_label.setVisible(combination)
-        for edit in (self._q_x, self._q_y, self._q_z):
-            edit.setReadOnly(from_basis)
-        if not from_basis:
-            self._q_expression.setText(
-                "A new q fills an unused basis row; a q already in the basis reuses its row."
-            )
-            return
-        try:
-            coeff = self.q_basis_coefficients()
-            q_rlu = q_basis_combination_rlu(self._model, coeff or (0.0, 0.0, 0.0))
-        except (MagneticStructureError, ValueError) as exc:
-            self._q_expression.setText(str(exc))
-            return
-        for edit, value in zip((self._q_x, self._q_y, self._q_z), q_rlu, strict=True):
-            text = f"{float(value):.8g}"
-            if edit.text() != text:
-                edit.setText(text)
-        self._q_expression.setText(
-            f"q = {q_coeff_expression(coeff or (0.0, 0.0, 0.0))} = ({q_vector_text(q_rlu)}); "
-            "the component follows these rows if they are edited."
-        )
-
-    def q_vector(self) -> tuple[float, float, float]:
-        return (
-            decimal_value(self._q_x, "q x"),
-            decimal_value(self._q_y, "q y"),
-            decimal_value(self._q_z, "q z"),
-        )
-
-    def _primary_unit_direction(self) -> np.ndarray:
-        return unit_direction(self._primary_direction, "first direction")
-
-    def _secondary_unit_direction(self) -> np.ndarray:
-        return unit_direction(self._secondary_direction, "second direction")
-
-    def selector(self) -> AtomSelector:
-        if self._species_radio.isChecked():
-            return AtomSelector.species(self._species_combo.currentText())
-        if self._equivalent_radio.isChecked():
-            selector = self._equivalent_combo.currentData()
-            if isinstance(selector, AtomSelector):
-                return selector
-        if self._selected_radio.isChecked() and self._selected_indices:
-            return AtomSelector.indices(self._selected_indices)
-        return AtomSelector.all()
-
-    def _target_atom_phases(self) -> dict[int, float]:
-        """Return the per-atom phases on the atoms the current target selects."""
-
-        return atom_phases_for_selection(self._structure, self._atom_phase_turns, self.selector())
-
-    def _refresh_atom_phase_summary(self) -> None:
-        phases = self._target_atom_phases()
-        self._atom_phase_summary.setText(_atom_phase_text(phases) if phases else "None")
-
-    def _edit_atom_phases(self) -> None:
-        targeted = resolve_atom_selector(self._structure, self.selector())
-        dialog = AtomPhaseDialog(self._structure, targeted, self._target_atom_phases(), parent=self)
-        if dialog.exec() != QDialog.DialogCode.Accepted:
-            return
-        targeted_set = set(targeted)
-        kept = {
-            index: phase
-            for index, phase in self._atom_phase_turns.items()
-            if index not in targeted_set
-        }
-        self._atom_phase_turns = {**kept, **dialog.atom_phase_turns()}
-        self._refresh_atom_phase_summary()
-
-    def component(self, q_coeff: tuple[float, float, float]) -> MagneticComponent:
-        return replace(
-            self._component_without_atom_phases(q_coeff),
-            atom_phase_turns=self._target_atom_phases(),
-        )
-
-    def _component_without_atom_phases(
-        self, q_coeff: tuple[float, float, float]
-    ) -> MagneticComponent:
-        amplitude = decimal_value(self._amplitude, "amplitude")
-        label = self._label_edit.text().strip() or "Magnetic component"
-        selector = self.selector()
-        kind = self._TEXTURE_KINDS.get(self._kind_combo.currentText(), "collinear")
-        if kind in {"helix", "cycloid", "conical"}:
-            primary_direction, secondary_direction, propagation_direction = (
-                self._constrained_component_directions(kind)
-            )
-            set_direction_inputs(self._primary_direction, primary_direction)
-            set_direction_inputs(self._secondary_direction, secondary_direction)
-        else:
-            primary_direction = self._primary_unit_direction()
-            secondary_direction = self._secondary_unit_direction()
-            propagation_direction = np.cross(primary_direction, secondary_direction)
-        primary = amplitude * primary_direction
-        secondary = amplitude * secondary_direction
-        kwargs = {
-            "label": label,
-            "selector": selector,
-            "q_coeff": q_coeff,
-            "phase_turns": decimal_value(self._phase, "phase"),
-            "component_id": self._editing_component_id,
-        }
-        if kind == "spin_density_wave":
-            return build_spin_density_wave_component(amplitude_vector=primary, **kwargs)
-        if kind == "helix":
-            return build_helix_component(
-                real_axis_vector=primary, imaginary_axis_vector=secondary, **kwargs
-            )
-        if kind == "cycloid":
-            return build_cycloid_component(
-                real_axis_vector=primary, imaginary_axis_vector=secondary, **kwargs
-            )
-        if kind == "conical":
-            return build_conical_component(
-                total_moment=amplitude,
-                real_axis_direction=primary_direction,
-                imaginary_axis_direction=secondary_direction,
-                static_axis_direction=propagation_direction,
-                cone_angle_degrees=decimal_value(self._cone_angle, "cone angle"),
-                **kwargs,
-            )
-        return build_collinear_component(moment=primary, **kwargs)
-
     @staticmethod
     def _direction_display(inputs: DecimalTriple) -> str:
         return "(" + ", ".join(edit.text().strip() or "0" for edit in inputs) + ")"
 
     def accept(self) -> None:  # noqa: D401 - Qt API override.
-        """Accept the dialog only when decimal fields are valid."""
+        """Accept the dialog only when the component builds cleanly."""
 
         try:
-            decimal_value(self._amplitude, "amplitude")
-            coeff = self.q_basis_coefficients()
-            if coeff is not None:
-                q_basis_combination_rlu(self._model, coeff)
-            self.q_vector()
-            decimal_value(self._phase, "phase")
-            kind = self._TEXTURE_KINDS.get(self._kind_combo.currentText(), "collinear")
-            if kind in {"helix", "cycloid", "conical"}:
-                self._constrained_component_directions(kind)
-            else:
-                self._primary_unit_direction()
-            if kind == "conical":
-                decimal_value(self._cone_angle, "cone angle")
+            self._validated_state()
         except (MagneticStructureError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid magnetic component", str(exc))
             return
@@ -1029,7 +1726,7 @@ class AtomPhaseDialog(QDialog):
             resize_to_contents_columns=(0, 1),
             editable=True,
             selection_behavior=QAbstractItemView.SelectionBehavior.SelectItems,
-            accessible_name="Per-Atom Phases",
+            accessible_name="Per-atom phases",
         )
         self._table.setRowCount(len(self._atom_indices))
         for row, index in enumerate(self._atom_indices):
@@ -1055,8 +1752,8 @@ class AtomPhaseDialog(QDialog):
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(14)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
         title = QLabel("Per-atom phases", self)
         style_section_title(title)
         layout.addWidget(title)
@@ -1113,366 +1810,6 @@ class AtomPhaseDialog(QDialog):
             self.atom_phase_turns()
         except ValueError as exc:
             QMessageBox.warning(self, "Invalid per-atom phase", str(exc))
-            return
-        super().accept()
-
-
-class MagneticPresetDialog(QDialog):
-    """Guided helper that builds a helix, conical, cycloid or spin-density wave from crystal axes."""
-
-    _DELTA_LIMIT_RLU = 4.0
-    _PROPAGATION_VECTOR = "vector"
-
-    _KINDS = {
-        "Helix": "helix",
-        "Conical": "conical",
-        "Cycloid": "cycloid",
-        "Spin-density wave": "spin_density_wave",
-    }
-    _REFERENCE_LABELS = {
-        "helix": "Moment at zero phase along",
-        "conical": "Rotating moment at zero phase along",
-        "cycloid": "Rotation plane holds q and",
-        "spin_density_wave": "Moment along",
-    }
-
-    def __init__(
-        self,
-        structure: Structure,
-        *,
-        model: MagneticStructureModel | None = None,
-        selected_indices: tuple[int, ...] = (),
-        parent: QWidget | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Add magnetic preset")
-        self.resize(clamped_size(self, 640, 560))
-        self._structure = structure
-        self._model = model if model is not None else MagneticStructureModel()
-        self._label_edited = False
-        self.setStyleSheet(feature_dialog_stylesheet())
-
-        self._kind_combo = QComboBox()
-        for label, kind in self._KINDS.items():
-            self._kind_combo.addItem(label, kind)
-        self._propagation_combo = QComboBox()
-        for axis in ("a", "b", "c"):
-            self._propagation_combo.addItem(f"Along {axis}*", f"{axis}*")
-        self._propagation_combo.addItem("Enter a vector (r.l.u.)", self._PROPAGATION_VECTOR)
-        for slot in q_basis_slots(self._model):
-            if not np.allclose(slot.q_rlu, 0.0, atol=1e-12):
-                self._propagation_combo.addItem(
-                    f"Basis row {slot.label} = ({q_vector_text(slot.q_rlu)})", slot.index
-                )
-        self._propagation_combo.setCurrentIndex(2)
-        self._wavevector = DecimalLineEdit(
-            standard_notation=True,
-            text="0.25",
-            minimum=-self._DELTA_LIMIT_RLU,
-            maximum=self._DELTA_LIMIT_RLU,
-            placeholder="δ",
-        )
-        # The exact value behind the text a unit switch wrote, so rounding the text never moves q.
-        self._converted_wavevector: tuple[str, float] | None = None
-        self._wavevector_unit = QComboBox()
-        self._wavevector_unit.addItem("r.l.u.", "rlu")
-        self._wavevector_unit.addItem("Å⁻¹", "inverse_angstrom")
-        self._wavevector_group = QWidget()
-        style_inline_group(self._wavevector_group)
-        wavevector_layout = QHBoxLayout(self._wavevector_group)
-        wavevector_layout.setContentsMargins(0, 0, 0, 0)
-        wavevector_layout.addWidget(self._wavevector, 1)
-        wavevector_layout.addWidget(self._wavevector_unit)
-        self._wavevector_row_label = QLabel("")
-        self._typed_q = direction_inputs(
-            (0.0, 0.0, 0.0),
-            minimum=-self._DELTA_LIMIT_RLU,
-            maximum=self._DELTA_LIMIT_RLU,
-            placeholders=("qx", "qy", "qz"),
-        )
-        for edit, axis in zip(self._typed_q, "xyz", strict=True):
-            edit.setAccessibleName(f"q{axis} in r.l.u.")
-        self._typed_q_group = direction_group(self._typed_q)
-        self._typed_q_row_label = QLabel("q (r.l.u.)")
-        self._reference_chosen = False
-        self._reference_combo = QComboBox()
-        for axis in ("a", "b", "c"):
-            self._reference_combo.addItem(f"Crystal axis {axis}", axis)
-        self._reference_row_label = QLabel("")
-        self._handedness_combo = QComboBox()
-        self._handedness_combo.addItem("Right-handed", 1)
-        self._handedness_combo.addItem("Left-handed", -1)
-        self._handedness_row_label = QLabel("Handedness")
-        self._cone_angle = DecimalLineEdit(
-            standard_notation=True, text="45.0", minimum=0.0, maximum=180.0, placeholder="45"
-        )
-        self._cone_angle_row_label = QLabel("Cone angle (degrees)")
-        self._moment = DecimalLineEdit(
-            standard_notation=True, text="1.0", minimum=0.0, maximum=1000.0, placeholder="1.0"
-        )
-        self._selector_combo = QComboBox()
-        for selector in viable_atom_selectors(structure, selected_indices=selected_indices):
-            self._selector_combo.addItem(selector_label(selector, structure), selector)
-        if selected_indices:
-            self._selector_combo.setCurrentIndex(self._selector_combo.count() - 1)
-        elif self._selector_combo.count() > 1:
-            self._selector_combo.setCurrentIndex(1)
-        self._label_edit = QLineEdit()
-        self._summary = QLabel("")
-        self._summary.setWordWrap(True)
-        style_hint_text(self._summary)
-
-        self._build_layout()
-        self._kind_combo.currentIndexChanged.connect(lambda *_: self._refresh())
-        self._propagation_combo.currentIndexChanged.connect(self._on_propagation_changed)
-        # δ only rescales q along the same axis, so it keeps the reference axis the user chose.
-        self._wavevector.textChanged.connect(lambda *_: self._refresh())
-        self._wavevector_unit.currentIndexChanged.connect(self._on_wavevector_unit_changed)
-        # A typed q moves through other directions while it is entered, so it only keeps the
-        # reference axis on its default; an axis the user chose stays until Propagation changes.
-        for edit in self._typed_q:
-            edit.textChanged.connect(
-                lambda *_: self._refresh(reset_reference=not self._reference_chosen)
-            )
-        self._reference_combo.activated.connect(self._on_reference_chosen)
-        for widget in (self._reference_combo, self._handedness_combo):
-            widget.currentIndexChanged.connect(lambda *_: self._refresh())
-        for edit in (self._cone_angle, self._moment):
-            edit.textChanged.connect(lambda *_: self._refresh())
-        self._label_edit.textEdited.connect(self._on_label_edited)
-        self._refresh(reset_reference=True)
-
-    def _build_layout(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(22, 20, 22, 20)
-        layout.setSpacing(14)
-        title = QLabel("Add magnetic preset", self)
-        style_section_title(title)
-        layout.addWidget(title)
-        intro = QLabel(
-            "Pick the propagation direction and how the moments sit relative to the crystal axes; "
-            "the preset becomes an ordinary component you can edit afterwards."
-        )
-        intro.setWordWrap(True)
-        style_hint_text(intro)
-        layout.addWidget(intro)
-
-        group = QGroupBox("Preset")
-        form = QFormLayout(group)
-        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
-        form.addRow("Structure", self._kind_combo)
-        form.addRow("Propagation", self._propagation_combo)
-        form.addRow(self._wavevector_row_label, self._wavevector_group)
-        form.addRow(self._typed_q_row_label, self._typed_q_group)
-        form.addRow(self._reference_row_label, self._reference_combo)
-        form.addRow(self._handedness_row_label, self._handedness_combo)
-        form.addRow(self._cone_angle_row_label, self._cone_angle)
-        moment_group = QWidget()
-        style_inline_group(moment_group)
-        moment_layout = QHBoxLayout(moment_group)
-        moment_layout.setContentsMargins(0, 0, 0, 0)
-        moment_layout.addWidget(self._moment)
-        bohr_label = QLabel("μ<sub>B</sub>")
-        bohr_label.setTextFormat(Qt.TextFormat.RichText)
-        moment_layout.addWidget(bohr_label)
-        form.addRow("Moment", moment_group)
-        form.addRow("Apply to", self._selector_combo)
-        form.addRow("Label", self._label_edit)
-        layout.addWidget(group)
-        layout.addWidget(self._summary)
-        layout.addStretch(1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Add component")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def _kind(self) -> str:
-        return str(self._kind_combo.currentData())
-
-    def _on_label_edited(self, *_args: object) -> None:
-        self._label_edited = bool(self._label_edit.text().strip())
-
-    def q_basis_coefficients(self) -> tuple[float, float, float] | None:
-        """Return the stored basis row the preset propagates along, or ``None`` for a new q."""
-
-        source = self._propagation_combo.currentData()
-        return unit_q_coeff(source) if isinstance(source, int) else None
-
-    def q_vector(self) -> tuple[float, float, float]:
-        source = self._propagation_combo.currentData()
-        if isinstance(source, int):
-            return float_triplet(self._model.q_basis_rlu[source])
-        if source == self._PROPAGATION_VECTOR:
-            return direction_value(self._typed_q, "q")
-        try:
-            if self._wavevector_in_inverse_angstrom():
-                return wavevector_rlu_from_inverse_angstrom(
-                    self._structure.lattice_vectors,
-                    self._wavevector_value("k"),
-                    reciprocal_axis_q_rlu(str(source), 1.0),
-                )
-            return reciprocal_axis_q_rlu(str(source), self._wavevector_value("δ"))
-        except MagneticStructureError as exc:
-            raise ValueError(str(exc)) from None
-
-    def _axis_source(self) -> str | None:
-        """The reciprocal axis the preset propagates along, or ``None`` for a row or a typed vector."""
-
-        source = self._propagation_combo.currentData()
-        if isinstance(source, int) or source == self._PROPAGATION_VECTOR:
-            return None
-        return str(source)
-
-    def _on_propagation_changed(self, *_args: object) -> None:
-        self._reference_chosen = False
-        self._refresh(reset_reference=True)
-
-    def _on_reference_chosen(self, *_args: object) -> None:
-        self._reference_chosen = True
-
-    def _wavevector_value(self, label: str) -> float:
-        converted = self._converted_wavevector
-        if converted is not None and converted[0] == self._wavevector.text():
-            # The rounded text may sit a hair past the range its exact value lies on the edge of.
-            limit = self._wavevector.maximum()
-            if abs(converted[1]) <= limit * (1.0 + 1e-12):
-                return converted[1]
-        return decimal_value(self._wavevector, label)
-
-    def _wavevector_in_inverse_angstrom(self) -> bool:
-        return self._wavevector_unit.currentData() == "inverse_angstrom"
-
-    def _on_wavevector_unit_changed(self, *_args: object) -> None:
-        """Convert the typed wavevector to the new unit, so q stays the same."""
-
-        inverse_angstrom = self._wavevector_in_inverse_angstrom()
-        source = self._propagation_combo.currentData()
-        try:
-            previous = self._wavevector_value_in_previous_unit()
-            axis_length = reciprocal_axis_length(self._structure.lattice_vectors, str(source))
-        except (MagneticStructureError, ValueError):
-            previous = None
-        if previous is not None:
-            converted = previous * axis_length if inverse_angstrom else previous / axis_length
-            text = f"{converted:.6g}"
-            self._wavevector.setText(text)
-            self._converted_wavevector = (text, converted)
-        self._refresh()
-
-    def _wavevector_value_in_previous_unit(self) -> float:
-        text = self._wavevector.text().strip()
-        converted = self._converted_wavevector
-        if converted is not None and converted[0] == text:
-            return converted[1]
-        return float(text)
-
-    def _set_wavevector_range(self) -> None:
-        """δ spans ±4 r.l.u.; k spans the same wavevectors, ±4 |a*| along the chosen axis.
-
-        Matching ranges let every valid value convert to a valid value in the other unit.
-        """
-
-        limit = self._DELTA_LIMIT_RLU
-        axis = self._axis_source()
-        if self._wavevector_in_inverse_angstrom() and axis is not None:
-            try:
-                limit *= reciprocal_axis_length(self._structure.lattice_vectors, axis)
-            except MagneticStructureError:
-                pass
-        self._wavevector.setRange(-limit, limit, keep_text=True)
-
-    def _propagation_text(self) -> str:
-        source = self._propagation_combo.currentData()
-        if isinstance(source, int):
-            return f"q{source + 1}"
-        if source == self._PROPAGATION_VECTOR:
-            try:
-                return f"({q_vector_text(self.q_vector())})"
-            except ValueError:
-                return "a typed q"
-        return str(source)
-
-    def component(self, q_coeff: Sequence[float]) -> MagneticComponent:
-        kind = self._kind()
-        label = self._label_edit.text().strip() or self._default_label()
-        return build_magnetic_preset_component(
-            kind,
-            lattice_vectors=self._structure.lattice_vectors,
-            q_rlu=self.q_vector(),
-            q_coeff=q_coeff,
-            moment=decimal_value(self._moment, "moment"),
-            reference_axis=str(self._reference_combo.currentData()),
-            selector=self._selector_combo.currentData(),
-            label=label,
-            handedness=int(self._handedness_combo.currentData()),
-            cone_angle_degrees=(
-                decimal_value(self._cone_angle, "cone angle") if kind == "conical" else 45.0
-            ),
-        )
-
-    def _default_label(self) -> str:
-        return f"{self._kind_combo.currentText()} along {self._propagation_text()}"
-
-    def _refresh(self, *, reset_reference: bool = False) -> None:
-        kind = self._kind()
-        from_axis = self._axis_source() is not None
-        self._wavevector_group.setVisible(from_axis)
-        self._wavevector_row_label.setVisible(from_axis)
-        typed = self._propagation_combo.currentData() == self._PROPAGATION_VECTOR
-        self._typed_q_group.setVisible(typed)
-        self._typed_q_row_label.setVisible(typed)
-        inverse_angstrom = self._wavevector_in_inverse_angstrom()
-        self._wavevector_row_label.setText(
-            "Wavevector k (Å⁻¹)" if inverse_angstrom else "Wavevector δ (r.l.u.)"
-        )
-        self._wavevector.setPlaceholderText("k" if inverse_angstrom else "δ")
-        self._set_wavevector_range()
-        rotating = kind != "spin_density_wave"
-        self._handedness_combo.setVisible(rotating)
-        self._handedness_row_label.setVisible(rotating)
-        conical = kind == "conical"
-        self._cone_angle.setVisible(conical)
-        self._cone_angle_row_label.setVisible(conical)
-        self._reference_row_label.setText(self._REFERENCE_LABELS[kind])
-        if not self._label_edited:
-            self._label_edit.setText(self._default_label())
-        try:
-            q_rlu = self.q_vector()
-            if reset_reference:
-                axis = default_preset_reference_axis(self._structure.lattice_vectors, q_rlu)
-                self._reference_combo.blockSignals(True)
-                self._reference_combo.setCurrentIndex(self._reference_combo.findData(axis))
-                self._reference_combo.blockSignals(False)
-            self.component(self.q_basis_coefficients() or (1.0, 0.0, 0.0))
-        except (MagneticStructureError, ValueError) as exc:
-            self._summary.setText(f"Cannot build this preset: {exc}")
-            return
-        axis = str(self._reference_combo.currentData())
-        q_text = f"q = ({q_vector_text(q_rlu)})"
-        if kind == "helix":
-            text = f"Moments rotate in the plane perpendicular to {q_text}, starting along axis {axis}, projected into it."
-        elif kind == "conical":
-            text = (
-                f"Moments precess on a cone about {q_text}; the rotating part starts along axis {axis}, "
-                "projected perpendicular to q."
-            )
-        elif kind == "cycloid":
-            text = f"Moments rotate in the plane that holds {q_text} and axis {axis}."
-        else:
-            text = f"Moments along {axis} are modulated in size with {q_text}."
-        self._summary.setText(text)
-
-    def accept(self) -> None:  # noqa: D401 - Qt API override.
-        """Accept only when the preset builds."""
-
-        try:
-            self.component(self.q_basis_coefficients() or (1.0, 0.0, 0.0))
-        except (MagneticStructureError, ValueError) as exc:
-            QMessageBox.warning(self, "Invalid magnetic preset", str(exc))
             return
         super().accept()
 
@@ -1598,6 +1935,13 @@ def _bounded_decimal(text: str, label: str, minimum: float, maximum: float) -> f
     return value
 
 
+def _ensure_period(text: str) -> str:
+    stripped = text.strip()
+    if not stripped:
+        return ""
+    return stripped if stripped.endswith((".", "!", "?")) else f"{stripped}."
+
+
 def _atom_phase_text(phases: Mapping[int, float]) -> str:
     """List per-atom phases as ``atom 2 +0.5 turns, atom 4 +0.5 turns``, atoms numbered from 1."""
 
@@ -1700,7 +2044,7 @@ def fill_q_basis_table(table: QTableWidget, model: MagneticStructureModel) -> No
             for component_id in slot.component_ids
         ]
         users_item = QTableWidgetItem(", ".join(users) if users else "Unused")
-        users_item.setToolTip("\n".join(users) if users else "No component references this row")
+        users_item.setToolTip("\n".join(users) if users else "No component references this row.")
         if not users:
             users_item.setForeground(QColor(current_palette().text_muted))
         for column, item in enumerate(
@@ -1708,6 +2052,47 @@ def fill_q_basis_table(table: QTableWidget, model: MagneticStructureModel) -> No
         ):
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
             table.setItem(slot.index, column, item)
+
+
+def configure_editable_q_basis_table(table: QTableWidget, model: MagneticStructureModel) -> None:
+    """Populate ``table`` with ``model``'s q basis, editability flags and slot-specific tooltips."""
+
+    fill_q_basis_table(table, model)
+    for slot in q_basis_slots(model):
+        vector_item = table.item(slot.index, 1)
+        if not slot.texture_component_ids:
+            vector_item.setFlags(vector_item.flags() | Qt.ItemFlag.ItemIsEditable)
+        if slot.texture_component_ids:
+            vector_item.setToolTip(
+                "Used by a texture, whose moment directions follow its q vectors: edit the texture to change it."
+            )
+        elif slot.direction_component_ids:
+            vector_item.setToolTip(
+                "Double-click to change the wavelength: a helix, cycloid or conical component uses this row, "
+                "so only edits that keep its wavevector directions are accepted."
+            )
+        elif slot.in_use:
+            vector_item.setToolTip(
+                "Double-click to edit; every component that uses this row changes wavevector with it."
+            )
+        else:
+            vector_item.setToolTip(
+                "Unused: double-click to edit. Adding a component with a new q fills an unused row."
+            )
+
+
+def parse_q_vector_text(text: str) -> tuple[float, float, float]:
+    """Read ``h, k, l`` (commas, spaces and surrounding brackets are all accepted)."""
+
+    parts = text.strip().strip("()[]").replace(",", " ").split()
+    if len(parts) != 3:
+        raise ValueError(
+            "Enter three numbers h, k, l in reciprocal-lattice units, for example 0.25, 0, 0."
+        )
+    try:
+        return (float(parts[0]), float(parts[1]), float(parts[2]))
+    except ValueError:
+        raise ValueError(f"'{text.strip()}' is not three numbers h, k, l.") from None
 
 
 def q_vector_text(values: Sequence[float]) -> str:

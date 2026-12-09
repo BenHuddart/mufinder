@@ -641,3 +641,48 @@ def test_magnetic_field_results_dialog_names_every_control(qapp, tmp_path) -> No
             assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], row.label
         finally:
             dialog.close()
+
+
+def test_magnetic_component_q_basis_and_atom_phase_dialogs_name_every_control(qapp) -> None:
+    from mufinder.app.magnetic_component_dialogs import (
+        AtomPhaseDialog,
+        MagneticComponentDialog,
+        QBasisDialog,
+    )
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import coo_structure, select_combo_data, two_row_helix_model
+
+    component_dialog = MagneticComponentDialog(feo_host_structure(), model=two_row_helix_model())
+    component_dialog.show()
+    qapp.processEvents()
+    try:
+        for kind in ("collinear", "spin_density_wave", "helix", "cycloid", "conical"):
+            select_combo_data(component_dialog._kind_combo, kind)
+            qapp.processEvents()
+            assert unnamed_controls(component_dialog, buddy_addresses(component_dialog)) == [], kind
+        select_combo_data(
+            component_dialog._direction_combo, MagneticComponentDialog._DIRECTION_CUSTOM
+        )
+        for source in (
+            "c*",
+            MagneticComponentDialog._Q_SOURCE_VECTOR,
+            MagneticComponentDialog._Q_SOURCE_COMBINATION,
+        ):
+            select_combo_data(component_dialog._q_source_combo, source)
+            qapp.processEvents()
+            assert unnamed_controls(component_dialog, buddy_addresses(component_dialog)) == [], (
+                source
+            )
+    finally:
+        component_dialog.close()
+
+    for dialog in (
+        QBasisDialog(two_row_helix_model()),
+        AtomPhaseDialog(coo_structure(), (0, 2), {2: 0.25}),
+    ):
+        dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], type(dialog).__name__
+        finally:
+            dialog.close()
