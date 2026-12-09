@@ -101,6 +101,18 @@ def hydrogen_host(a: float = 2.0, *, label: str = "H host", **overrides: Any) ->
     )
 
 
+def fcc_cu_host(a: float = 3.615, *, label: str = "Cu", **overrides: Any) -> Structure:
+    """Conventional 4-atom fcc Cu cell with lattice parameter ``a`` Å."""
+
+    return host_structure(
+        label=label,
+        lattice=a,
+        species=("Cu", "Cu", "Cu", "Cu"),
+        positions=((0.0, 0.0, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5), (0.5, 0.5, 0.0)),
+        **overrides,
+    )
+
+
 def magnetic_silicon_oxide_host(**overrides: Any) -> Structure:
     """Si and O in a 5 x 6 x 7 Å box with spins ``[1.0, -1.5]`` and ``k = (0, 0, 1/4)``."""
 

@@ -1845,17 +1845,21 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.science.nuclear_relaxation``
      - Nuclear dipolar second moments: isotope data, one vectorised lattice sum
        to ``NUCLEAR_SUM_RADIUS_A`` plus the analytic continuum tail, for each
-       mode (``calculate_nuclear_relaxation``) and the moment tensors that give
-       the single-crystal widths along any direction from one sum
-       (``calculate_nuclear_width_tensors``, ``NuclearWidthTensors``).
+       mode (``calculate_nuclear_relaxation``), the moment tensors and ZF
+       Cartesian field covariance (``calculate_nuclear_width_tensors``,
+       ``NuclearWidthTensors``, ``zf_covariance_us2``), symmetry-rotated tensor
+       mapping (``rotate_nuclear_width_tensors``), and the bounded symmetry-orbit
+       LRU cache and polycrystal summary (``cached_nuclear_width_tensors``,
+       ``nuclear_sigma_summary``).
    * - ``mufinder.science.polarisation``
-     - Muon-spin polarisation from field results: the precession kernel, the
-       ``|B|`` histogram evaluation, site weighting, grouped-result expansion
-       (``expand_grouped_field_results``), shared stored applied-field helpers
-       (``stored_applied_field_T``, ``stored_applied_magnitudes_T``,
-       ``strip_applied_field``), powder averages (``calculate_polarisation``,
-       ``calculate_lf_polarisation``, ``calculate_tf_polarisation``) and
-       spectra (``calculate_spectrum``).
+     - Muon-spin polarisation from field results: the precession kernel, exact
+       3D Gaussian nuclear dipolar field convolution for ZF/LF and secular Van
+       Vleck TF broadening, the ``|B|`` histogram evaluation, site weighting,
+       grouped-result expansion (``expand_grouped_field_results``), shared
+       stored applied-field helpers (``stored_applied_field_T``,
+       ``stored_applied_magnitudes_T``, ``strip_applied_field``), powder
+       averages (``calculate_polarisation``, ``calculate_lf_polarisation``,
+       ``calculate_tf_polarisation``) and spectra (``calculate_spectrum``).
    * - ``mufinder.science.polarisation_simulation``
      - One polarisation simulation in the laboratory frame: geometry, scalar
        applied field along the beam (``resolve_applied_field_T``,

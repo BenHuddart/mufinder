@@ -12,9 +12,14 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldDistributionResult,
     calculate_incommensurate_field_distributions,
 )
-from mufinder.science.nuclear_relaxation import calculate_nuclear_width_tensors
+from mufinder.science.nuclear_relaxation import (
+    cached_nuclear_width_tensors,
+    calculate_nuclear_width_tensors,
+    clear_nuclear_width_tensors_cache,
+)
 from mufinder.science.polarisation import (
     MAX_MAGNITUDE_BINS,
+    NUCLEAR_CONVOLUTION_SAMPLES,
     PolarisationError,
     PolarisationResult,
     calculate_lf_polarisation,
@@ -26,6 +31,7 @@ from mufinder.science.polarisation import (
 from tests.support.codata import MUON_GAMMA_RAD_S_T
 from tests.support.field_results import field_result
 from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+from tests.support.structures import fcc_cu_host
 
 GAMMA = MUON_GAMMA_RAD_S_T * 1e-6  # rad μs⁻¹ T⁻¹
 ZERO = (0.0, 0.0, 0.0)
@@ -184,7 +190,9 @@ def test_the_crystal_rotation_turns_the_fields_into_the_laboratory_frame() -> No
     np.testing.assert_allclose(rotated.polarisation, in_lab.polarisation, atol=1e-6)
 
 
-def test_auto_nuclear_width_damps_each_field_direction_with_its_own_tf_width() -> None:
+def test_auto_nuclear_width_damps_each_tf_field_direction_to_1e_10() -> None:
+    from mufinder.domain.constants import MUON_GAMMA_RAD_US_T
+
     host = Structure(
         label="H",
         lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 5.0]],
@@ -192,42 +200,54 @@ def test_auto_nuclear_width_damps_each_field_direction_with_its_own_tf_width() -
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     tensors = calculate_nuclear_width_tensors(host, (0.3, 0.4, 0.2))
-    sites = [_field((0.1, 0.0, 0.0), label="x"), _field((0.0, 0.1, 0.0), label="y")]
-
-    result = calculate_polarisation(
-        sites, TIMES, sigma_nuclear="auto", nuclear_width_tensors=[tensors] * 2
-    )
-
-    for row, axis in zip(result.site_polarisations, np.eye(3)[:2], strict=True):
+    # Pure applied fields along x and y in TF: exact secular Van Vleck width along each axis.
+    for axis, spin in (((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)), ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0))):
+        applied = tuple(0.1 * v for v in axis)
+        result = calculate_tf_polarisation(
+            _field(ZERO),
+            TIMES,
+            applied_field=applied,
+            polarisation_direction=spin,
+            sigma_nuclear="auto",
+            nuclear_width_tensors=[tensors],
+        )
         sigma_squared = tensors.tf_sigma_squared(axis)
-        # Both fields lie across the spin, so each site is a damped cosine.
-        expected = np.cos(GAMMA * 0.1 * TIMES) * np.exp(-0.5 * sigma_squared * TIMES**2)
-        np.testing.assert_allclose(row, expected, atol=1e-5)
-    assert result.parameters["sigma_nuclear"] == "auto"
+        expected = np.cos(MUON_GAMMA_RAD_US_T * 0.1 * TIMES) * np.exp(
+            -0.5 * sigma_squared * TIMES**2
+        )
+        np.testing.assert_allclose(result.polarisation, expected, rtol=0.0, atol=1e-10)
+        assert result.parameters["sigma_nuclear"] == "auto"
+        assert result.parameters["nuclear_model"] == "secular_tf"
 
 
-def test_auto_nuclear_width_damps_each_sample_even_within_one_magnitude_bin() -> None:
-    # Fields of one size in every direction share a |B| bin but not a nuclear width.
+def test_auto_tf_nuclear_width_damps_each_sample_even_within_one_magnitude_bin() -> None:
+    # Total fields of one size in every direction share a |B| bin but not a nuclear width.
     host = Structure(
         label="H",
         lattice_vectors=[[3.4, 0.0, 0.0], [0.0, 4.5, 0.0], [0.0, 0.0, 5.5]],
         species=["H"],
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
-    # Midway between two protons 3.4 Å apart: σ² runs from 0.0005 to 0.48 μs⁻².
+    # Midway between two protons 3.4 Å apart: σ²_TF runs from 0.0005 to 0.48 μs⁻².
     tensors = calculate_nuclear_width_tensors(host, (0.5, 0.0, 0.0))
     directions = fibonacci_sphere(4000)
-    fields = 0.1 * directions
+    applied = np.array([0.0, 0.0, 0.02])
+    internal = 0.1 * directions - applied[None, :]
     times = np.linspace(0.0, 4.0, 401)
     widths = tensors.tf_sigma_squared(directions)
     assert widths.max() > 100.0 * widths.min()
 
-    result = calculate_polarisation(
-        _distribution(fields), times, sigma_nuclear="auto", nuclear_width_tensors=[tensors]
+    result = calculate_tf_polarisation(
+        _distribution(internal),
+        times,
+        applied_field=applied,
+        polarisation_direction=(1.0, 0.0, 0.0),
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[tensors],
     )
 
-    # The kernel sample by sample, each with its own width.
-    along = directions[:, 2]
+    # The kernel sample by sample, each with its own secular TF width along total field.
+    along = directions[:, 0]
     oscillation = (
         (1.0 - along**2)[:, None]
         * np.cos(GAMMA * 0.1 * times)
@@ -241,6 +261,224 @@ def test_auto_nuclear_width_damps_each_sample_even_within_one_magnitude_bin() ->
     )
     assert np.max(np.abs(lumped - direct)) > 1e-2
     assert result.parameters["width_levels"] > 1
+
+
+def test_zf_and_lf_nuclear_convolution_reproduces_kubo_toyabe_and_decoupling() -> None:
+    from mufinder.science.relaxation_functions import (
+        static_gaussian_kubo_toyabe,
+        static_gaussian_kubo_toyabe_lf,
+    )
+
+    cu = fcc_cu_host()
+    tensors = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    delta = float(np.sqrt(tensors.zf_polycrystal_sigma_squared))
+    zero_site = _field(ZERO, position=(0.5, 0.5, 0.5))
+    ref_zf = static_gaussian_kubo_toyabe(TIMES, delta)
+
+    for poly in (True, False):
+        zf = calculate_polarisation(
+            zero_site,
+            TIMES,
+            polycrystalline=poly,
+            sigma_nuclear="auto",
+            nuclear_width_tensors=[tensors],
+        )
+        assert np.max(np.abs(zf.polarisation - ref_zf)) < 2e-3
+        assert zf.parameters["nuclear_model"] == "convolution"
+
+    for field_mT in (1.0, 3.0, 10.0):
+        field_T = field_mT * 1e-3
+        ref_lf = static_gaussian_kubo_toyabe_lf(TIMES, delta, field_T)
+        for poly in (False, True):
+            lf = calculate_lf_polarisation(
+                zero_site,
+                TIMES,
+                applied_field=(0.0, 0.0, field_T),
+                polycrystalline=poly,
+                sphere_points=200,
+                sigma_nuclear="auto",
+                nuclear_width_tensors=[tensors],
+            )
+            assert np.max(np.abs(lf.polarisation - ref_lf)) < 2e-3
+
+
+def test_non_cubic_single_crystal_zf_nuclear_convolution_reflects_anisotropic_covariance() -> None:
+    from scipy.stats import norm
+    from scipy.stats.qmc import Sobol
+    from tests.support.magnetic_field_sites import cof2_host
+
+    cof2 = cof2_host()
+    tensors = calculate_nuclear_width_tensors(cof2, (0.5, 0.0, 0.0))
+    cov = tensors.zf_covariance_us2()
+    # CoF2 4c has distinct transverse widths along [100] and [001].
+    sigma_x = float(tensors.zf_sigma_squared((1.0, 0.0, 0.0)))
+    sigma_z = float(tensors.zf_sigma_squared((0.0, 0.0, 1.0)))
+    assert abs(sigma_z - sigma_x) > 0.05
+
+    # High-resolution reference directly from Σ_ZF, accumulated in chunks to bound memory.
+    evals, evecs = np.linalg.eigh(cov)
+    u_ref = np.clip(Sobol(d=3, scramble=True, seed=999).random_base2(16), 1e-12, 1.0 - 1e-12)
+    z_ref = np.vstack((norm.ppf(u_ref), -norm.ppf(u_ref)))
+    sqrt_cov = (evecs * np.sqrt(np.maximum(evals, 0.0))[None, :]) @ evecs.T
+    omega_ref = z_ref @ sqrt_cov
+    w_mag = np.linalg.norm(omega_ref, axis=1)
+    times = np.linspace(0.0, 8.0, 401)
+    chunk_size = 4096
+
+    for axis in ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0)):
+        ax = np.asarray(axis, dtype=float)
+        res = calculate_polarisation(
+            _field(ZERO, position=(0.5, 0.0, 0.0)),
+            times,
+            polarisation_direction=axis,
+            polycrystalline=False,
+            sigma_nuclear="auto",
+            nuclear_width_tensors=[tensors],
+        )
+        ref = np.zeros_like(times)
+        for start in range(0, w_mag.size, chunk_size):
+            stop = min(start + chunk_size, w_mag.size)
+            c2 = ((omega_ref[start:stop] @ ax) / w_mag[start:stop]) ** 2
+            ref += np.sum(
+                c2[:, None] + (1.0 - c2)[:, None] * np.cos(np.outer(w_mag[start:stop], times)),
+                axis=0,
+            )
+        ref /= float(w_mag.size)
+        assert np.max(np.abs(res.polarisation - ref)) < 3e-3
+        # Short-time curvature matches 1 - σ⊥²(p̂) t² to high accuracy.
+        early = times[1:5]
+        sigma_perp_sq = float(tensors.zf_sigma_squared(axis))
+        np.testing.assert_allclose(res.polarisation[1:5], 1.0 - sigma_perp_sq * early**2, atol=2e-3)
+
+    # Distinct axes give genuinely distinct single-crystal ZF traces.
+    px = calculate_polarisation(
+        _field(ZERO, position=(0.5, 0.0, 0.0)),
+        times,
+        polarisation_direction=(1.0, 0.0, 0.0),
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[tensors],
+    ).polarisation
+    pz = calculate_polarisation(
+        _field(ZERO, position=(0.5, 0.0, 0.0)),
+        times,
+        polarisation_direction=(0.0, 0.0, 1.0),
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[tensors],
+    ).polarisation
+    assert float(np.max(np.abs(px - pz))) > 0.05
+
+
+def test_spinless_host_and_nonzero_distributions_convolve_without_sobol_correlation() -> None:
+    from scipy.stats.qmc import Sobol
+
+    # 1. Spinless host (Ce has zero natural-abundance nuclear spin) is an exact no-op.
+    ce = Structure(
+        label="Ce",
+        lattice_vectors=[[5.16, 0.0, 0.0], [0.0, 5.16, 0.0], [0.0, 0.0, 5.16]],
+        species=["Ce"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    t_ce = calculate_nuclear_width_tensors(ce, (0.5, 0.5, 0.5))
+    on = calculate_polarisation(
+        _field((0.1, 0.0, 0.0)), TIMES, sigma_nuclear="auto", nuclear_width_tensors=[t_ce]
+    )
+    off = calculate_polarisation(_field((0.1, 0.0, 0.0)), TIMES)
+    np.testing.assert_array_equal(on.polarisation, off.polarisation)
+
+    # 2. Nonzero distributions across small (N=4), large 3D Sobol-ordered multi-q (N=32768),
+    # and large odd (N=NUCLEAR_CONVOLUTION_SAMPLES + 1) sizes match the exact chunked analytic
+    # isotropic-Gaussian convolution formula (verifying zero magnetic-nuclear Sobol correlation).
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    delta = float(np.sqrt(t_cu.zf_polycrystal_sigma_squared))
+    times = np.linspace(0.0, 10.0, 201)
+
+    def exact_chunked_zf_poly_reference(magnetic_fields: np.ndarray) -> np.ndarray:
+        # Exact ZF powder average of B_k + B_nuc for B_nuc ~ N(0, (Δ / γ_μ)^2 I_3):
+        # 1/3 + 2/3 [cos(ω_k t) - (Δ t)^2 sinc(ω_k t / π)] exp(-Δ^2 t^2 / 2).
+        w0 = np.linalg.norm(magnetic_fields, axis=1) * GAMMA
+        acc = np.zeros_like(times)
+        env = np.exp(-0.5 * (delta * times) ** 2)
+        for start in range(0, w0.size, 4096):
+            w = w0[start : start + 4096, None]
+            wt = w * times[None, :]
+            term = np.cos(wt) - (delta * times[None, :]) ** 2 * np.sinc(wt / np.pi)
+            acc += np.sum(1.0 / 3.0 + (2.0 / 3.0) * term * env[None, :], axis=0)
+        return acc / float(w0.size)
+
+    # Small power-of-2 distribution (N = 4) with B_mag ~ B_nuc.
+    small = np.array([[6e-4, 0.0, 0.0], [0.0, 7e-4, 0.0], [-5e-4, 2e-4, 1e-4], [1e-4, -6e-4, 3e-4]])
+    res_small = calculate_polarisation(
+        _distribution(small),
+        times,
+        polycrystalline=True,
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[t_cu],
+    )
+    ref_small = exact_chunked_zf_poly_reference(small)
+    assert float(np.max(np.abs(res_small.polarisation - ref_small))) < 2e-3
+
+    # 3D Sobol-ordered multi-q magnetic distribution (N = 32768) with B_mag comparable to B_nuc:
+    # unpermuted nuclear Sobol draws correlate strongly with sin(2π·phase_0) (~0.15 trace error).
+    phases = Sobol(d=3, scramble=True, rng=7).random_base2(15)
+    multi_q = np.column_stack(
+        [
+            6e-4 * np.cos(2.0 * np.pi * phases[:, 0]) + 3e-4 * np.sin(2.0 * np.pi * phases[:, 1]),
+            8e-4 * np.sin(2.0 * np.pi * phases[:, 0]) + 2e-4 * np.cos(2.0 * np.pi * phases[:, 2]),
+            5e-4 * np.cos(2.0 * np.pi * phases[:, 1]) + 4e-4 * np.sin(2.0 * np.pi * phases[:, 2]),
+        ]
+    )
+    res_multi_q = calculate_polarisation(
+        _distribution(multi_q),
+        times,
+        polycrystalline=True,
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[t_cu],
+    )
+    ref_multi_q = exact_chunked_zf_poly_reference(multi_q)
+    assert float(np.max(np.abs(res_multi_q.polarisation - ref_multi_q))) < 5e-3
+
+    # Large odd distribution (N = NUCLEAR_CONVOLUTION_SAMPLES + 1).
+    odd_count = NUCLEAR_CONVOLUTION_SAMPLES + 1
+    odd_fields = multi_q[:odd_count]
+    res_odd = calculate_polarisation(
+        _distribution(odd_fields),
+        times,
+        polycrystalline=True,
+        sigma_nuclear="auto",
+        nuclear_width_tensors=[t_cu],
+    )
+    ref_odd = exact_chunked_zf_poly_reference(odd_fields)
+    assert np.all(np.isfinite(res_odd.polarisation))
+    assert float(np.max(np.abs(res_odd.polarisation - ref_odd))) < 1.5e-2
+
+
+def test_isotropic_cu_nuclear_convolution_is_invariant_to_cache_warm_order() -> None:
+    # Principal symmetric square root Σ^{1/2} keeps isotropic cubic hosts independent of
+    # arbitrary eigenvector orientation caused by roundoff after symmetry rotation.
+    cu = fcc_cu_host()
+    equivalents = [(0.5, 0.5, 0.5), (0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, 0.5)]
+    times = np.linspace(0.0, 10.0, 201)
+    traces = []
+    try:
+        for seed_pos in equivalents:
+            clear_nuclear_width_tensors_cache()
+            cached_nuclear_width_tensors(cu, [seed_pos])
+            target_tensor = cached_nuclear_width_tensors(cu, [(0.5, 0.5, 0.5)])[0]
+            trace = calculate_polarisation(
+                _field(ZERO, position=(0.5, 0.5, 0.5)),
+                times,
+                polycrystalline=False,
+                polarisation_direction=(0.0, 0.0, 1.0),
+                sigma_nuclear="auto",
+                nuclear_width_tensors=[target_tensor],
+            ).polarisation
+            traces.append(trace)
+    finally:
+        clear_nuclear_width_tensors_cache()
+
+    for other in traces[1:]:
+        assert float(np.max(np.abs(other - traces[0]))) < 1e-13
 
 
 # --- Powder averages -----------------------------------------------------------------
@@ -574,6 +812,7 @@ def test_public_polarisation_api_weights_grouped_results_and_preserves_distinct_
         geometry="transverse",
         polycrystalline=False,
         applied_field_mT=100.0,
+        include_nuclear_fields=False,
         end_time_us=1.0,
         time_points=201,
     )

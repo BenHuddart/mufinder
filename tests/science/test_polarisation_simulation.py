@@ -38,6 +38,7 @@ from tests.support.codata import MUON_GAMMA_RAD_S_T
 from tests.support.field_results import field_result
 from tests.support.magnetic_field_sites import cof2_antiferromagnet, cof2_host
 from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+from tests.support.structures import fcc_cu_host
 
 GAMMA = MUON_GAMMA_RAD_S_T * 1e-6  # rad μs⁻¹ T⁻¹
 ZERO = (0.0, 0.0, 0.0)
@@ -93,7 +94,7 @@ def test_settings_missing_from_a_payload_take_their_defaults() -> None:
     defaults = PolarisationSettings()
     assert defaults.polycrystalline is True
     assert defaults.dynamics_model == "none"
-    assert defaults.include_nuclear_fields is False
+    assert defaults.include_nuclear_fields is True
     assert defaults.applied_field_mT == 0.0
     assert PolarisationSettings.from_json({"time_points": 11}) == PolarisationSettings(
         time_points=11
@@ -183,6 +184,7 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
         lattice_vectors=CUBIC,
     )
     assert zf_spin.polycrystalline is False
+    assert zf_spin.include_nuclear_fields is False
     np.testing.assert_allclose(zf_spin.crystal_along_beam_uvw, (1.0, 1.0, 1.0), atol=1e-12)
     assert zf_spin.crystal_along_spin_uvw == (1.0, 0.0, 0.0)
     assert warnings == ()
@@ -192,8 +194,9 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     zf_no_lat, no_lat_warnings = PolarisationSettings.from_json_with_warnings(
         {"geometry": "zero_field", "polarisation_direction": [1.0, 1.0, 1.0]}
     )
-    # Legacy payload omitting polycrystalline preserves historical single-crystal default (False).
+    # Legacy payload omitting polycrystalline and nuclear toggles preserves historical False defaults.
     assert zf_no_lat.polycrystalline is False
+    assert zf_no_lat.include_nuclear_fields is False
     assert zf_no_lat.crystal_along_beam_uvw == (1.0, 1.0, 1.0)
     assert any("cubic cell" in warning.lower() for warning in no_lat_warnings)
 
@@ -402,6 +405,16 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert nuc_legacy.sigma_per_us == 0.0
     assert nuc_warnings == ()
 
+    nuc_legacy_off, nuc_off_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "zero_field",
+            "polycrystalline": True,
+            "added_applied_field_T": [0.0, 0.0, 0.0],
+        }
+    )
+    assert nuc_legacy_off.include_nuclear_fields is False
+    assert nuc_off_warnings == ()
+
     # 5. Legacy dynamics inference: phenomenological, strong_collision, mixed, and inactive.
     phenom, p_warn = PolarisationSettings.from_json_with_warnings(
         {"geometry": "zero_field", "sigma_per_us": 0.4, "lambda_z_per_us": 0.1}
@@ -502,6 +515,7 @@ def test_zero_field_simulation_matches_the_polarisation_function() -> None:
     sites = [_field((0.0, 0.0, 0.01), label="a"), _field((0.02, 0.0, 0.0), label="b")]
     settings = PolarisationSettings(
         polycrystalline=False,
+        include_nuclear_fields=False,
         dynamics_model="phenomenological",
         lambda_z_per_us=0.2,
         end_time_us=5.0,
@@ -526,6 +540,7 @@ def test_crystal_orientation_rotates_the_fields_into_the_laboratory_without_spin
     # default crystal_along_spin_uvw=(1, 0, 0) must not clash in ZF or LF.
     settings = PolarisationSettings(
         polycrystalline=False,
+        include_nuclear_fields=False,
         crystal_along_beam_uvw=(1, 0, 0),
         crystal_along_spin_uvw=(1, 0, 0),
         time_points=101,
@@ -543,6 +558,7 @@ def test_lf_single_crystal_orientation_genuinely_rotates_crystal_relative_to_bea
             geometry="longitudinal",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(0.0, 0.0, 1.0),
             end_time_us=5.0,
             time_points=501,
@@ -555,6 +571,7 @@ def test_lf_single_crystal_orientation_genuinely_rotates_crystal_relative_to_bea
             geometry="longitudinal",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(1.0, 1.0, 1.0),
             end_time_us=5.0,
             time_points=501,
@@ -567,6 +584,7 @@ def test_lf_single_crystal_orientation_genuinely_rotates_crystal_relative_to_bea
             geometry="longitudinal",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(1.0, 0.0, 0.0),
             end_time_us=5.0,
             time_points=501,
@@ -594,6 +612,7 @@ def test_tf_single_crystal_uses_lab_x_spin_and_responds_to_along_spin_uvw() -> N
             geometry="transverse",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(0.0, 0.0, 1.0),
             crystal_along_spin_uvw=(1.0, 0.0, 0.0),
             end_time_us=4.0,
@@ -607,6 +626,7 @@ def test_tf_single_crystal_uses_lab_x_spin_and_responds_to_along_spin_uvw() -> N
             geometry="transverse",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(0.0, 0.0, 1.0),
             crystal_along_spin_uvw=(0.0, 1.0, 0.0),
             end_time_us=4.0,
@@ -621,6 +641,7 @@ def test_tf_single_crystal_uses_lab_x_spin_and_responds_to_along_spin_uvw() -> N
             geometry="transverse",
             applied_field_mT=100.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(1.0, 0.0, 0.0),
             crystal_along_spin_uvw=(0.0, 1.0, 0.0),
             end_time_us=4.0,
@@ -653,6 +674,7 @@ def test_polycrystal_ignores_crystal_orientation_axes(geometry: str) -> None:
             geometry=geometry,
             applied_field_mT=field_mT,
             polycrystalline=True,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(0.0, 0.0, 1.0),
             crystal_along_spin_uvw=(1.0, 0.0, 0.0),
             sphere_points=80,
@@ -668,6 +690,7 @@ def test_polycrystal_ignores_crystal_orientation_axes(geometry: str) -> None:
             geometry=geometry,
             applied_field_mT=field_mT,
             polycrystalline=True,
+            include_nuclear_fields=False,
             crystal_along_beam_uvw=(1.0, 1.0, 1.0),
             crystal_along_spin_uvw=(1.0, 1.0, 1.0),
             sphere_points=80,
@@ -692,6 +715,7 @@ def test_scalar_applied_field_matches_legacy_stored_applied_field() -> None:
                 geometry="longitudinal",
                 applied_field_mT=50.0,
                 polycrystalline=poly,
+                include_nuclear_fields=False,
                 sphere_points=80,
                 end_time_us=4.0,
                 time_points=401,
@@ -704,6 +728,7 @@ def test_scalar_applied_field_matches_legacy_stored_applied_field() -> None:
                 geometry="longitudinal",
                 applied_field_mT=0.0,
                 polycrystalline=poly,
+                include_nuclear_fields=False,
                 sphere_points=80,
                 end_time_us=4.0,
                 time_points=401,
@@ -727,6 +752,7 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
                 geometry="transverse",
                 applied_field_mT=field_mT,
                 polycrystalline=False,
+                include_nuclear_fields=False,
                 end_time_us=2.0,
                 time_points=401,
             ),
@@ -738,6 +764,7 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
                 geometry="transverse",
                 applied_field_mT=field_mT,
                 polycrystalline=False,
+                include_nuclear_fields=False,
                 end_time_us=2.0,
                 time_points=401,
             ),
@@ -751,7 +778,12 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
 
     # Zero-field simulation strips legacy stored applied field and simulates the internal field only.
     zf_from_legacy = simulate_polarisation(
-        PolarisationSettings(geometry="zero_field", polycrystalline=False, time_points=101),
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            time_points=101,
+        ),
         [_field((0.02, 0.0, 0.05), applied=(0.0, 0.0, 0.05))],
         lattice_vectors=CUBIC,
     )
@@ -763,9 +795,13 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
     ("settings", "sites", "message"),
     [
         (PolarisationSettings(), [], "at least one"),
-        (PolarisationSettings(geometry="longitudinal"), [_field((0, 0, 0.02))], "applied field"),
         (
-            PolarisationSettings(geometry="longitudinal"),
+            PolarisationSettings(geometry="longitudinal", include_nuclear_fields=False),
+            [_field((0, 0, 0.02))],
+            "applied field",
+        ),
+        (
+            PolarisationSettings(geometry="longitudinal", include_nuclear_fields=False),
             [
                 _field((0, 0, 0.02), applied=(0, 0, 0.01)),
                 _field((0, 0, 0.02), applied=(0, 0, 0.02)),
@@ -773,7 +809,7 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
             "different applied fields",
         ),
         (
-            PolarisationSettings(geometry="longitudinal"),
+            PolarisationSettings(geometry="longitudinal", include_nuclear_fields=False),
             [
                 MagneticFieldResult(
                     "grouped",
@@ -816,7 +852,13 @@ def test_simulations_refuse_inconsistent_inputs(settings, sites, message: str) -
         simulate_polarisation(settings, sites, lattice_vectors=CUBIC)
 
 
-def test_nuclear_widths_and_phenomenological_sigma_combine_in_quadrature() -> None:
+def test_nuclear_fields_compose_with_phenomenological_and_strong_collision_models() -> None:
+    from mufinder.domain.constants import MUON_GAMMA_RAD_US_T
+    from mufinder.science.relaxation_functions import (
+        static_gaussian_kubo_toyabe,
+        static_gaussian_kubo_toyabe_lf,
+    )
+
     host = Structure(
         label="H",
         lattice_vectors=[[3.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 5.0]],
@@ -824,26 +866,31 @@ def test_nuclear_widths_and_phenomenological_sigma_combine_in_quadrature() -> No
         fractional_positions=[[0.0, 0.0, 0.0]],
     )
     tensors = calculate_nuclear_width_tensors(host, (0.3, 0.4, 0.2))
-    sigma_nuc_sq = tensors.tf_sigma_squared((1.0, 0.0, 0.0))
+    sigma_tf_sq = tensors.tf_sigma_squared((0.0, 0.0, 1.0))
 
-    nuclear_only = simulate_polarisation(
+    # 1. TF: exact secular Van Vleck broadening (< 1e-10) + quadrature with phenomenological σ.
+    tf_nuc = simulate_polarisation(
         PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=20.0,
             polycrystalline=False,
             include_nuclear_fields=True,
             dynamics_model="none",
             time_points=501,
             end_time_us=5.0,
         ),
-        [_field((0.1, 0.0, 0.0))],
+        [_field(ZERO)],
         lattice_vectors=host.lattice_vectors,
         nuclear_width_tensors=[tensors],
     )
-    times = nuclear_only.static.times_us
-    expected_nuc = np.cos(GAMMA * 0.1 * times) * np.exp(-0.5 * sigma_nuc_sq * times**2)
-    np.testing.assert_allclose(nuclear_only.static.polarisation, expected_nuc, atol=1e-5)
+    times = tf_nuc.static.times_us
+    expected_tf = np.cos(MUON_GAMMA_RAD_US_T * 0.02 * times) * np.exp(-0.5 * sigma_tf_sq * times**2)
+    np.testing.assert_allclose(tf_nuc.static.polarisation, expected_tf, rtol=0.0, atol=1e-10)
 
-    combined = simulate_polarisation(
+    tf_comb = simulate_polarisation(
         PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=20.0,
             polycrystalline=False,
             include_nuclear_fields=True,
             dynamics_model="phenomenological",
@@ -851,12 +898,84 @@ def test_nuclear_widths_and_phenomenological_sigma_combine_in_quadrature() -> No
             time_points=501,
             end_time_us=5.0,
         ),
-        [_field((0.1, 0.0, 0.0))],
+        [_field(ZERO)],
         lattice_vectors=host.lattice_vectors,
         nuclear_width_tensors=[tensors],
     )
-    expected_comb = np.cos(GAMMA * 0.1 * times) * np.exp(-0.5 * (sigma_nuc_sq + 0.4**2) * times**2)
-    np.testing.assert_allclose(combined.static.polarisation, expected_comb, atol=1e-5)
+    expected_tf_comb = np.cos(MUON_GAMMA_RAD_US_T * 0.02 * times) * np.exp(
+        -0.5 * (sigma_tf_sq + 0.4**2) * times**2
+    )
+    np.testing.assert_allclose(tf_comb.static.polarisation, expected_tf_comb, rtol=0.0, atol=1e-10)
+
+    # 2. ZF/LF + phenomenological damping (λ_z and σ) composes cleanly with nuclear convolution.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    delta_cu = float(np.sqrt(t_cu.zf_polycrystal_sigma_squared))
+    zf_phenom = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="phenomenological",
+            lambda_z_per_us=0.15,
+            sigma_per_us=0.25,
+            time_points=501,
+            end_time_us=10.0,
+        ),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    t10 = zf_phenom.static.times_us
+    # For isotropic ZF KT, non-oscillating 1/3 damps by exp(-lambda_z t) and oscillating 2/3 by exp(-sigma^2 t^2 / 2).
+    x2 = (delta_cu * t10) ** 2
+    expected_zf_phenom = (1.0 / 3.0) * np.exp(-0.15 * t10) + (2.0 / 3.0) * (1.0 - x2) * np.exp(
+        -0.5 * (delta_cu**2 + 0.25**2) * t10**2
+    )
+    np.testing.assert_allclose(zf_phenom.static.polarisation, expected_zf_phenom, atol=2e-3)
+
+    # 3. ZF and LF + strong_collision at B_int = 0 reproduces dynamic Gaussian Kubo-Toyabe.
+    dyn_zf = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            time_points=501,
+            end_time_us=10.0,
+        ),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    ref_dyn_zf = calculate_dynamic_polarisation(
+        static_gaussian_kubo_toyabe(t10, delta_cu), t10, 0.5
+    ).polarisation
+    assert dyn_zf.dynamic is not None
+    assert np.max(np.abs(dyn_zf.dynamic.polarisation - ref_dyn_zf)) < 2e-3
+
+    dyn_lf = simulate_polarisation(
+        PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=3.0,
+            polycrystalline=True,
+            sphere_points=100,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            time_points=501,
+            end_time_us=10.0,
+        ),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    ref_dyn_lf = calculate_dynamic_polarisation(
+        static_gaussian_kubo_toyabe_lf(t10, delta_cu, 3e-3), t10, 0.5
+    ).polarisation
+    assert dyn_lf.dynamic is not None
+    assert np.max(np.abs(dyn_lf.dynamic.polarisation - ref_dyn_lf)) < 2e-3
 
 
 def test_dynamics_act_on_the_weighted_average() -> None:
@@ -864,6 +983,7 @@ def test_dynamics_act_on_the_weighted_average() -> None:
     settings = PolarisationSettings(
         time_points=401,
         end_time_us=4.0,
+        include_nuclear_fields=False,
         dynamics_model="strong_collision",
         collision_rate_per_us=1.5,
         polycrystalline=True,
@@ -880,7 +1000,7 @@ def test_dynamics_act_on_the_weighted_average() -> None:
 
 
 def test_coarse_time_grid_warns_that_the_largest_field_aliases() -> None:
-    settings = PolarisationSettings(end_time_us=10.0, time_points=101)
+    settings = PolarisationSettings(end_time_us=10.0, time_points=101, include_nuclear_fields=False)
 
     simulation = simulate_polarisation(settings, [_field((0.0, 0.0, 0.5))], lattice_vectors=CUBIC)
 
@@ -888,10 +1008,99 @@ def test_coarse_time_grid_warns_that_the_largest_field_aliases() -> None:
     assert "MHz" in simulation.warnings[0]
 
 
+def test_coarse_time_grid_warns_for_convolved_nuclear_fields_at_zero_electronic_field() -> None:
+    # A spinful nuclear host with B_int = 0 precesses in the convolved nuclear dipolar field
+    # (~2 mT tails in Cu, ~0.3 MHz). A 20 μs / 5-point grid (Nyquist 0.1 MHz) under-samples it.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    coarse = PolarisationSettings(
+        geometry="zero_field",
+        polycrystalline=True,
+        include_nuclear_fields=True,
+        end_time_us=20.0,
+        time_points=5,
+    )
+    simulation = simulate_polarisation(
+        coarse,
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    assert len(simulation.warnings) == 1
+    assert "MHz" in simulation.warnings[0]
+    assert float(simulation.static.parameters["max_field_T"]) > 1e-3
+
+    # With nuclear fields disabled, zero internal field has max_field_T == 0 and no aliasing warning.
+    off_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            end_time_us=20.0,
+            time_points=5,
+        ),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+    )
+    assert off_sim.warnings == ()
+    assert float(off_sim.static.parameters["max_field_T"]) == 0.0
+
+
+def test_grain_field_isotropy_warning_includes_nuclear_covariance() -> None:
+    # Isotropic cubic fcc Cu at B_int = 0 has Σ_ZF ∝ I_3 -> no grain isotropy warning.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    zero_cu = _field(ZERO, position=(0.5, 0.5, 0.5))
+    assert grain_field_isotropy_warning([zero_cu], nuclear_width_tensors=[t_cu]) is None
+
+    cu_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=4.0,
+            time_points=201,
+        ),
+        [zero_cu],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    assert GRAIN_ISOTROPY_WARNING not in cu_sim.warnings
+
+    # Anisotropic non-cubic CoF2 4c site at B_int = 0 has distinct Σ_ZF eigenvalues -> warns.
+    cof2 = cof2_host()
+    t_cof2 = calculate_nuclear_width_tensors(cof2, (0.5, 0.0, 0.0))
+    zero_cof2 = _field(ZERO, position=(0.5, 0.0, 0.0))
+    assert (
+        grain_field_isotropy_warning([zero_cof2], nuclear_width_tensors=[t_cof2])
+        == GRAIN_ISOTROPY_WARNING
+    )
+    assert grain_field_isotropy_warning([zero_cof2]) is None
+
+    cof2_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=4.0,
+            time_points=201,
+        ),
+        [zero_cof2],
+        lattice_vectors=cof2.lattice_vectors,
+        nuclear_width_tensors=[t_cof2],
+    )
+    assert GRAIN_ISOTROPY_WARNING in cof2_sim.warnings
+
+
 def test_simulation_round_trips_and_recomputes_its_spectrum() -> None:
     settings = PolarisationSettings(
         time_points=401,
         end_time_us=4.0,
+        include_nuclear_fields=False,
         dynamics_model="strong_collision",
         collision_rate_per_us=0.5,
         padding_factor=2,
@@ -950,6 +1159,7 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     dyn_aniso = simulate_polarisation(
         PolarisationSettings(
             polycrystalline=True,
+            include_nuclear_fields=False,
             dynamics_model="strong_collision",
             collision_rate_per_us=2.0,
             end_time_us=1.0,
@@ -963,6 +1173,7 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     dyn_iso = simulate_polarisation(
         PolarisationSettings(
             polycrystalline=True,
+            include_nuclear_fields=False,
             dynamics_model="strong_collision",
             collision_rate_per_us=2.0,
             end_time_us=1.0,
@@ -976,6 +1187,7 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     static_aniso = simulate_polarisation(
         PolarisationSettings(
             polycrystalline=True,
+            include_nuclear_fields=False,
             dynamics_model="strong_collision",
             collision_rate_per_us=0.0,
             end_time_us=1.0,
@@ -1099,17 +1311,37 @@ def _edges_mT(simulation: PolarisationSimulation) -> tuple[float, float]:
 
 
 def test_mnsi_four_sites_give_the_two_edged_spectrum(mnsi_sites) -> None:
+    from mufinder.science.nuclear_relaxation import cached_nuclear_width_tensors
+
     assert len(mnsi_sites) == 4
+    host = mnsi_structure()
     simulation = simulate_polarisation(
-        PolarisationSettings(polycrystalline=True, **MNSI_SPECTRUM),
+        PolarisationSettings(polycrystalline=True, include_nuclear_fields=False, **MNSI_SPECTRUM),
         mnsi_sites,
-        lattice_vectors=mnsi_structure().lattice_vectors,
+        lattice_vectors=host.lattice_vectors,
     )
 
     lower, upper = _edges_mT(simulation)
     assert lower == pytest.approx(89.0, abs=2.0)
     assert upper == pytest.approx(206.6, abs=2.0)
     assert simulation.warnings == ()
+
+    # With exact nuclear dipolar convolution enabled, both strong-field spectrum edges stay unchanged.
+    tensors = cached_nuclear_width_tensors(
+        host,
+        [site.muon_position for site in mnsi_sites],
+        site_labels=[site.site_label for site in mnsi_sites],
+    )
+    with_nuclear = simulate_polarisation(
+        PolarisationSettings(polycrystalline=True, include_nuclear_fields=True, **MNSI_SPECTRUM),
+        mnsi_sites,
+        lattice_vectors=host.lattice_vectors,
+        nuclear_width_tensors=tensors,
+    )
+    nuc_lower, nuc_upper = _edges_mT(with_nuclear)
+    assert nuc_lower == pytest.approx(89.0, abs=2.0)
+    assert nuc_upper == pytest.approx(206.6, abs=2.0)
+    assert with_nuclear.warnings == ()
 
 
 def test_mnsi_single_k_domain_emits_grain_isotropy_warning_under_strong_collision(
@@ -1128,14 +1360,17 @@ def test_mnsi_powder_average_is_flat_in_field_direction(mnsi_sites) -> None:
 
     lattice = mnsi_structure().lattice_vectors
     powder = simulate_polarisation(
-        PolarisationSettings(polycrystalline=True, **MNSI_SPECTRUM),
+        PolarisationSettings(polycrystalline=True, include_nuclear_fields=False, **MNSI_SPECTRUM),
         mnsi_sites,
         lattice_vectors=lattice,
     )
     single = [
         simulate_polarisation(
             PolarisationSettings(
-                polycrystalline=False, crystal_along_beam_uvw=tuple(axis), **MNSI_SPECTRUM
+                polycrystalline=False,
+                include_nuclear_fields=False,
+                crystal_along_beam_uvw=tuple(axis),
+                **MNSI_SPECTRUM,
             ),
             mnsi_sites,
             lattice_vectors=lattice,
@@ -1155,6 +1390,7 @@ def test_powder_in_a_field_warns_for_the_largest_grain_field() -> None:
     settings = PolarisationSettings(
         geometry="longitudinal",
         polycrystalline=True,
+        include_nuclear_fields=False,
         sphere_points=50,
         end_time_us=1.0,
         time_points=121,  # Nyquist 60 MHz
@@ -1167,7 +1403,7 @@ def test_powder_in_a_field_warns_for_the_largest_grain_field() -> None:
 
 
 def test_simulation_payload_with_string_warnings_is_refused() -> None:
-    settings = PolarisationSettings(time_points=11)
+    settings = PolarisationSettings(time_points=11, include_nuclear_fields=False)
     simulation = simulate_polarisation(settings, [_field((0.0, 0.0, 0.01))], lattice_vectors=CUBIC)
     payload = {**simulation.to_json(), "warnings": "aliased"}
 
@@ -1182,6 +1418,7 @@ def test_dynamics_run_for_a_powder_in_zero_or_longitudinal_field(geometry: str) 
         geometry=geometry,
         applied_field_mT=10.0 if geometry == "longitudinal" else 0.0,
         polycrystalline=True,
+        include_nuclear_fields=False,
         sphere_points=50,
         time_points=101,
         dynamics_model="strong_collision",
