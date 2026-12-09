@@ -99,7 +99,7 @@ Settings
        polycrystal average is exact. In an applied field the field's direction
        in the crystal runs over ``Sphere points`` orientations, and the
        rotation of the instrument about the field is averaged exactly.
-   * - ``Crystal [uvw] along beam`` / ``along spin``
+   * - ``[uvw] along beam`` / ``[uvw] along spin``
      - Orientation of a single crystal relative to the laboratory frame:
        ``[uvw] along beam`` places that lattice direction along laboratory
        :math:`+z` (the beam and applied-field axis). In transverse-field

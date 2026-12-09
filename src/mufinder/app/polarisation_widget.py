@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QSpinBox,
+    QStyle,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -495,7 +496,7 @@ class PolarisationWidget(QWidget):
             self._sample.addItem(label, polycrystalline)
         self._sphere_points = QSpinBox(self)
         self._sphere_points.setRange(1, MAX_SPHERE_POINTS)
-        self._sphere_points.setMaximumWidth(100)
+        self._sphere_points.setFixedWidth(98)
         self._sphere_points.setToolTip(
             "Orientations of the applied field in a polycrystal; the zero-field average is exact."
         )
@@ -617,8 +618,8 @@ class PolarisationWidget(QWidget):
         sample_layout.addWidget(self._sphere_points)
         sample_layout.addStretch(1)
         form.addRow("Sample", sample_row)
-        form.addRow("Crystal [uvw] along beam", self._along_beam)
-        form.addRow("Crystal [uvw] along spin", self._along_spin)
+        form.addRow("[uvw] along beam", self._along_beam)
+        form.addRow("[uvw] along spin", self._along_spin)
         form.addRow("Nuclear fields", self._include_nuclear_fields)
         form.addRow("Dynamics", self._dynamics_model)
         form.addRow("λ<sub>z</sub>", self._lambda_z)
@@ -684,7 +685,8 @@ class PolarisationWidget(QWidget):
         left_scroll = controls_scroll_area(self)
         left_scroll.setWidget(left)
         left_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        left_scroll.setMinimumWidth(left.minimumSizeHint().width() + 4)
+        scrollbar_width = left_scroll.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent)
+        left_scroll.setMinimumWidth(left.minimumSizeHint().width() + scrollbar_width + 4)
 
         body = QHBoxLayout()
         body.addWidget(left_scroll, 1)
@@ -1386,7 +1388,7 @@ def _rate_input(tooltip: str, parent: QWidget) -> QDoubleSpinBox:
     spin.setDecimals(4)
     spin.setSuffix(" μs⁻¹")
     spin.setToolTip(tooltip)
-    spin.setMaximumWidth(140)
+    spin.setFixedWidth(132)
     return spin
 
 
