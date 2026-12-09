@@ -612,11 +612,13 @@ def test_manager_return_key_presses_safe_default_synchronously_and_clicks_focuse
         dialog.close()
 
 
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
 @pytest.mark.parametrize("size", [(1220, 780), (960, 620)], ids=["default", "minimum"])
 @pytest.mark.parametrize("incommensurate", [False, True], ids=["collinear", "incommensurate"])
 def test_manager_layout_gives_viewer_at_least_half_right_pane_height(
-    qapp, tmp_path, size, incommensurate
+    qapp, tmp_path, light_theme_at_text_scale, size, incommensurate
 ) -> None:
+    _ = light_theme_at_text_scale
     _service, doc, host = _make_project(tmp_path)
     model = _incommensurate_model() if incommensurate else _simple_model()
     entry = create_magnetic_structure(doc, name="Model", model=model)

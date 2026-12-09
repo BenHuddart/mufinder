@@ -149,10 +149,19 @@ class MagneticStructureBuilderPanel(QWidget):
         self._configure_component_table_columns()
         use_square_top_table_corners(self._component_table)
 
-        self._preview_filter_hint = QLabel("")
-        self._preview_filter_hint.setWordWrap(True)
+        self._preview_filter_strip = QWidget()
+        self._preview_filter_hint = ElidingLabel("")
+        self._preview_filter_hint.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         style_hint_text(self._preview_filter_hint)
-        self._preview_filter_hint.setVisible(False)
+        self._show_all_preview_button = QPushButton("Show all")
+        self._show_all_preview_button.setAccessibleName("Show all components in preview")
+        self._show_all_preview_button.setToolTip(
+            "Clear component selection and preview the full magnetic structure."
+        )
+        self._show_all_preview_button.clicked.connect(self._clear_component_selection)
+        self._preview_filter_strip.setVisible(False)
 
         self._q_basis_strip = QWidget()
         self._q_basis_label = ElidingLabel("")
@@ -200,9 +209,12 @@ class MagneticStructureBuilderPanel(QWidget):
             and event.button() == Qt.MouseButton.LeftButton
             and not self._component_table.indexAt(event.position().toPoint()).isValid()
         ):
-            self._component_table.clearSelection()
-            self._component_table.setCurrentItem(None)
+            self._clear_component_selection()
         return super().eventFilter(watched, event)
+
+    def _clear_component_selection(self) -> None:
+        self._component_table.clearSelection()
+        self._component_table.setCurrentItem(None)
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
@@ -231,7 +243,13 @@ class MagneticStructureBuilderPanel(QWidget):
         info_layout.addLayout(status_row)
 
         info_layout.addWidget(self._component_table, 1)
-        info_layout.addWidget(self._preview_filter_hint)
+
+        filter_layout = QHBoxLayout(self._preview_filter_strip)
+        filter_layout.setContentsMargins(0, 0, 0, 0)
+        filter_layout.setSpacing(form_spacing())
+        filter_layout.addWidget(self._preview_filter_hint, 1)
+        filter_layout.addWidget(self._show_all_preview_button)
+        info_layout.addWidget(self._preview_filter_strip)
 
         strip_layout = QHBoxLayout(self._q_basis_strip)
         strip_layout.setContentsMargins(0, 0, 0, 0)
@@ -430,13 +448,12 @@ class MagneticStructureBuilderPanel(QWidget):
         )
         if filtered:
             self._preview_filter_hint.setText(
-                f"Previewing {plural(len(selected_ids), 'selected component')} — "
-                "click empty space to show all"
+                f"Previewing {plural(len(selected_ids), 'selected component')}"
             )
-            self._preview_filter_hint.setVisible(True)
+            self._preview_filter_strip.setVisible(True)
         else:
             self._preview_filter_hint.setText("")
-            self._preview_filter_hint.setVisible(False)
+            self._preview_filter_strip.setVisible(False)
 
     def _edit_q_basis(self) -> None:
         if self._host_structure is None:

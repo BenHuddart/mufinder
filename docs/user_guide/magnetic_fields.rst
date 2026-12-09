@@ -262,10 +262,10 @@ To build and save a structure:
 4. Check the preview:
 
    - Selecting no rows previews the full magnetic structure. Selecting one or
-     more rows previews only those components and shows a hint beneath the
-     table; click empty space in the table to clear the selection and return to
-     the full preview. When every selected component is disabled the preview
-     shows no moments and says so.
+     more rows previews only those components and shows a bar beneath the
+     table; click ``Show all`` (or empty space in the table) to clear the
+     selection and return to the full preview. When every selected component is
+     disabled the preview shows no moments and says so.
    - The ``Preview cells (a × b × c)`` boxes in the viewer's control row
      evaluate the magnetic moments outside the unit cell so longer-wavelength
      propagation vectors can be inspected.

@@ -706,6 +706,17 @@ def test_selector_label_and_tooltip_format_every_selector_kind() -> None:
     assert "2 selected atoms" in multi_tip
     assert "Atom 3 (Co) at (0.25, 0.25, 0.25)" in multi_tip
 
+    mcif_structure = replace(
+        structure,
+        properties={
+            "magnetic_structure": {
+                "atom_labels": ["Co1", "O1", "Co2", "O2"],
+            }
+        },
+    )
+    mcif_tip = selector_tooltip(AtomSelector.indices([2]), mcif_structure)
+    assert mcif_tip == "Atom 3 (Co, Co2) at (0.25, 0.25, 0.25)"
+
 
 def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
     structure = coo_structure()
@@ -774,9 +785,19 @@ def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
     )
 
     assert component_moment_label(collinear_up, structure) == "2.64 μB along +c"
+    assert component_moment_label(collinear_up) == "2.64 μB along +z"
     assert component_moment_label(collinear_down, structure) == "2.64 μB along −c"
     assert component_moment_label(collinear_half_turn, structure) == "2.64 μB along −c"
+    assert component_moment_label(collinear_half_turn) == "2.64 μB along −z"
     assert component_moment_label(collinear_quarter_turn, structure) == "0 μB"
+    out_of_range_indices = build_collinear_component(
+        label="Out of range",
+        selector=AtomSelector.indices((999,)),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0, 0, 2.64),
+    )
+    assert component_moment_label(out_of_range_indices, structure) == "2.64 μB along +c"
+    assert component_moment_label(out_of_range_indices) == "2.64 μB along +z"
     assert (
         component_moment_label(collinear_up, structure, global_half_turn_model)
         == "2.64 μB along −c"
@@ -835,6 +856,27 @@ def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
     assert component_moment_label(conical, structure, conical_model) == (
         "2.5 μB, cone 60°, right-handed"
     )
+    conical_quarter_turn = replace(conical, phase_turns=0.25)
+    assert component_moment_label(conical_quarter_turn) == "2.17 μB, cone 90°"
+    assert component_moment_label(conical_quarter_turn, structure, conical_model) == (
+        "2.17 μB, cone 90°, right-handed"
+    )
+    conical_half_turn = replace(conical, phase_turns=0.5)
+    assert component_moment_label(conical_half_turn, structure, conical_model) == (
+        "2.5 μB, cone 120°, right-handed"
+    )
+    conical_flipped_atoms = replace(
+        conical, selector=AtomSelector.species("Co"), atom_phase_turns={2: 0.5}
+    )
+    assert component_moment_label(conical_flipped_atoms, structure, conical_model) == (
+        "2.5 μB, cone 60°, right-handed (phased)"
+    )
+    conical_varying_atoms = replace(
+        conical, selector=AtomSelector.species("Co"), atom_phase_turns={2: 0.25}
+    )
+    varying_label = component_moment_label(conical_varying_atoms, structure, conical_model)
+    assert varying_label == "2.17 μB rotating, right-handed (phased)"
+    assert "cone 60°" not in varying_label
     conical_tip = component_moment_tooltip(conical, structure, conical_model)
     assert "static 1.25 μB" in conical_tip
     assert "rotating 2.17 μB" in conical_tip

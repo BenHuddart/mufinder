@@ -2221,18 +2221,26 @@ def _compact_equivalent_selector_label(selector: AtomSelector, structure: Struct
     return f"{species} site ({plural(len(indices), 'atom')})"
 
 
+def _structure_atom_labels(structure: Structure) -> Sequence[object] | None:
+    raw_labels = structure.properties.get("atom_labels")
+    if isinstance(raw_labels, Sequence) and not isinstance(raw_labels, (str, bytes)):
+        return raw_labels
+    magnetic_meta = structure.properties.get("magnetic_structure")
+    if isinstance(magnetic_meta, Mapping):
+        nested_labels = magnetic_meta.get("atom_labels")
+        if isinstance(nested_labels, Sequence) and not isinstance(nested_labels, (str, bytes)):
+            return nested_labels
+    return None
+
+
 def _atom_detail_line(structure: Structure, index: int) -> str:
     if not (0 <= index < len(structure.species)):
         return f"Atom {index + 1} (out of range)"
     species = str(structure.species[index])
     position = _fractional_position_label(structure.fractional_positions[index])
-    raw_labels = structure.properties.get("atom_labels")
+    raw_labels = _structure_atom_labels(structure)
     label = (
-        str(raw_labels[index]).strip()
-        if isinstance(raw_labels, Sequence)
-        and not isinstance(raw_labels, (str, bytes))
-        and index < len(raw_labels)
-        else ""
+        str(raw_labels[index]).strip() if raw_labels is not None and index < len(raw_labels) else ""
     )
     if label and label != species:
         return f"Atom {index + 1} ({species}, {label}) at ({position})"
@@ -2427,31 +2435,7 @@ def component_moment_label(
     if is_texture_component(component):
         return f"{_texture_mode_label(component)} ({plural(len(component.terms), 'term')})"
     if component.kind == "conical" and len(component.terms) >= 2:
-        q_direction = _component_q_direction(component, structure, model)
-        if q_direction is not None:
-            amplitude, angle, real_dir, imag_dir, axis = conical_component_geometry(
-                component, q_direction
-            )
-            rotating = component.terms[1].coefficient
-            rotating_norm = 0.5 * (
-                float(np.linalg.norm(np.asarray(rotating.real, dtype=float)))
-                + float(np.linalg.norm(np.asarray(rotating.imaginary, dtype=float)))
-            )
-            parts = [_format_moment_magnitude(amplitude), f"cone {_compact_moment_value(angle)}°"]
-            if rotating_norm > 1e-12:
-                parts.append(_handedness_word(rotation_handedness(real_dir, imag_dir, axis)))
-            return ", ".join(parts)
-        static = float(np.linalg.norm(np.asarray(component.terms[0].coefficient.real, dtype=float)))
-        rotating_real = float(
-            np.linalg.norm(np.asarray(component.terms[1].coefficient.real, dtype=float))
-        )
-        rotating_imag = float(
-            np.linalg.norm(np.asarray(component.terms[1].coefficient.imaginary, dtype=float))
-        )
-        rotating_norm = 0.5 * (rotating_real + rotating_imag)
-        amplitude = float(np.hypot(static, rotating_norm))
-        angle = float(np.degrees(np.arctan2(rotating_norm, static)))
-        return f"{_format_moment_magnitude(amplitude)}, cone {_compact_moment_value(angle)}°"
+        return _conical_moment_label(component, structure, model)
     if component.kind in {"helix", "cycloid"}:
         coefficient = component.terms[0].coefficient
         real_norm = float(np.linalg.norm(np.asarray(coefficient.real, dtype=float)))
@@ -2480,6 +2464,58 @@ def component_moment_label(
     return _single_term_moment_label(component, structure, model)
 
 
+def _conical_moment_label(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> str:
+    static_coeff = component.terms[0].coefficient.to_array()
+    rotating = component.terms[1].coefficient
+    rotating_norm = 0.5 * (
+        float(np.linalg.norm(np.asarray(rotating.real, dtype=float)))
+        + float(np.linalg.norm(np.asarray(rotating.imaginary, dtype=float)))
+    )
+    q_direction = _component_q_direction(component, structure, model)
+    axis: np.ndarray | None = None
+    handedness: str | None = None
+    if q_direction is not None:
+        _, _, real_dir, imag_dir, axis = conical_component_geometry(component, q_direction)
+        if rotating_norm > 1e-12:
+            handedness = _handedness_word(rotation_handedness(real_dir, imag_dir, axis))
+
+    phases = _target_phase_turns(component, structure, model)
+    axial_moments = [np.real(static_coeff * np.exp(-2j * np.pi * phase)) for phase in phases]
+    first = axial_moments[0]
+    if all(np.allclose(moment, first, atol=1e-9, rtol=0.0) for moment in axial_moments[1:]):
+        static_component = float(first @ axis) if axis is not None else float(np.linalg.norm(first))
+        amplitude = float(np.hypot(static_component, rotating_norm))
+        angle = float(np.degrees(np.arctan2(rotating_norm, static_component)))
+        parts = [_format_moment_magnitude(amplitude), f"cone {_compact_moment_value(angle)}°"]
+        if handedness is not None:
+            parts.append(handedness)
+        return ", ".join(parts)
+
+    if all(
+        np.allclose(moment, first, atol=1e-9, rtol=0.0)
+        or np.allclose(moment, -first, atol=1e-9, rtol=0.0)
+        for moment in axial_moments[1:]
+    ):
+        axial_norm = float(np.linalg.norm(first))
+        amplitude = float(np.hypot(axial_norm, rotating_norm))
+        angle = float(np.degrees(np.arctan2(rotating_norm, axial_norm)))
+        parts = [_format_moment_magnitude(amplitude), f"cone {_compact_moment_value(angle)}°"]
+        if handedness is not None:
+            parts.append(handedness)
+        return f"{', '.join(parts)} (phased)"
+
+    if rotating_norm > 1e-12:
+        parts = [f"{_format_moment_magnitude(rotating_norm)} rotating"]
+        if handedness is not None:
+            parts.append(handedness)
+        return f"{', '.join(parts)} (phased)"
+    return f"{_format_moment_magnitude(float(np.linalg.norm(static_coeff)))} (phased)"
+
+
 def _is_zero_q_term(term: object, model: MagneticStructureModel | None) -> bool:
     q_coeff = getattr(term, "q_coeff", (0.0, 0.0, 0.0))
     if model is not None:
@@ -2498,17 +2534,17 @@ def _target_phase_turns(
     if structure is not None:
         try:
             indices = resolve_atom_selector(structure, component.selector)
-        except MagneticStructureError:
+        except (MagneticStructureError, ValueError):
             indices = ()
         if indices:
             return tuple(
                 base_phase + float(component.atom_phase_turns.get(int(index), 0.0))
                 for index in indices
             )
-    if component.selector.kind == "indices" and component.selector.indices:
+    if component.selector.kind == "indices" and component.selector.values:
         return tuple(
             base_phase + float(component.atom_phase_turns.get(int(index), 0.0))
-            for index in component.selector.indices
+            for index in component.selector.values
         )
     if not component.atom_phase_turns:
         return (base_phase,)

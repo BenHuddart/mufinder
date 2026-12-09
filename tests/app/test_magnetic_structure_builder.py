@@ -283,22 +283,31 @@ def test_builder_panel_preview_filter_hint_and_empty_space_click_clear(qapp, tmp
     panel.show()
     qapp.processEvents()
     try:
-        assert not panel._preview_filter_hint.isVisibleTo(panel)
+        assert not panel._preview_filter_strip.isVisibleTo(panel)
+        assert not panel._show_all_preview_button.isVisibleTo(panel)
+        assert panel._show_all_preview_button.accessibleName() == "Show all components in preview"
 
         _select_builder_rows(panel, 0)
         qapp.processEvents()
-        assert panel._preview_filter_hint.isVisibleTo(panel)
-        assert panel._preview_filter_hint.text() == (
-            "Previewing 1 selected component — click empty space to show all"
-        )
+        assert panel._preview_filter_strip.isVisibleTo(panel)
+        assert panel._show_all_preview_button.isVisibleTo(panel)
+        assert panel._preview_filter_hint.text() == "Previewing 1 selected component"
 
         _select_builder_rows(panel, 0, 1)
         qapp.processEvents()
-        assert panel._preview_filter_hint.text() == (
-            "Previewing 2 selected components — click empty space to show all"
-        )
+        assert panel._preview_filter_hint.text() == "Previewing 2 selected components"
 
-        # Clicking empty viewport space below the last row clears selection and hides the hint.
+        # Clicking Show all clears selection even when the table has no empty space.
+        panel._show_all_preview_button.click()
+        qapp.processEvents()
+        assert panel._selected_component_ids() == ()
+        assert not panel._preview_filter_strip.isVisibleTo(panel)
+        assert panel._preview_status.text() == "Preview: full magnetic structure (1×1×1)"
+
+        # Clicking empty viewport space below the last row also clears selection and hides the bar.
+        _select_builder_rows(panel, 0)
+        qapp.processEvents()
+        assert panel._preview_filter_strip.isVisibleTo(panel)
         table = panel._component_table
         viewport = table.viewport()
         last_row_rect = table.visualRect(table.model().index(table.rowCount() - 1, 0))
@@ -310,8 +319,21 @@ def test_builder_panel_preview_filter_hint_and_empty_space_click_clear(qapp, tmp
         )
         qapp.processEvents()
         assert panel._selected_component_ids() == ()
-        assert not panel._preview_filter_hint.isVisibleTo(panel)
+        assert not panel._preview_filter_strip.isVisibleTo(panel)
         assert panel._preview_status.text() == "Preview: full magnetic structure (1×1×1)"
+    finally:
+        _close_panel(panel)
+
+
+def test_builder_panel_populates_out_of_range_indices_component_without_raising(
+    qapp, tmp_path
+) -> None:
+    out_of_range = z_moment_component("stale", "Stale", 999)
+    panel = _builder_with_components(tmp_path, out_of_range)
+    try:
+        assert panel._component_table.rowCount() == 1
+        assert panel._component_table.item(0, 3).text() == "Atom 1000"
+        assert panel._component_table.item(0, 5).text() == "1 μB along +c"
     finally:
         _close_panel(panel)
 
