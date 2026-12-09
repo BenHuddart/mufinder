@@ -547,7 +547,7 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setContentsMargins": 57,
-    "setSpacing": 94,
+    "setSpacing": 93,
     "setPixelSize": 4,
 }
 
@@ -2231,10 +2231,6 @@ JOB_TABLE_WIRING_EXCEPTIONS: dict[str, tuple[frozenset[str], str]] = {
         ),
         "The Export Relaxed button's menu and the workspace site tree's Remove menu; "
         "the workspace tree is a QTreeWidget of analysis members, not a job table.",
-    ),
-    "app/magnetic_structure_builder.py": (
-        frozenset({"MagneticStructureBuilderPanel.__init__: QMenu("}),
-        "The Add button's menu; not a row menu.",
     ),
     "app/recent_projects.py": (
         frozenset({"RecentProjectsMenu: QMenu("}),

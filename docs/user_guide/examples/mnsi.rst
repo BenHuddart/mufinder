@@ -58,9 +58,9 @@ q = (0.0147, 0.0147, 0.0147) in reciprocal lattice units, and the Mn moment is
 0.385 μB at 5 K (Dalmas de Réotier *et al.*, 2016). The helix is left-handed, and
 the moments turn in the plane perpendicular to [111].
 
-[111] is not a crystal axis, so in the builder's ``Add`` menu ``Single moment or
-modulation…`` opens ``Add magnetic component`` and takes the vector with
-``Enter a vector (r.l.u.)`` as its ``Propagation``. The builder stores q in the
+[111] is not a crystal axis, so in the ``Magnetic structure manager`` clicking
+``Add component…`` opens ``Add magnetic component`` and takes the vector with
+``Enter a vector (r.l.u.)`` as its ``Propagation``. The model stores q in the
 first free row of the q basis, ``q1``.
 
 .. figure:: ../../_generated/screenshots/mnsi_preset_helper.webp
@@ -72,18 +72,20 @@ first free row of the q basis, ``q1``.
    ``Left-handed``, a moment of 0.385 μB and ``Element: Mn`` as the atoms it
    applies to.
 
-The result is one helix component on the four Mn. The checklist is complete
-once the preview repeats the cell along every axis along which q is
-incommensurate, and the structure type is ``incommensurate``.
+The result is one helix component on the four Mn atoms, with structure type
+``incommensurate`` and ``q1 = (0.0147, 0.0147, 0.0147)`` shown in the
+``Propagation vectors:`` strip beneath the component table.
 
 .. figure:: ../../_generated/screenshots/mnsi_magnetic_structure_builder.webp
-   :alt: The Magnetic Structure Builder with the MnSi helix: one component,
-         a helix along (0.0147, 0.0147, 0.0147) on the species Mn, a complete
-         checklist, the q basis row q1 and the Mn spins of a 2 x 2 x 2 preview.
+   :alt: The Magnetic structure manager with the MnSi helix: one component, a
+         0.385 μB left-handed helix along q1 = (0.0147, 0.0147, 0.0147) on
+         Element: Mn, the Propagation vectors strip and the Mn spins of a
+         2 × 2 × 2 preview.
 
-   The builder with the helix. Its Mn moment is the vector pair Re [0.314,
-   -0.157, -0.157], Im [0, -0.272, 0.272], whose real and imaginary parts are
-   perpendicular to [111] and to each other.
+   The manager with the MnSi helix. Hovering the ``Moment`` cell shows its
+   complex Fourier vector pair Re [0.314, -0.157, -0.157], Im [0, -0.272,
+   0.272] μB, whose real and imaginary parts are perpendicular to [111] and to
+   each other.
 
 The sense of the rotation is the one thing worth checking, because the lattice
 is chiral and the two senses give different fields at the muon. Along the

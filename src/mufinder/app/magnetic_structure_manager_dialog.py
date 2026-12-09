@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from PySide6.QtCore import QMargins, Qt, QTimer
+from PySide6.QtCore import QMargins, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QKeyEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,6 +28,7 @@ from mufinder.app.theme import (
     form_spacing,
     magnetic_structure_builder_stylesheet,
     page_margins,
+    scaled_to_text,
     style_section_subtitle,
     style_section_title,
 )
@@ -37,6 +38,7 @@ from mufinder.app.workflow_table_utils import (
     bind_delete_shortcuts,
     create_workflow_table,
 )
+from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.models import SavedMagneticStructure, Structure
 from mufinder.domain.text import plural
 from mufinder.science.magnetic_fields import classify_magnetic_model
@@ -44,6 +46,7 @@ from mufinder.science.magnetic_structure import (
     MagneticStructureError,
     MagneticStructureModel,
     enabled_magnetic_components,
+    magnetic_model_from_host_spins,
     snap_model_wavevectors,
 )
 from mufinder.services.magnetic_field_rows import (
@@ -93,8 +96,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     _ID_COLUMN = 0
     _NAME_COLUMN = 1
     _ORDER_COLUMN = 2
-    _COMPONENTS_COLUMN = 3
-    _USAGE_COLUMN = 4
+    _USAGE_COLUMN = 3
 
     def __init__(
         self,
@@ -114,6 +116,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._host_structure = (
             source_structure if source_structure is not None else active_host_structure(document)
         )
+        self._host_has_moments = self._check_host_has_moments()
         self._select_mode = bool(select_mode)
         self._selected_magnetic_structure_id: UUID | None = None
         self._current_asset_id: UUID | None = None
@@ -138,7 +141,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
 
         # Left pane controls (created in screen order for natural Tab traversal).
         self._asset_table = create_workflow_table(
-            ("Id", "Name", "Order", "Components", "Usage"),
+            ("Id", "Name", "Order", "Usage"),
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             stretch_last_section=False,
             accessible_name="Saved magnetic structures",
@@ -155,11 +158,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
 
         self._new_button = QPushButton("New")
         self._duplicate_button = QPushButton("Duplicate")
-        self._from_host_button = QPushButton("From host spins")
-        self._from_host_button.setToolTip(
-            "Create a saved magnetic structure from the host structure's magnetic moments."
-        )
         self._delete_button = QPushButton("Delete")
+        self._from_host_button = QPushButton("From host spins")
 
         # Right pane controls.
         self._name_edit = QLineEdit()
@@ -169,10 +169,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._save_button = QPushButton("Save")
         self._save_as_button = QPushButton("Save as")
 
-        self._builder = MagneticStructureBuilderPanel(
-            split_orientation=Qt.Orientation.Vertical,
-            show_checklist=False,
-        )
+        self._builder = MagneticStructureBuilderPanel()
         self._viewer = self.hold_viewer(self._builder.viewer())
         self._builder.model_changed.connect(self._on_builder_model_changed)
 
@@ -219,9 +216,13 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _configure_asset_table_columns(self) -> None:
         header = self._asset_table.horizontalHeader()
         header.setSectionResizeMode(self._ID_COLUMN, QHeaderView.ResizeMode.Fixed)
-        header.setSectionResizeMode(self._NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
-        for column in (self._ORDER_COLUMN, self._COMPONENTS_COLUMN, self._USAGE_COLUMN):
+        header.setSectionResizeMode(self._NAME_COLUMN, QHeaderView.ResizeMode.Interactive)
+        self._asset_table.setColumnWidth(self._NAME_COLUMN, scaled_to_text(90))
+        for column in (self._ORDER_COLUMN, self._USAGE_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        workflow_table_utils.distribute_spare_column_width(
+            self._asset_table, {self._NAME_COLUMN: 1}
+        )
 
     def _build_layout(self) -> None:
         outer = QVBoxLayout(self)
@@ -230,7 +231,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         outer.addWidget(self._title)
         outer.addWidget(self._subtitle)
 
-        splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter = QSplitter(Qt.Orientation.Horizontal)
 
         library_panel = QWidget()
         library_layout = QVBoxLayout(library_panel)
@@ -240,14 +241,14 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         style_section_subtitle(library_title)
         library_layout.addWidget(library_title)
         library_layout.addWidget(self._asset_table, 1)
-        list_actions = QHBoxLayout()
-        list_actions.setSpacing(form_spacing())
+        list_actions = WrappingRowLayout(spacing=form_spacing())
         list_actions.addWidget(self._new_button)
         list_actions.addWidget(self._duplicate_button)
-        list_actions.addWidget(self._from_host_button)
         list_actions.addWidget(self._delete_button)
-        list_actions.addStretch(1)
+        list_actions.addWidget(self._from_host_button)
         library_layout.addLayout(list_actions)
+        library_panel.setMinimumWidth(scaled_to_text(310))
+        self._library_panel = library_panel
 
         editor_panel = QWidget()
         editor_layout = QVBoxLayout(editor_panel)
@@ -264,14 +265,15 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         name_row.addWidget(self._save_as_button)
         editor_layout.addLayout(name_row)
         editor_layout.addWidget(self._builder, 1)
+        self._editor_panel = editor_panel
 
-        splitter.addWidget(library_panel)
-        splitter.addWidget(editor_panel)
-        splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 4)
-        splitter.setStretchFactor(1, 6)
-        splitter.setSizes([450, 750])
-        outer.addWidget(splitter, 1)
+        self._splitter.addWidget(library_panel)
+        self._splitter.addWidget(editor_panel)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setStretchFactor(0, 3)
+        self._splitter.setStretchFactor(1, 7)
+        self._splitter.setSizes([360, 840])
+        outer.addWidget(self._splitter, 1)
 
         bottom_row = QHBoxLayout()
         bottom_row.setSpacing(form_spacing())
@@ -334,6 +336,14 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._closing = True
         super().closeEvent(event)
 
+    def _check_host_has_moments(self) -> bool:
+        if self._host_structure is None:
+            return False
+        try:
+            return bool(magnetic_model_from_host_spins(self._host_structure).components)
+        except (MagneticStructureError, TypeError, ValueError):
+            return False
+
     def _host_id(self) -> UUID | None:
         return None if self._host_structure is None else self._host_structure.id
 
@@ -391,18 +401,19 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
                 except (MagneticStructureError, TypeError, ValueError):
                     model = MagneticStructureModel()
                 order_label = _structure_order_label(self._host_structure, model)
-                self._asset_table.setItem(row, self._ORDER_COLUMN, QTableWidgetItem(order_label))
-
+                order_item = QTableWidgetItem(order_label)
                 total_components = len(model.components)
                 enabled_count = len(enabled_magnetic_components(model))
-                count_item = QTableWidgetItem(str(total_components))
                 if total_components and enabled_count != total_components:
-                    count_item.setToolTip(
-                        f"{plural(total_components, 'component')} ({enabled_count} enabled)."
+                    order_item.setToolTip(
+                        f"{order_label} — {plural(total_components, 'component')} "
+                        f"({enabled_count} enabled)."
                     )
                 else:
-                    count_item.setToolTip(f"{plural(total_components, 'component')}.")
-                self._asset_table.setItem(row, self._COMPONENTS_COLUMN, count_item)
+                    order_item.setToolTip(
+                        f"{order_label} — {plural(total_components, 'component')}."
+                    )
+                self._asset_table.setItem(row, self._ORDER_COLUMN, order_item)
 
                 usage_text, usage_tooltip = self._asset_usage(entry.id)
                 usage_item = QTableWidgetItem(usage_text)
@@ -463,7 +474,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             model = magnetic_structure_model(entry)
         except (MagneticStructureError, TypeError, ValueError):
             model = MagneticStructureModel()
-        self._name_edit.setText(entry.name)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(entry.name)
         self._builder.set_context(self._host_structure, model)
         self._refresh_action_state()
 
@@ -474,7 +486,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         empty_model = MagneticStructureModel()
         self._draft_name = default_name
         self._draft_model_payload = canonical_magnetic_structure_model(empty_model)
-        self._name_edit.setText(default_name)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(default_name)
         self._builder.set_context(self._host_structure, empty_model)
         self._refresh_action_state()
 
@@ -544,10 +557,8 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _update_default_button(self) -> None:
         if self._select_mode and self._use_button.isEnabled():
             default_button = self._use_button
-        elif self._has_unsaved_changes() and self._save_button.isEnabled():
+        elif self._save_button.isEnabled():
             default_button = self._save_button
-        elif self._has_unsaved_changes() and self._save_as_button.isEnabled():
-            default_button = self._save_as_button
         else:
             default_button = self._close_button
         for button in (
@@ -563,27 +574,61 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         has_asset = self._current_asset_id is not None and (
             self._current_asset_id in self._document.magnetic_structures
         )
+        has_name = bool(self._name_edit.text().strip())
+        dirty = self._has_unsaved_changes()
+
         self._new_button.setEnabled(has_host)
         self._duplicate_button.setEnabled(has_host and has_asset)
-        self._from_host_button.setEnabled(has_host)
         self._delete_button.setEnabled(has_host and has_asset)
-        self._save_button.setEnabled(has_host and has_asset)
+
+        self._from_host_button.setEnabled(has_host and self._host_has_moments)
         if not has_host:
-            self._save_button.setToolTip("Load a host structure before saving magnetic structures.")
-        elif not has_asset:
-            self._save_button.setToolTip(
-                "Select a saved magnetic structure to update it, or use 'Save as' to add one."
+            self._from_host_button.setToolTip(
+                "Load a host structure before saving magnetic structures."
             )
+        elif not self._host_has_moments:
+            self._from_host_button.setToolTip("The host structure has no magnetic moments.")
         else:
-            self._save_button.setToolTip("")
-        self._save_as_button.setEnabled(has_host)
+            self._from_host_button.setToolTip(
+                "Create a saved magnetic structure from the host structure's magnetic moments."
+            )
+
+        if not has_host:
+            self._save_button.setEnabled(False)
+            self._save_button.setToolTip("Load a host structure before saving magnetic structures.")
+            self._save_as_button.setEnabled(False)
+            self._save_as_button.setToolTip(
+                "Load a host structure before saving magnetic structures."
+            )
+        elif not has_asset:
+            self._save_button.setEnabled(has_name)
+            self._save_button.setToolTip(
+                "" if has_name else "Enter a name to save this magnetic structure."
+            )
+            self._save_as_button.setEnabled(False)
+            self._save_as_button.setToolTip("Save this new magnetic structure first.")
+        else:
+            self._save_button.setEnabled(dirty and has_name)
+            if not dirty:
+                self._save_button.setToolTip("No unsaved changes.")
+            elif not has_name:
+                self._save_button.setToolTip("Enter a name to save this magnetic structure.")
+            else:
+                self._save_button.setToolTip("")
+
+            self._save_as_button.setEnabled(has_name)
+            self._save_as_button.setToolTip("" if has_name else "Enter a name to save a copy.")
 
         matches = has_host and self._matches_selected_asset()
         self._use_button.setEnabled(matches)
-        if has_asset and not matches:
+        if not has_host:
+            self._use_button.setToolTip(
+                "Load a host structure before selecting a magnetic structure."
+            )
+        elif has_asset and not matches:
             self._use_button.setToolTip("Save changes before using this magnetic structure.")
         elif not has_asset:
-            self._use_button.setToolTip("Save or select a magnetic structure to use it.")
+            self._use_button.setToolTip("Save this magnetic structure before using it.")
         else:
             self._use_button.setToolTip("")
         self._update_default_button()
@@ -632,15 +677,40 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             accept_label="Save changes",
         )
 
+    def _create_structure_from_editor(self, name: str) -> SavedMagneticStructure | None:
+        if self._closing or self.viewers_shut_down() or self._host_structure is None:
+            return None
+        try:
+            snapped_model, snap_notes = snap_model_wavevectors(self._builder.model())
+            saved = create_magnetic_structure(
+                self._document,
+                name=name,
+                model=snapped_model,
+                host_structure_id=self._host_structure.id,
+                disambiguate_name=False,
+            )
+        except (MagneticStructureError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
+            return None
+
+        if snap_notes or snapped_model != self._builder.model():
+            self._builder._set_model(snapped_model, emit=False)
+        self._current_asset_id = saved.id
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(saved.name)
+        self._refresh_assets(select_id=saved.id)
+        self._status_label.setText(f"Saved '{saved.name}'{_snap_status_suffix(snap_notes)}")
+        return saved
+
     def _save_current(self) -> SavedMagneticStructure | None:
-        if self._closing or self.viewers_shut_down():
+        if self._closing or self.viewers_shut_down() or self._host_structure is None:
             return None
-        if self._host_structure is None or self._current_asset_id is None:
-            return None
+        label = self._name_edit.text().strip()
+        if self._current_asset_id is None:
+            return self._create_structure_from_editor(label)
         entry = self._document.magnetic_structures.get(self._current_asset_id)
         if entry is None:
-            return self._save_as_asset()
-        label = self._name_edit.text().strip()
+            return self._create_structure_from_editor(label)
         current_model = self._builder.model()
         try:
             canonical_current = canonical_magnetic_structure_model(current_model)
@@ -656,8 +726,9 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
                 QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
                 return None
             self._current_asset_id = saved.id
+            with QSignalBlocker(self._name_edit):
+                self._name_edit.setText(saved.name)
             self._refresh_assets(select_id=saved.id)
-            self._name_edit.setText(saved.name)
             self._status_label.setText(f"Saved '{saved.name}'")
             return saved
 
@@ -689,8 +760,9 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if snap_notes or snapped_model != current_model:
             self._builder._set_model(snapped_model, emit=False)
         self._current_asset_id = saved.id
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(saved.name)
         self._refresh_assets(select_id=saved.id)
-        self._name_edit.setText(saved.name)
         self._status_label.setText(f"Saved '{saved.name}'{_snap_status_suffix(snap_notes)}")
         return saved
 
@@ -698,26 +770,19 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         if self._closing or self.viewers_shut_down() or self._host_structure is None:
             return None
         label = self._name_edit.text().strip()
-        try:
-            snapped_model, snap_notes = snap_model_wavevectors(self._builder.model())
-            saved = create_magnetic_structure(
+        entry = (
+            None
+            if self._current_asset_id is None
+            else self._document.magnetic_structures.get(self._current_asset_id)
+        )
+        if entry is not None and label and label.casefold() == entry.name.casefold():
+            label = unique_magnetic_structure_name(
                 self._document,
-                name=label,
-                model=snapped_model,
                 host_structure_id=self._host_structure.id,
-                disambiguate_name=False,
+                base_name=label,
+                copy_style=True,
             )
-        except (MagneticStructureError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot save magnetic structure", str(exc))
-            return None
-
-        if snap_notes or snapped_model != self._builder.model():
-            self._builder._set_model(snapped_model, emit=False)
-        self._current_asset_id = saved.id
-        self._refresh_assets(select_id=saved.id)
-        self._name_edit.setText(saved.name)
-        self._status_label.setText(f"Saved '{saved.name}'{_snap_status_suffix(snap_notes)}")
-        return saved
+        return self._create_structure_from_editor(label)
 
     def _duplicate_current(self) -> SavedMagneticStructure | None:
         if self._current_asset_id is None:

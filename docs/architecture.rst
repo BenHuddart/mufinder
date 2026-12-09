@@ -571,9 +571,10 @@ defined by two of these modules, and a pinned count may only fall.
        structure and sample managers, row selection and context actions, and a
        bottom ``Run Calculations`` card. The page delegates all orchestration to
        ``mufinder.app.magnetic_fields_controller`` and opens its dialogs from
-       their own modules: the Magnetic Structure Builder
-       (``mufinder.app.magnetic_structure_builder``, also providing the reusable
-       ``MagneticStructureBuilderPanel``), with its texture dialog
+       their own modules: the Magnetic Structure Builder editor panel
+       (``mufinder.app.magnetic_structure_builder``, providing
+       ``MagneticStructureBuilderPanel`` embedded inside
+       ``MagneticStructureManagerDialog``), with its texture dialog
        (``mufinder.app.magnetic_texture_dialog``); the row-configuration,
        contact-shell, manual-site and hyperfine-picker dialogs
        (``mufinder.app.magnetic_field_configure_dialog``); the non-modal row
@@ -626,9 +627,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``configure_editable_q_basis_table``, ``apply_q_basis_table_edit``,
        ``parse_q_vector_text``, ``q_vector_text``), the direction and decimal inputs
        (``direction_inputs``, ``direction_group``, ``decimal_value``,
-       ``unit_direction``, ``set_direction_inputs``) and the labels of atom
-       selectors, components and moments (``selector_label``,
-       ``component_q_label``, ``component_moment_label``).
+       ``unit_direction``, ``set_direction_inputs``) and the labels and tooltips
+       of atom selectors, components and moments (``selector_label``,
+       ``selector_tooltip``, ``component_kind_label``, ``component_q_label``,
+       ``component_moment_label``, ``component_moment_tooltip``).
    * - ``mufinder.app.relaxation_analysis_widget``
      - The Relaxation Analysis page (``RelaxationAnalysisWidget``), its job
        picker (``RelaxationAnalysisJobDialog``) and the out-of-date grouping

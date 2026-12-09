@@ -349,9 +349,9 @@ table pairing candidate muon sites with saved magnetic structures (managed in
 ``Samples…``). Magnetic structures use the propagation-vector formalism,
 including host-spin conversion and skyrmion or custom Fourier textures that
 report their topological charge per magnetic cell and moment-magnitude map.
-Components can be edited, duplicated, reordered and disabled without deleting
-them, with a shared propagation-vector basis, guided helix/conical/cycloid/SDW
-presets, and a build checklist. Each calculation row computes:
+Components can be edited, duplicated and disabled without deleting them, with a
+shared propagation-vector basis and guided helix/conical/cycloid/SDW presets.
+Each calculation row computes:
 
 - the dipolar field of commensurate structures, one row per translation with a
   distinct magnetic phase up to period 12, optionally corrected for the

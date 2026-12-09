@@ -561,9 +561,10 @@ field and the contact coupling that reproduces the edges of the published
 prediction. The helix is built by the ``Add magnetic component`` dialog itself,
 driven through the choices the page describes: a left-handed helix of 0.385 μB
 Mn moments along the typed vector q = (0.0147, 0.0147, 0.0147), which is stored
-in the first q-basis row. The scenes show the builder with its checklist, the
-``Propagation-Vector Basis`` panel alone, ``Edit magnetic component`` reopened
-on ``q1``, ``Add magnetic component`` opened on an empty builder,
+in the first q-basis row. The scenes show the ``Magnetic structure manager``
+with the helix and its ``Propagation vectors:`` strip, the
+``Edit propagation-vector basis`` dialog, ``Edit magnetic component`` reopened
+on ``q1``, ``Add magnetic component`` opened on an empty draft,
 the results page, the distribution plot of the four sites, and the
 distribution breakdown at site II. The distribution is sampled on a grid of
 phases, which is deterministic, so every render gives the same pixels.

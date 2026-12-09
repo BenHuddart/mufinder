@@ -252,9 +252,9 @@ The magnetic model has one collinear component per sublattice: 2.64 μB along
 c on the corner Co, and −2.64 μB on the body-centre Co.
 
 .. figure:: ../../_generated/screenshots/cof2_magnetic_structure_builder.webp
-   :alt: The Magnetic Structure Builder with two collinear components, Co
-         corner [0, 0, 2.64] and Co body centre [0, 0, -2.64], and the cell
-         preview with antiparallel moments.
+   :alt: The Magnetic structure manager with two collinear components, Co
+         corner (2.64 μB along +c) and Co body centre (2.64 μB along −c), and
+         the 3D cell preview with antiparallel moments.
 
    The antiferromagnet as two collinear components.
 

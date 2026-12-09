@@ -402,50 +402,54 @@ Below its Néel temperature of 37.85 K, CoF₂'s ordered Co moments give the
 muon a static dipolar field. Define the order, then calculate the field at the
 pinned site.
 
-1. Select ``Magnetic Fields`` and click ``Edit magnetic structure…`` in the
-   ``Magnetic Structure`` card.
-2. In the ``Magnetic structure builder``, add one collinear component with
-   q = (0, 0, 0) on the corner Co with moment ``(0, 0, 2.64)`` μB, and one on
-   the body-centre Co with ``(0, 0, -2.64)``, then click ``Use structure``.
+1. Select ``Magnetic Fields`` and click ``Magnetic structures…`` in the page
+   header.
+2. In the ``Magnetic structure manager``, enter a ``Name`` (such as
+   ``CoF2 AFM``), use ``Add component…`` to add one collinear q = (0, 0, 0)
+   component on the corner Co with 2.64 μB along ``+c`` and one on the
+   body-centre Co with 2.64 μB along ``−c``, then click ``Save`` and ``Close``.
 
    .. figure:: ../_generated/screenshots/cof2_magnetic_structure_builder.webp
-      :alt: The Magnetic Structure Builder with two collinear components, Co
-            corner [0, 0, 2.64] and Co body centre [0, 0, -2.64], and the cell
-            preview with antiparallel moments.
+      :alt: The Magnetic structure manager with two collinear components, Co
+            corner (2.64 μB along +c) and Co body centre (2.64 μB along −c),
+            and the 3D cell preview with antiparallel moments.
 
       The antiferromagnet as two collinear components.
 
-3. In the ``Muon Site`` card click ``Select muon site…``. With ``Structural
-   relaxation clustering`` as the ``Source``, the table lists the pinned
-   sites. Choose the lowest-energy one, tick ``Correct the local field for
-   muon-induced displacements`` and click ``OK``.
+3. Click ``Add sites…`` to open the ``Site catalogue``, choose the lowest-energy
+   pinned site (the 4c cluster), and add it to the ``Field Calculations`` table.
 
    .. figure:: ../_generated/screenshots/magnetic_muon_site_dialog.webp
-      :alt: The Select Muon Site dialog listing the five pinned sites, the 4c
-            positive-muon cluster selected and the displacement correction ticked.
+      :alt: The Site catalogue opened from Magnetic Fields listing the pinned
+            CoF2 stopping sites available to add as calculation rows.
 
-      The pinned 4c site, with the distortion correction ticked.
+      Adding the pinned 4c site from the Site catalogue.
 
-4. Leave the ``Demagnetizing field`` at ``None``: the antiferromagnet has no
-   net moment. Click ``Calculate dipolar field``.
+4. In the new row's ``Magnetic structure`` column, select ``CoF2 AFM``, and
+   leave ``Sample`` at ``None`` (the antiferromagnet has no net moment). Click
+   ``Configure…`` on the row, tick ``Correct local field for muon-induced
+   displacements``, and click ``OK``.
+5. Click ``Calculate all`` in ``Run Calculations`` (or select the row and click
+   ``Calculate selected``).
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_fields_page.webp
-   :alt: The Magnetic Fields page for CoF2: a distortion-corrected field of
-         0.1996 T along c, broken down into a 0.2655 T dipolar term and a
-         0.066 T distortion correction.
+   :alt: The Magnetic Fields page for CoF2 showing the 4c site calculation row
+         with its assigned antiferromagnetic structure and 0.1996 T result.
 
-   The field at the 4c site: 0.27 T from the rigid lattice, 0.20 T with the
-   distortion correction.
+   The distortion-corrected 4c calculation row on ``Magnetic Fields``: 0.27 T
+   from the rigid lattice, 0.20 T with the distortion correction.
 
-The results table lists the field at the site, and selecting its row shows
-the dipolar, Lorentz, contact, demagnetizing and distortion-correction terms.
-:doc:`/user_guide/examples/cof2` compares both numbers with the MuFinder paper
-and with experiment. These calculations use the optional ``muesr`` and
+The ``Field Calculations`` table reports the ``|B| (T)`` result inline, and
+clicking ``Open results`` (or double-clicking the row) opens the results window
+with the dipolar, Lorentz, contact, demagnetizing and distortion-correction
+terms. :doc:`/user_guide/examples/cof2` compares both numbers with the MuFinder
+paper and with experiment. These calculations use the optional ``muesr`` and
 ``muLFC`` backends.
 
-For CoF₂ above T_N the field comes from the nuclear dipoles instead: click
-``Nuclear relaxation…``, choose ``Zero field`` and ``Polycrystal`` and click
-``Calculate`` for the width ``σ (μs⁻¹)``.
+For CoF₂ above T_N the field comes from the nuclear dipoles instead: right-click
+the row and choose ``Nuclear widths…`` (or open it from the results window),
+choose ``Zero field`` and ``Polycrystal``, and click ``Calculate`` for the width
+``σ (μs⁻¹)``.
 
 .. figure:: ../_generated/screenshots/nuclear_relaxation_dialog.webp
    :alt: The Nuclear Relaxation dialog with a zero-field polycrystal result of

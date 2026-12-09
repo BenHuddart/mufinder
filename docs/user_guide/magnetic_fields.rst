@@ -129,24 +129,28 @@ Define magnetic structures
 --------------------------
 
 MuFinder stores named magnetic structures per host in the project's
-``Magnetic structures…`` manager. Each magnetic structure is a set of Fourier
-components with propagation vectors applied to chosen atoms (see
-:doc:`/user_guide/magnetic_fields_theory`). From the manager you can create,
-rename, duplicate, edit in the ``Magnetic structure builder``, or delete saved
-structures (deleting a structure clears it from any rows that referenced it).
+``Magnetic structures…`` manager (``Magnetic structure manager``). Each
+magnetic structure is a set of Fourier components with propagation vectors
+applied to chosen atoms (see :doc:`/user_guide/magnetic_fields_theory`). The left pane lists the host's saved structures (name, magnetic order and
+calculation-row usage, with component counts in the order tooltip) with
+``New``, ``Duplicate``, ``Delete`` and ``From host spins``; the right pane
+edits the active draft's ``Name``, components, propagation-vector basis and 3D
+spin preview.
 
 When a host has spins set on :doc:`/user_guide/host_structure` or moments
 imported from an ``.mcif`` file (see `Import a structure from an MCIF file`_),
-you can convert them into a saved magnetic structure in one click with
-``From host spins`` in the builder. Later spin or propagation-vector edits on
+click ``From host spins`` in the saved-structures pane to convert them into a
+saved magnetic structure in one step. When the host has no magnetic moments,
+``From host spins`` is disabled. Later spin or propagation-vector edits on
 ``Host Structure`` leave saved magnetic structures untouched.
 
 .. figure:: ../_generated/screenshots/cof2_magnetic_structure_builder.webp
-   :alt: The Magnetic Structure Builder with two collinear q = 0 components on
-         the two Co of CoF2, with moments of +2.64 and -2.64 muB along c.
+   :alt: The Magnetic structure manager with two collinear q = 0 components on
+         the two Co atoms of CoF2, with moments of 2.64 μB along +c and −c,
+         and the 3D spin preview below.
 
-   The collinear antiferromagnet of :doc:`/user_guide/examples/cof2` as one
-   component per Co sublattice.
+   The collinear antiferromagnet of :doc:`/user_guide/examples/cof2` in the
+   ``Magnetic structure manager`` as one component per Co sublattice.
 
 Import a structure from an MCIF file
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -185,68 +189,69 @@ formula (see :doc:`/user_guide/magnetic_fields_theory`) reconstructs the real
 MCIF unit-cell moment ``m`` at ``cell_offset=(0, 0, 0)``. MuFinder does not
 import or simulate spectra from MCIF files.
 
-Build components in the builder
+Build components in the manager
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. figure:: ../_generated/screenshots/mnsi_magnetic_structure_builder.webp
-   :alt: The Magnetic Structure Builder showing a left-handed helix component on
-         the Mn atoms of MnSi, a checklist with every step ticked, the q-basis
-         table and a 2 x 2 x 2 spin preview.
+   :alt: The Magnetic structure manager showing the left-handed MnSi helix
+         component on Element: Mn, the compact Propagation vectors strip with
+         Edit q basis…, and a 2 × 2 × 2 3D spin preview below.
 
-   The helix of :doc:`/user_guide/examples/mnsi`, a 0.385 μB Mn moment turning
-   about q = (0.0147, 0.0147, 0.0147), previewed over ``2 x 2 x 2`` cells. Its
-   checklist is complete, and the structure type is ``incommensurate``.
+   The helix of :doc:`/user_guide/examples/mnsi`, a 0.385 μB left-handed Mn
+   helix about q = (0.0147, 0.0147, 0.0147), previewed over ``2×2×2`` cells.
+   The structure type is ``incommensurate``.
 
-The ``Magnetic structure builder`` owns the component table, atom selection, a
-checklist and the live structure viewer, whose control row holds the ``Preview
-cells`` boxes. The component table lists ``Enabled``, ``Component``, ``Type``,
-``Apply to``, ``q`` and ``Moment`` for each component, top to bottom in the
-order the model stores them. The ``q`` column gives each distinct wavevector a
-component uses as its q-basis combination and its value in reciprocal lattice
-units, for example ``q1 = (0.25, 0, 0)`` or ``q1 − q2 = (0.25, -0.25, 0)``; a
-q = 0 term shows the vector alone.
+The right pane of ``Magnetic structure manager`` holds the component toolbar,
+the component table, a compact ``Propagation vectors:`` strip when any
+component uses a finite propagation vector, and the live 3D structure viewer
+with ``Preview cells (a × b × c)`` boxes in its control row. The component
+table lists ``Enabled``, ``Component``, ``Type``, ``Apply to``, ``q`` and
+``Moment`` for each component. ``Apply to`` and ``Moment`` show concise
+human-readable summaries (for example ``Atom 1 (Co)``, ``Element: Mn``,
+``2.64 μB along +c`` or ``0.385 μB, left-handed``); hover either cell for the
+full fractional coordinates, atom list, complex Fourier vectors and phases.
+The ``q`` column gives each distinct wavevector a component uses as its q-basis
+combination and its value in reciprocal lattice units, for example
+``q1 = (0.25, 0, 0)`` or ``q1 − q2 = (0.25, -0.25, 0)``; a q = 0 term shows the
+vector alone.
 
-To build a structure:
+To build and save a structure:
 
-1. Click ``Magnetic structures…`` in the page header and create or select a
-   saved structure.
-2. Add components from the ``Add`` menu:
+1. Click ``Magnetic structures…`` in the page header, then select an existing
+   saved structure or click ``New`` to start a fresh draft and enter a
+   ``Name``. (For a host that already carries spins or MCIF moments,
+   ``From host spins`` in the left pane creates and saves a structure directly
+   with ``Type`` set to ``Moment``.)
+2. Add components from the toolbar:
 
-   - ``Single moment or modulation…`` opens the ``Add magnetic component``
-     dialog to create a collinear, spin-density-wave, helix, cycloid or conical
-     component from crystal axes or a custom Cartesian vector, with a
-     propagation vector along a reciprocal axis (in ``r.l.u.`` or ``Å⁻¹``), as
-     a typed vector, or from the stored basis rows (see `Configure a magnetic
-     component`_ and `Set the propagation vectors`_).
-   - ``Multi-q texture…`` creates one grouped multi-q texture assignment,
-     currently supporting square and hexagonal skyrmion lattices as well as
-     custom Fourier texture terms (see `Add a multi-q texture`_).
-   - ``From host spins`` converts a host's scalar spin metadata into the
-     propagation-vector model, one component per atom, whose ``Type`` is
-     ``Moment``. When the builder already holds components it first asks for
-     confirmation, because the conversion replaces them.
+   - ``Add component…`` opens ``Add magnetic component`` to create a collinear,
+     spin-density-wave, helix, cycloid or conical component from crystal axes
+     or a custom Cartesian vector, with a propagation vector along a reciprocal
+     axis (in ``r.l.u.`` or ``Å⁻¹``), as a typed vector, or from the stored
+     basis rows (see `Configure a magnetic component`_ and `Set the propagation
+     vectors`_).
+   - ``Add texture…`` creates one grouped multi-q texture assignment,
+     supporting square and hexagonal skyrmion lattices as well as custom
+     Fourier texture terms (see `Add a multi-q texture`_).
 
    Components can be applied to all atoms, to atoms of an element, to a
-   symmetry-equivalent site, or to atoms selected in the builder preview via the
+   symmetry-equivalent site, or to atoms selected in the preview via the
    ``Apply to`` combo box.
 
 3. Adjust the table:
 
-   - ``Edit…`` reopens the selected component in the ``Edit magnetic component``
-     dialog so its type, target, moment, direction, propagation vector, phase
-     and label can be changed, including its :ref:`per-atom phases
-     <magnetic-fields-per-atom-phases>`. Double-clicking the ``Component`` cell
-     renames a component in place.
+   - ``Edit…`` (or double-clicking any cell outside ``Enabled`` and
+     ``Component``) reopens the selected component in ``Edit magnetic
+     component`` (or the texture dialog) so its type, target, moment,
+     direction, propagation vector, phase and label can be changed, including
+     its :ref:`per-atom phases <magnetic-fields-per-atom-phases>`.
+     Double-clicking the ``Component`` cell renames a component in place.
    - ``Duplicate`` inserts a copy of each selected component directly below its
      original. A copy keeps the original's target, Fourier terms, phases,
      enabled state and texture settings, shares its q-basis slots, and gets a
      ``(copy)`` label suffix; the copies are selected afterwards.
    - ``Remove`` deletes the selected components after a confirmation whose
      default answer keeps them; ``Delete`` and ``Backspace`` do the same.
-   - ``Move up`` and ``Move down`` move the selected components one row,
-     keeping their relative order and stopping at either end of the table.
-     Order changes only how the builder lists components; the summed moments
-     and fields do not depend on it.
    - Untick the ``Enabled`` checkbox to switch a component off without deleting
      it. A disabled component keeps its row, shown in muted text, and is saved
      with the model, but it is left out of the preview, the structure type, the
@@ -257,48 +262,40 @@ To build a structure:
 4. Check the preview:
 
    - Selecting no rows previews the full magnetic structure. Selecting one or
-     more rows previews only those components; when every selected component is
+     more rows previews only those components and shows a bar beneath the
+     table; click ``Show all`` (or empty space in the table) to clear the
+     selection and return to the full preview. When every selected component is
      disabled the preview shows no moments and says so.
-   - The ``Preview cells`` boxes ``a``, ``b`` and ``c`` in the viewer's control
-     row evaluate the magnetic moments outside the unit cell so longer-wavelength propagation vectors can be
-     inspected. Pressing ``Enter`` in a repeat box applies the value and keeps
-     the builder open; Enter never presses ``Use structure``.
+   - The ``Preview cells (a × b × c)`` boxes in the viewer's control row
+     evaluate the magnetic moments outside the unit cell so longer-wavelength
+     propagation vectors can be inspected.
 
-5. Work through the checklist (see `Follow the builder checklist`_), then click
-   ``Use structure``.
+5. Save and use the structure:
 
-Follow the builder checklist
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-A ``Checklist`` panel above the component table ticks off the steps of
-building a structure from the current model and preview; it is guidance only,
-and nothing about it is saved. Each step is marked done (✓), still to do (○)
-or a problem (⚠), with a one-line reason:
-
-- ``Add components or build them from host spins`` is done once the model has
-  an enabled component and no enabled component has zero moment. It is a problem when every
-  component is disabled, or when an enabled component has zero moment, which
-  it names;
-- ``Set the propagation-vector basis`` is done when every row an enabled
-  component uses holds a non-zero vector, or when every enabled component has
-  q = 0 and no row is needed. A used row that holds no vector is a problem;
-- ``Check the preview supercell`` compares the ``Preview cells`` repeats
-  with the magnetic period along a, b and c, taken over every finite-q term of
-  the enabled components. It is done when the preview shows at least one whole
-  magnetic cell, or the largest preview (12 repeats) along an axis whose
-  period is longer. It is a problem when a wavevector is incommensurate along
-  an axis that the preview does not repeat, because the modulation cannot be
-  seen; a repeat of two or more along every such axis completes the step;
-- ``Use the structure`` is done when every other step is, and otherwise points
-  at the flagged or unfinished steps.
+   - On a new draft, click ``Save`` to store it under ``Name`` (``Save as`` is
+     disabled until the new structure is saved once).
+   - On a saved structure with unsaved edits, ``Save`` updates it in place
+     (confirming first if completed calculation rows will become ``edited`` or
+     ``incomplete``), while ``Save as`` writes a separate copy leaving the
+     original unchanged. When there are no unsaved changes, ``Save`` is
+     disabled and ``Save as`` creates a copy.
+   - When the manager was opened in select mode from a calculation row's
+     ``Magnetic structure`` combo box, click ``Use selected`` once the chosen
+     structure is saved and clean.
 
 Set the propagation vectors
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Every Fourier term stores its wavevector as a combination of the model's three
-q-basis rows, ``q = l q1 + m q2 + n q3``. The ``Propagation-Vector Basis``
-panel under the component table appears when an enabled component uses one of
-those rows, and shows them:
+q-basis rows, ``q = l q1 + m q2 + n q3``. When every component has ``q = 0``,
+no propagation-vector controls are shown. As soon as any component references a
+basis row, a compact ``Propagation vectors:`` strip appears beneath the
+component table listing the active rows (for example
+``Propagation vectors: q1 = (0.0147, 0.0147, 0.0147)``; hover it to see which
+components use each row) with an ``Edit q basis…`` button on the right.
+
+Clicking ``Edit q basis…`` opens ``Edit propagation-vector basis``, which shows
+all three stored basis rows:
 
 - ``Row`` names the row, ``q1`` to ``q3``;
 - ``q (r.l.u.)`` is the stored vector ``h, k, l``;
@@ -306,26 +303,20 @@ those rows, and shows them:
   references the row, marking disabled components ``(disabled)``, or says
   ``Unused``.
 
-Selecting components in the component table shows the rows they use in bold,
-with the row name in the accent colour, so a grouped texture's mapping onto the
-stored basis can be read directly.
-
-When no enabled component uses a row, one line stands in for the panel: ``No
-components yet`` for an empty builder, ``All components have q = 0`` when no
-component uses a row, and ``All enabled components have q = 0`` when only a
-disabled component does. A vector for a first component is entered in the
-dialog that adds it, so nothing has to be typed into the basis beforehand.
+A vector for a first component is entered in the dialog that adds it, so
+nothing has to be typed into the basis beforehand.
 
 .. figure:: ../_generated/screenshots/mnsi_q_basis.webp
-   :alt: The Propagation-Vector Basis panel with row q1 holding 0.0147, 0.0147,
-         0.0147 in bold and used by the MnSi helix, and q2 and q3 unused.
+   :alt: The Edit propagation-vector basis dialog with row q1 holding 0.0147,
+         0.0147, 0.0147 used by the MnSi helix, and q2 and q3 unused.
 
-   The panel with the helix of :doc:`/user_guide/examples/mnsi` selected: it
-   uses ``q1`` only, and ``q2`` and ``q3`` are unused.
+   ``Edit propagation-vector basis`` for the helix of
+   :doc:`/user_guide/examples/mnsi`: ``q1`` holds the helix wavevector while
+   ``q2`` and ``q3`` are unused.
 
-To choose a component's q, use ``Single moment or modulation…`` in the ``Add``
-menu (or ``Edit…``). The component dialog's ``Propagation`` choice sets how the
-component's q is defined and stored:
+To choose a component's q, click ``Add component…`` (or ``Edit…``). The
+component dialog's ``Propagation`` choice sets how the component's q is defined
+and stored:
 
 - ``None (q = 0)`` (available for ``Collinear`` components) sets a uniform
   q = 0 moment that uses no basis row;
@@ -359,13 +350,13 @@ rows follows them when a row is edited. ``Edit…`` reopens a component on ``Non
 (q = 0)`` when q = 0, on the stored basis row or combination it references, or
 on ``Enter a vector (r.l.u.)`` otherwise.
 
-To change a stored row directly while the panel is shown, double-click its
-``q (r.l.u.)`` cell. The
-entry is three numbers separated by commas or spaces, optionally in brackets.
-Components keep their basis coefficients, so every component that uses the row
-changes wavevector with it, and the ``q`` column, preview and structure type
-update at once. An edit is refused with a warning, and the row keeps its
-vector, when:
+To change a stored row directly, click ``Edit q basis…`` and double-click its
+``q (r.l.u.)`` cell. The entry is three numbers separated by commas or spaces,
+optionally in brackets. Clicking ``OK`` applies the edited basis: components
+keep their basis coefficients, so every component that uses the row changes
+wavevector with it, and the ``q`` column, ``Propagation vectors:`` strip,
+preview and structure type update at once. An edit is refused with a warning,
+and the row keeps its vector, when:
 
 - the entry is not three numbers;
 - the row is used by a texture. A texture's moment directions are built from
@@ -379,8 +370,8 @@ vector, when:
 - the row is used by a component and the new vector is zero;
 - another row already holds the same vector.
 
-An unused row accepts any vector. The edited basis is saved with the model when
-the builder's ``Use structure`` button is pressed.
+An unused row accepts any vector. The edited basis is stored with the magnetic
+structure when you click ``Save`` (or ``Save as``) in the manager.
 
 .. _magnetic-fields-per-atom-phases:
 
@@ -416,9 +407,10 @@ again.
 Configure a magnetic component
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``Single moment or modulation…`` in the ``Add`` menu opens ``Add magnetic
-component`` (and ``Edit…`` reopens an existing component as ``Edit magnetic
-component``). The dialog adapts its controls to the chosen component type:
+``Add component…`` opens ``Add magnetic component`` (and ``Edit…`` or
+double-clicking a component row reopens an existing component as ``Edit
+magnetic component``). The dialog adapts its controls to the chosen component
+type:
 
 1. ``Type``: ``Collinear``, ``Spin-density wave``, ``Helix``, ``Cycloid`` or
    ``Conical``. The ``?`` button beside it explains the Fourier-coefficient and

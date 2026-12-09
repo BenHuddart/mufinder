@@ -63,11 +63,6 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
         "_queue_combo",
         "Enter in the editable queue box keeps the typed queue name instead of pressing OK.",
     ),
-    ("MagneticStructureBuilderDialog", "enter"): (
-        None,
-        "Enter reaches the dialog after a preview-repeat spin box commits its value, so it "
-        "presses Use Structure only from a focused button and never closes the builder.",
-    ),
     ("MuonSitesDialog", "enter"): (
         "notes_edit",
         "Enter in the site's notes starts a new line, as in any multi-line text box.",
@@ -365,12 +360,6 @@ def _structure_viewer(ctx):
     from mufinder.app.viewer_dialog import StructureViewerDialog
 
     return StructureViewerDialog()
-
-
-def _structure_builder(ctx):
-    from tests.app.test_table_keyboard import _magnetic_structure_builder
-
-    return _magnetic_structure_builder(ctx.tmp)
 
 
 def _magnetic_structure_manager(ctx):
@@ -756,7 +745,6 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MagneticFieldResultsDialog (distribution)": lambda ctx: _magnetic_field_results(
         ctx, distribution=True
     ),
-    "MagneticStructureBuilderDialog": _structure_builder,
     "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
     "MagneticTextureDialog (skyrmion)": _magnetic_texture_skyrmion,
