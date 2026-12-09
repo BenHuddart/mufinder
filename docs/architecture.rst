@@ -616,16 +616,20 @@ defined by two of these modules, and a pinned count may only fall.
        CSV/Markdown and plot exports, and secondary launchers for dipolar
        tensors and nuclear widths.
    * - ``mufinder.app.magnetic_component_dialogs``
-     - The component, atom-phase and preset dialogs, and what the Magnetic
-       Fields dialogs share: the atom-target cards and their selector
+     - The unified magnetic component dialog (``MagneticComponentDialog``), the
+       per-atom phase dialog (``AtomPhaseDialog``), the propagation-vector basis
+       dialog (``QBasisDialog``), and what the Magnetic Fields dialogs share:
+       the eliding atom-target selector (``AtomTargetCombo``,
+       ``atom_target_label``), the legacy atom-target cards mixin
        (``AtomTargetCardsMixin``), the component table
-       (``MagneticComponentTable``), the q-basis table
-       (``create_q_basis_table``, ``fill_q_basis_table``, ``q_vector_text``),
-       the direction and decimal inputs (``direction_inputs``,
-       ``direction_group``, ``decimal_value``, ``unit_direction``,
-       ``set_direction_inputs``) and the labels of atom selectors, components
-       and moments (``selector_label``, ``component_q_label``,
-       ``component_moment_label``).
+       (``MagneticComponentTable``), the q-basis table helpers
+       (``create_q_basis_table``, ``fill_q_basis_table``,
+       ``configure_editable_q_basis_table``, ``apply_q_basis_table_edit``,
+       ``parse_q_vector_text``, ``q_vector_text``), the direction and decimal inputs
+       (``direction_inputs``, ``direction_group``, ``decimal_value``,
+       ``unit_direction``, ``set_direction_inputs``) and the labels of atom
+       selectors, components and moments (``selector_label``,
+       ``component_q_label``, ``component_moment_label``).
    * - ``mufinder.app.relaxation_analysis_widget``
      - The Relaxation Analysis page (``RelaxationAnalysisWidget``), its job
        picker (``RelaxationAnalysisJobDialog``) and the out-of-date grouping

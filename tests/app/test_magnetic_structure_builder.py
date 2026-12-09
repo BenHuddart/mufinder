@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QDialog, QMessageBox
 import mufinder.app.magnetic_structure_builder as magnetic_structure_builder_module
 from mufinder.app import theme as theme_module
 from mufinder.app import workflow_table_utils
-from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog, MagneticPresetDialog
+from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
 from mufinder.app.magnetic_structure_builder import MagneticStructureBuilderDialog
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.domain.models import Structure
@@ -908,19 +908,20 @@ def test_magnetic_structure_builder_checklist_flags_problems(qapp, tmp_path) -> 
     dialog.close()
 
 
-def test_magnetic_structure_builder_adds_a_preset_component(qapp, tmp_path, monkeypatch) -> None:
+def test_magnetic_structure_builder_adds_a_modulated_component(qapp, tmp_path, monkeypatch) -> None:
     dialog = _builder_with_components(tmp_path)
     dialog._set_model(two_row_helix_model())
 
-    def _accept_spin_density_wave(preset_dialog):
-        select_combo_data(preset_dialog._kind_combo, "spin_density_wave")
-        select_combo_data(preset_dialog._propagation_combo, "a*")
-        preset_dialog._wavevector.setText("0.2")
+    def _accept_spin_density_wave(component_dialog):
+        select_combo_data(component_dialog._kind_combo, "spin_density_wave")
+        select_combo_data(component_dialog._q_source_combo, "a*")
+        select_combo_data(component_dialog._direction_combo, "b")
+        component_dialog._wavevector.setText("0.2")
         return QDialog.DialogCode.Accepted
 
-    monkeypatch.setattr(MagneticPresetDialog, "exec", _accept_spin_density_wave)
+    monkeypatch.setattr(MagneticComponentDialog, "exec", _accept_spin_density_wave)
     assert dialog._add_menu_button.isEnabled()
-    dialog._add_preset_action.trigger()
+    dialog._add_component_action.trigger()
 
     added = dialog.model().components[-1]
     assert added.kind == "spin_density_wave"
@@ -942,7 +943,6 @@ def test_magnetic_structure_builder_add_menu_says_what_each_item_makes(qapp, tmp
     assert dialog._add_menu_button.text() == "Add"
     assert [action.text() for action in dialog._add_menu_button.menu().actions()] == [
         "Single moment or modulation…",
-        "Helix, cycloid or SDW from a preset…",
         "Multi-q texture…",
         "From host spins",
     ]
@@ -953,19 +953,17 @@ def test_magnetic_structure_builder_add_menu_says_what_each_item_makes(qapp, tmp
 
 def test_magnetic_structure_builder_add_menu_creates_each_kind(qapp, tmp_path, monkeypatch) -> None:
     dialog = _builder_with_components(tmp_path)
-    for dialog_class in (MagneticComponentDialog, MagneticPresetDialog, MagneticTextureDialog):
+    for dialog_class in (MagneticComponentDialog, MagneticTextureDialog):
         _accept(monkeypatch, dialog_class)
 
     dialog._add_component_action.trigger()
-    dialog._add_preset_action.trigger()
     dialog._add_texture_action.trigger()
 
     assert [component.kind for component in dialog.model().components] == [
         "collinear",
-        "helix",
         "texture",
     ]
-    assert dialog._component_table.rowCount() == 3
+    assert dialog._component_table.rowCount() == 2
 
     dialog._set_model(MagneticStructureModel())
     dialog._build_from_host_action.trigger()
@@ -1001,19 +999,22 @@ def test_magnetic_structure_builder_q_basis_panel_shows_only_when_used(qapp, tmp
     dialog.close()
 
 
-def test_magnetic_structure_builder_preset_with_a_typed_vector_fills_the_first_row(
+def test_magnetic_structure_builder_component_with_a_typed_vector_fills_the_first_row(
     qapp, tmp_path, monkeypatch
 ) -> None:
     dialog = _builder_with_components(tmp_path)
 
-    def _accept_typed_vector(preset_dialog):
-        select_combo_data(preset_dialog._propagation_combo, "vector")
-        for edit, value in zip(preset_dialog._typed_q, ("0.1", "0.1", "0.1"), strict=True):
+    def _accept_typed_vector(component_dialog):
+        select_combo_data(component_dialog._kind_combo, "helix")
+        select_combo_data(
+            component_dialog._q_source_combo, MagneticComponentDialog._Q_SOURCE_VECTOR
+        )
+        for edit, value in zip(component_dialog._typed_q, ("0.1", "0.1", "0.1"), strict=True):
             edit.setText(value)
         return QDialog.DialogCode.Accepted
 
-    monkeypatch.setattr(MagneticPresetDialog, "exec", _accept_typed_vector)
-    dialog._add_preset_action.trigger()
+    monkeypatch.setattr(MagneticComponentDialog, "exec", _accept_typed_vector)
+    dialog._add_component_action.trigger()
 
     assert dialog.model().q_basis_rlu[0] == (0.1, 0.1, 0.1)
     assert dialog.model().components[0].terms[0].q_coeff == (1.0, 0.0, 0.0)

@@ -664,10 +664,10 @@ def _magnetic_texture_dialog():
     return dialog
 
 
-def _magnetic_component_dialog():
-    from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
+def _q_basis_dialog():
+    from mufinder.app.magnetic_component_dialogs import QBasisDialog
 
-    return MagneticComponentDialog(coo_structure())
+    return QBasisDialog(two_row_helix_model())
 
 
 def _atom_phase_dialog():
@@ -739,8 +739,8 @@ TABLES = {
         ("Saved magnetic structures", "Magnetic components", "Propagation-vector basis"),
     ),
     "magnetic texture": (_magnetic_texture_dialog, ("",)),
-    "magnetic component": (_magnetic_component_dialog, ("",)),
-    "atom phase": (_atom_phase_dialog, ("Per-Atom Phases",)),
+    "q basis": (_q_basis_dialog, ("Propagation-vector basis",)),
+    "atom phase": (_atom_phase_dialog, ("Per-atom phases",)),
 }
 
 

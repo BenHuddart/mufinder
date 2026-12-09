@@ -41,7 +41,11 @@ from typing import TYPE_CHECKING
 from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QWidget
 
 from mufinder.domain.models import Structure
-from mufinder.science.magnetic_structure import MagneticStructureModel, allocate_q_basis_row
+from mufinder.science.magnetic_structure import (
+    AtomSelector,
+    MagneticStructureModel,
+    allocate_q_basis_row,
+)
 
 if TYPE_CHECKING:
     from mufinder.app.main_window import MainWindow
@@ -94,25 +98,25 @@ def mnsi_host() -> Structure:
 
 
 def choose_helix(dialog: QDialog) -> None:
-    """Fill the ``Add Magnetic Preset`` dialog: a left-handed helix of Mn moments along the typed q."""
+    """Fill the ``Add magnetic component`` dialog: a left-handed helix of Mn moments along the typed q."""
 
     dialog._kind_combo.setCurrentIndex(dialog._kind_combo.findData("helix"))
-    dialog._propagation_combo.setCurrentIndex(dialog._propagation_combo.findData("vector"))
+    dialog._target_combo.set_selector(AtomSelector.species("Mn"))
+    dialog._amplitude.setText(str(MN_MOMENT_MU_B))
+    dialog._q_source_combo.setCurrentIndex(dialog._q_source_combo.findData("vector"))
     for edit, value in zip(dialog._typed_q, Q_RLU, strict=True):
         edit.setText(str(value))
     dialog._handedness_combo.setCurrentIndex(dialog._handedness_combo.findData(-1))
-    dialog._moment.setText(str(MN_MOMENT_MU_B))
-    dialog._selector_combo.setCurrentIndex(dialog._selector_combo.findText("Species: Mn"))
     focus_default_button(dialog)
 
 
 def mnsi_magnetic_model() -> MagneticStructureModel:
-    """The helix, built by the preset helper with the choices of :func:`choose_helix`."""
+    """The helix, built by the component dialog with the choices of :func:`choose_helix`."""
 
-    from mufinder.app.magnetic_component_dialogs import MagneticPresetDialog
+    from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
 
     model = MagneticStructureModel()
-    dialog = MagneticPresetDialog(mnsi_host(), model=model)
+    dialog = MagneticComponentDialog(mnsi_host(), model=model)
     choose_helix(dialog)
     q_basis, q_coeff = allocate_q_basis_row(model, dialog.q_vector())
     helix = dialog.component(q_coeff)
@@ -168,9 +172,9 @@ def _manager_step(step) -> None:
 
 
 def open_preset_helper(window: MainWindow) -> None:
-    """Open the empty structure manager and choose the ``Add`` menu's preset item."""
+    """Open the empty structure manager and choose the ``Add`` menu's component item."""
 
-    _manager_step(lambda manager: manager._builder._add_preset_action.trigger())
+    _manager_step(lambda manager: manager._builder._add_component_action.trigger())
     open_magnetic_structure_manager(window)
 
 
@@ -269,12 +273,22 @@ SCENES: dict[str, Scene] = {
     "mnsi_q_picker": Scene(
         helix_project,
         "magnetic_fields",
-        Dialog(open_component_editor, kind="MagneticComponentDialog", prepare=focus_default_button),
+        Dialog(
+            open_component_editor,
+            kind="MagneticComponentDialog",
+            size=(620, 500),
+            prepare=focus_default_button,
+        ),
     ),
     "mnsi_preset_helper": Scene(
         mnsi_project("MnSi empty", model=MagneticStructureModel()),
         "magnetic_fields",
-        Dialog(open_preset_helper, kind="MagneticPresetDialog", prepare=choose_helix),
+        Dialog(
+            open_preset_helper,
+            kind="MagneticComponentDialog",
+            size=(620, 540),
+            prepare=choose_helix,
+        ),
     ),
     "mnsi_magnetic_fields_page": Scene(
         helix_project,
