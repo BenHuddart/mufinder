@@ -573,7 +573,7 @@ def test_public_polarisation_api_weights_grouped_results_and_preserves_distinct_
     sim_settings = PolarisationSettings(
         geometry="transverse",
         polycrystalline=False,
-        added_applied_field_T=(0.0, 0.0, 0.1),
+        applied_field_mT=100.0,
         end_time_us=1.0,
         time_points=201,
     )
@@ -710,3 +710,182 @@ def test_grouped_distributions_zf_powder_beating_and_member_expansion_and_auto_s
             sigma_nuclear="auto",
             nuclear_width_tensors=[single_tensor],
         )
+
+
+def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_distributions() -> (
+    None
+):
+    from mufinder.science.magnetic_fields import (
+        DistributionConvergenceCheck,
+        FieldHarmonicDecomposition,
+        FieldTermStatistics,
+        MagneticFieldDistributionMember,
+        MagneticFieldGroupMember,
+        MagneticFieldResult,
+        distribution_member_fields,
+    )
+    from mufinder.science.polarisation import (
+        stored_applied_field_T,
+        stored_applied_magnitudes_T,
+        strip_applied_field,
+    )
+
+    member = MagneticFieldGroupMember(
+        site_label="s1",
+        muon_position=(0.1, 0.0, 0.0),
+        dipolar=(0.0, 0.0, 0.15),
+        lorentz=ZERO,
+        contact=ZERO,
+        demag=ZERO,
+        applied=(0.0, 0.0, 0.05),
+    )
+    member_zero = MagneticFieldGroupMember(
+        site_label="s2",
+        muon_position=(0.2, 0.0, 0.0),
+        dipolar=(0.0, 0.0, 0.2),
+        lorentz=ZERO,
+        contact=ZERO,
+        demag=ZERO,
+        applied=ZERO,
+    )
+    comm = MagneticFieldResult(
+        site_label="s1",
+        muon_position=(0.1, 0.0, 0.0),
+        dipolar=(0.0, 0.0, 0.15),
+        lorentz=ZERO,
+        contact=ZERO,
+        demag=ZERO,
+        applied=(0.0, 0.0, 0.05),
+        multiplicity=2,
+        members=(member, member_zero),
+    )
+    assert stored_applied_field_T(comm) == (0.0, 0.0, 0.05)
+    assert stored_applied_field_T(comm.to_json()) == (0.0, 0.0, 0.05)
+    assert stored_applied_field_T({}) == ZERO
+    # stored_applied_magnitudes_T inspects grouped members, including omitted zero applied_T in JSON.
+    assert stored_applied_magnitudes_T(comm) == pytest.approx((0.05, 0.05, 0.0))
+    assert stored_applied_magnitudes_T(comm.to_json()) == pytest.approx((0.05, 0.05, 0.0))
+
+    stripped_comm = strip_applied_field(comm)
+    assert stored_applied_field_T(stripped_comm) == ZERO
+    assert stripped_comm.total == pytest.approx((0.0, 0.0, 0.15))
+    assert stripped_comm.members[0].total == pytest.approx((0.0, 0.0, 0.15))
+    assert strip_applied_field(stripped_comm) is stripped_comm
+
+    harmonics = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.05),
+        continuous_cos_T=np.asarray([[0.1, 0.0, 0.0]]),
+        continuous_sin_T=np.asarray([[0.0, 0.1, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    params = {
+        "phase_sampling": "grid",
+        "phase_sampling_seed": 1,
+        "phase_sample_count": 8,
+        "phase_basis_rlu": [[0.11, 0.0, 0.0]],
+        "component_phase_coefficients": [[1.0]],
+        "listed_phase_q_rlu": [],
+    }
+    applied_stat = FieldTermStatistics((0.0, 0.0, 0.05), 0.05)
+    dipolar_stat = FieldTermStatistics(ZERO, 0.1)
+    # Distribution consisting solely of applied_T: stripping must zero total_rms_T and histogram.
+    pure_applied_fields = np.tile(np.asarray([[0.0, 0.0, 0.05]]), (8, 1))
+    dist_member = MagneticFieldDistributionMember(
+        site_label="d1",
+        muon_position=(0.1, 0.0, 0.0),
+        mean_T=(0.0, 0.0, 0.05),
+        std_T=(0.07, 0.07, 0.0),
+        total_rms_T=float(np.hypot(0.1, 0.05)),
+        terms={"dipolar": dipolar_stat, "applied": applied_stat},
+        fields_T_harmonics=harmonics,
+        calculation_parameters=params,
+    )
+    dist = MagneticFieldDistributionResult(
+        site_label="d1",
+        muon_position=(0.1, 0.0, 0.0),
+        fields_T=pure_applied_fields,
+        histogram_centres_T=np.asarray([0.05]),
+        histogram_counts=np.asarray([8.0]),
+        calculation_parameters=params,
+        convergence=(
+            DistributionConvergenceCheck(
+                setting="phase_sample_count",
+                label="Phase samples",
+                converged=True,
+                metric=0.001,
+                message="Converged",
+            ),
+        ),
+        terms={"applied": applied_stat},
+        total_rms_T=0.05,
+        applied_T=(0.0, 0.0, 0.05),
+        fields_T_harmonics=harmonics,
+        members=(dist_member,),
+    )
+    assert stored_applied_field_T(dist) == (0.0, 0.0, 0.05)
+    stripped_dist = strip_applied_field(dist)
+    assert stored_applied_field_T(stripped_dist) == ZERO
+    assert stripped_dist.convergence == ()
+    np.testing.assert_allclose(stripped_dist.fields_T, 0.0, atol=1e-15)
+    assert stripped_dist.total_rms_T == pytest.approx(0.0, abs=1e-15)
+    assert np.max(stripped_dist.histogram_centres_T) == pytest.approx(0.0, abs=1e-9)
+    assert "applied" not in stripped_dist.terms
+    assert stripped_dist.fields_T_harmonics is not None
+    assert stripped_dist.fields_T_harmonics.offset_T == pytest.approx(ZERO)
+    stripped_member = stripped_dist.members[0]
+    assert stripped_member.mean_T == pytest.approx(ZERO, abs=1e-15)
+    assert stripped_member.total_rms_T == pytest.approx(0.1, abs=1e-12)
+    assert "applied" not in stripped_member.terms
+    member_fields = distribution_member_fields(stripped_dist, stripped_member)
+    assert member_fields is not None
+    np.testing.assert_allclose(np.mean(member_fields, axis=0), ZERO, atol=1e-12)
+
+
+def test_grouped_result_with_conflicting_or_nonzero_member_applied_fields_is_refused() -> None:
+    from mufinder.science.magnetic_fields import MagneticFieldGroupMember, MagneticFieldResult
+    from mufinder.science.polarisation import expand_grouped_field_results
+
+    times = np.linspace(0.0, 1.0, 51)
+    m_with_field = MagneticFieldGroupMember(
+        "m1", (0.1, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=(0.0, 0.0, 0.05)
+    )
+    m_other_field = MagneticFieldGroupMember(
+        "m2", (0.2, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=(0.0, 0.0, 0.02)
+    )
+    m_zero_field = MagneticFieldGroupMember(
+        "m3", (0.3, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=ZERO
+    )
+
+    mixed_members = MagneticFieldResult(
+        "mixed",
+        (0.1, 0.0, 0.0),
+        (0.0, 0.0, 0.1),
+        ZERO,
+        ZERO,
+        ZERO,
+        applied=(0.0, 0.0, 0.05),
+        multiplicity=2,
+        members=(m_with_field, m_other_field),
+    )
+    for polycrystalline in (False, True):
+        with pytest.raises(PolarisationError, match="different applied fields"):
+            calculate_polarisation([mixed_members], times, polycrystalline=polycrystalline)
+        with pytest.raises(PolarisationError, match="different applied fields"):
+            expand_grouped_field_results([mixed_members], polycrystalline=polycrystalline)
+
+    hidden_member_applied = MagneticFieldResult(
+        "hidden",
+        (0.1, 0.0, 0.0),
+        (0.0, 0.0, 0.1),
+        ZERO,
+        ZERO,
+        ZERO,
+        applied=ZERO,
+        multiplicity=2,
+        members=(m_zero_field, m_with_field),
+    )
+    with pytest.raises(PolarisationError, match="already include an applied field"):
+        calculate_polarisation([hidden_member_applied], times, applied_field=(0.0, 0.0, 0.05))
+    with pytest.raises(PolarisationError, match="already include an applied field"):
+        expand_grouped_field_results([hidden_member_applied], applied_field=(0.0, 0.0, 0.05))

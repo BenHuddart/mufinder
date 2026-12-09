@@ -51,7 +51,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 import copy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -80,11 +80,17 @@ from mufinder.science.polarisation import (
     FieldResult,
     PolarisationError,
     expand_grouped_field_results,
+    stored_applied_field_T,
+    stored_applied_magnitudes_T,
+    strip_applied_field,
 )
 from mufinder.science.polarisation_simulation import (
     PolarisationSettings,
     PolarisationSimulation,
+    StoredAppliedFieldSummary,
+    resolve_applied_field_T,
     simulate_polarisation,
+    summarize_stored_applied_magnitudes_T,
 )
 from mufinder.services.magnetic_field_results import (
     CALCULATION_VERSION_KEY,
@@ -153,6 +159,7 @@ class FieldSource:
     site_labels: tuple[str, ...]
     site_source: str | None
     applied_T: tuple[float, float, float] | None
+    applied_magnitudes_T: tuple[float, ...] = ()
 
     @property
     def estimate(self) -> bool:
@@ -294,6 +301,22 @@ def simulation_owner(simulation_id: str) -> str:
     return f"{SIMULATION_OWNER_PREFIX}{simulation_id}"
 
 
+def sources_applied_field_summary(
+    sources: Sequence[FieldSource],
+) -> StoredAppliedFieldSummary:
+    """Summarize legacy stored applied-field magnitudes across ``sources`` using the science rule."""
+
+    magnitudes: list[float] = []
+    for source in sources:
+        if source.applied_magnitudes_T:
+            magnitudes.extend(source.applied_magnitudes_T)
+        elif source.applied_T is not None:
+            magnitudes.append(float(np.linalg.norm(np.asarray(source.applied_T, dtype=float))))
+        else:
+            return StoredAppliedFieldSummary("mixed", 0.0)
+    return summarize_stored_applied_magnitudes_T(magnitudes)
+
+
 def field_sources(document: ProjectDocument) -> list[FieldSource]:
     """Return the stored field results, the page first, then the workspaces in order."""
 
@@ -427,7 +450,7 @@ def prepare_polarisation_simulation(
         field_results=tuple(field_results),
         site_sources=tuple(site_sources),
         lattice_vectors=tuple((float(x), float(y), float(z)) for x, y, z in host.lattice_vectors),
-        host=copy.deepcopy(host) if settings.sigma_from_nuclear_widths else None,
+        host=copy.deepcopy(host) if settings.include_nuclear_fields else None,
     )
 
 
@@ -458,18 +481,18 @@ def run_prepared_polarisation_simulation(
             raw_weights.append(float(source.weight) * float(mult) / float(total_mult))
     if sum(raw_weights) <= 0.0:
         raise PolarisationError("at least one source needs a positive weight")
-    added = settings.added_applied_field_T
-    if added is not None and not any(value != 0.0 for value in added):
-        added = None
+    resolved_applied_T = resolve_applied_field_T(settings, raw_results)
+    internal_results = [strip_applied_field(entry) for entry in raw_results]
+    applied_vector = (0.0, 0.0, resolved_applied_T) if resolved_applied_T > 0.0 else None
     results, weights, _tensors = expand_grouped_field_results(
-        raw_results,
+        internal_results,
         site_weights=raw_weights,
-        applied_field=added,
+        applied_field=applied_vector,
         polycrystalline=bool(settings.polycrystalline),
-        expand_for_nuclear_widths=bool(settings.sigma_from_nuclear_widths),
+        expand_for_nuclear_widths=bool(settings.include_nuclear_fields),
     )
     tensors = None
-    if settings.sigma_from_nuclear_widths and host is not None:
+    if settings.include_nuclear_fields and host is not None:
         # The nuclei repeat with the host cell, so the translated rows of one site share
         # their widths: sum them once.
         by_position: dict[tuple[float, ...], NuclearWidthTensors] = {}
@@ -481,8 +504,13 @@ def run_prepared_polarisation_simulation(
                     host, result.muon_position, site_label=result.site_label
                 )
             tensors.append(by_position[key])
+    effective_settings = (
+        settings
+        if settings.applied_field_mT > 0.0 or resolved_applied_T == 0.0
+        else replace(settings, applied_field_mT=resolved_applied_T * 1e3)
+    )
     simulation = simulate_polarisation(
-        settings,
+        effective_settings,
         results,
         lattice_vectors=request.lattice_vectors,
         site_weights=weights,
@@ -491,7 +519,7 @@ def run_prepared_polarisation_simulation(
     return PolarisationSimulationRecord(
         simulation_id=request.simulation_id,
         title=request.title,
-        settings=settings,
+        settings=effective_settings,
         sources=request.sources,
         simulation=simulation,
         site_source=UEP_SITE_SOURCE
@@ -561,12 +589,70 @@ def _polarisation_simulated_record(record: PolarisationSimulationRecord) -> Prov
     )
 
 
+def source_host_lattice_vectors(
+    document: ProjectDocument,
+    sources: Sequence[SimulationSource],
+) -> list[list[float]] | None:
+    """Return the lattice vectors of the single host structure ``sources`` belong to, or ``None``.
+
+    Resolves each source through its canonical magnetic-field row owner to the
+    row's ``host_structure_id``. When every source identifies the same host in
+    ``document.structures``, returns that host's lattice vectors. When any
+    source's host is unknown (for example an unmigrated legacy page/workspace
+    owner or a removed row), returns the sole host's lattice vectors only if
+    ``document`` has a single host structure; otherwise returns ``None`` so
+    legacy settings migration warns rather than assuming the active host's cell.
+    """
+
+    row_host_ids: set[UUID] = set()
+    has_unknown = False
+    for source in sources:
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if row is not None and row.host_structure_id is not None:
+                row_host_ids.add(row.host_structure_id)
+                continue
+        has_unknown = True
+
+    if len(row_host_ids) > 1:
+        return None
+    if sources and not has_unknown and len(row_host_ids) == 1:
+        host = document.structures.get(next(iter(row_host_ids)))
+        return host.lattice_vectors if host is not None and host.lattice_vectors else None
+
+    from mufinder.services import supercell_assets
+
+    candidate_host_ids: set[UUID] = set()
+    if (
+        document.project.host_structure_id is not None
+        and document.project.host_structure_id in document.structures
+    ):
+        candidate_host_ids.add(document.project.host_structure_id)
+    for row in document.magnetic_field_rows.values():
+        if row.host_structure_id is not None and row.host_structure_id in document.structures:
+            candidate_host_ids.add(row.host_structure_id)
+    for structure in document.structures.values():
+        if (
+            structure.origin in ("imported", "pristine_relaxation")
+            and supercell_assets.supercell_asset(structure) is None
+        ):
+            candidate_host_ids.add(structure.id)
+    if len(candidate_host_ids) == 1:
+        sole_id = next(iter(candidate_host_ids))
+        if not row_host_ids or row_host_ids == {sole_id}:
+            host = document.structures[sole_id]
+            return host.lattice_vectors if host.lattice_vectors else None
+    return None
+
+
 def polarisation_simulations(document: ProjectDocument) -> list[PolarisationSimulationRecord]:
     """Return the stored simulations, oldest first; malformed records are skipped."""
 
     records = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
-        record = _simulation_from_result(result)
+        record = _simulation_from_result(document, result)
         if record is not None:
             records.append(record)
     return records
@@ -578,7 +664,7 @@ def polarisation_simulation(
     """Return the stored simulation ``simulation_id``, or ``None``."""
 
     result = _simulation_result(document, simulation_id)
-    return None if result is None else _simulation_from_result(result)
+    return None if result is None else _simulation_from_result(document, result)
 
 
 def remove_polarisation_simulation(document: ProjectDocument, simulation_id: str) -> None:
@@ -597,7 +683,7 @@ def polarisation_simulation_summaries(document: ProjectDocument) -> list[Simulat
 
     summaries = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
-        decoded = _simulation_header(result)
+        decoded = _simulation_header(document, result)
         if decoded is not None:
             summaries.append(decoded[0])
     return summaries
@@ -795,8 +881,11 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
     if kind == "distribution" and not all(_has_samples(payload) for payload in payloads):
         return None
     try:
-        applied = {_payload_applied(payload) for payload in payloads}
-    except (TypeError, ValueError):
+        applied = {stored_applied_field_T(payload) for payload in payloads}
+        magnitudes = tuple(
+            mag for payload in payloads for mag in stored_applied_magnitudes_T(payload)
+        )
+    except (TypeError, ValueError, PolarisationError):
         return None
     return FieldSource(
         owner=owner,
@@ -806,6 +895,7 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
         site_labels=tuple(str(payload.get("site_label", "")) for payload in payloads),
         site_source=field_result_site_source(data),
         applied_T=applied.pop() if len(applied) == 1 else None,
+        applied_magnitudes_T=magnitudes,
     )
 
 
@@ -875,14 +965,6 @@ def _field_results(data: Mapping[str, Any]) -> list[FieldResult]:
     return results
 
 
-def _payload_applied(payload: Mapping[str, Any]) -> tuple[float, float, float]:
-    applied = payload.get("applied_T")
-    if applied is None:
-        return (0.0, 0.0, 0.0)
-    x, y, z = (float(value) for value in applied)
-    return (x, y, z)
-
-
 def _simulation_result(document: ProjectDocument, simulation_id: str) -> Result | None:
     owner = simulation_owner(simulation_id)
     return next(
@@ -897,8 +979,11 @@ def _simulation_result(document: ProjectDocument, simulation_id: str) -> Result 
     )
 
 
-def _simulation_header(result: Result) -> tuple[SimulationSummary, Mapping[str, Any]] | None:
-    """The summary of a simulation record and its data, or ``None`` when it is not one."""
+def _simulation_header(
+    document: ProjectDocument,
+    result: Result,
+) -> tuple[SimulationSummary, Mapping[str, Any], tuple[str, ...]] | None:
+    """The summary of a simulation record, its data and any legacy load warnings."""
 
     data = result.data
     if result.result_type != MUON_POLARISATION_RESULT_TYPE or not isinstance(data, Mapping):
@@ -907,11 +992,17 @@ def _simulation_header(result: Result) -> tuple[SimulationSummary, Mapping[str, 
     if not owner.startswith(SIMULATION_OWNER_PREFIX):
         return None
     try:
-        settings = PolarisationSettings.from_json(data["settings"])
-        sources = tuple(SimulationSource.from_json(item) for item in data["sources"])
+        raw_result = data["result"]
         # A record whose traces are missing is malformed for both readers.
-        if not isinstance(data["result"], Mapping):
+        if not isinstance(raw_result, Mapping):
             return None
+        sources = tuple(SimulationSource.from_json(item) for item in data["sources"])
+        lattice_vectors = source_host_lattice_vectors(document, sources)
+        settings, load_warnings = PolarisationSettings.from_json_with_warnings(
+            data["settings"],
+            lattice_vectors=lattice_vectors,
+            fallback_applied_field_T=raw_result.get("applied_field_T"),
+        )
     except (KeyError, TypeError, ValueError, PolarisationError):
         return None
     summary = SimulationSummary(
@@ -922,20 +1013,28 @@ def _simulation_header(result: Result) -> tuple[SimulationSummary, Mapping[str, 
         site_source=str(data["site_source"]) if data.get("site_source") else None,
         result_id=str(result.id),
     )
-    return summary, data
+    return summary, data, load_warnings
 
 
-def _simulation_from_result(result: Result) -> PolarisationSimulationRecord | None:
-    decoded = _simulation_header(result)
+def _simulation_from_result(
+    document: ProjectDocument,
+    result: Result,
+) -> PolarisationSimulationRecord | None:
+    decoded = _simulation_header(document, result)
     if decoded is None:
         return None
-    summary, data = decoded
+    summary, data, load_warnings = decoded
     try:
         simulation = PolarisationSimulation.from_json(
             {**data, "static": data["result"]}, summary.settings
         )
     except (KeyError, TypeError, ValueError, PolarisationError):
         return None
+    extra_warnings = tuple(
+        warning for warning in load_warnings if warning not in simulation.warnings
+    )
+    if extra_warnings:
+        simulation = replace(simulation, warnings=simulation.warnings + extra_warnings)
     return PolarisationSimulationRecord(
         simulation_id=summary.simulation_id,
         title=summary.title,

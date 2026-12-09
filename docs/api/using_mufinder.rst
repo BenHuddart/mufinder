@@ -318,21 +318,29 @@ like the field and tensor results.
 
 :func:`~mufinder.science.polarisation_simulation.simulate_polarisation` runs a
 whole simulation from one
-:class:`~mufinder.science.polarisation_simulation.PolarisationSettings`: the
-geometry (zero field with chosen spin and detector directions, longitudinal or
-transverse), the crystal orientation as the lattice directions ``[uvw]`` along
-the laboratory ``z`` and ``x`` axes
-(:func:`~mufinder.science.polarisation_simulation.crystal_rotation_from_directions`),
-the sample, the damping, the time grid, strong-collision dynamics on the
-site-weighted average and the spectrum processing. Dynamics need a polycrystal
-in zero field measured along the spin, or in a longitudinal field: only there
-does symmetry leave the measured component as the one that survives a redraw
-of the field, so the scalar strong-collision equation applies. It returns a
+:class:`~mufinder.science.polarisation_simulation.PolarisationSettings` in the
+laboratory frame: the geometry (``"zero_field"``, ``"longitudinal"`` or
+``"transverse"``), the scalar applied field ``applied_field_mT`` along
+laboratory ``+z`` (the beam), the sample (``polycrystalline=True`` by default)
+and single-crystal orientation from ``crystal_along_beam_uvw`` and (in TF)
+``crystal_along_spin_uvw``
+(:func:`~mufinder.science.polarisation_simulation.crystal_rotation_from_beam`),
+static nuclear field inclusion (``include_nuclear_fields``), one mutually
+exclusive ``dynamics_model`` (``"none"``, ``"phenomenological"`` or
+``"strong_collision"``), the time grid and the spectrum processing. Strong
+collisions redraw to a random field direction from the powder-averaged
+distribution and need a polycrystal in zero field or in a longitudinal field:
+only there does symmetry leave the measured component as the one that survives
+a redraw of the field, so the scalar strong-collision equation applies.
+:func:`~mufinder.science.polarisation_simulation.grain_field_isotropy_warning`
+runs a first- and second-moment isotropy diagnostic on the sites' crystal-frame
+internal fields—checking for both a vanishing mean field and an isotropic
+second-moment tensor—and adds a warning whenever strong collisions run on
+anisotropic grain fields. ``simulate_polarisation`` returns a
 :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation` with
-the static traces, the dynamic trace, the spectrum, and a warning when the time
-grid is too coarse for the largest field. In a project,
-:mod:`mufinder.services.polarisation_simulations` lists the stored field results
-of the Magnetic Fields page and each saved workspace as sources
+the static traces, the dynamic trace, the spectrum, and any warnings. In a
+project, :mod:`mufinder.services.polarisation_simulations` lists the stored
+field results of the Magnetic Fields page and each saved workspace as sources
 (``field_sources``), simulates a weighted selection of them
 (``run_polarisation_simulation``) and stores each simulation as a
 ``muon_polarisation`` record of its own (``store_polarisation_simulation``,
