@@ -963,12 +963,15 @@ already oriented by crystal directions keeps them.
 
 A sample whose rotation was saved without crystal directions, for example one
 set up through the Python API, opens with ``Saved rotation`` selected, which
-keeps that rotation; the summary under the ``Demagnetizing field`` row then ends
-in ``rotated sample axes``. Choosing another option replaces it.
+keeps that rotation (the ``Shape`` column tooltip in ``Saved samples`` then
+reports ``Sample axes follow a saved rotation matrix.``, or ``Plate follows a
+saved rotation.`` for an infinite plate). Choosing another option replaces it.
 
 The orientation is saved with the project as the Miller indices, so it follows
-the host lattice. The summary under the ``Demagnetizing field`` row lists them,
-for example ``Ellipsoid a=4, b=4, c=0.5; normal (1 1 0), in-plane [0 0 1]``.
+the host lattice. In ``Sample editor``, the ``Saved samples`` table's ``Shape``
+column tooltip reports them (for example ``Ellipsoid: Normal to (1 1 0),
+in-plane axis along [0 0 1].`` or ``Infinite plate: Plate normal perpendicular
+to (1 1 0).``).
 
 .. figure:: ../_generated/screenshots/fe_oriented_demagnetizing_sample.webp
    :alt: The Sample editor window for bcc iron with an oblate

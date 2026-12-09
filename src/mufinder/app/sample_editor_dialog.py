@@ -875,7 +875,13 @@ class SampleEditorDialog(StructureViewerDialog):
             self._plate_normal_combo.removeItem(plate_saved_index)
         self._configure_plate_normal_availability()
 
-    def _apply_sample(self, sample: DemagnetizingSample) -> None:
+    def _parse_saved_sample(self, entry: SavedSample) -> DemagnetizingSample:
+        try:
+            return demagnetizing_sample(entry, host_structure=self._host_structure)
+        except (DemagnetizationError, TypeError, ValueError):
+            return DemagnetizingSample.from_json(entry.sample)
+
+    def _sync_sample_widgets(self, sample: DemagnetizingSample) -> None:
         self._seed = sample
         self._loaded_plate_axis = str(sample.plate_normal_axis or "c").strip().lower()
         self._plate_sample = (
@@ -953,6 +959,8 @@ class SampleEditorDialog(StructureViewerDialog):
             for edit, value in zip(self._in_plane_inputs, in_plane, strict=True):
                 edit.setText(f"{float(value):.15g}")
 
+    def _apply_sample(self, sample: DemagnetizingSample) -> None:
+        self._sync_sample_widgets(sample)
         self._sync_editor()
 
     def _load_entry(self, entry: SavedSample) -> None:
@@ -960,11 +968,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._loaded_entry_sample = copy.deepcopy(entry.sample)
         with QSignalBlocker(self._name_edit):
             self._name_edit.setText(entry.name)
-        try:
-            sample = demagnetizing_sample(entry, host_structure=self._host_structure)
-        except (DemagnetizationError, TypeError, ValueError):
-            sample = DemagnetizingSample.from_json(entry.sample)
-        self._apply_sample(sample)
+        self._apply_sample(self._parse_saved_sample(entry))
 
     def _load_new_draft(self) -> None:
         self._clear_table_selection()
@@ -1669,30 +1673,26 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def _sync_loaded_baseline(self, saved: SavedSample) -> None:
         self._last_auto_name = None
-        self._geometry_dirty = False
         self._loaded_entry_sample = copy.deepcopy(saved.sample)
-        try:
-            parsed = demagnetizing_sample(saved, host_structure=self._host_structure)
-        except (DemagnetizationError, TypeError, ValueError):
-            parsed = DemagnetizingSample.from_json(saved.sample)
-        self._seed = parsed
-        self._loaded_plate_axis = str(parsed.plate_normal_axis or "c").strip().lower()
-        self._loaded_semi_axes = tuple(float(v) for v in parsed.semi_axes)
-        self._loaded_prism_lengths = tuple(float(v) for v in parsed.prism_lengths)
-        self._loaded_normal_hkl = (
-            None if parsed.normal_hkl is None else tuple(float(v) for v in parsed.normal_hkl)
-        )
-        self._loaded_in_plane_uvw = (
-            None if parsed.in_plane_uvw is None else tuple(float(v) for v in parsed.in_plane_uvw)
-        )
-        self._ellipsoid_dirty = [False, False, False]
-        self._prism_dirty = [False, False, False]
-        self._normal_dirty = [False, False, False]
-        self._in_plane_dirty = [False, False, False]
-        with ExitStack() as blocked:
-            for combo in (self._shape, self._plate_normal_combo, self._orientation_mode):
-                blocked.enter_context(QSignalBlocker(combo))
-            self._sync_dynamic_combo_items(parsed)
+        parsed = self._parse_saved_sample(saved)
+        self._sync_sample_widgets(parsed)
+        shape = str(self._shape.currentData() or "sphere")
+        self._sync_voxel_summaries()
+        self._update_geometry_visibility(shape)
+        if self._sample_valid:
+            resolved, orientation = self._resolve()
+            self._resolved_sample = resolved
+            self._orientation_hint.setText(self._orientation_text(shape, orientation))
+            self._refresh_geometry_layout()
+
+    def _finish_saved_sample(self, saved: SavedSample) -> SavedSample:
+        self._current_asset_id = saved.id
+        self._sync_loaded_baseline(saved)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(saved.name)
+        self._refresh_assets(select_id=saved.id)
+        self._status_label.setText(f"Saved '{saved.name}'")
+        return saved
 
     def _create_sample_from_editor(self) -> SavedSample | None:
         if self._is_closed() or self._host_structure is None:
@@ -1712,14 +1712,7 @@ class SampleEditorDialog(StructureViewerDialog):
         except (DemagnetizationError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None
-
-        self._sync_loaded_baseline(saved)
-        self._current_asset_id = saved.id
-        with QSignalBlocker(self._name_edit):
-            self._name_edit.setText(saved.name)
-        self._refresh_assets(select_id=saved.id)
-        self._status_label.setText(f"Saved '{saved.name}'")
-        return saved
+        return self._finish_saved_sample(saved)
 
     def _save_current(self) -> SavedSample | None:
         if self._is_closed() or self._host_structure is None:
@@ -1738,13 +1731,7 @@ class SampleEditorDialog(StructureViewerDialog):
             except (DemagnetizationError, ValueError) as exc:
                 QMessageBox.warning(self, "Cannot save sample", str(exc))
                 return None
-            self._sync_loaded_baseline(saved)
-            self._current_asset_id = saved.id
-            with QSignalBlocker(self._name_edit):
-                self._name_edit.setText(saved.name)
-            self._refresh_assets(select_id=saved.id)
-            self._status_label.setText(f"Saved '{saved.name}'")
-            return saved
+            return self._finish_saved_sample(saved)
 
         sample = self._validated_sample_for_save()
         if sample is None:
@@ -1767,14 +1754,7 @@ class SampleEditorDialog(StructureViewerDialog):
         except (DemagnetizationError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None
-
-        self._sync_loaded_baseline(saved)
-        self._current_asset_id = saved.id
-        with QSignalBlocker(self._name_edit):
-            self._name_edit.setText(saved.name)
-        self._refresh_assets(select_id=saved.id)
-        self._status_label.setText(f"Saved '{saved.name}'")
-        return saved
+        return self._finish_saved_sample(saved)
 
     def _save_as_asset(self) -> SavedSample | None:
         return self._create_sample_from_editor()

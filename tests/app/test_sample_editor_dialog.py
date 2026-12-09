@@ -1311,3 +1311,213 @@ def test_sample_editor_narrow_outline_warning_and_cancelled_tensor_retry(
             dialog2.close()
     finally:
         clear_fourier_cache()
+
+
+def test_sample_editor_syncs_in_plane_direction_widgets_after_saving_crystal_plane_plate(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = _make_dialog(monkeypatch, doc, host, select_mode=True)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        dialog._shape.setCurrentIndex(dialog._shape.findData("infinite_plate"))
+        dialog._plate_normal_combo.setCurrentIndex(
+            dialog._plate_normal_combo.findData("directions")
+        )
+        for edit, val in zip(dialog._normal_inputs, ("1", "2", "1"), strict=True):
+            edit.setText(val)
+        dialog._name_edit.setText("Plate 121")
+        dialog._save_button.click()
+
+        saved_id = dialog.current_sample_id()
+        assert saved_id is not None
+        assert doc.magnetic_samples[saved_id].sample["in_plane_uvw"] == [-2.0, 1.0, 0.0]
+
+        # Switch to an oriented ellipsoid: visible [u v w] inputs must match current_sample()
+        # and the displayed tensor grid.
+        dialog._shape.setCurrentIndex(dialog._shape.findData("ellipsoid"))
+        dialog._ellipsoid_a.setValue(4.0)
+        dialog._ellipsoid_b.setValue(2.0)
+        dialog._ellipsoid_c.setValue(0.5)
+        dialog._orientation_mode.setCurrentIndex(dialog._orientation_mode.findData("directions"))
+
+        visible_normal = tuple(float(edit.text()) for edit in dialog._normal_inputs)
+        visible_in_plane = tuple(float(edit.text()) for edit in dialog._in_plane_inputs)
+        assert visible_normal == pytest.approx((1.0, 2.0, 1.0))
+        assert visible_in_plane == pytest.approx((-2.0, 1.0, 0.0))
+        assert dialog.current_sample().normal_hkl == pytest.approx(visible_normal)
+        assert dialog.current_sample().in_plane_uvw == pytest.approx(visible_in_plane)
+
+        expected_tensor = demagnetizing_tensor(
+            DemagnetizingSample.oriented(
+                host.lattice_vectors,
+                visible_normal,
+                visible_in_plane,
+                shape="ellipsoid",
+                semi_axes=(4.0, 2.0, 0.5),
+            )
+        )
+        for r in range(3):
+            for c in range(3):
+                val = 0.0 if abs(expected_tensor[r, c]) < 5e-6 else expected_tensor[r, c]
+                assert dialog._tensor_cells[r][c].text() == f"{val:.5f}"
+
+        # Editing only w updates from the visible baseline without splicing stale text.
+        dialog._in_plane_inputs[2].setText("1")
+        edited_in_plane = tuple(float(edit.text()) for edit in dialog._in_plane_inputs)
+        assert edited_in_plane == pytest.approx((-2.0, 1.0, 1.0))
+        assert dialog.current_sample().in_plane_uvw == pytest.approx(edited_in_plane)
+
+        dialog._name_edit.setText("Oriented ellipsoid")
+        dialog._save_as_button.click()
+        copy_id = dialog.current_sample_id()
+        assert copy_id is not None and copy_id != saved_id
+        assert doc.magnetic_samples[copy_id].sample["in_plane_uvw"] == [-2.0, 1.0, 1.0]
+    finally:
+        dialog._discard_confirmed = True
+        dialog.close()
+
+
+def test_sample_editor_syncs_dimension_spinboxes_after_saving_other_shape(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    clear_fourier_cache()
+    try:
+        _service, doc, host = _make_project(tmp_path)
+        dialog = _make_dialog(monkeypatch, doc, host, select_mode=True)
+        dialog.show()
+        qapp.processEvents()
+        try:
+            dialog._shape.setCurrentIndex(dialog._shape.findData("ellipsoid"))
+            dialog._ellipsoid_a.setValue(5.0)
+            dialog._ellipsoid_b.setValue(2.0)
+            dialog._ellipsoid_c.setValue(0.5)
+
+            dialog._shape.setCurrentIndex(dialog._shape.findData("rectangular_prism"))
+            dialog._prism_a.setValue(6.0)
+            dialog._prism_b.setValue(3.0)
+            dialog._prism_c.setValue(1.0)
+
+            chosen_plate = photo_plate_sample()
+
+            class _FakePhotoDialog:
+                def __init__(self, _sample, _parent=None) -> None:
+                    pass
+
+                def exec(self) -> int:
+                    return int(QDialog.DialogCode.Accepted)
+
+                def selected_sample(self) -> DemagnetizingSample:
+                    return chosen_plate
+
+                def deleteLater(self) -> None:
+                    pass
+
+            monkeypatch.setattr(sample_editor_module, "SamplePhotoDialog", _FakePhotoDialog)
+            dialog._shape.setCurrentIndex(dialog._shape.findData("image_plate"))
+            dialog._photo_button.click()
+            dialog._name_edit.setText("Photo sample")
+            dialog._save_button.click()
+            assert dialog.current_sample_id() is not None
+
+            # Switch back to Ellipsoid: spinbox values must match current_sample() and tensor grid.
+            dialog._shape.setCurrentIndex(dialog._shape.findData("ellipsoid"))
+            visible_semi_axes = (
+                dialog._ellipsoid_a.value(),
+                dialog._ellipsoid_b.value(),
+                dialog._ellipsoid_c.value(),
+            )
+            assert visible_semi_axes == pytest.approx((1.0, 1.0, 1.0))
+            assert dialog.current_sample().semi_axes == pytest.approx(visible_semi_axes)
+            assert dialog._tensor_cells[0][0].text() == "0.33333"
+            assert dialog._tensor_cells[2][2].text() == "0.33333"
+
+            # Switch to Rectangular prism: spinbox values must also match current_sample().
+            dialog._shape.setCurrentIndex(dialog._shape.findData("rectangular_prism"))
+            visible_prism = (
+                dialog._prism_a.value(),
+                dialog._prism_b.value(),
+                dialog._prism_c.value(),
+            )
+            assert visible_prism == pytest.approx((1.0, 1.0, 1.0))
+            assert dialog.current_sample().prism_lengths == pytest.approx(visible_prism)
+            assert dialog._tensor_cells[0][0].text() == "0.33333"
+
+            # Also verify Save as resets hidden dimension spinboxes to the saved copy's baseline.
+            dialog._prism_a.setValue(4.0)
+            dialog._prism_b.setValue(2.0)
+            dialog._prism_c.setValue(1.0)
+            dialog._shape.setCurrentIndex(dialog._shape.findData("sphere"))
+            dialog._name_edit.setText("Sphere copy")
+            dialog._save_as_button.click()
+            assert dialog._plate_sample.plate_mask is None
+            assert dialog._photo_button.text() == "From photo…"
+            dialog._shape.setCurrentIndex(dialog._shape.findData("rectangular_prism"))
+            assert (
+                dialog._prism_a.value(),
+                dialog._prism_b.value(),
+                dialog._prism_c.value(),
+            ) == pytest.approx(dialog.current_sample().prism_lengths)
+        finally:
+            dialog._discard_confirmed = True
+            dialog.close()
+    finally:
+        clear_fourier_cache()
+
+
+def test_sample_editor_syncs_normal_inputs_after_saving_legacy_saved_rotation_plate(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    legacy = create_sample(
+        doc,
+        name="Legacy plate z-normal",
+        sample={
+            "shape": "infinite_plate",
+            "plate_normal_axis": "a",
+            "rotation": None,
+            "normal_hkl": [0.0, 0.0, 1.0],
+            "in_plane_uvw": [1.0, 0.0, 0.0],
+        },
+    )
+    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=legacy.id, select_mode=True)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog._plate_normal_combo.currentData() == "saved"
+
+        dialog._plate_normal_combo.setCurrentIndex(
+            dialog._plate_normal_combo.findData("directions")
+        )
+        for edit, val in zip(dialog._normal_inputs, ("1", "1", "1"), strict=True):
+            edit.setText(val)
+
+        dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("saved"))
+        dialog._name_edit.setText("Legacy plate z-normal renamed")
+        dialog._save_button.click()
+
+        saved_legacy = doc.magnetic_samples[legacy.id]
+        assert saved_legacy.sample["rotation"] is None
+        assert saved_legacy.sample["plate_normal_axis"] == "a"
+        assert saved_legacy.sample["normal_hkl"] == [0.0, 0.0, 1.0]
+
+        # Switching back to Crystal plane (h k l) must display the saved (0, 0, 1) normal,
+        # matching current_sample() and the tensor grid.
+        dialog._plate_normal_combo.setCurrentIndex(
+            dialog._plate_normal_combo.findData("directions")
+        )
+        visible_normal = tuple(float(edit.text()) for edit in dialog._normal_inputs)
+        assert visible_normal == pytest.approx((0.0, 0.0, 1.0))
+        assert dialog.current_sample().normal_hkl == pytest.approx(visible_normal)
+        assert dialog._tensor_cells[0][0].text() == "0.00000"
+        assert dialog._tensor_cells[2][2].text() == "1.00000"
+
+        # Editing one index updates cleanly from the visible (0, 0, 1) baseline to (1, 0, 1).
+        dialog._normal_inputs[0].setText("1")
+        assert dialog.current_sample().normal_hkl == pytest.approx((1.0, 0.0, 1.0))
+        assert dialog._tensor_cells[0][0].text() == "0.50000"
+        assert dialog._tensor_cells[2][2].text() == "0.50000"
+    finally:
+        dialog._discard_confirmed = True
+        dialog.close()
