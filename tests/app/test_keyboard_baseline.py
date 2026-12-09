@@ -696,6 +696,75 @@ def _magnetic_field_results(ctx, *, distribution: bool = False):
     return MagneticFieldResultsDialog(doc, row.id)
 
 
+def _polarisation_configure(ctx, *, stage: int = 0, edit_mode: bool = False):
+    from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.science.polarisation_simulation import PolarisationSettings
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(
+        ctx.tmp / f"pol_cfg_{stage}_{edit_mode}.mufinder", "Polarisation Configure"
+    )
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    mag_struct = create_magnetic_structure(
+        doc,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "FM", 0),)),
+    )
+    row1 = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Site A", magnetic_structure_id=mag_struct.id
+    )
+    row2 = add_manual_row(
+        doc, (0.25, 0.5, 0.25), label="Site B", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(
+        doc,
+        row1.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.12), label="site 1", position=(0.25, 0.25, 0.25))],
+    )
+    store_row_field_result(
+        doc,
+        row2.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.08), label="site 2", position=(0.25, 0.5, 0.25))],
+    )
+    if stage == 1:
+        initial_settings = PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=100.0,
+            polycrystalline=False,
+            crystal_along_beam_uvw=(0.0, 0.0, 1.0),
+            crystal_along_spin_uvw=(1.0, 0.0, 0.0),
+        )
+    elif stage == 2:
+        initial_settings = PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=50.0,
+            polycrystalline=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=1.5,
+        )
+    else:
+        initial_settings = PolarisationSettings()
+    dialog = PolarisationConfigureDialog(
+        doc,
+        settings=initial_settings,
+        title="FeO test" if edit_mode else "",
+        edit_mode=edit_mode,
+    )
+    dialog.set_current_stage(stage)
+    return dialog
+
+
 def _polarisation_results(ctx, *, oscillatory: bool = True):
     from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
     from tests.support.polarisation import (
@@ -763,6 +832,13 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog": _parameter,
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
+    "PolarisationConfigureDialog": _polarisation_configure,
+    "PolarisationConfigureDialog (experiment)": lambda ctx: _polarisation_configure(
+        ctx, stage=1, edit_mode=True
+    ),
+    "PolarisationConfigureDialog (relaxation)": lambda ctx: _polarisation_configure(
+        ctx, stage=2, edit_mode=False
+    ),
     "PolarisationResultsDialog": _polarisation_results,
     "PolarisationResultsDialog (full window)": lambda ctx: _polarisation_results(
         ctx, oscillatory=False

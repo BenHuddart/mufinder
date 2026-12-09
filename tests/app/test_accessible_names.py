@@ -756,3 +756,67 @@ def test_magnetic_texture_dialog_names_every_control(qapp) -> None:
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
     finally:
         dialog.close()
+
+
+def test_polarisation_configure_dialog_names_every_control(qapp, tmp_path) -> None:
+    from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+    from tests.support.magnetic_field_sites import feo_host_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "pol_cfg_a11y.mufinder", "PolCfgA11y")
+    host = feo_host_structure()
+    service.add_structure(doc, host)
+    doc.project.host_structure_id = host.id
+    mag_struct = create_magnetic_structure(
+        doc,
+        name="FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "FM", 0),)),
+    )
+    row = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Site A", magnetic_structure_id=mag_struct.id
+    )
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=[field_result((0.0, 0.0, 0.12), label="site 1", position=(0.25, 0.25, 0.25))],
+    )
+
+    for edit_mode in (False, True):
+        dialog = PolarisationConfigureDialog(
+            doc, title="Site A · ZF powder" if edit_mode else "", edit_mode=edit_mode
+        )
+        dialog.show()
+        qapp.processEvents()
+        try:
+            # Stage 1: Field sources
+            dialog.set_current_stage(0)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+            # Stage 2: Experiment (TF single crystal reveals all orientation + field controls)
+            dialog.set_current_stage(1)
+            dialog._tf_radio.setChecked(True)
+            dialog._single_crystal_radio.setChecked(True)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+            # Stage 3: Relaxation and window (phenomenological and strong collision)
+            dialog.set_current_stage(2)
+            dialog._dynamics_phenom_radio.setChecked(True)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+            dialog._zf_radio.setChecked(True)
+            dialog._polycrystal_radio.setChecked(True)
+            dialog._dynamics_strong_radio.setChecked(True)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+        finally:
+            dialog.close()

@@ -617,6 +617,17 @@ defined by two of these modules, and a pinned count may only fall.
        distributions via ``mufinder.app.magnetic_field_distribution_dialog``,
        CSV/Markdown and plot exports, and secondary launchers for dipolar
        tensors and nuclear widths.
+   * - ``mufinder.app.polarisation_configure_dialog``
+     - Three-stage modal configuration dialog (``PolarisationConfigureDialog``)
+       for creating and editing polarisation simulations across clickable
+       numbered stages (``1. Field sources``, ``2. Experiment``,
+       ``3. Relaxation and window``) with ``← Back`` / ``Next →`` stepping,
+       a persistent single-line live summary footer, live source-weight
+       percentage shares and provenance/legacy warnings, progressive lab-frame
+       experiment and orientation controls, cached per-source nuclear dipolar
+       width previews (``nuclear_sigma_summary``), and mutually exclusive
+       dynamics with live grain-field isotropy warnings
+       (``grain_field_isotropy_warning``).
    * - ``mufinder.app.polarisation_results_dialog``
      - Non-modal Polarisation results window (``PolarisationResultsDialog``)
        displaying a ``FactCard`` header (sources with normalised weights,

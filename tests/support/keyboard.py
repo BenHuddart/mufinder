@@ -237,6 +237,11 @@ def screen_order_faults(stops: list[QWidget], root: QWidget, *, cycle: bool = Tr
         elif not ranks or ranks[-1][0] != rank:
             ranks.append((rank, stop))
     if cycle and ranks:
+        # A cyclic walk opening inside a multi-stop rank (such as a QTabWidget's
+        # QTabBar before its page controls, or a TabStopTable before its row
+        # controls) starts and ends in the same rank across the cycle wrap.
+        if len(ranks) > 1 and ranks[0][0] == ranks[-1][0]:
+            ranks.pop()
         start = min(range(len(ranks)), key=lambda index: ranks[index][0])
         ranks = ranks[start:] + ranks[:start]
     faults += [
