@@ -696,6 +696,18 @@ def _magnetic_field_results(ctx, *, distribution: bool = False):
     return MagneticFieldResultsDialog(doc, row.id)
 
 
+def _polarisation_results(ctx, *, oscillatory: bool = True):
+    from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
+    )
+
+    _service, doc, _host, mag_struct = polarisation_host_project(ctx.tmp, f"PolRes_{oscillatory}")
+    record = store_sample_polarisation_simulation(doc, mag_struct.id, oscillatory=oscillatory)
+    return PolarisationResultsDialog(doc, record.simulation_id)
+
+
 def _project_defaults(ctx):
     from mufinder.app.project_defaults_widget import ProjectDefaultsDialog
     from tests.app.test_project_defaults_widget import _summary
@@ -751,6 +763,10 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog": _parameter,
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
+    "PolarisationResultsDialog": _polarisation_results,
+    "PolarisationResultsDialog (full window)": lambda ctx: _polarisation_results(
+        ctx, oscillatory=False
+    ),
     "ProjectDefaultsDialog": _project_defaults,
     "QBasisDialog": _q_basis,
     "QuantumAnalysisHelpDialog": _quantum_help,

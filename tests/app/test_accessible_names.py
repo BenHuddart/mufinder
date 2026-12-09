@@ -662,6 +662,33 @@ def test_magnetic_field_results_dialog_names_every_control(qapp, tmp_path) -> No
             dialog.close()
 
 
+def test_polarisation_results_dialog_names_every_control(qapp, tmp_path) -> None:
+    from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
+    )
+
+    _service, doc, _host, mag_struct = polarisation_host_project(tmp_path, "AccPolRes")
+    osc_record = store_sample_polarisation_simulation(
+        doc, mag_struct.id, oscillatory=True, row_label="Osc site", position=(0.25, 0.25, 0.25)
+    )
+    kt_record = store_sample_polarisation_simulation(
+        doc, mag_struct.id, oscillatory=False, row_label="KT site", position=(0.25, 0.5, 0.25)
+    )
+
+    for record, expect_full_window_visible in ((osc_record, True), (kt_record, False)):
+        dialog = PolarisationResultsDialog(doc, record.simulation_id)
+        dialog.show()
+        qapp.processEvents()
+        try:
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], record.title
+            assert dialog._full_window_button.accessibleName() == "Full window"
+            assert dialog._full_window_button.isVisibleTo(dialog) is expect_full_window_visible
+        finally:
+            dialog.close()
+
+
 def test_magnetic_component_q_basis_and_atom_phase_dialogs_name_every_control(qapp) -> None:
     from mufinder.app.magnetic_component_dialogs import (
         AtomPhaseDialog,

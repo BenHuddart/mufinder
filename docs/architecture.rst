@@ -617,6 +617,15 @@ defined by two of these modules, and a pinned count may only fall.
        distributions via ``mufinder.app.magnetic_field_distribution_dialog``,
        CSV/Markdown and plot exports, and secondary launchers for dipolar
        tensors and nuclear widths.
+   * - ``mufinder.app.polarisation_results_dialog``
+     - Non-modal Polarisation results window (``PolarisationResultsDialog``)
+       displaying a ``FactCard`` header (sources with normalised weights,
+       experiment, relaxation, and recorded automatic numerics), conditional
+       status/warning banners, an embedded ``PlotFrame`` with ``P(t)`` (smart
+       ~20-period initial zoom and checkable ``Full window`` toggle) and
+       Fourier spectrum (with secondary ``B`` axis) restyled in place across
+       theme changes, ``Configure…`` and ``Recalculate`` signals, and
+       ``Export data…`` through ``polarisation_export_table``.
    * - ``mufinder.app.magnetic_component_dialogs``
      - The unified magnetic component dialog (``MagneticComponentDialog``), the
        per-atom phase dialog (``AtomPhaseDialog``), the propagation-vector basis
@@ -1040,6 +1049,7 @@ defined by two of these modules, and a pinned count may only fall.
        ``QuantumPhononAnalysisDialog`` follow this contract. Embedded and
        modeless Matplotlib plot owners (``ConvergenceOverviewWidget`` /
        ``_PinnedPlotWidget``, ``PolarisationWidget``,
+       ``PolarisationResultsDialog``,
        ``EnergyBarriersWidget`` / ``_BandProfilePlot``,
        ``GeometryProgressDialog`` and ``UepAnalysisDialog``) also handle
        ``is_theme_change_event`` in ``changeEvent``, tracking the drawn palette

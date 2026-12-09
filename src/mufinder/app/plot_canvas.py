@@ -308,6 +308,13 @@ class _PlotWindowToolbar(NavigationToolbar2QT):
         item for item in NavigationToolbar2QT.toolitems if item[0] not in ("Subplots", "Customize")
     ]
 
+    def __init__(self, canvas: FigureCanvasQTAgg, parent: QWidget) -> None:
+        super().__init__(canvas, parent)
+        for action in self.actions():
+            widget = self.widgetForAction(action)
+            if isinstance(widget, QToolButton):
+                widget.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+
 
 class _PlotWindow(QWidget):
     """Separate resizable window showing a borrowed plot canvas with a navigation toolbar."""

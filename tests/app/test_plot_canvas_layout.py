@@ -33,6 +33,7 @@ from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistrib
 from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialog
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, create_plot_canvas
+from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
 from mufinder.app.polarisation_widget import PolarisationWidget
 from mufinder.app.relaxation_clustering_dialog import (
     GRAPH_NODE_GID,
@@ -301,6 +302,33 @@ def _polarisation_page() -> QDialog:
     return dialog
 
 
+def _polarisation_results_dialog() -> QDialog:
+    """Non-modal PolarisationResultsDialog showing an oscillatory dynamic simulation."""
+
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
+    )
+
+    directory = tempfile.TemporaryDirectory()
+    _service, document, _host, mag_struct = polarisation_host_project(
+        Path(directory.name), "PolResults"
+    )
+    record = store_sample_polarisation_simulation(
+        document,
+        mag_struct.id,
+        oscillatory=True,
+        dynamic=True,
+        site_count=3,
+        title="Three-site ZF dynamic",
+        end_time_us=10.0,
+    )
+    dialog = PolarisationResultsDialog(document, record.simulation_id)
+    dialog.project_directory = directory
+    assert dialog._figure.axes[0].lines, "polarisation-results fixture drew no trace"
+    return dialog
+
+
 def _uep_potential() -> QDialog:
     fixtures = Path("tests/fixtures/uep")
     dialog = UepAnalysisDialog(
@@ -364,6 +392,7 @@ PLOT_DIALOGS: dict[str, Callable[[], QDialog]] = {
     "convergence-examiner": _convergence_examiner,
     "geometry-progress": _geometry_progress,
     "polarisation-page": _polarisation_page,
+    "polarisation-results": _polarisation_results_dialog,
     "uep-potential": _uep_potential,
 }
 
