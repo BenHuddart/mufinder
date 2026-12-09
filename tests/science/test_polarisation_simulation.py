@@ -187,7 +187,8 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert zf_spin.crystal_along_spin_uvw == (1.0, 0.0, 0.0)
     assert warnings == ()
 
-    # 1a. Without lattice_vectors, cubic fallback maps (1, 1, 1) and emits an explicit warning.
+    # 1a. Without lattice_vectors, cubic fallback maps (1, 1, 1) and warns only for single crystal
+    #     (polycrystal ignores [uvw] along beam so emits no warning).
     zf_no_lat, no_lat_warnings = PolarisationSettings.from_json_with_warnings(
         {"geometry": "zero_field", "polarisation_direction": [1.0, 1.0, 1.0]}
     )
@@ -195,6 +196,16 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert zf_no_lat.polycrystalline is False
     assert zf_no_lat.crystal_along_beam_uvw == (1.0, 1.0, 1.0)
     assert any("cubic cell" in warning.lower() for warning in no_lat_warnings)
+
+    zf_powder_no_lat, powder_no_lat_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "zero_field",
+            "polycrystalline": True,
+            "polarisation_direction": [1.0, 1.0, 1.0],
+        }
+    )
+    assert zf_powder_no_lat.polycrystalline is True
+    assert powder_no_lat_warnings == ()
 
     # 1b. Non-cubic orthorhombic cell (2, 4, 6) with legacy lab spin (1, 1, 0):
     #     beam_uvw @ lattice must be parallel to rot.T @ spin, preserving ZF P(t) exactly!
@@ -930,6 +941,10 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     assert len(grouped_cubic.members) == 6
     assert grain_field_isotropy_warning([grouped_cubic]) is None
     assert grain_field_isotropy_warning([_field(ZERO)]) is None
+    # Float64 lattice-sum cancellation residuals below the 1e-12 T RMS floor do not trigger a false
+    # warning, while a real collinear field above 1e-12 T still warns.
+    assert grain_field_isotropy_warning([_field((1.0e-14, -2.0e-14, 3.0e-14))]) is None
+    assert grain_field_isotropy_warning([_field((0.0, 0.0, 1.0e-9))]) == GRAIN_ISOTROPY_WARNING
 
     # 4. Warning is emitted in simulate_polarisation only when strong collisions run with nu > 0.
     dyn_aniso = simulate_polarisation(
@@ -980,8 +995,7 @@ def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
     )
     assert grain_field_isotropy_warning(cof2_fields) == GRAIN_ISOTROPY_WARNING
 
-    # Single-domain ferromagnetic bcc Fe (all octahedral fields along M || [001]) warns;
-    # combining all 3 cubic ferromagnetic domains averages isotropically and does not warn.
+    # Single-domain ferromagnetic bcc Fe (all octahedral fields along M || [001]) warns.
     fe = Structure(
         label="Fe",
         lattice_vectors=[[2.868, 0.0, 0.0], [0.0, 2.868, 0.0], [0.0, 0.0, 2.868]],
@@ -999,6 +1013,30 @@ def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
         fe, fe_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
     )
     assert grain_field_isotropy_warning(fe_fields) == GRAIN_ISOTROPY_WARNING
+
+    # High-symmetry AFM cancellation site (2-sublattice bcc Fe AFM at (0.25, 0.25, 0.25)):
+    # float64 sphere-sum residuals stay below the 1e-12 T RMS floor and must not warn.
+    fe_afm = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="AFM+",
+                selector=AtomSelector.indices([0]),
+                q_coeff=(0, 0, 0),
+                moment=(0, 0, 2.2),
+            ),
+            build_collinear_component(
+                label="AFM-",
+                selector=AtomSelector.indices([1]),
+                q_coeff=(0, 0, 0),
+                moment=(0, 0, -2.2),
+            ),
+        )
+    )
+    fe_afm_cancelled = calculate_commensurate_fields(
+        fe, fe_afm, [(0.25, 0.25, 0.25)], options=MagneticFieldOptions(radius=25.0)
+    )
+    assert all(entry.magnitude < 1e-12 for entry in fe_afm_cancelled)
+    assert grain_field_isotropy_warning(fe_afm_cancelled) is None
 
     # Three positive-only cubic domains (+x, +y, +z) still carry a net mean field along [111] -> warn;
     # all six symmetric cubic ferromagnetic domains (+/-x, +/-y, +/-z) pass both moment checks.

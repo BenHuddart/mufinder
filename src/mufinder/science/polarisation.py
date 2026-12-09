@@ -940,7 +940,11 @@ def _stored_applied(result: FieldResult) -> np.ndarray:
 def _applied_field(
     results: Sequence[FieldResult], applied_field: Sequence[float] | None
 ) -> np.ndarray:
-    stored = [_stored_applied(result) for result in results]
+    stored: list[np.ndarray] = []
+    for result in results:
+        stored.append(_stored_applied(result))
+        if isinstance(result, MagneticFieldResult):
+            stored.extend(np.asarray(member.applied, dtype=float) for member in result.members)
     if applied_field is not None:
         if any(np.any(vector != 0.0) for vector in stored):
             raise PolarisationError(

@@ -83,6 +83,8 @@ MAX_PADDING_FACTOR = 16
 _PARALLEL_TOLERANCE = 1e-6
 # Tolerance (T) for comparing legacy stored applied-field magnitudes.
 _APPLIED_MAGNITUDE_TOLERANCE_T = 1e-12
+# RMS field floor (T) below which crystal-frame internal fields count as zero.
+_ZERO_FIELD_TOLERANCE_T = 1e-12
 # Maximum relative eigenvalue spread (λ_max − λ_min) / mean(λ) counted as isotropic.
 _ISOTROPY_TOLERANCE = 1e-2
 
@@ -331,11 +333,12 @@ class PolarisationSettings:
                                 values["crystal_along_beam_uvw"] = _tuple3(rot.T @ legacy_spin)
                             except PolarisationError:
                                 values["crystal_along_beam_uvw"] = _tuple3(legacy_spin)
-                        warnings.append(
-                            "Loaded legacy settings: mapped the legacy spin direction to "
-                            "[uvw] along beam assuming a cubic cell (host lattice unavailable); "
-                            "check [uvw] along beam for non-cubic hosts."
-                        )
+                        if not polycrystalline:
+                            warnings.append(
+                                "Loaded legacy settings: mapped the legacy spin direction to "
+                                "[uvw] along beam assuming a cubic cell (host lattice unavailable); "
+                                "check [uvw] along beam for non-cubic hosts."
+                            )
 
             # Map legacy crystal-frame applied field vector (from settings or a legacy trace)
             # to scalar applied_field_mT along the beam.
@@ -631,7 +634,8 @@ def grain_field_isotropy_warning(
     ``T_ij = sum_s w_s <B_int,i B_int,j>_s`` after stripping any legacy stored
     applied field and expanding grouped symmetry orbits so every distinct
     member vector contributes with its multiplicity weight. Returns
-    :data:`GRAIN_ISOTROPY_WARNING` when ``Tr(T) > 0`` and either the
+    :data:`GRAIN_ISOTROPY_WARNING` when ``sqrt(Tr(T)) > 1e-12 T`` (fields at or
+    below the ``1e-12 T`` RMS zero-field floor return ``None``) and either the
     normalised mean field ``|<B>| / sqrt(Tr(T))`` or the relative eigenvalue
     spread ``(λ_max − λ_min) / (Tr(T) / 3)`` exceeds ``1e-2``.
 
@@ -657,7 +661,7 @@ def grain_field_isotropy_warning(
         tensor += w * (samples.T @ samples) / float(samples.shape[0])
     tensor = 0.5 * (tensor + tensor.T)
     trace = float(np.trace(tensor))
-    if trace <= 0.0:
+    if trace <= _ZERO_FIELD_TOLERANCE_T * _ZERO_FIELD_TOLERANCE_T:
         return None
     mean_ratio = float(np.linalg.norm(mean_field)) / math.sqrt(trace)
     eigenvalues = np.linalg.eigvalsh(tensor)

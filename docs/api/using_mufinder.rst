@@ -333,8 +333,9 @@ distribution and need a polycrystal in zero field or in a longitudinal field:
 only there does symmetry leave the measured component as the one that survives
 a redraw of the field, so the scalar strong-collision equation applies.
 :func:`~mufinder.science.polarisation_simulation.grain_field_isotropy_warning`
-checks whether the sites' crystal-frame internal-field second-moment tensor is
-isotropic within a grain and adds a warning whenever strong collisions run on
+runs a first- and second-moment isotropy diagnostic on the sites' crystal-frame
+internal fields—checking for both a vanishing mean field and an isotropic
+second-moment tensor—and adds a warning whenever strong collisions run on
 anisotropic grain fields. ``simulate_polarisation`` returns a
 :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation` with
 the static traces, the dynamic trace, the spectrum, and any warnings. In a

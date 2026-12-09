@@ -840,3 +840,52 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
     member_fields = distribution_member_fields(stripped_dist, stripped_member)
     assert member_fields is not None
     np.testing.assert_allclose(np.mean(member_fields, axis=0), ZERO, atol=1e-12)
+
+
+def test_grouped_result_with_conflicting_or_nonzero_member_applied_fields_is_refused() -> None:
+    from mufinder.science.magnetic_fields import MagneticFieldGroupMember, MagneticFieldResult
+    from mufinder.science.polarisation import expand_grouped_field_results
+
+    times = np.linspace(0.0, 1.0, 51)
+    m_with_field = MagneticFieldGroupMember(
+        "m1", (0.1, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=(0.0, 0.0, 0.05)
+    )
+    m_other_field = MagneticFieldGroupMember(
+        "m2", (0.2, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=(0.0, 0.0, 0.02)
+    )
+    m_zero_field = MagneticFieldGroupMember(
+        "m3", (0.3, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=ZERO
+    )
+
+    mixed_members = MagneticFieldResult(
+        "mixed",
+        (0.1, 0.0, 0.0),
+        (0.0, 0.0, 0.1),
+        ZERO,
+        ZERO,
+        ZERO,
+        applied=(0.0, 0.0, 0.05),
+        multiplicity=2,
+        members=(m_with_field, m_other_field),
+    )
+    for polycrystalline in (False, True):
+        with pytest.raises(PolarisationError, match="different applied fields"):
+            calculate_polarisation([mixed_members], times, polycrystalline=polycrystalline)
+        with pytest.raises(PolarisationError, match="different applied fields"):
+            expand_grouped_field_results([mixed_members], polycrystalline=polycrystalline)
+
+    hidden_member_applied = MagneticFieldResult(
+        "hidden",
+        (0.1, 0.0, 0.0),
+        (0.0, 0.0, 0.1),
+        ZERO,
+        ZERO,
+        ZERO,
+        applied=ZERO,
+        multiplicity=2,
+        members=(m_zero_field, m_with_field),
+    )
+    with pytest.raises(PolarisationError, match="already include an applied field"):
+        calculate_polarisation([hidden_member_applied], times, applied_field=(0.0, 0.0, 0.05))
+    with pytest.raises(PolarisationError, match="already include an applied field"):
+        expand_grouped_field_results([hidden_member_applied], applied_field=(0.0, 0.0, 0.05))
