@@ -265,7 +265,8 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert lf_warnings == ()
 
     # 3b. Legacy single-crystal added_applied_field_T misaligned with actual beam axis warns
-    #     both for cubic [100] + (0, 0, 0.1) and non-cubic hosts, and stays quiet when aligned.
+    #     for cubic [100] + (0, 0, 0.1), non-cubic hosts, and whenever lattice_vectors is None
+    #     (even for [001] + (0, 0, B), since [001] need not lie along Cartesian z in a monoclinic cell).
     for lattice_arg in (CUBIC, None):
         lf_mismatch, mismatch_warnings = PolarisationSettings.from_json_with_warnings(
             {
@@ -279,6 +280,43 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
         )
         assert lf_mismatch.applied_field_mT == pytest.approx(100.0)
         assert any("beam" in warning.lower() for warning in mismatch_warnings)
+
+    _, no_lattice_z_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "longitudinal",
+            "polycrystalline": False,
+            "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+            "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+            "added_applied_field_T": [0.0, 0.0, 0.05],
+        },
+        lattice_vectors=None,
+    )
+    assert any("beam" in warning.lower() for warning in no_lattice_z_warnings)
+
+    _, cubic_z_aligned_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "longitudinal",
+            "polycrystalline": False,
+            "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+            "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+            "added_applied_field_T": [0.0, 0.0, 0.05],
+        },
+        lattice_vectors=CUBIC,
+    )
+    assert cubic_z_aligned_warnings == ()
+
+    monoclinic = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [1.0, 0.0, 4.0]]
+    _, mono_z_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "longitudinal",
+            "polycrystalline": False,
+            "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+            "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+            "added_applied_field_T": [0.0, 0.0, 0.05],
+        },
+        lattice_vectors=monoclinic,
+    )
+    assert any("beam" in warning.lower() for warning in mono_z_warnings)
 
     _, ortho_aligned_warnings = PolarisationSettings.from_json_with_warnings(
         {
@@ -303,6 +341,31 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
         lattice_vectors=ortho,
     )
     assert any("beam" in warning.lower() for warning in ortho_misaligned_warnings)
+
+    # 3b-ii. Legacy LF/TF payload without added_applied_field_T recovers trace applied_field_T.
+    lf_fallback, lf_fb_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "longitudinal",
+            "polycrystalline": False,
+            "crystal_along_z_uvw": [1.0, 0.0, 0.0],
+            "crystal_along_x_uvw": [0.0, 1.0, 0.0],
+            "added_applied_field_T": [0.0, 0.0, 0.0],
+        },
+        lattice_vectors=CUBIC,
+        fallback_applied_field_T=(0.0, 0.0, 0.05),
+    )
+    assert lf_fallback.applied_field_mT == pytest.approx(50.0)
+    assert any("beam" in warning.lower() for warning in lf_fb_warnings)
+
+    tf_fallback_powder, tf_fb_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "transverse",
+            "polycrystalline": True,
+        },
+        fallback_applied_field_T=(0.0, 0.05, 0.0),
+    )
+    assert tf_fallback_powder.applied_field_mT == pytest.approx(50.0)
+    assert tf_fb_warnings == ()
 
     # 3c. Legacy unused added_applied_field_T in ZF is cleared with a note.
     zf_cleared, zf_warnings = PolarisationSettings.from_json_with_warnings(
@@ -849,17 +912,26 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     (collinear_grp,) = group_commensurate_field_results([up, down])
     assert grain_field_isotropy_warning([collinear_grp]) == GRAIN_ISOTROPY_WARNING
 
-    # 2. Cubic full orbit of orthogonal vectors grouped into ONE entry expands members and does NOT warn.
-    rx = MagneticFieldResult("x", (0.5, 0.0, 0.0), (0.2, 0.0, 0.0), ZERO, ZERO, ZERO)
-    ry = MagneticFieldResult("y", (0.0, 0.5, 0.0), (0.0, 0.2, 0.0), ZERO, ZERO, ZERO)
-    rz = MagneticFieldResult("z", (0.0, 0.0, 0.5), (0.0, 0.0, 0.2), ZERO, ZERO, ZERO)
-    (grouped_cubic,) = group_commensurate_field_results([rx, ry, rz])
-    assert grouped_cubic.multiplicity == 3
-    assert len(grouped_cubic.members) == 3
+    # 2. Equal-weight [+x, +y, +z] has isotropic second-moment tensor but non-zero mean field
+    #    |<B>|/B_rms = 1/sqrt(3) -> MUST warn.
+    px = MagneticFieldResult("+x", (0.5, 0.0, 0.0), (0.2, 0.0, 0.0), ZERO, ZERO, ZERO)
+    py = MagneticFieldResult("+y", (0.0, 0.5, 0.0), (0.0, 0.2, 0.0), ZERO, ZERO, ZERO)
+    pz = MagneticFieldResult("+z", (0.0, 0.0, 0.5), (0.0, 0.0, 0.2), ZERO, ZERO, ZERO)
+    (positive_octant,) = group_commensurate_field_results([px, py, pz])
+    assert grain_field_isotropy_warning([positive_octant]) == GRAIN_ISOTROPY_WARNING
+
+    # 3. Full symmetric cubic orbit [+/-x, +/-y, +/-z] grouped into ONE entry expands members,
+    #    has zero mean AND isotropic second-moment tensor, and does NOT warn.
+    mx = MagneticFieldResult("-x", (0.5, 0.5, 0.0), (-0.2, 0.0, 0.0), ZERO, ZERO, ZERO)
+    my = MagneticFieldResult("-y", (0.0, 0.5, 0.5), (0.0, -0.2, 0.0), ZERO, ZERO, ZERO)
+    mz = MagneticFieldResult("-z", (0.5, 0.0, 0.5), (0.0, 0.0, -0.2), ZERO, ZERO, ZERO)
+    (grouped_cubic,) = group_commensurate_field_results([px, mx, py, my, pz, mz])
+    assert grouped_cubic.multiplicity == 6
+    assert len(grouped_cubic.members) == 6
     assert grain_field_isotropy_warning([grouped_cubic]) is None
     assert grain_field_isotropy_warning([_field(ZERO)]) is None
 
-    # 3. Warning is emitted in simulate_polarisation only when strong collisions run with nu > 0.
+    # 4. Warning is emitted in simulate_polarisation only when strong collisions run with nu > 0.
     dyn_aniso = simulate_polarisation(
         PolarisationSettings(
             polycrystalline=True,
@@ -928,8 +1000,18 @@ def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
     )
     assert grain_field_isotropy_warning(fe_fields) == GRAIN_ISOTROPY_WARNING
 
+    # Three positive-only cubic domains (+x, +y, +z) still carry a net mean field along [111] -> warn;
+    # all six symmetric cubic ferromagnetic domains (+/-x, +/-y, +/-z) pass both moment checks.
     fe_three_domains = []
-    for moment in ((2.2, 0.0, 0.0), (0.0, 2.2, 0.0), (0.0, 0.0, 2.2)):
+    fe_six_domains = []
+    for moment in (
+        (2.2, 0.0, 0.0),
+        (0.0, 2.2, 0.0),
+        (0.0, 0.0, 2.2),
+        (-2.2, 0.0, 0.0),
+        (0.0, -2.2, 0.0),
+        (0.0, 0.0, -2.2),
+    ):
         model = MagneticStructureModel(
             components=(
                 build_collinear_component(
@@ -937,12 +1019,14 @@ def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
                 ),
             )
         )
-        fe_three_domains.extend(
-            calculate_commensurate_fields(
-                fe, model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
-            )
+        domain_fields = calculate_commensurate_fields(
+            fe, model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
         )
-    assert grain_field_isotropy_warning(fe_three_domains) is None
+        fe_six_domains.extend(domain_fields)
+        if sum(moment) > 0.0:
+            fe_three_domains.extend(domain_fields)
+    assert grain_field_isotropy_warning(fe_three_domains) == GRAIN_ISOTROPY_WARNING
+    assert grain_field_isotropy_warning(fe_six_domains) is None
 
 
 # --- MnSi, the incommensurate-helix worked example (tests/support/mnsi.py) ------------

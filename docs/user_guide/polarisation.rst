@@ -147,13 +147,17 @@ dynamics require evolving the full spin vector.
 
 Because every collision redraws from the powder-averaged distribution, each
 event also randomises the field direction. That matches site-to-site hopping
-within a grain only when the ticked sites' crystal-frame internal fields
-average isotropically (their second-moment tensor
-:math:`\sum_s w_s \langle B_i B_j \rangle_s` is proportional to the identity),
-for example across a full cubic symmetry orbit. When a grain's internal fields
-are anisotropic—such as collinear :math:`\pm B \parallel c` sites or a single
-helical propagation domain—a warning notes that strong collisions here also
-randomise the field direction.
+within a grain only when the ticked sites' crystal-frame internal fields are
+isotropic inside a grain, for example across a full symmetric cubic orbit.
+MuFinder runs a first- and second-moment diagnostic on the crystal-frame
+internal fields—checking that the site-weighted mean field
+:math:`\langle \mathbf{B} \rangle = \sum_s w_s \langle \mathbf{B}_{\text{int}} \rangle_s`
+vanishes relative to :math:`B_{\text{rms}}` and that the second-moment tensor
+:math:`T_{ij} = \sum_s w_s \langle B_{\text{int},i} B_{\text{int},j} \rangle_s`
+has equal eigenvalues—as a diagnostic rather than a proof of full directional
+isotropy. When either check fails—such as collinear :math:`\pm B \parallel c`
+sites, a net ferromagnetic domain, or a single helical propagation domain—a
+warning notes that strong collisions here also randomise the field direction.
 
 .. figure:: ../_generated/screenshots/mnsi_polarisation_dynamics.webp
    :alt: The Polarisation page with the MnSi zero-field polycrystal simulated

@@ -378,15 +378,33 @@ def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> N
 
 def test_small_positive_applied_field_round_trips_without_rounding_to_zero(page, document) -> None:
     _choose(page, "Geometry", "longitudinal")
-    _edit(page, "Applied field (mT)").setText("0.0004")
+    for text, expected in (("0.0004", 0.0004), ("1e-9", 1e-9)):
+        _edit(page, "Applied field (mT)").setText(text)
+        assert page.settings().applied_field_mT == pytest.approx(expected, rel=1e-12, abs=0.0)
+        state = page.collect_state()
+        restored = PolarisationWidget()
+        restored.set_document(document)
+        restored.set_form_state(state)
+        assert restored.settings().applied_field_mT == pytest.approx(expected, rel=1e-12, abs=0.0)
+        restored.close()
 
-    assert page.settings().applied_field_mT == pytest.approx(0.0004)
-    state = page.collect_state()
-    restored = PolarisationWidget()
-    restored.set_document(document)
-    restored.set_form_state(state)
-    assert restored.settings().applied_field_mT == pytest.approx(0.0004)
-    restored.close()
+
+def test_incomplete_applied_field_text_is_rejected_without_resetting_to_zero(
+    page, document
+) -> None:
+    _set_checked(page, {"ws-lf"})
+    _choose(page, "Geometry", "longitudinal")
+    field_edit = _edit(page, "Applied field (mT)")
+    field_edit.setFocus()
+    field_edit.setText("1e")
+    field_edit.clearFocus()
+
+    assert field_edit.text() == "1e"
+    _button(page, "Add simulation").click()
+
+    failure = _note(page, "Invalid settings:")
+    assert failure is not None
+    assert polarisation_simulations(document) == []
 
 
 def test_adopted_legacy_field_appears_in_export_and_equal_magnitude_hint_matches_science(

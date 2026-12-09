@@ -1407,12 +1407,15 @@ def test_service_emits_grain_isotropy_warning_only_for_anisotropic_grains_and_su
     )
     assert GRAIN_ISOTROPY_WARNING in aniso.simulation.warnings
 
-    # Grouped cubic full orbit with identical |B| stays unexpanded for ZF powder trace,
-    # yet isotropy check expands members and emits no warning.
-    rx = MagneticFieldResult("x", (0.5, 0.0, 0.0), (0.1, 0.0, 0.0), ZERO, ZERO, ZERO)
-    ry = MagneticFieldResult("y", (0.0, 0.5, 0.0), (0.0, 0.1, 0.0), ZERO, ZERO, ZERO)
-    rz = MagneticFieldResult("z", (0.0, 0.0, 0.5), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO)
-    (grouped_cubic,) = group_commensurate_field_results([rx, ry, rz])
+    # Grouped symmetric cubic orbit [+/-x, +/-y, +/-z] with identical |B| stays unexpanded for
+    # ZF powder trace, yet the isotropy check expands members and emits no warning.
+    px = MagneticFieldResult("+x", (0.5, 0.0, 0.0), (0.1, 0.0, 0.0), ZERO, ZERO, ZERO)
+    mx = MagneticFieldResult("-x", (0.5, 0.5, 0.0), (-0.1, 0.0, 0.0), ZERO, ZERO, ZERO)
+    py = MagneticFieldResult("+y", (0.0, 0.5, 0.0), (0.0, 0.1, 0.0), ZERO, ZERO, ZERO)
+    my = MagneticFieldResult("-y", (0.0, 0.5, 0.5), (0.0, -0.1, 0.0), ZERO, ZERO, ZERO)
+    pz = MagneticFieldResult("+z", (0.0, 0.0, 0.5), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO)
+    mz = MagneticFieldResult("-z", (0.5, 0.0, 0.5), (0.0, 0.0, -0.1), ZERO, ZERO, ZERO)
+    (grouped_cubic,) = group_commensurate_field_results([px, mx, py, my, pz, mz])
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(grouped_cubic))
     iso = run_polarisation_simulation(
         document,
@@ -1500,3 +1503,90 @@ def test_service_emits_grain_isotropy_warning_only_for_anisotropic_grains_and_su
         atol=1e-12,
     )
     assert not any("cubic cell" in w.lower() for w in ortho_loaded.simulation.warnings)
+
+
+def test_legacy_saved_simulations_resolve_source_host_lattice_and_trace_applied_field(
+    document,
+) -> None:
+    from mufinder.domain.models import MagneticFieldRow, Structure, magnetic_field_row_owner
+
+    # Multi-host project: orthorhombic host A (source host) and cubic host B (active host).
+    ortho_host = document.structures[document.project.host_structure_id]
+    ortho_host.lattice_vectors = [[2.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 6.0]]
+    ortho_row = MagneticFieldRow(label="Ortho row", host_structure_id=ortho_host.id)
+    document.magnetic_field_rows[ortho_row.id] = ortho_row
+    ortho_owner = magnetic_field_row_owner(ortho_row.id)
+    _store_fields(document, ortho_owner, _commensurate(_field((0.0, 0.0, 0.1))))
+    ortho_field_record = magnetic_field_result(document, ortho_owner, MAGNETIC_FIELD_RESULT_TYPE)
+    assert ortho_field_record is not None
+
+    cubic_host = Structure(
+        label="Cubic host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    document.structures[cubic_host.id] = cubic_host
+    document.project.host_structure_id = cubic_host.id
+
+    # Create a baseline simulation record, then rewrite it as a legacy ZF single-crystal record
+    # pointing to ortho_row (even though cubic_host is now active).
+    base_sim = run_polarisation_simulation(
+        document,
+        title="Legacy multi-host",
+        settings=PolarisationSettings(end_time_us=1.0, time_points=51),
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    stored_ortho = store_polarisation_simulation(document, base_sim)
+    stored_ortho.data["sources"] = [
+        SimulationSource(ortho_owner, str(ortho_field_record.id), "Ortho row").to_json()
+    ]
+    stored_ortho.data["settings"] = {
+        "geometry": "zero_field",
+        "polycrystalline": False,
+        "polarisation_direction": [1.0, 1.0, 0.0],
+        "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+        "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+        "end_time_us": 1.0,
+        "time_points": 51,
+    }
+
+    reloaded = polarisation_simulation(document, base_sim.simulation_id)
+    assert reloaded is not None
+    assert reloaded.settings.crystal_along_beam_uvw == pytest.approx((1.0, 0.5, 0.0))
+    assert not any("cubic cell" in w.lower() for w in reloaded.simulation.warnings)
+    (summary,) = polarisation_simulation_summaries(document)
+    assert summary.settings.crystal_along_beam_uvw == pytest.approx((1.0, 0.5, 0.0))
+
+    # An unmigrated legacy page-owner simulation in a multi-host project cannot identify its host,
+    # so it falls back with the cubic-cell warning rather than silently using the active cubic host.
+    stored_ortho.data["sources"] = [
+        SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "rec-legacy", "Magnetic Fields").to_json()
+    ]
+    ambiguous = polarisation_simulation(document, base_sim.simulation_id)
+    assert ambiguous is not None
+    assert ambiguous.settings.crystal_along_beam_uvw == pytest.approx((1.0, 1.0, 0.0))
+    assert any("cubic cell" in w.lower() for w in ambiguous.simulation.warnings)
+
+    # Legacy LF single-crystal record whose settings had no applied_field_mT or added_applied_field_T
+    # recovers the applied field from data["result"]["applied_field_T"] and checks beam alignment.
+    stored_ortho.data["sources"] = [
+        SimulationSource(ortho_owner, str(ortho_field_record.id), "Ortho row").to_json()
+    ]
+    stored_ortho.data["settings"] = {
+        "geometry": "longitudinal",
+        "polycrystalline": False,
+        "crystal_along_z_uvw": [1.0, 0.0, 0.0],
+        "crystal_along_x_uvw": [0.0, 1.0, 0.0],
+        "added_applied_field_T": [0.0, 0.0, 0.0],
+        "end_time_us": 1.0,
+        "time_points": 51,
+    }
+    stored_ortho.data["result"]["applied_field_T"] = [0.0, 0.0, 0.05]
+
+    lf_loaded = polarisation_simulation(document, base_sim.simulation_id)
+    assert lf_loaded is not None
+    assert lf_loaded.settings.applied_field_mT == pytest.approx(50.0)
+    assert any("beam" in w.lower() for w in lf_loaded.simulation.warnings)
+    (lf_summary,) = polarisation_simulation_summaries(document)
+    assert lf_summary.settings.applied_field_mT == pytest.approx(50.0)

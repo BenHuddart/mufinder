@@ -209,15 +209,24 @@ class PolarisationSettings:
         payload: Mapping[str, Any],
         *,
         lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
+        fallback_applied_field_T: Sequence[float] | None = None,
     ) -> PolarisationSettings:
         """Rebuild settings from :meth:`to_json` or a legacy payload; missing keys take defaults.
 
         Pass ``lattice_vectors`` (host ``a``, ``b``, ``c`` rows in Å) when
         available so legacy laboratory-frame spin vectors and crystal-frame
-        applied fields convert accurately on non-cubic hosts.
+        applied fields convert accurately on non-cubic hosts. Pass
+        ``fallback_applied_field_T`` (crystal-frame vector in T from a legacy
+        saved trace) so legacy LF/TF records without ``applied_field_mT`` or a
+        non-zero ``added_applied_field_T`` recover the applied field magnitude
+        and run the same single-crystal alignment check.
         """
 
-        settings, _warnings = cls.from_json_with_warnings(payload, lattice_vectors=lattice_vectors)
+        settings, _warnings = cls.from_json_with_warnings(
+            payload,
+            lattice_vectors=lattice_vectors,
+            fallback_applied_field_T=fallback_applied_field_T,
+        )
         return settings
 
     @classmethod
@@ -226,6 +235,7 @@ class PolarisationSettings:
         payload: Mapping[str, Any],
         *,
         lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
+        fallback_applied_field_T: Sequence[float] | None = None,
     ) -> tuple[PolarisationSettings, tuple[str, ...]]:
         """Rebuild settings from ``payload``, returning any warnings from mapping legacy keys."""
 
@@ -327,53 +337,63 @@ class PolarisationSettings:
                             "check [uvw] along beam for non-cubic hosts."
                         )
 
-            # Map legacy crystal-frame applied field vector to scalar applied_field_mT along beam.
-            if (
-                "applied_field_mT" not in payload
-                and "added_applied_field_T" in payload
-                and payload["added_applied_field_T"] is not None
-            ):
-                added_vec = _finite_vector(
-                    _tuple3(payload["added_applied_field_T"]), "added_applied_field_T"
-                )
-                mag_T = float(np.linalg.norm(added_vec))
-                if mag_T > 0.0:
-                    if geometry == "zero_field":
-                        values["applied_field_mT"] = 0.0
-                        warnings.append(
-                            "Loaded legacy settings: cleared the unused added applied field "
-                            "for zero-field geometry."
-                        )
-                    else:
-                        values["applied_field_mT"] = mag_T * 1e3
-                        if not polycrystalline:
-                            unit_added = added_vec / mag_T
+            # Map legacy crystal-frame applied field vector (from settings or a legacy trace)
+            # to scalar applied_field_mT along the beam.
+            if "applied_field_mT" not in payload:
+                legacy_applied_vec: np.ndarray | None = None
+                legacy_applied_mag = 0.0
+                if (
+                    "added_applied_field_T" in payload
+                    and payload["added_applied_field_T"] is not None
+                ):
+                    added_vec = _finite_vector(
+                        _tuple3(payload["added_applied_field_T"]), "added_applied_field_T"
+                    )
+                    added_mag = float(np.linalg.norm(added_vec))
+                    if added_mag > 0.0:
+                        if geometry == "zero_field":
+                            values["applied_field_mT"] = 0.0
+                            warnings.append(
+                                "Loaded legacy settings: cleared the unused added applied field "
+                                "for zero-field geometry."
+                            )
+                        else:
+                            legacy_applied_vec = added_vec
+                            legacy_applied_mag = added_mag
+                if (
+                    legacy_applied_vec is None
+                    and geometry != "zero_field"
+                    and fallback_applied_field_T is not None
+                ):
+                    fallback_vec = _finite_vector(
+                        _tuple3(fallback_applied_field_T), "fallback_applied_field_T"
+                    )
+                    fallback_mag = float(np.linalg.norm(fallback_vec))
+                    if fallback_mag > 0.0:
+                        legacy_applied_vec = fallback_vec
+                        legacy_applied_mag = fallback_mag
+                if legacy_applied_vec is not None and legacy_applied_mag > 0.0:
+                    values["applied_field_mT"] = legacy_applied_mag * 1e3
+                    if not polycrystalline:
+                        aligned = False
+                        if lattice is not None:
+                            unit_applied = legacy_applied_vec / legacy_applied_mag
                             beam_uvw = values.get(
                                 "crystal_along_beam_uvw", defaults.crystal_along_beam_uvw
                             )
-                            if lattice is not None:
-                                beam_cart = np.asarray(beam_uvw, dtype=float) @ lattice
-                                beam_unit = beam_cart / float(np.linalg.norm(beam_cart))
+                            beam_cart = np.asarray(beam_uvw, dtype=float) @ lattice
+                            beam_norm = float(np.linalg.norm(beam_cart))
+                            if beam_norm > 0.0:
+                                beam_unit = beam_cart / beam_norm
                                 aligned = bool(
-                                    np.allclose(unit_added, beam_unit, atol=_PARALLEL_TOLERANCE)
+                                    np.allclose(unit_applied, beam_unit, atol=_PARALLEL_TOLERANCE)
                                 )
-                            else:
-                                beam_arr = np.asarray(beam_uvw, dtype=float)
-                                beam_unit_naive = beam_arr / float(np.linalg.norm(beam_arr))
-                                aligned = bool(
-                                    np.allclose(
-                                        beam_unit_naive, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE
-                                    )
-                                    and np.allclose(
-                                        unit_added, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE
-                                    )
-                                )
-                            if not aligned:
-                                warnings.append(
-                                    "Loaded legacy settings: applied fields now lie along the "
-                                    "beam (lab z); check [uvw] along beam for the crystal "
-                                    "orientation."
-                                )
+                        if not aligned:
+                            warnings.append(
+                                "Loaded legacy settings: applied fields now lie along the "
+                                "beam (lab z); check [uvw] along beam for the crystal "
+                                "orientation."
+                            )
 
             # Map legacy nuclear width toggle.
             if "include_nuclear_fields" not in payload and "sigma_from_nuclear_widths" in payload:
@@ -604,14 +624,19 @@ def grain_field_isotropy_warning(
     field_results: Sequence[FieldResult],
     site_weights: Sequence[float] | None = None,
 ) -> str | None:
-    """Return a warning when crystal-frame internal fields are not isotropic within a grain.
+    """Return a warning when crystal-frame internal fields fail first- or second-moment isotropy.
 
-    Computes the site-weighted second-moment tensor
+    Computes the site-weighted crystal-frame mean field
+    ``<B> = sum_s w_s <B_int>_s`` and second-moment tensor
     ``T_ij = sum_s w_s <B_int,i B_int,j>_s`` after stripping any legacy stored
     applied field and expanding grouped symmetry orbits so every distinct
     member vector contributes with its multiplicity weight. Returns
-    :data:`GRAIN_ISOTROPY_WARNING` when ``Tr(T) > 0`` and the relative
-    eigenvalue spread ``(λ_max − λ_min) / (Tr(T) / 3)`` exceeds ``1e-2``.
+    :data:`GRAIN_ISOTROPY_WARNING` when ``Tr(T) > 0`` and either the
+    normalised mean field ``|<B>| / sqrt(Tr(T))`` or the relative eigenvalue
+    spread ``(λ_max − λ_min) / (Tr(T) / 3)`` exceeds ``1e-2``.
+
+    This is a first- and second-moment diagnostic rather than a proof of full
+    directional isotropy.
     """
 
     raw = list(field_results)
@@ -623,18 +648,22 @@ def grain_field_isotropy_warning(
         site_weights=site_weights,
         polycrystalline=False,
     )
+    mean_field = np.zeros(3, dtype=float)
     tensor = np.zeros((3, 3), dtype=float)
     for result, weight in zip(expanded, weights, strict=True):
         samples = _field_samples(result)
-        tensor += float(weight) * (samples.T @ samples) / float(samples.shape[0])
+        w = float(weight)
+        mean_field += w * np.mean(samples, axis=0)
+        tensor += w * (samples.T @ samples) / float(samples.shape[0])
     tensor = 0.5 * (tensor + tensor.T)
     trace = float(np.trace(tensor))
     if trace <= 0.0:
         return None
+    mean_ratio = float(np.linalg.norm(mean_field)) / math.sqrt(trace)
     eigenvalues = np.linalg.eigvalsh(tensor)
     mean_eigenvalue = trace / 3.0
     spread = (float(eigenvalues[2]) - float(eigenvalues[0])) / mean_eigenvalue
-    if spread > _ISOTROPY_TOLERANCE:
+    if spread > _ISOTROPY_TOLERANCE or mean_ratio > _ISOTROPY_TOLERANCE:
         return GRAIN_ISOTROPY_WARNING
     return None
 

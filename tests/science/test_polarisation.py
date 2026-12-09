@@ -716,6 +716,7 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
     None
 ):
     from mufinder.science.magnetic_fields import (
+        DistributionConvergenceCheck,
         FieldHarmonicDecomposition,
         FieldTermStatistics,
         MagneticFieldDistributionMember,
@@ -807,6 +808,15 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
         histogram_centres_T=np.asarray([0.05]),
         histogram_counts=np.asarray([8.0]),
         calculation_parameters=params,
+        convergence=(
+            DistributionConvergenceCheck(
+                setting="phase_sample_count",
+                label="Phase samples",
+                converged=True,
+                metric=0.001,
+                message="Converged",
+            ),
+        ),
         terms={"applied": applied_stat},
         total_rms_T=0.05,
         applied_T=(0.0, 0.0, 0.05),
@@ -816,6 +826,7 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
     assert stored_applied_field_T(dist) == (0.0, 0.0, 0.05)
     stripped_dist = strip_applied_field(dist)
     assert stored_applied_field_T(stripped_dist) == ZERO
+    assert stripped_dist.convergence == ()
     np.testing.assert_allclose(stripped_dist.fields_T, 0.0, atol=1e-15)
     assert stripped_dist.total_rms_T == pytest.approx(0.0, abs=1e-15)
     assert np.max(stripped_dist.histogram_centres_T) == pytest.approx(0.0, abs=1e-9)

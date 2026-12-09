@@ -840,8 +840,9 @@ def strip_applied_field(result: FieldResult) -> FieldResult:
     """Return ``result`` with any legacy stored applied field removed, leaving internal fields only.
 
     For a :class:`MagneticFieldDistributionResult`, recomputes the histogram,
-    total RMS, and per-member mean/RMS statistics so every derived field stays
-    consistent with the stripped internal samples.
+    total RMS, and per-member mean/RMS statistics and clears stale convergence
+    checks so every derived field stays consistent with the stripped internal
+    samples.
     """
 
     if isinstance(result, MagneticFieldResult):
@@ -888,6 +889,7 @@ def strip_applied_field(result: FieldResult) -> FieldResult:
         fields_T=stripped_fields,
         histogram_centres_T=centres,
         histogram_counts=counts,
+        convergence=(),
         terms=stripped_terms,
         total_rms_T=None if result.total_rms_T is None else total_rms_T,
         applied_T=(0.0, 0.0, 0.0),

@@ -35,30 +35,38 @@ Compatibility ledger
        ``include_nuclear_fields``, and one mutually exclusive
        ``dynamics_model`` (``"none"``, ``"phenomenological"``, or
        ``"strong_collision"``). ``from_json_with_warnings`` accepts optional
-       ``lattice_vectors`` (threaded from the active host structure by
-       ``services.polarisation_simulations`` and ``PolarisationWidget``) and
-       maps legacy keys on load: ``crystal_along_z_uvw`` →
-       ``crystal_along_beam_uvw``, ``crystal_along_x_uvw`` →
-       ``crystal_along_spin_uvw``, non-default ZF ``polarisation_direction`` →
-       ``crystal_along_beam_uvw`` (solved in fractional ``[uvw]`` using
-       ``lattice_vectors`` when supplied, or with a cubic-cell fallback and
-       load warning when unavailable), ``added_applied_field_T`` →
-       ``applied_field_mT = |B| × 10³`` (cleared with a load warning in ZF;
-       warns in single-crystal LF/TF whenever the stored crystal-Cartesian
-       vector does not align with the actual beam axis ``[uvw] @ lattice``),
-       and ``sigma_from_nuclear_widths`` → ``include_nuclear_fields``
-       (clearing the stale ignored ``sigma_per_us`` on legacy payloads without
-       ``dynamics_model``). A non-default ZF ``detector_direction`` not
-       parallel to the spin records a load warning. Missing ``dynamics_model``
-       checks legacy eligibility (including legacy ZF detector parallelism) so
-       inactive collision rates stay cleared with a load warning; active
-       ``collision_rate_per_us > 0`` infers ``"strong_collision"`` (clearing
-       legacy ``sigma_per_us`` / ``lambda_z_per_us`` with a load warning when
-       both were set), and otherwise infers ``"phenomenological"`` or
-       ``"none"``. Stored records always wrote ``polycrystalline`` explicitly;
-       partial payloads omitting ``polycrystalline`` take ``False`` when any
-       legacy-only key is present and the current default (``True``)
-       otherwise. Journal entries format both current and legacy stored keys.
+       ``lattice_vectors`` (resolved from the simulation's source host via
+       ``source_host_lattice_vectors`` in
+       ``services.polarisation_simulations`` and ``PolarisationWidget``,
+       falling back to ``None`` when sources span multiple hosts or a
+       multi-host source's host cannot be identified) and optional
+       ``fallback_applied_field_T`` (from ``data["result"]["applied_field_T"]``
+       on legacy LF/TF records whose settings omit ``applied_field_mT`` and
+       carry no non-zero ``added_applied_field_T``). It maps legacy keys on
+       load: ``crystal_along_z_uvw`` → ``crystal_along_beam_uvw``,
+       ``crystal_along_x_uvw`` → ``crystal_along_spin_uvw``, non-default ZF
+       ``polarisation_direction`` → ``crystal_along_beam_uvw`` (solved in
+       fractional ``[uvw]`` using ``lattice_vectors`` when supplied, or with a
+       cubic-cell fallback and load warning when unavailable),
+       ``added_applied_field_T`` or ``fallback_applied_field_T`` →
+       ``applied_field_mT = |B| × 10³`` (clearing unused
+       ``added_applied_field_T`` with a load warning in ZF; warning in
+       single-crystal LF/TF whenever ``lattice_vectors`` is unavailable or the
+       stored crystal-Cartesian vector does not align with the actual beam axis
+       ``[uvw] @ lattice``), and ``sigma_from_nuclear_widths`` →
+       ``include_nuclear_fields`` (clearing the stale ignored ``sigma_per_us``
+       on legacy payloads without ``dynamics_model``). A non-default ZF
+       ``detector_direction`` not parallel to the spin records a load warning.
+       Missing ``dynamics_model`` checks legacy eligibility (including legacy
+       ZF detector parallelism) so inactive collision rates stay cleared with a
+       load warning; active ``collision_rate_per_us > 0`` infers
+       ``"strong_collision"`` (clearing legacy ``sigma_per_us`` /
+       ``lambda_z_per_us`` with a load warning when both were set), and
+       otherwise infers ``"phenomenological"`` or ``"none"``. Stored records
+       always wrote ``polycrystalline`` explicitly; partial payloads omitting
+       ``polycrystalline`` take ``False`` when any legacy-only key is present
+       and the current default (``True``) otherwise. Journal entries format
+       both current and legacy stored keys.
      - Read-side compatibility mapping. Keep while projects saved with legacy
        ``PolarisationSettings`` or ``polarisation_simulated`` provenance
        records may be opened.

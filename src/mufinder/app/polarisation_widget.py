@@ -11,7 +11,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
 from matplotlib.text import Text
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, Signal
+from PySide6.QtCore import QEvent, QLocale, Qt, Signal
 from PySide6.QtGui import QDoubleValidator, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
-from mufinder.app.decimal_input import DecimalLineEdit, VectorInput
+from mufinder.app.decimal_input import VectorInput
 from mufinder.app.export_dialogs import (
     DATA_TEXT_FORMATS,
     ask_save_path,
@@ -88,11 +88,12 @@ from mufinder.services.polarisation_simulations import (
     removed_sources,
     run_prepared_polarisation_simulation,
     simulation_source_job_ids,
+    source_host_lattice_vectors,
     sources_applied_field_summary,
     stale_sources,
     store_polarisation_simulation,
 )
-from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.services.project_document import ProjectDocument
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableColumn,
@@ -339,21 +340,6 @@ class PolarisationWidget(QWidget):
         self._restoring = True
         load_warnings: tuple[str, ...] = ()
         try:
-            raw_settings = state.get("settings")
-            host = None if self._document is None else active_host_structure(self._document)
-            lattice = None if host is None else host.lattice_vectors
-            try:
-                if isinstance(raw_settings, Mapping):
-                    settings, load_warnings = PolarisationSettings.from_json_with_warnings(
-                        raw_settings, lattice_vectors=lattice
-                    )
-                else:
-                    settings = PolarisationSettings()
-            except PolarisationError:
-                settings = PolarisationSettings()
-            self._show_settings(settings)
-            self._last_valid_settings = settings
-            self._title_edit.setText(str(state.get("title") or ""))
             raw_sources = state.get("sources")
             if isinstance(raw_sources, list):
                 sources = []
@@ -368,6 +354,24 @@ class PolarisationWidget(QWidget):
                     SimulationSource(source.owner, source.record_id, source.title)
                     for source in self._sources[:1]
                 ]
+            raw_settings = state.get("settings")
+            lattice = (
+                None
+                if self._document is None
+                else source_host_lattice_vectors(self._document, sources)
+            )
+            try:
+                if isinstance(raw_settings, Mapping):
+                    settings, load_warnings = PolarisationSettings.from_json_with_warnings(
+                        raw_settings, lattice_vectors=lattice
+                    )
+                else:
+                    settings = PolarisationSettings()
+            except PolarisationError:
+                settings = PolarisationSettings()
+            self._show_settings(settings)
+            self._last_valid_settings = settings
+            self._title_edit.setText(str(state.get("title") or ""))
             self._fill_sources(sources)
             selected = state.get("selected_simulation")
             self._simulations_table.clearSelection()
@@ -453,12 +457,9 @@ class PolarisationWidget(QWidget):
         if not text:
             return 0.0
         try:
-            value = float(text)
+            return float(text)
         except ValueError as exc:
             raise ValueError("applied field must be a decimal number of mT") from exc
-        if not np.isfinite(value) or value < 0.0:
-            raise ValueError("applied field must be finite and >= 0 mT")
-        return value
 
     # --- Layout -------------------------------------------------------------------
 
@@ -474,13 +475,12 @@ class PolarisationWidget(QWidget):
             "Zero field: spin along the beam (lab z). Longitudinal: applied field and spin "
             "along the beam. Transverse: applied field along the beam, spin along lab x."
         )
-        self._applied_field = DecimalLineEdit(
-            self,
-            minimum=0.0,
-            maximum=1_000_000.0,
-            decimals=8,
-            restore_value=lambda: 0.0,
-        )
+        self._applied_field = QLineEdit(self)
+        applied_validator = QDoubleValidator(self._applied_field)
+        applied_validator.setBottom(0.0)
+        applied_validator.setNotation(QDoubleValidator.Notation.ScientificNotation)
+        applied_validator.setLocale(QLocale.c())
+        self._applied_field.setValidator(applied_validator)
         self._applied_field.setMaximumWidth(110)
         self._applied_field.setAccessibleName("Applied field (mT)")
         self._applied_field.setToolTip("Applied magnetic field along the beam (lab z) in mT.")
@@ -1019,7 +1019,7 @@ class PolarisationWidget(QWidget):
         previous = [widget.blockSignals(True) for widget in widgets]
         try:
             self._geometry.setCurrentIndex(self._geometry.findData(settings.geometry))
-            self._applied_field.setValue(settings.applied_field_mT)
+            self._applied_field.setText(_applied_field_text(settings.applied_field_mT))
             self._sample.setCurrentIndex(self._sample.findData(settings.polycrystalline))
             self._along_beam.set_value(settings.crystal_along_beam_uvw)
             self._along_spin.set_value(settings.crystal_along_spin_uvw)
@@ -1414,6 +1414,10 @@ def _optional_positive(edit: QLineEdit, name: str) -> float | None:
 
 def _optional_text(value: float | None) -> str:
     return "" if value is None else f"{value:g}"
+
+
+def _applied_field_text(value: float) -> str:
+    return "0" if value == 0.0 else f"{float(value):.15g}"
 
 
 def _unique_column_labels(labels: Sequence[str]) -> list[str]:

@@ -589,18 +589,70 @@ def _polarisation_simulated_record(record: PolarisationSimulationRecord) -> Prov
     )
 
 
-def _document_lattice_vectors(document: ProjectDocument) -> list[list[float]] | None:
-    host = active_host_structure(document)
-    return None if host is None else host.lattice_vectors
+def source_host_lattice_vectors(
+    document: ProjectDocument,
+    sources: Sequence[SimulationSource],
+) -> list[list[float]] | None:
+    """Return the lattice vectors of the single host structure ``sources`` belong to, or ``None``.
+
+    Resolves each source through its canonical magnetic-field row owner to the
+    row's ``host_structure_id``. When every source identifies the same host in
+    ``document.structures``, returns that host's lattice vectors. When any
+    source's host is unknown (for example an unmigrated legacy page/workspace
+    owner or a removed row), returns the sole host's lattice vectors only if
+    ``document`` has a single host structure; otherwise returns ``None`` so
+    legacy settings migration warns rather than assuming the active host's cell.
+    """
+
+    row_host_ids: set[UUID] = set()
+    has_unknown = False
+    for source in sources:
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if row is not None and row.host_structure_id is not None:
+                row_host_ids.add(row.host_structure_id)
+                continue
+        has_unknown = True
+
+    if len(row_host_ids) > 1:
+        return None
+    if sources and not has_unknown and len(row_host_ids) == 1:
+        host = document.structures.get(next(iter(row_host_ids)))
+        return host.lattice_vectors if host is not None and host.lattice_vectors else None
+
+    from mufinder.services import supercell_assets
+
+    candidate_host_ids: set[UUID] = set()
+    if (
+        document.project.host_structure_id is not None
+        and document.project.host_structure_id in document.structures
+    ):
+        candidate_host_ids.add(document.project.host_structure_id)
+    for row in document.magnetic_field_rows.values():
+        if row.host_structure_id is not None and row.host_structure_id in document.structures:
+            candidate_host_ids.add(row.host_structure_id)
+    for structure in document.structures.values():
+        if (
+            structure.origin in ("imported", "pristine_relaxation")
+            and supercell_assets.supercell_asset(structure) is None
+        ):
+            candidate_host_ids.add(structure.id)
+    if len(candidate_host_ids) == 1:
+        sole_id = next(iter(candidate_host_ids))
+        if not row_host_ids or row_host_ids == {sole_id}:
+            host = document.structures[sole_id]
+            return host.lattice_vectors if host.lattice_vectors else None
+    return None
 
 
 def polarisation_simulations(document: ProjectDocument) -> list[PolarisationSimulationRecord]:
     """Return the stored simulations, oldest first; malformed records are skipped."""
 
-    lattice = _document_lattice_vectors(document)
     records = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
-        record = _simulation_from_result(result, lattice_vectors=lattice)
+        record = _simulation_from_result(document, result)
         if record is not None:
             records.append(record)
     return records
@@ -612,9 +664,7 @@ def polarisation_simulation(
     """Return the stored simulation ``simulation_id``, or ``None``."""
 
     result = _simulation_result(document, simulation_id)
-    if result is None:
-        return None
-    return _simulation_from_result(result, lattice_vectors=_document_lattice_vectors(document))
+    return None if result is None else _simulation_from_result(document, result)
 
 
 def remove_polarisation_simulation(document: ProjectDocument, simulation_id: str) -> None:
@@ -631,10 +681,9 @@ def polarisation_simulation_summaries(document: ProjectDocument) -> list[Simulat
     Malformed records are skipped, as by :func:`polarisation_simulations`.
     """
 
-    lattice = _document_lattice_vectors(document)
     summaries = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
-        decoded = _simulation_header(result, lattice_vectors=lattice)
+        decoded = _simulation_header(document, result)
         if decoded is not None:
             summaries.append(decoded[0])
     return summaries
@@ -931,9 +980,8 @@ def _simulation_result(document: ProjectDocument, simulation_id: str) -> Result 
 
 
 def _simulation_header(
+    document: ProjectDocument,
     result: Result,
-    *,
-    lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
 ) -> tuple[SimulationSummary, Mapping[str, Any], tuple[str, ...]] | None:
     """The summary of a simulation record, its data and any legacy load warnings."""
 
@@ -944,13 +992,17 @@ def _simulation_header(
     if not owner.startswith(SIMULATION_OWNER_PREFIX):
         return None
     try:
-        settings, load_warnings = PolarisationSettings.from_json_with_warnings(
-            data["settings"], lattice_vectors=lattice_vectors
-        )
-        sources = tuple(SimulationSource.from_json(item) for item in data["sources"])
+        raw_result = data["result"]
         # A record whose traces are missing is malformed for both readers.
-        if not isinstance(data["result"], Mapping):
+        if not isinstance(raw_result, Mapping):
             return None
+        sources = tuple(SimulationSource.from_json(item) for item in data["sources"])
+        lattice_vectors = source_host_lattice_vectors(document, sources)
+        settings, load_warnings = PolarisationSettings.from_json_with_warnings(
+            data["settings"],
+            lattice_vectors=lattice_vectors,
+            fallback_applied_field_T=raw_result.get("applied_field_T"),
+        )
     except (KeyError, TypeError, ValueError, PolarisationError):
         return None
     summary = SimulationSummary(
@@ -965,11 +1017,10 @@ def _simulation_header(
 
 
 def _simulation_from_result(
+    document: ProjectDocument,
     result: Result,
-    *,
-    lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
 ) -> PolarisationSimulationRecord | None:
-    decoded = _simulation_header(result, lattice_vectors=lattice_vectors)
+    decoded = _simulation_header(document, result)
     if decoded is None:
         return None
     summary, data, load_warnings = decoded
