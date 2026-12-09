@@ -98,9 +98,10 @@ Settings
      - ``Polycrystal`` (default) or ``Single crystal``. In zero field the
        polycrystal average is exact. In an applied field the field's direction
        in the crystal is averaged adaptively over a Fibonacci sphere
-       (300 → 600 → 1200 → 2400 → 4800 orientations until consecutive traces
-       agree within ``2e-3``), and the rotation of the instrument about the
-       field is averaged exactly.
+       (300 → 600 → 1200 → 2400 → 4800 orientations until consecutive weighted
+       and per-site traces agree within ``2e-3``, warning if the
+       4800-orientation limit is reached without converging), and the rotation
+       of the instrument about the field is averaged exactly.
    * - ``[uvw] along beam`` / ``[uvw] along spin``
      - Orientation of a single crystal relative to the laboratory frame:
        ``[uvw] along beam`` places that lattice direction along laboratory
@@ -130,11 +131,13 @@ Settings
    * - ``End time``
      - The end of the time window, from zero, in μs. The number of time points
        is chosen automatically from the largest internal, applied, and nuclear
-       dipolar field (between 2001 and 65 536 points, oversampling the largest
-       precession frequency by 2.5×); a warning is shown only when the largest
-       field still exceeds the grid's Nyquist frequency at the 65 536-point
-       limit. Spectra subtract the baseline of the last 10 % of the trace and
-       zero-pad by ×4 without apodisation.
+       dipolar field (oversampling the largest precession frequency by 2.5×)
+       and from the active relaxation or strong-collision rate (at least 10
+       steps per decay or collision time), between 2001 and 65 536 points.
+       Warnings are shown only when the 65 536-point limit leaves the largest
+       field above Nyquist or fast relaxation under-resolved. Spectra subtract
+       the baseline of the last 10 % of the trace and zero-pad by ×4 without
+       apodisation.
 
 Dynamics
 --------

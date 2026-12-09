@@ -1433,3 +1433,12 @@ def test_summarize_row_field_result_formats_commensurate_groups_distributions_an
     assert dist.text == "0.3140 (0.120–0.482) ⚠"
     assert dist.warnings
     assert "unrelaxed" in dist.tooltip.lower()
+
+    # row_site_text matches Magnetic Fields convention for missing manual position.
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.magnetic_field_rows import row_site_text
+
+    row_no_pos = MagneticFieldRow(
+        label="Empty", stopping_site_id=None, manual_fractional_position=None
+    )
+    assert row_site_text(doc, row_no_pos) == "Manual unavailable"

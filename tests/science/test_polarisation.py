@@ -1127,3 +1127,68 @@ def test_grouped_result_with_conflicting_or_nonzero_member_applied_fields_is_ref
         calculate_polarisation([hidden_member_applied], times, applied_field=(0.0, 0.0, 0.05))
     with pytest.raises(PolarisationError, match="already include an applied field"):
         expand_grouped_field_results([hidden_member_applied], applied_field=(0.0, 0.0, 0.05))
+
+
+def test_time_chunked_trace_evaluation_is_exact_and_low_memory_at_65536_points(
+    monkeypatch,
+) -> None:
+    import tracemalloc
+
+    from mufinder.domain.constants import MUON_GAMMA_RAD_US_T
+    from mufinder.science import polarisation as pol_mod
+    from mufinder.science.polarisation import _polarisation
+
+    field_t = 0.25
+    sigma = 0.4
+    lambda_z = 0.15
+    times = np.linspace(0.0, 10.0, 65_536)
+    site = _field((0.0, 0.0, field_t))
+
+    tracemalloc.start()
+    try:
+        result = _polarisation(
+            [site],
+            times,
+            polycrystalline=True,
+            lambda_z=lambda_z,
+            sigma_nuclear=sigma,
+        )
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+
+    expected = (1.0 / 3.0) * np.exp(-lambda_z * times) + (2.0 / 3.0) * np.exp(
+        -0.5 * (sigma * times) ** 2
+    ) * np.cos(MUON_GAMMA_RAD_US_T * field_t * times)
+    np.testing.assert_allclose(result.polarisation, expected, atol=1e-10)
+    # Time-chunked evaluation avoids allocating a full (65536, 512) complex table (512 MiB).
+    assert peak_bytes < 120 * 1024 * 1024
+
+    # Verify exact (< 1e-14) numerical equivalence between chunked and unchunked time evaluation.
+    short_times = np.linspace(0.0, 4.0, 3000)
+    chunked = _polarisation(
+        [site], short_times, polycrystalline=True, lambda_z=lambda_z, sigma_nuclear=sigma
+    )
+    monkeypatch.setattr(pol_mod, "_TIME_CHUNK", 5000)
+    unchunked = _polarisation(
+        [site], short_times, polycrystalline=True, lambda_z=lambda_z, sigma_nuclear=sigma
+    )
+    np.testing.assert_allclose(chunked.polarisation, unchunked.polarisation, atol=1e-14, rtol=0.0)
+
+
+def test_single_site_static_run_cancels_promptly_during_trace_evaluation() -> None:
+    from mufinder.science.polarisation import PolarisationCancelledError, _polarisation
+
+    times = np.linspace(0.0, 10.0, 65_536)
+    site = _field((0.0, 0.0, 0.25))
+    calls = 0
+
+    def stop_mid_trace() -> bool:
+        nonlocal calls
+        calls += 1
+        # Allow entry, site-build, and histogram entry checks, then trip inside time-chunk loops.
+        return calls >= 6
+
+    with pytest.raises(PolarisationCancelledError):
+        _polarisation([site], times, polycrystalline=True, should_stop=stop_mid_trace)
+    assert calls == 6

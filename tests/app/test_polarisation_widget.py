@@ -809,17 +809,6 @@ def test_unnamed_simulations_take_the_first_unused_number(page, document) -> Non
     assert titles == ["Simulation 1", "Simulation 2", "Simulation 3"]
 
 
-def test_export_columns_stay_distinct_when_labels_collide() -> None:
-    from mufinder.services.polarisation_simulations import _unique_column_labels
-
-    assert _unique_column_labels(["site 1", "site-1", "?", "site_1"]) == [
-        "site_1",
-        "site_1_2",
-        "site3",
-        "site_1_3",
-    ]
-
-
 def _count_decodes(monkeypatch) -> list[bool]:
     """Record each simulation whose traces are decoded."""
 
@@ -902,9 +891,11 @@ def test_a_changed_record_or_theme_is_decoded_and_drawn_again(page, document, mo
 def test_cancel_leaves_the_project_alone_while_the_worker_runs(page, document, monkeypatch) -> None:
     before = dict(document.results)
     started: list = []
+    captured_kwargs: dict[str, object] = {}
 
-    def _cancelled(_parent, op, **_kwargs):
+    def _cancelled(_parent, op, **kwargs):
         started.append(op)
+        captured_kwargs.update(kwargs)
         raise BlockingCallCancelled("cancelled")
 
     monkeypatch.setattr(module, "run_blocking_call", _cancelled)
@@ -912,6 +903,20 @@ def test_cancel_leaves_the_project_alone_while_the_worker_runs(page, document, m
 
     assert _note(page, "Simulation cancelled.")
     assert document.results == before
+    # Cancel callback confirms via confirm_destructive with DONT_CANCEL_TEXT as reject label.
+    confirm_cancel = captured_kwargs.get("confirm_cancel")
+    assert callable(confirm_cancel)
+    seen_confirms: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *args, **kwargs: seen_confirms.append({"args": args, "kwargs": kwargs}) or False,
+    )
+    assert confirm_cancel(page) is False
+    assert seen_confirms[-1]["kwargs"].get("reject_label") == workflow_table_utils.DONT_CANCEL_TEXT
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    assert confirm_cancel(page) is True
+
     # The abandoned worker carries on with the project gone from under it.
     (worker,) = started
     document.results.clear()

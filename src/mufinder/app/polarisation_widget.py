@@ -885,6 +885,7 @@ class PolarisationWidget(QWidget):
                 description="Simulating the muon polarisation…",
                 cancellable=True,
                 cancel_event=cancel_event,
+                confirm_cancel=self._confirm_cancel_simulation,
             )
         except (BlockingCallCancelled, PolarisationCancelledError):
             self._status.setText("Simulation cancelled.")
@@ -900,6 +901,16 @@ class PolarisationWidget(QWidget):
         # The form first, so the save that follows carries it.
         self._emit_form_state()
         self.simulations_changed.emit()
+
+    def _confirm_cancel_simulation(self, parent: QWidget) -> bool:
+        return workflow_table_utils.confirm_destructive(
+            parent,
+            "Cancel polarisation simulation",
+            "Cancel the running polarisation simulation?",
+            detail="The simulation will stop without saving a result.",
+            accept_label="Cancel simulation",
+            reject_label=workflow_table_utils.DONT_CANCEL_TEXT,
+        )
 
     def _unused_title(self) -> str:
         """``Simulation N`` with the smallest N no simulation is called."""

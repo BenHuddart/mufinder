@@ -80,6 +80,7 @@ from mufinder.services.magnetic_field_rows import (
     row_has_custom_parameters,
     row_has_relaxed_structure,
     row_muon_site_option,
+    row_site_text,
     store_row_dipolar_tensor_result,
     store_row_field_result,
     store_row_nuclear_relaxation_result,
@@ -134,11 +135,12 @@ def _site_display(document: ProjectDocument, row: MagneticFieldRow) -> tuple[str
 
     pos = row_fractional_position(document, row)
     pos_text = _format_fractional_coords(pos) if pos is not None else "unavailable"
+    display = row_site_text(document, row)
     if row.stopping_site_id is not None:
         site = document.stopping_sites.get(row.stopping_site_id)
         if site is None:
             return (
-                "Missing site",
+                display,
                 "The selected stopping site is no longer in the project.",
                 True,
             )
@@ -149,10 +151,9 @@ def _site_display(document: ProjectDocument, row: MagneticFieldRow) -> tuple[str
             lines.append(UNRELAXED_SITE_NOTE)
         if site.stale_reason:
             lines.append(f"Stale: {site.stale_reason}")
-        display = f"{name} (UEP)" if is_uep and "uep" not in name.casefold() else name
         return display, "\n".join(lines), bool(site.stale_reason)
     return (
-        f"Manual {pos_text}",
+        display,
         f"Manual host-cell fractional coordinates: {pos_text}",
         False,
     )

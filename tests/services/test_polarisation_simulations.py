@@ -2092,14 +2092,15 @@ def test_recommended_initial_time_limit_us_on_oscillatory_and_non_oscillatory_tr
 
     # 3. TF 100 mT (~13.55 MHz -> ~1.48 μs) vs TF 10 mT (~1.355 MHz -> 14.8 μs >= 8 μs -> None).
     zero_field_site = _field(ZERO)
+    tf100_settings = PolarisationSettings(
+        geometry="transverse",
+        applied_field_mT=100.0,
+        polycrystalline=False,
+        include_nuclear_fields=False,
+        end_time_us=10.0,
+    )
     tf100_sim = simulate_polarisation(
-        PolarisationSettings(
-            geometry="transverse",
-            applied_field_mT=100.0,
-            polycrystalline=False,
-            include_nuclear_fields=False,
-            end_time_us=10.0,
-        ),
+        tf100_settings,
         [zero_field_site],
         lattice_vectors=cubic,
     )
@@ -2114,7 +2115,8 @@ def test_recommended_initial_time_limit_us_on_oscillatory_and_non_oscillatory_tr
         [zero_field_site],
         lattice_vectors=cubic,
     )
-    assert recommended_initial_time_limit_us(tf100_sim) == pytest.approx(1.476, abs=0.05)
+    tf100_zoom = recommended_initial_time_limit_us(tf100_sim)
+    assert tf100_zoom == pytest.approx(1.476, abs=0.05)
     assert recommended_initial_time_limit_us(tf10_sim) is None
 
     # 4. Static Cu Kubo-Toyabe -> None.
@@ -2155,6 +2157,25 @@ def test_recommended_initial_time_limit_us_on_oscillatory_and_non_oscillatory_tr
         lattice_vectors=cubic,
     )
     assert recommended_initial_time_limit_us(flat_sim) is None
+
+    # 7. Legacy oscillatory trace replayed with short Gaussian apodisation still zooms onto ~20 periods.
+    from mufinder.science.polarisation_simulation import PolarisationSimulation
+
+    apod_payload = {
+        **tf100_sim.to_json(),
+        "static": {
+            **tf100_sim.static.to_json(),
+            "parameters": {
+                **tf100_sim.static.parameters,
+                "apodisation_sigma_us": 0.15,
+            },
+        },
+    }
+    apod_sim = PolarisationSimulation.from_json(apod_payload, tf100_settings)
+    assert apod_sim.apodisation_sigma_us == pytest.approx(0.15)
+    apod_zoom = recommended_initial_time_limit_us(apod_sim)
+    assert apod_zoom is not None
+    assert apod_zoom == pytest.approx(tf100_zoom, rel=1e-6)
 
 
 def test_polarisation_export_table_records_auto_numerics_and_legacy_replay_notes(document) -> None:
@@ -2228,3 +2249,296 @@ def test_polarisation_export_table_records_auto_numerics_and_legacy_replay_notes
     assert "subtract_baseline: False" in legacy_export.notes
     assert "padding_factor: 2" in legacy_export.notes
     assert "apodisation_sigma_us: 5.0" in legacy_export.notes
+
+
+def test_field_sources_keeps_compact_distributions_compact_without_decoding_samples(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.science import magnetic_fields as mf_mod
+    from mufinder.science.magnetic_fields import (
+        FieldHarmonicDecomposition,
+        MagneticFieldDistributionResult,
+    )
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "compact_dist.mufinder", "CompactDist")
+    host = Structure(
+        label="Host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host)
+    mag = create_magnetic_structure(
+        doc,
+        name="FM",
+        host_structure_id=host.id,
+        model=MagneticStructureModel(components=(z_moment_component("c", "Fe1", 0),)),
+    )
+
+    # 1. Compact harmonic distribution with histogram metadata.
+    row_harm = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Harmonic dist", magnetic_structure_id=mag.id
+    )
+    harmonics = FieldHarmonicDecomposition(
+        offset_T=(0.0, 0.0, 0.0),
+        continuous_cos_T=np.asarray([[0.2, 0.0, 0.0]]),
+        continuous_sin_T=np.asarray([[0.0, 0.2, 0.0]]),
+        listed_cos_T=np.zeros((0, 3)),
+        listed_sin_T=np.zeros((0, 3)),
+    )
+    harm_result = MagneticFieldDistributionResult(
+        site_label="s_harm",
+        muon_position=(0.25, 0.25, 0.25),
+        fields_T=np.tile(np.asarray([[0.2, 0.0, 0.0]]), (16, 1)),
+        histogram_centres_T=np.asarray([0.15, 0.25]),
+        histogram_counts=np.asarray([8.0, 8.0]),
+        calculation_parameters={
+            "phase_sampling": "grid",
+            "resolved_phase_sampling": "grid",
+            "phase_sampling_seed": 1,
+            "phase_sample_count": 16,
+            "phase_basis_rlu": [[0.1, 0.0, 0.0]],
+            "component_phase_coefficients": [[1.0]],
+            "listed_phase_q_rlu": [],
+        },
+        fields_T_harmonics=harmonics,
+        total_rms_T=0.2,
+    )
+    store_row_field_result(doc, row_harm.id, kind="distribution", results=[harm_result.to_json()])
+
+    # 2. Compact factorised distribution with only total_rms_T (no histogram arrays).
+    row_fac = add_manual_row(
+        doc, (0.5, 0.0, 0.0), label="Factorised dist", magnetic_structure_id=mag.id
+    )
+    fac_payload = {
+        "site_label": "s_fac",
+        "muon_position": [0.5, 0.0, 0.0],
+        "fields_T_factors": {
+            "continuous_T": [[0.1, 0.0, 0.0], [0.2, 0.0, 0.0]],
+            "listed_T": [[0.0, 0.0, 0.0]],
+        },
+        "total_rms_T": 0.1581,
+    }
+    store_row_field_result(doc, row_fac.id, kind="distribution", results=[fac_payload])
+
+    decode_calls = 0
+
+    def _forbid_decode(*args, **kwargs):
+        nonlocal decode_calls
+        decode_calls += 1
+        raise AssertionError("distribution_fields_from_json must not run during field_sources()")
+
+    monkeypatch.setattr(mf_mod, "distribution_fields_from_json", _forbid_decode)
+
+    sources = field_sources(doc)
+    by_title = {source.title: source for source in sources}
+    assert decode_calls == 0
+    assert by_title["Harmonic dist"].field_summary == "0.2000 (0.150–0.250)"
+    assert by_title["Factorised dist"].field_summary == "0.1581"
+
+
+def test_polarisation_simulations_skips_inactive_host_decoding(tmp_path: Path, monkeypatch) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services import polarisation_simulations as ps_service
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        magnetic_field_row_owner,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "skip_decode.mufinder", "SkipDecode")
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host_a)
+    mag_a = create_magnetic_structure(
+        doc,
+        name="FM A",
+        host_structure_id=host_a.id,
+        model=MagneticStructureModel(components=(z_moment_component("ca", "Fe1", 0),)),
+    )
+    row_a = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Site A",
+        host_structure_id=host_a.id,
+        magnetic_structure_id=mag_a.id,
+    )
+    store_row_field_result(
+        doc, row_a.id, kind="commensurate", results=[_field((0.0, 0.0, 0.1)).to_json()]
+    )
+    sim_a = run_polarisation_simulation(
+        doc,
+        title="Sim A",
+        settings=SETTINGS,
+        sources=[SimulationSource(magnetic_field_row_owner(row_a.id), "", "Site A")],
+    )
+    store_polarisation_simulation(doc, sim_a)
+
+    service.add_structure(doc, host_b)
+    doc.project.host_structure_id = host_b.id
+    mag_b = create_magnetic_structure(
+        doc,
+        name="FM B",
+        host_structure_id=host_b.id,
+        model=MagneticStructureModel(components=(z_moment_component("cb", "Fe1", 0),)),
+    )
+    row_b = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Site B",
+        host_structure_id=host_b.id,
+        magnetic_structure_id=mag_b.id,
+    )
+    store_row_field_result(
+        doc, row_b.id, kind="commensurate", results=[_field((0.0, 0.0, 0.2)).to_json()]
+    )
+    sim_b = run_polarisation_simulation(
+        doc,
+        title="Sim B",
+        settings=SETTINGS,
+        sources=[SimulationSource(magnetic_field_row_owner(row_b.id), "", "Site B")],
+    )
+    store_polarisation_simulation(doc, sim_b)
+
+    decoded_titles: list[str] = []
+    real_from_json = ps_service.PolarisationSimulation.from_json
+
+    def _spy(payload, settings):
+        decoded_titles.append(str(payload.get("title", "")))
+        return real_from_json(payload, settings)
+
+    monkeypatch.setattr(ps_service.PolarisationSimulation, "from_json", staticmethod(_spy))
+
+    # Active host is Host B -> only Sim B should be decoded; Sim A must be skipped before decode.
+    active_b = polarisation_simulations(doc)
+    assert [r.title for r in active_b] == ["Sim B"]
+    assert decoded_titles == ["Sim B"]
+
+    decoded_titles.clear()
+    active_a = polarisation_simulations(doc, host_structure_id=host_a.id)
+    assert [r.title for r in active_a] == ["Sim A"]
+    assert decoded_titles == ["Sim A"]
+
+
+def test_partially_identifiable_legacy_sources_stay_unscoped_across_hosts(tmp_path: Path) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        magnetic_field_row_owner,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    service = ProjectService()
+    doc = service.create_project(tmp_path / "partial_legacy.mufinder", "PartialLegacy")
+    host_a = Structure(
+        label="Host A",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    host_b = Structure(
+        label="Host B",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    service.add_structure(doc, host_a)
+    mag_a = create_magnetic_structure(
+        doc,
+        name="FM A",
+        host_structure_id=host_a.id,
+        model=MagneticStructureModel(components=(z_moment_component("ca", "Fe1", 0),)),
+    )
+    row_a = add_manual_row(
+        doc,
+        (0.5, 0.0, 0.0),
+        label="Site A",
+        host_structure_id=host_a.id,
+        magnetic_structure_id=mag_a.id,
+    )
+    store_row_field_result(
+        doc, row_a.id, kind="commensurate", results=[_field((0.0, 0.0, 0.1)).to_json()]
+    )
+
+    # Legacy record without host_structure_id mixing one known Host A row + one removed/unmigrated source.
+    sim_a = run_polarisation_simulation(
+        doc,
+        title="Mixed legacy",
+        settings=SETTINGS,
+        sources=[SimulationSource(magnetic_field_row_owner(row_a.id), "", "Site A")],
+    )
+    stored = store_polarisation_simulation(doc, sim_a)
+    stored.data.pop("host_structure_id", None)
+    stored.data["sources"] = [
+        {
+            "owner": magnetic_field_row_owner(row_a.id),
+            "record_id": "",
+            "title": "Site A",
+            "weight": 1.0,
+        },
+        {
+            "owner": "legacy-unmigrated-workspace",
+            "record_id": "",
+            "title": "Removed",
+            "weight": 1.0,
+        },
+    ]
+    service.add_structure(doc, host_b)
+
+    # Must remain unscoped (host_structure_id is None) and visible on both hosts.
+    summaries_a = polarisation_simulation_summaries(doc, host_structure_id=host_a.id)
+    summaries_b = polarisation_simulation_summaries(doc, host_structure_id=host_b.id)
+    assert [s.title for s in summaries_a] == ["Mixed legacy"]
+    assert [s.title for s in summaries_b] == ["Mixed legacy"]
+    assert summaries_a[0].host_structure_id is None
+    assert summaries_b[0].host_structure_id is None
+
+
+def test_polarisation_export_table_disambiguates_colliding_site_labels() -> None:
+    from mufinder.science.magnetic_fields import MagneticFieldResult
+    from mufinder.science.polarisation_simulation import simulate_polarisation
+    from mufinder.services.polarisation_simulations import PolarisationSimulationRecord
+
+    sites = [
+        MagneticFieldResult(label, (0.25, 0.25, 0.25), (0.0, 0.0, 0.05 * idx), ZERO, ZERO, ZERO)
+        for idx, label in enumerate(["site 1", "site-1", "?", "site_1"], start=1)
+    ]
+    settings = PolarisationSettings(end_time_us=1.0, include_nuclear_fields=False)
+    sim = simulate_polarisation(settings, sites, lattice_vectors=np.eye(3) * 4.0)
+    record = PolarisationSimulationRecord(
+        simulation_id="collide",
+        title="Colliding labels",
+        settings=settings,
+        sources=(),
+        simulation=sim,
+    )
+    exported = polarisation_export_table(record)
+    site_columns = [
+        column.name
+        for column in exported.sections[0].columns
+        if column.name.startswith("P_") and column.name != "P_average"
+    ]
+    assert site_columns == ["P_site_1", "P_site_1_2", "P_site3", "P_site_1_3"]

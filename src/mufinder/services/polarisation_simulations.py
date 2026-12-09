@@ -720,16 +720,21 @@ def polarisation_simulations(
     )
     records = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
-        record = _simulation_from_result(document, result)
-        if record is None:
+        decoded = _simulation_header(document, result)
+        if decoded is None:
             continue
+        summary, data, load_warnings = decoded
         if (
             target_host is not None
-            and record.host_structure_id is not None
-            and record.host_structure_id != target_host
+            and summary.host_structure_id is not None
+            and summary.host_structure_id != target_host
         ):
             continue
-        records.append(record)
+        record = _simulation_from_decoded(
+            summary, data, load_warnings, created_at=result.created_at
+        )
+        if record is not None:
+            records.append(record)
     return records
 
 
@@ -905,7 +910,12 @@ def recommended_initial_time_limit_us(
     if float(np.max(shown) - np.min(shown)) < _INITIAL_ZOOM_MIN_SPAN:
         return None
 
-    if sim.subtract_baseline and sim.padding_factor >= 2:
+    if (
+        sim.subtract_baseline
+        and sim.padding_factor >= 2
+        and sim.apodisation_sigma_us is None
+        and sim.apodisation_lambda_us is None
+    ):
         spectrum = sim.spectrum
     else:
         spectrum = calculate_spectrum(
@@ -1452,14 +1462,13 @@ def _simulation_header(
     return summary, data, load_warnings
 
 
-def _simulation_from_result(
-    document: ProjectDocument,
-    result: Result,
+def _simulation_from_decoded(
+    summary: SimulationSummary,
+    data: Mapping[str, Any],
+    load_warnings: tuple[str, ...],
+    *,
+    created_at: datetime | None,
 ) -> PolarisationSimulationRecord | None:
-    decoded = _simulation_header(document, result)
-    if decoded is None:
-        return None
-    summary, data, load_warnings = decoded
     try:
         simulation = PolarisationSimulation.from_json(
             {**data, "static": data["result"]}, summary.settings
@@ -1478,25 +1487,40 @@ def _simulation_from_result(
         sources=summary.sources,
         simulation=simulation,
         site_source=summary.site_source,
-        created_at=result.created_at,
+        created_at=created_at,
         host_structure_id=summary.host_structure_id,
     )
+
+
+def _simulation_from_result(
+    document: ProjectDocument,
+    result: Result,
+) -> PolarisationSimulationRecord | None:
+    decoded = _simulation_header(document, result)
+    if decoded is None:
+        return None
+    summary, data, load_warnings = decoded
+    return _simulation_from_decoded(summary, data, load_warnings, created_at=result.created_at)
 
 
 def _inferred_host_structure_id_from_sources(
     document: ProjectDocument,
     sources: Sequence[SimulationSource],
 ) -> UUID | None:
-    """Infer a single host structure UUID from the ``MagneticFieldRow`` records referenced by ``sources``."""
+    """Infer a single host structure UUID when every source maps to a row on that host."""
 
+    if not sources:
+        return None
     host_ids: set[UUID] = set()
     for source in sources:
         resolved_owner = canonical_magnetic_field_owner(document, source.owner)
-        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
-            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
-            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
-            if row is not None and row.host_structure_id is not None:
-                host_ids.add(row.host_structure_id)
+        if not resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            return None
+        row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+        row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+        if row is None or row.host_structure_id is None:
+            return None
+        host_ids.add(row.host_structure_id)
     return next(iter(host_ids)) if len(host_ids) == 1 else None
 
 

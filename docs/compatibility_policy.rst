@@ -42,15 +42,17 @@ Compatibility ledger
        without errors or warnings when loading older projects or form states.
        ``PolarisationSimulation.from_json`` prefers resolved parameters in
        ``static.parameters`` and falls back to legacy ``payload["settings"]``
-       (defaulting omitted legacy ``padding_factor`` to ``1``) so historical
-       stored simulations with custom apodisation, baseline subtraction,
-       zero-padding, time-grid count, sphere points, or dynamics method reload
-       and reconstruct their stored spectra identically. New
+       (defaulting omitted ``padding_factor`` to ``1`` and validating
+       ``1 <= padding_factor <= MAX_PADDING_FACTOR`` before computing spectra)
+       so historical stored simulations with custom apodisation, baseline
+       subtraction, zero-padding, time-grid count, sphere points, or dynamics
+       method reload and reconstruct their stored spectra identically. New
        ``muon_polarisation`` ``Result.data`` records also carry an additive
        optional ``host_structure_id`` string (keeping schema version 11);
        listings filter to the active host using ``data["host_structure_id"]``
-       first, inferring from referenced ``MagneticFieldRow`` records next, and keeping
-       unscoped legacy records visible when no host can be inferred.
+       first, inferring from referenced ``MagneticFieldRow`` records next only
+       when every source maps to a row on one host, and keeping unscoped or
+       partially identifiable legacy records visible across hosts.
      - Read-side replay and additive optional metadata. Keep while stored
        projects written before automatic numerics or host-scoped simulations
        may be opened.

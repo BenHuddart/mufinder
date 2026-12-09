@@ -31,11 +31,13 @@ from mufinder.science.polarisation import (
 )
 from mufinder.science.polarisation_simulation import (
     ADAPTIVE_SPHERE_POINTS_STEPS,
+    ADAPTIVE_SPHERE_POINTS_TOLERANCE,
     DEFAULT_DYNAMICS_METHOD,
     DEFAULT_PADDING_FACTOR,
     DEFAULT_SUBTRACT_BASELINE,
     DEFAULT_TIME_POINTS,
     GRAIN_ISOTROPY_WARNING,
+    MAX_PADDING_FACTOR,
     MAX_TIME_POINTS,
     PolarisationSettings,
     PolarisationSimulation,
@@ -1061,6 +1063,208 @@ def test_automatic_time_points_scales_with_field_and_warns_only_above_max_time_p
     assert "MHz" in aliased.warnings[0]
     assert str(MAX_TIME_POINTS) in aliased.warnings[0]
 
+    # 5. Missing or mismatched nuclear_width_tensors when include_nuclear_fields=True (ZF/LF)
+    #    raises PolarisationError rather than silently dropping the nuclear bound.
+    with pytest.raises(PolarisationError, match="nuclear_width_tensors"):
+        automatic_time_points(
+            [_field(ZERO)],
+            10.0,
+            geometry="zero_field",
+            include_nuclear_fields=True,
+            nuclear_width_tensors=None,
+        )
+    with pytest.raises(PolarisationError, match="nuclear_width_tensors"):
+        automatic_time_points(
+            [_field(ZERO), _field(ZERO)],
+            10.0,
+            geometry="longitudinal",
+            include_nuclear_fields=True,
+            nuclear_width_tensors=[huge_tensor],
+        )
+    # TF secular nuclear damping does not require nuclear_width_tensors for the time-grid bound.
+    assert (
+        automatic_time_points(
+            [_field(ZERO)],
+            10.0,
+            applied_field_T=0.01,
+            geometry="transverse",
+            include_nuclear_fields=True,
+            nuclear_width_tensors=None,
+        )
+        == DEFAULT_TIME_POINTS
+    )
+
+
+def test_automatic_time_points_resolves_fast_relaxation_and_warns_at_cap() -> None:
+    low_field = _field((0.0, 0.0, 0.01))  # 10 mT -> 1.355 MHz, well under DEFAULT_TIME_POINTS
+
+    # 1. Fast strong-collision rate (nu = 50 us^-1 over 10 us) -> 10 steps/collision = 5001 points.
+    assert (
+        automatic_time_points(
+            [low_field],
+            10.0,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=50.0,
+        )
+        == 5001
+    )
+    sim_fast_sc = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=50.0,
+            end_time_us=10.0,
+        ),
+        [low_field],
+        lattice_vectors=CUBIC,
+    )
+    assert sim_fast_sc.time_points == 5001
+    assert not any("collision rate" in w for w in sim_fast_sc.warnings)
+
+    # 2. Very fast strong-collision rate (nu = 1000 us^-1 over 10 us) caps at MAX_TIME_POINTS
+    #    and emits a rate-resolution warning (use short end_time_us=10 for direct helper, and
+    #    simulate with nu=1000 over 10 us verifying the warning and grid cap).
+    assert (
+        automatic_time_points(
+            [low_field],
+            10.0,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=1000.0,
+        )
+        == MAX_TIME_POINTS
+    )
+    # Fast phenomenological lambda_z and sigma scale the grid and warn when capped.
+    assert (
+        automatic_time_points(
+            [low_field],
+            10.0,
+            dynamics_model="phenomenological",
+            lambda_z_per_us=500.0,
+        )
+        == 50_001
+    )
+    assert (
+        automatic_time_points(
+            [low_field],
+            10.0,
+            dynamics_model="phenomenological",
+            sigma_per_us=500.0,
+        )
+        == 50_001
+    )
+    sim_capped_phenom = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="phenomenological",
+            lambda_z_per_us=1000.0,
+            end_time_us=10.0,
+        ),
+        [low_field],
+        lattice_vectors=CUBIC,
+    )
+    assert sim_capped_phenom.time_points == MAX_TIME_POINTS
+    assert any("relaxation rate" in w.lower() for w in sim_capped_phenom.warnings)
+
+    # Verify strong-collision rate warning at the cap (short end_time=100 with nu=100 -> 100001 > 65536
+    # or fast exact recursion via small monkeypatched MAX_TIME_POINTS check + unpatched nu=1000).
+    sim_fast_sc_short = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=1000.0,
+            end_time_us=0.5,
+        ),
+        [low_field],
+        lattice_vectors=CUBIC,
+    )
+    # 10 * 1000 * 0.5 + 1 = 5001 points -> well resolved (nu * dt = 0.1), no rate warning.
+    assert sim_fast_sc_short.time_points == 5001
+    assert not any("collision rate" in w.lower() for w in sim_fast_sc_short.warnings)
+
+
+def test_automatic_time_points_strong_collision_warns_when_capped(monkeypatch) -> None:
+    from mufinder.science import polarisation_simulation as ps_mod
+
+    low_field = _field((0.0, 0.0, 0.01))
+    # Cap at 4096 in test so the exact recursion stays fast while exercising the real cap path.
+    monkeypatch.setattr(ps_mod, "MAX_TIME_POINTS", 4096)
+    sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=1000.0,
+            end_time_us=1.0,
+        ),
+        [low_field],
+        lattice_vectors=CUBIC,
+    )
+    assert sim.time_points == 4096
+    assert any("strong-collision rate" in w.lower() for w in sim.warnings)
+
+
+def test_automatic_time_points_expands_grouped_distribution_members() -> None:
+    from mufinder.science.magnetic_fields import (
+        MagneticFieldDistributionResult,
+        group_incommensurate_field_distributions,
+    )
+
+    # Representative cancels +1.5 T applied field (internal = -1.5 T -> |B_tot| = 0),
+    # while symmetry-equivalent member adds to it (internal = +1.5 T -> |B_tot| = 3.0 T).
+    d_cancel = MagneticFieldDistributionResult(
+        "d_cancel",
+        (0.1, 0.0, 0.0),
+        np.tile(np.asarray([[0.0, 0.0, -1.5]]), (8, 1)),
+        np.asarray([1.5]),
+        np.asarray([8.0]),
+    )
+    d_add = MagneticFieldDistributionResult(
+        "d_add",
+        (0.2, 0.0, 0.0),
+        np.tile(np.asarray([[0.0, 0.0, 1.5]]), (8, 1)),
+        np.asarray([1.5]),
+        np.asarray([8.0]),
+    )
+    (grouped,) = group_incommensurate_field_distributions([d_cancel, d_add])
+    assert len(grouped.members) == 2
+
+    pts_grouped = automatic_time_points(
+        [grouped],
+        10.0,
+        applied_field_T=(0.0, 0.0, 1.5),
+        polycrystalline=False,
+        geometry="longitudinal",
+    )
+    pts_expanded = automatic_time_points(
+        [d_cancel, d_add],
+        10.0,
+        applied_field_T=(0.0, 0.0, 1.5),
+        polycrystalline=False,
+        geometry="longitudinal",
+    )
+    assert pts_grouped == pts_expanded
+    assert pts_grouped > DEFAULT_TIME_POINTS
+    sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=1500.0,
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            end_time_us=10.0,
+        ),
+        [grouped],
+        lattice_vectors=CUBIC,
+    )
+    assert sim.time_points == pts_grouped
+    assert sim.warnings == ()
+
 
 def test_default_10us_bcc_fe_has_zero_aliasing_warnings(real_muesr) -> None:
     from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
@@ -1124,6 +1328,11 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
     )
     assert cu_lf.sphere_points == 600
     assert cu_lf.static.parameters["sphere_points"] == 600
+    assert cu_lf.static.parameters["sphere_points_converged"] is True
+    assert (
+        float(cu_lf.static.parameters["sphere_points_max_diff"]) < ADAPTIVE_SPHERE_POINTS_TOLERANCE
+    )
+    assert cu_lf.warnings == ()
 
     # 2. Anisotropic commensurate site in LF powder needs > 600 orientations and converges at 1200.
     aniso_site = _field((0.0, 0.0, 0.2))
@@ -1141,6 +1350,8 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
     assert aniso_lf.sphere_points in ADAPTIVE_SPHERE_POINTS_STEPS[1:]
     assert aniso_lf.sphere_points >= 1200
     assert aniso_lf.static.parameters["sphere_points"] == aniso_lf.sphere_points
+    assert aniso_lf.static.parameters["sphere_points_converged"] is True
+    assert aniso_lf.warnings == ()
     # Verify convergence against the highest step (4800).
     ref_4800 = calculate_polarisation(
         [aniso_site],
@@ -1153,7 +1364,28 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
     )
     assert float(np.max(np.abs(aniso_lf.static.polarisation - ref_4800.polarisation))) < 2e-3
 
-    # 3. Unconverged tolerance runs through the final step (4800) and records 4800.
+    # 2b. Low-weight orientation-sensitive site (weight 0.001 alongside isotropic weight 0.999)
+    #     must also converge per-site rather than stopping prematurely at 600.
+    iso_site = _field(ZERO)
+    mixed_lf = simulate_polarisation(
+        PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=100.0,
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            end_time_us=10.0,
+        ),
+        [iso_site, aniso_site],
+        lattice_vectors=CUBIC,
+        site_weights=[0.999, 0.001],
+    )
+    assert mixed_lf.sphere_points >= 1200
+    assert mixed_lf.static.parameters["sphere_points_converged"] is True
+    assert (
+        float(np.max(np.abs(mixed_lf.static.site_polarisations[1] - ref_4800.polarisation))) < 2e-3
+    )
+
+    # 3. Unconverged tolerance exhausts the final step (4800), records status, and warns.
     monkeypatch.setattr(ps_mod, "ADAPTIVE_SPHERE_POINTS_TOLERANCE", 1e-12)
     capped = simulate_polarisation(
         PolarisationSettings(
@@ -1167,6 +1399,9 @@ def test_adaptive_sphere_points_converges_caps_and_skips_zf_and_single_crystal(
         lattice_vectors=CUBIC,
     )
     assert capped.sphere_points == ADAPTIVE_SPHERE_POINTS_STEPS[-1] == 4800
+    assert capped.static.parameters["sphere_points_converged"] is False
+    assert float(capped.static.parameters["sphere_points_max_diff"]) >= 1e-12
+    assert any("4800-orientation limit" in w for w in capped.warnings)
 
     # 4. ZF powder and single-crystal LF/TF skip the sphere sweep and record sphere_points=None.
     zf_sim = simulate_polarisation(
@@ -1354,17 +1589,69 @@ def test_legacy_stored_simulation_replays_custom_spectrum_parameters_identically
     np.testing.assert_allclose(round_tripped.spectrum.amplitudes, expected_spectrum.amplitudes)
     assert round_tripped.numerical_parameters == replayed.numerical_parameters
 
-    # Partial legacy payload omitting padding_factor falls back to historical default 1.
+    # Partial legacy payload omitting padding_factor and all retired keys falls back to historical 1.
     partial_legacy_payload = {
         "static": static.to_json(),
         "dynamic": None,
         "warnings": [],
-        "settings": {"geometry": "zero_field", "time_points": 801, "end_time_us": 8.0},
+        "settings": {"geometry": "zero_field"},
     }
     partial_replayed = PolarisationSimulation.from_json(partial_legacy_payload, parsed_settings)
     assert partial_replayed.padding_factor == 1
     expected_pad1 = calculate_spectrum(times, static.polarisation, padding_factor=1)
     np.testing.assert_allclose(partial_replayed.spectrum.amplitudes, expected_pad1.amplitudes)
+
+
+def test_simulation_from_json_rejects_excessive_padding_and_bad_apodisation(monkeypatch) -> None:
+    from mufinder.science import polarisation_simulation as ps_mod
+
+    times = np.linspace(0.0, 4.0, 401)
+    static = calculate_polarisation([_field((0.05, 0.0, 0.0))], times, polycrystalline=True)
+    spectrum_calls = 0
+    real_calc = ps_mod.calculate_spectrum
+
+    def _spy(*args, **kwargs):
+        nonlocal spectrum_calls
+        spectrum_calls += 1
+        return real_calc(*args, **kwargs)
+
+    monkeypatch.setattr(ps_mod, "calculate_spectrum", _spy)
+
+    # Rejects padding_factor > MAX_PADDING_FACTOR in both static.parameters and legacy settings.
+    for bad_pad in (0, MAX_PADDING_FACTOR + 1, 10_000, 2.5, True):
+        bad_params = {
+            **static.to_json(),
+            "parameters": {**static.parameters, "padding_factor": bad_pad},
+        }
+        with pytest.raises(PolarisationError, match="padding_factor"):
+            PolarisationSimulation.from_json(
+                {"static": bad_params, "dynamic": None, "warnings": []}, PolarisationSettings()
+            )
+        with pytest.raises(PolarisationError, match="padding_factor"):
+            PolarisationSimulation.from_json(
+                {
+                    "static": static.to_json(),
+                    "dynamic": None,
+                    "warnings": [],
+                    "settings": {"padding_factor": bad_pad},
+                },
+                PolarisationSettings(),
+            )
+
+    # Rejects non-positive or non-finite apodisation times before calling calculate_spectrum.
+    for key in ("apodisation_sigma_us", "apodisation_lambda_us"):
+        for bad_val in (0.0, -2.0, float("inf"), float("nan")):
+            with pytest.raises(PolarisationError, match=key):
+                PolarisationSimulation.from_json(
+                    {
+                        "static": static.to_json(),
+                        "dynamic": None,
+                        "warnings": [],
+                        "settings": {key: bad_val},
+                    },
+                    PolarisationSettings(),
+                )
+    assert spectrum_calls == 0
 
 
 def test_malformed_simulation_payload_is_refused() -> None:
@@ -1641,8 +1928,9 @@ def test_powder_in_a_field_warns_for_the_largest_grain_field() -> None:
     simulation = simulate_polarisation(settings, [site], lattice_vectors=CUBIC)
 
     assert simulation.time_points == MAX_TIME_POINTS
-    assert len(simulation.warnings) == 1
-    assert "600 mT" in simulation.warnings[0]
+    assert any("600 mT" in warning for warning in simulation.warnings)
+    assert simulation.static.parameters["sphere_points_converged"] is False
+    assert any("4800-orientation limit" in warning for warning in simulation.warnings)
 
 
 def test_simulation_payload_with_string_warnings_is_refused() -> None:

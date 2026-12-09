@@ -95,10 +95,14 @@ DEFAULT_DYNAMICS_METHOD: DynamicsMethod = "exact"
 DEFAULT_SUBTRACT_BASELINE: bool = True
 #: Zero-padding factor used by new simulations' Fourier spectra.
 DEFAULT_PADDING_FACTOR: int = 4
+#: Maximum zero-padding factor allowed when replaying stored Fourier spectra.
+MAX_PADDING_FACTOR: int = 16
 # Pre-automatic-numerics default zero-padding factor for legacy stored simulations.
 _LEGACY_DEFAULT_PADDING_FACTOR: int = 1
 # Oversampling factor above the precession frequency for automatic_time_points (1.25× Nyquist).
 _TIME_GRID_OVERSAMPLING: float = 2.5
+# Minimum grid points per collision or relaxation time (1 / rate) for automatic_time_points.
+_RELAXATION_STEPS_PER_TIME: float = 10.0
 # Conservative Gaussian tail bound (in standard deviations) for 3D nuclear dipolar fields.
 _NUCLEAR_FIELD_SIGMA_BOUND: float = 4.5
 # Directions closer than this (sine of the angle) count as parallel.
@@ -793,45 +797,75 @@ def automatic_time_points(
     geometry: PolarisationGeometry = "zero_field",
     include_nuclear_fields: bool = False,
     nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
+    dynamics_model: DynamicsModel = "none",
+    collision_rate_per_us: float = 0.0,
+    lambda_z_per_us: float = 0.0,
+    sigma_per_us: float = 0.0,
 ) -> int:
-    """Return an automatic time-grid point count resolving the largest precession frequency.
+    """Return an automatic time-grid point count resolving precession and relaxation timescales.
 
     Computes ``f_max_MHz = max_field_T * MUON_GAMMA_OVER_2PI_MHZ_T`` from the
-    electronic internal fields, the applied field, and (when
+    (expanded) electronic internal fields, the applied field, and (when
     ``include_nuclear_fields`` is true and ``geometry != "transverse"``) a
     conservative upper bound ``4.5 * sqrt(lambda_max(Σ_ZF)) / γ_μ`` on the 3D
-    Gaussian nuclear dipolar field per site, then returns
-    ``min(max(ceil(2.5 * f_max_MHz * end_time_us) + 1, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)``.
+    Gaussian nuclear dipolar field per site. Also resolves the active
+    relaxation or strong-collision rate (at least 10 points per ``1 / rate``),
+    returning ``min(max(needed, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)``.
+
+    Raises :class:`PolarisationError` when ``include_nuclear_fields`` is true
+    and ``geometry != "transverse"`` without a matching ``nuclear_width_tensors``
+    entry for each field result.
     """
 
     end = _positive_finite(end_time_us, "end_time_us")
     if geometry not in POLARISATION_GEOMETRIES:
         raise PolarisationError(f"unknown geometry {geometry!r}")
+    if dynamics_model not in DYNAMICS_MODELS:
+        raise PolarisationError(f"unknown dynamics model {dynamics_model!r}")
+    collision_rate = _nonnegative_finite(collision_rate_per_us, "collision_rate_per_us")
+    lambda_z = _nonnegative_finite(lambda_z_per_us, "lambda_z_per_us")
+    sigma = _nonnegative_finite(sigma_per_us, "sigma_per_us")
+
     results = list(field_results)
-    if (
-        include_nuclear_fields
-        and geometry != "transverse"
-        and nuclear_width_tensors is not None
-        and len(nuclear_width_tensors) != len(results)
-    ):
+    use_nuclear_bound = bool(include_nuclear_fields) and geometry != "transverse"
+    if use_nuclear_bound:
+        if nuclear_width_tensors is None or len(nuclear_width_tensors) != len(results):
+            raise PolarisationError(
+                "nuclear_width_tensors must have one entry per field result when "
+                "include_nuclear_fields is true"
+            )
+    elif nuclear_width_tensors is not None and len(nuclear_width_tensors) != len(results):
         raise PolarisationError("nuclear_width_tensors must have one entry per field result")
 
     applied_vec: np.ndarray | None = None
     applied_scalar: float | None = None
+    expand_applied: tuple[float, float, float] | None = None
     if applied_field_T is not None:
         if isinstance(applied_field_T, (int, float, np.number)) and not isinstance(
             applied_field_T, bool
         ):
             applied_scalar = _nonnegative_finite(applied_field_T, "applied_field_T")
+            expand_applied = (0.0, 0.0, applied_scalar)
         else:
             applied_vec = _finite_vector(applied_field_T, "applied_field_T")  # type: ignore[arg-type]
             applied_scalar = float(np.linalg.norm(applied_vec))
+            expand_applied = _tuple3(applied_vec)
 
-    max_field_T = applied_scalar if (not results and applied_scalar is not None) else 0.0
-    use_nuclear_bound = (
-        include_nuclear_fields and geometry != "transverse" and nuclear_width_tensors is not None
+    expanded_results: Sequence[FieldResult] = results
+    expanded_tensors: Sequence[NuclearWidthTensors] | None = (
+        nuclear_width_tensors if use_nuclear_bound else None
     )
-    for index, result in enumerate(results):
+    if results:
+        expanded_results, _, expanded_tensors = expand_grouped_field_results(
+            results,
+            applied_field=expand_applied,
+            polycrystalline=bool(polycrystalline),
+            expand_for_nuclear_widths=use_nuclear_bound,
+            nuclear_width_tensors=nuclear_width_tensors if use_nuclear_bound else None,
+        )
+
+    max_field_T = applied_scalar if (not expanded_results and applied_scalar is not None) else 0.0
+    for index, result in enumerate(expanded_results):
         internal, stored_applied = _result_internal_and_applied(result)
         if applied_field_T is not None:
             if polycrystalline or applied_vec is None:
@@ -846,15 +880,25 @@ def automatic_time_points(
         else:
             site_elec_max = float(np.max(np.linalg.norm(internal + stored_applied, axis=1)))
         nuclear_bound_T = 0.0
-        if use_nuclear_bound and nuclear_width_tensors is not None:
-            cov = nuclear_width_tensors[index].zf_covariance_us2()
+        if use_nuclear_bound and expanded_tensors is not None:
+            cov = expanded_tensors[index].zf_covariance_us2()
             eigvals = np.linalg.eigvalsh(cov)
             lam_max = max(0.0, float(np.max(eigvals)))
             nuclear_bound_T = _NUCLEAR_FIELD_SIGMA_BOUND * math.sqrt(lam_max) / MUON_GAMMA_RAD_US_T
         max_field_T = max(max_field_T, site_elec_max + nuclear_bound_T)
 
     f_max_MHz = max_field_T * MUON_GAMMA_OVER_2PI_MHZ_T
-    needed = math.ceil(_TIME_GRID_OVERSAMPLING * f_max_MHz * end) + 1
+    needed_freq = math.ceil(_TIME_GRID_OVERSAMPLING * f_max_MHz * end) + 1
+    active_rate = _active_relaxation_rate(
+        dynamics_model,
+        collision_rate_per_us=collision_rate,
+        lambda_z_per_us=lambda_z,
+        sigma_per_us=sigma,
+    )
+    needed_rate = (
+        math.ceil(_RELAXATION_STEPS_PER_TIME * active_rate * end) + 1 if active_rate > 0.0 else 0
+    )
+    needed = max(needed_freq, needed_rate)
     return min(max(needed, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)
 
 
@@ -931,6 +975,10 @@ def simulate_polarisation(
         geometry=settings.geometry,
         include_nuclear_fields=bool(settings.include_nuclear_fields),
         nuclear_width_tensors=resolved_tensors if settings.include_nuclear_fields else None,
+        dynamics_model=settings.dynamics_model,
+        collision_rate_per_us=float(settings.collision_rate_per_us),
+        lambda_z_per_us=float(settings.lambda_z_per_us),
+        sigma_per_us=float(settings.sigma_per_us),
     )
     times = np.linspace(0.0, float(settings.end_time_us), time_points)
     if settings.geometry == "transverse":
@@ -994,6 +1042,20 @@ def simulate_polarisation(
             max_field_T=float(sampled_max_field_T) if sampled_max_field_T is not None else None,
         )
     )
+    warnings.extend(_relaxation_resolution_warnings(settings, time_points=time_points))
+    if powder_in_field and static.parameters.get("sphere_points_converged") is False:
+        chosen_sphere = static.parameters.get("sphere_points", ADAPTIVE_SPHERE_POINTS_STEPS[-1])
+        raw_max_diff = static.parameters.get("sphere_points_max_diff")
+        diff_note = (
+            f" (maximum trace difference {float(raw_max_diff):.4g}, "
+            f"tolerance {ADAPTIVE_SPHERE_POINTS_TOLERANCE:g})"
+            if isinstance(raw_max_diff, (int, float)) and not isinstance(raw_max_diff, bool)
+            else ""
+        )
+        warnings.append(
+            f"Powder sphere quadrature reached the {int(chosen_sphere)}-orientation limit "
+            f"before converging{diff_note}; results may retain residual orientation noise."
+        )
     dynamic = None
     if settings.dynamics_model == "strong_collision" and settings.collision_rate_per_us > 0.0:
         dynamic = calculate_dynamic_polarisation(
@@ -1042,9 +1104,6 @@ def _resolve_loaded_numerical_parameters(
     """
 
     params = static.parameters
-    has_legacy_payload = bool(
-        (RETIRED_NUMERICAL_SETTINGS_KEYS | _LEGACY_SETTINGS_KEYS) & legacy_settings.keys()
-    )
 
     def _pick(key: str, default: object) -> object:
         if key in params:
@@ -1073,15 +1132,10 @@ def _resolve_loaded_numerical_parameters(
         )
     )
 
-    default_padding = (
-        _LEGACY_DEFAULT_PADDING_FACTOR
-        if has_legacy_payload and "padding_factor" not in params
-        else DEFAULT_PADDING_FACTOR
-    )
-    raw_padding = _pick("padding_factor", default_padding)
+    raw_padding = _pick("padding_factor", _LEGACY_DEFAULT_PADDING_FACTOR)
     padding_factor = _strict_int(raw_padding, "padding_factor")
-    if padding_factor < 1:
-        raise PolarisationError("padding_factor must be >= 1")
+    if padding_factor < 1 or padding_factor > MAX_PADDING_FACTOR:
+        raise PolarisationError(f"padding_factor must be between 1 and {MAX_PADDING_FACTOR}")
 
     raw_sphere = _pick("sphere_points", None)
     sphere_points = None if raw_sphere is None else _strict_int(raw_sphere, "sphere_points")
@@ -1202,6 +1256,53 @@ def _aliasing_warnings(
     return (
         f"The largest field, {largest * 1e3:.4g} mT, precesses at {frequency:.4g} MHz, above the "
         f"{nyquist:.4g} MHz limit at {int(time_points)} points; shorten the end time to resolve it.",
+    )
+
+
+def _active_relaxation_rate(
+    dynamics_model: DynamicsModel,
+    *,
+    collision_rate_per_us: float,
+    lambda_z_per_us: float,
+    sigma_per_us: float,
+) -> float:
+    if dynamics_model == "strong_collision":
+        return collision_rate_per_us
+    if dynamics_model == "phenomenological":
+        return max(lambda_z_per_us, sigma_per_us)
+    return 0.0
+
+
+def _relaxation_resolution_warnings(
+    settings: PolarisationSettings,
+    *,
+    time_points: int,
+) -> tuple[str, ...]:
+    """Warn when the time-grid cap leaves fast relaxation or dynamics under-resolved."""
+
+    rate = _active_relaxation_rate(
+        settings.dynamics_model,
+        collision_rate_per_us=float(settings.collision_rate_per_us),
+        lambda_z_per_us=float(settings.lambda_z_per_us),
+        sigma_per_us=float(settings.sigma_per_us),
+    )
+    if rate <= 0.0:
+        return ()
+    end = float(settings.end_time_us)
+    needed = math.ceil(_RELAXATION_STEPS_PER_TIME * rate * end) + 1
+    if needed <= int(time_points):
+        return ()
+    dt = end / max(int(time_points) - 1, 1)
+    if settings.dynamics_model == "strong_collision":
+        return (
+            f"The strong-collision rate, {rate:.4g} μs⁻¹, needs {needed} points over "
+            f"{end:.4g} μs (above the {int(time_points)}-point limit; ν Δt = {rate * dt:.3g}); "
+            f"shorten the end time to resolve the fast dynamics.",
+        )
+    return (
+        f"The relaxation rate, {rate:.4g} μs⁻¹, needs {needed} points over "
+        f"{end:.4g} μs (above the {int(time_points)}-point limit); "
+        f"shorten the end time to resolve the fast decay.",
     )
 
 

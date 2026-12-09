@@ -363,16 +363,20 @@ and on :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation`
 
 - **Automatic time grid.**
   :func:`~mufinder.science.polarisation_simulation.automatic_time_points`
-  computes ``f_max`` from the electronic internal fields, applied field, and
-  (in ZF/LF with ``include_nuclear_fields=True``) a ``4.5 σ`` upper bound on the
-  3D nuclear dipolar field per site, returning
-  ``min(max(ceil(2.5 * f_max * end_time_us) + 1, 2001), 65_536)``. An aliasing
-  warning is emitted only when the largest field still exceeds the grid's
-  Nyquist frequency at the 65 536-point limit.
+  computes ``f_max`` from the (expanded) electronic internal fields, applied
+  field, and (in ZF/LF with ``include_nuclear_fields=True``, which requires
+  matching ``nuclear_width_tensors``) a ``4.5 σ`` upper bound on the 3D
+  nuclear dipolar field per site, and also resolves the active relaxation or
+  strong-collision rate with at least 10 steps per ``1 / rate``, returning
+  ``min(max(needed, 2001), 65_536)``. Warnings are emitted only when the
+  65 536-point limit leaves the largest precession frequency above Nyquist or
+  the active relaxation rate under-resolved.
 - **Adaptive powder quadrature.** For a polycrystal in an applied field, the
   Fibonacci sphere steps through ``(300, 600, 1200, 2400, 4800)`` orientations
-  and stops as soon as ``max_t |P_k(t) − P_prev(t)| < 2e-3`` (recording the
-  chosen count in ``parameters["sphere_points"]``). Zero-field and
+  and stops as soon as the weighted total and every per-site trace agree within
+  ``2e-3`` (recording ``sphere_points``, ``sphere_points_converged``, and
+  ``sphere_points_max_diff`` in ``parameters``, and emitting a warning if
+  4800 orientations are exhausted without converging). Zero-field and
   single-crystal runs skip the sphere sweep (``sphere_points = None``).
 - **Fixed dynamics and spectrum defaults.** Strong-collision dynamics always use
   the exact discrete recursion (``method="exact"``), and Fourier spectra use
