@@ -293,6 +293,14 @@ class ContinueRelaxationDialog(ParameterDialog):
             ok_button = button_box.button(QDialogButtonBox.StandardButton.Ok)
             if ok_button is not None:
                 ok_button.setText("Continue")
+            if self._analysis_note_label is not None:
+                cancel_button = button_box.button(QDialogButtonBox.StandardButton.Cancel)
+                if ok_button is not None:
+                    ok_button.setDefault(False)
+                    ok_button.setAutoDefault(False)
+                if cancel_button is not None:
+                    cancel_button.setDefault(True)
+                    cancel_button.setAutoDefault(True)
 
         insert_index = root.count() - 1
         root.insertWidget(insert_index, self._checkpoint_label)

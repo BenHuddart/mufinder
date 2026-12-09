@@ -131,6 +131,7 @@ class _Project:
     controller: ImportedRelaxationsController
     messages: list[tuple[str, str, str]]
     parent: QWidget
+    refreshes: list[str] = field(default_factory=list)
 
     @property
     def provenance(self) -> list[str]:
@@ -167,20 +168,21 @@ def project(qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_
             if str(definition.id) == document.ui_state.get(ACTIVE_MUON_RELAXATION_DEFINITION_KEY)
         ]
 
+    refreshes: list[str] = []
     deps = ImportedRelaxationsDeps(
         dialog_parent=lambda: parent,
         set_import_enabled=lambda _enabled: None,
         clear_status=lambda: None,
         active_muon_relaxation_definition=active_definition,
         refresh_muon_relaxation_rows=remember_definition,
-        refresh_jobs_table=lambda: None,
-        refresh_muon_sites_summary=lambda: None,
+        refresh_jobs_table=lambda: refreshes.append("jobs"),
+        refresh_muon_sites_summary=lambda: refreshes.append("summary"),
         show_kept_folders=lambda _kept: None,
     )
     controller = ImportedRelaxationsController(
         make_context(document=document, project_service=service), deps, MuonRelaxationWidget()
     )
-    yield _Project(document, host, controller, messages, parent)
+    yield _Project(document, host, controller, messages, parent, refreshes)
     parent.deleteLater()
 
 
@@ -514,7 +516,7 @@ def test_removing_an_import_clears_affected_grouping_and_names_it_in_confirmatio
 
 
 def test_removing_an_import_in_ungrouped_workspace_keeps_plain_detail_and_refreshes_consumers(
-    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from mufinder.services.analysis_workspaces import (
         default_workspace_state,
@@ -522,46 +524,16 @@ def test_removing_an_import_in_ungrouped_workspace_keeps_plain_detail_and_refres
         set_analysis_workspaces,
     )
 
-    service = ProjectService()
-    document, host = muon_host_document(service, tmp_path)
-    parent = QWidget()
-    refreshes: list[str] = []
-    definitions: list = []
-
-    def remember_definition() -> None:
-        definitions[:] = [
-            definition
-            for definition in document.calculations.values()
-            if str(definition.id) == document.ui_state.get(ACTIVE_MUON_RELAXATION_DEFINITION_KEY)
-        ]
-
-    deps = ImportedRelaxationsDeps(
-        dialog_parent=lambda: parent,
-        set_import_enabled=lambda _enabled: None,
-        clear_status=lambda: None,
-        active_muon_relaxation_definition=lambda: definitions[-1] if definitions else None,
-        refresh_muon_relaxation_rows=remember_definition,
-        refresh_jobs_table=lambda: refreshes.append("jobs"),
-        refresh_muon_sites_summary=lambda: refreshes.append("summary"),
-        show_kept_folders=lambda _kept: None,
-    )
-    controller = ImportedRelaxationsController(
-        make_context(document=document, project_service=service), deps, MuonRelaxationWidget()
-    )
-    monkeypatch.setattr(f"{_CONTROLLER}.QMessageBox.information", lambda *_args, **_kwargs: None)
-    scan = scan_relaxation_folder(
-        build_folder(tmp_path / "runs", sites=(1, 2)), host_lattice=HOST_LATTICE
-    )
-    controller.commit_import(scan, list(scan.importable_runs), host)
-    refreshes.clear()
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    project.refreshes.clear()
 
     ungrouped = default_workspace_state(
         name="Ungrouped",
         charge_state="positive_muon",
-        host_structure_id=host.id,
-        job_ids=list(document.jobs),
+        host_structure_id=project.host.id,
+        job_ids=list(project.document.jobs),
     )
-    set_analysis_workspaces(document, [ungrouped])
+    set_analysis_workspaces(project.document, [ungrouped])
 
     confirmed: list[str] = []
     monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
@@ -570,14 +542,13 @@ def test_removing_an_import_in_ungrouped_workspace_keeps_plain_detail_and_refres
         lambda _parent, _title, _text, detail, **_kwargs: confirmed.append(detail) or True,
     )
 
-    controller.remove_imported_relaxations()
+    project.controller.remove_imported_relaxations()
 
     assert confirmed == ["MuFinder did not run these calculations and cannot recreate them."]
-    updated = find_analysis_workspace(document, ungrouped["id"])
+    updated = find_analysis_workspace(project.document, ungrouped["id"])
     assert updated is not None
     assert updated["job_ids"] == []
-    assert refreshes == ["jobs", "summary"]
-    parent.deleteLater()
+    assert project.refreshes == ["jobs", "summary"]
 
 
 @_needs_permissions

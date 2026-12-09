@@ -917,6 +917,8 @@ class RelaxationController(LabelledRowController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str] | None = None,
+        *,
+        write_continuation_inputs: Callable[[Job], None] | None = None,
     ) -> Job | None:
         """Mutate the row in place, prepare its job for continuation, and re-render.
 
@@ -924,8 +926,13 @@ class RelaxationController(LabelledRowController):
         calling :meth:`update_row_parameters` so a non-continuable row or
         closed project never mutates stored parameters. Calls
         ``ProjectService.prepare_job_continuation``, then :meth:`materialize`
-        to rewrite the job directory in place, and appends the provenance
-        milestone only after materialization succeeds.
+        to rewrite the job directory in place and optional
+        ``write_continuation_inputs`` to overlay kept run inputs. If
+        materialization returns empty or ``write_continuation_inputs`` raises
+        ``OSError``, the job's prior terminal fields are restored and no
+        analysis workspace grouping, summary pin, or provenance record is
+        touched. Otherwise releases the job from any analysis workspace holding
+        it and reconciles stopping sites even if appending provenance fails.
         """
 
         if not self.row_is_continuable(key):
@@ -939,15 +946,48 @@ class RelaxationController(LabelledRowController):
             return None
         if not self.update_row_parameters(key, parameter_values, added_advanced):
             return None
+        prior_job_state = {
+            field_name: getattr(job, field_name)
+            for field_name in (
+                "status",
+                "activity",
+                "submitted_at",
+                "started_at",
+                "completed_at",
+                "remote_job_id",
+                "num_processes",
+                "error_message",
+                "end_reason",
+                "last_checked_at",
+                "last_status_source",
+                "last_status_message",
+                "dismissed_at",
+            )
+        }
+
+        def _restore_job() -> None:
+            for field_name, value in prior_job_state.items():
+                setattr(job, field_name, value)
+
         self._context.project_service.prepare_job_continuation(job)
-        # A continued muon relaxation leaves any analysis holding it (clearing
-        # applied groupings and summary pins) and reconciles stopping sites.
-        release_and_reconcile_relaxations(document, [job])
         if not self.materialize([key]):
+            _restore_job()
             return None
-        self._context.project_service.record_job_continuation(
-            document, job=job, remote_directory=job.remote_directory
-        )
+        if write_continuation_inputs is not None:
+            try:
+                write_continuation_inputs(job)
+            except OSError:
+                _restore_job()
+                raise
+        try:
+            self._context.project_service.record_job_continuation(
+                document, job=job, remote_directory=job.remote_directory
+            )
+        finally:
+            # A continued muon relaxation leaves any analysis holding it
+            # (clearing applied groupings and summary pins) and reconciles
+            # stopping sites, even if appending provenance fails.
+            release_and_reconcile_relaxations(document, [job])
         return job
 
     # --- result contract ---

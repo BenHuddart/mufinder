@@ -814,6 +814,29 @@ def test_analysis_note_shows_warning_above_parameter_changes_and_omits_when_empt
         diff_idx = root.indexOf(warned._diff_group)
         summary_idx = root.indexOf(warned._summary_label)
         assert summary_idx < note_idx < diff_idx
+
+        plain_buttons = plain.findChild(QDialogButtonBox)
+        warned_buttons = warned.findChild(QDialogButtonBox)
+        assert plain_buttons is not None and warned_buttons is not None
+        plain.show()
+        warned.show()
+        qapp.processEvents()
+        assert plain_buttons.button(QDialogButtonBox.StandardButton.Ok).isDefault() is True
+        assert plain_buttons.button(QDialogButtonBox.StandardButton.Cancel).isDefault() is False
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Ok).isDefault() is False
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Ok).autoDefault() is False
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Cancel).isDefault() is True
+
+        # Pressing Enter selects Continue on the plain dialog and Cancel on the warned dialog.
+        from PySide6.QtCore import Qt
+        from PySide6.QtTest import QTest
+        from PySide6.QtWidgets import QDialog
+
+        QTest.keyClick(plain, Qt.Key.Key_Return)
+        QTest.keyClick(warned, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert plain.result() == QDialog.DialogCode.Accepted
+        assert warned.result() == QDialog.DialogCode.Rejected
     finally:
         plain.close()
         warned.close()

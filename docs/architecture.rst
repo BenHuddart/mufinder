@@ -1456,9 +1456,10 @@ defined by two of these modules, and a pinned count may only fall.
        cleared (``remove_relaxations_from_workspace``, behind ``Remove from
        analysis``) and, through that same function, taking removed, restarted
        or continued relaxation jobs out of every workspace holding them
-       (``release_removed_relaxations`` and ``release_and_reconcile_relaxations``,
-       used by ``job_file_cleanup``, ``job_execution_controller``,
-       ``relaxation`` and ``relaxation_import_removal``) with the warning
+       (``release_removed_relaxations``, ``release_and_reconcile_relaxation_ids``
+       and ``release_and_reconcile_relaxations``, used by ``job_file_cleanup``,
+       ``job_execution_controller``, ``relaxation`` and
+       ``relaxation_import_removal``) with the warning
        sentence naming each cleared grouped analysis and any unpinned summary
        (``relaxation_removal_note``, used by
        ``WorkflowJobController.removal_note``, ``ImportedRelaxationsController``

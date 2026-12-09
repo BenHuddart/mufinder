@@ -820,28 +820,27 @@ class JobExecutionController:
         """
 
         document = self._document_getter()
-        reset_job_ids: list[UUID] = []
-        for job in jobs:
-            if job_is_imported(job):
-                # Defensive: running an imported job again would relaunch a
-                # calculation MuFinder never ran.
-                continue
-            try:
-                self._project_service.reset_failed_job(job)
-            except ValueError:
-                continue
-            self._active_run_by_job.pop(job.id, None)
-            if document is not None:
-                self._project_service.record_job_reset(
-                    document, job=job, cleaned_output_directory=job.id in cleaned_job_ids
-                )
-            reset_job_ids.append(job.id)
-        if document is not None and reset_job_ids:
-            reset_set = set(reset_job_ids)
-            _release_and_reconcile_stopping_sites(
-                document, [job for job in jobs if job.id in reset_set]
-            )
-        return tuple(reset_job_ids)
+        reset_jobs: list[Job] = []
+        try:
+            for job in jobs:
+                if job_is_imported(job):
+                    # Defensive: running an imported job again would relaunch a
+                    # calculation MuFinder never ran.
+                    continue
+                try:
+                    self._project_service.reset_failed_job(job)
+                except ValueError:
+                    continue
+                self._active_run_by_job.pop(job.id, None)
+                reset_jobs.append(job)
+                if document is not None:
+                    self._project_service.record_job_reset(
+                        document, job=job, cleaned_output_directory=job.id in cleaned_job_ids
+                    )
+        finally:
+            if document is not None and reset_jobs:
+                _release_and_reconcile_stopping_sites(document, reset_jobs)
+        return tuple(job.id for job in reset_jobs)
 
     def reset_completed_jobs(
         self, jobs: Sequence[Job], *, cleaned_job_ids: Collection[UUID] = ()
@@ -859,32 +858,31 @@ class JobExecutionController:
         """
 
         document = self._document_getter()
-        reset_job_ids: list[UUID] = []
-        for job in jobs:
-            if job.status != JobStatus.COMPLETED or job_is_imported(job):
-                continue
-            if document is not None:
-                run_ids, removed = job_runs_and_results(document, job.id)
-                for result_id in removed:
-                    document.results.pop(result_id, None)
-                for run_id in run_ids:
-                    document.runs[run_id].result_id = None
-            self._project_service.reset_completed_job(job)
-            self._active_run_by_job.pop(job.id, None)
-            if document is not None:
-                self._project_service.record_job_reset(
-                    document,
-                    job=job,
-                    cleaned_output_directory=job.id in cleaned_job_ids,
-                    removed_result=True,
-                )
-            reset_job_ids.append(job.id)
-        if document is not None and reset_job_ids:
-            reset_set = set(reset_job_ids)
-            _release_and_reconcile_stopping_sites(
-                document, [job for job in jobs if job.id in reset_set]
-            )
-        return tuple(reset_job_ids)
+        reset_jobs: list[Job] = []
+        try:
+            for job in jobs:
+                if job.status != JobStatus.COMPLETED or job_is_imported(job):
+                    continue
+                if document is not None:
+                    run_ids, removed = job_runs_and_results(document, job.id)
+                    for result_id in removed:
+                        document.results.pop(result_id, None)
+                    for run_id in run_ids:
+                        document.runs[run_id].result_id = None
+                self._project_service.reset_completed_job(job)
+                self._active_run_by_job.pop(job.id, None)
+                reset_jobs.append(job)
+                if document is not None:
+                    self._project_service.record_job_reset(
+                        document,
+                        job=job,
+                        cleaned_output_directory=job.id in cleaned_job_ids,
+                        removed_result=True,
+                    )
+        finally:
+            if document is not None and reset_jobs:
+                _release_and_reconcile_stopping_sites(document, reset_jobs)
+        return tuple(job.id for job in reset_jobs)
 
     def continue_ended_jobs(self, jobs: Sequence[Job]) -> tuple[UUID, ...]:
         """Return ended ``jobs`` to ``defined`` to continue from their previous run's files.
@@ -900,23 +898,22 @@ class JobExecutionController:
         """
 
         document = self._document_getter()
-        continued: list[UUID] = []
-        for job in jobs:
-            if job.status != JobStatus.ENDED or job_is_imported(job):
-                continue
-            self._project_service.prepare_job_continuation(job)
-            self._active_run_by_job.pop(job.id, None)
-            if document is not None:
-                self._project_service.record_job_continuation(
-                    document, job=job, remote_directory=job.remote_directory
-                )
-            continued.append(job.id)
-        if document is not None and continued:
-            continued_set = set(continued)
-            _release_and_reconcile_stopping_sites(
-                document, [job for job in jobs if job.id in continued_set]
-            )
-        return tuple(continued)
+        continued_jobs: list[Job] = []
+        try:
+            for job in jobs:
+                if job.status != JobStatus.ENDED or job_is_imported(job):
+                    continue
+                self._project_service.prepare_job_continuation(job)
+                self._active_run_by_job.pop(job.id, None)
+                continued_jobs.append(job)
+                if document is not None:
+                    self._project_service.record_job_continuation(
+                        document, job=job, remote_directory=job.remote_directory
+                    )
+        finally:
+            if document is not None and continued_jobs:
+                _release_and_reconcile_stopping_sites(document, continued_jobs)
+        return tuple(job.id for job in continued_jobs)
 
     def note_submission_cut_off(self, job_id: UUID) -> LifecycleUpdate:
         """Record that closing MuFinder cut off ``job_id``'s submission.

@@ -1573,6 +1573,70 @@ def test_restarting_or_continuing_a_member_relaxation_clears_grouping_and_unpins
     assert updated["job_ids"] == [str(relaxation_job_id(document, low_a))]
 
 
+@pytest.mark.parametrize("mode", ["reset_completed", "reset_ended", "continue_ended"])
+def test_restarting_or_continuing_still_clears_grouping_when_provenance_write_fails(
+    tmp_path: Path, mode: str
+) -> None:
+    from types import SimpleNamespace
+
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.models import Structure
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        pin_analysis_workspace,
+    )
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from tests.support.muon_sites import relaxation_job_id, two_site_project
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "project", "JournalFailure")
+    host = Structure(
+        label="Host",
+        origin="imported",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    low_a, _low_b, high, workspace = two_site_project(document, host)
+    pin_analysis_workspace(document, workspace["id"])
+    high_job = document.jobs[relaxation_job_id(document, high)]
+
+    def fail_provenance(*_args, **_kwargs) -> None:
+        raise OSError("disk full")
+
+    service.record_job_reset = fail_provenance  # type: ignore[method-assign]
+    service.record_job_continuation = fail_provenance  # type: ignore[method-assign]
+
+    controller = JobExecutionController(
+        document_getter=lambda: document,
+        project_service=service,
+        local_runner=SimpleNamespace(),
+        cluster_runner=SimpleNamespace(),
+        job_output_directory=lambda _job: None,
+        job_seed_name=lambda job: job.label,
+    )
+
+    with pytest.raises(OSError, match="disk full"):
+        if mode == "reset_completed":
+            controller.reset_completed_jobs([high_job])
+        elif mode == "reset_ended":
+            set_job_state(high_job, "failed")
+            controller.reset_ended_jobs([high_job])
+        else:
+            set_job_state(high_job, "failed")
+            controller.continue_ended_jobs([high_job])
+
+    assert high_job.status is JobStatus.DEFINED
+    updated = find_analysis_workspace(document, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == [str(relaxation_job_id(document, low_a))]
+    assert not has_applied_grouping(updated["clustering"])
+    assert POSITIVE_MUON_CHARGE_STATE not in muon_sites_summary_snapshots(document)
+
+
 # --- Local jobs checked against the runner and their output folder -------------
 
 _COMPLETE_OUTPUT = Path(__file__).parents[1] / "fixtures" / "uep" / "Si2.castep"

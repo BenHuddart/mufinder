@@ -47,8 +47,7 @@ from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.text import plain_error, plural
 from mufinder.persistence.codec import uuid_or_none
-from mufinder.services.analysis_workspaces import release_removed_relaxations
-from mufinder.services.stopping_sites import reconcile_stopping_sites
+from mufinder.services.analysis_workspaces import release_and_reconcile_relaxation_ids
 from mufinder.services.job_paths import (
     job_directory_label,
     job_directory_misplaced,
@@ -597,9 +596,7 @@ def remove_imported_relaxations(
         removed_job_ids.add(ref.job_id)
 
     if removed_job_ids:
-        released = release_removed_relaxations(document, removed_job_ids)
-        if not any(item.removed_job_ids for item in released):
-            reconcile_stopping_sites(document)
+        release_and_reconcile_relaxation_ids(document, removed_job_ids)
 
     deleted: list[Path] = []
     undeleted: list[Path] = []

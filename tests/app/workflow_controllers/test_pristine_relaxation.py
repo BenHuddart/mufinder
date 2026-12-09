@@ -1163,15 +1163,15 @@ def test_pristine_controller_continue_job_returns_none_when_materialize_fails(
     result = controller.continue_job("row1", {"geom_max_iter": 500})
 
     assert result is None
-    # The row's stored parameters were still mutated (update_row_parameters ran
-    # before the failed materialize) and the job was still moved to DEFINED
-    # (prepare_job_continuation ran) -- it stays recoverable -- but the ON-DISK
-    # .param is untouched: this is exactly why the caller must not submit.
+    # The row's stored parameters were updated before materialize failed, but
+    # the job is restored to its prior terminal state (ENDED) and the ON-DISK
+    # .param is untouched so the caller stays able to try Continue again.
     config = deserialize_pristine_relaxation_config(definition.parameters["configuration"])
     assert {row.label: row.parameter_values for row in config.rows}["row1"] == {
         "geom_max_iter": 500
     }
-    assert job.status == JobStatus.DEFINED
+    assert job.status == JobStatus.ENDED
+    assert job.end_reason == EndReason.UNKNOWN
     assert job.remote_directory == "/scratch/user/row1"
     assert param_path.read_text(encoding="utf-8") == original_rendered
     # No provenance milestone either: the journal must not claim a continuation

@@ -18,6 +18,7 @@ controllers take theirs through ``WorkflowControllerContext``.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
+import contextlib
 from dataclasses import replace
 from functools import partial
 from pathlib import Path
@@ -2322,14 +2323,41 @@ class JobsController(QObject):
             # The dialog is a child of the window; without this every open
             # would stay alive under it, editors and all.
             dialog.deleteLater()
-        continued_job = (
-            controller.continue_job(key, parameter_values, added_advanced)
-            if continuation_inputs is not None
-            else None
-        )
+
+        def _write_inputs(continued: Job) -> None:
+            assert continuation_inputs is not None
+            write_job_inputs(output_dir, self._deps.job_seed_name(continued), continuation_inputs)
+
+        # The job's inputs are rewritten from the row, then overlaid with what
+        # the dialog's table showed: the run's values for inherited project
+        # defaults plus the dialog's edits. Doing both inside continue_job keeps
+        # the job's prior status, analysis membership, grouping, and pin intact
+        # if either materialization or writing fails.
+        try:
+            continued_job = (
+                controller.continue_job(
+                    key,
+                    parameter_values,
+                    added_advanced,
+                    write_continuation_inputs=_write_inputs,
+                )
+                if continuation_inputs is not None
+                else None
+            )
+        except OSError as error:
+            with contextlib.suppress(OSError):
+                write_job_inputs(output_dir, self._deps.job_seed_name(job), old_inputs)
+            self._refresh_all_workflow_views()
+            show_detailed_warning(
+                self._parent(),
+                "Relaxation not continued",
+                f"'{job.label}' was not submitted because its inputs could not be written.",
+                details=str(error),
+            )
+            return
         if continued_job is None or continuation_inputs is None:
-            # The row's parameters and analysis state may already be updated
-            # (before materialize failed), so keep views in step even on error.
+            # The row's parameters may already have been updated (before
+            # materialize failed), so keep views in step even on error.
             if continuation_inputs is not None:
                 self._refresh_all_workflow_views()
             QMessageBox.warning(
@@ -2338,23 +2366,6 @@ class JobsController(QObject):
                 "Could not regenerate this job's input files, so it was not "
                 "resubmitted. The row's job was left in a recoverable state; "
                 "try Continue relaxation again.",
-            )
-            return
-        # The job's inputs were rewritten from the row; the continuation writes
-        # what the dialog's table showed: the run's values for the project
-        # defaults the row inherits, and the dialog's edits.
-        try:
-            write_job_inputs(
-                output_dir, self._deps.job_seed_name(continued_job), continuation_inputs
-            )
-        except OSError as error:
-            self._refresh_all_workflow_views()
-            show_detailed_warning(
-                self._parent(),
-                "Relaxation not continued",
-                f"'{continued_job.label}' was not submitted because its inputs could not be "
-                "written.",
-                details=str(error),
             )
             return
 

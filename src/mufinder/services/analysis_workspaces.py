@@ -13,8 +13,9 @@ Relaxation Analysis page edits, adds a workspace with its Journal record,
 deletes one with its view state and any Muon Sites summary pin taken from it,
 takes relaxation jobs that leave the project, are started again, or are
 continued out of every workspace holding them, as ``Remove from analysis`` does
-(:func:`release_removed_relaxations` and :func:`release_and_reconcile_relaxations`,
-with :func:`relaxation_removal_note` for the action's confirmation or warning),
+(:func:`release_removed_relaxations`, :func:`release_and_reconcile_relaxation_ids`,
+and :func:`release_and_reconcile_relaxations`, with
+:func:`relaxation_removal_note` for the action's confirmation or warning),
 records an applied grouping as a finding, says what to ask before a grouping
 is applied to a pinned analysis (:func:`apply_grouping_confirmation`), and pins a
 workspace's distinct sites to the summary after checking that it can be shown
@@ -69,10 +70,7 @@ from mufinder.services.muon_sites_summary import (
     workspace_job_ids,
 )
 from mufinder.services.project_document import ProjectDocument, append_provenance
-from mufinder.services.stopping_sites import (
-    reconcile_after_relaxation_change,
-    reconcile_stopping_sites,
-)
+from mufinder.services import stopping_sites as _stopping_sites
 from mufinder.services.study_findings import record_finding
 
 LOGGER = logging.getLogger(__name__)
@@ -285,7 +283,7 @@ def set_analysis_workspaces(
     grouping_inputs_changed = _grouping_inputs(existing) != _grouping_inputs(new_entities)
     document.analysis_workspaces = new_entities
     if grouping_inputs_changed:
-        reconcile_stopping_sites(document)
+        _stopping_sites.reconcile_stopping_sites(document)
     if new_view_states:
         document.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] = new_view_states
     else:
@@ -547,38 +545,51 @@ def release_removed_relaxations(
     return tuple(_remove_relaxations(document, job_ids, None).values())
 
 
+def release_and_reconcile_relaxation_ids(
+    document: ProjectDocument | None, job_ids: Iterable[UUID | str]
+) -> tuple[WorkspaceRemovalResult, ...]:
+    """Release invalidated or removed muon-relaxation job IDs and reconcile stopping sites.
+
+    Calls :func:`release_removed_relaxations` inside a failure guard. Storing
+    edited workspaces already reconciles the project's stopping sites; when no
+    workspace held any of ``job_ids``, or if releasing raises, falls back to a
+    failure-safe :func:`~mufinder.services.stopping_sites.reconcile_stopping_sites`
+    call. A failure is logged and never undoes the job change.
+    """
+
+    if document is None:
+        return ()
+    ids = tuple(job_ids)
+    if not ids:
+        return ()
+    released: tuple[WorkspaceRemovalResult, ...] = ()
+    try:
+        released = release_removed_relaxations(document, ids)
+    except Exception:  # noqa: BLE001 - the job change stands; analyses catch up when edited.
+        LOGGER.exception("Could not take invalidated relaxations out of their analyses")
+    else:
+        if any(result.removed_job_ids for result in released):
+            return released  # Storing the workspaces reconciled the stopping sites.
+    try:
+        _stopping_sites.reconcile_stopping_sites(document)
+    except Exception:  # noqa: BLE001 - the job change stands; records catch up on next reconcile.
+        LOGGER.exception("Could not reconcile the stopping sites")
+    return released
+
+
 def release_and_reconcile_relaxations(
     document: ProjectDocument | None, jobs: Iterable[Job]
 ) -> tuple[WorkspaceRemovalResult, ...]:
     """Release invalidated or removed muon relaxations from workspaces and reconcile stopping sites.
 
-    Takes every :attr:`~mufinder.domain.enums.WorkflowStage.MUON_RELAXATION` job
-    in ``jobs`` out of every analysis workspace holding it via
-    :func:`release_removed_relaxations` (which reconciles the stopping sites
-    once when any workspace changes). When no workspace held any of the jobs, or
-    if releasing fails, falls back to
-    :func:`~mufinder.services.stopping_sites.reconcile_after_relaxation_change`.
-    A failure is logged and never undoes the job change.
+    Filters ``jobs`` to :attr:`~mufinder.domain.enums.WorkflowStage.MUON_RELAXATION`
+    and delegates to :func:`release_and_reconcile_relaxation_ids`.
     """
 
     if document is None:
         return ()
-    job_list = tuple(jobs)
-    relaxations = [
-        job.id for job in job_list if job.workflow_stage == WorkflowStage.MUON_RELAXATION
-    ]
-    if not relaxations:
-        return ()
-    try:
-        released = release_removed_relaxations(document, relaxations)
-    except Exception:  # noqa: BLE001 - the job change stands; analyses catch up when edited.
-        LOGGER.exception("Could not take invalidated relaxations out of their analyses")
-        reconcile_after_relaxation_change(document, job_list)
-        return ()
-    if any(result.removed_job_ids for result in released):
-        return released  # Storing the workspaces reconciled the stopping sites.
-    reconcile_after_relaxation_change(document, job_list)
-    return released
+    relaxations = [job.id for job in jobs if job.workflow_stage == WorkflowStage.MUON_RELAXATION]
+    return release_and_reconcile_relaxation_ids(document, relaxations)
 
 
 def delete_analysis_workspace(document: ProjectDocument, workspace_id: object) -> list[str] | None:
@@ -724,6 +735,7 @@ __all__ = [
     "pinned_charge_states",
     "record_grouping_applied",
     "relaxation_removal_note",
+    "release_and_reconcile_relaxation_ids",
     "release_and_reconcile_relaxations",
     "release_removed_relaxations",
     "remove_relaxations_from_workspace",

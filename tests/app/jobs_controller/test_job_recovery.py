@@ -878,7 +878,10 @@ def fake_continue_dialog(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         jobs_controller_module, "ContinueRelaxationDialog", _FakeContinueRelaxationDialog
     )
-    return _FakeContinueRelaxationDialog
+    try:
+        yield _FakeContinueRelaxationDialog
+    finally:
+        _FakeContinueRelaxationDialog.captured_kwargs.clear()
 
 
 class _FakeClusterSubmissionDialogForContinue:
@@ -1642,10 +1645,10 @@ def test_continue_relaxation_warns_and_does_not_submit_when_materialize_fails(
     window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     assert len(warnings) == 1
-    # The job was still transitioned (prepare_job_continuation ran before the
-    # failed materialize) -- it stays recoverable -- but nothing was submitted,
-    # and no provenance milestone claims a continuation that never happened.
-    assert job.status == JobStatus.DEFINED
+    # Materialize failed, so the job's prior terminal state is restored (still
+    # continuable), nothing was submitted, and no provenance milestone was written.
+    assert job.status == JobStatus.ENDED
+    assert job.end_reason == EndReason.UNKNOWN
     assert "GEOM_MAX_ITER : 500" not in param_path.read_text(encoding="utf-8")
     assert not any(record.action == "job_continuation" for record in doc.provenance)
     window.close()
@@ -3136,4 +3139,43 @@ def test_continue_relaxation_on_ungrouped_workspace_omits_warning_and_removes_me
     updated = find_analysis_workspace(doc, ungrouped["id"])
     assert updated is not None
     assert updated["job_ids"] == []
+    window.close()
+
+
+def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_continue_dialog
+) -> None:
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    window, _service, doc, job, workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.COMPLETED, checkpoint=True
+    )
+    fake_continue_dialog.accept = True
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, _text, **_kwargs: warnings.append(title),
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "write_job_inputs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("read-only folder")),
+    )
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
+
+    assert warnings == ["Relaxation not continued"]
+    assert submitted == []
+    assert job.status == JobStatus.COMPLETED
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(updated["clustering"])
+    assert muon_sites_summary_snapshots(doc) != {}
     window.close()

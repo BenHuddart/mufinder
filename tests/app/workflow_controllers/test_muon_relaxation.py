@@ -916,7 +916,8 @@ def test_muon_controller_continue_job_returns_none_when_materialize_fails(
     config = deserialize_muon_relaxation_config(definition.parameters["configuration"])
     by_charge = {row.charge_state: row for row in config.rows}
     assert by_charge["positive_muon"].parameter_values == {"geom_max_iter": 500}
-    assert job.status == JobStatus.DEFINED
+    assert job.status == JobStatus.ENDED
+    assert job.end_reason == EndReason.UNKNOWN
     assert job.remote_directory == "/scratch/user/site1"
     assert param_path.read_text(encoding="utf-8") == original_rendered
     assert not any(record.action == "job_continuation" for record in document.provenance)
@@ -1008,6 +1009,74 @@ def test_muon_controller_continue_job_clears_grouped_analysis_and_unpins(tmp_pat
     assert kept.stale_reason == STALE_RELAXATION_REASON
     assert not kept.pinned
     assert not any(item.pinned for item in document.stopping_sites.values())
+
+
+def test_muon_controller_continue_job_keeps_grouping_when_materialize_or_write_fails(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        pin_analysis_workspace,
+        set_analysis_workspaces,
+    )
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+    service = ProjectService()
+    document, _definition, job, deps, view, output_root = _muon_parameter_edit_fixture(
+        service, tmp_path
+    )
+    persists: list[dict] = []
+    controller = _muon_edit_controller(service, document, deps, view, output_root, persists)
+    controller.materialize(["positivemuon:Site 1"])
+
+    host = document.structures[document.project.host_structure_id]
+    job.status = JobStatus.COMPLETED
+    workspace = clustered_workspace(
+        host,
+        [ClusterSpec(1, job.id, (0.25, 0.25, 0.25), 0.0, "8c")],
+    )
+    set_analysis_workspaces(document, [workspace])
+    pin_analysis_workspace(document, workspace["id"])
+
+    # 1. Materialize returns empty -> job stays COMPLETED; workspace/grouping/pin stay intact.
+    real_materialize = controller.materialize
+    controller.materialize = lambda _keys: []
+    assert controller.continue_job("positivemuon:Site 1", {"geom_max_iter": 400}) is None
+    assert job.status == JobStatus.COMPLETED
+    ws = find_analysis_workspace(document, workspace["id"])
+    assert ws is not None and ws["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(ws["clustering"])
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(document)
+
+    # 2. write_continuation_inputs raises OSError -> job stays COMPLETED; workspace/grouping/pin stay intact.
+    controller.materialize = real_materialize
+    with pytest.raises(OSError, match="read-only"):
+        controller.continue_job(
+            "positivemuon:Site 1",
+            {"geom_max_iter": 450},
+            write_continuation_inputs=lambda _j: (_ for _ in ()).throw(OSError("read-only")),
+        )
+    assert job.status == JobStatus.COMPLETED
+    ws = find_analysis_workspace(document, workspace["id"])
+    assert ws is not None and ws["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(ws["clustering"])
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(document)
+
+    # 3. record_job_continuation raises OSError -> job IS DEFINED, so workspace/grouping/pin ARE cleared.
+    def fail_record(*_args, **_kwargs) -> None:
+        raise OSError("disk full")
+
+    service.record_job_continuation = fail_record  # type: ignore[method-assign]
+    with pytest.raises(OSError, match="disk full"):
+        controller.continue_job("positivemuon:Site 1", {"geom_max_iter": 500})
+    assert job.status == JobStatus.DEFINED
+    ws = find_analysis_workspace(document, workspace["id"])
+    assert ws is not None and ws["job_ids"] == []
+    assert not has_applied_grouping(ws["clustering"])
+    assert muon_sites_summary_snapshots(document) == {}
 
 
 def test_muon_controller_submit_cluster_reaches_cluster_backend(tmp_path: Path) -> None:

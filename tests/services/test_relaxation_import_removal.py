@@ -441,6 +441,39 @@ class TestRemoval:
         assert muon_sites_summary_snapshots(document) == {}
         assert not any(record.pinned for record in document.stopping_sites.values())
 
+    def test_removal_completes_even_if_workspace_release_or_reconcile_raises(
+        self, imported, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        from mufinder.services import (
+            analysis_workspaces as workspaces_module,
+            stopping_sites as stopping_sites_module,
+        )
+
+        document, outcome = imported
+        plan = self._plan(document, outcome)
+        directories = list(plan.directories)
+
+        monkeypatch.setattr(
+            workspaces_module,
+            "release_removed_relaxations",
+            lambda _doc, _ids: (_ for _ in ()).throw(RuntimeError("workspace error")),
+        )
+        monkeypatch.setattr(
+            stopping_sites_module,
+            "reconcile_stopping_sites",
+            lambda _doc: (_ for _ in ()).throw(RuntimeError("reconcile error")),
+        )
+
+        with caplog.at_level("ERROR"):
+            result = remove_imported_relaxations(document, plan, batch_id=outcome.batch_id)
+
+        assert result.removed == 2
+        assert result.errors == []
+        assert result.provenance is not None
+        assert not any(path.exists() for path in directories)
+        assert "Could not take invalidated relaxations out of their analyses" in caplog.text
+        assert "Could not reconcile the stopping sites" in caplog.text
+
     def test_removal_can_keep_the_files(self, imported) -> None:
         document, outcome = imported
         plan = self._plan(document, outcome)

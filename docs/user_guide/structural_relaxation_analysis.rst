@@ -637,7 +637,8 @@ or to change its parameters and carry on.
    directory that will be reused. When continuing a muon relaxation belonging
    to a grouped analysis workspace, a warning above ``Parameter changes`` names
    each affected grouped analysis and whether its sites will be unpinned from
-   the ``Muon Sites`` summary. ``Parameter changes`` compares the job's
+   the ``Muon Sites`` summary, and ``Cancel`` is the default button.
+   ``Parameter changes`` compares the job's
    ``.cell`` and ``.param`` on disk with the files ``Continue`` will write, and
    updates as you edit. Each row names the file (``.cell`` or ``.param``), the
    keyword or block, whether it is ``Added``, ``Changed`` or ``Removed``, and
