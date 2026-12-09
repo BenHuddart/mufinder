@@ -112,13 +112,10 @@ WORKFLOW_WIDGET_MODULES = (
 # The Magnetic Fields page and dialog modules share these names only: each
 # definition builds, loads or refreshes its own page or dialog, so there is no
 # common behaviour to move.
-# The dipolar-tensor dialog's ``_set_selector`` also fills its atom-index field
-# and reports whether the selector matched, unlike the component dialogs' one.
 PINNED_DUPLICATED_WIDGET_METHODS: dict[str, int] = {
     "_build_layout": 4,
     "_load_component": 2,
     "_refresh_preview": 2,
-    "_set_selector": 2,
 }
 
 
@@ -549,8 +546,8 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: "none" and not a step on a scale, so a call whose literals are all zero is not
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
-    "setContentsMargins": 61,
-    "setSpacing": 98,
+    "setContentsMargins": 57,
+    "setSpacing": 94,
     "setPixelSize": 4,
 }
 

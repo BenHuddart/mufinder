@@ -2600,6 +2600,11 @@ available as a pure science helper:
   reference, no persisted project data depends on the dialog class, and
   ``mufinder.science.magnetic_structure.build_magnetic_preset_component``
   remains available.
+- ``AtomTargetCardsMixin`` (``mufinder.app.magnetic_component_dialogs``):
+  removed; ``MagneticComponentDialog`` and ``MagneticTextureDialog`` share
+  ``AtomTargetCombo`` and ``resolve_atom_target`` for atom-target selection.
+  ``mufinder.app`` is not in the API reference and no persisted project data
+  depends on the mixin.
 
 UEP generated-site coordinate frame
 -----------------------------------

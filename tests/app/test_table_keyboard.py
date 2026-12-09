@@ -660,7 +660,7 @@ def _magnetic_texture_dialog():
     from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 
     dialog = MagneticTextureDialog(coo_structure())
-    dialog._mode_buttons["custom"].setChecked(True)
+    dialog._mode_combo.setCurrentIndex(dialog._mode_combo.findData("custom"))
     return dialog
 
 
@@ -738,7 +738,7 @@ TABLES = {
         _magnetic_structure_manager,
         ("Saved magnetic structures", "Magnetic components", "Propagation-vector basis"),
     ),
-    "magnetic texture": (_magnetic_texture_dialog, ("",)),
+    "magnetic texture": (_magnetic_texture_dialog, ("Custom Fourier terms",)),
     "q basis": (_q_basis_dialog, ("Propagation-vector basis",)),
     "atom phase": (_atom_phase_dialog, ("Per-atom phases",)),
 }

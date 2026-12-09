@@ -620,8 +620,7 @@ defined by two of these modules, and a pinned count may only fall.
        per-atom phase dialog (``AtomPhaseDialog``), the propagation-vector basis
        dialog (``QBasisDialog``), and what the Magnetic Fields dialogs share:
        the eliding atom-target selector (``AtomTargetCombo``,
-       ``atom_target_label``), the legacy atom-target cards mixin
-       (``AtomTargetCardsMixin``), the component table
+       ``atom_target_label``, ``resolve_atom_target``), the component table
        (``MagneticComponentTable``), the q-basis table helpers
        (``create_q_basis_table``, ``fill_q_basis_table``,
        ``configure_editable_q_basis_table``, ``apply_q_basis_table_edit``,

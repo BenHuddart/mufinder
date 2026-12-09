@@ -686,3 +686,27 @@ def test_magnetic_component_q_basis_and_atom_phase_dialogs_name_every_control(qa
             assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], type(dialog).__name__
         finally:
             dialog.close()
+
+
+def test_magnetic_texture_dialog_names_every_control(qapp) -> None:
+    from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
+    from tests.support.magnetic_fields import coo_structure, select_combo_data
+
+    dialog = MagneticTextureDialog(coo_structure())
+    dialog.show()
+    qapp.processEvents()
+    try:
+        for mode in ("hexagonal_skyrmion", "square_skyrmion", "custom"):
+            select_combo_data(dialog._mode_combo, mode)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], mode
+        dialog._normalise_check.setChecked(True)
+        for prune_mode in ("No pruning", "Coefficient threshold", "Keep strongest N"):
+            dialog._prune_mode.setCurrentText(prune_mode)
+            qapp.processEvents()
+            assert unnamed_controls(dialog, buddy_addresses(dialog)) == [], prune_mode
+        dialog._magnitude_map_check.setChecked(True)
+        qapp.processEvents()
+        assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+    finally:
+        dialog.close()

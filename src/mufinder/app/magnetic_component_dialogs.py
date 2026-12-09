@@ -22,7 +22,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QFrame,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -30,7 +29,6 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QRadioButton,
     QSizePolicy,
     QTableWidget,
     QTableWidgetItem,
@@ -54,11 +52,9 @@ from mufinder.app.theme import (
     form_spacing,
     page_margins,
     scaled_to_text,
-    set_option_card_state,
     style_help_button,
     style_hint_text,
     style_inline_group,
-    style_option_card,
     style_section_title,
     track_item_view_corners,
 )
@@ -108,89 +104,6 @@ _AXIS_MATCH_TOLERANCE = 1e-9
 DecimalTriple = tuple[DecimalLineEdit, DecimalLineEdit, DecimalLineEdit]
 
 
-class AtomTargetCardsMixin:
-    """The atom-target cards a texture dialog shows, and their selector.
-
-    A dialog that mixes this in builds ``_all_atoms_radio``, ``_species_radio`` with
-    ``_species_combo``, ``_equivalent_radio`` with ``_equivalent_combo`` and
-    ``_selected_radio``, keeps the selected atom indices in ``_selected_indices``, and
-    starts ``_selector_rows`` empty before building its cards.
-    """
-
-    #: Spacing between a card's button, hint and editor; ``None`` keeps the style's.
-    _target_card_spacing: int | None = 6
-
-    def _build_target_card(
-        self, button: QRadioButton, hint_text: str, editor: QWidget | None = None
-    ) -> QFrame:
-        card = QFrame(self)
-        style_option_card(card)
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        if self._target_card_spacing is not None:
-            card_layout.setSpacing(self._target_card_spacing)
-        button.setParent(card)
-        hint = QLabel(hint_text, card)
-        hint.setWordWrap(True)
-        style_hint_text(hint)
-        card_layout.addWidget(button)
-        card_layout.addWidget(hint)
-        if editor is not None:
-            editor.setParent(card)
-            card_layout.addWidget(editor)
-        self._selector_rows.append((button, card, hint))
-        button.toggled.connect(self._refresh_target_card_styles)
-        return card
-
-    def _refresh_target_options(self) -> None:
-        self._all_atoms_radio.setEnabled(True)
-        self._species_radio.setEnabled(self._species_combo.count() > 0)
-        self._equivalent_radio.setEnabled(self._equivalent_combo.count() > 0)
-        self._selected_radio.setEnabled(bool(self._selected_indices))
-        if not any(
-            button.isChecked()
-            for button in (
-                self._all_atoms_radio,
-                self._species_radio,
-                self._equivalent_radio,
-                self._selected_radio,
-            )
-        ):
-            if self._selected_radio.isEnabled():
-                self._selected_radio.setChecked(True)
-            elif self._species_radio.isEnabled():
-                self._species_radio.setChecked(True)
-            else:
-                self._all_atoms_radio.setChecked(True)
-        self._refresh_target_card_styles()
-
-    def _refresh_target_card_styles(self, *_args) -> None:
-        for button, card, hint in self._selector_rows:
-            set_option_card_state(
-                card, selected=button.isChecked(), unavailable=not button.isEnabled()
-            )
-            hint.setEnabled(button.isEnabled())
-
-    def _set_selector(self, selector: AtomSelector) -> None:
-        if selector.kind == "species" and selector.values:
-            index = self._species_combo.findText(str(selector.values[0]))
-            if index >= 0:
-                self._species_combo.setCurrentIndex(index)
-                self._species_radio.setChecked(True)
-                return
-        if selector.kind == "symmetry_equivalent":
-            for index in range(self._equivalent_combo.count()):
-                candidate = self._equivalent_combo.itemData(index)
-                if candidate == selector:
-                    self._equivalent_combo.setCurrentIndex(index)
-                    self._equivalent_radio.setChecked(True)
-                    return
-        if selector.kind == "indices" and selector.values:
-            self._selected_radio.setChecked(True)
-            return
-        self._all_atoms_radio.setChecked(True)
-
-
 def atom_target_label(selector: AtomSelector, structure: Structure | None = None) -> str:
     """Format ``selector`` clearly for :class:`AtomTargetCombo` entries and tooltips."""
 
@@ -199,7 +112,15 @@ def atom_target_label(selector: AtomSelector, structure: Structure | None = None
     if selector.kind == "species":
         return "Element: " + ", ".join(str(value) for value in selector.values)
     if selector.kind == "indices":
-        return "Selected atoms: " + ", ".join(str(int(value) + 1) for value in selector.values)
+        if not selector.values:
+            return "Selected atoms (none)"
+        raw = [int(value) for value in selector.values]
+        index_text = ", ".join(str(value + 1) for value in raw)
+        if structure is not None and any(
+            value < 0 or value >= len(structure.species) for value in raw
+        ):
+            return f"Selected atoms: {index_text} (out of range)"
+        return f"Selected atoms: {index_text}"
     if selector.kind == "symmetry_equivalent" and selector.values:
         representative = int(selector.values[0])
         if structure is not None and 0 <= representative < len(structure.species):
@@ -216,6 +137,17 @@ def atom_target_label(selector: AtomSelector, structure: Structure | None = None
             )
         return f"Equivalent site: atom {representative + 1}"
     return selector.kind.replace("_", " ").title()
+
+
+def resolve_atom_target(structure: Structure, selector: AtomSelector) -> tuple[int, ...]:
+    """Resolve ``selector`` on ``structure`` and reject selectors matching zero atoms."""
+
+    indices = resolve_atom_selector(structure, selector)
+    if not indices:
+        raise ValueError(
+            f"'{atom_target_label(selector, structure)}' matches no atoms in the host structure"
+        )
+    return indices
 
 
 class AtomTargetCombo(ElidingComboBox):
@@ -282,27 +214,27 @@ class AtomTargetCombo(ElidingComboBox):
 
         if selector.kind == "indices":
             atom_count = len(self._structure.species)
-            wanted = tuple(
-                sorted({int(value) for value in selector.values if 0 <= int(value) < atom_count})
-            )
-            if not wanted:
-                self.setCurrentIndex(0)
+            raw_indices = tuple(int(value) for value in selector.values)
+            if not raw_indices or any(value < 0 or value >= atom_count for value in raw_indices):
+                for index in range(self.count()):
+                    if self.itemData(index) == selector:
+                        self.setCurrentIndex(index)
+                        self.setToolTip(self.currentText())
+                        return
+                self.setCurrentIndex(self._append_selector(selector))
                 self.setToolTip(self.currentText())
                 return
+            wanted = tuple(sorted(set(raw_indices)))
             normalized = AtomSelector.indices(wanted)
             for index in range(self.count()):
                 candidate = self.itemData(index)
                 if isinstance(candidate, AtomSelector) and candidate.kind == "indices":
-                    candidate_indices = tuple(
-                        sorted(
-                            {
-                                int(value)
-                                for value in candidate.values
-                                if 0 <= int(value) < atom_count
-                            }
-                        )
-                    )
-                    if candidate_indices == wanted:
+                    candidate_raw = tuple(int(value) for value in candidate.values)
+                    if (
+                        candidate_raw
+                        and all(0 <= value < atom_count for value in candidate_raw)
+                        and tuple(sorted(set(candidate_raw))) == wanted
+                    ):
                         self.setCurrentIndex(index)
                         self.setToolTip(self.currentText())
                         return
@@ -1597,17 +1529,10 @@ class MagneticComponentDialog(QDialog):
             assert indices is not None
             return indices
         try:
-            indices = resolve_atom_selector(self._structure, selector)
+            indices = resolve_atom_target(self._structure, selector)
         except (MagneticStructureError, ValueError) as exc:
             self._resolved_target_cache = (selector, None, str(exc))
             raise
-        if not indices:
-            message = (
-                f"'{atom_target_label(selector, self._structure)}' matches no atoms "
-                "in the host structure"
-            )
-            self._resolved_target_cache = (selector, None, message)
-            raise ValueError(message)
         self._resolved_target_cache = (selector, indices, None)
         return indices
 
