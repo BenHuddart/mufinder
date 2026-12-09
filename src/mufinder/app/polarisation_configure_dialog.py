@@ -215,10 +215,10 @@ class PolarisationConfigureDialog(QDialog):
         _FIELD_COL: 2,
     }
     _STARTING_COLUMN_WIDTHS = {
-        _CALC_COL: 125,
-        _SITE_COL: 165,
-        _STRUCT_COL: 105,
-        _FIELD_COL: 90,
+        _CALC_COL: 108,
+        _SITE_COL: 128,
+        _STRUCT_COL: 124,
+        _FIELD_COL: 70,
     }
     _WEIGHT_COLUMN_WIDTH = 104
 

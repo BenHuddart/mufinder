@@ -340,8 +340,17 @@ def test_stage1_bounded_shares_keeps_table_spacious_with_fifty_sources_at_min_si
         assert "Site 50 (2%)" not in inline
         assert "Site 50 (2%)" in tooltip
         # Table keeps comfortable height instead of being crushed by a 50-item wrap.
-        assert dlg._sources_table.height() >= 200
+        table = dlg._sources_table
+        header = table.horizontalHeader()
+        assert table.height() >= 200
         assert dlg._share_label.height() <= 60
+        assert table.horizontalScrollBar().maximum() == 0
+        for col in range(table.columnCount()):
+            assert table.columnWidth(col) >= header.sectionSizeFromContents(col).width(), (
+                f"column {col} ({table.horizontalHeaderItem(col).text()!r}) "
+                f"width {table.columnWidth(col)} < header width "
+                f"{header.sectionSizeFromContents(col).width()}"
+            )
     finally:
         _close_silently(dlg)
 
