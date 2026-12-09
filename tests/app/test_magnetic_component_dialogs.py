@@ -1276,3 +1276,180 @@ def test_component_dialog_preserves_near_axis_custom_direction_on_edit(qapp) -> 
         atol=1e-7,
     )
     helix_dialog.close()
+
+
+def test_component_dialog_shifts_on_screen_when_expanding_on_800x600(qapp, monkeypatch) -> None:
+    available = QRect(0, 0, 800, 600)
+    monkeypatch.setattr(screen_utils_module, "_available_geometry", lambda _w: available)
+
+    dialog = MagneticComponentDialog(feo_host_structure(), model=two_row_helix_model())
+    dialog.show()
+    dialog.move(20, 88)
+    qapp.processEvents()
+
+    select_combo_data(dialog._kind_combo, "conical")
+    select_combo_data(dialog._direction_combo, MagneticComponentDialog._DIRECTION_CUSTOM)
+    select_combo_data(dialog._q_source_combo, MagneticComponentDialog._Q_SOURCE_COMBINATION)
+    qapp.processEvents()
+
+    assert dialog.frameGeometry().top() >= available.top()
+    assert dialog.frameGeometry().bottom() <= available.bottom()
+    buttons_bottom = dialog.mapToGlobal(dialog._button_box.geometry().bottomRight()).y()
+    assert buttons_bottom <= available.bottom()
+    dialog.close()
+
+
+def test_q_basis_dialog_stays_open_on_mouse_press_release_commit_of_invalid_cell(
+    qapp, monkeypatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: (warnings.append(text), QMessageBox.StandardButton.Ok)[1],
+    )
+    model = two_row_helix_model()
+    dialog = QBasisDialog(model)
+    dialog.show()
+    dialog.activateWindow()
+    qapp.processEvents()
+
+    item = dialog._table.item(0, 1)
+    dialog._table.setCurrentItem(item)
+    dialog._table.editItem(item)
+    qapp.processEvents()
+    editor = dialog._table.viewport().findChild(QLineEdit)
+    assert editor is not None
+    editor.setText("0, 0, 0")
+
+    ok_button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+    QTest.mousePress(ok_button, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+    qapp.processEvents()
+    QTest.mouseRelease(ok_button, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+
+    assert len(warnings) == 1
+    assert "cannot be zero" in warnings[0]
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert dialog.model() == model
+    assert dialog._table.item(0, 1).text() == "0, 0, 0.25"
+
+    # A subsequent deliberate mouse click on OK accepts cleanly.
+    QTest.mouseClick(ok_button, Qt.MouseButton.LeftButton)
+    qapp.processEvents()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.close()
+
+
+def test_component_dialog_rejects_empty_species_target_until_repaired(qapp, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    stale = build_collinear_component(
+        label="Missing Fe",
+        selector=AtomSelector.species("Fe"),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+
+    dialog = MagneticComponentDialog(
+        coo_structure(),
+        component=stale,
+        q_vector=(0.0, 0.0, 0.0),
+        q_coeff=(0.0, 0.0, 0.0),
+    )
+
+    assert dialog._target_combo.selector() == AtomSelector.species("Fe")
+    assert dialog._target_combo.currentText() == "Element: Fe"
+    assert not dialog._atom_phase_button.isEnabled()
+    assert "matches no atoms" in dialog._summary.text()
+
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 1
+    assert "matches no atoms" in warnings[0]
+
+    # Switching to an existing element restores validity and allows OK.
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    assert dialog._atom_phase_button.isEnabled()
+    assert "Cannot build" not in dialog._summary.text()
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.component((0.0, 0.0, 0.0)).selector == AtomSelector.species("Co")
+    dialog.close()
+
+
+def test_component_dialog_clears_converted_wavevector_cache_on_edit(qapp, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    dialog = MagneticComponentDialog(feo_host_structure())
+    select_combo_data(dialog._kind_combo, "helix")
+    dialog.show()
+    dialog.activateWindow()
+    qapp.processEvents()
+
+    dialog._wavevector.setText("4.00000001")
+    select_combo_data(dialog._wavevector_unit, "inverse_angstrom")
+    select_combo_data(dialog._wavevector_unit, "rlu")
+    assert dialog._wavevector.text() == "4"
+    assert "Cannot build this component" in dialog._summary.text()
+
+    # Typing a new value and then typing 4 clears the stale out-of-range conversion cache.
+    dialog._wavevector.setFocus()
+    dialog._wavevector.selectAll()
+    QTest.keyClicks(dialog._wavevector, "3.9")
+    qapp.processEvents()
+    dialog._wavevector.selectAll()
+    QTest.keyClicks(dialog._wavevector, "4")
+    qapp.processEvents()
+
+    assert "Cannot build" not in dialog._summary.text()
+    assert dialog.q_vector() == pytest.approx((0.0, 0.0, 4.0))
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert not warnings
+    dialog.close()
+
+
+def test_component_dialog_caches_resolved_target_across_field_edits(qapp, monkeypatch) -> None:
+    calls = 0
+    original_resolve = magnetic_component_dialogs_module.resolve_atom_selector
+
+    def counting_resolve(structure, selector):
+        nonlocal calls
+        calls += 1
+        return original_resolve(structure, selector)
+
+    monkeypatch.setattr(
+        magnetic_component_dialogs_module, "resolve_atom_selector", counting_resolve
+    )
+
+    dialog = MagneticComponentDialog(coo_structure())
+    dialog._target_combo.set_selector(AtomSelector.symmetry_equivalent(0))
+    qapp.processEvents()
+    calls_after_target_pick = calls
+
+    dialog._amplitude.setText("1.5")
+    dialog._amplitude.setText("2.0")
+    dialog._phase.setText("0.1")
+    dialog._phase.setText("0.25")
+    dialog._label_edit.setText("Edited label")
+    select_combo_data(dialog._kind_combo, "helix")
+    dialog._wavevector.setText("0.3")
+    qapp.processEvents()
+
+    assert calls == calls_after_target_pick
+
+    # Changing the atom target invalidates the cache and resolves once.
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    qapp.processEvents()
+    assert calls == calls_after_target_pick + 1
+    dialog.close()

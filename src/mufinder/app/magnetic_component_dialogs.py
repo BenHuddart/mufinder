@@ -13,10 +13,11 @@ from dataclasses import replace
 from html import escape
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QComboBox,
     QDialog,
     QDialogButtonBox,
@@ -43,7 +44,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.icons import icon
-from mufinder.app.screen_utils import clamped_size
+from mufinder.app.screen_utils import clamp_to_screen, clamped_size
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import (
     card_margins,
@@ -70,7 +71,6 @@ from mufinder.science.magnetic_structure import (
     MagneticComponent,
     MagneticStructureError,
     MagneticStructureModel,
-    atom_phases_for_selection,
     build_collinear_component,
     build_conical_component,
     build_cycloid_component,
@@ -362,7 +362,9 @@ class QBasisDialog(QDialog):
         super().__init__(parent)
         self._model = model
         self._updating = False
-        self._reject_next_accept = False
+        self._committing_for_accept = False
+        self._reject_accept = False
+        self._suppress_next_ok_press = False
 
         self.setWindowTitle("Edit propagation-vector basis")
         self.resize(clamped_size(self, 620, 260))
@@ -403,22 +405,44 @@ class QBasisDialog(QDialog):
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
+        self._ok_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
+        if self._ok_button is not None:
+            self._ok_button.installEventFilter(self)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.
+        if (
+            watched is self._ok_button
+            and event.type() == QEvent.Type.MouseButtonPress
+            and self._suppress_next_ok_press
+        ):
+            self._suppress_next_ok_press = False
+            return True
+        return super().eventFilter(watched, event)
+
     def _on_basis_row_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() != self._VECTOR_COLUMN:
             return
+        # On platforms where QPushButton takes click focus, QApplication::notify focuses OK
+        # (triggering editor FocusOut and this slot) before delivering MouseButtonPress to OK.
+        ok_clicked_to_commit = (
+            self._ok_button is not None
+            and QApplication.focusWidget() is self._ok_button
+            and bool(QApplication.mouseButtons() & Qt.MouseButton.LeftButton)
+        )
         self._model, _changed, valid = apply_q_basis_table_edit(
             self._table, item, self._model, self
         )
         if not valid:
-            self._reject_next_accept = True
-            QTimer.singleShot(0, self._clear_reject_next_accept)
-
-    def _clear_reject_next_accept(self) -> None:
-        self._reject_next_accept = False
+            if self._committing_for_accept:
+                self._reject_accept = True
+            elif ok_clicked_to_commit:
+                self._suppress_next_ok_press = True
+        else:
+            self._reject_accept = False
+            self._suppress_next_ok_press = False
 
     def accept(self) -> None:  # noqa: D401 - Qt API override.
         """Accept only when no pending or just-committed basis cell edit failed validation."""
@@ -426,9 +450,13 @@ class QBasisDialog(QDialog):
         if self._table.state() == QAbstractItemView.State.EditingState:
             editor = self._table.focusWidget()
             if editor is not None and self._table.viewport().isAncestorOf(editor):
-                editor.clearFocus()
-        if self._reject_next_accept:
-            self._reject_next_accept = False
+                self._committing_for_accept = True
+                try:
+                    editor.clearFocus()
+                finally:
+                    self._committing_for_accept = False
+        if self._reject_accept:
+            self._reject_accept = False
             return
         super().accept()
 
@@ -504,6 +532,9 @@ class MagneticComponentDialog(QDialog):
         # Exact value and pre-conversion validity behind the text a unit switch wrote,
         # so rounding the display text neither moves a valid q nor hides an out-of-range value.
         self._converted_wavevector: tuple[str, float, bool] | None = None
+        self._resolved_target_cache: (
+            tuple[AtomSelector, tuple[int, ...] | None, str | None] | None
+        ) = None
         self._last_direction_choice: str | None = "+c"
         self._stored_q_rows = tuple(
             slot
@@ -670,7 +701,7 @@ class MagneticComponentDialog(QDialog):
             edit.textChanged.connect(lambda *_: self._refresh_component_form())
         self._q_source_combo.activated.connect(self._on_propagation_activated)
         self._q_source_combo.currentIndexChanged.connect(self._on_propagation_changed)
-        self._wavevector.textChanged.connect(lambda *_: self._refresh_component_form())
+        self._wavevector.textChanged.connect(self._on_wavevector_text_changed)
         self._wavevector_unit.currentIndexChanged.connect(self._on_wavevector_unit_changed)
         for edit in self._typed_q:
             edit.textChanged.connect(self._on_typed_q_changed)
@@ -881,6 +912,7 @@ class MagneticComponentDialog(QDialog):
     def _on_target_changed(self, *_args: object) -> None:
         if self._loading:
             return
+        self._resolved_target_cache = None
         self._refresh_atom_phase_summary()
         self._refresh_component_form()
 
@@ -915,6 +947,7 @@ class MagneticComponentDialog(QDialog):
     def _on_propagation_changed(self, *_args: object) -> None:
         if self._loading:
             return
+        self._converted_wavevector = None
         self._direction_chosen = False
         self._auto_pick_reference_axis_if_needed()
         self._refresh_component_form()
@@ -1015,6 +1048,12 @@ class MagneticComponentDialog(QDialog):
         value = float(text)
         return value, (np.isfinite(value) and minimum <= value <= maximum)
 
+    def _on_wavevector_text_changed(self, *_args: object) -> None:
+        if self._loading:
+            return
+        self._converted_wavevector = None
+        self._refresh_component_form()
+
     def _on_wavevector_unit_changed(self, *_args: object) -> None:
         """Convert the typed wavevector to the new unit, so q stays exact."""
 
@@ -1037,6 +1076,8 @@ class MagneticComponentDialog(QDialog):
             self._wavevector.setText(text)
             self._wavevector.blockSignals(False)
             self._converted_wavevector = (text, converted, previous_in_range)
+        else:
+            self._converted_wavevector = None
         self._refresh_component_form()
 
     def _set_wavevector_range(self) -> None:
@@ -1486,6 +1527,7 @@ class MagneticComponentDialog(QDialog):
         clamped = clamped_size(self, self.width(), needed)
         if clamped.height() > self.height():
             self.resize(self.width(), clamped.height())
+            clamp_to_screen(self)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
@@ -1544,19 +1586,45 @@ class MagneticComponentDialog(QDialog):
         self._summary.setText(text)
 
     def _resolved_target_indices(self) -> tuple[int, ...]:
-        """Resolve the current atom target on the host structure, raising if invalid."""
+        """Resolve the current atom target on the host structure, caching per selector."""
 
-        return resolve_atom_selector(self._structure, self.selector())
+        selector = self.selector()
+        cached = self._resolved_target_cache
+        if cached is not None and cached[0] == selector:
+            indices, error = cached[1], cached[2]
+            if error is not None:
+                raise ValueError(error)
+            assert indices is not None
+            return indices
+        try:
+            indices = resolve_atom_selector(self._structure, selector)
+        except (MagneticStructureError, ValueError) as exc:
+            self._resolved_target_cache = (selector, None, str(exc))
+            raise
+        if not indices:
+            message = (
+                f"'{atom_target_label(selector, self._structure)}' matches no atoms "
+                "in the host structure"
+            )
+            self._resolved_target_cache = (selector, None, message)
+            raise ValueError(message)
+        self._resolved_target_cache = (selector, indices, None)
+        return indices
 
     def _target_atom_phases(self) -> dict[int, float]:
-        """Return the per-atom phases on the atoms the current target selects."""
+        """Return the non-zero per-atom phases on the atoms the current target selects."""
 
+        if not self._atom_phase_turns:
+            return {}
         try:
-            return atom_phases_for_selection(
-                self._structure, self._atom_phase_turns, self.selector()
-            )
+            targeted = set(self._resolved_target_indices())
         except (MagneticStructureError, ValueError):
             return {}
+        return {
+            int(index): float(phase)
+            for index, phase in self._atom_phase_turns.items()
+            if int(index) in targeted and float(phase) != 0.0
+        }
 
     def _refresh_atom_phase_summary(self) -> None:
         try:
