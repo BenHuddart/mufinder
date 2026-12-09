@@ -216,6 +216,13 @@ def _magnetic_texture(ctx):
     return _magnetic_texture_dialog()
 
 
+def _magnetic_texture_skyrmion(ctx):
+    from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
+    from tests.support.magnetic_fields import coo_structure
+
+    return MagneticTextureDialog(coo_structure())
+
+
 def _continue_relaxation(ctx):
     from tests.app.test_continue_relaxation_dialog import _make_dialog
 
@@ -752,6 +759,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "MagneticStructureBuilderDialog": _structure_builder,
     "MagneticStructureManagerDialog": _magnetic_structure_manager,
     "MagneticTextureDialog": _magnetic_texture,
+    "MagneticTextureDialog (skyrmion)": _magnetic_texture_skyrmion,
     "ManualMuonSiteDialog": _manual_muon_site,
     "MuonChargeStateDialog": _charge_state,
     "MuonCouplingPairDialog": _coupling_pair,

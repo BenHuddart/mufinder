@@ -18,8 +18,6 @@ from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QFormLayout,
-    QFrame,
-    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -27,7 +25,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
-    QRadioButton,
+    QSizePolicy,
     QSpinBox,
     QSplitter,
     QStackedWidget,
@@ -38,41 +36,44 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
-from mufinder.app.eliding_label import ElidingComboBox
 from mufinder.app.icons import icon
 from mufinder.app.magnetic_component_dialogs import (
-    AtomTargetCardsMixin,
+    AtomTargetCombo,
     DecimalTriple,
     MagneticComponentTable,
     decimal_value,
     direction_group,
     direction_inputs,
     direction_value,
-    selector_label,
+    resolve_atom_target,
     set_direction_inputs,
     unit_direction,
 )
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
+from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
+    SPACING,
     TexturePreviewColors,
+    card_margins,
     controls_scroll_area,
     current_palette,
     feature_dialog_stylesheet,
+    form_spacing,
+    page_margins,
     scaled_to_text,
-    set_option_card_state,
     style_help_button,
     style_hint_text,
     style_inline_group,
-    style_option_card,
     style_plot_axes,
     style_section_subtitle,
     style_section_title,
     style_small_checked_tool_button,
+    style_subsection_title,
     texture_preview_colors,
     use_square_top_table_corners,
 )
-from mufinder.app.table_keyboard import keep_tab_on_chosen_option
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.lattice import reciprocal_to_cartesian
@@ -92,7 +93,6 @@ from mufinder.science.magnetic_structure import (
     skyrmion_q_basis_rlu,
     texture_diagnostics,
     topological_charge_magnetic_unit_cell,
-    viable_atom_selectors,
 )
 
 
@@ -449,13 +449,12 @@ class CornerHelpGroupBox(QGroupBox):
     def _position_help_button(self) -> None:
         size = self._help_button.sizeHint()
         self._help_button.resize(size)
-        self._help_button.move(max(0, self.width() - size.width() - 12), 0)
+        self._help_button.move(max(0, self.width() - size.width() - SPACING.md), 0)
 
 
-class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
-    """Dialog for creating a grouped multi-q spin texture."""
+class MagneticTextureDialog(QDialog):
+    """Dialog for creating or editing a grouped multi-q spin texture."""
 
-    _target_card_spacing = None
     _PREVIEW_RESOLUTION = 161
     _PREVIEW_RENDER_REPEATS = 8.0
     _PREVIEW_INITIAL_REPEATS = 3.0
@@ -463,8 +462,8 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
     _CHARGE_MAX_RESOLUTION = 256
     _ARROW_LEGEND = "Colour shows the out-of-plane moment; arrows show the in-plane moment."
     _MAGNITUDE_LEGEND = (
-        "Colour shows the moment magnitude |m| over one magnetic cell, on the u-v plane "
-        "of the normalization grid."
+        "Colour shows the moment magnitude |m| over one magnetic cell, on the u–v plane "
+        "of the normalisation grid."
     )
 
     _MODES = (
@@ -482,16 +481,11 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(
+        self._title_text = (
             "Edit magnetic texture" if component is not None else "Add magnetic texture"
         )
-        self.resize(1040, 680)
+        self.setWindowTitle(self._title_text)
         self._structure = structure
-        if component is not None and component.selector.kind == "indices":
-            selected_indices = (
-                *selected_indices,
-                *(int(value) for value in component.selector.values),
-            )
         self._selected_indices = tuple(
             sorted(
                 {
@@ -502,113 +496,132 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             )
         )
         self._editing_component_id = component.component_id if component is not None else None
-        self._selector_rows: list[tuple[QRadioButton, QFrame, QLabel]] = []
-        self._mode_rows: list[tuple[QRadioButton, QFrame, QLabel]] = []
+        self._loading = False
         self._preview_error: str | None = None
 
-        self._label_edit = QLineEdit("Magnetic texture")
-        self._label_edit.setMinimumWidth(360)
-        self._mode_group = QButtonGroup(self)
-        self._mode_buttons: dict[str, QRadioButton] = {}
+        # Create controls in visual top-to-bottom, left-to-right order so natural Tab order matches.
+        self._mode_combo = QComboBox()
+        self._mode_combo.setAccessibleName("Texture type")
         for label, key in self._MODES:
-            button = QRadioButton(label)
-            self._mode_group.addButton(button)
-            self._mode_buttons[key] = button
-        keep_tab_on_chosen_option(self._mode_group)
+            self._mode_combo.addItem(label, key)
+        self._mode_hint_label = QLabel(self._mode_hint("hexagonal_skyrmion"))
+        self._mode_hint_label.setWordWrap(True)
+        style_hint_text(self._mode_hint_label)
+
+        self._target_combo = AtomTargetCombo(structure, selected_indices=self._selected_indices)
+
+        self._label_edit = QLineEdit("Magnetic texture")
+        self._label_edit.setAccessibleName("Label")
+        self._label_edit.setMinimumWidth(scaled_to_text(140))
 
         self._amplitude = DecimalLineEdit(
             standard_notation=True, text="1.0", minimum=0.0, maximum=1000.0, placeholder="1.0"
         )
+        self._amplitude.setAccessibleName("Amplitude")
+        self._amplitude.setMinimumWidth(scaled_to_text(72))
+        self._amplitude.setMaximumWidth(scaled_to_text(96))
+
         self._q1 = direction_inputs((0.05, 0.0, 0.0), minimum=-10.0, maximum=10.0)
         self._q2 = direction_inputs((0.0, 0.05, 0.0), minimum=-10.0, maximum=10.0)
         self._q3 = direction_inputs((0.0, 0.0, 0.0), minimum=-10.0, maximum=10.0)
+        for q_name, edits in (("q1", self._q1), ("q2", self._q2), ("q3", self._q3)):
+            for edit, axis in zip(edits, "xyz", strict=True):
+                edit.setAccessibleName(f"{q_name} {axis} (r.l.u.)")
+        self._q1_group = direction_group(self._q1)
+        self._q2_group = direction_group(self._q2)
+        self._q3_group = direction_group(self._q3)
+        for group in (self._q1_group, self._q2_group, self._q3_group):
+            group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
         self._core_direction = direction_inputs((0.0, 0.0, -1.0))
-        self._cone_angle = DecimalLineEdit(
-            standard_notation=True, text="90.0", minimum=0.0, maximum=180.0, placeholder="90"
+        for edit, axis in zip(self._core_direction, "xyz", strict=True):
+            edit.setAccessibleName(f"Core direction {axis}")
+        self._core_direction_group = direction_group(self._core_direction)
+        self._core_direction_group.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed
         )
-        self._background = DecimalLineEdit(
-            standard_notation=True, text="0.0", minimum=-1000.0, maximum=1000.0, placeholder="0"
-        )
+
         self._skyrmion_type = QComboBox()
-        self._skyrmion_type.addItems(["Bloch", "Neel"])
+        self._skyrmion_type.setAccessibleName("Rotation")
+        self._skyrmion_type.addItem("Bloch", "bloch")
+        self._skyrmion_type.addItem("Néel", "neel")
+
         self._helicity = QComboBox()
+        self._helicity.setAccessibleName("Helicity")
         self._helicity.addItem("+1", 1)
         self._helicity.addItem("-1", -1)
 
-        self._normalise_check = QCheckBox("Normalize moment magnitude")
-        self._normalise_check.setToolTip(
-            "Use Fourier modulation to reduce spatial variation in |m|."
+        self._cone_angle = DecimalLineEdit(
+            standard_notation=True, text="90.0", minimum=0.0, maximum=180.0, placeholder="90"
         )
-        self._grid_u = self._integer_input(32, 4, 128)
-        self._grid_v = self._integer_input(32, 4, 128)
-        self._grid_w = self._integer_input(1, 1, 64)
-        self._normalise_threshold = DecimalLineEdit(
-            standard_notation=True, text="0.001", minimum=1e-8, maximum=1.0, placeholder="0.001"
+        self._cone_angle.setAccessibleName("Cone angle (degrees)")
+
+        self._background = DecimalLineEdit(
+            standard_notation=True, text="0.0", minimum=-1000.0, maximum=1000.0, placeholder="0"
         )
-        self._prune_mode = QComboBox()
-        self._prune_mode.addItems(["No pruning", "Coefficient threshold", "Keep strongest N"])
-        self._prune_threshold = DecimalLineEdit(
-            standard_notation=True, text="0.001", minimum=0.0, maximum=1000.0, placeholder="0.001"
-        )
-        self._prune_top_n = self._integer_input(32, 1, 10000)
-        self._magnitude_info_button = QToolButton()
-        style_help_button(self._magnitude_info_button)
-        self._magnitude_info_button.setIcon(icon("help"))
-        self._magnitude_info_button.setIconSize(QSize(22, 22))
-        self._magnitude_info_button.setToolTip("Explain magnitude normalization and pruning.")
-        self._magnitude_info_button.clicked.connect(self._show_magnitude_pruning_info)
+        self._background.setAccessibleName("Background")
 
         self._custom_table = MagneticComponentTable(
             0, 9, delete_callback=self._remove_selected_texture_terms
         )
+        self._custom_table.setAccessibleName("Custom Fourier terms")
         self._custom_table.setHorizontalHeaderLabels(
             ["q1", "q2", "q3", "Re x", "Re y", "Re z", "Im x", "Im y", "Im z"]
         )
         self._custom_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._custom_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._custom_table.setMinimumHeight(scaled_to_text(130))
         self._custom_table.itemChanged.connect(lambda *_: self._refresh_preview())
+        self._custom_table.itemSelectionChanged.connect(self._refresh_custom_term_actions)
         self._configure_custom_table_columns()
         use_square_top_table_corners(self._custom_table)
         self._add_term_button = QPushButton("Add Fourier term")
         self._add_term_button.clicked.connect(self._add_custom_term_row)
+        self._remove_term_button = QPushButton("Remove selected")
+        self._remove_term_button.setEnabled(False)
+        self._remove_term_button.clicked.connect(self._remove_selected_texture_terms)
 
-        self._target_group = QButtonGroup(self)
-        self._all_atoms_radio = QRadioButton("All atoms")
-        self._species_radio = QRadioButton("Element")
-        self._equivalent_radio = QRadioButton("Equivalent site")
-        self._selected_radio = QRadioButton("Current selection")
-        for button in (
-            self._all_atoms_radio,
-            self._species_radio,
-            self._equivalent_radio,
-            self._selected_radio,
-        ):
-            self._target_group.addButton(button)
-        keep_tab_on_chosen_option(self._target_group)
-        self._species_combo = QComboBox()
-        for species in sorted(set(str(symbol) for symbol in structure.species)):
-            self._species_combo.addItem(species)
-        # A site's label names every equivalent atom, so it can be any length. The combo
-        # keeps its natural width when there is room; at the dialog's minimum width a
-        # long site ends in an ellipsis, whole in the tooltip and the list.
-        self._equivalent_combo = ElidingComboBox()
-        self._equivalent_combo.setMinimumWidth(scaled_to_text(160))
-        self._equivalent_combo.currentTextChanged.connect(self._equivalent_combo.setToolTip)
-        for selector in viable_atom_selectors(structure):
-            if selector.kind == "symmetry_equivalent" and selector.values:
-                self._equivalent_combo.addItem(selector_label(selector, structure), selector)
+        self._magnitude_info_button = QToolButton()
+        style_help_button(self._magnitude_info_button)
+        self._magnitude_info_button.setIcon(icon("help"))
+        self._magnitude_info_button.setIconSize(QSize(22, 22))
+        self._magnitude_info_button.setAccessibleName("Info on magnitude normalisation and pruning")
+        self._magnitude_info_button.setToolTip("Explain magnitude normalisation and pruning.")
+        self._magnitude_info_button.clicked.connect(self._show_magnitude_pruning_info)
 
-        self._preview = MagneticTexturePreview(self)
+        self._normalise_check = QCheckBox("Normalise moment magnitude")
+        self._normalise_check.setToolTip(
+            "Use Fourier modulation to reduce spatial variation in |m|."
+        )
+        self._grid_u = self._integer_input(32, 4, 128, accessible_name="Normalisation grid u")
+        self._grid_v = self._integer_input(32, 4, 128, accessible_name="Normalisation grid v")
+        self._grid_w = self._integer_input(1, 1, 64, accessible_name="Normalisation grid w")
+        self._normalise_threshold = DecimalLineEdit(
+            standard_notation=True, text="0.001", minimum=1e-8, maximum=1.0, placeholder="0.001"
+        )
+        self._normalise_threshold.setAccessibleName("Normalisation threshold")
+        self._prune_mode = QComboBox()
+        self._prune_mode.setAccessibleName("Pruning")
+        self._prune_mode.addItems(["No pruning", "Coefficient threshold", "Keep strongest N"])
+        self._prune_threshold = DecimalLineEdit(
+            standard_notation=True, text="0.001", minimum=0.0, maximum=1000.0, placeholder="0.001"
+        )
+        self._prune_threshold.setAccessibleName("Prune threshold")
+        self._prune_top_n = self._integer_input(32, 1, 10000, accessible_name="Keep N")
+
+        self._magnitude_map_check = QCheckBox("Show |m| map")
+        self._magnitude_map_check.setToolTip(
+            "Show the moment magnitude over one magnetic cell, sampled on the normalisation grid."
+        )
+        self._magnitude_map_check.toggled.connect(self._refresh_preview_page)
         self._preview_canvas_group = QButtonGroup(self)
         self._preview_light_button = self._preview_canvas_button("Light canvas", "appearance_light")
         self._preview_dark_button = self._preview_canvas_button("Dark canvas", "appearance_dark")
         self._preview_light_button.setChecked(True)
         self._preview_canvas_group.buttonClicked.connect(self._refresh_preview_canvas_mode)
-        self._magnitude_map_check = QCheckBox("Show |m| map")
-        self._magnitude_map_check.setToolTip(
-            "Show the moment magnitude over one magnetic cell, sampled on the normalization grid."
-        )
-        self._magnitude_map_check.toggled.connect(self._refresh_preview_page)
+
+        self._preview = MagneticTexturePreview(self)
+        self._preview.setAccessibleName("Spin texture preview")
         palette = current_palette()
         self._magnitude_figure, self._magnitude_canvas = create_plot_canvas(
             figsize=(4.0, 3.6), facecolor=palette.bg_surface, minimum_size=(300, 260)
@@ -621,150 +634,170 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         self._preview_stack = QStackedWidget(self)
         self._preview_stack.addWidget(self._preview)
         self._preview_stack.addWidget(self._magnitude_frame)
-        self._diagnostics = QLabel("Texture: -")
+        self._diagnostics = QLabel("Texture: –")
         self._diagnostics.setWordWrap(True)
         style_hint_text(self._diagnostics)
 
         self.setStyleSheet(feature_dialog_stylesheet(include_scroll_area=True))
         self._build_layout()
         self._connect_preview_updates()
-        self._refresh_target_options()
-        self._mode_buttons["hexagonal_skyrmion"].setChecked(True)
+
+        self._loading = True
+        try:
+            self._add_custom_term_row(values=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0))
+        finally:
+            self._loading = False
+        self._apply_mode_visibility()
+        self._apply_magnitude_visibility()
         self._fit_minimum_width_to_controls()
-        self._add_custom_term_row(values=(1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0))
+        self.resize(clamped_size(self, 1020, 640))
         if component is not None:
             self._load_component(component)
         self._refresh_mode_controls()
+        self._refresh_magnitude_controls()
+        self._refresh_custom_term_actions()
         self._refresh_preview()
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 16)
-        layout.setSpacing(8)
-        title = QLabel("Add magnetic texture", self)
-        style_section_title(title)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        self._dialog_title = QLabel(self._title_text, self)
+        style_section_title(self._dialog_title)
         subtitle = QLabel(
             "Define a spin texture in propagation-vector coefficient space, preview it, then apply it to atoms.",
             self,
         )
         subtitle.setWordWrap(True)
         style_section_subtitle(subtitle)
-        layout.addWidget(title)
+        layout.addWidget(self._dialog_title)
         layout.addWidget(subtitle)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
         controls = QWidget(self)
         self._controls_panel = controls
         controls_layout = QVBoxLayout(controls)
-        controls_layout.setContentsMargins(0, 0, 8, 0)
-        controls_layout.setSpacing(8)
+        controls_layout.setContentsMargins(0, 0, SPACING.sm, 0)
+        controls_layout.setSpacing(form_spacing())
 
-        component_group = QGroupBox("Texture")
+        component_group = QGroupBox("Texture", controls)
+        component_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
         component_form = QFormLayout(component_group)
-        component_form.addRow("Label", self._label_edit)
-        component_form.addRow("Amplitude", self._amplitude)
+        component_form.setContentsMargins(card_margins())
+        component_form.setSpacing(form_spacing())
+        component_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
+        mode_group = QWidget(component_group)
+        style_inline_group(mode_group)
+        mode_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        mode_group_layout = QVBoxLayout(mode_group)
+        mode_group_layout.setContentsMargins(0, 0, 0, 0)
+        mode_group_layout.setSpacing(SPACING.xs)
+        mode_group_layout.addWidget(self._mode_combo)
+        mode_group_layout.addWidget(self._mode_hint_label)
+        mode_label = QLabel("Texture type", component_group)
+        mode_label.setBuddy(self._mode_combo)
+        component_form.addRow(mode_label, mode_group)
+        component_form.addRow("Apply to", self._target_combo)
+
+        label_amp_group = QWidget(component_group)
+        style_inline_group(label_amp_group)
+        label_amp_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        label_amp_layout = QHBoxLayout(label_amp_group)
+        label_amp_layout.setContentsMargins(0, 0, 0, 0)
+        label_amp_layout.setSpacing(form_spacing())
+        label_amp_layout.addWidget(self._label_edit, 1)
+        amplitude_label = QLabel("Amplitude", label_amp_group)
+        amplitude_label.setBuddy(self._amplitude)
+        label_amp_layout.addWidget(amplitude_label)
+        label_amp_layout.addWidget(self._amplitude)
+        bohr_label = QLabel("μ<sub>B</sub>", label_amp_group)
+        bohr_label.setTextFormat(Qt.TextFormat.RichText)
+        label_amp_layout.addWidget(bohr_label)
+        component_form.addRow("Label", label_amp_group)
         controls_layout.addWidget(component_group)
 
-        mode_group = QGroupBox("Texture Type")
-        mode_layout = QGridLayout(mode_group)
-        for column, (label, key) in enumerate(self._MODES):
-            mode_layout.addWidget(
-                self._build_mode_card(self._mode_buttons[key], self._mode_hint(key)), 0, column
-            )
-        controls_layout.addWidget(mode_group)
+        parameter_row = QHBoxLayout()
+        parameter_row.setContentsMargins(0, 0, 0, 0)
+        parameter_row.setSpacing(form_spacing())
 
-        parameter_row = QGridLayout()
-        q_group = QGroupBox("Propagation Basis")
-        q_layout = QVBoxLayout(q_group)
-        self._q1_row = self._vector_row("q1 (r.l.u.)", self._q1)
-        self._q2_row = self._vector_row("q2 (r.l.u.)", self._q2)
-        self._q3_row = self._vector_row("q3 (r.l.u.)", self._q3)
+        q_group = QGroupBox("Propagation basis", controls)
+        q_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._q_form = QFormLayout(q_group)
+        self._q_form.setContentsMargins(card_margins())
+        self._q_form.setSpacing(form_spacing())
+        self._q_form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         self._generated_q_hint = QLabel(
             "Skyrmion presets generate the remaining q vectors from q1, the core direction, and the selected lattice.",
             q_group,
         )
         self._generated_q_hint.setWordWrap(True)
         style_hint_text(self._generated_q_hint)
-        q_layout.addWidget(self._q1_row)
-        q_layout.addWidget(self._q2_row)
-        q_layout.addWidget(self._q3_row)
-        q_layout.addWidget(self._generated_q_hint)
-        parameter_row.addWidget(q_group, 0, 0)
+        self._q_form.addRow("q1 (r.l.u.)", self._q1_group)
+        self._q_form.addRow("q2 (r.l.u.)", self._q2_group)
+        self._q_form.addRow("q3 (r.l.u.)", self._q3_group)
+        self._q_form.addRow(self._generated_q_hint)
+        parameter_row.addWidget(q_group, 1)
 
-        self._skyrmion_group = QGroupBox("Skyrmion Parameters")
-        skyrmion_layout = QVBoxLayout(self._skyrmion_group)
-        self._core_direction_row = self._vector_row("Core direction", self._core_direction)
-        self._rotation_row = self._field_row("Rotation", self._skyrmion_type)
-        self._helicity_row = self._field_row("Helicity", self._helicity)
-        self._cone_angle_row = self._field_row("Cone angle", self._cone_angle)
-        self._square_background_row = self._field_row("Square background", self._background)
-        skyrmion_layout.addWidget(self._core_direction_row)
-        skyrmion_layout.addWidget(self._rotation_row)
-        skyrmion_layout.addWidget(self._helicity_row)
-        skyrmion_layout.addWidget(self._cone_angle_row)
-        skyrmion_layout.addWidget(self._square_background_row)
-        parameter_row.addWidget(self._skyrmion_group, 0, 1)
-        parameter_row.setColumnStretch(0, 1)
-        parameter_row.setColumnStretch(1, 1)
+        self._skyrmion_group = QGroupBox("Skyrmion parameters", controls)
+        self._skyrmion_group.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self._skyrmion_form = QFormLayout(self._skyrmion_group)
+        self._skyrmion_form.setContentsMargins(card_margins())
+        self._skyrmion_form.setSpacing(form_spacing())
+        self._skyrmion_form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+        self._skyrmion_form.addRow("Core direction", self._core_direction_group)
+        self._skyrmion_form.addRow("Rotation", self._skyrmion_type)
+        self._skyrmion_form.addRow("Helicity", self._helicity)
+        self._skyrmion_form.addRow("Cone angle (°)", self._cone_angle)
+        self._skyrmion_form.addRow("Background", self._background)
+        parameter_row.addWidget(self._skyrmion_group, 1)
         controls_layout.addLayout(parameter_row)
 
-        self._custom_group = QGroupBox("Custom Fourier Terms")
+        self._custom_group = QGroupBox("Custom Fourier terms", controls)
         custom_layout = QVBoxLayout(self._custom_group)
+        custom_layout.setContentsMargins(card_margins())
+        custom_layout.setSpacing(form_spacing())
         custom_layout.addWidget(self._custom_table)
-        custom_layout.addWidget(self._add_term_button)
+        custom_actions = QHBoxLayout()
+        custom_actions.setContentsMargins(0, 0, 0, 0)
+        custom_actions.setSpacing(form_spacing())
+        custom_actions.addWidget(self._add_term_button)
+        custom_actions.addWidget(self._remove_term_button)
+        custom_actions.addStretch(1)
+        custom_layout.addLayout(custom_actions)
         controls_layout.addWidget(self._custom_group)
 
-        normalize_group = CornerHelpGroupBox("Magnitude and Pruning", self._magnitude_info_button)
-        normalize_layout = QVBoxLayout(normalize_group)
-        normalize_form = QFormLayout()
-        normalize_form.addRow(self._normalise_check)
-        grid_group = QWidget()
-        style_inline_group(grid_group)
-        grid_layout = QHBoxLayout(grid_group)
+        normalize_group = CornerHelpGroupBox(
+            "Magnitude and pruning", self._magnitude_info_button, controls
+        )
+        normalize_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self._magnitude_form = QFormLayout(normalize_group)
+        self._magnitude_form.setContentsMargins(card_margins())
+        self._magnitude_form.setSpacing(form_spacing())
+        self._magnitude_form.setFieldGrowthPolicy(
+            QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow
+        )
+        self._magnitude_form.addRow(self._normalise_check)
+        self._grid_group = QWidget(normalize_group)
+        style_inline_group(self._grid_group)
+        self._grid_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        grid_layout = QHBoxLayout(self._grid_group)
         grid_layout.setContentsMargins(0, 0, 0, 0)
-        grid_layout.addWidget(QLabel("u"))
-        grid_layout.addWidget(self._grid_u)
-        grid_layout.addWidget(QLabel("v"))
-        grid_layout.addWidget(self._grid_v)
-        grid_layout.addWidget(QLabel("w"))
-        grid_layout.addWidget(self._grid_w)
-        normalize_form.addRow("Grid", grid_group)
-        normalize_form.addRow("Threshold", self._normalise_threshold)
-        normalize_form.addRow("Pruning", self._prune_mode)
-        normalize_form.addRow("Prune threshold", self._prune_threshold)
-        normalize_form.addRow("Keep N", self._prune_top_n)
-        normalize_layout.addLayout(normalize_form)
+        grid_layout.setSpacing(form_spacing())
+        grid_layout.addWidget(self._grid_u, 1)
+        grid_layout.addWidget(QLabel("×", self._grid_group))
+        grid_layout.addWidget(self._grid_v, 1)
+        grid_layout.addWidget(QLabel("×", self._grid_group))
+        grid_layout.addWidget(self._grid_w, 1)
+        self._magnitude_form.addRow("Grid (u, v, w)", self._grid_group)
+        self._magnitude_form.addRow("Threshold", self._normalise_threshold)
+        self._magnitude_form.addRow("Pruning", self._prune_mode)
+        self._magnitude_form.addRow("Prune threshold", self._prune_threshold)
+        self._magnitude_form.addRow("Keep N", self._prune_top_n)
         controls_layout.addWidget(normalize_group)
-
-        target_group = QGroupBox("Apply Texture To")
-        target_layout = QGridLayout(target_group)
-        target_layout.addWidget(
-            self._build_target_card(self._all_atoms_radio, "Apply the texture to every atom."), 0, 0
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._species_radio, "Apply to all atoms of one element.", self._species_combo
-            ),
-            0,
-            1,
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._equivalent_radio,
-                "Apply to one symmetry-equivalent atom site.",
-                self._equivalent_combo,
-            ),
-            1,
-            0,
-        )
-        target_layout.addWidget(
-            self._build_target_card(
-                self._selected_radio, "Apply to atoms selected in the builder preview."
-            ),
-            1,
-            1,
-        )
-        controls_layout.addWidget(target_group)
         controls_layout.addStretch(1)
 
         self._controls_scroll = controls_scroll_area(self)
@@ -772,15 +805,20 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
 
         preview_panel = QWidget(self)
         preview_layout = QVBoxLayout(preview_panel)
+        preview_layout.setContentsMargins(SPACING.sm, 0, 0, 0)
+        preview_layout.setSpacing(form_spacing())
         preview_header = QHBoxLayout()
-        preview_title = QLabel("Spin Texture Preview")
+        preview_header.setContentsMargins(0, 0, 0, 0)
+        preview_header.setSpacing(form_spacing())
+        preview_title = QLabel("Spin texture preview", preview_panel)
+        style_subsection_title(preview_title)
         preview_header.addWidget(preview_title)
         preview_header.addStretch(1)
         preview_header.addWidget(self._magnitude_map_check)
         preview_header.addWidget(self._preview_light_button)
         preview_header.addWidget(self._preview_dark_button)
         preview_layout.addLayout(preview_header)
-        self._preview_legend = QLabel(self._ARROW_LEGEND)
+        self._preview_legend = QLabel(self._ARROW_LEGEND, preview_panel)
         self._preview_legend.setWordWrap(True)
         style_hint_text(self._preview_legend)
         preview_layout.addWidget(self._preview_legend)
@@ -789,7 +827,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         splitter.addWidget(self._controls_scroll)
         splitter.addWidget(preview_panel)
         splitter.setCollapsible(0, False)
-        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 2)
         layout.addWidget(splitter, 1)
 
@@ -819,70 +857,38 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
     @staticmethod
     def _mode_hint(key: str) -> str:
         hints = {
-            "hexagonal_skyrmion": "Three q vectors separated by 120 degrees in the core-normal plane.",
-            "square_skyrmion": "Two perpendicular q vectors in the core-normal plane, with optional uniform background.",
+            "hexagonal_skyrmion": "Three q vectors at 120° in the core-normal plane.",
+            "square_skyrmion": "Two perpendicular q vectors in the core-normal plane, with optional background.",
             "custom": "Enter arbitrary complex Fourier coefficients and local q coefficients.",
         }
         return hints[key]
-
-    def _build_mode_card(self, button: QRadioButton, hint_text: str) -> QFrame:
-        card = QFrame(self)
-        style_option_card(card)
-        card_layout = QVBoxLayout(card)
-        card_layout.setContentsMargins(12, 12, 12, 12)
-        button.setParent(card)
-        hint = QLabel(hint_text, card)
-        hint.setWordWrap(True)
-        style_hint_text(hint)
-        card_layout.addWidget(button)
-        card_layout.addWidget(hint)
-        self._mode_rows.append((button, card, hint))
-        button.toggled.connect(self._refresh_mode_controls)
-        return card
 
     def _preview_canvas_button(self, tooltip: str, icon_name: str) -> QToolButton:
         button = QToolButton(self)
         style_small_checked_tool_button(button)
         button.setIcon(icon(icon_name))
         button.setToolTip(tooltip)
+        button.setAccessibleName(tooltip)
         button.setCheckable(True)
         button.setAutoRaise(False)
         self._preview_canvas_group.addButton(button)
         return button
 
     @staticmethod
-    def _integer_input(value: int, minimum: int, maximum: int) -> QSpinBox:
+    def _integer_input(
+        value: int, minimum: int, maximum: int, *, accessible_name: str = ""
+    ) -> QSpinBox:
         spinbox = QSpinBox()
         spinbox.setRange(minimum, maximum)
         spinbox.setValue(value)
-        spinbox.setMinimumWidth(86)
+        spinbox.setMinimumWidth(scaled_to_text(64))
+        if accessible_name:
+            spinbox.setAccessibleName(accessible_name)
         return spinbox
 
-    def _vector_row(self, label: str, inputs: DecimalTriple) -> QWidget:
-        row = QWidget(self)
-        style_inline_group(row)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        label_widget = QLabel(label, row)
-        label_widget.setMinimumWidth(88)
-        layout.addWidget(label_widget)
-        layout.addWidget(direction_group(inputs), 1)
-        return row
-
-    def _field_row(self, label: str, editor: QWidget) -> QWidget:
-        row = QWidget(self)
-        style_inline_group(row)
-        layout = QHBoxLayout(row)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(8)
-        label_widget = QLabel(label, row)
-        label_widget.setMinimumWidth(88)
-        layout.addWidget(label_widget)
-        layout.addWidget(editor, 1)
-        return row
-
     def _connect_preview_updates(self) -> None:
+        self._mode_combo.currentIndexChanged.connect(self._refresh_mode_controls)
+        self._target_combo.currentIndexChanged.connect(lambda *_: self._refresh_preview())
         for edit in (
             self._label_edit,
             self._amplitude,
@@ -896,10 +902,10 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             *self._core_direction,
         ):
             edit.textChanged.connect(lambda *_: self._refresh_preview())
-        for widget in (self._skyrmion_type, self._helicity, self._prune_mode):
+        for widget in (self._skyrmion_type, self._helicity):
             widget.currentIndexChanged.connect(lambda *_: self._refresh_preview())
-        for widget in (self._normalise_check,):
-            widget.toggled.connect(lambda *_: self._refresh_preview())
+        self._normalise_check.toggled.connect(self._refresh_magnitude_controls)
+        self._prune_mode.currentIndexChanged.connect(self._refresh_magnitude_controls)
         for widget in (self._grid_u, self._grid_v, self._grid_w, self._prune_top_n):
             widget.valueChanged.connect(lambda *_: self._refresh_preview())
 
@@ -908,25 +914,56 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         for column in range(self._custom_table.columnCount()):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.Stretch)
 
-    def _refresh_mode_controls(self, *_args) -> None:
+    def _apply_mode_visibility(self) -> None:
         mode = self.mode()
         custom = mode == "custom"
         square = mode == "square_skyrmion"
         skyrmion = mode in {"hexagonal_skyrmion", "square_skyrmion"}
+        self._mode_hint_label.setText(self._mode_hint(mode))
         for edit in (*self._q2, *self._q3):
             edit.setEnabled(custom)
-        self._q2_row.setVisible(custom)
-        self._q3_row.setVisible(custom)
-        self._generated_q_hint.setVisible(not custom)
+        self._q_form.setRowVisible(self._q2_group, custom)
+        self._q_form.setRowVisible(self._q3_group, custom)
+        self._q_form.setRowVisible(self._generated_q_hint, not custom)
         self._custom_group.setVisible(custom)
         self._skyrmion_group.setVisible(skyrmion)
-        self._square_background_row.setVisible(square)
+        self._skyrmion_form.setRowVisible(self._background, square)
         self._custom_table.setEnabled(custom)
         self._add_term_button.setEnabled(custom)
         self._background.setEnabled(square)
-        for button, card, _hint in self._mode_rows:
-            set_option_card_state(card, selected=button.isChecked())
+        self._refresh_custom_term_actions()
+
+    def _refresh_mode_controls(self, *_args) -> None:
+        if self._loading:
+            return
+        self._apply_mode_visibility()
         self._refresh_preview()
+
+    def _apply_magnitude_visibility(self) -> None:
+        normalise = self._normalise_check.isChecked()
+        self._magnitude_form.setRowVisible(self._grid_group, normalise)
+        self._magnitude_form.setRowVisible(self._normalise_threshold, normalise)
+        prune_mode = self._prune_mode.currentText()
+        self._magnitude_form.setRowVisible(
+            self._prune_threshold, prune_mode == "Coefficient threshold"
+        )
+        self._magnitude_form.setRowVisible(self._prune_top_n, prune_mode == "Keep strongest N")
+
+    def _refresh_magnitude_controls(self, *_args) -> None:
+        if self._loading:
+            return
+        self._apply_magnitude_visibility()
+        self._refresh_preview()
+
+    def _selected_custom_term_rows(self) -> list[int]:
+        selection_model = self._custom_table.selectionModel()
+        if selection_model is None:
+            return []
+        return sorted({index.row() for index in selection_model.selectedIndexes()}, reverse=True)
+
+    def _refresh_custom_term_actions(self) -> None:
+        custom = self.mode() == "custom"
+        self._remove_term_button.setEnabled(custom and bool(self._selected_custom_term_rows()))
 
     def _refresh_preview_canvas_mode(self, *_args) -> None:
         self._preview.set_canvas_mode("dark" if self._preview_dark_button.isChecked() else "light")
@@ -1001,11 +1038,14 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
 
     def _show_magnitude_pruning_info(self) -> None:
         dialog = QDialog(self)
-        dialog.setWindowTitle("Magnitude normalization and pruning")
-        dialog.resize(760, 640)
+        dialog.setWindowTitle("Magnitude normalisation and pruning")
+        dialog.resize(clamped_size(dialog, 760, 640))
+        dialog.setStyleSheet(feature_dialog_stylesheet())
 
         layout = QVBoxLayout(dialog)
-        title = QLabel("Magnitude normalization and pruning", dialog)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        title = QLabel("Magnitude normalisation and pruning", dialog)
         style_section_title(title)
         subtitle = QLabel(
             "Advanced Fourier-texture controls for reducing moment-length variation.", dialog
@@ -1041,7 +1081,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             moment length varies too strongly across the texture.
           </p>
 
-          <h3>Why Normalize?</h3>
+          <h3>Why normalise?</h3>
           <p>
             A finite Fourier texture is evaluated as
           </p>
@@ -1055,9 +1095,9 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             the moment magnitude remains approximately fixed.
           </p>
 
-          <h3>What MuFinder Does</h3>
+          <h3>What MuFinder does</h3>
           <p>
-            When <b>Normalize moment magnitude</b> is enabled, MuFinder samples the current texture
+            When <b>Normalise moment magnitude</b> is enabled, MuFinder samples the current texture
             on a regular reduced-coordinate grid ({grid} at the moment), estimates an inverse
             magnitude field, and Fourier-transforms that field:
           </p>
@@ -1074,7 +1114,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
 
           <h3>Pruning</h3>
           <p>
-            Normalization can create many Fourier terms. Pruning is a deliberate approximation used
+            Normalisation can create many Fourier terms. Pruning is a deliberate approximation used
             to keep the model manageable for preview, storage, and later field calculations.
           </p>
           <ul>
@@ -1085,12 +1125,12 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             Current pruning mode: <b>{prune_mode}</b>.
           </p>
 
-          <h3>Practical Guidance</h3>
+          <h3>Practical guidance</h3>
           <ul>
-            <li>Leave normalization off while drafting simple helices or unmodulated skyrmion presets.</li>
+            <li>Leave normalisation off while drafting simple helices or unmodulated skyrmion presets.</li>
             <li>Turn it on when the diagnostics show a large |m| range or the preview suggests moment collapse.</li>
             <li>Use moderate grids first; raising the grid resolution improves spectral fidelity but costs more.</li>
-            <li>After normalization, inspect the diagnostics and preview before pruning aggressively.</li>
+            <li>After normalisation, inspect the diagnostics and preview before pruning aggressively.</li>
           </ul>
 
           <h3>Caveats</h3>
@@ -1108,21 +1148,15 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         """
 
     def mode(self) -> str:
-        for key, button in self._mode_buttons.items():
-            if button.isChecked():
-                return key
-        return "hexagonal_skyrmion"
+        value = self._mode_combo.currentData()
+        return value if isinstance(value, str) else "hexagonal_skyrmion"
+
+    def _skyrmion_type_key(self) -> str:
+        value = self._skyrmion_type.currentData()
+        return str(value) if isinstance(value, str) else "bloch"
 
     def selector(self) -> AtomSelector:
-        if self._species_radio.isChecked():
-            return AtomSelector.species(self._species_combo.currentText())
-        if self._equivalent_radio.isChecked():
-            selector = self._equivalent_combo.currentData()
-            if isinstance(selector, AtomSelector):
-                return selector
-        if self._selected_radio.isChecked() and self._selected_indices:
-            return AtomSelector.indices(self._selected_indices)
-        return AtomSelector.all()
+        return self._target_combo.selector()
 
     def q_basis_vectors(self) -> tuple[tuple[float, float, float], ...]:
         mode = self.mode()
@@ -1146,7 +1180,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             base = normalize_texture_magnitude(
                 base,
                 grid_resolution=self._grid_resolution(),
-                threshold=decimal_value(self._normalise_threshold, "normalization threshold"),
+                threshold=decimal_value(self._normalise_threshold, "normalisation threshold"),
                 target_magnitude=decimal_value(self._amplitude, "amplitude"),
             )
         mode = self._prune_mode.currentText()
@@ -1163,6 +1197,7 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         q_coeff_transform: Sequence[Sequence[float]],
         q_basis_rlu: Sequence[Sequence[float]],
     ) -> MagneticComponent:
+        resolve_atom_target(self._structure, self.selector())
         texture = self.texture()
         metadata = self._texture_metadata(texture, q_basis_rlu)
         return build_texture_component(
@@ -1185,13 +1220,13 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             "magnitude": decimal_value(self._amplitude, "amplitude"),
             "core_direction": unit_direction(self._core_direction, "core direction"),
             "cone_angle_degrees": decimal_value(self._cone_angle, "cone angle"),
-            "skyrmion_type": self._skyrmion_type.currentText().lower(),
+            "skyrmion_type": self._skyrmion_type_key(),
             "helicity": int(self._helicity.currentData()),
         }
         if mode == "square_skyrmion":
             return build_square_skyrmion_texture(
                 q_directions=q_dirs[:2],
-                ferromagnetic_background=decimal_value(self._background, "square background"),
+                ferromagnetic_background=decimal_value(self._background, "background"),
                 **kwargs,
             )
         return build_hexagonal_skyrmion_texture(
@@ -1209,35 +1244,76 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             dirs.append(cart / norm if norm > 1e-12 else np.zeros(3, dtype=float))
         return (dirs[0], dirs[1], dirs[2])
 
+    @staticmethod
+    def _optional_decimal(edit: DecimalLineEdit, label: str, fallback: float) -> float:
+        try:
+            return decimal_value(edit, label)
+        except ValueError:
+            return fallback
+
     def _texture_metadata(
         self, texture: MagneticTexture, q_basis_rlu: Sequence[Sequence[float]]
     ) -> dict[str, object]:
+        mode = self.mode()
+        normalise = self._normalise_check.isChecked()
+        prune_mode = self._prune_mode.currentText()
         before = texture_diagnostics(self._base_texture(), self._grid_resolution())
         after = texture_diagnostics(texture, self._grid_resolution())
+        amplitude = (
+            decimal_value(self._amplitude, "amplitude")
+            if mode != "custom" or normalise
+            else self._optional_decimal(self._amplitude, "amplitude", 1.0)
+        )
+        core_direction = (
+            [decimal_value(edit, "core direction component") for edit in self._core_direction]
+            if mode != "custom"
+            else [
+                self._optional_decimal(edit, "core direction component", default)
+                for edit, default in zip(self._core_direction, (0.0, 0.0, -1.0), strict=True)
+            ]
+        )
+        cone_angle = (
+            decimal_value(self._cone_angle, "cone angle")
+            if mode != "custom"
+            else self._optional_decimal(self._cone_angle, "cone angle", 90.0)
+        )
+        square_background = (
+            decimal_value(self._background, "background")
+            if mode == "square_skyrmion"
+            else self._optional_decimal(self._background, "background", 0.0)
+        )
+        normalise_threshold = (
+            decimal_value(self._normalise_threshold, "normalisation threshold")
+            if normalise
+            else self._optional_decimal(self._normalise_threshold, "normalisation threshold", 0.001)
+        )
+        prune_threshold = (
+            decimal_value(self._prune_threshold, "prune threshold")
+            if prune_mode == "Coefficient threshold"
+            else self._optional_decimal(self._prune_threshold, "prune threshold", 0.001)
+        )
         return {
             "type": "texture",
-            "texture_mode": self.mode(),
+            "texture_mode": mode,
             "q_basis_rlu": [[float(x) for x in row] for row in q_basis_rlu],
             "texture": texture.to_json(),
             "builder": {
-                "amplitude": decimal_value(self._amplitude, "amplitude"),
+                "amplitude": amplitude,
                 "q_basis_vectors": [[float(x) for x in row] for row in self.q_basis_vectors()],
-                "core_direction": [
-                    decimal_value(edit, "core direction component") for edit in self._core_direction
-                ],
-                "cone_angle_degrees": decimal_value(self._cone_angle, "cone angle"),
-                "skyrmion_type": self._skyrmion_type.currentText().lower(),
+                "core_direction": core_direction,
+                "cone_angle_degrees": cone_angle,
+                "skyrmion_type": self._skyrmion_type_key(),
                 "helicity": int(self._helicity.currentData()),
-                "square_background": decimal_value(self._background, "square background"),
+                "square_background": square_background,
             },
             "normalization": {
-                "enabled": bool(self._normalise_check.isChecked()),
+                "enabled": bool(normalise),
                 "grid_resolution": list(self._grid_resolution()),
-                "threshold": decimal_value(self._normalise_threshold, "normalization threshold"),
+                "threshold": normalise_threshold,
             },
             "pruning": {
-                "mode": self._prune_mode.currentText(),
-                "threshold": decimal_value(self._prune_threshold, "prune threshold"),
+                "mode": prune_mode,
+                "threshold": prune_threshold,
                 "top_n": int(self._prune_top_n.value()),
             },
             "diagnostics": {"before": asdict(before), "after": asdict(after)},
@@ -1264,72 +1340,88 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         for column, value in enumerate(values):
             item = QTableWidgetItem(f"{float(value):.8g}")
             self._custom_table.setItem(row, column, item)
-        self._refresh_preview()
+        self._refresh_custom_term_actions()
+        if not self._loading:
+            self._refresh_preview()
 
     def _remove_selected_texture_terms(self) -> None:
-        rows = sorted(
-            {index.row() for index in self._custom_table.selectionModel().selectedRows()},
-            reverse=True,
-        )
+        rows = self._selected_custom_term_rows()
+        if not rows:
+            return
+        count = len(rows)
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Remove Fourier term" if count == 1 else "Remove Fourier terms",
+            f"Remove {plural(count, 'Fourier term')} from the custom texture?",
+            "Nothing changes until you click OK.",
+            "Remove term" if count == 1 else f"Remove {plural(count, 'term')}",
+        ):
+            return
         for row in rows:
             self._custom_table.removeRow(row)
+        self._refresh_custom_term_actions()
         self._refresh_preview()
 
     def _load_component(self, component: MagneticComponent) -> None:
-        self._label_edit.setText(component.label)
-        self._set_selector(component.selector)
-        metadata = dict(component.metadata)
-        mode = str(metadata.get("texture_mode", "custom"))
-        builder = metadata.get("builder")
-        has_builder = isinstance(builder, Mapping)
-        if not has_builder and mode in {"hexagonal_skyrmion", "square_skyrmion"}:
-            mode = "custom"
-        if mode in self._mode_buttons:
-            self._mode_buttons[mode].setChecked(True)
-        q_basis = builder.get("q_basis_vectors") if has_builder else metadata.get("q_basis_rlu")
-        if isinstance(q_basis, Sequence) and len(q_basis) >= 3:
-            for inputs, row in zip((self._q1, self._q2, self._q3), q_basis[:3], strict=True):
-                if isinstance(row, Sequence):
-                    set_direction_inputs(inputs, row)
+        self._loading = True
+        try:
+            self._label_edit.setText(component.label)
+            self._target_combo.set_selector(component.selector)
+            metadata = dict(component.metadata)
+            mode = str(metadata.get("texture_mode", "custom"))
+            builder = metadata.get("builder")
+            has_builder = isinstance(builder, Mapping)
+            if not has_builder and mode in {"hexagonal_skyrmion", "square_skyrmion"}:
+                mode = "custom"
+            mode_index = self._mode_combo.findData(mode)
+            if mode_index >= 0:
+                self._mode_combo.setCurrentIndex(mode_index)
+            q_basis = builder.get("q_basis_vectors") if has_builder else metadata.get("q_basis_rlu")
+            if isinstance(q_basis, Sequence) and len(q_basis) >= 3:
+                for inputs, row in zip((self._q1, self._q2, self._q3), q_basis[:3], strict=True):
+                    if isinstance(row, Sequence):
+                        set_direction_inputs(inputs, row)
 
-        if has_builder:
-            self._load_texture_builder_metadata(builder)
+            if has_builder:
+                self._load_texture_builder_metadata(builder)
 
-        texture = (
-            MagneticTexture.from_json(metadata.get("texture", {}))
-            if has_builder
-            else MagneticTexture(
-                tuple(
-                    MagneticTextureTerm.from_vector(term.q_coeff, term.coefficient.to_array())
-                    for term in component.terms
-                )
-            ).combine_terms()
-        )
-        if texture.terms:
-            self._custom_table.setRowCount(0)
-            for term in texture.terms:
-                fc = term.coefficient
-                self._add_custom_term_row(values=(*term.q_coeff, *fc.real, *fc.imaginary))
-        normalization = metadata.get("normalization")
-        if has_builder and isinstance(normalization, Mapping):
-            self._normalise_check.setChecked(bool(normalization.get("enabled", False)))
-            grid = normalization.get("grid_resolution")
-            if isinstance(grid, Sequence) and len(grid) >= 3:
-                self._grid_u.setValue(int(grid[0]))
-                self._grid_v.setValue(int(grid[1]))
-                self._grid_w.setValue(int(grid[2]))
-            self._set_line_edit_from_metadata(
-                self._normalise_threshold, normalization.get("threshold")
+            texture = (
+                MagneticTexture.from_json(metadata.get("texture", {}))
+                if has_builder
+                else MagneticTexture(
+                    tuple(
+                        MagneticTextureTerm.from_vector(term.q_coeff, term.coefficient.to_array())
+                        for term in component.terms
+                    )
+                ).combine_terms()
             )
-        pruning = metadata.get("pruning")
-        if has_builder and isinstance(pruning, Mapping):
-            mode_text = str(pruning.get("mode", "No pruning"))
-            index = self._prune_mode.findText(mode_text)
-            if index >= 0:
-                self._prune_mode.setCurrentIndex(index)
-            self._set_line_edit_from_metadata(self._prune_threshold, pruning.get("threshold"))
-            if pruning.get("top_n") is not None:
-                self._prune_top_n.setValue(int(pruning.get("top_n")))
+            if texture.terms:
+                self._custom_table.setRowCount(0)
+                for term in texture.terms:
+                    fc = term.coefficient
+                    self._add_custom_term_row(values=(*term.q_coeff, *fc.real, *fc.imaginary))
+            normalization = metadata.get("normalization")
+            if has_builder and isinstance(normalization, Mapping):
+                self._normalise_check.setChecked(bool(normalization.get("enabled", False)))
+                grid = normalization.get("grid_resolution")
+                if isinstance(grid, Sequence) and len(grid) >= 3:
+                    self._grid_u.setValue(int(grid[0]))
+                    self._grid_v.setValue(int(grid[1]))
+                    self._grid_w.setValue(int(grid[2]))
+                self._set_line_edit_from_metadata(
+                    self._normalise_threshold, normalization.get("threshold")
+                )
+            pruning = metadata.get("pruning")
+            if has_builder and isinstance(pruning, Mapping):
+                mode_text = str(pruning.get("mode", "No pruning"))
+                index = self._prune_mode.findText(mode_text)
+                if index >= 0:
+                    self._prune_mode.setCurrentIndex(index)
+                self._set_line_edit_from_metadata(self._prune_threshold, pruning.get("threshold"))
+                if pruning.get("top_n") is not None:
+                    self._prune_top_n.setValue(int(pruning.get("top_n")))
+        finally:
+            self._loading = False
 
     def _load_texture_builder_metadata(self, builder: Mapping[str, object]) -> None:
         self._set_line_edit_from_metadata(self._amplitude, builder.get("amplitude"))
@@ -1337,10 +1429,11 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
         self._set_line_edit_from_metadata(self._cone_angle, builder.get("cone_angle_degrees"))
         self._set_line_edit_from_metadata(self._background, builder.get("square_background"))
         skyrmion_type = str(builder.get("skyrmion_type", "")).strip().lower()
-        for index in range(self._skyrmion_type.count()):
-            if self._skyrmion_type.itemText(index).lower() == skyrmion_type:
-                self._skyrmion_type.setCurrentIndex(index)
-                break
+        if skyrmion_type == "néel":
+            skyrmion_type = "neel"
+        index = self._skyrmion_type.findData(skyrmion_type)
+        if index >= 0:
+            self._skyrmion_type.setCurrentIndex(index)
         helicity = builder.get("helicity")
         if helicity is not None:
             index = self._helicity.findData(int(helicity))
@@ -1361,13 +1454,27 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             return
         edit.setText(f"{float(value):.8g}")
 
+    def _target_error_message(self) -> str | None:
+        try:
+            resolve_atom_target(self._structure, self.selector())
+        except ValueError as exc:
+            return str(exc)
+        return None
+
     def _refresh_preview(self) -> None:
+        if self._loading:
+            return
         try:
             texture = self.texture()
+            core_direction = (
+                (0.0, 0.0, -1.0)
+                if self.mode() == "custom"
+                else unit_direction(self._core_direction, "core direction")
+            )
             moments = evaluate_texture_preview_grid(
                 texture,
                 mode=self.mode(),
-                core_direction=unit_direction(self._core_direction, "core direction"),
+                core_direction=core_direction,
                 resolution=self._PREVIEW_RESOLUTION,
                 repeats=self._PREVIEW_RENDER_REPEATS,
             )
@@ -1377,16 +1484,20 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             )
             before = texture_diagnostics(self._base_texture(), self._grid_resolution())
             after = texture_diagnostics(texture, self._grid_resolution())
-            self._diagnostics.setText(
+            lines = [
                 "Texture: "
                 f"{plural(before.term_count, 'term')} → {plural(after.term_count, 'term')}; "
                 f"|m| mean {after.magnitude_mean:.4g} μB, std {after.magnitude_std:.4g}, "
-                f"range {after.magnitude_min:.4g}-{after.magnitude_max:.4g}.\n"
-                f"{self._topological_charge_text(texture)}"
-            )
+                f"range {after.magnitude_min:.4g}–{after.magnitude_max:.4g}.",
+                self._topological_charge_text(texture),
+            ]
+            target_error = self._target_error_message()
+            if target_error is not None:
+                lines.append(f"Target unavailable: {target_error}.")
+            self._diagnostics.setText("\n".join(lines))
             if self._magnitude_map_check.isChecked():
                 self._draw_magnitude_map(texture)
-            self._preview_error = None
+            self._preview_error = target_error
         except ValueError as exc:
             self._preview.set_moments(None)
             if self._magnitude_map_check.isChecked():
@@ -1395,9 +1506,10 @@ class MagneticTextureDialog(AtomTargetCardsMixin, QDialog):
             self._preview_error = str(exc)
 
     def accept(self) -> None:  # noqa: D401 - Qt API override.
-        """Accept only if the texture can be generated."""
+        """Accept only if the texture and atom target can be generated."""
 
         try:
+            resolve_atom_target(self._structure, self.selector())
             self.q_basis_vectors()
             self.texture()
         except ValueError as exc:

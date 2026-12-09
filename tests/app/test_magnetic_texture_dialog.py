@@ -7,10 +7,11 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QKeyEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QMessageBox, QScrollArea, QWidget
+from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QScrollArea, QWidget
 
 import mufinder.app.magnetic_texture_dialog as magnetic_texture_dialog_module
 from mufinder.app import theme as theme_module
+from mufinder.app import workflow_table_utils
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog, MagneticTexturePreview
 from mufinder.domain.models import Structure
 from mufinder.science.magnetic_structure import (
@@ -20,7 +21,11 @@ from mufinder.science.magnetic_structure import (
     MagneticComponent,
     texture_diagnostics,
 )
-from tests.support.magnetic_fields import coo_structure, set_direction_inputs_text
+from tests.support.magnetic_fields import (
+    coo_structure,
+    select_combo_data,
+    set_direction_inputs_text,
+)
 
 
 def test_magnetic_texture_dialog_refuses_a_zero_core_direction(qapp, monkeypatch) -> None:
@@ -46,7 +51,9 @@ def test_magnetic_texture_dialog_refuses_a_zero_core_direction(qapp, monkeypatch
 
 def test_magnetic_texture_dialog_builds_hexagonal_texture_component(qapp) -> None:
     dialog = MagneticTextureDialog(coo_structure(), selected_indices=(0, 2))
-    dialog._selected_radio.setChecked(True)
+    assert dialog.windowTitle() == "Add magnetic texture"
+    assert dialog._dialog_title.text() == "Add magnetic texture"
+    assert dialog.selector() == AtomSelector.indices((0, 2))
     dialog._label_edit.setText("Hex texture")
     dialog._amplitude.setText("3.0")
     set_direction_inputs_text(dialog._q1, (0.1, 0.0, 0.0))
@@ -62,14 +69,15 @@ def test_magnetic_texture_dialog_builds_hexagonal_texture_component(qapp) -> Non
     assert component.metadata["type"] == "texture"
     assert component.metadata["texture_mode"] == "hexagonal_skyrmion"
     assert "terms" in dialog._diagnostics.text()
+    assert "–" in dialog._diagnostics.text()
     assert dialog._preview._moments.shape[:2] == (161, 161)
     assert isinstance(dialog._controls_scroll, QScrollArea)
     assert dialog._custom_group.isHidden()
-    assert dialog._q2_row.isHidden()
-    assert dialog._q3_row.isHidden()
+    assert dialog._q2_group.isHidden()
+    assert dialog._q3_group.isHidden()
     assert not dialog._generated_q_hint.isHidden()
     assert not dialog._skyrmion_group.isHidden()
-    assert dialog._square_background_row.isHidden()
+    assert dialog._background.isHidden()
     assert dialog._preview._canvas_mode == "light"
     dialog._preview_dark_button.click()
     assert dialog._preview._canvas_mode == "dark"
@@ -78,20 +86,20 @@ def test_magnetic_texture_dialog_builds_hexagonal_texture_component(qapp) -> Non
     assert dialog._preview._canvas_mode == "light"
     assert dialog._magnitude_info_button.objectName() == "mufinderHelpButton"
     assert not dialog._magnitude_info_button.icon().isNull()
-    assert dialog._magnitude_info_button.toolTip() == "Explain magnitude normalization and pruning."
+    assert dialog._magnitude_info_button.toolTip() == "Explain magnitude normalisation and pruning."
     dialog.close()
 
 
 def test_magnetic_texture_dialog_round_trips_preset_builder_state(qapp) -> None:
     structure = coo_structure()
     dialog = MagneticTextureDialog(structure, selected_indices=(0, 2))
-    dialog._mode_buttons["square_skyrmion"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "square_skyrmion")
     dialog._label_edit.setText("Square texture")
-    dialog._selected_radio.setChecked(True)
+    dialog._target_combo.set_selector(AtomSelector.indices((0, 2)))
     dialog._amplitude.setText("2.5")
     set_direction_inputs_text(dialog._q1, (0.12, 0.0, 0.0))
     set_direction_inputs_text(dialog._core_direction, (0.0, 0.0, 1.0))
-    dialog._skyrmion_type.setCurrentText("Neel")
+    dialog._skyrmion_type.setCurrentText("Néel")
     dialog._helicity.setCurrentIndex(dialog._helicity.findData(-1))
     dialog._cone_angle.setText("120")
     dialog._background.setText("0.25")
@@ -103,25 +111,34 @@ def test_magnetic_texture_dialog_round_trips_preset_builder_state(qapp) -> None:
     dialog._prune_top_n.setValue(6)
     q_basis = dialog.q_basis_vectors()
     component = dialog.component(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)), q_basis)
+    assert component.metadata["builder"]["skyrmion_type"] == "neel"
     dialog.close()
 
-    edit = MagneticTextureDialog(structure, component=component)
+    # Pass a different preview selection (1,) to verify editing preserves the component's own indices.
+    edit = MagneticTextureDialog(structure, selected_indices=(1,), component=component)
 
+    assert edit.windowTitle() == "Edit magnetic texture"
+    assert edit._dialog_title.text() == "Edit magnetic texture"
     assert edit.mode() == "square_skyrmion"
     assert edit._label_edit.text() == "Square texture"
-    assert edit._selected_radio.isChecked()
+    assert edit.selector() == AtomSelector.indices((0, 2))
     assert edit._amplitude.text() == "2.5"
     assert edit._q1[0].text() == "0.12"
     assert edit._core_direction[2].text() == "1"
-    assert edit._skyrmion_type.currentText() == "Neel"
+    assert edit._skyrmion_type.currentText() == "Néel"
+    assert edit._skyrmion_type.currentData() == "neel"
     assert edit._helicity.currentData() == -1
     assert edit._cone_angle.text() == "120"
     assert edit._background.text() == "0.25"
     assert edit._normalise_check.isChecked()
+    assert not edit._grid_group.isHidden()
+    assert not edit._normalise_threshold.isHidden()
     assert edit._grid_u.value() == 8
     assert edit._grid_v.value() == 10
     assert edit._normalise_threshold.text() == "0.002"
     assert edit._prune_mode.currentText() == "Keep strongest N"
+    assert not edit._prune_top_n.isHidden()
+    assert edit._prune_threshold.isHidden()
     assert edit._prune_top_n.value() == 6
     edited = edit.component(
         ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
@@ -173,21 +190,25 @@ def test_magnetic_texture_dialog_shows_custom_controls_only_for_custom_mode(qapp
     dialog = MagneticTextureDialog(coo_structure())
 
     assert dialog._custom_group.isHidden()
-    assert dialog._q2_row.isHidden()
+    assert dialog._q2_group.isHidden()
+    assert dialog._q3_group.isHidden()
+    assert "120°" in dialog._mode_hint_label.text()
 
-    dialog._mode_buttons["custom"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "custom")
 
     assert not dialog._custom_group.isHidden()
-    assert not dialog._q2_row.isHidden()
-    assert not dialog._q3_row.isHidden()
+    assert not dialog._q2_group.isHidden()
+    assert not dialog._q3_group.isHidden()
     assert dialog._generated_q_hint.isHidden()
     assert dialog._skyrmion_group.isHidden()
+    assert "Fourier coefficients" in dialog._mode_hint_label.text()
 
-    dialog._mode_buttons["square_skyrmion"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "square_skyrmion")
 
     assert dialog._custom_group.isHidden()
     assert not dialog._skyrmion_group.isHidden()
-    assert not dialog._square_background_row.isHidden()
+    assert not dialog._background.isHidden()
+    assert "perpendicular" in dialog._mode_hint_label.text()
     dialog.close()
 
 
@@ -277,28 +298,86 @@ def test_magnetic_texture_dialog_magnitude_pruning_help_uses_current_values(qapp
     dialog.close()
 
 
-def test_magnetic_texture_dialog_custom_table_delete_and_backspace(qapp) -> None:
+def test_magnetic_texture_dialog_custom_table_remove_button_and_keys_confirm(
+    qapp, monkeypatch
+) -> None:
+    prompts: list[tuple[str, str, str]] = []
+    answer = False
+
+    def fake_confirm(_parent, title, text, _detail="", accept_label="Remove", **_kwargs) -> bool:
+        prompts.append((title, text, accept_label))
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
     dialog = MagneticTextureDialog(coo_structure())
-    dialog._mode_buttons["custom"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "custom")
+    assert not dialog._remove_term_button.isEnabled()
+
     row_count = dialog._custom_table.rowCount()
     dialog._add_custom_term_row()
     assert dialog._custom_table.rowCount() == row_count + 1
+    assert not dialog._remove_term_button.isEnabled()
 
+    # Selecting a row enables Remove selected; cancelling confirmation keeps the row.
+    dialog._custom_table.selectRow(0)
+    assert dialog._remove_term_button.isEnabled()
+    dialog._remove_term_button.click()
+    assert dialog._custom_table.rowCount() == row_count + 1
+    assert prompts[-1] == (
+        "Remove Fourier term",
+        "Remove 1 Fourier term from the custom texture?",
+        "Remove term",
+    )
+
+    # Confirming Remove selected deletes the row.
+    answer = True
+    dialog._remove_term_button.click()
+    assert dialog._custom_table.rowCount() == row_count
+
+    # Selecting two rows asks in the plural and removes both on confirmation.
+    dialog._add_custom_term_row()
+    dialog._add_custom_term_row()
+    before_multi = dialog._custom_table.rowCount()
+    assert before_multi >= 2
+    dialog._custom_table.clearSelection()
+    dialog._custom_table.selectRow(0)
+    dialog._custom_table.setCurrentCell(1, 0)
+    from PySide6.QtCore import QItemSelectionModel
+
+    model_index = dialog._custom_table.model().index(0, 0)
+    dialog._custom_table.selectionModel().select(
+        model_index,
+        QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows,
+    )
+    dialog._remove_term_button.click()
+    assert dialog._custom_table.rowCount() == before_multi - 2
+    assert prompts[-1] == (
+        "Remove Fourier terms",
+        "Remove 2 Fourier terms from the custom texture?",
+        "Remove 2 terms",
+    )
+
+    # Delete and Backspace go through the same confirmation path.
+    dialog._add_custom_term_row()
+    dialog._add_custom_term_row()
+    after_add = dialog._custom_table.rowCount()
     dialog._custom_table.selectRow(0)
     event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
     dialog._custom_table.eventFilter(dialog._custom_table.viewport(), event)
-    assert dialog._custom_table.rowCount() == row_count
+    assert dialog._custom_table.rowCount() == after_add - 1
 
     dialog._custom_table.selectRow(0)
     event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier)
     dialog._custom_table.eventFilter(dialog._custom_table.viewport(), event)
-    assert dialog._custom_table.rowCount() == max(0, row_count - 1)
+    assert dialog._custom_table.rowCount() == after_add - 2
+    assert not dialog._remove_term_button.isEnabled()
     dialog.close()
 
 
 def test_magnetic_texture_dialog_normalization_and_pruning_update_diagnostics(qapp) -> None:
     dialog = MagneticTextureDialog(coo_structure())
-    dialog._mode_buttons["square_skyrmion"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "square_skyrmion")
     dialog._normalise_check.setChecked(True)
     dialog._grid_u.setValue(8)
     dialog._grid_v.setValue(8)
@@ -322,7 +401,7 @@ def test_magnetic_texture_dialog_reports_topological_charge_per_magnetic_cell(qa
     assert "Topological charge per magnetic cell: 1." in dialog._diagnostics.text()
 
     set_direction_inputs_text(dialog._core_direction, (0.0, 0.0, -1.0))
-    dialog._mode_buttons["square_skyrmion"].setChecked(True)
+    select_combo_data(dialog._mode_combo, "square_skyrmion")
     assert (
         "Topological charge per magnetic cell: undefined (the moment magnitude vanishes"
         in dialog._diagnostics.text()
@@ -488,7 +567,7 @@ def test_every_control_shows_whole_while_it_has_focus_at_the_minimum_size(
     designed_text_scale, fresh_focus_tracker, mode: str
 ) -> None:
     dialog = MagneticTextureDialog(coo_structure())
-    dialog._mode_buttons[mode].setChecked(True)
+    select_combo_data(dialog._mode_combo, mode)
     dialog.resize(dialog.minimumSize())
     dialog.show()
     dialog.activateWindow()
@@ -498,7 +577,7 @@ def test_every_control_shows_whole_while_it_has_focus_at_the_minimum_size(
 
     assert dialog.size() == dialog.minimumSize()
     assert area.horizontalScrollBar().maximum() == 0
-    dialog._label_edit.setFocus(Qt.FocusReason.TabFocusReason)
+    dialog._mode_combo.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.processEvents()
     focused = QApplication.focusWidget()
     cut: list[str] = []
@@ -517,23 +596,33 @@ def test_every_control_shows_whole_while_it_has_focus_at_the_minimum_size(
         QTest.keyClick(dialog.windowHandle(), Qt.Key.Key_Tab)
         QApplication.processEvents()
         focused = QApplication.focusWidget()
-        if focused is dialog._label_edit:
+        if focused is dialog._mode_combo:
             break
 
-    assert focused is dialog._label_edit
-    assert stops_in_area >= 20
+    assert focused is dialog._mode_combo
+    assert stops_in_area >= 12
     assert not cut
     dialog.close()
     dialog.deleteLater()
 
 
+def _select_first_equivalent_site(dialog: MagneticTextureDialog) -> None:
+    combo = dialog._target_combo
+    for index in range(combo.count()):
+        selector = combo.itemData(index)
+        if isinstance(selector, AtomSelector) and selector.kind == "symmetry_equivalent":
+            combo.setCurrentIndex(index)
+            return
+    raise AssertionError("No equivalent-site entry found in AtomTargetCombo")
+
+
 def test_the_minimum_width_does_not_grow_with_a_long_site_label(designed_text_scale) -> None:
     short = MagneticTextureDialog(coo_structure())
     long = MagneticTextureDialog(_host_with_a_long_site_label())
+    _select_first_equivalent_site(short)
+    _select_first_equivalent_site(long)
 
-    assert len(long._equivalent_combo.currentText()) > 2 * len(
-        short._equivalent_combo.currentText()
-    )
+    assert len(long._target_combo.currentText()) > 2 * len(short._target_combo.currentText())
     assert long.minimumWidth() == short.minimumWidth()
     assert long.minimumHeight() == short.minimumHeight() == 560
     short.deleteLater()
@@ -570,10 +659,11 @@ def test_a_long_equivalent_site_elides_at_the_minimum_size_and_shows_whole_in_it
     designed_text_scale,
 ) -> None:
     dialog = MagneticTextureDialog(_host_with_a_long_site_label())
+    _select_first_equivalent_site(dialog)
     dialog.resize(dialog.minimumSize())
     dialog.show()
     QApplication.processEvents()
-    combo = dialog._equivalent_combo
+    combo = dialog._target_combo
     full_text = combo.currentText()
 
     assert combo.displayed_text() != full_text
@@ -581,3 +671,161 @@ def test_a_long_equivalent_site_elides_at_the_minimum_size_and_shows_whole_in_it
     assert combo.toolTip() == full_text
     dialog.close()
     dialog.deleteLater()
+
+
+@pytest.mark.parametrize("mode", ["hexagonal_skyrmion", "square_skyrmion"])
+def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
+    designed_text_scale, mode: str
+) -> None:
+    dialog = MagneticTextureDialog(coo_structure())
+    select_combo_data(dialog._mode_combo, mode)
+    dialog.resize(1020, 640)
+    dialog.show()
+    QApplication.processEvents()
+
+    assert dialog._controls_scroll.verticalScrollBar().maximum() == 0
+    assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0
+    dialog.close()
+    dialog.deleteLater()
+
+
+def test_magnitude_and_pruning_progressive_disclosure(qapp) -> None:
+    dialog = MagneticTextureDialog(coo_structure())
+
+    # Collapsed by default: only the checkbox and Pruning combo are visible.
+    assert dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
+    assert dialog._prune_threshold.isHidden()
+    assert dialog._prune_top_n.isHidden()
+
+    dialog._normalise_check.setChecked(True)
+    assert not dialog._grid_group.isHidden()
+    assert not dialog._normalise_threshold.isHidden()
+    assert dialog._prune_threshold.isHidden()
+    assert dialog._prune_top_n.isHidden()
+
+    dialog._prune_mode.setCurrentText("Coefficient threshold")
+    assert not dialog._prune_threshold.isHidden()
+    assert dialog._prune_top_n.isHidden()
+
+    dialog._prune_mode.setCurrentText("Keep strongest N")
+    assert dialog._prune_threshold.isHidden()
+    assert not dialog._prune_top_n.isHidden()
+
+    dialog._normalise_check.setChecked(False)
+    dialog._prune_mode.setCurrentText("No pruning")
+    assert dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
+    assert dialog._prune_threshold.isHidden()
+    assert dialog._prune_top_n.isHidden()
+
+    # Hidden invalid fields do not block accepting when disabled/hidden.
+    dialog._normalise_threshold.setText("")
+    dialog._prune_threshold.setText("")
+    dialog._background.setText("")
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.close()
+
+
+def test_magnetic_texture_dialog_atom_target_selection_and_zero_atom_rejection(
+    qapp, monkeypatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    structure = coo_structure()
+
+    # Editing a texture whose species is missing preserves the selector and rejects accept until fixed.
+    stale = MagneticComponent(
+        component_id="stale-fe",
+        label="Missing Fe",
+        kind="texture",
+        selector=AtomSelector.species("Fe"),
+        terms=(FourierTerm((1.0, 0.0, 0.0), ComplexVector.from_vector([0.0, 0.0, 1.0])),),
+        metadata={
+            "type": "texture",
+            "texture_mode": "hexagonal_skyrmion",
+            "q_basis_rlu": [[0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.0]],
+            "builder": {
+                "amplitude": 1.0,
+                "q_basis_vectors": [[0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.0]],
+                "core_direction": [0.0, 0.0, -1.0],
+                "cone_angle_degrees": 90.0,
+                "skyrmion_type": "bloch",
+                "helicity": 1,
+                "square_background": 0.0,
+            },
+        },
+    )
+    dialog = MagneticTextureDialog(structure, component=stale)
+    assert dialog.selector() == AtomSelector.species("Fe")
+    assert dialog._target_combo.currentText() == "Element: Fe"
+    assert "matches no atoms" in dialog._diagnostics.text()
+
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 1
+    assert "matches no atoms" in warnings[0]
+
+    # Repairing to All atoms, an existing element, or an equivalent site allows accepting.
+    for target in (
+        AtomSelector.all(),
+        AtomSelector.species("Co"),
+        AtomSelector.symmetry_equivalent(0),
+    ):
+        dialog._target_combo.set_selector(target)
+        assert "Target unavailable" not in dialog._diagnostics.text()
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.close()
+
+    # Unresolved symmetry-equivalent target is also preserved and rejected until repaired.
+    broken_equiv = MagneticComponent(
+        component_id="broken-equiv",
+        label="Broken equiv",
+        kind="texture",
+        selector=AtomSelector.symmetry_equivalent(99),
+        terms=stale.terms,
+        metadata=stale.metadata,
+    )
+    equiv_dialog = MagneticTextureDialog(structure, component=broken_equiv)
+    assert equiv_dialog.selector() == AtomSelector.symmetry_equivalent(99)
+    assert "Target unavailable" in equiv_dialog._diagnostics.text()
+    equiv_dialog.accept()
+    assert equiv_dialog.result() != QDialog.DialogCode.Accepted
+    equiv_dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    equiv_dialog.accept()
+    assert equiv_dialog.result() == QDialog.DialogCode.Accepted
+    equiv_dialog.close()
+
+    # Empty host structure also rejects "All atoms" cleanly.
+    empty = Structure(
+        label="Empty",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=[],
+        fractional_positions=[],
+    )
+    empty_dialog = MagneticTextureDialog(empty)
+    empty_dialog.accept()
+    assert empty_dialog.result() != QDialog.DialogCode.Accepted
+    assert "matches no atoms" in warnings[-1]
+    empty_dialog.close()
+
+
+def test_magnetic_texture_dialog_uses_unit_suffix_and_sentence_case_headings(qapp) -> None:
+    dialog = MagneticTextureDialog(coo_structure())
+
+    labels = {label.text() for label in dialog.findChildren(QLabel)}
+    assert "Add magnetic texture" in labels
+    assert "μ<sub>B</sub>" in labels
+    assert "Spin texture preview" in labels
+    assert dialog._normalise_check.text() == "Normalise moment magnitude"
+    assert [dialog._skyrmion_type.itemText(i) for i in range(dialog._skyrmion_type.count())] == [
+        "Bloch",
+        "Néel",
+    ]
+    dialog.close()

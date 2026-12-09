@@ -484,18 +484,23 @@ To add a skyrmion lattice or another multi-q texture, choose ``Multi-q
 texture…`` in the builder's ``Add`` menu. The ``Add magnetic texture`` dialog starts from an abstract spin
 texture before applying it to selected atoms:
 
-1. Enter a ``Label`` and the ``Amplitude`` in the ``Texture`` group.
-2. Choose the ``Texture Type`` (``Hexagonal skyrmion``, ``Square skyrmion`` or
-   ``Custom Fourier texture``), set the ``Propagation Basis`` and, for a
-   skyrmion, the ``Skyrmion Parameters`` (for example Bloch or Neel). A custom
-   texture takes its terms from the ``Custom Fourier Terms`` table, where
-   ``Add Fourier term`` adds a row.
-3. Optionally normalise and prune the texture (see `Normalise a texture`_).
-4. Choose what the texture applies to in ``Apply Texture To`` (``All atoms``,
-   ``Element``, ``Equivalent site`` or ``Current selection``). An equivalent
-   site's label names every atom in it; when it is too long for the box it ends
-   in an ellipsis, and its tooltip and the list show it whole.
-5. Check the ``Spin Texture Preview`` and accept the dialog.
+1. In the ``Texture`` group, choose the ``Texture type`` (``Hexagonal
+   skyrmion``, ``Square skyrmion`` or ``Custom Fourier texture``), choose what
+   the texture applies to in ``Apply to`` (``All atoms``, ``Element``,
+   ``Equivalent site`` or ``Selected atoms``), and enter a ``Label`` and the
+   ``Amplitude`` (in μB). An equivalent site's label names every atom in it;
+   when it is too long for the box it ends in an ellipsis, and its tooltip and
+   the list show it whole.
+2. Set the ``Propagation basis`` and, for a skyrmion, the ``Skyrmion
+   parameters`` (``Core direction``, ``Rotation`` — ``Bloch`` or ``Néel``,
+   ``Helicity``, ``Cone angle (°)`` and, for a square skyrmion,
+   ``Background``). A custom texture takes its terms from the ``Custom Fourier
+   terms`` table, where ``Add Fourier term`` adds a row and ``Remove selected``
+   (or Delete/Backspace) removes selected rows after confirmation.
+3. Optionally normalise and prune the texture in ``Magnitude and pruning``
+   (see `Normalise a texture`_).
+4. Check the ``Spin texture preview`` and accept the dialog. ``Edit…`` reopens
+   a saved texture in the ``Edit magnetic texture`` dialog.
 
 The dialog's 2D preview shows the abstract texture in reduced phase
 coordinates as a repeated quiver plot: arrow direction shows the in-plane
@@ -511,11 +516,11 @@ application palette (see :doc:`/user_guide/structure_viewer`).
 
 Tick ``Show |m| map`` in the preview header to replace the arrows with a colour
 map of the moment magnitude over one magnetic cell, with a colour bar in μB.
-The map is sampled on the u–v plane of the ``Grid`` in the ``Magnitude and
-Pruning`` group, the grid the ``|m|`` statistics in the diagnostics use (with
-``w`` above 1 the statistics also cover the other planes), so it shows where a
-texture needs normalising and how flat a normalised texture is. Its axes are
-fractions of the magnetic cell vectors ``a₁`` and ``a₂`` (see below).
+The map is sampled on the u–v plane of ``Grid (u, v, w)`` in the ``Magnitude
+and pruning`` group, the grid the ``|m|`` statistics in the diagnostics use
+(with ``w`` above 1 the statistics also cover the other planes), so it shows
+where a texture needs normalising and how flat a normalised texture is. Its axes
+are fractions of the magnetic cell vectors ``a₁`` and ``a₂`` (see below).
 
 Check the topological charge
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -603,15 +608,15 @@ Normalise a texture
 ^^^^^^^^^^^^^^^^^^^
 
 Linear multi-q superpositions can produce large spatial variations in ``|m|``.
-The ``Magnitude and Pruning`` group of the texture dialog therefore offers
-opt-in magnitude normalization: tick ``Normalize moment magnitude``, then set
-``Grid``, ``Threshold`` and, optionally, ``Pruning`` (``No pruning``,
-``Coefficient threshold`` or ``Keep strongest N``, with ``Prune threshold`` or
-``Keep N``). Normalization is never applied automatically; the accepted
-coefficients are exactly the coefficients shown by the dialog diagnostics. The
-information button in this group summarises the Fourier-modulation algorithm,
-practical threshold choices, and the main caveats for near-zero moment
-textures.
+The ``Magnitude and pruning`` group of the texture dialog therefore offers
+opt-in magnitude normalisation: tick ``Normalise moment magnitude`` to reveal
+``Grid (u, v, w)`` and ``Threshold``, and optionally choose a ``Pruning`` mode
+(``No pruning``, ``Coefficient threshold`` with ``Prune threshold``, or ``Keep
+strongest N`` with ``Keep N``). Normalisation is never applied automatically;
+the accepted coefficients are exactly the coefficients shown by the dialog
+diagnostics. The information button in this group summarises the
+Fourier-modulation algorithm, practical threshold choices, and the main caveats
+for near-zero moment textures.
 
 MuFinder samples the texture on a regular reduced-coordinate grid, estimates
 ``1 / |m|``, Fourier transforms that correction, and convolves it with the
@@ -625,7 +630,7 @@ original texture terms:
 The result is an approximate constant-magnitude texture scaled to the amplitude
 entered in the dialog. It usually contains more Fourier terms than the analytic
 preset, so the dialog reports term counts and sampled ``|m|`` statistics before
-and after normalization. Optional pruning can then keep terms above a
+and after normalisation. Optional pruning can then keep terms above a
 coefficient threshold or keep only the strongest ``N`` terms.
 
 .. _magnetic-fields-muon-site:
