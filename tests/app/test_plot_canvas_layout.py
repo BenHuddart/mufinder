@@ -33,6 +33,7 @@ from mufinder.app.magnetic_field_distribution_dialog import MagneticFieldDistrib
 from mufinder.app.magnetic_field_results_dialog import MagneticFieldResultsDialog
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
 from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, create_plot_canvas
+from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
 from mufinder.app.polarisation_widget import PolarisationWidget
 from mufinder.app.relaxation_clustering_dialog import (
     GRAPH_NODE_GID,
@@ -301,6 +302,61 @@ def _polarisation_page() -> QDialog:
     return dialog
 
 
+def _polarisation_results_dialog() -> QDialog:
+    """Non-modal PolarisationResultsDialog showing an oscillatory dynamic simulation."""
+
+    from mufinder.science.polarisation_simulation import PolarisationSettings
+    from mufinder.services.magnetic_field_results import (
+        MAGNETIC_FIELD_PAGE_OWNER,
+        store_magnetic_field_results,
+    )
+    from mufinder.services.polarisation_simulations import (
+        SimulationSource,
+        field_sources,
+        run_polarisation_simulation,
+        store_polarisation_simulation,
+    )
+    from mufinder.services.project_service import ProjectService
+    from tests.support.field_results import field_result
+
+    directory = tempfile.TemporaryDirectory()
+    service = ProjectService()
+    document = service.create_project(Path(directory.name) / "pol_res.mufinder", "PolResults")
+    host = _cubic_host()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    fields = [field_result((0.0, 0.0, 0.1 * n), label=f"site {n}") for n in (1, 2, 3)]
+    store_magnetic_field_results(
+        document,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        {
+            "magnetic_field_results": {
+                "kind": "commensurate",
+                "results": [f.to_json() for f in fields],
+            }
+        },
+    )
+    source = field_sources(document)[0]
+    record = run_polarisation_simulation(
+        document,
+        title="Three-site ZF dynamic",
+        settings=PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=10.0,
+        ),
+        sources=[SimulationSource(source.owner, source.record_id, source.title)],
+    )
+    store_polarisation_simulation(document, record)
+    dialog = PolarisationResultsDialog(document, record.simulation_id)
+    dialog.project_directory = directory
+    assert dialog._figure.axes[0].lines, "polarisation-results fixture drew no trace"
+    return dialog
+
+
 def _uep_potential() -> QDialog:
     fixtures = Path("tests/fixtures/uep")
     dialog = UepAnalysisDialog(
@@ -364,6 +420,7 @@ PLOT_DIALOGS: dict[str, Callable[[], QDialog]] = {
     "convergence-examiner": _convergence_examiner,
     "geometry-progress": _geometry_progress,
     "polarisation-page": _polarisation_page,
+    "polarisation-results": _polarisation_results_dialog,
     "uep-potential": _uep_potential,
 }
 
