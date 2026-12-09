@@ -468,6 +468,21 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
     assert project_codec.analysis_workspace_from_dict(to_jsonable(workspace)) == workspace
     assert project_codec.ENTITY_DECODERS["analysis_workspaces"](to_jsonable(workspace)) == workspace
 
+    # Existing 8-argument positional construction keeps created_at at position 8.
+    created = datetime(2026, 2, 1, tzinfo=UTC)
+    positional = RelaxationAnalysisWorkspace(
+        workspace.id,
+        "Positional",
+        "positive_muon",
+        host_id,
+        [job_id],
+        {},
+        1,
+        created,
+    )
+    assert positional.created_at == created
+    assert positional.preserved_site_annotations == []
+
     # Older schema-11 workspaces without preserved_site_annotations decode cleanly as [].
     legacy_payload = to_jsonable(workspace)
     legacy_payload.pop("preserved_site_annotations")

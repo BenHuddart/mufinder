@@ -304,8 +304,8 @@ class RelaxationAnalysisWorkspace:
     job_ids: list[UUID] = field(default_factory=list)
     clustering: dict[str, Any] = field(default_factory=dict)
     position: int = 0
-    preserved_site_annotations: list[dict[str, Any]] = field(default_factory=list)
     created_at: datetime = field(default_factory=utc_now)
+    preserved_site_annotations: list[dict[str, Any]] = field(default_factory=list)
 
 
 #: ``StoppingSite.origin_kind`` of a site that is one cluster of an analysis's grouping.

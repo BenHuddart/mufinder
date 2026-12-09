@@ -198,6 +198,8 @@ _SUPERSEDED_STALE_REASONS = frozenset(
         STALE_ANALYSIS_DELETED_REASON,
     }
 )
+#: Marker stored in a kept cluster record's ``grouping`` once its workspace was regrouped or deleted.
+_GROUPING_SUPERSEDED_KEY = "superseded"
 
 #: Position-matching tolerance, in ångström, when a grouping records none or an invalid one.
 _DEFAULT_MATCH_TOLERANCE_ANG = 0.25
@@ -1431,7 +1433,10 @@ def _compute_preserved_annotations(
     for record in ordered_pruned:
         if record.id in workspace_active:
             continue
-        if record.stale_reason in _SUPERSEDED_STALE_REASONS:
+        if (
+            record.stale_reason in _SUPERSEDED_STALE_REASONS
+            or record.grouping.get(_GROUPING_SUPERSEDED_KEY) is True
+        ):
             continue
         if record.stale_reason in _ORPHAN_REASONS and record.representative_job_id in live_rep_jobs:
             continue
@@ -2265,8 +2270,6 @@ def reconcile_stopping_sites(
             # A relaxation added after the grouping was applied keeps its own record.
             grouped_job_ids |= set(workspace.job_ids) - ungrouped
             live.extend(records)
-            if workspace.preserved_site_annotations:
-                workspace.preserved_site_annotations = []
     live.extend(_single_records(document, grouped_job_ids, previous_singles, context))
     live.extend(_uep_records(document, previous_uep))
 
@@ -2300,6 +2303,18 @@ def reconcile_stopping_sites(
             record.created_at = utc_now()
         record.stale_reason = _orphan_reason(document, record, grouped_job_ids)
         record.pinned = False
+        if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+            workspace = (
+                document.analysis_workspaces.get(record.workspace_id)
+                if record.workspace_id is not None
+                else None
+            )
+            if (
+                workspace is None
+                or workspace.id in grouped
+                or _workspace_result(workspace) is not None
+            ):
+                record.grouping = {**record.grouping, _GROUPING_SUPERSEDED_KEY: True}
         if not record.name_is_custom:
             if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
                 record.name = default_cluster_site_name(record.wyckoff_label, record.rank)
@@ -2318,6 +2333,8 @@ def reconcile_stopping_sites(
             active_ids_by_workspace.setdefault(record.workspace_id, set()).add(record.id)
     for workspace in ordered_workspaces:
         if workspace.id in grouped:
+            if workspace.preserved_site_annotations:
+                workspace.preserved_site_annotations = []
             continue
         _update_preserved_annotations(
             workspace,
@@ -2738,9 +2755,13 @@ def _row_facts(
         ],
     )
     if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN:
+        has_grouping_info = any(key != _GROUPING_SUPERSEDED_KEY for key in record.grouping)
         origin = (
             ("Origin", f"{analysis_name}, cluster {record.cluster_index}"),
-            ("Grouped by", grouping_method_text(record.grouping) if record.grouping else "—"),
+            (
+                "Grouped by",
+                grouping_method_text(record.grouping) if has_grouping_info else "—",
+            ),
         )
     else:
         origin = (("Origin", "Single relaxation"),)

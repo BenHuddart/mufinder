@@ -1385,7 +1385,9 @@ defined by two of these modules, and a pinned count may only fall.
        least one member relaxation remains eligible in the workspace (and
        ``reconcile_after_magnetic_field_change`` captures custom-annotated
        cluster orphans dropped when their last Magnetic Fields row leaves an
-       ungrouped workspace), restoring custom names, notes and unused ids by
+       ungrouped workspace; kept stale cluster records whose workspace was
+       regrouped or deleted carry ``grouping["superseded"] = True`` and are
+       never archived), restoring custom names, notes and unused ids by
        representative job or nearest-image distance within the grouping
        tolerance when clustering is re-applied and clearing the list once
        grouped. It runs when a project loads,

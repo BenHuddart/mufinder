@@ -2629,19 +2629,19 @@ def test_magnetic_field_prune_retains_orphan_when_context_build_fails(
     assert first.id in doc.stopping_sites
     remove_rows(doc, [mf_row.id])
 
-    monkeypatch.setattr(
-        stopping_sites_mod,
-        "_context",
-        lambda _doc: (_ for _ in ()).throw(RuntimeError("context failed")),
-    )
-    with caplog.at_level("ERROR"):
-        assert reconcile_after_magnetic_field_change(doc) is False
-    # Orphan stays intact so a retry can capture its annotations cleanly.
-    assert first.id in doc.stopping_sites
-    (ws_entity,) = doc.analysis_workspaces.values()
-    assert ws_entity.preserved_site_annotations == []
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            stopping_sites_mod,
+            "_context",
+            lambda _doc: (_ for _ in ()).throw(RuntimeError("context failed")),
+        )
+        with caplog.at_level("ERROR"):
+            assert reconcile_after_magnetic_field_change(doc) is False
+        # Orphan stays intact so a retry can capture its annotations cleanly.
+        assert first.id in doc.stopping_sites
+        (ws_entity,) = doc.analysis_workspaces.values()
+        assert ws_entity.preserved_site_annotations == []
 
-    monkeypatch.undo()
     assert reconcile_after_magnetic_field_change(doc) is True
     assert first.id not in doc.stopping_sites
     assert [entry["site_id"] for entry in ws_entity.preserved_site_annotations] == [str(first.id)]
@@ -2697,3 +2697,182 @@ def test_preserved_annotation_survives_reload_when_site_id_collides_with_another
         "Keep notes across reload",
     )
     assert reconcile_stopping_sites(reloaded) == set()
+
+
+def test_superseded_stale_cluster_is_not_archived_after_representative_removal(project) -> None:
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    first, _second = _clusters(doc)
+    assert first.member_job_ids == [relaxation_job_id(doc, low_a), relaxation_job_id(doc, low_b)]
+    assert rename_stopping_site(doc, first.id, "Superseded C")
+    assert set_site_notes(doc, first.id, "Dropped by regrouping")
+
+    # Path 1: regroup away from C while downstream holds it (marks superseded),
+    # then remove rep low_a (clears grouping & changes stale_reason to STALE_RELAXATION_REASON),
+    # then remove downstream row while low_b survives -> C must NOT be archived or restored.
+    hyperfine = _use_in_hyperfine(doc, first.source_key)
+    _regroup(
+        doc,
+        workspace,
+        [ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b")],
+    )
+    assert doc.stopping_sites[first.id].stale_reason == STALE_REGROUPED_REASON
+    assert doc.stopping_sites[first.id].grouping.get("superseded") is True
+
+    # Grouping containing only {"superseded": True} still renders "—" in Site catalogue facts.
+    doc.stopping_sites[first.id].grouping = {"superseded": True}
+    (stale_row,) = [row for row in site_browser_rows(doc) if row.site_id == first.id]
+    assert dict(stale_row.facts[0])["Grouped by"] == "—"
+
+    remove_relaxation_jobs(doc, low_a)
+    assert doc.stopping_sites[first.id].stale_reason == STALE_RELAXATION_REASON
+    assert doc.stopping_sites[first.id].grouping.get("superseded") is True
+
+    del doc.calculations[hyperfine.id]
+    reconcile_stopping_sites(doc)
+    assert first.id not in doc.stopping_sites
+    (ws_entity,) = doc.analysis_workspaces.values()
+    assert ws_entity.preserved_site_annotations == []
+
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    _regroup(
+        doc,
+        updated,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    fresh, _other = _clusters(doc)
+    assert fresh.id != first.id
+    assert (fresh.name, fresh.name_is_custom, fresh.notes) == ("8c · site 1", False, "")
+
+    # Path 2: remove representative first (STALE_RELAXATION_REASON), regroup without C
+    # (marks superseded), clear grouping, then remove downstream row while another member survives.
+    low_c = add_relaxed_muon_site(doc, label="low_c", total_energy=-99.998)
+    bind_muon_relaxation_row(
+        doc, low_c, doc.jobs[relaxation_job_id(doc, low_c)], POSITIVE_MUON_CHARGE_STATE
+    )
+    updated2 = find_analysis_workspace(doc, workspace["id"])
+    assert updated2 is not None
+    updated2["job_ids"] = sorted(str(relaxation_job_id(doc, site)) for site in (low_b, low_c, high))
+    regrouped2 = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_b), (0.26, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )
+    regrouped2["clustering"]["result"]["cluster_labels"] = [1, 1, 2]
+    for cluster in regrouped2["clustering"]["result"]["clusters"]:
+        cluster["representative_index"] = 0 if cluster["cluster_index"] == 1 else 2
+    updated2["clustering"] = regrouped2["clustering"]
+    store_workspaces(doc, updated2)
+
+    second_c, _ = _clusters(doc)
+    assert rename_stopping_site(doc, second_c.id, "Superseded Later")
+    assert set_site_notes(doc, second_c.id, "Regrouped away after removal")
+    hyperfine2 = _use_in_hyperfine(doc, second_c.source_key)
+
+    remove_relaxation_jobs(doc, low_b)
+    assert doc.stopping_sites[second_c.id].stale_reason == STALE_RELAXATION_REASON
+    assert not doc.stopping_sites[second_c.id].grouping.get("superseded")
+
+    updated3 = find_analysis_workspace(doc, workspace["id"])
+    assert updated3 is not None
+    _regroup(
+        doc,
+        updated3,
+        [ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b")],
+    )
+    assert doc.stopping_sites[second_c.id].grouping.get("superseded") is True
+
+    updated4 = find_analysis_workspace(doc, workspace["id"])
+    assert updated4 is not None
+    store_workspaces(
+        doc, {**updated4, "clustering": cleared_clustering_state(updated4["clustering"])}
+    )
+    del doc.calculations[hyperfine2.id]
+    reconcile_stopping_sites(doc)
+    assert second_c.id not in doc.stopping_sites
+    (ws_entity,) = doc.analysis_workspaces.values()
+    assert ws_entity.preserved_site_annotations == []
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_reconcile_failure_in_later_workspace_does_not_clear_earlier_preserved_annotations(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from uuid import UUID
+
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+
+    _service, doc, host = project
+    low_a, _low_b, high, ws1 = two_site_project(doc, host)
+    ws1["name"] = "Analysis 1"
+    ws2 = clustered_workspace(
+        host,
+        [ClusterSpec(1, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.0, "4b")],
+        name="Analysis 2",
+    )
+    store_workspaces(doc, ws1, ws2)
+
+    r1 = next(
+        record
+        for record in _clusters(doc)
+        if str(record.workspace_id) == ws1["id"]
+        and record.representative_job_id == relaxation_job_id(doc, low_a)
+    )
+    assert rename_stopping_site(doc, r1.id, "Must Survive Failure")
+    assert set_site_notes(doc, r1.id, "Retryable note")
+
+    ws1_cleared = {**ws1, "clustering": cleared_clustering_state(ws1["clustering"])}
+    store_workspaces(doc, ws1_cleared, ws2)
+    ws1_uuid = UUID(str(ws1["id"]))
+    ws2_uuid = UUID(str(ws2["id"]))
+    assert [
+        entry["site_id"] for entry in doc.analysis_workspaces[ws1_uuid].preserved_site_annotations
+    ] == [str(r1.id)]
+
+    # Put ws1's new grouping on the workspace entity directly, then inject a failure on ws2.
+    doc.analysis_workspaces[ws1_uuid].clustering = clustered_workspace(
+        host,
+        [
+            ClusterSpec(1, relaxation_job_id(doc, low_a), (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, relaxation_job_id(doc, high), (0.5, 0.0, 0.0), 0.5, "4b"),
+        ],
+    )["clustering"]
+
+    real_cluster_records = stopping_sites_mod._cluster_records
+
+    def fail_on_ws2(document, workspace, *args, **kwargs):
+        if workspace.id == ws2_uuid:
+            raise RuntimeError("ws2 failed")
+        return real_cluster_records(document, workspace, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(stopping_sites_mod, "_cluster_records", fail_on_ws2)
+        with pytest.raises(RuntimeError, match="ws2 failed"):
+            reconcile_stopping_sites(doc)
+
+    # ws1's remembered annotations were NOT cleared before document.stopping_sites was published.
+    assert [
+        entry["site_id"] for entry in doc.analysis_workspaces[ws1_uuid].preserved_site_annotations
+    ] == [str(r1.id)]
+
+    # Retrying after ws2 is healthy restores ws1's custom name, notes, and ID cleanly.
+    reconcile_stopping_sites(doc)
+    restored = doc.stopping_sites[r1.id]
+    assert (restored.name, restored.name_is_custom, restored.notes) == (
+        "Must Survive Failure",
+        True,
+        "Retryable note",
+    )
+    assert doc.analysis_workspaces[ws1_uuid].preserved_site_annotations == []
+    assert reconcile_stopping_sites(doc) == set()
