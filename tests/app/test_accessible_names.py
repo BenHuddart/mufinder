@@ -73,7 +73,7 @@ PAGE_ROUTES = (
     "muon_analysis",
     "muon_sites",
     "magnetic_fields",
-    "polarisation",
+    "magnetic_fields:polarisation",
     "hyperfine_coupling",
     "quantum_corrections",
     "energy_barriers",
@@ -122,7 +122,23 @@ def _stage_rows(window, document) -> None:
         kind="commensurate",
         results=[field_result((0.0, 0.0, 0.01)).to_json()],
     )
+    from mufinder.science.polarisation_simulation import PolarisationSettings
+    from mufinder.services.magnetic_field_rows import magnetic_field_row_owner
+    from mufinder.services.polarisation_simulations import (
+        SimulationSource,
+        run_polarisation_simulation,
+        store_polarisation_simulation,
+    )
+
+    sim = run_polarisation_simulation(
+        document,
+        title="ZF powder",
+        settings=PolarisationSettings(end_time_us=1.0, include_nuclear_fields=False),
+        sources=[SimulationSource(magnetic_field_row_owner(mf_row.id), "", "Site 1", 1.0)],
+    )
+    store_polarisation_simulation(document, sim)
     window._magnetic_fields_controller.refresh_view()
+    window._polarisation_controller.refresh_view()
 
 
 def _show_hyperfine_rows(window) -> None:
@@ -162,7 +178,8 @@ def _census(
     unnamed: dict[str, list[str]] = {}
     try:
         for route in routes:
-            assert window._project_navigator.has_route(route), route
+            nav_route = window._page_registry.navigator_route_for(route) or route
+            assert window._project_navigator.has_route(nav_route), route
             window._set_active_route(route)
             if route in show_rows:
                 show_rows[route](window)
@@ -440,7 +457,8 @@ def test_census_counts_the_row_controls_of_every_page_that_lists_rows(
         "pristine_relaxation": window._pristine_relaxation_view._table,
         "uep": window._uep_view._table,
         "muon_relaxations": window._muon_relaxation_view._table,
-        "polarisation": window._polarisation_view._sources_table,
+        "magnetic_fields": window._magnetic_field_view.table,
+        "magnetic_fields:polarisation": window._magnetic_field_view.polarisation_tab.table,
         "hyperfine_coupling": window._hyperfine_coupling_view._sources_table,
         "quantum_corrections": window._quantum_corrections_view._sources_table,
         "energy_barriers": window._energy_barriers_view._sources_table,

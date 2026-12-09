@@ -22,7 +22,7 @@ from mufinder.domain.models import (
     MANUAL_DEFAULT_METHOD,
     ProvenanceRecord,
 )
-from mufinder.domain.routes import comparison_route
+from mufinder.domain.routes import MAGNETIC_FIELDS_POLARISATION_ROUTE, comparison_route
 from mufinder.domain.text import execution_target_text, folder_phrase, format_whole_mev, plural
 from mufinder.domain.workflows import CONFIGURE_ACTIONS, STAGE_SPECS
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
@@ -1300,9 +1300,9 @@ def _polarisation_simulated_entry(record: ProvenanceRecord) -> JournalEntry:
     entry = _entry(record, stamp_kind="success", title="Polarisation simulated", body=body)
     return replace(
         entry,
-        workflow_label="Polarisation",
-        route="polarisation",
-        open_label="Open in Polarisation",
+        workflow_label="Magnetic Fields",
+        route=MAGNETIC_FIELDS_POLARISATION_ROUTE,
+        open_label="Open in Magnetic Fields",
         detail_lines=tuple(lines),
     )
 

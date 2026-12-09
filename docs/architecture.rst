@@ -504,13 +504,16 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.app.page_registry``
      - The declarative navigator route-to-page registry (``PageRegistry``,
        ``PageEntry``): maps static routes (route strings or ``WorkflowStage``
-       values resolved through ``stage_spec`` in ``mufinder.domain.workflows``) and
-       dynamic child-workspace route resolvers (relaxation-analysis workspaces,
-       magnetic-field workspaces, comparison tables) to eager or lazy page
+       values resolved through ``stage_spec`` in ``mufinder.domain.workflows``),
+       optional sub-tab aliases with a ``navigator_route`` (such as
+       ``magnetic_fields:polarisation`` and legacy ``polarisation`` targeting
+       ``magnetic_fields``), and dynamic child-workspace route resolvers
+       (relaxation-analysis workspaces, comparison tables) to eager or lazy page
        widgets and optional ``on_show`` callbacks. ``resolve`` / ``activate``
-       drive navigator selection with a fallback page for unknown routes, and
-       ``widget_for`` looks up static stage widgets without running ``on_show``
-       (for Job Dashboard open-in-stage row selection).
+       drive navigator selection with a fallback page for unknown routes,
+       ``navigator_route_for`` resolves a route to its highlighted navigator
+       item, and ``widget_for`` looks up static stage widgets without running
+       ``on_show`` (for Job Dashboard open-in-stage row selection).
    * - ``mufinder.app.decimal_input``
      - Typed decimal fields (``DecimalLineEdit``): a validated range, decimals
        and notation (``standard_notation`` refuses exponents), and an optional
@@ -520,7 +523,7 @@ defined by two of these modules, and a pinned count may only fall.
        vector row (``VectorInput``) is three of them named ``<name> x`` to
        ``<name> z``, where an empty box reads as zero, a component that is not
        a number is refused by name and a malformed saved vector shows zeros;
-       the Magnetic Fields and Polarisation pages use it.
+       the Magnetic Fields dialogs use it.
    * - ``mufinder.app.fact_card``
      - A rounded card of facts (``FactCard``): groups of captioned values,
        each a small muted caption over its value (``set_groups``). The groups
@@ -564,15 +567,19 @@ defined by two of these modules, and a pinned count may only fall.
        (``unrelaxed_results_note``) and the hidden note on stored results
        calculated with an older method (``older_method_results_note``).
    * - ``mufinder.app.magnetic_field_widget``
-     - The Magnetic Fields page (``MagneticFieldWidget``), presenting a unified
-       8-column ``Field Calculations`` table (``Label``, ``Site``,
+     - The Magnetic Fields page (``MagneticFieldWidget``), presenting a shared
+       header with launchers for the magnetic structure and sample managers
+       above a two-tab workspace: ``Local fields`` (a unified 8-column
+       ``Field Calculations`` table with ``Label``, ``Site``,
        ``Magnetic structure``, ``Sample``, ``Status``, ``|B| (T)``,
-       ``Parameters`` and per-row remove), header launchers for the magnetic
-       structure and sample managers, row selection and context actions, and a
-       bottom ``Run Calculations`` card. The page delegates all orchestration to
-       ``mufinder.app.magnetic_fields_controller`` and opens its dialogs from
-       their own modules: the Magnetic Structure Builder editor panel
-       (``mufinder.app.magnetic_structure_builder``, providing
+       ``Parameters`` and per-row remove, row selection and context actions,
+       ``Simulate polarisation…`` hand-off, and a bottom ``Run Calculations``
+       card) and ``Polarisation`` (an embedded ``PolarisationTabWidget``). The
+       page delegates ``Local fields`` orchestration to
+       ``mufinder.app.magnetic_fields_controller``, ``Polarisation``
+       orchestration to ``mufinder.app.polarisation_controller``, and opens its
+       dialogs from their own modules: the Magnetic Structure Builder editor
+       panel (``mufinder.app.magnetic_structure_builder``, providing
        ``MagneticStructureBuilderPanel`` embedded inside
        ``MagneticStructureManagerDialog``), with its texture dialog
        (``mufinder.app.magnetic_texture_dialog``); the row-configuration,
@@ -593,15 +600,39 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.app.blocking_call``.
    * - ``mufinder.app.magnetic_fields_controller``
      - Orchestration controller (``MagneticFieldsController``,
-       ``MagneticFieldsDeps``) for the Magnetic Fields page: row CRUD
-       (``Add sites…`` through the Site catalogue, ``Add manual site…``, inline
-       label rename, multi-row magnetic-structure and sample assignment,
-       single/multi-row ``Configure…``, duplicate and confirmed removal),
-       project-asset manager launchers, off-GUI-thread batch calculations with
-       confirmed cancellation, non-modal ``MagneticFieldResultsDialog``
-       lifecycle (reuse, live refresh, and close on row removal, host switch or
-       project close), ``Dipolar tensor…`` and ``Nuclear widths…`` secondary
-       analyses, failure inspection and ``Polarisation →`` hand-off.
+       ``MagneticFieldsDeps``) for the ``Local fields`` tab of Magnetic Fields:
+       row CRUD (``Add sites…`` through the Site catalogue,
+       ``Add manual site…``, inline label rename, multi-row magnetic-structure
+       and sample assignment, single/multi-row ``Configure…``, duplicate and
+       confirmed removal), project-asset manager launchers, off-GUI-thread batch
+       calculations with confirmed cancellation, non-modal
+       ``MagneticFieldResultsDialog`` lifecycle (reuse, live refresh, and close
+       on row removal, host switch or project close), ``Dipolar tensor…`` and
+       ``Nuclear widths…`` secondary analyses, failure inspection and
+       ``Simulate polarisation…`` hand-off to ``PolarisationController``.
+   * - ``mufinder.app.polarisation_tab_widget``
+     - The ``Polarisation`` tab widget (``PolarisationTabWidget``) embedded in
+       ``MagneticFieldWidget``: presents the 7-column
+       ``Polarisation Simulations`` table (``Label``, ``Sources``,
+       ``Experiment``, ``Relaxation``, ``Status``, ``Parameters`` and per-row
+       delete) with inline label editing, theme-aware status colouring,
+       double-click to open plots, row context actions, Delete/Backspace
+       shortcuts, an action bar (``New simulation…``, ``Duplicate``,
+       ``Open plot``, ``Export data…``, ``Delete selected`` and
+       ``Recalculate``), and two empty states (no completed local fields, with a
+       ``Go to Local fields`` button, and completed fields with no simulations).
+   * - ``mufinder.app.polarisation_controller``
+     - Orchestration controller (``PolarisationController``,
+       ``PolarisationControllerDeps``, ``register_magnetic_fields_routes``) for
+       the ``Polarisation`` tab of Magnetic Fields: creating simulations from
+       ``New simulation…`` or ``Simulate polarisation…`` via
+       ``PolarisationConfigureDialog``, editing in place or saving as new,
+       instant duplication, inline renaming, off-GUI-thread single and batch
+       computation/recalculation with cooperative cancellation, confirmed
+       deletion, CSV/Markdown export through ``mufinder.app.export_dialogs``,
+       and per-simulation non-modal ``PolarisationResultsDialog`` lifecycle
+       (auto-open on creation, reuse, live refresh, and close on deletion, host
+       switch or project close).
    * - ``mufinder.app.magnetic_field_configure_dialog``
      - Magnetic Fields row-configuration dialogs: the contact-shell override
        dialog (``ContactShellDialog``), the manual muon-site entry dialog
@@ -1057,11 +1088,11 @@ defined by two of these modules, and a pinned count may only fall.
        across every table or tab without rebuilding rows or losing selection
        and expansion state; ``RowTableWidget``, ``SourceTableWidget``,
        ``SweepConvergenceWidget``, ``JobDashboard``,
-       ``RelaxationAnalysisWidget``, ``GeometryProgressDialog`` and
+       ``RelaxationAnalysisWidget``, ``MagneticFieldWidget``,
+       ``PolarisationTabWidget``, ``GeometryProgressDialog`` and
        ``QuantumPhononAnalysisDialog`` follow this contract. Embedded and
        modeless Matplotlib plot owners (``ConvergenceOverviewWidget`` /
-       ``_PinnedPlotWidget``, ``PolarisationWidget``,
-       ``PolarisationResultsDialog``,
+       ``_PinnedPlotWidget``, ``PolarisationResultsDialog``,
        ``EnergyBarriersWidget`` / ``_BandProfilePlot``,
        ``GeometryProgressDialog`` and ``UepAnalysisDialog``) also handle
        ``is_theme_change_event`` in ``changeEvent``, tracking the drawn palette

@@ -1,11 +1,14 @@
 Magnetic Fields
 ===============
 
-The ``Magnetic Fields`` workflow builds magnetic structures and calculates
-local fields at candidate muon stopping sites. Use it to define the magnetic
-order of the host, pick a muon site, and read off the dipolar, Lorentz,
-contact and demagnetizing fields there. The physics behind the numbers, with
-worked examples, is on :doc:`/user_guide/magnetic_fields_theory`.
+The ``Magnetic Fields`` workflow builds magnetic structures, calculates local
+fields at candidate muon stopping sites, and simulates μSR polarisation spectra
+across two tabs: ``Local fields`` and ``Polarisation``. Use ``Local fields`` to
+define the magnetic order of the host, pick a muon site, and read off the
+dipolar, Lorentz, contact and demagnetizing fields there, and ``Polarisation``
+(:doc:`polarisation`) to simulate :math:`P(t)` and its Fourier spectrum from
+completed rows. The physics behind the numbers, with worked examples, is on
+:doc:`/user_guide/magnetic_fields_theory`.
 
 Before you start
 ----------------
@@ -112,8 +115,10 @@ button). A typical pass through the page is:
    context menu or from the footer of the row's results window (see `Calculate
    a dipolar tensor`_ and `Calculate nuclear relaxation`_).
 8. To simulate the muon-spin polarisation from your calculated fields, click
-   ``Polarisation →``. It opens the :doc:`polarisation` page with the selected
-   completed rows ticked (or all completed rows when none are selected).
+   ``Simulate polarisation…``. It opens the three-stage configuration dialog
+   pre-filled with the selected completed rows (or all completed rows when none
+   are selected), runs the simulation, switches to the ``Polarisation`` tab
+   (:doc:`polarisation`), and opens its non-modal results window.
 
 Commensurate magnetic structures — those whose wavevectors have a period of 12
 or less and give at most 512 phase sets — produce discrete vector field

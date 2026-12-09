@@ -311,7 +311,7 @@ def test_a_newer_journal_record_moves_the_last_stage(tmp_path: Path) -> None:
     assert (last.key, last.title, last.timestamp) == ("uep", "UEP", later)
 
 
-def test_a_polarisation_simulation_leaves_off_at_polarisation(tmp_path: Path) -> None:
+def test_a_polarisation_simulation_leaves_off_at_magnetic_fields(tmp_path: Path) -> None:
     project = muon_project(tmp_path)
     project.document.provenance.append(
         ProvenanceRecord(
@@ -321,7 +321,7 @@ def test_a_polarisation_simulation_leaves_off_at_polarisation(tmp_path: Path) ->
         )
     )
 
-    assert summarize_project(project.document).last_stage.key == "polarisation"
+    assert summarize_project(project.document).last_stage.key == "magnetic_fields"
 
 
 def test_site_progress_leaves_out_relaxations_of_a_previous_host(tmp_path: Path) -> None:
@@ -584,35 +584,55 @@ def test_structure_formula_reduces_counts_and_skips_the_muon() -> None:
     assert structure_formula(hematite) == "Fe2O3"
 
 
-def test_polarisation_needs_fields_and_completes_with_a_simulation(tmp_path: Path) -> None:
+def test_magnetic_fields_facts_include_active_host_polarisation_simulations(tmp_path: Path) -> None:
     from mufinder.services.magnetic_field_results import (
         MUON_POLARISATION_RESULT_TYPE,
         SIMULATION_OWNER_PREFIX,
     )
-    from mufinder.services.project_summary import polarisation_complete
+    from mufinder.services.project_summary import OTHER_RESULT_STAGES, WORKFLOW_STAGES
 
-    document = _empty_project(tmp_path)
-    assert polarisation_complete(document) is False
-    assert summarize_project(document).stage("polarisation").facts == (
-        "No polarisation simulations yet",
-    )
+    assert "polarisation" not in {stage.key for stage in WORKFLOW_STAGES}
+    assert "polarisation" not in OTHER_RESULT_STAGES
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "pol_facts.mufinder", "PolFacts")
+    host_a = host_structure(label="Host A")
+    host_b = host_structure(label="Host B")
+    service.add_structure(document, host_a)
+    service.add_structure(document, host_b)
+    document.project.host_structure_id = host_a.id
 
     # A bare polarisation result owned by a field page is not a simulation.
     bare = Result(result_type=MUON_POLARISATION_RESULT_TYPE, data={"owner": "magnetic_fields"})
     document.results[bare.id] = bare
-    assert polarisation_complete(document) is False
+    assert summarize_project(document).stage("magnetic_fields").status == StageStatus.NOT_STARTED
+    assert summarize_project(document).stage("magnetic_fields").facts == (
+        "No field calculations yet",
+    )
 
-    for name in ("a", "b"):
-        result = Result(
-            result_type=MUON_POLARISATION_RESULT_TYPE,
-            data={"owner": f"{SIMULATION_OWNER_PREFIX}{name}"},
-        )
-        document.results[result.id] = result
+    # Simulations for another host do not count towards the active host.
+    other_host_sim = Result(
+        result_type=MUON_POLARISATION_RESULT_TYPE,
+        data={"owner": f"{SIMULATION_OWNER_PREFIX}other", "host_structure_id": str(host_b.id)},
+    )
+    document.results[other_host_sim.id] = other_host_sim
+    assert summarize_project(document).stage("magnetic_fields").status == StageStatus.NOT_STARTED
 
-    assert polarisation_complete(document) is True
-    polarisation = summarize_project(document).stage("polarisation")
-    assert polarisation.status == StageStatus.COMPLETE
-    assert polarisation.facts == ("2 simulations",)
+    # Active-host and unscoped legacy simulations mark Magnetic Fields in progress and show in facts.
+    sim_a = Result(
+        result_type=MUON_POLARISATION_RESULT_TYPE,
+        data={"owner": f"{SIMULATION_OWNER_PREFIX}a", "host_structure_id": str(host_a.id)},
+    )
+    sim_legacy = Result(
+        result_type=MUON_POLARISATION_RESULT_TYPE,
+        data={"owner": f"{SIMULATION_OWNER_PREFIX}legacy"},
+    )
+    document.results[sim_a.id] = sim_a
+    document.results[sim_legacy.id] = sim_legacy
+
+    mf_stage = summarize_project(document).stage("magnetic_fields")
+    assert mf_stage.status == StageStatus.IN_PROGRESS
+    assert mf_stage.facts == ("2 polarisation simulations",)
 
 
 def test_job_stage_title_names_the_page_a_batch_of_jobs_came_from() -> None:

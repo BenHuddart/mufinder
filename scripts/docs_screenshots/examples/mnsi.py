@@ -207,27 +207,47 @@ def open_q_basis_dialog(window: MainWindow) -> None:
 
 
 def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
-    """A scene step: calculate the four sites' fields, open ``Polarisation →`` and add a simulation.
+    """A scene step: calculate the four sites' fields, click ``Simulate polarisation…`` and run.
 
     The settings are those of the worked example: a polycrystal in zero field
     over 16 μs with automatic time-grid and spectrum settings.
     """
 
+    def configure(dialog: QDialog) -> None:
+        dialog._polycrystal_radio.setChecked(True)
+        dialog._end_time_spin.setValue(16.0)
+        dialog._label_edit.setText(title)
+        if collision_rate > 0.0:
+            dialog._dynamics_strong_radio.setChecked(True)
+            dialog._collision_rate_spin.setValue(collision_rate)
+        dialog._primary_button.click()
+
     def step(window: MainWindow) -> None:
         calculate_magnetic_rows(window)
+        when_modal("PolarisationConfigureDialog", configure)
         window._magnetic_field_view._polarisation_button.click()
-        page = window._polarisation_view
-        page._title_edit.setText(title)
-        page._sample.setCurrentIndex(page._sample.findData(True))
-        page._end_time.setValue(16.0)
-        if collision_rate > 0.0:
-            page._dynamics_model.setCurrentIndex(page._dynamics_model.findData("strong_collision"))
-            page._collision_rate.setValue(collision_rate)
-        page._add_button.click()
-        if page.selected_simulation_id() is None:
-            raise RuntimeError(f"The polarisation simulation failed: {page._status.text()}")
+        settle(QApplication.instance())
+        if window._magnetic_field_view.polarisation_tab.row_count() == 0:
+            raise RuntimeError("The polarisation simulation did not produce a stored simulation")
 
     return step
+
+
+def open_polarisation_results(window: MainWindow) -> QDialog:
+    """Return the open ``PolarisationResultsDialog`` (opening the first simulation if needed)."""
+
+    controller = window._polarisation_controller
+    dialogs = controller.open_results_dialogs()
+    if dialogs:
+        return next(iter(dialogs.values()))
+    sim_id = window._magnetic_field_view.polarisation_tab.simulation_id_at(0)
+    if sim_id is None:
+        raise RuntimeError("No polarisation simulation exists to open")
+    controller.open_results_dialog(sim_id)
+    dialog = controller.open_results_dialogs().get(sim_id)
+    if dialog is None:
+        raise RuntimeError(f"Could not open results dialog for simulation {sim_id}")
+    return dialog
 
 
 # --- Scenes -------------------------------------------------------------------
@@ -310,13 +330,13 @@ SCENES: dict[str, Scene] = {
     "mnsi_polarisation": Scene(
         helix_project,
         "magnetic_fields",
-        Page("_polarisation_view", (1400, 1000)),
+        Floating(open_polarisation_results, size=(1160, 780)),
         setup=simulate_polarisation("ZF powder"),
     ),
     "mnsi_polarisation_dynamics": Scene(
         helix_project,
         "magnetic_fields",
-        Page("_polarisation_view", (1400, 1000)),
+        Floating(open_polarisation_results, size=(1160, 780)),
         setup=simulate_polarisation("ZF powder, ν = 2 μs⁻¹", collision_rate=2.0),
     ),
 }

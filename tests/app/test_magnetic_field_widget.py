@@ -96,8 +96,16 @@ def test_empty_state_and_header_buttons(qapp) -> None:
         assert manage_sample == [([], False)]
 
         assert not find_control(widget, "Calculate all", QPushButton).isEnabled()
-        assert not find_control(widget, "Polarisation →", QPushButton).isEnabled()
+        assert not find_control(widget, "Simulate polarisation…", QPushButton).isEnabled()
         assert not find_control(widget, "Open results", QPushButton).isEnabled()
+        assert widget.active_tab_key() == "local_fields"
+        assert "simulate μSR polarisation spectra" in widget._subtitle.text()
+
+        # Tab switching API and Go to Local fields button on Polarisation empty state.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
+        widget.polarisation_tab._go_to_local_fields_button.click()
+        assert widget.active_tab_key() == "local_fields"
     finally:
         widget.close()
 
@@ -226,8 +234,11 @@ def test_selection_action_bar_calculate_button_and_polarisation_handoff(qapp) ->
         widget._polarisation_button.click()
         assert pol == [[]]
 
-        # Selecting row 2 switches Calculate button to "Calculate selected" and configures selected.
+        # Selecting row 2 switches back to Local fields, sets Calculate selected, and configures.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
         widget.select_rows_for_keys([str(r2.row_id)])
+        assert widget.active_tab_key() == "local_fields"
         assert calc_btn.text() == "Calculate selected"
         calc_btn.click()
         assert calculated[-1] == [r2.row_id]

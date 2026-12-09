@@ -207,7 +207,10 @@ def _children_in_order(container: QWidget, by_layout: bool) -> tuple[list, list]
     children = [
         child
         for child in container.children()
-        if isinstance(child, QWidget) and not child.isWindow() and not isinstance(child, QScrollBar)
+        if isinstance(child, QWidget)
+        and not child.isWindow()
+        and not isinstance(child, QScrollBar)
+        and child.objectName() not in {"qt_scrollarea_hcontainer", "qt_scrollarea_vcontainer"}
     ]
     placed: list[QWidget] = []
     if by_layout and isinstance(container, QSplitter):

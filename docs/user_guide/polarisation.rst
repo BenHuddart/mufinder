@@ -1,75 +1,118 @@
 Polarisation
 ============
 
-The ``Polarisation`` page turns the local fields of :doc:`magnetic_fields` into
-what a μSR experiment measures: the muon-spin polarisation :math:`P(t)` and its
-Fourier spectrum. A simulation can combine the field results of any completed
-calculation rows on ``Magnetic Fields``, each weighted, so a signal from
-several inequivalent muon sites is one simulation. Every simulation is kept
-in the project.
+The ``Polarisation`` tab inside :doc:`magnetic_fields` turns the local fields
+from ``Local fields`` into what a μSR experiment measures: the muon-spin
+polarisation :math:`P(t)` and its Fourier spectrum. A simulation can combine
+the field results of any completed calculation rows on ``Local fields``, each
+weighted, so a signal from several inequivalent muon sites is one simulation.
+Every simulation is kept in the project, scoped to its active host structure.
 
 From fields to a signal
 -----------------------
 
-``Magnetic Fields`` computes internal local fields only: magnetic structure,
-muon site, contact coupling and sample shape. ``Polarisation`` describes the
+``Local fields`` computes internal local fields only: magnetic structure, muon
+site, contact coupling and sample shape. ``Polarisation`` describes the
 experiment: geometry, applied field along the beam, sample type and crystal
 orientation, static nuclear dipolar fields, dynamics and the time window. The
 applied field is added directly to the internal fields under the rigid-moment
 assumption; a soft ferromagnet whose moments rotate with an applied field needs
-a field-dependent magnetic structure or measured magnetisation on ``Magnetic
-Fields``.
+a field-dependent magnetic structure or measured magnetisation on ``Local
+fields``.
 
 Before you start
 ----------------
 
-Calculate fields on the ``Magnetic Fields`` page with ``Calculate all`` or
-``Calculate selected``. Each completed row holds one internal-field result:
-the field at its muon site, or grouped by unique ``|B|`` (with multiplicity
-weights) across its symmetry equivalents when ``Include equivalent sites`` is
-on (the default). A commensurate structure evaluates each site and translation
-with a distinct magnetic phase (see :ref:`What a commensurate result lists
-<magnetic-fields-translations>`); an incommensurate one evaluates a field
-distribution per orbit group. Each group's multiplicity weights its share in the
-simulation, and every member's vector field is retained for single-crystal,
-applied-field and nuclear-width calculations.
+Calculate fields on the ``Local fields`` tab of ``Magnetic Fields`` with
+``Calculate all`` or ``Calculate selected``. Each completed row holds one
+internal-field result: the field at its muon site, or grouped by unique ``|B|``
+(with multiplicity weights) across its symmetry equivalents when ``Include
+equivalent sites`` is on (the default). A commensurate structure evaluates each
+site and translation with a distinct magnetic phase (see :ref:`What a
+commensurate result lists <magnetic-fields-translations>`); an incommensurate
+one evaluates a field distribution per orbit group. Each group's multiplicity
+weights its share in the simulation, and every member's vector field is retained
+for single-crystal, applied-field and nuclear-width calculations.
+
+While the active host has no completed local field calculations and no stored
+simulations, the ``Polarisation`` tab shows an empty-state message with a
+``Go to Local fields`` button. Once at least one local field calculation is
+complete, the ``Polarisation`` tab enables ``New simulation…``.
 
 Simulate the polarisation
 -------------------------
 
-1. **Open the page.** Click ``Polarisation →`` on the ``Magnetic Fields`` page,
-   which opens ``Polarisation`` with the selected completed rows ticked (or all
-   completed rows when none are selected), or select ``Polarisation`` in the
-   project navigator.
-2. **Choose the field results.** The ``Field Results`` table lists each stored
-   internal-field result. Tick the ones to simulate together and give each a
-   weight, for example the relative occupation of two inequivalent sites. A
-   result's weight is shared equally among the equivalent sites it holds.
-3. **Set the geometry, applied field and sample** (see `Settings`_).
-4. **Click** ``Add simulation``. The simulation is added to the ``Simulations``
-   table and drawn: :math:`P(t)` of each site and their weighted average above,
-   and the spectrum of the average below, with the frequency along the bottom
-   and the field :math:`B = f/(\gamma_\mu/2\pi)` along the top.
+1. **Open the configuration dialog.** Click ``Simulate polarisation…`` on the
+   ``Local fields`` tab (pre-filling the selected completed rows, or all
+   completed rows when none are selected), or switch to the ``Polarisation``
+   tab and click ``New simulation…``.
+2. **Stage 1 — Field sources.** Tick one or more completed field calculations
+   and assign relative weights (for example the relative occupation of
+   inequivalent sites); the dialog shows live normalised percentage shares. Each
+   source's weight is shared equally among the equivalent sites it holds.
+3. **Stage 2 — Experiment.** Choose the laboratory-frame geometry (``Zero field
+   (ZF)``, ``Longitudinal field (LF)``, or ``Transverse field (TF)``), the
+   scalar applied field along the beam in mT, and the sample type
+   (``Polycrystal`` or ``Single crystal`` with crystal ``[uvw]`` orientation
+   vectors).
+4. **Stage 3 — Relaxation and window.** Toggle ``Include nuclear dipolar
+   fields``, pick the dynamics model (``None (static)``, ``Phenomenological
+   rates``, or ``Strong collision``), set ``End time``, and enter an optional
+   simulation label (leaving it blank generates a descriptive title).
+5. **Click** ``Simulate``. MuFinder runs the calculation off the GUI thread
+   (with confirmed cancellation), adds the row to the ``Polarisation
+   Simulations`` table on the ``Polarisation`` tab, selects it, and opens its
+   non-modal results window immediately.
 
 .. figure:: ../_generated/screenshots/mnsi_polarisation.webp
-   :alt: The Polarisation page with the four MnSi helix distributions ticked, a
-         zero-field polycrystal simulation over 16 microseconds and its
-         spectrum, with lines near 12 MHz and 28 MHz.
+   :alt: The Polarisation results window for the four MnSi helix distributions,
+         a zero-field polycrystal simulation over 16 microseconds showing the
+         FactCard summary, P(t) plot, and Fourier spectrum with lines near
+         12 MHz and 28 MHz.
 
    The four sites of the helix in :doc:`/user_guide/examples/mnsi` as a
-   polycrystal in zero field. The spectrum has the two edges of the
-   field distribution, at 88–90 mT and 207 mT.
+   polycrystal in zero field in its non-modal results window. The spectrum has
+   the two edges of the field distribution, at 88–90 mT and 207 mT.
 
-Selecting a simulation in the table draws it and loads its settings and field
-results into the form. ``Recalculate`` runs the selected simulation again with
-the form's settings and the current fields; ``Add simulation`` keeps it and adds
-another. ``Delete…``, or Delete or Backspace in the table, deletes the
-selected simulation after asking. ``Export data…`` writes it to a text file
-(see `Exported data`_). A long calculation shows a busy dialog that can cancel
-it.
+Manage simulations and results
+------------------------------
 
-A simulation that gives new traces adds a ``Polarisation simulated`` entry to the
-:doc:`/user_guide/journal`.
+All simulations for the active host live in the 7-column ``Polarisation
+Simulations`` table (``Label``, ``Sources``, ``Experiment``, ``Relaxation``,
+``Status``, ``Parameters``, and a per-row delete ``✕`` button):
+
+- **Open plot** (or double-click a row outside ``Label``, ``Parameters``, and
+  ``✕``) opens a non-modal results window displaying a summary ``FactCard``
+  (sources with normalised weights, experiment, relaxation, and automatic
+  numerical parameters), conditional warning banners, and an embedded
+  ``PlotFrame`` with :math:`P(t)` above and the Fourier spectrum (frequency
+  along the bottom, field :math:`B = f/(\gamma_\mu/2\pi)` along the top) below.
+  Oscillatory traces open zoomed to the first ~20 periods of the dominant
+  oscillation with a ``Full window`` toggle to switch between zoomed and full
+  views. Multiple results windows can stay open side by side for comparison and
+  refresh live when a simulation is renamed, edited, or recalculated.
+- **Inline label edit.** Double-click the ``Label`` cell to rename a simulation
+  in place.
+- **Configure…** (per-row button, context menu, or the results-window footer)
+  reopens the three-stage configuration dialog in edit mode: ``Update
+  simulation`` recalculates and updates the simulation in place (refreshing its
+  results window), while ``Save as new`` stores a separate simulation and opens
+  its results window.
+- **Duplicate** (action bar or context menu) makes an instant copy of the
+  selected simulation preserving its sources, settings, and computed traces.
+- **Recalculate** (action bar, context menu, or results-window footer) reruns
+  the selected simulations off the GUI thread against the current local fields,
+  skipping any simulation whose source fields were removed and reporting the
+  skipped count on the status bar.
+- **Export data…** (action bar, context menu, or results-window footer) writes
+  the traces and spectrum to a ``.dat`` or ``.txt`` file (see `Exported data`_).
+- **Delete** (``Delete selected``, per-row ``✕``, context menu ``Delete…``, or
+  ``Delete`` / ``Backspace`` in the table) asks for confirmation before removing
+  the simulations and closing any open results windows for them.
+
+A simulation that gives new traces adds a ``Polarisation simulated`` entry
+under ``Magnetic Fields`` in the :doc:`/user_guide/journal`, whose ``Open in
+Magnetic Fields`` button opens the ``Polarisation`` tab directly.
 
 Settings
 --------
@@ -83,17 +126,16 @@ Settings
    * - ``Geometry``
      - The experiment in the laboratory frame, where the beam and any applied
        field lie along laboratory :math:`+z` and the detector always lies along
-       the initial muon spin. ``Zero field``: no applied field, spin along the
-       beam (:math:`+z`). ``Longitudinal field``: applied field and spin along
-       the beam (:math:`P_z`). ``Transverse field``: applied field along the
-       beam, spin along laboratory :math:`+x` (:math:`P_x`).
+       the initial muon spin. ``Zero field (ZF)``: no applied field, spin along
+       the beam (:math:`+z`). ``Longitudinal field (LF)``: applied field and
+       spin along the beam (:math:`P_z`). ``Transverse field (TF)``: applied
+       field along the beam, spin along laboratory :math:`+x` (:math:`P_x`).
    * - ``Applied field``
      - Scalar applied field magnitude, in mT, along the beam (laboratory
-       :math:`+z`). Used in longitudinal- and transverse-field geometries only
-       and unavailable in zero field. Legacy field results that already store a
-       non-zero applied field use its magnitude along the beam when this field
-       is left at 0 mT, or take the explicit value entered here without
-       double-counting.
+       :math:`+z`). Shown in longitudinal- and transverse-field geometries only.
+       Legacy field results that already store a non-zero applied field use its
+       magnitude along the beam when this field is left at 0 mT, or take the
+       explicit value entered here without double-counting.
    * - ``Sample``
      - ``Polycrystal`` (default) or ``Single crystal``. In zero field the
        polycrystal average is exact. In an applied field the field's direction
@@ -110,16 +152,16 @@ Settings
        beam along laboratory :math:`+x` (the initial spin axis). In zero- and
        longitudinal-field geometries the experiment is axial about the beam, so
        a perpendicular reference axis is chosen automatically. Both rows are
-       ignored for a polycrystal.
-   * - ``Nuclear fields``
-     - ``Include nuclear dipolar fields`` (on by default) includes the host
-       nuclear dipolar fields at each muon position (all elements, natural
-       abundance, computed once per host symmetry orbit and cached)
-       independently of the dynamics choice: in zero and longitudinal fields it
-       convolves each site's internal fields with the 3D Gaussian nuclear
-       dipolar field distribution (reproducing Kubo–Toyabe relaxation and
-       longitudinal-field decoupling), and in transverse fields it applies the
-       secular Van Vleck width along the local field direction.
+       hidden for a polycrystal.
+   * - ``Include nuclear dipolar fields``
+     - On by default. Includes the host nuclear dipolar fields at each muon
+       position (all elements, natural abundance, computed once per host
+       symmetry orbit and cached, with per-source polycrystal width previews in
+       Stage 3) independently of the dynamics choice: in zero and longitudinal
+       fields it convolves each site's internal fields with the 3D Gaussian
+       nuclear dipolar field distribution (reproducing Kubo–Toyabe relaxation
+       and longitudinal-field decoupling), and in transverse fields it applies
+       the secular Van Vleck width along the local field direction.
    * - ``Dynamics``
      - One relaxation model: ``None (static)``, ``Phenomenological rates``
        (longitudinal rate λ\ :sub:`z` damping the non-oscillating part
@@ -169,9 +211,10 @@ sites, a net ferromagnetic domain, or a single helical propagation domain—a
 warning notes that strong collisions here also randomise the field direction.
 
 .. figure:: ../_generated/screenshots/mnsi_polarisation_dynamics.webp
-   :alt: The Polarisation page with the MnSi zero-field polycrystal simulated
-         with a collision rate of 2 per microsecond: the dynamic trace relaxes
-         to zero within about 3 microseconds and the spectrum's lines broaden.
+   :alt: The Polarisation results window with the MnSi zero-field polycrystal
+         simulated with a collision rate of 2 per microsecond: the dynamic
+         trace relaxes toward zero over the zoomed initial window and the
+         spectrum's lines broaden.
 
    The same simulation with ν = 2 μs⁻¹. The oscillation and the 1/3 tail both
    relax, and the lines of the spectrum broaden.
@@ -183,19 +226,22 @@ Stale simulations
 -----------------
 
 A simulation records which field results it used. When one of them is
-recalculated on its page, or its workspace is deleted, the simulation is kept
-and its ``Status`` reads ``Stale``; a note names the field results that
-changed and says whether they were recalculated or removed. ``Recalculate``
-brings it up to date once every field result it uses exists again; until then
-the notes say it cannot be recalculated. A simulation that uses a field result computed at an unrelaxed
-UEP site is marked ``estimate``, with the same note as on the Magnetic Fields
-page.
+recalculated on ``Local fields``, the simulation is kept and its ``Status``
+reads ``Stale``; when a source calculation row is deleted, its ``Status`` reads
+``Stale (missing source)``. Tooltips and results-window banners name the field
+results that changed and say whether they were recalculated or removed.
+``Recalculate`` brings stale simulations up to date once every field result
+they use exists again; simulations with missing sources cannot be recalculated
+until those fields exist again (or another source is selected in
+``Configure…``). A simulation that uses a field result computed at an unrelaxed
+UEP site is marked ``estimate``, with the same note as on ``Local fields``.
 
 A simulation records which method calculated the fields it ran from. If that
 was an older method (see :ref:`older-method-results`), its ``Status`` includes
-``older method`` and a note names those field results. Calculating them again on
-their page makes the status ``Stale, older method``, because the stored traces
-still came from the older fields, and ``Recalculate`` then brings it up to date.
+``older method`` and a note names those field results. Calculating them again
+on ``Local fields`` makes the status ``Stale, older method``, because the
+stored traces still came from the older fields, and ``Recalculate`` then brings
+it up to date.
 
 Exported data
 -------------
@@ -231,6 +277,5 @@ Each simulation is a ``Result`` of type ``muon_polarisation`` whose
 field result used, ``title``, ``weight`` and, when those fields had one,
 ``calculation_version``), ``result`` (the static traces and resolved numerical
 parameters in ``parameters``), ``dynamic``, ``warnings`` and ``site_source``.
-The spectrum is recomputed from the traces and recorded parameters. The page's
-form is saved in the UI state under ``polarisation_form``. See
+The spectrum is recomputed from the traces and recorded parameters. See
 :mod:`mufinder.services.polarisation_simulations`.

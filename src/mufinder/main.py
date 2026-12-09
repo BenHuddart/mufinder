@@ -140,7 +140,6 @@ PAGE_ROUTES = (
     "muon_analysis",
     "hyperfine_coupling",
     "magnetic_fields",
-    "polarisation",
     "quantum_corrections",
     "energy_barriers",
     "provenance_log",

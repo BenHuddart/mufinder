@@ -50,7 +50,6 @@ FRESH_ROWS = [
     (0, "Interpret"),
     (0, "Hyperfine Coupling"),
     (0, "Magnetic Fields"),
-    (0, "Polarisation"),
     (0, "Quantum Corrections"),
     (0, "Energy Barriers"),
 ]
@@ -128,7 +127,7 @@ def test_a_full_project_lists_each_saved_item_under_its_stage(
     labels = [(row.indent, row.label) for row in navigator.rows()]
     assert labels[labels.index((0, "Pristine Relaxation")) + 1] == (1, "Comparison 1")
     assert labels[labels.index((1, "Analysis")) + 1] == (2, "Positive muon sites")
-    assert labels[labels.index((0, "Magnetic Fields")) + 1] == (0, "Polarisation")
+    assert labels[labels.index((0, "Magnetic Fields")) + 1] == (0, "Quantum Corrections")
     assert len(labels) == len(FRESH_ROWS) + 2
     for route in (
         comparison_route(table.id),

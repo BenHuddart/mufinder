@@ -1,4 +1,4 @@
-"""Unified Magnetic Fields workflow page (``Field Calculations`` table)."""
+"""Unified Magnetic Fields workflow page with ``Local fields`` and ``Polarisation`` tabs."""
 
 from __future__ import annotations
 
@@ -18,12 +18,14 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QTableWidgetItem,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import guard_action, run_guarded_action
+from mufinder.app.polarisation_tab_widget import PolarisationTabWidget
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotComboBox,
     SelectionSnapshotPushButton,
@@ -46,6 +48,7 @@ from mufinder.app.theme import (
     style_inline_group,
     style_section_subtitle,
     style_section_title,
+    style_tab_widget,
 )
 from mufinder.app.workflow_table_utils import (
     REMOVE_ACTION_TEXT,
@@ -78,6 +81,8 @@ CALCULATE_SELECTED_TEXT = "Calculate selected"
 EMPTY_ROWS_TEXT = (
     "No field calculations yet. Use 'Add sites…' or 'Add manual site…' to add a muon site."
 )
+LOCAL_FIELDS_TAB_KEY = "local_fields"
+POLARISATION_TAB_KEY = "polarisation"
 
 #: Unified Field Calculations table headers and tooltips, in column order.
 FIELD_CALCULATION_COLUMNS: tuple[tuple[str, str], ...] = (
@@ -130,7 +135,7 @@ class MagneticFieldRowDisplay:
 
 
 class MagneticFieldWidget(QWidget):
-    """Unified Magnetic Fields workflow page with an 8-column ``Field Calculations`` table."""
+    """Unified Magnetic Fields workflow page hosting ``Local fields`` and ``Polarisation`` tabs."""
 
     manage_magnetic_structures_requested = Signal(object, bool)
     manage_samples_requested = Signal(object, bool)
@@ -166,11 +171,11 @@ class MagneticFieldWidget(QWidget):
         _FIELD_COLUMN: 3,
     }
     _STARTING_COLUMN_WIDTHS = {
-        _LABEL_COLUMN: 105,
-        _SITE_COLUMN: 150,
-        _STRUCTURE_COLUMN: 160,
-        _SAMPLE_COLUMN: 110,
-        _FIELD_COLUMN: 135,
+        _LABEL_COLUMN: 95,
+        _SITE_COLUMN: 140,
+        _STRUCTURE_COLUMN: 145,
+        _SAMPLE_COLUMN: 100,
+        _FIELD_COLUMN: 125,
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -189,7 +194,7 @@ class MagneticFieldWidget(QWidget):
         self._title = QLabel("Magnetic Fields", self)
         style_section_title(self._title)
         self._subtitle = QLabel(
-            "Calculate local magnetic fields and field distributions at candidate muon sites.",
+            "Calculate local magnetic fields at candidate muon sites and simulate μSR polarisation spectra.",
             self,
         )
         self._subtitle.setWordWrap(True)
@@ -230,6 +235,7 @@ class MagneticFieldWidget(QWidget):
         )
         apply_padded_table_rows(self._table)
         header = self._table.horizontalHeader()
+        header.setMinimumSectionSize(34)
         for col, width in self._STARTING_COLUMN_WIDTHS.items():
             header.setSectionResizeMode(col, QHeaderView.ResizeMode.Interactive)
             self._table.setColumnWidth(col, width)
@@ -275,9 +281,9 @@ class MagneticFieldWidget(QWidget):
             guard_action("opening field results", self._emit_open_results, parent=self)
         )
 
-        self._polarisation_button = QPushButton("Polarisation →", self)
+        self._polarisation_button = QPushButton("Simulate polarisation…", self)
         self._polarisation_button.clicked.connect(
-            guard_action("opening Polarisation", self._emit_open_polarisation, parent=self)
+            guard_action("simulating polarisation", self._emit_open_polarisation, parent=self)
         )
 
         self._selection_count_label = QLabel("", self)
@@ -300,6 +306,15 @@ class MagneticFieldWidget(QWidget):
         self._calculate_button.clicked.connect(
             guard_action("calculating magnetic fields", self._emit_calculate, parent=self)
         )
+
+        # Tabbed page sections: Local fields (Tab 0) and Polarisation (Tab 1).
+        self._tabs = QTabWidget(self)
+        style_tab_widget(self._tabs)
+        self._tabs.setAccessibleName("Magnetic Fields sections")
+        self._local_fields_tab = QWidget(self._tabs)
+        self._local_fields_tab.setAccessibleName("Local fields")
+        self._polarisation_tab = PolarisationTabWidget(self._tabs)
+        self._polarisation_tab.go_to_local_fields_requested.connect(self.show_local_fields_tab)
 
         self._init_page_layout()
         self._menu_connection = bind_row_context_menu(
@@ -335,7 +350,11 @@ class MagneticFieldWidget(QWidget):
         header_row.addLayout(header_buttons)
         root.addLayout(header_row)
 
-        calc_group = QGroupBox("Field Calculations", self)
+        local_layout = QVBoxLayout(self._local_fields_tab)
+        local_layout.setContentsMargins(card_margins())
+        local_layout.setSpacing(form_spacing())
+
+        calc_group = QGroupBox("Field Calculations", self._local_fields_tab)
         calc_layout = QVBoxLayout(calc_group)
         calc_layout.setContentsMargins(card_margins())
         calc_layout.setSpacing(form_spacing())
@@ -363,9 +382,9 @@ class MagneticFieldWidget(QWidget):
         selection_layout.addWidget(self._batch_configure_button)
         action_layout.addWidget(selection_group)
         calc_layout.addWidget(action_bar)
-        root.addWidget(calc_group, 1)
+        local_layout.addWidget(calc_group, 1)
 
-        run_group = QGroupBox("Run Calculations", self)
+        run_group = QGroupBox("Run Calculations", self._local_fields_tab)
         run_layout = QVBoxLayout(run_group)
         run_layout.setContentsMargins(card_margins())
         run_row = QHBoxLayout()
@@ -374,7 +393,11 @@ class MagneticFieldWidget(QWidget):
         run_row.addStretch(1)
         run_row.addWidget(self._calculate_button)
         run_layout.addLayout(run_row)
-        root.addWidget(run_group)
+        local_layout.addWidget(run_group)
+
+        self._tabs.addTab(self._local_fields_tab, "Local fields")
+        self._tabs.addTab(self._polarisation_tab, "Polarisation")
+        root.addWidget(self._tabs, 1)
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
@@ -388,6 +411,31 @@ class MagneticFieldWidget(QWidget):
         """Return the ``Field Calculations`` table widget."""
 
         return self._table
+
+    @property
+    def polarisation_tab(self) -> PolarisationTabWidget:
+        """Return the embedded ``Polarisation`` tab widget."""
+
+        return self._polarisation_tab
+
+    def show_local_fields_tab(self) -> None:
+        """Switch to the ``Local fields`` tab."""
+
+        self._tabs.setCurrentWidget(self._local_fields_tab)
+
+    def show_polarisation_tab(self) -> None:
+        """Switch to the ``Polarisation`` tab."""
+
+        self._tabs.setCurrentWidget(self._polarisation_tab)
+
+    def active_tab_key(self) -> str:
+        """Return ``"local_fields"`` or ``"polarisation"`` for the currently active tab."""
+
+        return (
+            POLARISATION_TAB_KEY
+            if self._tabs.currentWidget() is self._polarisation_tab
+            else LOCAL_FIELDS_TAB_KEY
+        )
 
     def row_count(self) -> int:
         """Return the number of calculation rows currently shown."""
@@ -453,7 +501,7 @@ class MagneticFieldWidget(QWidget):
         return tuple(ids)
 
     def select_rows_for_keys(self, keys: Sequence[object]) -> bool:
-        """Select every row whose ``str(row_id)`` or ``UUID`` is in ``keys``."""
+        """Activate ``Local fields`` and select every row whose ``str(row_id)`` or ``UUID`` is in ``keys``."""
 
         wanted = {str(key) for key in keys if key is not None}
         if not wanted:
@@ -461,6 +509,7 @@ class MagneticFieldWidget(QWidget):
         matching = [index for index, row in enumerate(self._rows) if str(row.row_id) in wanted]
         if not matching:
             return False
+        self.show_local_fields_tab()
         return select_and_reveal_table_rows(self._table, matching)
 
     def revert_row_label(self, row_id: UUID, original_label: str) -> None:
@@ -979,9 +1028,9 @@ class MagneticFieldWidget(QWidget):
                 "Simulate muon-spin polarisation from all completed field calculations."
                 if polarisation_ready
                 else (
-                    "Recalculate out-of-date field calculations before opening Polarisation."
+                    "Recalculate out-of-date field calculations before simulating polarisation."
                     if has_stale_results
-                    else "Complete at least one field calculation before opening Polarisation."
+                    else "Complete at least one field calculation before simulating polarisation."
                 )
             )
         )
@@ -1059,9 +1108,11 @@ __all__ = [
     "CHOOSE_STRUCTURE_TEXT",
     "EMPTY_ROWS_TEXT",
     "FIELD_CALCULATION_COLUMNS",
+    "LOCAL_FIELDS_TAB_KEY",
     "MANAGE_SAMPLES_TEXT",
     "MANAGE_STRUCTURES_TEXT",
     "MagneticFieldRowDisplay",
     "MagneticFieldWidget",
     "NO_SAMPLE_TEXT",
+    "POLARISATION_TAB_KEY",
 ]

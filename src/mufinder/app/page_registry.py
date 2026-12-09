@@ -39,12 +39,15 @@ class PageEntry:
     ``widget`` may be either an already-constructed page widget or a zero-arg
     factory that constructs and returns the widget when ``lazy`` is true.
     ``on_show`` is an optional zero-arg callback invoked immediately before the
-    page is shown (after ``widget`` has been resolved).
+    page is shown (after ``widget`` has been resolved). ``navigator_route`` is
+    an optional parent navigator row route to highlight when this route opens a
+    sub-view (such as a tab inside another workflow page).
     """
 
     widget: object
     on_show: _OnShow | None = None
     lazy: bool = False
+    navigator_route: str | None = None
 
     def resolve_widget(self) -> object:
         """Return the page widget, invoking the factory when ``lazy`` is true."""
@@ -88,11 +91,14 @@ class PageRegistry:
         *,
         on_show: _OnShow | None = None,
         lazy: bool = False,
+        navigator_route: str | None = None,
     ) -> None:
         """Register static ``route`` to ``widget`` (or a lazy factory when ``lazy=True``).
 
         ``route`` may be a navigator route string or a :class:`WorkflowStage`,
         which resolves through :func:`~mufinder.domain.workflows.stage_spec`.
+        ``navigator_route`` names the navigator row to highlight when ``route``
+        opens a sub-view of another page; omit it to highlight ``route`` itself.
         Raises :class:`ValueError` if the resolved route key is empty or
         already registered, and :class:`TypeError` if ``lazy=True`` with a
         non-callable ``widget``.
@@ -105,7 +111,16 @@ class PageRegistry:
             raise ValueError(f"Route {key!r} is already registered")
         if lazy and not callable(widget):
             raise TypeError(f"Lazy route {key!r} requires a callable widget factory")
-        self._static[key] = PageEntry(widget=widget, on_show=on_show, lazy=lazy)
+        if navigator_route is not None and (
+            not isinstance(navigator_route, str) or not navigator_route.strip()
+        ):
+            raise ValueError("Navigator route must be a non-empty string or None")
+        self._static[key] = PageEntry(
+            widget=widget,
+            on_show=on_show,
+            lazy=lazy,
+            navigator_route=navigator_route,
+        )
 
     def register_resolver(self, resolver: _RouteResolver) -> None:
         """Register a dynamic resolver tried in order when no static route matches.
@@ -122,6 +137,18 @@ class PageRegistry:
         if isinstance(route, WorkflowStage):
             route = stage_spec(route).route_key
         return isinstance(route, str) and route in self._static
+
+    def navigator_route_for(self, route: object) -> str | None:
+        """Return the navigator row route to highlight for ``route``."""
+
+        if isinstance(route, WorkflowStage):
+            route = stage_spec(route).route_key
+        if not isinstance(route, str):
+            return None
+        entry = self._static.get(route)
+        if entry is not None and entry.navigator_route is not None:
+            return entry.navigator_route
+        return route
 
     def widget_for(self, route: object) -> object | None:
         """Return the widget registered for static ``route`` without running ``on_show``.

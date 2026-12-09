@@ -2183,9 +2183,9 @@ def test_a_polarisation_entry_names_the_geometry_sample_and_settings() -> None:
 
     assert entry.title == "Polarisation simulated"
     assert entry.body == "ZF polycrystal simulation from 2 sites"
-    assert entry.workflow_label == "Polarisation"
-    assert entry.route == "polarisation"
-    assert entry.open_label == "Open in Polarisation"
+    assert entry.workflow_label == "Magnetic Fields"
+    assert entry.route == "magnetic_fields:polarisation"
+    assert entry.open_label == "Open in Magnetic Fields"
     assert entry_details(entry).lines == (
         "Simulation 'Simulation 1'",
         "Fields from 'Magnetic Fields' (weight 1)",
