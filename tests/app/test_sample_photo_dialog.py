@@ -429,11 +429,11 @@ def test_photo_dialog_keeps_sizes_enabled_for_saved_outline_without_photo_file(
 
 
 def test_photo_dialog_draws_corner_axis_indicators_and_updates_on_theme_change(
-    qapp, tmp_path
+    restore_app_theme, tmp_path
 ) -> None:
     # A uniform bright border makes the bottom-left corner axis indicator unmistakable.
     path = _plate_photo(tmp_path)
-    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
     dialog = SamplePhotoDialog()
     try:
         assert dialog.load_photo(path)
@@ -449,7 +449,7 @@ def test_photo_dialog_draws_corner_axis_indicators_and_updates_on_theme_change(
         assert int(np.max(np.ptp(tl_patch, axis=2))) == 0
         assert int(np.max(np.ptp(bl_patch, axis=2))) > 40
 
-        theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+        theme_module.apply_theme(restore_app_theme, theme_module.THEME_DARK)
         dialog.changeEvent(QEvent(QEvent.Type.ApplicationPaletteChange))
         dark_img = dialog._image.pixmap().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
         dark_arr = np.frombuffer(dark_img.constBits(), dtype=np.uint8, count=h * w * 4).reshape(
@@ -458,4 +458,3 @@ def test_photo_dialog_draws_corner_axis_indicators_and_updates_on_theme_change(
         assert not np.array_equal(dark_arr[h - 60 :, :60, :3], bl_patch)
     finally:
         dialog.close()
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)

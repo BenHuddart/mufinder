@@ -351,7 +351,7 @@ def test_sample_orientation_rejects_singular_lattice() -> None:
         ((2.0, 0.0, 5.0), (0.0, 1.0, 0.0)),
         ((1.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
         ((1.0, 1.0, 1.0), (-1.0, 1.0, 0.0)),
-        ((1.0, 2.0, 3.0), (-2.0, 1.0, 0.0)),
+        ((1.0, 2.0, 3.0), (-3.0, 0.0, 1.0)),
         ((-2.0, 3.0, -1.0), (-3.0, -2.0, 0.0)),
     ],
 )
@@ -362,6 +362,41 @@ def test_infinite_plate_in_plane_uvw_returns_exact_zone_direction(
 
     assert uvw == expected_uvw
     assert sum(a * b for a, b in zip(normal_hkl, uvw, strict=True)) == pytest.approx(0.0, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("normal_hkl", "expected_uvw", "check_canonical"),
+    [
+        ((1e-13, 1e-13, 1.0), (-1.0, 0.0, 1e-13), True),
+        ((1e-13, 1e-13, 1e-13), (-1.0, 1.0, 0.0), False),
+        ((1e-7, 2e-7, 3e-7), (-1.0, 0.0, 1.0 / 3.0), True),
+    ],
+    ids=["dominant-l", "all-tiny", "small-fractional"],
+)
+def test_infinite_plate_in_plane_uvw_scales_tiny_fractional_normals_for_persistence(
+    normal_hkl: tuple[float, float, float],
+    expected_uvw: tuple[float, float, float],
+    check_canonical: bool,
+) -> None:
+    from mufinder.services.magnetic_samples import canonical_sample_payload
+
+    uvw = infinite_plate_in_plane_uvw(normal_hkl)
+    assert uvw == pytest.approx(expected_uvw, rel=1e-12, abs=1e-15)
+    assert max(abs(v) for v in uvw) >= 1.0
+
+    orientation = sample_orientation(_TRICLINIC, normal_hkl, uvw)
+    assert orientation.orthogonal
+    assert orientation.angle_deg == pytest.approx(90.0, abs=1e-12)
+
+    plate = DemagnetizingSample.oriented(
+        _TRICLINIC, normal_hkl, uvw, shape="infinite_plate", plate_normal_axis="c"
+    )
+    normal = np.asarray(reciprocal_to_cartesian(normal_hkl, _TRICLINIC.tolist()), dtype=float)
+    n_hat = normal / np.linalg.norm(normal)
+    assert float(np.max(np.abs(demagnetizing_tensor(plate) - np.outer(n_hat, n_hat)))) < 1e-12
+    if check_canonical:
+        payload = canonical_sample_payload(plate)
+        assert payload["shape"] == "infinite_plate"
 
 
 @pytest.mark.parametrize(

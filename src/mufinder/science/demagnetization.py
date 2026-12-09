@@ -533,7 +533,12 @@ def infinite_plate_in_plane_uvw(normal_hkl: Sequence[float]) -> tuple[float, flo
         return (0.0, 1.0, 0.0)
     if l_ == 0.0:
         return (0.0, 0.0, 1.0)
-    return (-k, h, 0.0)
+    candidates = ((-k, h, 0.0), (-l_, 0.0, h), (0.0, -l_, k))
+    uvw = max(candidates, key=lambda vec: max(abs(vec[0]), abs(vec[1]), abs(vec[2])))
+    scale = max(abs(uvw[0]), abs(uvw[1]), abs(uvw[2]))
+    if scale < 1e-6:
+        return (uvw[0] / scale, uvw[1] / scale, uvw[2] / scale)
+    return uvw
 
 
 def sample_orientation(

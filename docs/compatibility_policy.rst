@@ -2418,10 +2418,8 @@ tests and documentation scripts imported them from there.
 - ``MuonSiteSelectionDialog``: ``mufinder.app.magnetic_site_dialog``.
 - ``MagneticFieldDistributionDialog``:
   ``mufinder.app.magnetic_field_distribution_dialog``.
-- ``DemagnetizingFieldAdvancedDialog``, ``demag_sample_summary`` and the
-  ``ADVANCED_DEMAG_SHAPE_OPTIONS``, ``ADVANCED_DEMAG_SHAPES``,
-  ``DEMAG_VOXEL_GRID_OPTION``, ``DEMAG_ORIENTATION_OPTIONS`` and
-  ``DEMAG_SAVED_ROTATION_OPTION`` constants:
+- ``demag_sample_summary`` and the ``DEMAG_VOXEL_GRID_OPTION``,
+  ``DEMAG_ORIENTATION_OPTIONS`` and ``DEMAG_SAVED_ROTATION_OPTION`` constants:
   ``mufinder.app.demagnetizing_dialogs``.
 - ``NuclearRelaxationDialog`` and ``DipolarTensorDialog``:
   ``mufinder.app.magnetic_analysis_dialogs``.

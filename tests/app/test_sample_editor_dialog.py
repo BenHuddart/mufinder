@@ -146,6 +146,7 @@ def test_sample_editor_creates_names_and_displays_tensor_grid_for_shapes(
         assert rows["Thin plate x"][:2] == ("Infinite plate", "Not used")
         assert "Cartesian x" in rows["Thin plate x"][2]
     finally:
+        dialog._discard_confirmed = True
         dialog.close()
 
 
@@ -153,17 +154,17 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
-    # Legacy infinite_plate with plate_normal_axis="a" and crystal directions.
+    # Legacy infinite_plate with plate_normal_axis="a", crystal directions, and no stored rotation.
     legacy = create_sample(
         doc,
         name="Legacy plate a",
-        sample=DemagnetizingSample.oriented(
-            host.lattice_vectors,
-            (1.0, 1.0, 0.0),
-            (0.0, 0.0, 1.0),
-            shape="infinite_plate",
-            plate_normal_axis="a",
-        ),
+        sample={
+            "shape": "infinite_plate",
+            "plate_normal_axis": "a",
+            "normal_hkl": [1.0, 1.0, 0.0],
+            "in_plane_uvw": [0.0, 0.0, 1.0],
+            "rotation": None,
+        },
     )
 
     dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=legacy.id, select_mode=True)
@@ -177,16 +178,30 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
         assert dialog._use_button.isEnabled()
         assert dialog._tensor_cells[2][2].text() == "1.00000"
 
-        # Rename-only preserves the legacy payload untouched.
+        # Rename-only via clicking Save preserves ID, count, and legacy payload untouched.
         dialog._name_edit.setText("Legacy plate renamed")
         assert dialog._save_button.isEnabled()
-        saved_legacy = dialog._save_current()
-        assert saved_legacy is not None
+        dialog._save_button.click()
+        assert dialog.current_sample_id() == legacy.id
+        assert len(doc.magnetic_samples) == 1
+        saved_legacy = doc.magnetic_samples[legacy.id]
+        assert saved_legacy.name == "Legacy plate renamed"
         assert saved_legacy.sample["plate_normal_axis"] == "a"
         assert saved_legacy.sample["normal_hkl"] == [1.0, 1.0, 0.0]
+        assert saved_legacy.sample["rotation"] is None
+
+        # Switching away to Cartesian z and back to Saved rotation keeps the host-resolved rotation.
+        dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("c"))
+        assert dialog._tensor_cells[2][2].text() == "1.00000"
+        dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("saved"))
+        assert dialog._sample_valid
+        assert dialog._tensor_cells[2][2].text() == "1.00000"
+        assert "Tensor unavailable" not in dialog._tensor_readout.text()
 
         # Creating a new Crystal plane (h k l) plate hides In-plane [u v w] and sets N = n_hat n_hat^T.
+        dialog._discard_confirmed = True
         dialog._new_asset()
+        dialog._discard_confirmed = False
         dialog._shape.setCurrentIndex(dialog._shape.findData("infinite_plate"))
         dialog._plate_normal_combo.setCurrentIndex(
             dialog._plate_normal_combo.findData("directions")
@@ -206,12 +221,83 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
         assert dialog._tensor_cells[0][1].text() == "0.50000"
         assert dialog._tensor_cells[2][2].text() == "0.00000"
         dialog._name_edit.setText("Plate (110)")
-        created = dialog._save_current()
-        assert created is not None
+        dialog._save_button.click()
+        created_id = dialog.current_sample_id()
+        assert created_id is not None and created_id != legacy.id
+        assert len(doc.magnetic_samples) == 2
+        created = doc.magnetic_samples[created_id]
         assert created.sample["plate_normal_axis"] == "c"
         assert created.sample["normal_hkl"] == [1.0, 1.0, 0.0]
         assert created.sample["in_plane_uvw"] == [0.0, 0.0, 1.0]
     finally:
+        dialog._discard_confirmed = True
+        dialog.close()
+
+
+def test_sample_editor_preserves_plate_in_plane_uvw_on_repick_and_round_trip(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    mag = create_magnetic_structure(
+        doc,
+        name="Fe spins",
+        model=MagneticStructureModel(components=(z_moment_component("fe1", "Fe1", 0),)),
+    )
+    entry = create_sample(
+        doc,
+        name="Custom in-plane plate",
+        sample=DemagnetizingSample.oriented(
+            host.lattice_vectors,
+            (0.0, 0.0, 1.0),
+            (0.0, 1.0, 0.0),
+            shape="infinite_plate",
+            plate_normal_axis="c",
+        ),
+    )
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Site 1",
+        magnetic_structure_id=mag.id,
+        sample_id=entry.id,
+    )
+    store_row_field_result(
+        doc, row.id, kind="commensurate", results=[field_result((0.0, 0.0, 0.1))]
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=entry.id, select_mode=True)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog._plate_normal_combo.currentData() == "directions"
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+        assert not dialog._save_button.isEnabled()
+
+        # Re-picking the already-selected shape without a cancelled FFT keeps the asset clean.
+        dialog._shape.activated.emit(dialog._shape.currentIndex())
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+        assert not dialog._save_button.isEnabled()
+
+        # Editing the normal away and back preserves the saved in_plane_uvw [0 1 0].
+        dialog._normal_inputs[0].setText("1")
+        assert dialog._has_unsaved_changes()
+        assert not dialog._use_button.isEnabled()
+        dialog._normal_inputs[0].setText("0")
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+        assert not dialog._save_button.isEnabled()
+        assert dialog.current_sample().in_plane_uvw == pytest.approx((0.0, 1.0, 0.0))
+
+        # Renaming after the round-trip does not mark the completed row as edited.
+        dialog._name_edit.setText("Custom in-plane plate renamed")
+        dialog._save_button.click()
+        assert doc.magnetic_samples[entry.id].sample["in_plane_uvw"] == [0.0, 1.0, 0.0]
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+    finally:
+        dialog._discard_confirmed = True
         dialog.close()
 
 
@@ -720,7 +806,47 @@ def test_sample_editor_controls_do_not_clip_horizontally_at_minimum_size(
                         f"{shape_key}: wrapped label clipped: {label.text()!r}"
                     )
     finally:
-        monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+        dialog._discard_confirmed = True
+        dialog.close()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0, 1.5], ids=["x1", "x1.5"], indirect=True)
+def test_sample_editor_geometry_controls_stay_readable_at_large_text_scale(
+    qapp, tmp_path, monkeypatch, light_theme_at_text_scale
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    dialog = _make_dialog(monkeypatch, doc, host, select_mode=True)
+    dialog.show()
+    dialog.resize(960, 620)
+    qapp.processEvents()
+    try:
+        dialog._shape.setCurrentIndex(dialog._shape.findData("rectangular_prism"))
+        dialog._orientation_mode.setCurrentIndex(dialog._orientation_mode.findData("directions"))
+        for edit, val in zip(dialog._normal_inputs, ("1", "1", "0"), strict=True):
+            edit.setText(val)
+        for edit, val in zip(dialog._in_plane_inputs, ("1", "0", "0"), strict=True):
+            edit.setText(val)
+        qapp.processEvents()
+
+        # Spinboxes, combo boxes, and line edits never compress below their natural height,
+        # and wrapped hints always receive their full heightForWidth.
+        for control in dialog._geometry_group.findChildren(QWidget):
+            if not isinstance(control, (QComboBox, QDoubleSpinBox, QLineEdit, QPushButton)):
+                continue
+            if not control.isVisible():
+                continue
+            assert control.height() >= control.sizeHint().height(), (
+                f"scale={light_theme_at_text_scale}: {control.accessibleName() or control.text()} "
+                f"compressed ({control.height()} < {control.sizeHint().height()})"
+            )
+        assert dialog._orientation_hint.height() >= dialog._orientation_hint.heightForWidth(
+            dialog._orientation_hint.width()
+        )
+        if light_theme_at_text_scale == 1.0:
+            assert dialog._geometry_scroll.verticalScrollBar().maximum() == 0
+            assert dialog._geometry_scroll.horizontalScrollBar().maximum() == 0
+    finally:
+        dialog._discard_confirmed = True
         dialog.close()
 
 

@@ -10,7 +10,7 @@ from uuid import UUID
 
 import numpy as np
 from PySide6.QtCore import QMargins, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QKeyEvent, QShowEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -50,6 +50,7 @@ from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     SPACING,
     card_margins,
+    controls_scroll_area,
     form_spacing,
     page_margins,
     scaled_to_text,
@@ -444,6 +445,7 @@ class SampleEditorDialog(StructureViewerDialog):
 
         self._geometry_group: QGroupBox
         self._geometry_form: QFormLayout
+        self._geometry_scroll = controls_scroll_area()
         self._tensor_group: QGroupBox
         self._editor_panel: QWidget
         self._build_layout()
@@ -610,7 +612,15 @@ class SampleEditorDialog(StructureViewerDialog):
         editor_layout.addLayout(name_row)
 
         self._geometry_group = self._build_geometry_group()
-        editor_layout.addWidget(self._geometry_group, 0)
+        self._geometry_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._geometry_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        style_transparent_surface(self._geometry_scroll)
+        style_transparent_surface(self._geometry_scroll.viewport())
+        self._geometry_scroll.setWidget(self._geometry_group)
+        self._geometry_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        editor_layout.addWidget(self._geometry_scroll, 10)
 
         self._tensor_group = self._build_tensor_group()
         self._preview.setMinimumSize(220, 200)
@@ -667,7 +677,12 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._refresh_geometry_layout()
         QTimer.singleShot(0, self._name_edit.deselect)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._refresh_geometry_layout()
 
     def reject(self) -> None:
         if not self._confirm_discard_unsaved_changes():
@@ -1087,23 +1102,43 @@ class SampleEditorDialog(StructureViewerDialog):
                 return sample, None
             seed = self._seed
             if plate_mode == DEMAG_SAVED_ROTATION_OPTION[0] or self._lattice_vectors is None:
-                return (
-                    replace(
-                        sample,
-                        plate_normal_axis=seed.plate_normal_axis,
-                        rotation=seed.rotation,
-                        normal_hkl=seed.normal_hkl,
-                        in_plane_uvw=seed.in_plane_uvw,
-                    ),
-                    None,
+                preserved = replace(
+                    sample,
+                    plate_normal_axis=seed.plate_normal_axis,
+                    rotation=seed.rotation,
+                    normal_hkl=seed.normal_hkl,
+                    in_plane_uvw=seed.in_plane_uvw,
                 )
+                if (
+                    preserved.rotation is None
+                    and preserved.normal_hkl is not None
+                    and preserved.in_plane_uvw is not None
+                    and self._lattice_vectors is not None
+                ):
+                    preserved = preserved.resolve_orientation(self._lattice_vectors)
+                return preserved, None
             normal = self._index_values(self._normal_inputs, "normal (h k l)")
-            in_plane = infinite_plate_in_plane_uvw(normal)
+            seed_is_c_plate = (
+                str(seed.shape).strip().lower() in ("infinite_plate", "plate")
+                and _AXIS_TO_CANONICAL.get(str(seed.plate_normal_axis or "c").strip().lower(), "c")
+                == "c"
+            )
+            if (
+                seed_is_c_plate
+                and seed.normal_hkl is not None
+                and seed.in_plane_uvw is not None
+                and np.allclose(normal, seed.normal_hkl, atol=1e-12, rtol=0.0)
+            ):
+                in_plane = seed.in_plane_uvw
+                plate_axis = seed.plate_normal_axis
+            else:
+                in_plane = infinite_plate_in_plane_uvw(normal)
+                plate_axis = "c"
             orientation = sample_orientation(self._lattice_vectors, normal, in_plane)
             return (
                 replace(
                     sample,
-                    plate_normal_axis="c",
+                    plate_normal_axis=plate_axis,
                     rotation=orientation.rotation,
                     normal_hkl=normal,
                     in_plane_uvw=in_plane,
@@ -1184,6 +1219,22 @@ class SampleEditorDialog(StructureViewerDialog):
     def _refresh_geometry_layout(self) -> None:
         self._geometry_form.invalidate()
         self._geometry_group.updateGeometry()
+        viewport_width = self._geometry_scroll.viewport().width()
+        if viewport_width <= 0:
+            viewport_width = max(self._geometry_group.minimumSizeHint().width(), 1)
+        needed_h = (
+            self._geometry_group.heightForWidth(viewport_width)
+            if self._geometry_group.hasHeightForWidth()
+            else self._geometry_group.sizeHint().height()
+        )
+        needed_h = max(needed_h, self._geometry_group.minimumSizeHint().height())
+        if (
+            self._geometry_scroll.horizontalScrollBar().isVisible()
+            or self._geometry_group.minimumSizeHint().width() > viewport_width
+        ):
+            needed_h += self._geometry_scroll.horizontalScrollBar().sizeHint().height()
+        self._geometry_scroll.setMinimumHeight(min(needed_h, scaled_to_text(110)))
+        self._geometry_scroll.setMaximumHeight(needed_h)
         editor_layout = self._editor_panel.layout()
         if editor_layout is not None:
             editor_layout.invalidate()
@@ -1318,7 +1369,7 @@ class SampleEditorDialog(StructureViewerDialog):
     def _on_shape_picked(self, index: int) -> None:
         picked_again = index == self._picked_shape_index
         self._picked_shape_index = index
-        if picked_again:
+        if picked_again and self._cancelled_shape is not None:
             self._on_shape_changed()
 
     def _open_photo_dialog(self) -> None:
@@ -1539,7 +1590,10 @@ class SampleEditorDialog(StructureViewerDialog):
         self._last_auto_name = None
         self._geometry_dirty = False
         self._loaded_entry_sample = copy.deepcopy(saved.sample)
-        parsed = DemagnetizingSample.from_json(saved.sample)
+        try:
+            parsed = demagnetizing_sample(saved, host_structure=self._host_structure)
+        except (DemagnetizationError, TypeError, ValueError):
+            parsed = DemagnetizingSample.from_json(saved.sample)
         self._seed = parsed
         self._loaded_plate_axis = str(parsed.plate_normal_axis or "c").strip().lower()
         self._loaded_semi_axes = tuple(float(v) for v in parsed.semi_axes)
