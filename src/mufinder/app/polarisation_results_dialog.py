@@ -25,6 +25,7 @@ from typing import Any
 
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 import numpy as np
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
@@ -95,8 +96,8 @@ from mufinder.services.polarisation_simulations import (
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.tabular_export import export_provenance, write_table_export
 
-# Above this many sites, per-site traces stay drawn without individual legend entries.
-_MAX_LEGEND_SITES = 8
+# Above this many sites, per-site traces collapse into one legend entry.
+_MAX_LEGEND_SITES = 4
 # Scrollable warning banners height bounds at 1x text scale (keeps plot unclipped at 860x540).
 _MIN_BANNERS_HEIGHT = 44
 _MAX_BANNERS_HEIGHT = 96
@@ -265,6 +266,7 @@ class PolarisationResultsDialog(QDialog):
         self._time_xlim_cid: int | None = None
         self._spectrum_axis: Axes | None = None
         self._field_axis: Axes | None = None
+        self._figure_legend: Legend | None = None
         self._site_lines: list[Line2D] = []
         self._static_line: Line2D | None = None
         self._dynamic_line: Line2D | None = None
@@ -511,6 +513,7 @@ class PolarisationResultsDialog(QDialog):
         ]
         numerics_facts: list[Fact] = [("Window and numerics", _format_numerics_summary(record))]
         self._fact_card.set_groups([input_facts, numerics_facts])
+        self._fact_card.setVisible(True)
 
         stale = stale_sources(document, record)
         removed = removed_sources(document, record)
@@ -620,7 +623,7 @@ class PolarisationResultsDialog(QDialog):
     def _show_unavailable_state(self) -> None:
         self._plot_frame.show_here()
         self.setWindowTitle("Polarisation simulation")
-        self._fact_card.set_message("This simulation is no longer in the project.")
+        self._fact_card.setVisible(False)
         self._stale_banner.setText("")
         self._stale_banner.setVisible(False)
         self._older_method_banner.setVisible(False)
@@ -648,6 +651,9 @@ class PolarisationResultsDialog(QDialog):
     def _clear_plot_artists(self) -> None:
         if self._time_axis is not None and self._time_xlim_cid is not None:
             self._time_axis.callbacks.disconnect(self._time_xlim_cid)
+        if self._figure_legend is not None:
+            self._figure_legend.remove()
+        self._figure_legend = None
         self._time_xlim_cid = None
         self._time_axis = None
         self._spectrum_axis = None
@@ -862,7 +868,7 @@ class PolarisationResultsDialog(QDialog):
         if self._spectrum_fill is not None:
             self._spectrum_fill.set_facecolor(to_rgba(series.total, 0.12))
             self._spectrum_fill.set_edgecolor(to_rgba(series.total, 0.12))
-        if self._time_axis.get_legend() is not None:
+        if self._figure_legend is not None:
             self._apply_time_legend()
         self._drawn_palette = palette
         self._canvas.draw_idle()
@@ -870,13 +876,47 @@ class PolarisationResultsDialog(QDialog):
     def _apply_time_legend(self) -> None:
         if self._time_axis is None:
             return
-        handles, labels = self._time_axis.get_legend_handles_labels()
+        if self._figure_legend is not None:
+            self._figure_legend.remove()
+            self._figure_legend = None
+
+        handles: list[Line2D] = []
+        labels: list[str] = []
+        if len(self._site_lines) > _MAX_LEGEND_SITES:
+            handles.append(
+                Line2D(
+                    [],
+                    [],
+                    color=current_palette().text_muted,
+                    linewidth=0.9,
+                    alpha=0.7,
+                )
+            )
+            labels.append(f"{len(self._site_lines)} individual sites")
+        else:
+            for line in self._site_lines:
+                label = str(line.get_label())
+                if label and not label.startswith("_"):
+                    handles.append(line)
+                    labels.append(label)
+        for line in (self._static_line, self._dynamic_line):
+            if line is None:
+                continue
+            label = str(line.get_label())
+            if label and not label.startswith("_"):
+                handles.append(line)
+                labels.append(label)
         if not handles:
             return
-        ncol = 2 if len(labels) >= 4 else 1
-        style_plot_legend(
-            self._time_axis.legend(handles, labels, loc="lower right", ncol=ncol, fontsize="small")
+        ncol = len(labels) if len(labels) <= 4 else 3
+        self._figure_legend = self._figure.legend(
+            handles,
+            labels,
+            loc="outside lower center",
+            ncol=ncol,
+            fontsize="small",
         )
+        style_plot_legend(self._figure_legend)
 
     # --- Actions & exports --------------------------------------------------
 

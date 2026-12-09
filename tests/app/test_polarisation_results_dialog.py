@@ -141,8 +141,9 @@ def test_results_dialog_facts_multi_source_weights_and_powder_numerics(qapp, tmp
         assert dialog._recalculate_button.isEnabled()
         assert dialog._export_button.isEnabled()
 
-        # Built-in legend uses sentence case while keeping user site labels verbatim.
-        legend = dialog._time_axis.get_legend()
+        # Built-in figure-level legend uses sentence case while keeping user site labels verbatim.
+        assert dialog._time_axis.get_legend() is None
+        legend = dialog._figure_legend
         assert legend is not None
         labels = [text.get_text() for text in legend.get_texts()]
         assert labels == ["a1", "b1", "Weighted average"]
@@ -346,8 +347,9 @@ def test_banners_plain_text_and_stale_removed_older_unrelaxed_isotropy(qapp, tmp
         for banner in dialog._banners:
             assert banner.textFormat() == Qt.TextFormat.PlainText
 
-        # Dynamic legend uses sentence case.
-        legend = dialog._time_axis.get_legend()
+        # Dynamic legend uses sentence case and lives outside the axes at figure bottom.
+        assert dialog._time_axis.get_legend() is None
+        legend = dialog._figure_legend
         assert legend is not None
         legend_labels = [text.get_text() for text in legend.get_texts()]
         assert legend_labels == ["Static average", "Dynamic, ν = 0.5 μs⁻¹"]
@@ -503,6 +505,7 @@ def test_live_refresh_rename_preserves_zoom_and_delete_closes_popout(qapp, tmp_p
         remove_polarisation_simulation(doc, record.simulation_id)
         dialog.refresh(doc)
         assert not dialog._plot_frame.is_popped_out()
+        assert not dialog._fact_card.isVisibleTo(dialog)
         assert dialog._stack.currentWidget() is dialog._empty_page
         assert "no longer in the project" in dialog._empty_label.text()
         assert dialog.windowTitle() == "Polarisation simulation"
@@ -689,8 +692,9 @@ def test_in_place_theme_restyle_preserves_zoom_and_toolbar_history(
         assert to_hex(dialog._dynamic_line.get_color()) == to_hex(dark_series.total)
         assert to_hex(dialog._static_line.get_color()) == to_hex(dark_series.reference)
         assert to_hex(dialog._spectrum_line.get_color()) == to_hex(dark_series.total)
-        legend = ax_time.get_legend()
+        legend = dialog._figure_legend
         assert legend is not None
+        assert len(dialog._figure.legends) == 1
         assert to_hex(legend.get_frame().get_facecolor()) == to_hex(dark_palette.bg_surface)
 
         # Toolbar Back restores initial limits after the theme switch.
@@ -834,10 +838,11 @@ def test_many_sites_omit_individual_legend_entries_and_pure_helpers(qapp, tmp_pa
     dialog = PolarisationResultsDialog(doc, record.simulation_id)
     try:
         assert len(dialog._site_lines) == 10
-        legend = dialog._time_axis.get_legend()
+        assert dialog._time_axis.get_legend() is None
+        legend = dialog._figure_legend
         assert legend is not None
         labels = [text.get_text() for text in legend.get_texts()]
-        assert labels == ["Weighted average"]
+        assert labels == ["10 individual sites", "Weighted average"]
         assert _format_sources_summary(()) == NO_VALUE_TEXT
         assert (
             _format_sources_summary((SimulationSource("o1", "r1", "Only site", 1.0),))
@@ -856,8 +861,96 @@ def test_many_sites_omit_individual_legend_entries_and_pure_helpers(qapp, tmp_pa
 
         # Refreshing with None degrades gracefully to unavailable state.
         dialog.refresh(None)
+        assert not dialog._fact_card.isVisibleTo(dialog)
         assert dialog._stack.currentWidget() is dialog._empty_page
         assert not dialog._export_button.isEnabled()
     finally:
         dialog.close()
         remove_magnetic_field_results(doc, MAGNETIC_FIELD_PAGE_OWNER)
+
+
+@pytest.mark.parametrize(
+    ("site_count", "expected_labels"),
+    [
+        (3, ["site 1", "site 2", "site 3", "Static average", "Dynamic, ν = 0.5 μs⁻¹"]),
+        (8, ["8 individual sites", "Static average", "Dynamic, ν = 0.5 μs⁻¹"]),
+    ],
+)
+def test_outside_legend_stays_clear_of_pop_out_button_and_axes_at_minimum_size(
+    qapp, tmp_path, site_count: int, expected_labels: list[str]
+) -> None:
+    _service, doc, _host, mag_struct = polarisation_host_project(tmp_path, f"Legend{site_count}")
+    row = add_manual_row(
+        doc, (0.25, 0.25, 0.25), label="Warning site", magnetic_structure_id=mag_struct.id
+    )
+    results = [
+        field_result((0.0, 0.0, 0.06 + 0.02 * idx), label=f"site {idx + 1}")
+        for idx in range(site_count)
+    ]
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="commensurate",
+        results=results,
+        site_source=UEP_SITE_SOURCE,
+        calculation_version=0,
+    )
+    src = source_by_title(doc, "Warning site")
+    record = run_polarisation_simulation(
+        doc,
+        title=f"{site_count}-site dynamic",
+        settings=PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=10.0,
+        ),
+        sources=[src],
+    )
+    store_polarisation_simulation(doc, record)
+
+    dialog = PolarisationResultsDialog(doc, record.simulation_id)
+    try:
+        dialog.show()
+        dialog.resize(860, 540)
+        for _ in range(4):
+            qapp.processEvents()
+        dialog._canvas.draw()
+        renderer = dialog._canvas.get_renderer()
+
+        assert dialog._time_axis is not None and dialog._spectrum_axis is not None
+        assert dialog._time_axis.get_legend() is None
+        legend = dialog._figure_legend
+        assert legend is not None
+        assert [text.get_text() for text in legend.get_texts()] == expected_labels
+
+        fig_box = dialog._figure.bbox
+        legend_box = legend.get_window_extent(renderer)
+        assert legend_box.x0 >= fig_box.x0 - 1.0
+        assert legend_box.x1 <= fig_box.x1 + 1.0
+        assert legend_box.y0 >= fig_box.y0 - 1.0
+        assert legend_box.y1 <= fig_box.y1 + 1.0
+
+        # Legend sits strictly below both axes and spectrum x-axis label.
+        spec_xlabel_box = dialog._spectrum_axis.xaxis.get_tightbbox(renderer)
+        assert not legend_box.overlaps(dialog._time_axis.bbox)
+        assert not legend_box.overlaps(dialog._spectrum_axis.bbox)
+        assert spec_xlabel_box is not None
+        assert not legend_box.overlaps(spec_xlabel_box)
+
+        # Legend sits clear of PlotFrame's top-right pop-out button in figure pixel coords.
+        pop_btn = dialog._plot_frame.pop_out_button
+        top_left = pop_btn.mapTo(dialog._canvas, pop_btn.rect().topLeft())
+        bottom_right = pop_btn.mapTo(dialog._canvas, pop_btn.rect().bottomRight())
+        dpr = dialog._canvas.devicePixelRatioF()
+        btn_x0 = top_left.x() * dpr
+        btn_x1 = (bottom_right.x() + 1) * dpr
+        btn_y0 = fig_box.height - (bottom_right.y() + 1) * dpr
+        btn_y1 = fig_box.height - top_left.y() * dpr
+        horizontal_overlap = min(legend_box.x1, btn_x1) - max(legend_box.x0, btn_x0)
+        vertical_overlap = min(legend_box.y1, btn_y1) - max(legend_box.y0, btn_y0)
+        assert horizontal_overlap <= 0.0 or vertical_overlap <= 0.0
+    finally:
+        dialog.close()
