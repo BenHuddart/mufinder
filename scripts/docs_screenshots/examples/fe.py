@@ -460,7 +460,7 @@ SCENES: dict[str, Scene] = {
         Dialog(
             open_sample_editor,
             kind="SampleEditorDialog",
-            size=(1200, 760),
+            size=(1160, 700),
             prepare=lambda dialog: (frame_viewers(dialog), focus_default_button(dialog)),
         ),
     ),
@@ -470,7 +470,7 @@ SCENES: dict[str, Scene] = {
         Dialog(
             open_sample_editor,
             kind="SampleEditorDialog",
-            size=(1200, 760),
+            size=(1160, 700),
             prepare=orient_disc_normal_to_110,
         ),
     ),
@@ -490,7 +490,7 @@ SCENES: dict[str, Scene] = {
         Dialog(
             open_sample_editor,
             kind="SampleEditorDialog",
-            size=(1200, 760),
+            size=(1160, 700),
             prepare=lambda dialog: (frame_viewers(dialog), focus_default_button(dialog)),
         ),
     ),

@@ -516,6 +516,31 @@ class DemagnetizingSample:
             return sample
 
 
+def infinite_plate_in_plane_uvw(normal_hkl: Sequence[float]) -> tuple[float, float, float]:
+    """Return a direct-lattice direction ``[u v w]`` orthogonal to the ``(h k l)`` plane normal.
+
+    Because the returned triplet satisfies ``h u + k v + l w = 0`` identically,
+    it lies strictly in the ``(h k l)`` plane in every crystal system (cubic
+    through triclinic), so :func:`sample_orientation` resolves it with
+    ``orthogonal == True`` and an infinite plate's demagnetizing tensor equals
+    ``n_hat @ n_hat.T`` to machine precision regardless of in-plane choice.
+    """
+
+    h, k, l_ = _miller_triplet(normal_hkl, "normal (h k l)")
+    if h == 0.0:
+        return (1.0, 0.0, 0.0)
+    if k == 0.0:
+        return (0.0, 1.0, 0.0)
+    if l_ == 0.0:
+        return (0.0, 0.0, 1.0)
+    candidates = ((-k, h, 0.0), (-l_, 0.0, h), (0.0, -l_, k))
+    uvw = max(candidates, key=lambda vec: max(abs(vec[0]), abs(vec[1]), abs(vec[2])))
+    scale = max(abs(uvw[0]), abs(uvw[1]), abs(uvw[2]))
+    if scale < 1e-6:
+        return (uvw[0] / scale, uvw[1] / scale, uvw[2] / scale)
+    return uvw
+
+
 def sample_orientation(
     lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
     normal_hkl: Sequence[float],

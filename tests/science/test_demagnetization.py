@@ -27,15 +27,31 @@ from mufinder.science.demagnetization import (
     demagnetizing_tensor,
     fourier_box_shape,
     fourier_demagnetizing_result,
+    infinite_plate_in_plane_uvw,
     magnetometric_rectangular_prism_tensor,
     principal_demagnetizing_tensor,
     sample_fourier_box,
     sample_orientation,
     voxel_demagnetizing_tensor,
 )
+from mufinder.science.lattice import reciprocal_to_cartesian
 
 _CUBIC = np.eye(3) * 4.0
 _HEXAGONAL = np.array([[3.0, 0.0, 0.0], [-1.5, 1.5 * np.sqrt(3.0), 0.0], [0.0, 0.0, 5.0]])
+_MONOCLINIC = np.array(
+    [
+        [5.1, 0.0, 0.0],
+        [0.0, 4.2, 0.0],
+        [6.3 * np.cos(np.radians(107.5)), 0.0, 6.3 * np.sin(np.radians(107.5))],
+    ]
+)
+_TRICLINIC = np.array(
+    [
+        [4.8, 0.0, 0.0],
+        [5.3 * np.cos(np.radians(73.0)), 5.3 * np.sin(np.radians(73.0)), 0.0],
+        [1.1, -1.7, 5.9],
+    ]
+)
 
 
 def _prolate_closed_form(a: float, c: float) -> tuple[float, float, float]:
@@ -324,6 +340,127 @@ def test_sample_orientation_rejects_unusable_indices(
 def test_sample_orientation_rejects_singular_lattice() -> None:
     with pytest.raises(DemagnetizationError, match="singular"):
         sample_orientation(np.zeros((3, 3)), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("normal_hkl", "expected_uvw"),
+    [
+        ((0.0, 0.0, 1.0), (1.0, 0.0, 0.0)),
+        ((0.0, 2.0, -3.0), (1.0, 0.0, 0.0)),
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0)),
+        ((2.0, 0.0, 5.0), (0.0, 1.0, 0.0)),
+        ((1.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        ((1.0, 1.0, 1.0), (-1.0, 1.0, 0.0)),
+        ((1.0, 2.0, 3.0), (-3.0, 0.0, 1.0)),
+        ((-2.0, 3.0, -1.0), (-3.0, -2.0, 0.0)),
+    ],
+)
+def test_infinite_plate_in_plane_uvw_returns_exact_zone_direction(
+    normal_hkl: tuple[float, float, float], expected_uvw: tuple[float, float, float]
+) -> None:
+    uvw = infinite_plate_in_plane_uvw(normal_hkl)
+
+    assert uvw == expected_uvw
+    assert sum(a * b for a, b in zip(normal_hkl, uvw, strict=True)) == pytest.approx(0.0, abs=1e-15)
+
+
+@pytest.mark.parametrize(
+    ("normal_hkl", "expected_uvw", "check_canonical"),
+    [
+        ((1e-13, 1e-13, 1.0), (-1.0, 0.0, 1e-13), True),
+        ((1e-13, 1e-13, 1e-13), (-1.0, 1.0, 0.0), False),
+        ((1e-7, 2e-7, 3e-7), (-1.0, 0.0, 1.0 / 3.0), True),
+    ],
+    ids=["dominant-l", "all-tiny", "small-fractional"],
+)
+def test_infinite_plate_in_plane_uvw_scales_tiny_fractional_normals_for_persistence(
+    normal_hkl: tuple[float, float, float],
+    expected_uvw: tuple[float, float, float],
+    check_canonical: bool,
+) -> None:
+    from mufinder.services.magnetic_samples import canonical_sample_payload
+
+    uvw = infinite_plate_in_plane_uvw(normal_hkl)
+    assert uvw == pytest.approx(expected_uvw, rel=1e-12, abs=1e-15)
+    assert max(abs(v) for v in uvw) >= 1.0
+
+    orientation = sample_orientation(_TRICLINIC, normal_hkl, uvw)
+    assert orientation.orthogonal
+    assert orientation.angle_deg == pytest.approx(90.0, abs=1e-12)
+
+    plate = DemagnetizingSample.oriented(
+        _TRICLINIC, normal_hkl, uvw, shape="infinite_plate", plate_normal_axis="c"
+    )
+    normal = np.asarray(reciprocal_to_cartesian(normal_hkl, _TRICLINIC.tolist()), dtype=float)
+    n_hat = normal / np.linalg.norm(normal)
+    assert float(np.max(np.abs(demagnetizing_tensor(plate) - np.outer(n_hat, n_hat)))) < 1e-12
+    if check_canonical:
+        payload = canonical_sample_payload(plate)
+        assert payload["shape"] == "infinite_plate"
+
+
+@pytest.mark.parametrize(
+    "lattice",
+    [_CUBIC, _HEXAGONAL, _MONOCLINIC, _TRICLINIC],
+    ids=["cubic", "hexagonal", "monoclinic", "triclinic"],
+)
+@pytest.mark.parametrize(
+    "normal_hkl",
+    [
+        (0.0, 0.0, 1.0),
+        (1.0, 0.0, 0.0),
+        (0.0, 1.0, 0.0),
+        (1.0, 1.0, 0.0),
+        (1.0, 0.0, 1.0),
+        (0.0, 1.0, 1.0),
+        (1.0, 1.0, 1.0),
+        (1.0, 2.0, 3.0),
+        (-2.0, 3.0, -1.0),
+        (0.5, -1.5, 2.5),
+    ],
+)
+def test_infinite_plate_in_plane_uvw_gives_exact_orthogonal_plate_tensor_for_every_crystal_system(
+    lattice: np.ndarray, normal_hkl: tuple[float, float, float]
+) -> None:
+    uvw = infinite_plate_in_plane_uvw(normal_hkl)
+    orientation = sample_orientation(lattice, normal_hkl, uvw)
+
+    assert orientation.orthogonal
+    assert orientation.angle_deg == pytest.approx(90.0, abs=1e-12)
+
+    plate = DemagnetizingSample.oriented(
+        lattice, normal_hkl, uvw, shape="infinite_plate", plate_normal_axis="c"
+    )
+    normal = np.asarray(reciprocal_to_cartesian(normal_hkl, lattice.tolist()), dtype=float)
+    n_hat = normal / np.linalg.norm(normal)
+    expected = np.outer(n_hat, n_hat)
+    tensor = demagnetizing_tensor(plate)
+
+    assert float(np.max(np.abs(tensor - expected))) < 1e-12
+    assert float(np.trace(tensor)) == pytest.approx(1.0, abs=1e-12)
+    assert plate.effective_demagnetizing_factor(n_hat) == pytest.approx(1.0, abs=1e-12)
+
+    # Choosing another non-parallel in-plane direction produces the exact same N = n_hat @ n_hat.T.
+    alt_uvw = (0.0, 1.0, 1.0) if abs(normal_hkl[0]) > 0.0 else (1.0, -normal_hkl[2], normal_hkl[1])
+    alt_plate = DemagnetizingSample.oriented(
+        lattice, normal_hkl, alt_uvw, shape="infinite_plate", plate_normal_axis="c"
+    )
+    assert float(np.max(np.abs(demagnetizing_tensor(alt_plate) - tensor))) < 1e-12
+
+
+@pytest.mark.parametrize(
+    ("normal_hkl", "match"),
+    [
+        ((0.0, 0.0, 0.0), "non-zero"),
+        ((np.nan, 0.0, 1.0), "finite"),
+        ((np.inf, 0.0, 1.0), "finite"),
+        ((1.0, 2.0), "three numbers"),
+    ],
+    ids=["zero", "nan", "inf", "two-values"],
+)
+def test_infinite_plate_in_plane_uvw_rejects_invalid_normal(normal_hkl: object, match: str) -> None:
+    with pytest.raises(DemagnetizationError, match=match):
+        infinite_plate_in_plane_uvw(normal_hkl)  # type: ignore[arg-type]
 
 
 def test_sample_accepts_an_explicit_proper_rotation() -> None:

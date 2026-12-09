@@ -300,10 +300,29 @@ def test_magnetic_structure_manager_and_sample_editor_name_every_control(
             "image_plate",
         ):
             sample_dialog._shape.setCurrentIndex(sample_dialog._shape.findData(shape_key))
+            if shape_key == "infinite_plate":
+                sample_dialog._plate_normal_combo.setCurrentIndex(
+                    sample_dialog._plate_normal_combo.findData("directions")
+                )
+            elif shape_key != "sphere":
+                sample_dialog._orientation_mode.setCurrentIndex(
+                    sample_dialog._orientation_mode.findData("directions")
+                )
             qapp.processEvents()
             assert unnamed_controls(sample_dialog, buddy_addresses(sample_dialog)) == [], shape_key
     finally:
+        sample_dialog._discard_confirmed = True
         sample_dialog.close()
+
+    from mufinder.app.sample_photo_dialog import SamplePhotoDialog
+
+    photo_dialog = SamplePhotoDialog()
+    photo_dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(photo_dialog, buddy_addresses(photo_dialog)) == []
+    finally:
+        photo_dialog.close()
 
 
 def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> None:

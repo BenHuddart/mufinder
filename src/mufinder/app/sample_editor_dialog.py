@@ -10,7 +10,7 @@ from uuid import UUID
 
 import numpy as np
 from PySide6.QtCore import QMargins, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QCloseEvent, QKeyEvent, QShowEvent
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -26,7 +26,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSplitter,
-    QStackedWidget,
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
@@ -54,6 +53,7 @@ from mufinder.app.theme import (
     controls_scroll_area,
     form_spacing,
     page_margins,
+    scaled_to_text,
     style_hint_text,
     style_section_subtitle,
     style_section_title,
@@ -75,6 +75,7 @@ from mufinder.science.demagnetization import (
     FourierDemagnetizingResult,
     SampleOrientation,
     fourier_demagnetizing_result,
+    infinite_plate_in_plane_uvw,
     principal_demagnetizing_tensor,
     sample_orientation,
 )
@@ -110,25 +111,33 @@ _SHAPE_LABELS: dict[str, str] = {
     DEMAG_VOXEL_GRID_OPTION[0]: DEMAG_VOXEL_GRID_OPTION[1],
 }
 
-_PLATE_AXIS_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("a", "Sample a (Cartesian x)"),
-    ("b", "Sample b (Cartesian y)"),
-    ("c", "Sample c (Cartesian z)"),
+_PLATE_NORMAL_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("c", "Cartesian z"),
+    ("a", "Cartesian x"),
+    ("b", "Cartesian y"),
+    ("directions", "Crystal plane (h k l)"),
 )
 
 _AXIS_TO_CANONICAL = {"a": "a", "x": "a", "b": "b", "y": "b", "c": "c", "z": "c"}
-_STACK_ORDER = (
-    "sphere",
-    "infinite_plate",
-    "ellipsoid",
-    "rectangular_prism",
-    "image_plate",
-    DEMAG_VOXEL_GRID_OPTION[0],
-)
+_AXIS_TO_CARTESIAN = {"a": "x", "x": "x", "b": "y", "y": "y", "c": "z", "z": "z"}
 
 
 def _format_triplet(values: tuple[float, float, float]) -> str:
     return " ".join(f"{float(v):g}" for v in values)
+
+
+def _infinite_plate_needs_saved_rotation(sample: DemagnetizingSample) -> bool:
+    """Return whether an ``infinite_plate`` carries a legacy rotation not captured by a single normal."""
+
+    shape = str(sample.shape).strip().lower()
+    if shape not in ("infinite_plate", "plate") or not sample.is_oriented:
+        return False
+    if sample.normal_hkl is None:
+        return True
+    canonical_axis = _AXIS_TO_CANONICAL.get(
+        str(sample.plate_normal_axis or "c").strip().lower(), "c"
+    )
+    return canonical_axis != "c"
 
 
 def sample_shape_label(shape: str) -> str:
@@ -141,11 +150,23 @@ def sample_shape_label(shape: str) -> str:
 
 
 def sample_orientation_label(sample: DemagnetizingSample) -> tuple[str, str]:
-    """Return ``(cell_text, tooltip)`` describing a sample's crystal orientation."""
+    """Return ``(cell_text, tooltip)`` describing a sample's orientation."""
 
     shape = str(sample.shape).strip().lower()
-    if shape == "sphere" or not sample.is_oriented:
-        return "Aligned", "Sample axes a, b and c lie along Cartesian x, y and z."
+    if shape == "sphere":
+        return "Isotropic", "Isotropic sphere; orientation does not affect N."
+    if shape in ("infinite_plate", "plate"):
+        if _infinite_plate_needs_saved_rotation(sample):
+            return "Saved rotation", "Plate follows a saved rotation."
+        if sample.normal_hkl is not None:
+            hkl = _format_triplet(sample.normal_hkl)
+            return f"({hkl})", f"Plate normal perpendicular to ({hkl})."
+        cartesian = _AXIS_TO_CARTESIAN.get(
+            str(sample.plate_normal_axis or "c").strip().lower(), "z"
+        )
+        return f"Cartesian {cartesian}", f"Plate normal along Cartesian {cartesian}."
+    if not sample.is_oriented:
+        return "Cartesian", "Sample axes a, b and c lie along Cartesian x, y and z."
     if sample.normal_hkl is not None and sample.in_plane_uvw is not None:
         hkl = _format_triplet(sample.normal_hkl)
         uvw = _format_triplet(sample.in_plane_uvw)
@@ -156,14 +177,35 @@ def sample_orientation_label(sample: DemagnetizingSample) -> tuple[str, str]:
     return "Saved rotation", "Sample axes follow a saved rotation matrix."
 
 
+def _triple_length_row(
+    boxes: tuple[QWidget, QWidget, QWidget],
+    *,
+    parent: QWidget | None = None,
+) -> QWidget:
+    """Build one compact row holding ``a``, ``b`` and ``c`` length inputs."""
+
+    container = QWidget(parent)
+    style_transparent_surface(container)
+    row = QHBoxLayout(container)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(form_spacing())
+    for axis, box in zip(("a", "b", "c"), boxes, strict=True):
+        label = QLabel(axis, container)
+        label.setBuddy(box)
+        box.setParent(container)
+        box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        row.addWidget(label)
+        row.addWidget(box, 1)
+    return container
+
+
 class SampleEditorDialog(StructureViewerDialog):
     """Manage saved project demagnetizing samples for one host crystal."""
 
     _ID_COLUMN = 0
     _NAME_COLUMN = 1
     _SHAPE_COLUMN = 2
-    _ORIENTATION_COLUMN = 3
-    _USAGE_COLUMN = 4
+    _USAGE_COLUMN = 3
 
     def __init__(
         self,
@@ -176,7 +218,7 @@ class SampleEditorDialog(StructureViewerDialog):
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Sample editor")
-        self.resize(clamped_size(self, 1200, 760))
+        self.resize(clamped_size(self, 1160, 700))
         self.setMinimumSize(960, 620)
 
         self._document = document
@@ -203,8 +245,12 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_dirty = False
         self._loaded_semi_axes: tuple[float, float, float] | None = None
         self._loaded_prism_lengths: tuple[float, float, float] | None = None
+        self._loaded_normal_hkl: tuple[float, float, float] | None = None
+        self._loaded_in_plane_uvw: tuple[float, float, float] | None = None
         self._ellipsoid_dirty = [False, False, False]
         self._prism_dirty = [False, False, False]
+        self._normal_dirty = [False, False, False]
+        self._in_plane_dirty = [False, False, False]
         self._active_fft_stop: threading.Event | None = None
         self._sync_generation = 0
 
@@ -237,7 +283,7 @@ class SampleEditorDialog(StructureViewerDialog):
 
         # Left pane controls (created in screen order for natural Tab traversal).
         self._asset_table = create_workflow_table(
-            ("Id", "Name", "Shape", "Orientation", "Usage"),
+            ("Id", "Name", "Shape", "Usage"),
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             stretch_last_section=False,
             accessible_name="Saved samples",
@@ -256,7 +302,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._duplicate_button = QPushButton("Duplicate")
         self._delete_button = QPushButton("Delete")
 
-        # Right pane controls.
+        # Right pane controls (created in screen order).
         self._name_edit = QLineEdit()
         self._name_edit.setPlaceholderText("Sample name")
         self._name_edit.setAccessibleName("Sample name")
@@ -269,11 +315,19 @@ class SampleEditorDialog(StructureViewerDialog):
         for key, label in SAMPLE_SHAPE_OPTIONS:
             self._shape.addItem(label, key)
 
-        self._plate_axis_combo = QComboBox()
-        self._plate_axis_combo.setAccessibleName("Plate normal axis")
-        for key, label in _PLATE_AXIS_OPTIONS:
-            self._plate_axis_combo.addItem(label, key)
-        self._plate_axis_combo.setCurrentIndex(self._plate_axis_combo.findData("c"))
+        self._sphere_hint = QLabel(
+            "Isotropic sphere: N = diag(1/3, 1/3, 1/3), independent of size and orientation."
+        )
+        self._sphere_hint.setWordWrap(True)
+        self._sphere_hint.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        style_hint_text(self._sphere_hint)
+
+        self._plate_normal_combo = QComboBox()
+        self._plate_normal_combo.setAccessibleName("Plate normal")
+        for key, label in _PLATE_NORMAL_OPTIONS:
+            self._plate_normal_combo.addItem(label, key)
+        self._plate_normal_combo.setCurrentIndex(self._plate_normal_combo.findData("c"))
+        self._configure_plate_normal_availability()
 
         self._ellipsoid_a = demag_length_input(1.0)
         self._ellipsoid_b = demag_length_input(1.0)
@@ -284,6 +338,9 @@ class SampleEditorDialog(StructureViewerDialog):
             strict=True,
         ):
             box.setAccessibleName(name)
+        self._ellipsoid_row = _triple_length_row(
+            (self._ellipsoid_a, self._ellipsoid_b, self._ellipsoid_c)
+        )
 
         self._prism_a = demag_length_input(1.0)
         self._prism_b = demag_length_input(1.0)
@@ -294,34 +351,43 @@ class SampleEditorDialog(StructureViewerDialog):
             strict=True,
         ):
             box.setAccessibleName(name)
+        self._prism_row = _triple_length_row((self._prism_a, self._prism_b, self._prism_c))
+
+        self._relative_lengths_hint = QLabel("Relative lengths; only ratios affect N.")
+        self._relative_lengths_hint.setWordWrap(True)
+        self._relative_lengths_hint.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        style_hint_text(self._relative_lengths_hint)
 
         self._plate_summary = QLabel("")
         self._plate_summary.setWordWrap(True)
+        self._plate_summary.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         style_hint_text(self._plate_summary)
         self._photo_button = QPushButton("From photo…")
         self._photo_button.clicked.connect(self._open_photo_dialog)
+        self._photo_row = QWidget()
+        style_transparent_surface(self._photo_row)
+        photo_layout = QHBoxLayout(self._photo_row)
+        photo_layout.setContentsMargins(0, 0, 0, 0)
+        photo_layout.setSpacing(form_spacing())
+        photo_layout.addWidget(self._plate_summary, 1)
+        photo_layout.addWidget(self._photo_button)
 
         self._voxel_summary = QLabel("")
         self._voxel_summary.setWordWrap(True)
+        self._voxel_summary.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         style_hint_text(self._voxel_summary)
-
-        self._stack = QStackedWidget()
-        style_transparent_surface(self._stack)
-        for page in (
-            self._sphere_page(),
-            self._infinite_plate_page(),
-            self._ellipsoid_page(),
-            self._prism_page(),
-            self._plate_page(),
-            self._voxel_page(),
-        ):
-            style_transparent_surface(page)
-            self._stack.addWidget(page)
 
         self._orientation_mode = QComboBox()
         self._orientation_mode.setAccessibleName("Sample axes")
         for key, label in DEMAG_ORIENTATION_OPTIONS:
             self._orientation_mode.addItem(label, key)
+
         self._normal_inputs = direction_inputs((0.0, 0.0, 1.0), placeholders="hkl")
         self._in_plane_inputs = direction_inputs((1.0, 0.0, 0.0), placeholders="uvw")
         for edit, name in zip(
@@ -330,10 +396,24 @@ class SampleEditorDialog(StructureViewerDialog):
             strict=True,
         ):
             edit.setAccessibleName(name)
+        self._normal_group = direction_group(self._normal_inputs)
+        self._in_plane_label = QLabel("In-plane [u v w]")
+        self._in_plane_group = direction_group(self._in_plane_inputs)
+        self._directions_row = QWidget()
+        style_transparent_surface(self._directions_row)
+        directions_layout = QHBoxLayout(self._directions_row)
+        directions_layout.setContentsMargins(0, 0, 0, 0)
+        directions_layout.setSpacing(form_spacing())
+        directions_layout.addWidget(self._normal_group, 1)
+        directions_layout.addWidget(self._in_plane_label)
+        directions_layout.addWidget(self._in_plane_group, 1)
+
         self._orientation_hint = QLabel("")
         self._orientation_hint.setWordWrap(True)
+        self._orientation_hint.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
         style_hint_text(self._orientation_hint)
-        self._index_rows: list[QWidget] = []
 
         self._tensor_cells: list[list[QLabel]] = []
         self._tensor_readout = QLabel("")
@@ -347,7 +427,7 @@ class SampleEditorDialog(StructureViewerDialog):
         except RuntimeError as exc:
             fallback = QLabel(str(exc))
             fallback.setWordWrap(True)
-            fallback.setMinimumSize(260, 240)
+            fallback.setMinimumSize(220, 200)
             style_hint_text(fallback)
             self._preview = fallback
 
@@ -367,7 +447,12 @@ class SampleEditorDialog(StructureViewerDialog):
         self._close_button.clicked.connect(self.reject)
         self._use_button.setVisible(self._select_mode)
 
-        self._controls_scroll = controls_scroll_area()
+        self._geometry_group: QGroupBox
+        self._geometry_form: QFormLayout
+        self._geometry_scroll = controls_scroll_area()
+        self._tensor_group: QGroupBox
+        self._bottom_splitter: QSplitter
+        self._editor_panel: QWidget
         self._build_layout()
         # Keep autoDefault off so focusing New or Delete never steals Enter's default button.
         for button in self.findChildren(QPushButton):
@@ -376,7 +461,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._picked_shape_index = self._shape.currentIndex()
         self._shape.currentIndexChanged.connect(self._on_shape_changed)
         self._shape.activated.connect(self._on_shape_picked)
-        self._plate_axis_combo.currentIndexChanged.connect(self._on_geometry_control_changed)
+        self._plate_normal_combo.currentIndexChanged.connect(self._on_geometry_control_changed)
         for index, widget in enumerate((self._ellipsoid_a, self._ellipsoid_b, self._ellipsoid_c)):
             widget.valueChanged.connect(
                 lambda *_args, axis=index: self._on_dimension_changed("ellipsoid", axis)
@@ -386,8 +471,14 @@ class SampleEditorDialog(StructureViewerDialog):
                 lambda *_args, axis=index: self._on_dimension_changed("prism", axis)
             )
         self._orientation_mode.currentIndexChanged.connect(self._on_geometry_control_changed)
-        for edit in (*self._normal_inputs, *self._in_plane_inputs):
-            edit.textChanged.connect(self._on_geometry_control_changed)
+        for index, edit in enumerate(self._normal_inputs):
+            edit.textChanged.connect(
+                lambda *_args, axis=index: self._on_direction_changed("normal", axis)
+            )
+        for index, edit in enumerate(self._in_plane_inputs):
+            edit.textChanged.connect(
+                lambda *_args, axis=index: self._on_direction_changed("in_plane", axis)
+            )
 
         self._open_initial_asset(initial_sample_id)
         self._draw_pending_preview()
@@ -410,84 +501,55 @@ class SampleEditorDialog(StructureViewerDialog):
     def _is_closed(self) -> bool:
         return self._closing or self.viewers_shut_down()
 
+    def _configure_plate_normal_availability(self) -> None:
+        model = self._plate_normal_combo.model()
+        dir_index = self._plate_normal_combo.findData("directions")
+        if dir_index >= 0 and hasattr(model, "item"):
+            item = model.item(dir_index)
+            if item is not None:
+                item.setEnabled(self._lattice_vectors is not None)
+
     def _configure_asset_table_columns(self) -> None:
         header = self._asset_table.horizontalHeader()
         header.setSectionResizeMode(self._ID_COLUMN, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(self._NAME_COLUMN, QHeaderView.ResizeMode.Stretch)
-        for column in (self._SHAPE_COLUMN, self._ORIENTATION_COLUMN, self._USAGE_COLUMN):
+        for column in (self._SHAPE_COLUMN, self._USAGE_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
 
-    def _sphere_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        hint = QLabel(
-            "Isotropic sphere: N = diag(1/3, 1/3, 1/3), independent of radius and orientation."
-        )
-        hint.setWordWrap(True)
-        style_hint_text(hint)
-        layout.addWidget(hint)
-        layout.addStretch(1)
-        return page
-
-    def _infinite_plate_page(self) -> QWidget:
-        page = QWidget()
-        form = QFormLayout(page)
-        form.setContentsMargins(0, 0, 0, 0)
+    def _build_geometry_group(self) -> QGroupBox:
+        group = QGroupBox("Geometry and orientation")
+        group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        form = QFormLayout(group)
+        form.setContentsMargins(card_margins())
         form.setSpacing(form_spacing())
-        form.addRow("Normal axis", self._plate_axis_combo)
-        return page
+        form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
 
-    def _ellipsoid_page(self) -> QWidget:
-        page = QWidget()
-        form = QFormLayout(page)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(form_spacing())
-        form.addRow("Semi-axis a", self._ellipsoid_a)
-        form.addRow("Semi-axis b", self._ellipsoid_b)
-        form.addRow("Semi-axis c", self._ellipsoid_c)
-        return page
+        form.addRow("Shape", self._shape)
+        form.addRow(self._sphere_hint)
+        form.addRow("Plate normal", self._plate_normal_combo)
+        form.addRow("Semi-axes", self._ellipsoid_row)
+        form.addRow("Lengths", self._prism_row)
+        form.addRow("", self._relative_lengths_hint)
+        form.addRow("Outline", self._photo_row)
+        form.addRow("Voxels", self._voxel_summary)
+        form.addRow("Sample axes", self._orientation_mode)
+        form.addRow("Normal (h k l)", self._directions_row)
+        form.addRow(self._orientation_hint)
 
-    def _prism_page(self) -> QWidget:
-        page = QWidget()
-        form = QFormLayout(page)
-        form.setContentsMargins(0, 0, 0, 0)
-        form.setSpacing(form_spacing())
-        form.addRow("Length a", self._prism_a)
-        form.addRow("Length b", self._prism_b)
-        form.addRow("Length c", self._prism_c)
-        return page
-
-    def _plate_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(form_spacing())
-        layout.addWidget(self._plate_summary)
-        row = QHBoxLayout()
-        row.setSpacing(form_spacing())
-        row.addWidget(self._photo_button)
-        row.addStretch(1)
-        layout.addLayout(row)
-        layout.addStretch(1)
-        return page
-
-    def _voxel_page(self) -> QWidget:
-        page = QWidget()
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._voxel_summary)
-        layout.addStretch(1)
-        return page
+        self._geometry_form = form
+        return group
 
     def _build_tensor_group(self) -> QGroupBox:
         group = QGroupBox("Demagnetizing tensor N")
+        group.setMinimumWidth(scaled_to_text(245))
+        group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         layout = QVBoxLayout(group)
         layout.setContentsMargins(card_margins())
         layout.setSpacing(form_spacing())
 
         grid = QGridLayout()
-        grid.setSpacing(form_spacing())
+        grid.setHorizontalSpacing(form_spacing())
+        grid.setVerticalSpacing(SPACING.xs)
         axes = ("x", "y", "z")
         for col, axis in enumerate(axes, start=1):
             header = QLabel(axis)
@@ -512,6 +574,7 @@ class SampleEditorDialog(StructureViewerDialog):
 
         layout.addLayout(grid)
         layout.addWidget(self._tensor_readout)
+        layout.addStretch(1)
         return group
 
     def _build_layout(self) -> None:
@@ -539,7 +602,9 @@ class SampleEditorDialog(StructureViewerDialog):
         list_actions.addStretch(1)
         library_layout.addLayout(list_actions)
         library_layout.activate()
-        library_panel.setMinimumWidth(list_actions.minimumSize().width() + SPACING.sm)
+        library_panel.setMinimumWidth(
+            max(list_actions.minimumSize().width() + SPACING.sm, min(scaled_to_text(340), 340))
+        )
         self._library_panel = library_panel
 
         editor_panel = QWidget()
@@ -557,67 +622,39 @@ class SampleEditorDialog(StructureViewerDialog):
         name_row.addWidget(self._save_as_button)
         editor_layout.addLayout(name_row)
 
-        controls_scroll = self._controls_scroll
-        controls_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        controls_content = QWidget()
-        style_transparent_surface(controls_content)
-        controls_layout = QVBoxLayout(controls_content)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(form_spacing())
+        self._geometry_group = self._build_geometry_group()
+        self._geometry_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self._geometry_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        style_transparent_surface(self._geometry_scroll)
+        style_transparent_surface(self._geometry_scroll.viewport())
+        self._geometry_scroll.setWidget(self._geometry_group)
+        self._geometry_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        editor_layout.addWidget(self._geometry_scroll, 10)
 
-        shape_group = QGroupBox("Sample")
-        shape_layout = QVBoxLayout(shape_group)
-        shape_layout.setContentsMargins(card_margins())
-        shape_layout.setSpacing(form_spacing())
-        shape_header = QFormLayout()
-        shape_header.setContentsMargins(0, 0, 0, 0)
-        shape_header.setSpacing(form_spacing())
-        shape_header.addRow("Shape", self._shape)
-        shape_layout.addLayout(shape_header)
-        shape_layout.addWidget(self._stack)
-        controls_layout.addWidget(shape_group)
-
-        orientation_group = QGroupBox("Orientation")
-        orientation_form = QFormLayout(orientation_group)
-        orientation_form.setContentsMargins(card_margins())
-        orientation_form.setSpacing(form_spacing())
-        orientation_form.addRow("Sample axes", self._orientation_mode)
-        self._index_rows = []
-        for label_text, inputs in (
-            ("Normal (h k l)", self._normal_inputs),
-            ("In-plane axis [u v w]", self._in_plane_inputs),
-        ):
-            label_widget = QLabel(label_text)
-            group = direction_group(inputs)
-            orientation_form.addRow(label_widget, group)
-            self._index_rows.extend((label_widget, group))
-        orientation_form.addRow(self._orientation_hint)
-        controls_layout.addWidget(orientation_group)
-
-        controls_layout.addWidget(self._build_tensor_group())
-        controls_layout.addStretch(1)
-        controls_scroll.setWidget(controls_content)
-        controls_scroll.setMinimumWidth(controls_content.minimumSizeHint().width() + SPACING.lg)
-        controls_scroll.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-
-        self._preview.setMinimumSize(180, 240)
+        self._tensor_group = self._build_tensor_group()
+        self._preview.setMinimumSize(220, 200)
         self._preview.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
-        body = QSplitter(Qt.Orientation.Horizontal)
-        body.addWidget(controls_scroll)
-        body.addWidget(self._preview)
-        body.setChildrenCollapsible(False)
-        body.setStretchFactor(0, 5)
-        body.setStretchFactor(1, 4)
-        body.setSizes([380, 360])
-        editor_layout.addWidget(body, 1)
+        bottom_splitter = QSplitter(Qt.Orientation.Horizontal)
+        bottom_splitter.addWidget(self._tensor_group)
+        bottom_splitter.addWidget(self._preview)
+        bottom_splitter.setChildrenCollapsible(False)
+        bottom_splitter.setStretchFactor(0, 4)
+        bottom_splitter.setStretchFactor(1, 5)
+        bottom_splitter.setSizes([310, 450])
+        self._bottom_splitter = bottom_splitter
+        editor_layout.addWidget(bottom_splitter, 1)
+        self._editor_panel = editor_panel
 
         splitter.addWidget(library_panel)
         splitter.addWidget(editor_panel)
         splitter.setChildrenCollapsible(False)
-        splitter.setStretchFactor(0, 4)
+        splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 7)
-        splitter.setSizes([450, 750])
+        splitter.setSizes([380, 780])
+        splitter.splitterMoved.connect(lambda *_args: self._refresh_geometry_layout())
         outer.addWidget(splitter, 1)
 
         bottom_row = QHBoxLayout()
@@ -653,7 +690,12 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._refresh_geometry_layout()
         QTimer.singleShot(0, self._name_edit.deselect)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._refresh_geometry_layout()
 
     def reject(self) -> None:
         if not self._confirm_discard_unsaved_changes():
@@ -745,13 +787,11 @@ class SampleEditorDialog(StructureViewerDialog):
                     sample = demagnetizing_sample(entry)
                 except (DemagnetizationError, TypeError, ValueError):
                     sample = DemagnetizingSample(shape=str(entry.sample.get("shape", "sphere")))
-                shape_item = QTableWidgetItem(sample_shape_label(sample.shape))
+                shape_label = sample_shape_label(sample.shape)
+                _orient_text, orient_tooltip = sample_orientation_label(sample)
+                shape_item = QTableWidgetItem(shape_label)
+                shape_item.setToolTip(f"{shape_label}: {orient_tooltip}")
                 self._asset_table.setItem(row, self._SHAPE_COLUMN, shape_item)
-
-                orient_text, orient_tooltip = sample_orientation_label(sample)
-                orient_item = QTableWidgetItem(orient_text)
-                orient_item.setToolTip(orient_tooltip)
-                self._asset_table.setItem(row, self._ORIENTATION_COLUMN, orient_item)
 
                 usage_text, usage_tooltip = self._asset_usage(entry.id)
                 usage_item = QTableWidgetItem(usage_text)
@@ -825,7 +865,23 @@ class SampleEditorDialog(StructureViewerDialog):
         elif saved_rot_index >= 0:
             self._orientation_mode.removeItem(saved_rot_index)
 
-    def _apply_sample(self, sample: DemagnetizingSample) -> None:
+        plate_saved_index = self._plate_normal_combo.findData(DEMAG_SAVED_ROTATION_OPTION[0])
+        if _infinite_plate_needs_saved_rotation(sample):
+            if plate_saved_index < 0:
+                self._plate_normal_combo.addItem(
+                    DEMAG_SAVED_ROTATION_OPTION[1], DEMAG_SAVED_ROTATION_OPTION[0]
+                )
+        elif plate_saved_index >= 0:
+            self._plate_normal_combo.removeItem(plate_saved_index)
+        self._configure_plate_normal_availability()
+
+    def _parse_saved_sample(self, entry: SavedSample) -> DemagnetizingSample:
+        try:
+            return demagnetizing_sample(entry, host_structure=self._host_structure)
+        except (DemagnetizationError, TypeError, ValueError):
+            return DemagnetizingSample.from_json(entry.sample)
+
+    def _sync_sample_widgets(self, sample: DemagnetizingSample) -> None:
         self._seed = sample
         self._loaded_plate_axis = str(sample.plate_normal_axis or "c").strip().lower()
         self._plate_sample = (
@@ -836,12 +892,20 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_dirty = False
         self._loaded_semi_axes = tuple(float(v) for v in sample.semi_axes)
         self._loaded_prism_lengths = tuple(float(v) for v in sample.prism_lengths)
+        self._loaded_normal_hkl = (
+            None if sample.normal_hkl is None else tuple(float(v) for v in sample.normal_hkl)
+        )
+        self._loaded_in_plane_uvw = (
+            None if sample.in_plane_uvw is None else tuple(float(v) for v in sample.in_plane_uvw)
+        )
         self._ellipsoid_dirty = [False, False, False]
         self._prism_dirty = [False, False, False]
+        self._normal_dirty = [False, False, False]
+        self._in_plane_dirty = [False, False, False]
 
         widgets = (
             self._shape,
-            self._plate_axis_combo,
+            self._plate_normal_combo,
             self._ellipsoid_a,
             self._ellipsoid_b,
             self._ellipsoid_c,
@@ -863,9 +927,14 @@ class SampleEditorDialog(StructureViewerDialog):
             self._shape.setCurrentIndex(shape_idx if shape_idx >= 0 else 0)
             self._picked_shape_index = self._shape.currentIndex()
 
-            canonical_axis = _AXIS_TO_CANONICAL.get(self._loaded_plate_axis, "c")
-            axis_idx = self._plate_axis_combo.findData(canonical_axis)
-            self._plate_axis_combo.setCurrentIndex(axis_idx if axis_idx >= 0 else 2)
+            if _infinite_plate_needs_saved_rotation(sample):
+                plate_key = DEMAG_SAVED_ROTATION_OPTION[0]
+            elif shape_key == "infinite_plate" and sample.normal_hkl is not None:
+                plate_key = "directions"
+            else:
+                plate_key = _AXIS_TO_CANONICAL.get(self._loaded_plate_axis, "c")
+            plate_idx = self._plate_normal_combo.findData(plate_key)
+            self._plate_normal_combo.setCurrentIndex(plate_idx if plate_idx >= 0 else 0)
 
             self._ellipsoid_a.setValue(float(sample.semi_axes[0]))
             self._ellipsoid_b.setValue(float(sample.semi_axes[1]))
@@ -886,10 +955,12 @@ class SampleEditorDialog(StructureViewerDialog):
             normal = sample.normal_hkl or (0.0, 0.0, 1.0)
             in_plane = sample.in_plane_uvw or (1.0, 0.0, 0.0)
             for edit, value in zip(self._normal_inputs, normal, strict=True):
-                edit.setText(f"{float(value):g}")
+                edit.setText(f"{float(value):.15g}")
             for edit, value in zip(self._in_plane_inputs, in_plane, strict=True):
-                edit.setText(f"{float(value):g}")
+                edit.setText(f"{float(value):.15g}")
 
+    def _apply_sample(self, sample: DemagnetizingSample) -> None:
+        self._sync_sample_widgets(sample)
         self._sync_editor()
 
     def _load_entry(self, entry: SavedSample) -> None:
@@ -897,11 +968,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._loaded_entry_sample = copy.deepcopy(entry.sample)
         with QSignalBlocker(self._name_edit):
             self._name_edit.setText(entry.name)
-        try:
-            sample = demagnetizing_sample(entry, host_structure=self._host_structure)
-        except (DemagnetizationError, TypeError, ValueError):
-            sample = DemagnetizingSample.from_json(entry.sample)
-        self._apply_sample(sample)
+        self._apply_sample(self._parse_saved_sample(entry))
 
     def _load_new_draft(self) -> None:
         self._clear_table_selection()
@@ -929,7 +996,7 @@ class SampleEditorDialog(StructureViewerDialog):
             if not self._sample_valid or self._resolved_sample is None:
                 return True
             try:
-                return canonical_sample_payload(self._resolved_sample) != entry.sample
+                return self._payload_for_persistence(self._resolved_sample) != entry.sample
             except (DemagnetizationError, TypeError, ValueError):
                 return True
         if current_name != self._draft_name:
@@ -979,8 +1046,13 @@ class SampleEditorDialog(StructureViewerDialog):
     def _orientation_key(self) -> str:
         return str(self._orientation_mode.currentData() or "aligned")
 
+    def _plate_normal_key(self) -> str:
+        return str(self._plate_normal_combo.currentData() or "c")
+
     def _current_plate_axis(self) -> str:
-        selected = str(self._plate_axis_combo.currentData() or "c")
+        selected = self._plate_normal_key()
+        if selected not in ("a", "b", "c"):
+            return "c"
         if _AXIS_TO_CANONICAL.get(self._loaded_plate_axis) == selected:
             return self._loaded_plate_axis
         return selected
@@ -1030,9 +1102,40 @@ class SampleEditorDialog(StructureViewerDialog):
             raise DemagnetizationError(f"enter three numbers for the {name}") from exc
         return (h, k, l_)
 
+    def _direction_values(self, kind: str, name: str) -> tuple[float, float, float]:
+        if kind == "normal":
+            inputs, dirty, loaded = self._normal_inputs, self._normal_dirty, self._loaded_normal_hkl
+        else:
+            inputs, dirty, loaded = (
+                self._in_plane_inputs,
+                self._in_plane_dirty,
+                self._loaded_in_plane_uvw,
+            )
+        parsed = self._index_values(inputs, name)
+        if loaded is None:
+            return parsed
+        return (
+            parsed[0] if dirty[0] else loaded[0],
+            parsed[1] if dirty[1] else loaded[1],
+            parsed[2] if dirty[2] else loaded[2],
+        )
+
+    def _payload_for_persistence(self, sample: DemagnetizingSample) -> dict[str, object]:
+        """Return canonical JSON payload, preserving ``rotation: None`` when matching a loaded entry."""
+
+        if (
+            self._loaded_entry_sample is not None
+            and self._loaded_entry_sample.get("rotation") is None
+            and sample.normal_hkl is not None
+            and sample.in_plane_uvw is not None
+        ):
+            unrotated = canonical_sample_payload(replace(sample, rotation=None))
+            if unrotated == self._loaded_entry_sample:
+                return unrotated
+        return canonical_sample_payload(sample)
+
     def _resolve(self) -> tuple[DemagnetizingSample, SampleOrientation | None]:
-        # Preserve exact API-saved dimensions (including sub-0.0001 values that spin boxes round)
-        # until the user edits a geometry control.
+        # Preserve exact API-saved dimensions and legacy plate payloads until a geometry edit occurs.
         if not self._geometry_dirty and self._loaded_entry_sample is not None:
             loaded = DemagnetizingSample.from_json(self._loaded_entry_sample)
             if (
@@ -1050,6 +1153,56 @@ class SampleEditorDialog(StructureViewerDialog):
         sample = self._shape_sample()
         if sample.shape == "sphere":
             return sample, None
+        if sample.shape == "infinite_plate":
+            plate_mode = self._plate_normal_key()
+            if plate_mode in ("a", "b", "c"):
+                return sample, None
+            seed = self._seed
+            if plate_mode == DEMAG_SAVED_ROTATION_OPTION[0] or self._lattice_vectors is None:
+                preserved = replace(
+                    sample,
+                    plate_normal_axis=seed.plate_normal_axis,
+                    rotation=seed.rotation,
+                    normal_hkl=seed.normal_hkl,
+                    in_plane_uvw=seed.in_plane_uvw,
+                )
+                if (
+                    preserved.rotation is None
+                    and preserved.normal_hkl is not None
+                    and preserved.in_plane_uvw is not None
+                    and self._lattice_vectors is not None
+                ):
+                    preserved = preserved.resolve_orientation(self._lattice_vectors)
+                return preserved, None
+            normal = self._direction_values("normal", "normal (h k l)")
+            seed_is_c_plate = (
+                str(seed.shape).strip().lower() in ("infinite_plate", "plate")
+                and _AXIS_TO_CANONICAL.get(str(seed.plate_normal_axis or "c").strip().lower(), "c")
+                == "c"
+            )
+            if (
+                seed_is_c_plate
+                and seed.normal_hkl is not None
+                and seed.in_plane_uvw is not None
+                and np.allclose(normal, seed.normal_hkl, atol=1e-12, rtol=0.0)
+            ):
+                in_plane = seed.in_plane_uvw
+                plate_axis = seed.plate_normal_axis
+            else:
+                in_plane = infinite_plate_in_plane_uvw(normal)
+                plate_axis = "c"
+            orientation = sample_orientation(self._lattice_vectors, normal, in_plane)
+            return (
+                replace(
+                    sample,
+                    plate_normal_axis=plate_axis,
+                    rotation=orientation.rotation,
+                    normal_hkl=normal,
+                    in_plane_uvw=in_plane,
+                ),
+                orientation,
+            )
+
         mode = self._orientation_key()
         if mode == "aligned":
             return sample, None
@@ -1064,8 +1217,8 @@ class SampleEditorDialog(StructureViewerDialog):
                 ),
                 None,
             )
-        normal = self._index_values(self._normal_inputs, "normal (h k l)")
-        in_plane = self._index_values(self._in_plane_inputs, "in-plane axis [u v w]")
+        normal = self._direction_values("normal", "normal (h k l)")
+        in_plane = self._direction_values("in_plane", "in-plane axis [u v w]")
         orientation = sample_orientation(self._lattice_vectors, normal, in_plane)
         return (
             replace(
@@ -1076,27 +1229,126 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def _orientation_text(self, shape: str, orientation: SampleOrientation | None) -> str:
         if shape == "sphere":
-            return "A sphere is isotropic, so orientation does not change its demagnetizing tensor."
+            return ""
+        if shape == "infinite_plate":
+            plate_mode = self._plate_normal_key()
+            if plate_mode in ("a", "b", "c"):
+                cartesian = _AXIS_TO_CARTESIAN[plate_mode]
+                text = (
+                    f"Plate normal lies along Cartesian {cartesian}; "
+                    "in-plane orientation does not affect N."
+                )
+                if self._lattice_vectors is None:
+                    text += " Crystal plane (h k l) needs a host structure."
+                return text
+            if plate_mode == DEMAG_SAVED_ROTATION_OPTION[0]:
+                return (
+                    "The plate follows a saved rotation. Choose a Cartesian axis or "
+                    "Crystal plane (h k l) to replace it."
+                )
+            if self._lattice_vectors is None:
+                return "The saved crystal plane is kept; editing it needs a host structure."
+            return (
+                "Plate normal is perpendicular to (h k l); in-plane orientation does not affect N."
+            )
+
         mode = self._orientation_key()
         if mode == "aligned":
-            text = "The sample axes a, b and c lie along Cartesian x, y and z."
+            text = "Sample axes a, b and c lie along Cartesian x, y and z."
             if self._lattice_vectors is None:
-                text += " Orienting the sample by crystal directions needs a host structure."
+                text += " Orienting by crystal directions needs a host structure."
             return text
         if mode == DEMAG_SAVED_ROTATION_OPTION[0]:
             return (
-                "The sample axes follow a rotation saved without crystal directions. Choose "
+                "Sample axes follow a rotation saved without crystal directions. Choose "
                 "Crystal directions to set them by (h k l) and [u v w]."
             )
         if self._lattice_vectors is None:
             return "The saved crystal directions are kept; editing them needs a host structure."
-        text = "The sample c axis is normal to (h k l) and its a axis lies along [u v w]."
+        text = "Sample c is normal to (h k l) and a lies along [u v w]."
         if orientation is not None and not orientation.orthogonal:
             text += (
-                f" [u v w] is {orientation.angle_deg:.2f}° from the normal, so the a axis "
+                f" [u v w] is {orientation.angle_deg:.2f}° from the normal, so a "
                 "follows its component in the plane."
             )
         return text
+
+    def _refresh_geometry_layout(self) -> None:
+        self._geometry_form.invalidate()
+        self._geometry_group.updateGeometry()
+        editor_width = self._editor_panel.contentsRect().width()
+        min_side_by_side = (
+            max(self._tensor_group.minimumWidth(), self._tensor_group.minimumSizeHint().width())
+            + 220
+            + self._bottom_splitter.handleWidth()
+        )
+        if editor_width > 0 and editor_width < min_side_by_side:
+            if self._bottom_splitter.orientation() != Qt.Orientation.Vertical:
+                self._bottom_splitter.setOrientation(Qt.Orientation.Vertical)
+            self._preview.setMinimumSize(160, 110)
+        else:
+            if self._bottom_splitter.orientation() != Qt.Orientation.Horizontal:
+                self._bottom_splitter.setOrientation(Qt.Orientation.Horizontal)
+            self._preview.setMinimumSize(220, 200)
+
+        viewport_width = self._geometry_scroll.viewport().width()
+        if viewport_width <= 0:
+            viewport_width = max(self._geometry_group.minimumSizeHint().width(), 1)
+        needed_h = (
+            self._geometry_group.heightForWidth(viewport_width)
+            if self._geometry_group.hasHeightForWidth()
+            else self._geometry_group.sizeHint().height()
+        )
+        needed_h = max(needed_h, self._geometry_group.minimumSizeHint().height())
+        if (
+            self._geometry_scroll.horizontalScrollBar().isVisible()
+            or self._geometry_group.minimumSizeHint().width() > viewport_width
+        ):
+            needed_h += self._geometry_scroll.horizontalScrollBar().sizeHint().height()
+        min_scroll_h = (
+            scaled_to_text(80)
+            if self._bottom_splitter.orientation() == Qt.Orientation.Vertical
+            else scaled_to_text(110)
+        )
+        self._geometry_scroll.setMinimumHeight(min(needed_h, min_scroll_h))
+        self._geometry_scroll.setMaximumHeight(needed_h)
+        editor_layout = self._editor_panel.layout()
+        if editor_layout is not None:
+            editor_layout.invalidate()
+            editor_layout.activate()
+
+    def _update_geometry_visibility(self, shape: str) -> None:
+        form = self._geometry_form
+        is_sphere = shape == "sphere"
+        is_plate = shape == "infinite_plate"
+        is_ellipsoid = shape == "ellipsoid"
+        is_prism = shape == "rectangular_prism"
+        is_photo = shape == "image_plate"
+        is_voxel = shape == DEMAG_VOXEL_GRID_OPTION[0]
+        uses_sample_axes = is_ellipsoid or is_prism or is_photo or is_voxel
+
+        form.setRowVisible(self._sphere_hint, is_sphere)
+        form.setRowVisible(self._plate_normal_combo, is_plate)
+        form.setRowVisible(self._ellipsoid_row, is_ellipsoid)
+        form.setRowVisible(self._prism_row, is_prism)
+        form.setRowVisible(self._relative_lengths_hint, is_ellipsoid or is_prism)
+        form.setRowVisible(self._photo_row, is_photo)
+        form.setRowVisible(self._voxel_summary, is_voxel)
+        form.setRowVisible(self._orientation_mode, uses_sample_axes)
+
+        show_plate_normal_hkl = is_plate and self._plate_normal_key() == "directions"
+        show_crystal_directions = uses_sample_axes and self._orientation_key() == "directions"
+        show_directions = show_plate_normal_hkl or show_crystal_directions
+        form.setRowVisible(self._directions_row, show_directions)
+        self._in_plane_label.setVisible(show_crystal_directions)
+        self._in_plane_group.setVisible(show_crystal_directions)
+
+        has_lattice = self._lattice_vectors is not None
+        self._orientation_mode.setEnabled(uses_sample_axes and has_lattice)
+        self._normal_group.setEnabled(show_directions and has_lattice)
+        self._in_plane_group.setEnabled(show_crystal_directions and has_lattice)
+        form.setRowVisible(self._orientation_hint, not is_sphere)
+        self._refresh_geometry_layout()
 
     def _confirm_cancel_tensor_calculation(self, parent: QWidget) -> bool:
         if self._is_closed():
@@ -1176,6 +1428,14 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_dirty = True
         self._sync_editor()
 
+    def _on_direction_changed(self, kind: str, axis: int) -> None:
+        if kind == "normal":
+            self._normal_dirty[axis] = True
+        else:
+            self._in_plane_dirty[axis] = True
+        self._geometry_dirty = True
+        self._sync_editor()
+
     def _on_geometry_control_changed(self, *_args: object) -> None:
         self._geometry_dirty = True
         self._sync_editor()
@@ -1194,7 +1454,7 @@ class SampleEditorDialog(StructureViewerDialog):
     def _on_shape_picked(self, index: int) -> None:
         picked_again = index == self._picked_shape_index
         self._picked_shape_index = index
-        if picked_again:
+        if picked_again and self._cancelled_shape is not None:
             self._on_shape_changed()
 
     def _open_photo_dialog(self) -> None:
@@ -1215,14 +1475,8 @@ class SampleEditorDialog(StructureViewerDialog):
         self._sync_generation += 1
         generation = self._sync_generation
         shape = str(self._shape.currentData() or "sphere")
-        self._stack.setCurrentIndex(_STACK_ORDER.index(shape) if shape in _STACK_ORDER else 0)
         self._sync_voxel_summaries()
-
-        can_orient = shape != "sphere" and self._lattice_vectors is not None
-        self._orientation_mode.setEnabled(can_orient)
-        editable_indices = can_orient and self._orientation_key() == "directions"
-        for widget in self._index_rows:
-            widget.setEnabled(editable_indices)
+        self._update_geometry_visibility(shape)
 
         base_sample = self._shape_sample()
         self._sample_valid = False
@@ -1232,11 +1486,13 @@ class SampleEditorDialog(StructureViewerDialog):
             self._orientation_hint.setText(self._orientation_text(shape, orientation))
         except DemagnetizationError as exc:
             self._orientation_hint.setText(f"Orientation unavailable: {exc}")
+            self._refresh_geometry_layout()
             self._set_tensor_grid(None)
             self._tensor_readout.setText("Tensor unavailable until the orientation is valid.")
             self._schedule_preview(base_sample)
             self._refresh_action_state()
             return
+        self._refresh_geometry_layout()
 
         try:
             principal = self._principal_tensor(sample)
@@ -1307,7 +1563,7 @@ class SampleEditorDialog(StructureViewerDialog):
         if not self._geometry_dirty:
             return True
         try:
-            current_payload = canonical_sample_payload(self._resolved_sample)
+            current_payload = self._payload_for_persistence(self._resolved_sample)
         except (DemagnetizationError, TypeError, ValueError):
             return False
         return current_payload == entry.sample
@@ -1317,8 +1573,6 @@ class SampleEditorDialog(StructureViewerDialog):
             default_button = self._use_button
         elif self._has_unsaved_changes() and self._save_button.isEnabled():
             default_button = self._save_button
-        elif self._has_unsaved_changes() and self._save_as_button.isEnabled():
-            default_button = self._save_as_button
         else:
             default_button = self._close_button
         for button in (
@@ -1334,35 +1588,46 @@ class SampleEditorDialog(StructureViewerDialog):
         has_asset = self._current_asset_id is not None and (
             self._current_asset_id in self._document.magnetic_samples
         )
+        dirty = self._has_unsaved_changes()
+
         self._new_button.setEnabled(has_host)
         self._duplicate_button.setEnabled(has_host and has_asset)
         self._delete_button.setEnabled(has_host and has_asset)
 
-        self._save_button.setEnabled(has_host and has_asset and self._sample_valid)
         if not has_host:
+            self._save_button.setEnabled(False)
             self._save_button.setToolTip("Load a host structure before saving samples.")
+            self._save_as_button.setEnabled(False)
+            self._save_as_button.setToolTip("Load a host structure before saving samples.")
         elif not has_asset:
+            self._save_button.setEnabled(self._sample_valid)
             self._save_button.setToolTip(
-                "Select a saved sample to update it, or use 'Save as' to add one."
+                "" if self._sample_valid else "Fix the sample shape or orientation before saving."
             )
-        elif not self._sample_valid:
-            self._save_button.setToolTip("Fix the sample shape or orientation before saving.")
+            self._save_as_button.setEnabled(False)
+            self._save_as_button.setToolTip(
+                "Save this new sample first, or select a saved sample to save a copy."
+            )
         else:
-            self._save_button.setToolTip("")
+            self._save_button.setEnabled(dirty and self._sample_valid)
+            if not self._sample_valid:
+                self._save_button.setToolTip("Fix the sample shape or orientation before saving.")
+            elif not dirty:
+                self._save_button.setToolTip("No unsaved changes.")
+            else:
+                self._save_button.setToolTip("")
 
-        self._save_as_button.setEnabled(has_host and self._sample_valid)
-        self._save_as_button.setToolTip(
-            "Fix the sample shape or orientation before saving."
-            if has_host and not self._sample_valid
-            else ""
-        )
+            self._save_as_button.setEnabled(self._sample_valid)
+            self._save_as_button.setToolTip(
+                "" if self._sample_valid else "Fix the sample shape or orientation before saving."
+            )
 
         matches = has_host and self._matches_selected_asset()
         self._use_button.setEnabled(matches)
         if has_asset and not matches:
             self._use_button.setToolTip("Save changes before using this sample.")
         elif not has_asset:
-            self._use_button.setToolTip("Save or select a sample to use it.")
+            self._use_button.setToolTip("Save this sample before using it.")
         else:
             self._use_button.setToolTip("")
         self._update_default_button()
@@ -1408,66 +1673,28 @@ class SampleEditorDialog(StructureViewerDialog):
 
     def _sync_loaded_baseline(self, saved: SavedSample) -> None:
         self._last_auto_name = None
-        self._geometry_dirty = False
         self._loaded_entry_sample = copy.deepcopy(saved.sample)
-        parsed = DemagnetizingSample.from_json(saved.sample)
-        self._loaded_semi_axes = tuple(float(v) for v in parsed.semi_axes)
-        self._loaded_prism_lengths = tuple(float(v) for v in parsed.prism_lengths)
-        self._ellipsoid_dirty = [False, False, False]
-        self._prism_dirty = [False, False, False]
+        parsed = self._parse_saved_sample(saved)
+        self._sync_sample_widgets(parsed)
+        shape = str(self._shape.currentData() or "sphere")
+        self._sync_voxel_summaries()
+        self._update_geometry_visibility(shape)
+        if self._sample_valid:
+            resolved, orientation = self._resolve()
+            self._resolved_sample = resolved
+            self._orientation_hint.setText(self._orientation_text(shape, orientation))
+            self._refresh_geometry_layout()
 
-    def _save_current(self) -> SavedSample | None:
-        if self._is_closed() or self._host_structure is None or self._current_asset_id is None:
-            return None
-        entry = self._document.magnetic_samples.get(self._current_asset_id)
-        if entry is None:
-            return self._save_as_asset()
-        label = self._name_edit.text().strip()
-
-        # When the user only edited the name, preserve the exact saved sample payload.
-        if not self._geometry_dirty:
-            try:
-                saved = rename_sample(self._document, entry.id, name=label)
-            except (DemagnetizationError, ValueError) as exc:
-                QMessageBox.warning(self, "Cannot save sample", str(exc))
-                return None
-            self._sync_loaded_baseline(saved)
-            self._current_asset_id = saved.id
-            self._refresh_assets(select_id=saved.id)
-            self._name_edit.setText(saved.name)
-            self._status_label.setText(f"Saved '{saved.name}'")
-            return saved
-
-        sample = self._validated_sample_for_save()
-        if sample is None:
-            return None
-        try:
-            canonical_new = canonical_sample_payload(sample)
-        except (DemagnetizationError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot save sample", str(exc))
-            return None
-
-        sample_changed = canonical_new != entry.sample
-        if sample_changed and not self._confirm_completed_row_invalidation(entry):
-            return None
-
-        try:
-            if sample_changed:
-                saved = update_sample(self._document, entry.id, sample=sample, name=label)
-            else:
-                saved = rename_sample(self._document, entry.id, name=label)
-        except (DemagnetizationError, ValueError) as exc:
-            QMessageBox.warning(self, "Cannot save sample", str(exc))
-            return None
-
-        self._sync_loaded_baseline(saved)
+    def _finish_saved_sample(self, saved: SavedSample) -> SavedSample:
         self._current_asset_id = saved.id
+        self._sync_loaded_baseline(saved)
+        with QSignalBlocker(self._name_edit):
+            self._name_edit.setText(saved.name)
         self._refresh_assets(select_id=saved.id)
-        self._name_edit.setText(saved.name)
         self._status_label.setText(f"Saved '{saved.name}'")
         return saved
 
-    def _save_as_asset(self) -> SavedSample | None:
+    def _create_sample_from_editor(self) -> SavedSample | None:
         if self._is_closed() or self._host_structure is None:
             return None
         sample = self._validated_sample_for_save()
@@ -1485,13 +1712,52 @@ class SampleEditorDialog(StructureViewerDialog):
         except (DemagnetizationError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None
+        return self._finish_saved_sample(saved)
 
-        self._sync_loaded_baseline(saved)
-        self._current_asset_id = saved.id
-        self._refresh_assets(select_id=saved.id)
-        self._name_edit.setText(saved.name)
-        self._status_label.setText(f"Saved '{saved.name}'")
-        return saved
+    def _save_current(self) -> SavedSample | None:
+        if self._is_closed() or self._host_structure is None:
+            return None
+        if self._current_asset_id is None:
+            return self._create_sample_from_editor()
+        entry = self._document.magnetic_samples.get(self._current_asset_id)
+        if entry is None:
+            return self._create_sample_from_editor()
+        label = self._name_edit.text().strip()
+
+        # When the user only edited the name, preserve the exact saved sample payload.
+        if not self._geometry_dirty:
+            try:
+                saved = rename_sample(self._document, entry.id, name=label)
+            except (DemagnetizationError, ValueError) as exc:
+                QMessageBox.warning(self, "Cannot save sample", str(exc))
+                return None
+            return self._finish_saved_sample(saved)
+
+        sample = self._validated_sample_for_save()
+        if sample is None:
+            return None
+        try:
+            canonical_new = self._payload_for_persistence(sample)
+        except (DemagnetizationError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot save sample", str(exc))
+            return None
+
+        sample_changed = canonical_new != entry.sample
+        if sample_changed and not self._confirm_completed_row_invalidation(entry):
+            return None
+
+        try:
+            if sample_changed:
+                saved = update_sample(self._document, entry.id, sample=sample, name=label)
+            else:
+                saved = rename_sample(self._document, entry.id, name=label)
+        except (DemagnetizationError, ValueError) as exc:
+            QMessageBox.warning(self, "Cannot save sample", str(exc))
+            return None
+        return self._finish_saved_sample(saved)
+
+    def _save_as_asset(self) -> SavedSample | None:
+        return self._create_sample_from_editor()
 
     def _duplicate_current(self) -> SavedSample | None:
         if self._current_asset_id is None:

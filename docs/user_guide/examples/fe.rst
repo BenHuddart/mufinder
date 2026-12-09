@@ -173,16 +173,16 @@ The demagnetizing field
 The cancellation is a property of a spherical sample. A thin plate magnetised
 along its normal has :math:`N = 1` instead of :math:`\tfrac{1}{3}`, and the
 demagnetizing field is the full :math:`-\mu_0 M`, so the field at the muon shifts.
-``Infinite plate`` takes the plate normal along c, which is the direction of the
-moment in this example.
+``Infinite plate`` defaults to ``Cartesian z``, which is along the cubic ``c``
+axis and the moment in this example.
 
 .. figure:: ../../_generated/screenshots/fe_demagnetizing_shapes.webp
-   :alt: The Samples editor for bcc iron with an Infinite plate sample normal to
-         c and its demagnetizing tensor.
+   :alt: The Sample editor for bcc iron with an Infinite plate sample whose
+         plate normal is Cartesian z and its demagnetizing tensor.
 
-   An infinite plate normal to c saved in ``Samples…``. The demagnetizing term
-   is -2.1737 T, so the first octahedral group's total is -3.4851 T instead of
-   the sphere's -2.0360 T.
+   An infinite plate normal to ``z`` (the cubic ``c`` axis) saved in
+   ``Samples…``. The demagnetizing term is -2.1737 T, so the first octahedral
+   group's total is -3.4851 T instead of the sphere's -2.0360 T.
 
 The model's moment assumes a single-domain sample. Iron in zero field is
 multidomain, with a smaller bulk magnetisation, and for a real sample the

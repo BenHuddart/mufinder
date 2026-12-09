@@ -5,15 +5,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
+from PySide6.QtCore import QEvent, QPointF, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QDialogButtonBox,
     QDoubleSpinBox,
     QFileDialog,
-    QFormLayout,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -26,10 +26,16 @@ from PySide6.QtWidgets import (
 from scipy import ndimage
 
 from mufinder.app.theme import (
+    RADIUS,
+    SPACING,
     current_palette,
+    form_spacing,
+    page_margins,
+    scaled_to_text,
     style_hint_text,
     style_section_subtitle,
     style_section_title,
+    type_scale,
 )
 from mufinder.domain.text import plural
 from mufinder.science.demagnetization import (
@@ -54,6 +60,14 @@ PHOTO_FILE_FILTER = "Images (*.png *.jpg *.jpeg *.tif *.tiff *.bmp);;All files (
 _PREVIEW_SIZE = (440, 330)
 #: How long a preview waits after the last edit before it redraws, in milliseconds.
 PREVIEW_DEBOUNCE_MS = 150
+
+
+class _RelativeLengthSpinBox(QDoubleSpinBox):
+    """Spin box for relative sample lengths with a compact minimum width."""
+
+    def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        hint = super().minimumSizeHint()
+        return QSize(min(hint.width(), scaled_to_text(108)), hint.height())
 
 
 def load_greyscale_image(path: str | Path, *, max_edge: int = PHOTO_WORKING_EDGE) -> np.ndarray:
@@ -82,18 +96,17 @@ def load_greyscale_image(path: str | Path, *, max_edge: int = PHOTO_WORKING_EDGE
 def demag_length_input(
     value: float, *, step: float = 0.25, parent: QWidget | None = None
 ) -> QDoubleSpinBox:
-    """Return a spin box for a sample length; only ratios of lengths matter, so the unit is arbitrary.
+    """Return a spin box for a relative sample length; only ratios of lengths matter.
 
     Give the ``parent`` it is laid out in: a spin box made without one joins the
     Tab order where the layout adopts it, after the controls made with a parent.
     """
 
-    spinbox = QDoubleSpinBox(parent)
+    spinbox = _RelativeLengthSpinBox(parent)
     spinbox.setRange(0.0001, 1_000_000.0)
     spinbox.setDecimals(4)
     spinbox.setSingleStep(step)
     spinbox.setValue(float(value))
-    spinbox.setSuffix(" arb.")
     return spinbox
 
 
@@ -128,6 +141,109 @@ def _overlay_qimage(mask: np.ndarray, color: QColor) -> QImage:
     return QImage(rgba.data, width, height, 4 * width, QImage.Format.Format_RGBA8888).copy()
 
 
+def _draw_axis_indicators(pixmap: QPixmap) -> None:
+    """Draw subtle ``a`` (right) and ``b`` (up) axis arrows in the bottom-left corner."""
+
+    arrow_len = float(scaled_to_text(22))
+    head_len = float(scaled_to_text(6))
+    head_half = float(scaled_to_text(3))
+    pad = float(SPACING.sm)
+    label_span = float(scaled_to_text(13))
+    origin_inset = float(SPACING.xs)
+    badge_w = pad + origin_inset + arrow_len + label_span + pad
+    badge_h = pad + label_span + arrow_len + origin_inset + pad
+    margin = float(SPACING.sm)
+    if pixmap.width() < badge_w + 2.0 * margin or pixmap.height() < badge_h + 2.0 * margin:
+        return
+
+    palette = current_palette()
+    badge = QRectF(margin, float(pixmap.height()) - margin - badge_h, badge_w, badge_h)
+    origin = QPointF(badge.left() + pad + origin_inset, badge.bottom() - pad - origin_inset)
+
+    painter = QPainter(pixmap)
+    try:
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+        bg = QColor(palette.bg_surface)
+        bg.setAlpha(215)
+        border = QColor(palette.border)
+        border.setAlpha(190)
+        painter.setBrush(bg)
+        painter.setPen(QPen(border, 1.0))
+        painter.drawRoundedRect(badge, float(RADIUS.control), float(RADIUS.control))
+
+        font = QFont(painter.font())
+        font.setPixelSize(type_scale().caption)
+        font.setBold(True)
+        painter.setFont(font)
+
+        # Horizontal right arrow: a (width).
+        a_color = QColor(palette.accent)
+        a_tip = QPointF(origin.x() + arrow_len, origin.y())
+        painter.setPen(
+            QPen(
+                a_color,
+                2.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        painter.drawLine(origin, QPointF(a_tip.x() - head_len * 0.6, a_tip.y()))
+        painter.setBrush(a_color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    a_tip,
+                    QPointF(a_tip.x() - head_len, a_tip.y() - head_half),
+                    QPointF(a_tip.x() - head_len, a_tip.y() + head_half),
+                ]
+            )
+        )
+        painter.setPen(a_color)
+        a_rect = QRectF(a_tip.x() + 3.0, origin.y() - label_span * 0.55, label_span, label_span)
+        painter.drawText(a_rect, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "a")
+
+        # Vertical up arrow: b (height).
+        b_color = QColor(palette.success)
+        b_tip = QPointF(origin.x(), origin.y() - arrow_len)
+        painter.setPen(
+            QPen(
+                b_color,
+                2.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+        )
+        painter.drawLine(origin, QPointF(b_tip.x(), b_tip.y() + head_len * 0.6))
+        painter.setBrush(b_color)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawPolygon(
+            QPolygonF(
+                [
+                    b_tip,
+                    QPointF(b_tip.x() - head_half, b_tip.y() + head_len),
+                    QPointF(b_tip.x() + head_half, b_tip.y() + head_len),
+                ]
+            )
+        )
+        painter.setPen(b_color)
+        b_rect = QRectF(
+            origin.x() - label_span * 0.5, b_tip.y() - label_span - 1.0, label_span, label_span
+        )
+        painter.drawText(b_rect, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom, "b")
+
+        # Subtle origin dot.
+        painter.setBrush(QColor(palette.text_primary))
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.drawEllipse(origin, 2.0, 2.0)
+    finally:
+        painter.end()
+
+
 class SamplePhotoDialog(QDialog):
     """Pick a photograph, segment the sample's outline and set the plate's size.
 
@@ -152,6 +268,8 @@ class SamplePhotoDialog(QDialog):
         self._outline_mask: VoxelMask | None = self._saved_outline
         self._threshold: float | None = photo.threshold
         self._updating = False
+        self._last_render: tuple[np.ndarray, np.ndarray | None] | None = None
+        self._style_signature = self._style_signature_for_current_palette()
         # Dragging the threshold re-segments at once; the image redraws once the drag pauses.
         self._pending_render: tuple[np.ndarray, np.ndarray | None] | None = None
         self._render_timer = QTimer(self)
@@ -166,18 +284,11 @@ class SamplePhotoDialog(QDialog):
         self._choose_button = QPushButton("Choose…", self)
         self._choose_button.clicked.connect(self._choose_photo)
 
-        self._image = QLabel(self)
-        self._image.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._image.setMinimumSize(*_PREVIEW_SIZE)
-        self._image.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._image.setText("Choose a photo of the sample on a plain background.")
-        style_hint_text(self._image)
-
         self._threshold_slider = QSlider(Qt.Orientation.Horizontal, self)
         self._threshold_slider.setRange(0, 255)
         self._threshold_slider.setAccessibleName("Threshold")
         self._threshold_value = QLabel("", self)
-        self._threshold_value.setMinimumWidth(80)
+        self._threshold_value.setMinimumWidth(scaled_to_text(80))
         self._auto_button = QPushButton("Auto", self)
         self._auto_button.setToolTip("Reset the threshold to the Otsu level of the photo.")
         self._auto_button.clicked.connect(self._use_auto_threshold)
@@ -192,6 +303,7 @@ class SamplePhotoDialog(QDialog):
 
         defaults = seed or DemagnetizingSample(shape="image_plate")
         self._width = demag_length_input(defaults.plate_size[0], step=0.1, parent=self)
+        self._width.setAccessibleName("Width (along a)")
         self._height = demag_length_input(defaults.plate_size[1], step=0.1, parent=self)
         self._height.setAccessibleName("Height (along b)")
         self._match_button = QPushButton("Match photo", self)
@@ -200,6 +312,18 @@ class SamplePhotoDialog(QDialog):
         )
         self._match_button.clicked.connect(self._match_photo_aspect)
         self._thickness = demag_length_input(defaults.plate_thickness, step=0.1, parent=self)
+        self._thickness.setAccessibleName("Thickness (along c)")
+
+        self._relative_hint = QLabel("Relative lengths; only ratios affect N.", self)
+        self._relative_hint.setWordWrap(True)
+        style_hint_text(self._relative_hint)
+
+        self._image = QLabel(self)
+        self._image.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._image.setMinimumSize(*_PREVIEW_SIZE)
+        self._image.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        self._image.setText("Choose a photo of the sample on a plain background.")
+        style_hint_text(self._image)
 
         self._status = QLabel("", self)
         self._status.setWordWrap(True)
@@ -218,39 +342,69 @@ class SamplePhotoDialog(QDialog):
         subtitle.setWordWrap(True)
         style_section_subtitle(subtitle)
 
-        path_row = QHBoxLayout()
-        path_row.addWidget(self._path, 1)
-        path_row.addWidget(self._choose_button)
-        threshold_row = QHBoxLayout()
-        threshold_row.addWidget(self._threshold_slider, 1)
-        threshold_row.addWidget(self._threshold_value)
-        threshold_row.addWidget(self._auto_button)
+        threshold_cell = QHBoxLayout()
+        threshold_cell.setContentsMargins(0, 0, 0, 0)
+        threshold_cell.setSpacing(form_spacing())
+        threshold_cell.addWidget(self._threshold_slider, 1)
+        threshold_cell.addWidget(self._threshold_value)
+
         switches = QHBoxLayout()
+        switches.setContentsMargins(0, 0, 0, 0)
+        switches.setSpacing(form_spacing())
         switches.addWidget(self._invert)
         switches.addWidget(self._fill_holes)
         switches.addStretch(1)
-        height_row = QHBoxLayout()
-        height_row.addWidget(self._height, 1)
-        height_row.addWidget(self._match_button)
 
-        segment_form = QFormLayout()
-        segment_form.addRow("Photo", path_row)
-        segment_form.addRow("Threshold", threshold_row)
-        segment_form.addRow("", switches)
-        size_form = QFormLayout()
-        size_form.addRow("Width (along a)", self._width)
-        size_form.addRow("Height (along b)", height_row)
-        size_form.addRow("Thickness (along c)", self._thickness)
+        controls_grid = QGridLayout()
+        controls_grid.setContentsMargins(0, 0, 0, 0)
+        controls_grid.setSpacing(form_spacing())
+        controls_grid.setColumnStretch(1, 1)
+
+        photo_label = QLabel("Photo", self)
+        photo_label.setBuddy(self._path)
+        controls_grid.addWidget(photo_label, 0, 0)
+        controls_grid.addWidget(self._path, 0, 1)
+        controls_grid.addWidget(self._choose_button, 0, 2)
+
+        threshold_label = QLabel("Threshold", self)
+        threshold_label.setBuddy(self._threshold_slider)
+        controls_grid.addWidget(threshold_label, 1, 0)
+        controls_grid.addLayout(threshold_cell, 1, 1)
+        controls_grid.addWidget(self._auto_button, 1, 2)
+
+        controls_grid.addLayout(switches, 2, 1, 1, 2)
+
+        width_label = QLabel("Width (along a)", self)
+        width_label.setBuddy(self._width)
+        controls_grid.addWidget(width_label, 3, 0)
+        controls_grid.addWidget(self._width, 3, 1)
+
+        height_label = QLabel("Height (along b)", self)
+        height_label.setBuddy(self._height)
+        controls_grid.addWidget(height_label, 4, 0)
+        controls_grid.addWidget(self._height, 4, 1)
+        controls_grid.addWidget(self._match_button, 4, 2)
+
+        thickness_label = QLabel("Thickness (along c)", self)
+        thickness_label.setBuddy(self._thickness)
+        controls_grid.addWidget(thickness_label, 5, 0)
+        controls_grid.addWidget(self._thickness, 5, 1)
+
+        controls_grid.addWidget(self._relative_hint, 6, 1, 1, 2)
 
         left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(form_spacing())
         left.addWidget(title)
         left.addWidget(subtitle)
-        left.addLayout(segment_form)
-        left.addLayout(size_form)
+        left.addLayout(controls_grid)
         left.addWidget(self._status)
         left.addWidget(self._box_status)
         left.addStretch(1)
+
         body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(SPACING.md)
         body.addLayout(left, 0)
         body.addWidget(self._image, 1)
 
@@ -261,8 +415,11 @@ class SamplePhotoDialog(QDialog):
         self._use_button.setText("Use outline")
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
+
         layout = QVBoxLayout(self)
-        layout.addLayout(body)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(form_spacing())
+        layout.addLayout(body, 1)
         layout.addWidget(buttons)
 
         for spinbox in (self._width, self._height, self._thickness):
@@ -276,11 +433,38 @@ class SamplePhotoDialog(QDialog):
         else:
             self._show_saved_outline(photo.path)
 
+    @staticmethod
+    def _style_signature_for_current_palette() -> tuple[str, ...]:
+        palette = current_palette()
+        return (
+            palette.bg_surface,
+            palette.border,
+            palette.accent,
+            palette.success,
+            palette.text_primary,
+        )
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if event.type() not in {
+            QEvent.Type.StyleChange,
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        }:
+            return
+        signature = self._style_signature_for_current_palette()
+        if signature == self._style_signature:
+            return
+        self._style_signature = signature
+        if self._last_render is not None:
+            self._render(*self._last_render)
+
     def done(self, result: int) -> None:
         """Close the dialog; an outline still waiting for the drag to pause is not drawn."""
 
         self._render_timer.stop()
         self._pending_render = None
+        self._last_render = None
         super().done(result)
 
     def selected_sample(self) -> DemagnetizingSample:
@@ -408,9 +592,13 @@ class SamplePhotoDialog(QDialog):
         self._check_box()
 
     def _check_box(self, *_args: object) -> None:
-        """Report a plate that cannot be calculated or is coarse; ``Use Outline`` needs one that can."""
+        """Report a plate that cannot be calculated or is coarse; ``Use outline`` needs one that can."""
 
-        if self._outline_mask is None:
+        has_outline = self._outline_mask is not None
+        for spinbox in (self._width, self._height, self._thickness):
+            spinbox.setEnabled(has_outline)
+        self._match_button.setEnabled(self._segmentation is not None)
+        if not has_outline:
             self._box_status.setText("")
             self._use_button.setEnabled(False)
             return
@@ -448,15 +636,16 @@ class SamplePhotoDialog(QDialog):
             self._render(grey, mask)
 
     def _render(self, grey: np.ndarray, mask: np.ndarray | None) -> None:
+        self._last_render = (grey, mask)
         pixmap = QPixmap.fromImage(_grey_qimage(grey).convertToFormat(QImage.Format.Format_RGB32))
         if mask is not None:
             painter = QPainter(pixmap)
             painter.drawImage(0, 0, _overlay_qimage(mask, QColor(current_palette().accent)))
             painter.end()
-        self._image.setPixmap(
-            pixmap.scaled(
-                *_PREVIEW_SIZE,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+        scaled = pixmap.scaled(
+            *_PREVIEW_SIZE,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
         )
+        _draw_axis_indicators(scaled)
+        self._image.setPixmap(scaled)

@@ -580,8 +580,9 @@ defined by two of these modules, and a pinned count may only fall.
        (``mufinder.app.magnetic_field_configure_dialog``); the non-modal row
        results window (``mufinder.app.magnetic_field_results_dialog``); the
        field-distribution plot (``mufinder.app.magnetic_field_distribution_dialog``);
-       the demagnetizing-sample dialog (``mufinder.app.demagnetizing_dialogs``,
-       beside ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
+       the 3D sample preview canvas and shared demagnetizing-sample helpers
+       (``mufinder.app.demagnetizing_dialogs``, beside
+       ``mufinder.app.sample_photo_dialog``); and the dipolar-tensor and
        nuclear-width dialogs (``mufinder.app.magnetic_analysis_dialogs``). The
        standalone project-asset dialogs for Magnetic Fields live in
        ``mufinder.app.magnetic_structure_manager_dialog``
