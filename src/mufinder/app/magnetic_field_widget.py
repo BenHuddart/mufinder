@@ -477,7 +477,7 @@ class MagneticFieldWidget(QWidget):
                 index for index, row in enumerate(self._rows) if row.row_id in previously_selected
             ]
             if matching:
-                select_and_reveal_table_rows(self._table, matching)
+                select_and_reveal_table_rows(self._table, matching, reveal_tab=False)
 
         self._refresh_action_states()
 

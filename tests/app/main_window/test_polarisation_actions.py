@@ -180,6 +180,7 @@ def test_simulate_polarisation_handoff_runs_switches_tab_opens_dialog_and_persis
             assert reopened._magnetic_field_view.polarisation_tab.row_count() == 1
         finally:
             reopened.close()
+        assert reopened._polarisation_controller._shutting_down is True
 
         # Host switch closes open non-modal PolarisationResultsDialog windows.
         other_host = host_structure(label="Second host")

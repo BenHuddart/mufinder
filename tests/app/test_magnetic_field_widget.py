@@ -509,3 +509,51 @@ def test_closed_combo_direct_keyboard_activation_snapshots_selection_and_restore
         assert assigned == [([r1.row_id, r2.row_id], struct_b[0])]
     finally:
         widget.close()
+
+
+def test_background_set_state_refreshes_preserve_active_tab(qapp) -> None:
+    from mufinder.app.polarisation_tab_widget import PolarisationRowDisplay
+
+    r1 = _row("Site 1", status="completed", field_text="0.1000", has_result=True)
+    sim = PolarisationRowDisplay(
+        simulation_id="s1",
+        title="ZF powder",
+        sources_text="Site 1",
+        sources_tooltip="Site 1",
+        experiment_text="ZF · polycrystal",
+        experiment_tooltip="ZF · polycrystal",
+        relaxation_text="Static",
+        relaxation_tooltip="Static",
+        status_text="Current",
+        status_key="completed",
+        status_tooltip="Up to date.",
+        row_tooltip="ZF powder",
+    )
+    widget = MagneticFieldWidget()
+    widget.show()
+    QApplication.processEvents()
+    try:
+        widget.set_state(rows=[r1], magnetic_structures=[], samples=[], has_host=True)
+        widget.polarisation_tab.set_state(rows=[sim], has_completed_fields=True, has_host=True)
+        widget.select_rows_for_keys([str(r1.row_id)])
+        widget.polarisation_tab.select_simulations(["s1"], reveal_tab=False)
+
+        # Stay on Local fields when PolarisationTabWidget.set_state() refreshes a selected row.
+        widget.show_local_fields_tab()
+        assert widget.active_tab_key() == "local_fields"
+        widget.polarisation_tab.set_state(rows=[sim], has_completed_fields=True, has_host=True)
+        assert widget.active_tab_key() == "local_fields"
+        assert widget.polarisation_tab.selected_simulation_ids() == ("s1",)
+
+        # Stay on Polarisation when MagneticFieldWidget.set_state() refreshes a selected row.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
+        widget.set_state(rows=[r1], magnetic_structures=[], samples=[], has_host=True)
+        assert widget.active_tab_key() == "polarisation"
+        assert widget.selected_row_ids() == (r1.row_id,)
+
+        # Explicit navigation still switches back to Local fields.
+        widget.select_rows_for_keys([str(r1.row_id)])
+        assert widget.active_tab_key() == "local_fields"
+    finally:
+        widget.close()

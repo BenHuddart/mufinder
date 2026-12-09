@@ -16,7 +16,7 @@ Owns all Polarisation orchestration off ``MainWindow``:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import threading
@@ -47,7 +47,10 @@ from mufinder.domain.routes import LEGACY_POLARISATION_ROUTE, MAGNETIC_FIELDS_PO
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.polarisation import PolarisationCancelledError, PolarisationError
-from mufinder.services.magnetic_field_results import UNRELAXED_RESULTS_NOTE
+from mufinder.services.magnetic_field_results import (
+    UNRELAXED_RESULTS_NOTE,
+    canonical_magnetic_field_owner,
+)
 from mufinder.services.polarisation_simulations import (
     PolarisationSimulationRecord,
     SimulationSource,
@@ -58,6 +61,7 @@ from mufinder.services.polarisation_simulations import (
     format_relaxation_summary,
     older_fields_note,
     older_method_sources,
+    out_of_date_sources,
     polarisation_export_table,
     polarisation_simulation,
     polarisation_simulation_summaries,
@@ -165,6 +169,8 @@ class PolarisationController(QObject):
         self._results_dialogs: dict[str, PolarisationResultsDialog] = {}
         self._last_document: ProjectDocument | None = None
         self._last_host_id: UUID | None = None
+        self._shutting_down = False
+        self._active_stop_event: threading.Event | None = None
 
         self._view.new_simulation_requested.connect(lambda: self.open_new_simulation())
         self._view.configure_requested.connect(self.open_configure_simulation)
@@ -208,6 +214,18 @@ class PolarisationController(QObject):
 
         self.close_results_dialogs(None)
 
+    def _is_shutting_down(self) -> bool:
+        return self._shutting_down or bool(self._deps.shutting_down())
+
+    def shutdown(self) -> None:
+        """Cancel any active simulation, suppress post-close persistence, and close all dialogs."""
+
+        self._shutting_down = True
+        stop_event = self._active_stop_event
+        if stop_event is not None:
+            stop_event.set()
+        self.close_all_dialogs()
+
     def refresh_view(self) -> None:
         """Project ``document``'s active-host simulations onto the tab and refresh open plots."""
 
@@ -226,9 +244,16 @@ class PolarisationController(QObject):
             self._last_host_id = host_id
 
         host = active_host_structure(document)
-        has_completed_fields = bool(field_sources(document))
+        available_sources = field_sources(document)
+        has_completed_fields = bool(available_sources)
+        ready_owners = {
+            canonical_magnetic_field_owner(document, src.owner) for src in available_sources
+        }
         summaries = polarisation_simulation_summaries(document)
-        display_rows = [self._build_row_display(document, summary) for summary in summaries]
+        display_rows = [
+            self._build_row_display(document, summary, ready_owners=ready_owners)
+            for summary in summaries
+        ]
         self._view.set_state(
             rows=display_rows,
             has_completed_fields=has_completed_fields,
@@ -246,18 +271,34 @@ class PolarisationController(QObject):
         self,
         document: ProjectDocument,
         summary: SimulationSummary,
+        *,
+        ready_owners: Collection[str] | None = None,
     ) -> PolarisationRowDisplay:
         sources_inline, sources_full = _format_sources_cells(summary.sources)
         experiment_text = format_experiment_summary(summary.settings)
         relaxation_text = format_relaxation_summary(summary.settings)
         stale = stale_sources(document, summary)
         removed = removed_sources(document, summary)
+        out_of_date = out_of_date_sources(document, summary, ready_owners=ready_owners)
         older = older_method_sources(summary, document)
         warnings = _stored_warnings(document, summary)
 
+        recalculate_blocked_tooltip = ""
         if removed:
+            removed_names = ", ".join(source.title.strip() or source.owner for source in removed)
             status_text = "Stale (missing source)"
             status_key = "failed"
+            recalculate_blocked_tooltip = (
+                f"Cannot recalculate because the field results of {removed_names} were removed."
+            )
+        elif out_of_date:
+            edited_names = ", ".join(source.title.strip() or source.owner for source in out_of_date)
+            status_text = "Stale"
+            status_key = "stopped"
+            recalculate_blocked_tooltip = (
+                f"Cannot recalculate because the local-field inputs of {edited_names} were edited. "
+                "Recalculate them on Local fields first."
+            )
         elif stale:
             status_text = "Stale"
             status_key = "stopped"
@@ -272,8 +313,8 @@ class PolarisationController(QObject):
             status_text += " ⚠"
 
         status_notes: list[str] = []
-        if stale or removed:
-            status_notes.append(stale_fields_note(stale, removed))
+        if stale or removed or out_of_date:
+            status_notes.append(stale_fields_note(stale, removed, out_of_date=out_of_date))
         if older:
             status_notes.append(older_fields_note(older, stale, removed))
         if summary.estimate:
@@ -303,9 +344,10 @@ class PolarisationController(QObject):
             status_key=status_key,
             status_tooltip="\n".join(status_notes) if status_notes else "Up to date.",
             row_tooltip=row_tooltip,
-            can_recalculate=not removed,
-            stale=bool(stale or removed),
+            can_recalculate=not removed and not out_of_date,
+            stale=bool(stale or removed or out_of_date),
             has_warnings=bool(warnings or summary.estimate or older),
+            recalculate_blocked_tooltip=recalculate_blocked_tooltip,
         )
 
     # --- Simulation creation & configuration --------------------------------
@@ -344,11 +386,12 @@ class PolarisationController(QObject):
             return None
 
         cancel_event = threading.Event()
+        self._active_stop_event = cancel_event
         try:
             return run_blocking_call(
                 parent,
                 lambda: run_prepared_polarisation_simulation(
-                    request, should_stop=cancel_event.is_set
+                    request, should_stop=lambda: cancel_event.is_set() or self._is_shutting_down()
                 ),
                 title="Simulating polarisation",
                 description=description or f"Simulating '{request.title}'…",
@@ -357,11 +400,16 @@ class PolarisationController(QObject):
                 confirm_cancel=self._confirm_cancel_simulation,
             )
         except (BlockingCallCancelled, PolarisationCancelledError):
-            self._deps.show_status("Cancelled polarisation simulation.")
+            if not self._is_shutting_down():
+                self._deps.show_status("Cancelled polarisation simulation.")
             return None
         except (PolarisationError, ValueError) as exc:
-            QMessageBox.warning(parent, "Polarisation simulation failed", str(exc))
+            if not self._is_shutting_down():
+                QMessageBox.warning(parent, "Polarisation simulation failed", str(exc))
             return None
+        finally:
+            if self._active_stop_event is cancel_event:
+                self._active_stop_event = None
 
     def open_new_simulation(self, selected_source_ids: Sequence[str] | None = None) -> None:
         """Open :class:`PolarisationConfigureDialog` in create mode and run on acceptance."""
@@ -375,7 +423,7 @@ class PolarisationController(QObject):
 
     def _open_new_simulation_impl(self, selected_source_ids: Sequence[str] | None) -> None:
         document = self._deps.document()
-        if document is None or self._deps.shutting_down():
+        if document is None or self._is_shutting_down():
             return
         available = field_sources(document)
         if not available:
@@ -400,6 +448,9 @@ class PolarisationController(QObject):
         finally:
             dialog.deleteLater()
 
+        if self._is_shutting_down() or self._deps.document() is not document:
+            return
+
         record = self._run_simulation(
             document,
             title=title,
@@ -407,7 +458,7 @@ class PolarisationController(QObject):
             sources=sim_sources,
             simulation_id=None,
         )
-        if record is None or self._deps.document() is not document or self._deps.shutting_down():
+        if record is None or self._is_shutting_down() or self._deps.document() is not document:
             return
 
         store_polarisation_simulation(document, record)
@@ -437,7 +488,7 @@ class PolarisationController(QObject):
 
     def _open_configure_simulation_impl(self, simulation_id: str) -> None:
         document = self._deps.document()
-        if document is None or not simulation_id or self._deps.shutting_down():
+        if document is None or not simulation_id or self._is_shutting_down():
             return
         summary = next(
             (
@@ -469,6 +520,9 @@ class PolarisationController(QObject):
         finally:
             dialog.deleteLater()
 
+        if self._is_shutting_down() or self._deps.document() is not document:
+            return
+
         target_id = simulation_id if mode == "update" else None
         record = self._run_simulation(
             document,
@@ -477,14 +531,14 @@ class PolarisationController(QObject):
             sources=sim_sources,
             simulation_id=target_id,
         )
-        if record is None or self._deps.document() is not document or self._deps.shutting_down():
+        if record is None or self._is_shutting_down() or self._deps.document() is not document:
             return
 
         store_polarisation_simulation(document, record)
         self.refresh_view()
         self._deps.refresh_navigator()
         self._deps.refresh_journal()
-        self._view.select_simulations([record.simulation_id])
+        self._view.select_simulations([record.simulation_id], reveal_tab=(mode == "save_as_new"))
         saved = self._deps.persist_document(
             failure_message="Polarisation simulation was updated, but autosave failed."
         )
@@ -510,7 +564,7 @@ class PolarisationController(QObject):
 
     def _duplicate_simulation_impl(self, simulation_id: str) -> None:
         document = self._deps.document()
-        if document is None or not simulation_id or self._deps.shutting_down():
+        if document is None or not simulation_id or self._is_shutting_down():
             return
         record = polarisation_simulation(document, simulation_id)
         if record is None:
@@ -554,7 +608,7 @@ class PolarisationController(QObject):
 
     def _rename_simulation_impl(self, simulation_id: str, new_title: str) -> None:
         document = self._deps.document()
-        if document is None or not simulation_id or self._deps.shutting_down():
+        if document is None or not simulation_id or self._is_shutting_down():
             return
         summary = next(
             (
@@ -590,7 +644,7 @@ class PolarisationController(QObject):
 
     def _recalculate_simulations_impl(self, simulation_ids: object) -> None:
         document = self._deps.document()
-        if document is None or self._deps.shutting_down():
+        if document is None or self._is_shutting_down():
             return
         ids = _normalize_simulation_ids(simulation_ids)
         if not ids:
@@ -603,23 +657,43 @@ class PolarisationController(QObject):
         if not targets:
             return
 
+        ready_owners = {
+            canonical_magnetic_field_owner(document, src.owner) for src in field_sources(document)
+        }
         skipped_removed: list[SimulationSummary] = []
+        skipped_out_of_date: list[SimulationSummary] = []
         candidates: list[SimulationSummary] = []
         for summary in targets:
             if removed_sources(document, summary):
                 skipped_removed.append(summary)
+            elif out_of_date_sources(document, summary, ready_owners=ready_owners):
+                skipped_out_of_date.append(summary)
             else:
                 candidates.append(summary)
 
         if not candidates:
-            self._deps.show_status(
-                f"Skipped {plural(len(skipped_removed), 'simulation')} with removed field sources."
-            )
+            skip_parts: list[str] = []
+            if skipped_removed:
+                skip_parts.append(
+                    f"skipped {plural(len(skipped_removed), 'simulation')} with removed field sources"
+                )
+            if skipped_out_of_date:
+                skip_parts.append(
+                    f"skipped {plural(len(skipped_out_of_date), 'simulation')} whose local-field "
+                    "rows need recalculation on Local fields first"
+                )
+            if skip_parts:
+                message = "; ".join(skip_parts)
+                self._deps.show_status(message[0].upper() + message[1:] + ".")
             return
 
-        prepared: list[tuple[SimulationSummary, object]] = []
         failed_messages: list[str] = []
-        for summary in candidates:
+        succeeded = 0
+        cancelled = False
+        total = len(candidates)
+        for index, summary in enumerate(candidates, start=1):
+            if self._is_shutting_down() or self._deps.document() is not document:
+                return
             try:
                 request = prepare_polarisation_simulation(
                     document,
@@ -630,16 +704,12 @@ class PolarisationController(QObject):
                 )
             except (PolarisationError, ValueError) as exc:
                 failed_messages.append(f"{summary.title}: {exc}")
-            else:
-                prepared.append((summary, request))
+                continue
 
-        succeeded = 0
-        cancelled = False
-        total = len(prepared)
-        for index, (summary, request) in enumerate(prepared, start=1):
-            if self._deps.shutting_down() or self._deps.document() is not document:
-                break
+            if self._is_shutting_down() or self._deps.document() is not document:
+                return
             cancel_event = threading.Event()
+            self._active_stop_event = cancel_event
             description = (
                 f"Recalculating '{summary.title}' ({index} of {total})…"
                 if total > 1
@@ -649,8 +719,8 @@ class PolarisationController(QObject):
                 record = run_blocking_call(
                     self._deps.dialog_parent(),
                     lambda req=request, ev=cancel_event: run_prepared_polarisation_simulation(
-                        req,  # type: ignore[arg-type]
-                        should_stop=ev.is_set,
+                        req,
+                        should_stop=lambda: ev.is_set() or self._is_shutting_down(),
                     ),
                     title="Recalculating polarisation",
                     description=description,
@@ -664,14 +734,17 @@ class PolarisationController(QObject):
             except (PolarisationError, ValueError) as exc:
                 failed_messages.append(f"{summary.title}: {exc}")
                 continue
+            finally:
+                if self._active_stop_event is cancel_event:
+                    self._active_stop_event = None
 
-            if self._deps.document() is not document:
-                break
+            if self._is_shutting_down() or self._deps.document() is not document:
+                return
             store_polarisation_simulation(document, record)
             succeeded += 1
             self.refresh_view()
 
-        if self._deps.document() is not document:
+        if self._is_shutting_down() or self._deps.document() is not document:
             return
         self.refresh_view()
         self._deps.refresh_navigator()
@@ -698,6 +771,11 @@ class PolarisationController(QObject):
             parts.append(
                 f"skipped {plural(len(skipped_removed), 'simulation')} with removed field sources"
             )
+        if skipped_out_of_date:
+            parts.append(
+                f"skipped {plural(len(skipped_out_of_date), 'simulation')} with out-of-date "
+                "local-field rows"
+            )
         if failed_messages:
             parts.append(f"{plural(len(failed_messages), 'simulation')} failed")
         if cancelled:
@@ -721,7 +799,7 @@ class PolarisationController(QObject):
 
     def _delete_simulations_impl(self, simulation_ids: object, already_confirmed: bool) -> None:
         document = self._deps.document()
-        if document is None or self._deps.shutting_down():
+        if document is None or self._is_shutting_down():
             return
         requested = _normalize_simulation_ids(simulation_ids)
         summaries_by_id = {
@@ -780,7 +858,7 @@ class PolarisationController(QObject):
 
     def _export_simulation_impl(self, simulation_id: str) -> None:
         document = self._deps.document()
-        if document is None or not simulation_id or self._deps.shutting_down():
+        if document is None or not simulation_id or self._is_shutting_down():
             return
         record = polarisation_simulation(document, simulation_id)
         if record is None:
@@ -823,7 +901,7 @@ class PolarisationController(QObject):
 
     def _open_results_dialog_impl(self, simulation_id: str) -> PolarisationResultsDialog | None:
         document = self._deps.document()
-        if document is None or not simulation_id or self._deps.shutting_down():
+        if document is None or not simulation_id or self._is_shutting_down():
             return None
         existing = self._results_dialogs.get(simulation_id)
         if existing is not None and shiboken6.isValid(existing):

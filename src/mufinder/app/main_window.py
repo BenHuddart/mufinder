@@ -1011,6 +1011,8 @@ class MainWindow(QMainWindow):
             # before the autosave coalescing these were already on disk.
             self._flush_dashboard()
         self._shutting_down = True
+        if (polarisation := getattr(self, "_polarisation_controller", None)) is not None:
+            polarisation.shutdown()
         self._close_workflow_dialogs()
         relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
         if relaxation_analysis_view is not None:

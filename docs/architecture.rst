@@ -1725,8 +1725,10 @@ defined by two of these modules, and a pinned count may only fall.
        it), host-scoped ``muon_polarisation`` records
        (``store_polarisation_simulation``, ``polarisation_simulations``,
        ``polarisation_simulation_summaries``, ``rename_polarisation_simulation``,
-       ``remove_polarisation_simulation``), staleness checks
-       (``stale_sources``), shared weighted-source expansion and grain-isotropy
+       ``remove_polarisation_simulation``), staleness and source-readiness
+       checks (``stale_sources``, ``removed_sources``,
+       ``out_of_date_sources``), shared weighted-source expansion and
+       grain-isotropy
        helpers (``flatten_weighted_field_results``,
        ``sources_grain_isotropy_warning``), and UI-free presentation/export
        helpers (``default_simulation_title``, ``duplicate_simulation_title``,

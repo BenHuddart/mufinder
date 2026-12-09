@@ -103,6 +103,7 @@ class PolarisationRowDisplay:
     can_recalculate: bool = True
     stale: bool = False
     has_warnings: bool = False
+    recalculate_blocked_tooltip: str = ""
 
 
 class PolarisationTabWidget(QWidget):
@@ -371,7 +372,7 @@ class PolarisationTabWidget(QWidget):
                 if row.simulation_id in previously_selected
             ]
             if matching:
-                select_and_reveal_table_rows(self._table, matching)
+                select_and_reveal_table_rows(self._table, matching, reveal_tab=False)
 
         self._refresh_action_states()
 
@@ -394,7 +395,7 @@ class PolarisationTabWidget(QWidget):
                 ids.append(sim_id)
         return tuple(ids)
 
-    def select_simulations(self, simulation_ids: Sequence[str]) -> bool:
+    def select_simulations(self, simulation_ids: Sequence[str], *, reveal_tab: bool = True) -> bool:
         """Select every row whose ``simulation_id`` is in ``simulation_ids``."""
 
         wanted = {str(sim_id) for sim_id in simulation_ids if sim_id}
@@ -403,7 +404,7 @@ class PolarisationTabWidget(QWidget):
         matching = [index for index, row in enumerate(self._rows) if row.simulation_id in wanted]
         if not matching:
             return False
-        return select_and_reveal_table_rows(self._table, matching)
+        return select_and_reveal_table_rows(self._table, matching, reveal_tab=reveal_tab)
 
     def revert_row_label(self, simulation_id: str, original_title: str) -> None:
         """Put ``original_title`` back into ``simulation_id``'s label cell and restore focus."""
@@ -606,7 +607,8 @@ class PolarisationTabWidget(QWidget):
             ids = _as_ids(keys)
             if not ids or _recalculable(ids):
                 return ""
-            return "Cannot recalculate because the field results used by the selected simulations were removed."
+            rows = [self._rows_by_id[sid] for sid in ids if sid in self._rows_by_id]
+            return self._recalculate_blocked_tooltip(rows)
 
         def _open_selected_plots(keys: Sequence[object]) -> None:
             for sid in _as_ids(keys):
@@ -657,6 +659,20 @@ class PolarisationTabWidget(QWidget):
         )
 
     # --- Action bar state ---------------------------------------------------
+
+    @staticmethod
+    def _recalculate_blocked_tooltip(rows: Sequence[PolarisationRowDisplay]) -> str:
+        reasons: list[str] = []
+        for row in rows:
+            reason = row.recalculate_blocked_tooltip.strip()
+            if reason and reason not in reasons:
+                reasons.append(reason)
+        if reasons:
+            return "\n".join(reasons)
+        return (
+            "Cannot recalculate because the field results used by the selected simulations "
+            "are unavailable."
+        )
 
     def _row_index_for_id(self, simulation_id: str) -> int | None:
         for index, row in enumerate(self._rows):
@@ -713,9 +729,7 @@ class PolarisationTabWidget(QWidget):
                 f"Recalculate {plural(len(recalculable), 'selected simulation')} with the current field results."
             )
         elif selected_rows:
-            self._recalculate_button.setToolTip(
-                "Cannot recalculate because the field results used by the selected simulations were removed."
-            )
+            self._recalculate_button.setToolTip(self._recalculate_blocked_tooltip(selected_rows))
         else:
             self._recalculate_button.setToolTip("Select one or more simulations to recalculate.")
 

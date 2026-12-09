@@ -21,6 +21,7 @@ from mufinder.services.magnetic_field_rows import (
     magnetic_field_row_owner,
     remove_rows,
     store_row_field_result,
+    update_row,
 )
 from mufinder.services.magnetic_structures import create_magnetic_structure
 from mufinder.services.polarisation_simulations import (
@@ -414,6 +415,176 @@ def test_host_switch_and_project_close_auto_close_open_results_dialogs(
         ctrl.refresh_view()
         assert ctrl.open_results_dialogs() == {}
         assert view.row_count() == 0
+    finally:
+        ctrl.close_all_dialogs()
+        view.close()
+
+
+def test_shutdown_during_batch_recalculation_cancels_and_prevents_store_or_autosave(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _svc, doc, _host, row_1, row_2, view, ctrl, events, statuses, _ref = _setup(tmp_path)
+    sim_1 = _seed_simulation(doc, row_1, title="Sim one")
+    sim_2 = _seed_simulation(doc, row_2, title="Sim two")
+    ctrl.refresh_view()
+    ctrl.open_results_dialog(sim_1.simulation_id)
+    assert list(ctrl.open_results_dialogs()) == [sim_1.simulation_id]
+
+    prepared_ids: list[str | None] = []
+    real_prepare = controller_module.prepare_polarisation_simulation
+
+    def _spy_prepare(*args, **kwargs):
+        prepared_ids.append(kwargs.get("simulation_id"))
+        return real_prepare(*args, **kwargs)
+
+    stored_calls: list[str] = []
+    real_store = controller_module.store_polarisation_simulation
+
+    def _spy_store(document, record):
+        stored_calls.append(record.simulation_id)
+        return real_store(document, record)
+
+    stop_event_seen: list[bool] = []
+
+    def _shutdown_mid_worker(parent, fn, *, cancel_event=None, **_kwargs):
+        # Worker finishes with a result right as MainWindow.closeEvent calls shutdown().
+        result = fn()
+        ctrl.shutdown()
+        assert cancel_event is not None
+        stop_event_seen.append(cancel_event.is_set())
+        return result
+
+    monkeypatch.setattr(controller_module, "prepare_polarisation_simulation", _spy_prepare)
+    monkeypatch.setattr(controller_module, "store_polarisation_simulation", _spy_store)
+    monkeypatch.setattr(controller_module, "run_blocking_call", _shutdown_mid_worker)
+
+    events.clear()
+    statuses.clear()
+    try:
+        ctrl.recalculate_simulations([sim_1.simulation_id, sim_2.simulation_id])
+        QApplication.processEvents()
+
+        # Shutdown signalled cancellation, closed open dialogs, and prevented any store/autosave/item-2 prep.
+        assert stop_event_seen == [True]
+        assert ctrl.open_results_dialogs() == {}
+        assert prepared_ids == [sim_1.simulation_id]
+        assert stored_calls == []
+        assert "persist" not in events
+        assert statuses == []
+    finally:
+        ctrl.close_all_dialogs()
+        view.close()
+
+
+def test_edited_source_row_marks_simulation_stale_and_disables_recalculate_until_recalculated(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+    from mufinder.app.theme import status_color
+    from tests.support.qt import find_control
+
+    _svc, doc, _host, row_1, _row_2, view, ctrl, _events, statuses, _ref = _setup(tmp_path)
+    sim = _seed_simulation(doc, row_1, title="Editable source sim")
+    ctrl.refresh_view()
+    recalc_btn = find_control(view, "Recalculate", QPushButton)
+    dlg = ctrl.open_results_dialog(sim.simulation_id)
+    assert dlg is not None
+
+    try:
+        view.select_simulations([sim.simulation_id])
+        assert view.table.item(0, 4).text() == "Current"
+        assert recalc_btn.isEnabled()
+        assert dlg._recalculate_button.isEnabled()
+        assert dlg._stale_banner.isHidden()
+
+        # Editing the source row's inputs leaves the older field result on disk,
+        # yet marks the simulation stale and blocks recalculation until local fields run again.
+        update_row(doc, row_1.id, include_equivalent_sites=not row_1.include_equivalent_sites)
+        ctrl.refresh_view()
+        QApplication.processEvents()
+
+        status_item = view.table.item(0, 4)
+        assert status_item.text() == "Stale"
+        assert status_item.foreground().color() == status_color("stopped")
+        assert "edited" in status_item.toolTip().lower()
+        assert "local fields" in status_item.toolTip().lower()
+
+        assert not recalc_btn.isEnabled()
+        assert "local fields" in recalc_btn.toolTip().lower()
+        menu_recalc = next(a for a in view._row_menu_actions() if a.text == "Recalculate")
+        assert not menu_recalc.is_enabled((sim.simulation_id,))
+        assert "local fields" in menu_recalc.tooltip_for((sim.simulation_id,)).lower()
+
+        assert not dlg._stale_banner.isHidden()
+        assert "edited" in dlg._stale_banner.text().lower()
+        assert not dlg._recalculate_button.isEnabled()
+        assert "local fields" in dlg._recalculate_button.toolTip().lower()
+
+        # Direct batch invocation skips out-of-date simulations without calling prepare().
+        prep_calls: list[str] = []
+        monkeypatch.setattr(
+            controller_module,
+            "prepare_polarisation_simulation",
+            lambda *a, **kw: prep_calls.append(str(kw.get("simulation_id"))),
+        )
+        statuses.clear()
+        ctrl.recalculate_simulations([sim.simulation_id])
+        assert prep_calls == []
+        assert statuses and "local fields" in statuses[-1].lower()
+        monkeypatch.undo()
+
+        # Recalculating the local-field row restores recalculation readiness.
+        store_row_field_result(
+            doc,
+            row_1.id,
+            kind="commensurate",
+            results=[
+                field_result((0.0, 0.0, 0.14), label="site A", position=(0.5, 0.0, 0.0)).to_json()
+            ],
+        )
+        ctrl.refresh_view()
+        QApplication.processEvents()
+
+        assert view.table.item(0, 4).text() == "Stale"
+        assert recalc_btn.isEnabled()
+        assert dlg._recalculate_button.isEnabled()
+
+        ctrl.recalculate_simulations([sim.simulation_id])
+        QApplication.processEvents()
+        assert view.table.item(0, 4).text() == "Current"
+        assert dlg._stale_banner.isHidden()
+    finally:
+        ctrl.close_all_dialogs()
+        view.close()
+
+
+def test_batch_recalculation_prepares_one_simulation_at_a_time_and_stops_on_cancel(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _svc, doc, _host, row_1, row_2, view, ctrl, _events, statuses, _ref = _setup(tmp_path)
+    sim_1 = _seed_simulation(doc, row_1, title="First sim")
+    sim_2 = _seed_simulation(doc, row_2, title="Second sim")
+    ctrl.refresh_view()
+
+    prepared_ids: list[str | None] = []
+    real_prepare = controller_module.prepare_polarisation_simulation
+
+    def _spy_prepare(*args, **kwargs):
+        prepared_ids.append(kwargs.get("simulation_id"))
+        return real_prepare(*args, **kwargs)
+
+    def _cancel_first(*_args, **_kwargs):
+        raise BlockingCallCancelled()
+
+    monkeypatch.setattr(controller_module, "prepare_polarisation_simulation", _spy_prepare)
+    monkeypatch.setattr(controller_module, "run_blocking_call", _cancel_first)
+
+    try:
+        ctrl.recalculate_simulations([sim_1.simulation_id, sim_2.simulation_id])
+        QApplication.processEvents()
+
+        assert prepared_ids == [sim_1.simulation_id]
+        assert statuses and "cancelled" in statuses[-1].lower()
     finally:
         ctrl.close_all_dialogs()
         view.close()
