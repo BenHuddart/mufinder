@@ -686,7 +686,7 @@ class MagneticTextureDialog(QDialog):
         controls_layout.setSpacing(form_spacing())
 
         component_group = QGroupBox("Texture", controls)
-        component_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        component_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         component_form = QFormLayout(component_group)
         component_form.setContentsMargins(card_margins())
         component_form.setSpacing(form_spacing())
@@ -778,7 +778,7 @@ class MagneticTextureDialog(QDialog):
         normalize_group = CornerHelpGroupBox(
             "Magnitude and pruning", self._magnitude_info_button, controls
         )
-        normalize_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        normalize_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._magnitude_form = QFormLayout(normalize_group)
         self._magnitude_form.setContentsMargins(card_margins())
         self._magnitude_form.setSpacing(form_spacing())

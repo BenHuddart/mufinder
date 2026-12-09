@@ -732,6 +732,17 @@ def test_dialog_stacks_parameter_groups_to_fit_1440_screen_at_2x_text_scale(
     assert dialog.minimumSize().width() <= available.width()
     assert dialog.frameGeometry().width() <= available.width()
     assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0
+    for mode in ("hexagonal_skyrmion", "square_skyrmion", "custom"):
+        select_combo_data(dialog._mode_combo, mode)
+        QApplication.processEvents()
+        hint = dialog._mode_hint_label
+        assert hint.height() >= hint.heightForWidth(hint.width()), mode
+        for label in dialog.findChildren(QLabel):
+            if label.isVisible() and label.wordWrap() and label.width() > 0:
+                assert label.height() >= label.heightForWidth(label.width()), (
+                    mode,
+                    label.text(),
+                )
     dialog.close()
     dialog.deleteLater()
 
