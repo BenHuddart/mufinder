@@ -364,13 +364,15 @@ and on :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation`
 - **Automatic time grid.**
   :func:`~mufinder.science.polarisation_simulation.automatic_time_points`
   computes ``f_max`` from the (expanded) electronic internal fields, applied
-  field, and (in ZF/LF with ``include_nuclear_fields=True``, which requires
-  matching ``nuclear_width_tensors``) a ``4.5 σ`` upper bound on the 3D
-  nuclear dipolar field per site, and also resolves the active relaxation or
-  strong-collision rate with at least 10 steps per ``1 / rate``, returning
-  ``min(max(needed, 2001), 65_536)``. Warnings are emitted only when the
-  65 536-point limit leaves the largest precession frequency above Nyquist or
-  the active relaxation rate under-resolved.
+  field, and (in ZF/LF with ``include_nuclear_fields=True``) a ``4.5 σ`` upper
+  bound on the 3D nuclear dipolar field per site, and resolves both active
+  relaxation/strong-collision rates and (in TF with
+  ``include_nuclear_fields=True``) the maximum secular nuclear damping width
+  ``σ_TF`` with at least 10 steps per ``1 / rate`` (requiring matching
+  ``nuclear_width_tensors`` whenever ``include_nuclear_fields=True``),
+  returning ``min(max(needed, 2001), 65_536)``. Warnings are emitted only when
+  the 65 536-point limit leaves the largest precession frequency above Nyquist
+  or the active relaxation or TF nuclear damping rate under-resolved.
 - **Adaptive powder quadrature.** For a polycrystal in an applied field, the
   Fibonacci sphere steps through ``(300, 600, 1200, 2400, 4800)`` orientations
   and stops as soon as the weighted total and every per-site trace agree within

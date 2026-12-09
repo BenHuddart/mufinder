@@ -1063,16 +1063,18 @@ def test_automatic_time_points_scales_with_field_and_warns_only_above_max_time_p
     assert "MHz" in aliased.warnings[0]
     assert str(MAX_TIME_POINTS) in aliased.warnings[0]
 
-    # 5. Missing or mismatched nuclear_width_tensors when include_nuclear_fields=True (ZF/LF)
-    #    raises PolarisationError rather than silently dropping the nuclear bound.
-    with pytest.raises(PolarisationError, match="nuclear_width_tensors"):
-        automatic_time_points(
-            [_field(ZERO)],
-            10.0,
-            geometry="zero_field",
-            include_nuclear_fields=True,
-            nuclear_width_tensors=None,
-        )
+    # 5. Missing or mismatched nuclear_width_tensors when include_nuclear_fields=True (ZF/LF/TF)
+    #    raises PolarisationError rather than silently dropping the nuclear bound or damping rate.
+    for geom in ("zero_field", "longitudinal", "transverse"):
+        with pytest.raises(PolarisationError, match="nuclear_width_tensors"):
+            automatic_time_points(
+                [_field(ZERO)],
+                10.0,
+                applied_field_T=0.01 if geom != "zero_field" else 0.0,
+                geometry=geom,
+                include_nuclear_fields=True,
+                nuclear_width_tensors=None,
+            )
     with pytest.raises(PolarisationError, match="nuclear_width_tensors"):
         automatic_time_points(
             [_field(ZERO), _field(ZERO)],
@@ -1081,18 +1083,93 @@ def test_automatic_time_points_scales_with_field_and_warns_only_above_max_time_p
             include_nuclear_fields=True,
             nuclear_width_tensors=[huge_tensor],
         )
-    # TF secular nuclear damping does not require nuclear_width_tensors for the time-grid bound.
+
+    # 6. Legacy field result carrying stored applied field accepts applied_field_T overrides cleanly.
+    legacy_applied = _field(
+        (0.0, 0.0, 0.1), applied=(0.0, 0.0, 0.1)
+    )  # internal = 0, stored = 0.1 T
+    assert automatic_time_points([legacy_applied], 10.0, applied_field_T=0.0) == DEFAULT_TIME_POINTS
+    expected_override_pts = int(np.ceil(2.5 * 2.0 * MUON_GAMMA_OVER_2PI_MHZ_T * 10.0)) + 1
+    assert (
+        automatic_time_points([legacy_applied], 10.0, applied_field_T=2.0) == expected_override_pts
+    )
+    assert (
+        automatic_time_points(
+            [legacy_applied],
+            10.0,
+            applied_field_T=(0.0, 0.0, 2.0),
+            polycrystalline=False,
+        )
+        == expected_override_pts
+    )
+
+    # 7. TF nuclear secular damping resolves σ_TF as a decay rate (not a precession field)
+    #    and warns when MAX_TIME_POINTS caps it.
+    tf_sigma_2 = NuclearWidthTensors(
+        site_label="tf2",
+        muon_position=(0.0, 0.0, 0.0),
+        isotropic=4.0,  # σ_TF = 2.0 μs⁻¹
+        quadratic=np.zeros((3, 3)),
+        quartic=np.zeros((3, 3, 3, 3)),
+        zf_isotropic=0.0,
+        zf_quadratic=np.zeros((3, 3)),
+        include_quadrupolar=False,
+        convergence_radius_a=20.0,
+        n_nuclei_summed=1,
+    )
+    tf_sigma_10 = NuclearWidthTensors(
+        site_label="tf10",
+        muon_position=(0.0, 0.0, 0.0),
+        isotropic=100.0,  # σ_TF = 10.0 μs⁻¹
+        quadratic=np.zeros((3, 3)),
+        quartic=np.zeros((3, 3, 3, 3)),
+        zf_isotropic=0.0,
+        zf_quadratic=np.zeros((3, 3)),
+        include_quadrupolar=False,
+        convergence_radius_a=20.0,
+        n_nuclei_summed=1,
+    )
+    # 1 mT TF over 1000 μs: precession needs only 340 pts, but σ_TF = 2 μs⁻¹ needs 20,001 pts.
     assert (
         automatic_time_points(
             [_field(ZERO)],
-            10.0,
-            applied_field_T=0.01,
+            1000.0,
+            applied_field_T=0.001,
+            polycrystalline=True,
             geometry="transverse",
             include_nuclear_fields=True,
-            nuclear_width_tensors=None,
+            nuclear_width_tensors=[tf_sigma_2],
         )
-        == DEFAULT_TIME_POINTS
+        == 20_001
     )
+    # σ_TF = 10 μs⁻¹ over 1000 μs needs 100,001 pts -> caps at MAX_TIME_POINTS and warns.
+    assert (
+        automatic_time_points(
+            [_field(ZERO)],
+            1000.0,
+            applied_field_T=0.001,
+            polycrystalline=False,
+            geometry="transverse",
+            include_nuclear_fields=True,
+            nuclear_width_tensors=[tf_sigma_10],
+        )
+        == MAX_TIME_POINTS
+    )
+    tf_capped_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=1.0,
+            polycrystalline=False,
+            include_nuclear_fields=True,
+            end_time_us=1000.0,
+        ),
+        [_field(ZERO)],
+        lattice_vectors=CUBIC,
+        nuclear_width_tensors=[tf_sigma_10],
+    )
+    assert tf_capped_sim.time_points == MAX_TIME_POINTS
+    assert any("transverse-field nuclear damping rate" in w.lower() for w in tf_capped_sim.warnings)
+    assert not any("MHz" in w for w in tf_capped_sim.warnings)
 
 
 def test_automatic_time_points_resolves_fast_relaxation_and_warns_at_cap() -> None:
@@ -1617,8 +1694,9 @@ def test_simulation_from_json_rejects_excessive_padding_and_bad_apodisation(monk
 
     monkeypatch.setattr(ps_mod, "calculate_spectrum", _spy)
 
-    # Rejects padding_factor > MAX_PADDING_FACTOR in both static.parameters and legacy settings.
-    for bad_pad in (0, MAX_PADDING_FACTOR + 1, 10_000, 2.5, True):
+    # Rejects padding_factor > MAX_PADDING_FACTOR (including oversized 10**400 integers)
+    # in both static.parameters and legacy settings without OverflowError.
+    for bad_pad in (0, MAX_PADDING_FACTOR + 1, 10_000, 10**400, "1" + "0" * 400, 2.5, True):
         bad_params = {
             **static.to_json(),
             "parameters": {**static.parameters, "padding_factor": bad_pad},
@@ -1638,9 +1716,9 @@ def test_simulation_from_json_rejects_excessive_padding_and_bad_apodisation(monk
                 PolarisationSettings(),
             )
 
-    # Rejects non-positive or non-finite apodisation times before calling calculate_spectrum.
+    # Rejects non-positive, non-finite, or overflowing apodisation times before calculate_spectrum.
     for key in ("apodisation_sigma_us", "apodisation_lambda_us"):
-        for bad_val in (0.0, -2.0, float("inf"), float("nan")):
+        for bad_val in (0.0, -2.0, float("inf"), float("nan"), 10**400):
             with pytest.raises(PolarisationError, match=key):
                 PolarisationSimulation.from_json(
                     {

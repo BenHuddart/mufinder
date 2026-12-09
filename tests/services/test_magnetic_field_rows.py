@@ -1434,6 +1434,48 @@ def test_summarize_row_field_result_formats_commensurate_groups_distributions_an
     assert dist.warnings
     assert "unrelaxed" in dist.tooltip.lower()
 
+    # Raw fields_T takes exact precedence over a coarse histogram on the same payload.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        results=[
+            {
+                "site_label": "raw_exact",
+                "muon_position": [0.25, 0.25, 0.25],
+                "fields_T": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                "histogram_centres_T": [0.25, 0.75],
+                "histogram_counts": [1.0, 1.0],
+            }
+        ],
+    )
+    raw_summary = summarize_row_field_result(doc, row)
+    assert raw_summary.text == "0.5000 (0.000–1.000)"
+
+    # Compact entries with unlike statistics (histogram vs RMS-only) are not averaged together.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        results=[
+            {
+                "site_label": "hist_only",
+                "muon_position": [0.25, 0.25, 0.25],
+                "histogram_edges_T": [0.1, 0.3, 0.5],
+                "histogram_counts": [2.0, 2.0],
+            },
+            {
+                "site_label": "rms_only",
+                "muon_position": [0.5, 0.0, 0.0],
+                "histogram_counts": ["bad"],
+                "total_rms_T": 0.42,
+            },
+        ],
+    )
+    mixed_summary = summarize_row_field_result(doc, row)
+    assert mixed_summary.text == "~0.3000 (0.100–0.500), RMS 0.4200 T"
+    assert "RMS 0.4200 T" in mixed_summary.tooltip
+
     # row_site_text matches Magnetic Fields convention for missing manual position.
     from mufinder.domain.models import MagneticFieldRow
     from mufinder.services.magnetic_field_rows import row_site_text

@@ -593,7 +593,6 @@ def store_polarisation_simulation(
         record.host_structure_id
         if record.host_structure_id is not None
         else _inferred_host_structure_id_from_sources(document, record.sources)
-        or document.project.host_structure_id
     )
     if host_id is not None:
         data["host_structure_id"] = str(host_id)
@@ -857,7 +856,7 @@ def format_experiment_summary(settings: PolarisationSettings) -> str:
     beam = _format_uvw(settings.crystal_along_beam_uvw)
     if settings.geometry == "transverse":
         spin = _format_uvw(settings.crystal_along_spin_uvw)
-        return f"{geom_part} · single crystal ({beam} ∥ beam, {spin} ∥ spin)"
+        return f"{geom_part} · single crystal ({beam} ∥ beam, {spin} → spin)"
     return f"{geom_part} · single crystal ({beam} ∥ beam)"
 
 

@@ -1980,10 +1980,10 @@ def test_rename_polarisation_simulation_and_title_and_summary_helpers(document) 
                 applied_field_mT=100.0,
                 polycrystalline=False,
                 crystal_along_beam_uvw=(0.0, 0.0, 1.0),
-                crystal_along_spin_uvw=(1.0, -1.0, 0.0),
+                crystal_along_spin_uvw=(1.0, 0.0, 1.0),
             )
         )
-        == "TF 100 mT · single crystal ([0 0 1] ∥ beam, [1 -1 0] ∥ spin)"
+        == "TF 100 mT · single crystal ([0 0 1] ∥ beam, [1 0 1] → spin)"
     )
 
     # format_relaxation_summary
@@ -2327,6 +2327,23 @@ def test_field_sources_keeps_compact_distributions_compact_without_decoding_samp
     }
     store_row_field_result(doc, row_fac.id, kind="distribution", results=[fac_payload])
 
+    # 3. Compact factorised distribution with malformed histogram falls back cleanly to RMS.
+    row_bad_hist = add_manual_row(
+        doc, (0.5, 0.5, 0.0), label="Malformed hist dist", magnetic_structure_id=mag.id
+    )
+    bad_hist_payload = {
+        "site_label": "s_bad",
+        "muon_position": [0.5, 0.5, 0.0],
+        "fields_T_factors": {
+            "continuous_T": [[0.2, 0.0, 0.0]],
+            "listed_T": [[0.0, 0.0, 0.0]],
+        },
+        "histogram_centres_T": [0.1, 0.2],
+        "histogram_counts": ["bad", "entry"],
+        "total_rms_T": 0.22,
+    }
+    store_row_field_result(doc, row_bad_hist.id, kind="distribution", results=[bad_hist_payload])
+
     decode_calls = 0
 
     def _forbid_decode(*args, **kwargs):
@@ -2339,8 +2356,11 @@ def test_field_sources_keeps_compact_distributions_compact_without_decoding_samp
     sources = field_sources(doc)
     by_title = {source.title: source for source in sources}
     assert decode_calls == 0
-    assert by_title["Harmonic dist"].field_summary == "0.2000 (0.150–0.250)"
-    assert by_title["Factorised dist"].field_summary == "0.1581"
+    # Compact harmonic distribution uses outer occupied bin edges ([0.10, 0.30]) and approximate marker.
+    assert by_title["Harmonic dist"].field_summary == "~0.2000 (0.100–0.300)"
+    # Compact distributions without valid histograms keep RMS distinct from mean(|B|).
+    assert by_title["Factorised dist"].field_summary == "RMS 0.1581 T"
+    assert by_title["Malformed hist dist"].field_summary == "RMS 0.2200 T"
 
 
 def test_polarisation_simulations_skips_inactive_host_decoding(tmp_path: Path, monkeypatch) -> None:
@@ -2515,6 +2535,19 @@ def test_partially_identifiable_legacy_sources_stay_unscoped_across_hosts(tmp_pa
     assert [s.title for s in summaries_b] == ["Mixed legacy"]
     assert summaries_a[0].host_structure_id is None
     assert summaries_b[0].host_structure_id is None
+
+    # Re-storing a loaded unscoped legacy simulation keeps it unscoped (does not stamp active host).
+    doc.project.host_structure_id = host_b.id
+    loaded_legacy = polarisation_simulation(doc, sim_a.simulation_id)
+    assert loaded_legacy is not None and loaded_legacy.host_structure_id is None
+    re_stored = store_polarisation_simulation(doc, loaded_legacy)
+    assert "host_structure_id" not in re_stored.data
+    assert [
+        s.title for s in polarisation_simulation_summaries(doc, host_structure_id=host_a.id)
+    ] == ["Mixed legacy"]
+    assert [
+        s.title for s in polarisation_simulation_summaries(doc, host_structure_id=host_b.id)
+    ] == ["Mixed legacy"]
 
 
 def test_polarisation_export_table_disambiguates_colliding_site_labels() -> None:

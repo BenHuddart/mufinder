@@ -20,8 +20,9 @@ Compatibility ledger
    * - Retired numerical ``PolarisationSettings`` keys: ``time_points``,
        ``sphere_points``, ``dynamics_method``, ``subtract_baseline``,
        ``apodisation_sigma_us``, ``apodisation_lambda_us``, and
-       ``padding_factor``; optional ``host_structure_id`` on
-       ``muon_polarisation`` ``Result.data``
+       ``padding_factor``; removed grid helpers ``PolarisationSettings.times_us``,
+       ``PolarisationSettings.nyquist_MHz``, and ``MAX_SPHERE_POINTS``;
+       optional ``host_structure_id`` on ``muon_polarisation`` ``Result.data``
      - ``mufinder.science.polarisation_simulation``
        (``PolarisationSettings.from_json`` / ``from_json_with_warnings``,
        ``PolarisationSimulation.from_json``,
@@ -37,9 +38,14 @@ Compatibility ledger
        (``dynamics_method="exact"``), and compute baseline-subtracted spectra
        with ``padding_factor=4`` and no apodisation, recording all resolved
        numerical parameters in ``PolarisationResult.parameters``.
-       ``PolarisationSettings`` no longer carries these seven fields, and
-       ``PolarisationSettings.from_json_with_warnings`` ignores them cleanly
-       without errors or warnings when loading older projects or form states.
+       ``PolarisationSettings`` no longer carries these seven fields or the
+       grid helpers ``times_us`` (replaced by ``simulation.static.times_us``),
+       ``nyquist_MHz`` (replaced by ``automatic_time_points`` and
+       ``0.5 * (simulation.time_points - 1) / settings.end_time_us``), or
+       ``MAX_SPHERE_POINTS`` (replaced by ``ADAPTIVE_SPHERE_POINTS_STEPS``).
+       ``PolarisationSettings.from_json_with_warnings`` ignores the seven
+       retired keys cleanly without errors or warnings when loading older
+       projects or form states.
        ``PolarisationSimulation.from_json`` prefers resolved parameters in
        ``static.parameters`` and falls back to legacy ``payload["settings"]``
        (defaulting omitted ``padding_factor`` to ``1`` and validating

@@ -132,12 +132,12 @@ Settings
      - The end of the time window, from zero, in μs. The number of time points
        is chosen automatically from the largest internal, applied, and nuclear
        dipolar field (oversampling the largest precession frequency by 2.5×)
-       and from the active relaxation or strong-collision rate (at least 10
-       steps per decay or collision time), between 2001 and 65 536 points.
-       Warnings are shown only when the 65 536-point limit leaves the largest
-       field above Nyquist or fast relaxation under-resolved. Spectra subtract
-       the baseline of the last 10 % of the trace and zero-pad by ×4 without
-       apodisation.
+       and from the active relaxation, strong-collision, or transverse-field
+       secular nuclear damping rate (at least 10 steps per decay or collision
+       time), between 2001 and 65 536 points. Warnings are shown only when the
+       65 536-point limit leaves the largest field above Nyquist or fast
+       relaxation under-resolved. Spectra subtract the baseline of the last
+       10 % of the trace and zero-pad by ×4 without apodisation.
 
 Dynamics
 --------

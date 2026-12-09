@@ -61,6 +61,7 @@ from mufinder.science.polarisation import (
     _tuple3,
     calculate_spectrum,
     expand_grouped_field_results,
+    fibonacci_sphere,
     stored_applied_field_T,
     stored_applied_magnitudes_T,
     strip_applied_field,
@@ -788,6 +789,39 @@ def grain_field_isotropy_warning(
     return None
 
 
+def _max_tf_nuclear_sigma_per_us(
+    results: Sequence[FieldResult],
+    nuclear_width_tensors: Sequence[NuclearWidthTensors],
+    *,
+    applied_field_T: float | Sequence[float] | None,
+    applied_vec: np.ndarray | None,
+    polycrystalline: bool,
+) -> float:
+    """Return the maximum secular TF nuclear width ``σ_TF`` (μs⁻¹) across ``results``."""
+
+    sphere_dirs: np.ndarray | None = None
+    max_sigma_sq = 0.0
+    for index, result in enumerate(results):
+        tensor = nuclear_width_tensors[index]
+        if polycrystalline or (applied_field_T is not None and applied_vec is None):
+            if sphere_dirs is None:
+                sphere_dirs = fibonacci_sphere(2000)
+            site_sq = float(np.max(tensor.tf_sigma_squared(sphere_dirs)))
+        else:
+            internal, stored_applied = _result_internal_and_applied(result)
+            total_fields = internal + (applied_vec if applied_vec is not None else stored_applied)
+            mags = np.linalg.norm(total_fields, axis=1)
+            safe = np.where(mags > 0.0, mags, 1.0)[:, None]
+            axes = np.where(
+                mags[:, None] > 0.0,
+                total_fields / safe,
+                np.array([0.0, 0.0, 1.0], dtype=float),
+            )
+            site_sq = float(np.max(tensor.tf_sigma_squared(axes)))
+        max_sigma_sq = max(max_sigma_sq, site_sq)
+    return math.sqrt(max(0.0, max_sigma_sq))
+
+
 def automatic_time_points(
     field_results: Sequence[FieldResult],
     end_time_us: float,
@@ -809,12 +843,13 @@ def automatic_time_points(
     ``include_nuclear_fields`` is true and ``geometry != "transverse"``) a
     conservative upper bound ``4.5 * sqrt(lambda_max(Σ_ZF)) / γ_μ`` on the 3D
     Gaussian nuclear dipolar field per site. Also resolves the active
-    relaxation or strong-collision rate (at least 10 points per ``1 / rate``),
-    returning ``min(max(needed, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)``.
+    relaxation or strong-collision rate—and, when ``include_nuclear_fields`` is
+    true in ``"transverse"`` geometry, the maximum secular nuclear damping width
+    ``σ_TF``—with at least 10 points per ``1 / rate``, returning
+    ``min(max(needed, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)``.
 
     Raises :class:`PolarisationError` when ``include_nuclear_fields`` is true
-    and ``geometry != "transverse"`` without a matching ``nuclear_width_tensors``
-    entry for each field result.
+    without a matching ``nuclear_width_tensors`` entry for each field result.
     """
 
     end = _positive_finite(end_time_us, "end_time_us")
@@ -827,8 +862,7 @@ def automatic_time_points(
     sigma = _nonnegative_finite(sigma_per_us, "sigma_per_us")
 
     results = list(field_results)
-    use_nuclear_bound = bool(include_nuclear_fields) and geometry != "transverse"
-    if use_nuclear_bound:
+    if include_nuclear_fields:
         if nuclear_width_tensors is None or len(nuclear_width_tensors) != len(results):
             raise PolarisationError(
                 "nuclear_width_tensors must have one entry per field result when "
@@ -836,6 +870,9 @@ def automatic_time_points(
             )
     elif nuclear_width_tensors is not None and len(nuclear_width_tensors) != len(results):
         raise PolarisationError("nuclear_width_tensors must have one entry per field result")
+
+    use_zf_nuclear_bound = bool(include_nuclear_fields) and geometry != "transverse"
+    use_tf_nuclear_damping = bool(include_nuclear_fields) and geometry == "transverse"
 
     applied_vec: np.ndarray | None = None
     applied_scalar: float | None = None
@@ -853,15 +890,20 @@ def automatic_time_points(
 
     expanded_results: Sequence[FieldResult] = results
     expanded_tensors: Sequence[NuclearWidthTensors] | None = (
-        nuclear_width_tensors if use_nuclear_bound else None
+        nuclear_width_tensors if include_nuclear_fields else None
     )
     if results:
+        results_for_expand = (
+            [strip_applied_field(result) for result in results]
+            if applied_field_T is not None
+            else results
+        )
         expanded_results, _, expanded_tensors = expand_grouped_field_results(
-            results,
+            results_for_expand,
             applied_field=expand_applied,
             polycrystalline=bool(polycrystalline),
-            expand_for_nuclear_widths=use_nuclear_bound,
-            nuclear_width_tensors=nuclear_width_tensors if use_nuclear_bound else None,
+            expand_for_nuclear_widths=bool(include_nuclear_fields),
+            nuclear_width_tensors=nuclear_width_tensors if include_nuclear_fields else None,
         )
 
     max_field_T = applied_scalar if (not expanded_results and applied_scalar is not None) else 0.0
@@ -880,12 +922,24 @@ def automatic_time_points(
         else:
             site_elec_max = float(np.max(np.linalg.norm(internal + stored_applied, axis=1)))
         nuclear_bound_T = 0.0
-        if use_nuclear_bound and expanded_tensors is not None:
+        if use_zf_nuclear_bound and expanded_tensors is not None:
             cov = expanded_tensors[index].zf_covariance_us2()
             eigvals = np.linalg.eigvalsh(cov)
             lam_max = max(0.0, float(np.max(eigvals)))
             nuclear_bound_T = _NUCLEAR_FIELD_SIGMA_BOUND * math.sqrt(lam_max) / MUON_GAMMA_RAD_US_T
         max_field_T = max(max_field_T, site_elec_max + nuclear_bound_T)
+
+    nuclear_tf_sigma = (
+        _max_tf_nuclear_sigma_per_us(
+            expanded_results,
+            expanded_tensors,
+            applied_field_T=applied_field_T,
+            applied_vec=applied_vec,
+            polycrystalline=bool(polycrystalline),
+        )
+        if use_tf_nuclear_damping and expanded_results and expanded_tensors is not None
+        else 0.0
+    )
 
     f_max_MHz = max_field_T * MUON_GAMMA_OVER_2PI_MHZ_T
     needed_freq = math.ceil(_TIME_GRID_OVERSAMPLING * f_max_MHz * end) + 1
@@ -894,6 +948,7 @@ def automatic_time_points(
         collision_rate_per_us=collision_rate,
         lambda_z_per_us=lambda_z,
         sigma_per_us=sigma,
+        nuclear_tf_sigma_per_us=nuclear_tf_sigma,
     )
     needed_rate = (
         math.ceil(_RELAXATION_STEPS_PER_TIME * active_rate * end) + 1 if active_rate > 0.0 else 0
@@ -1042,7 +1097,28 @@ def simulate_polarisation(
             max_field_T=float(sampled_max_field_T) if sampled_max_field_T is not None else None,
         )
     )
-    warnings.extend(_relaxation_resolution_warnings(settings, time_points=time_points))
+    nuclear_tf_sigma = (
+        _max_tf_nuclear_sigma_per_us(
+            expanded_results,
+            resolved_tensors,
+            applied_field_T=applied_crystal if applied_crystal is not None else 0.0,
+            applied_vec=(
+                np.asarray(applied_crystal, dtype=float) if applied_crystal is not None else None
+            ),
+            polycrystalline=bool(settings.polycrystalline),
+        )
+        if settings.include_nuclear_fields
+        and settings.geometry == "transverse"
+        and resolved_tensors is not None
+        else 0.0
+    )
+    warnings.extend(
+        _relaxation_resolution_warnings(
+            settings,
+            time_points=time_points,
+            nuclear_tf_sigma_per_us=nuclear_tf_sigma,
+        )
+    )
     if powder_in_field and static.parameters.get("sphere_points_converged") is False:
         chosen_sphere = static.parameters.get("sphere_points", ADAPTIVE_SPHERE_POINTS_STEPS[-1])
         raw_max_diff = static.parameters.get("sphere_points_max_diff")
@@ -1265,26 +1341,34 @@ def _active_relaxation_rate(
     collision_rate_per_us: float,
     lambda_z_per_us: float,
     sigma_per_us: float,
+    nuclear_tf_sigma_per_us: float = 0.0,
 ) -> float:
     if dynamics_model == "strong_collision":
-        return collision_rate_per_us
+        return max(collision_rate_per_us, nuclear_tf_sigma_per_us)
     if dynamics_model == "phenomenological":
-        return max(lambda_z_per_us, sigma_per_us)
-    return 0.0
+        combined_sigma = (
+            math.hypot(sigma_per_us, nuclear_tf_sigma_per_us)
+            if nuclear_tf_sigma_per_us > 0.0
+            else sigma_per_us
+        )
+        return max(lambda_z_per_us, combined_sigma)
+    return nuclear_tf_sigma_per_us
 
 
 def _relaxation_resolution_warnings(
     settings: PolarisationSettings,
     *,
     time_points: int,
+    nuclear_tf_sigma_per_us: float = 0.0,
 ) -> tuple[str, ...]:
-    """Warn when the time-grid cap leaves fast relaxation or dynamics under-resolved."""
+    """Warn when the time-grid cap leaves fast relaxation, TF nuclear damping, or dynamics under-resolved."""
 
     rate = _active_relaxation_rate(
         settings.dynamics_model,
         collision_rate_per_us=float(settings.collision_rate_per_us),
         lambda_z_per_us=float(settings.lambda_z_per_us),
         sigma_per_us=float(settings.sigma_per_us),
+        nuclear_tf_sigma_per_us=nuclear_tf_sigma_per_us,
     )
     if rate <= 0.0:
         return ()
@@ -1293,11 +1377,20 @@ def _relaxation_resolution_warnings(
     if needed <= int(time_points):
         return ()
     dt = end / max(int(time_points) - 1, 1)
-    if settings.dynamics_model == "strong_collision":
+    if (
+        settings.dynamics_model == "strong_collision"
+        and float(settings.collision_rate_per_us) >= rate
+    ):
         return (
             f"The strong-collision rate, {rate:.4g} μs⁻¹, needs {needed} points over "
             f"{end:.4g} μs (above the {int(time_points)}-point limit; ν Δt = {rate * dt:.3g}); "
             f"shorten the end time to resolve the fast dynamics.",
+        )
+    if settings.dynamics_model == "none" and nuclear_tf_sigma_per_us > 0.0:
+        return (
+            f"The transverse-field nuclear damping rate, {rate:.4g} μs⁻¹, needs {needed} points "
+            f"over {end:.4g} μs (above the {int(time_points)}-point limit); "
+            f"shorten the end time to resolve the fast decay.",
         )
     return (
         f"The relaxation rate, {rate:.4g} μs⁻¹, needs {needed} points over "
@@ -1326,14 +1419,22 @@ def _strict_bool(value: object, name: str) -> bool:
 def _strict_float(value: object, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{name} must be a number")
-    return float(value)  # type: ignore[arg-type]
+    try:
+        return float(value)  # type: ignore[arg-type]
+    except OverflowError as exc:
+        raise ValueError(f"{name} is out of range") from exc
 
 
 def _strict_int(value: object, name: str) -> int:
     if isinstance(value, bool):
         raise ValueError(f"{name} must be an integer")
-    number = float(value)  # type: ignore[arg-type]
-    if not number.is_integer():
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    try:
+        number = float(value)  # type: ignore[arg-type]
+    except OverflowError as exc:
+        raise ValueError(f"{name} is out of range") from exc
+    if not math.isfinite(number) or not number.is_integer():
         raise ValueError(f"{name} must be an integer")
     return int(number)
 
