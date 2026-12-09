@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from PySide6.QtWidgets import QLineEdit, QPushButton, QSpinBox, QTableWidget
+from PySide6.QtWidgets import QDoubleSpinBox, QLineEdit, QPushButton, QTableWidget
 
 from mufinder.app.polarisation_widget import PolarisationWidget
 from mufinder.services.magnetic_field_rows import (
@@ -120,7 +120,7 @@ def test_a_simulation_is_saved_marks_the_stage_and_its_form_reloads(qapp, tmp_pa
     window, service, document, _row_1, _row_2 = _window_with_fields(tmp_path)
     select_route(window, "polarisation")
     page = _polarisation_page(window)
-    find_control(page, "Points", QSpinBox).setValue(201)
+    find_control(page, "End Time", QDoubleSpinBox).setValue(6.5)
     find_control(page, "Name", QLineEdit).setText("ZF")
 
     find_control(page, "Add simulation", QPushButton).click()
@@ -135,6 +135,6 @@ def test_a_simulation_is_saved_marks_the_stage_and_its_form_reloads(qapp, tmp_pa
     reopened._document = reloaded
     reopened._refresh_ui_after_project_change()
     assert _polarisation_page(reopened).selected_simulation_id() == record.simulation_id
-    assert _polarisation_page(reopened).settings().time_points == 201
+    assert _polarisation_page(reopened).settings().end_time_us == 6.5
     window.close()
     reopened.close()

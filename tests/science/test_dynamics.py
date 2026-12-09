@@ -11,7 +11,7 @@ from mufinder.science.dynamics import (
     DynamicPolarisationResult,
     calculate_dynamic_polarisation,
 )
-from mufinder.science.polarisation import PolarisationError
+from mufinder.science.polarisation import PolarisationCancelledError, PolarisationError
 from mufinder.science.relaxation_functions import (
     abragam_relaxation,
     dynamic_lorentzian_kubo_toyabe,
@@ -239,3 +239,29 @@ def test_missing_json_field_raises() -> None:
 
     with pytest.raises(PolarisationError, match="malformed dynamic polarisation result"):
         DynamicPolarisationResult.from_json(payload)
+
+
+def test_calculate_dynamic_polarisation_honours_should_stop() -> None:
+    times = np.linspace(0.0, 10.0, 1025)
+    static = _gaussian_kt(times)
+
+    # Stopping immediately cancels both exact and fft methods.
+    for method in ("exact", "fft"):
+        with pytest.raises(PolarisationCancelledError):
+            calculate_dynamic_polarisation(
+                static, times, 1.0, method=method, should_stop=lambda: True
+            )
+
+    # Exact recursion polls should_stop periodically during the loop (not just at entry).
+    calls = 0
+
+    def stop_on_third_check() -> bool:
+        nonlocal calls
+        calls += 1
+        return calls >= 3
+
+    with pytest.raises(PolarisationCancelledError):
+        calculate_dynamic_polarisation(
+            static, times, 1.0, method="exact", should_stop=stop_on_third_check
+        )
+    assert calls == 3

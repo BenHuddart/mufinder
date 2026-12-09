@@ -45,10 +45,10 @@ fields = calculate_commensurate_fields(
     host, model, sites, options=MagneticFieldOptions(find_equivalent_sites=False)
 )
 
-# The nuclear width along each site's field, from one lattice sum per site.
+# The nuclear dipolar width tensors, from one lattice sum per site.
 widths = [calculate_nuclear_width_tensors(host, site) for site in sites]
 
-# Zero field, a polycrystal: 1/3 + 2/3 cos(gamma |B| t) per site, damped by the nuclei.
+# Zero field, a polycrystal: 1/3 + 2/3 cos(gamma |B| t) per site, convolved with nuclear fields.
 times = np.linspace(0.0, 2.0, 2001)
 zero_field = calculate_polarisation(
     fields, times, polycrystalline=True, sigma_nuclear="auto", nuclear_width_tensors=widths

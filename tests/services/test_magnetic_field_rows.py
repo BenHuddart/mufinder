@@ -500,7 +500,7 @@ def test_schema_10_project_migrates_losslessly_and_survives_save_reload_with_pol
     sim_record = run_polarisation_simulation(
         doc,
         title="Combined sim",
-        settings=PolarisationSettings(end_time_us=2.0, time_points=32),
+        settings=PolarisationSettings(end_time_us=2.0),
         sources=[
             SimulationSource(owner=MAGNETIC_FIELD_PAGE_OWNER, record_id="", title="", weight=0.7),
             SimulationSource(owner="ws-uep", record_id="", title="", weight=0.3),
@@ -1433,3 +1433,54 @@ def test_summarize_row_field_result_formats_commensurate_groups_distributions_an
     assert dist.text == "0.3140 (0.120–0.482) ⚠"
     assert dist.warnings
     assert "unrelaxed" in dist.tooltip.lower()
+
+    # Raw fields_T takes exact precedence over a coarse histogram on the same payload.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        results=[
+            {
+                "site_label": "raw_exact",
+                "muon_position": [0.25, 0.25, 0.25],
+                "fields_T": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                "histogram_centres_T": [0.25, 0.75],
+                "histogram_counts": [1.0, 1.0],
+            }
+        ],
+    )
+    raw_summary = summarize_row_field_result(doc, row)
+    assert raw_summary.text == "0.5000 (0.000–1.000)"
+
+    # Compact entries with unlike statistics (histogram vs RMS-only) are not averaged together.
+    store_row_field_result(
+        doc,
+        row.id,
+        kind="distribution",
+        results=[
+            {
+                "site_label": "hist_only",
+                "muon_position": [0.25, 0.25, 0.25],
+                "histogram_edges_T": [0.1, 0.3, 0.5],
+                "histogram_counts": [2.0, 2.0],
+            },
+            {
+                "site_label": "rms_only",
+                "muon_position": [0.5, 0.0, 0.0],
+                "histogram_counts": ["bad"],
+                "total_rms_T": 0.42,
+            },
+        ],
+    )
+    mixed_summary = summarize_row_field_result(doc, row)
+    assert mixed_summary.text == "~0.3000 (0.100–0.500), RMS 0.4200 T"
+    assert "RMS 0.4200 T" in mixed_summary.tooltip
+
+    # row_site_text matches Magnetic Fields convention for missing manual position.
+    from mufinder.domain.models import MagneticFieldRow
+    from mufinder.services.magnetic_field_rows import row_site_text
+
+    row_no_pos = MagneticFieldRow(
+        label="Empty", stopping_site_id=None, manual_fractional_position=None
+    )
+    assert row_site_text(doc, row_no_pos) == "Manual unavailable"

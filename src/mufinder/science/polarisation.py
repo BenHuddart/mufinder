@@ -9,17 +9,24 @@ Measured along a detector axis ``d̂`` its polarisation is
 
 With ``d̂ = p̂`` this is the familiar ``cos²θ e^{−λt} + sin²θ e^{−σ²t²/2} cos ωt``
 (Dalmas de Réotier et al., Phys. Rev. B 93, 144419 (2016), Eq. 14). ``λ_z`` is a
-phenomenological longitudinal rate and ``σ`` the nuclear transverse-field
-width along the local field (:class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors`).
+phenomenological longitudinal rate and ``σ`` is a Gaussian transverse damping
+width—either phenomenological or, in transverse-field ``"auto"`` mode, the
+secular Van Vleck nuclear width ``σ_TF(b̂)`` from
+:class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors`. In zero- and
+longitudinal-field ``"auto"`` mode, host nuclear dipolar fields are included
+directly by convolving each site's crystal-frame internal field samples with 3D
+Gaussian nuclear fields drawn from ``N(0, Σ_ZF / γ_μ²)`` (reproducing
+Kubo–Toyabe relaxation and longitudinal-field decoupling).
 
 The trace depends on the field samples only through weighted histograms of
-``|B|``, so evaluation costs ``O(N_samples)`` per geometry plus
-``O(N_bins × N_times)``, never ``O(N_samples × N_times)``.
+``|B|`` (and, in secular transverse-field ``"auto"`` mode, of ``σ²``), so
+evaluation costs ``O(N_samples)`` per geometry plus ``O(N_bins × N_times)``,
+never ``O(N_samples × N_times)``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import math
@@ -51,6 +58,8 @@ _MAX_IN_BIN_PHASE = 0.1
 MAX_MAGNITUDE_BINS = 1 << 16
 # Occupied bins evaluated together, which bounds the memory of the time evaluation.
 _BIN_CHUNK = 512
+# Time samples evaluated together so trace evaluation stays bounded in memory on large grids.
+_TIME_CHUNK = 2048
 # Fraction of the trace, at its end, whose mean is the spectrum baseline.
 _BASELINE_FRACTION = 0.1
 # Tolerance for "perpendicular", "orthogonal" and "uniform" checks.
@@ -66,8 +75,21 @@ _NUCLEAR_PERM_SEED = 1
 _SOBOL_CLIP = 1e-12
 
 
+# Poll interval (in powder orientations) for cooperative cancellation checks.
+_ORIENTATION_STOP_POLL_INTERVAL = 64
+
+
 class PolarisationError(ValueError):
     """Raised when polarisation or spectrum inputs are invalid."""
+
+
+class PolarisationCancelledError(Exception):
+    """Raised when a polarisation calculation is stopped via ``should_stop``."""
+
+
+def _check_stop(should_stop: Callable[[], bool] | None) -> None:
+    if should_stop is not None and should_stop():
+        raise PolarisationCancelledError("polarisation calculation cancelled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,10 +540,13 @@ def _polarisation(
     nuclear_model: NuclearModel = "convolve",
     polycrystalline: bool = False,
     sphere_points: int = 600,
+    adaptive_sphere_points: tuple[Sequence[int], float] | None = None,
+    should_stop: Callable[[], bool] | None = None,
     site_weights: Sequence[float] | None = None,
     magnitude_bins: int = 2048,
     label: str = "P",
 ) -> PolarisationResult:
+    _check_stop(should_stop)
     results = _as_results(field_results)
     times = np.asarray(times_us, dtype=float)
     if times.ndim != 1 or times.size == 0 or not np.all(np.isfinite(times)):
@@ -539,6 +564,17 @@ def _polarisation(
         raise PolarisationError("magnitude_bins must be a positive integer")
     if int(sphere_points) != sphere_points or sphere_points < 1:
         raise PolarisationError("sphere_points must be a positive integer")
+    adaptive_steps: tuple[int, ...] | None = None
+    adaptive_tol = 0.0
+    if adaptive_sphere_points is not None:
+        raw_steps, raw_tol = adaptive_sphere_points
+        parsed_steps = tuple(int(step) for step in raw_steps)
+        if not parsed_steps or any(step < 1 for step in parsed_steps):
+            raise PolarisationError("adaptive_sphere_points steps must be positive integers")
+        adaptive_tol = float(raw_tol)
+        if not math.isfinite(adaptive_tol) or adaptive_tol <= 0.0:
+            raise PolarisationError("adaptive_sphere_points tolerance must be finite and > 0")
+        adaptive_steps = parsed_steps
     if nuclear_model not in ("convolve", "secular_tf"):
         raise PolarisationError(f"unknown nuclear_model {nuclear_model!r}")
     auto_sigma = isinstance(sigma_nuclear, str)
@@ -579,33 +615,20 @@ def _polarisation(
 
     applied_size = float(np.linalg.norm(applied))
     powder_field = applied_size if polycrystalline else 0.0
-    if powder_field > 0.0:
-        axis_lab = rotation @ applied / applied_size
-        orientations = fibonacci_sphere(int(sphere_points))
-
-        # One orientation at a time, so memory stays at one site's samples.
-        def geometries(site: _Site) -> Iterator[_Geometry]:
-            for axis in orientations:
-                yield _powder_geometry(site, spin, detector, axis_lab, axis, powder_field)
-
-    else:
-        # Crystal-frame directions; the rotation is orthogonal, so its inverse is its transpose.
-        spin_c, detector_c = rotation.T @ spin, rotation.T @ detector
-
-        orientations = np.zeros((1, 3))
-
-        def geometries(site: _Site) -> Iterator[_Geometry]:
-            yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
+    axis_lab = rotation @ applied / applied_size if powder_field > 0.0 else np.zeros(3)
+    spin_c, detector_c = rotation.T @ spin, rotation.T @ detector
 
     # Stream one site at a time (both samples and histograms) so peak memory stays O(1 site).
     single_site: _Site | None = None
     if len(results) == 1:
+        _check_stop(should_stop)
         single_site = _build_site(0)
         low, high = _site_magnitude_bounds(single_site, applied, powder_field)
     else:
         low = float("inf")
         high = 0.0
         for index in range(len(results)):
+            _check_stop(should_stop)
             site = _build_site(index)
             site_low, site_high = _site_magnitude_bounds(site, applied, powder_field)
             low = min(low, site_low)
@@ -616,37 +639,122 @@ def _polarisation(
     trace_context = _prepare_trace_context(
         centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
     )
-    traces = np.empty((len(results), times.size), dtype=float)
+
+    width_cache: dict[int, tuple[np.ndarray, float]] = {}
     max_width_levels = 1
-    for index in range(len(results)):
-        site = single_site if single_site is not None else _build_site(index)
+
+    def _evaluate_for_orientations(
+        orientations: np.ndarray, *, keep_single_site: bool
+    ) -> np.ndarray:
+        nonlocal max_width_levels, single_site
+        if powder_field > 0.0:
+
+            def geometries(site: _Site) -> Iterator[_Geometry]:
+                for axis in orientations:
+                    yield _powder_geometry(site, spin, detector, axis_lab, axis, powder_field)
+
+        else:
+
+            def geometries(site: _Site) -> Iterator[_Geometry]:
+                yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
+
+        step_traces = np.empty((len(results), times.size), dtype=float)
+        for index in range(len(results)):
+            _check_stop(should_stop)
+            site = single_site if single_site is not None else _build_site(index)
+            if not keep_single_site:
+                single_site = None
+            cached_widths = width_cache.get(index)
+            if cached_widths is None:
+                cached_widths = _width_levels(
+                    site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
+                )
+                if keep_single_site or adaptive_steps is not None:
+                    width_cache[index] = cached_widths
+            widths, width_floor = cached_widths
+            histogram = _site_histogram(
+                geometries(site),
+                len(orientations),
+                site,
+                edges,
+                centres,
+                widths,
+                width_floor,
+                should_stop=should_stop,
+            )
+            max_width_levels = max(max_width_levels, int(histogram.widths.size))
+            step_traces[index] = _evaluate_site_trace(
+                histogram, trace_context, should_stop=should_stop
+            )
+            del histogram
+            if not keep_single_site:
+                del site
+        return step_traces
+
+    chosen_sphere_points: int | None
+    sphere_points_converged: bool | None = None
+    sphere_points_max_diff: float | None = None
+    if powder_field > 0.0 and adaptive_steps is not None:
+        traces = np.empty((len(results), times.size), dtype=float)
+        total_trace = np.empty(times.size, dtype=float)
+        prev_total: np.ndarray | None = None
+        prev_traces: np.ndarray | None = None
+        chosen_sphere_points = adaptive_steps[0]
+        if len(adaptive_steps) == 1:
+            sphere_points_converged = True
+            sphere_points_max_diff = 0.0
+        else:
+            sphere_points_converged = False
+        for step_index, step_count in enumerate(adaptive_steps):
+            _check_stop(should_stop)
+            orientations = fibonacci_sphere(step_count)
+            keep_single = len(results) == 1 and step_index < len(adaptive_steps) - 1
+            traces = _evaluate_for_orientations(orientations, keep_single_site=keep_single)
+            total_trace = weights @ traces
+            chosen_sphere_points = step_count
+            if prev_total is not None and prev_traces is not None:
+                total_diff = float(np.max(np.abs(total_trace - prev_total)))
+                site_diff = float(np.max(np.abs(traces - prev_traces)))
+                sphere_points_max_diff = max(total_diff, site_diff)
+                if sphere_points_max_diff < adaptive_tol:
+                    sphere_points_converged = True
+                    break
+            prev_total = total_trace
+            prev_traces = traces
         single_site = None
-        widths, width_floor = _width_levels(
-            site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
-        )
-        histogram = _site_histogram(
-            geometries(site), len(orientations), site, edges, centres, widths, width_floor
-        )
-        max_width_levels = max(max_width_levels, int(histogram.widths.size))
-        traces[index] = _evaluate_site_trace(histogram, trace_context)
-        del histogram, site
+    elif powder_field > 0.0:
+        _check_stop(should_stop)
+        orientations = fibonacci_sphere(int(sphere_points))
+        traces = _evaluate_for_orientations(orientations, keep_single_site=False)
+        total_trace = weights @ traces
+        chosen_sphere_points = int(sphere_points)
+    else:
+        _check_stop(should_stop)
+        traces = _evaluate_for_orientations(np.zeros((1, 3)), keep_single_site=False)
+        total_trace = weights @ traces
+        chosen_sphere_points = None if adaptive_steps is not None else int(sphere_points)
+
     parameters: dict[str, object] = {
         "lambda_z": float(lambda_z),
         "sigma_nuclear": "auto" if auto_sigma else float(sigma_nuclear),
         "crystal_rotation": rotation.tolist(),
-        "sphere_points": int(sphere_points),
+        "sphere_points": chosen_sphere_points,
         "magnitude_bins": int(edges.size - 1),
         "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
         "max_field_T": float(max_field_T),
         "width_levels": max_width_levels,
     }
+    if sphere_points_converged is not None:
+        parameters["sphere_points_converged"] = sphere_points_converged
+    if sphere_points_max_diff is not None:
+        parameters["sphere_points_max_diff"] = float(sphere_points_max_diff)
     if auto_sigma:
         parameters["nuclear_model"] = "secular_tf" if secular_nuclear else "convolution"
     if extra_sigma > 0.0:
         parameters["extra_sigma"] = float(extra_sigma)
     return PolarisationResult(
         times_us=times,
-        polarisation=weights @ traces,
+        polarisation=total_trace,
         site_labels=tuple(result.site_label for result in results),
         site_polarisations=traces,
         site_weights=weights,
@@ -780,6 +888,8 @@ def _site_histogram(
     centres: np.ndarray,
     widths: np.ndarray,
     width_floor: float,
+    *,
+    should_stop: Callable[[], bool] | None = None,
 ) -> _Histogram:
     """Bin one site's samples, over all its orientations, in |B| and in σ².
 
@@ -794,7 +904,13 @@ def _site_histogram(
     orders = _MOMENT_ORDERS if site.tensors is not None else _MOMENT_ORDERS[:3]
     constant = 0.0
     moments = np.zeros((len(_MOMENT_ORDERS), levels * bins), dtype=complex)
-    for geometry in geometries:
+    for orientation_index, geometry in enumerate(geometries):
+        if (
+            should_stop is not None
+            and orientation_index > 0
+            and orientation_index % _ORIENTATION_STOP_POLL_INTERVAL == 0
+        ):
+            _check_stop(should_stop)
         weight = 1.0 / (orientation_count * geometry.magnitudes.size)
         constant += weight * float(np.sum(geometry.constant))
         scaled = (geometry.magnitudes - edges[0]) * (bins / (edges[-1] - edges[0]))
@@ -823,30 +939,22 @@ def _site_histogram(
 
 @dataclass(frozen=True, slots=True)
 class _TraceContext:
-    """Shared time-grid and chunk phase tables reused across sites."""
+    """Shared time-grid metadata reused across sites."""
 
     centres: np.ndarray
     times: np.ndarray
-    half_squared: np.ndarray
-    factors: np.ndarray
+    step: float
     decay: np.ndarray
-    table: np.ndarray
     extra_sigma_squared: float
+    small_half_squared: np.ndarray | None
+    small_factors: np.ndarray | None
+    small_table: np.ndarray | None
 
 
-def _prepare_trace_context(
-    centres: np.ndarray,
-    times: np.ndarray,
-    lambda_z: float,
-    *,
-    extra_sigma_squared: float = 0.0,
-) -> _TraceContext:
-    """Precompute shared time factors and chunk phase tables for trace evaluation."""
+def _time_moment_factors(time: np.ndarray, half_squared: np.ndarray) -> np.ndarray:
+    """Return the ``(t_len, 6, 1)`` time-factor array in ``_MOMENT_ORDERS`` order."""
 
-    time = times[:, None]
-    half_squared = 0.5 * time**2
-    # The time factor of each moment order, in _MOMENT_ORDERS order.
-    factors = np.stack(
+    return np.stack(
         [
             np.ones_like(time),
             1j * time,
@@ -856,46 +964,112 @@ def _prepare_trace_context(
             0.5 * half_squared**2,
         ],
         axis=1,
-    )  # (times, orders, 1)
-    decay = np.exp(-lambda_z * times)
-    step = centres[1] - centres[0] if centres.size > 1 else 0.0
-    table = np.exp(1j * time * (step * np.arange(min(_BIN_CHUNK, centres.size))))
-    return _TraceContext(
-        centres=centres,
-        times=times,
-        half_squared=half_squared,
-        factors=factors,
-        decay=decay,
-        table=table,
-        extra_sigma_squared=float(extra_sigma_squared),
     )
 
 
-def _evaluate_site_trace(histogram: _Histogram, context: _TraceContext) -> np.ndarray:
-    """Evaluate one site's trace from its binned moments.
+def _prepare_trace_context(
+    centres: np.ndarray,
+    times: np.ndarray,
+    lambda_z: float,
+    *,
+    extra_sigma_squared: float = 0.0,
+) -> _TraceContext:
+    """Prepare shared time metadata (precomputing chunk tables only for short grids)."""
+
+    decay = np.exp(-lambda_z * times)
+    step = float(centres[1] - centres[0]) if centres.size > 1 else 0.0
+    small_half_squared: np.ndarray | None = None
+    small_factors: np.ndarray | None = None
+    small_table: np.ndarray | None = None
+    if times.size <= _TIME_CHUNK:
+        time = times[:, None]
+        small_half_squared = 0.5 * time**2
+        small_factors = _time_moment_factors(time, small_half_squared)
+        small_table = np.exp(1j * time * (step * np.arange(min(_BIN_CHUNK, centres.size))))
+    return _TraceContext(
+        centres=centres,
+        times=times,
+        step=step,
+        decay=decay,
+        extra_sigma_squared=float(extra_sigma_squared),
+        small_half_squared=small_half_squared,
+        small_factors=small_factors,
+        small_table=small_table,
+    )
+
+
+def _evaluate_site_trace(
+    histogram: _Histogram,
+    context: _TraceContext,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+) -> np.ndarray:
+    """Evaluate one site's trace from its binned moments in bounded-memory time/bin chunks.
 
     For a sample at ``ω_b + δ`` with width ``σ_l² + ε``,
     ``z e^{iωt − σ²t²/2} ≈ z e^{iω_b t − σ_l² t²/2} (1 + iδt − δ²t²/2)(1 − xε + x²ε²/2)``
-    with ``x = t²/2``, kept to second order. The bin centres are evenly spaced,
-    so a chunk's phases are one base phase times a table of ``e^{ikΔω t}``
-    computed once, and the sum over bins is a matrix product.
+    with ``x = t²/2``, kept to second order. Both the bin axis (``_BIN_CHUNK``)
+    and the time axis (``_TIME_CHUNK``) are chunked so peak working memory stays
+    small even on ``65 536``-point automatic time grids with 64 width levels.
     """
 
+    _check_stop(should_stop)
     orders, levels, _ = histogram.moments.shape
     occupied = np.any(histogram.moments != 0.0, axis=(0, 1))
-    envelopes = np.exp(-context.half_squared * (histogram.widths + context.extra_sigma_squared))
-    oscillation = np.zeros(context.times.size, dtype=complex)
+    occupied_chunks: list[tuple[int, int, np.ndarray]] = []
     for start in range(0, context.centres.size, _BIN_CHUNK):
         stop = min(start + _BIN_CHUNK, context.centres.size)
-        if not np.any(occupied[start:stop]):
-            continue
-        phases = (
-            np.exp(1j * context.times * context.centres[start])[:, None]
-            * context.table[:, : stop - start]
-        )
-        chunk = histogram.moments[:, :, start:stop].reshape(orders * levels, stop - start)
-        summed = (phases @ chunk.T).reshape(context.times.size, orders, levels)
-        oscillation += np.sum(np.sum(summed * context.factors, axis=1) * envelopes, axis=1)
+        occ_idx = np.flatnonzero(occupied[start:stop])
+        if occ_idx.size:
+            occupied_chunks.append((start, stop, occ_idx))
+    if not occupied_chunks:
+        _check_stop(should_stop)
+        return histogram.constant * context.decay
+
+    max_chunk_width = max(int(occ_idx[-1]) + 1 for _, _, occ_idx in occupied_chunks)
+    k_offsets = context.step * np.arange(max_chunk_width, dtype=float)
+    oscillation = np.zeros(context.times.size, dtype=complex)
+    width_terms = histogram.widths + context.extra_sigma_squared
+
+    for t_start in range(0, context.times.size, _TIME_CHUNK):
+        _check_stop(should_stop)
+        t_stop = min(t_start + _TIME_CHUNK, context.times.size)
+        t_block = context.times[t_start:t_stop]
+        if (
+            context.small_table is not None
+            and context.small_half_squared is not None
+            and context.small_factors is not None
+            and t_start == 0
+            and t_stop == context.times.size
+        ):
+            half_squared = context.small_half_squared
+            factors = context.small_factors
+            table = context.small_table[:, :max_chunk_width]
+        else:
+            time = t_block[:, None]
+            half_squared = 0.5 * time**2
+            factors = _time_moment_factors(time, half_squared)
+            table = np.exp(1j * time * k_offsets)
+
+        envelopes = np.exp(-half_squared * width_terms)
+        block_osc = np.zeros(t_block.size, dtype=complex)
+        for start, stop, occ_idx in occupied_chunks:
+            _check_stop(should_stop)
+            width = stop - start
+            if occ_idx.size == width:
+                sub_table = table[:, :width]
+                chunk = histogram.moments[:, :, start:stop].reshape(orders * levels, width)
+            else:
+                sub_table = table[:, occ_idx]
+                chunk = histogram.moments[:, :, start + occ_idx].reshape(
+                    orders * levels, occ_idx.size
+                )
+            phases = np.exp(1j * t_block * context.centres[start])[:, None] * sub_table
+            summed = (phases @ chunk.T).reshape(t_block.size, orders, levels)
+            block_osc += np.sum(np.sum(summed * factors, axis=1) * envelopes, axis=1)
+        oscillation[t_start:t_stop] = block_osc
+
+    _check_stop(should_stop)
     return histogram.constant * context.decay + oscillation.real
 
 

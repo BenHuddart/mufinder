@@ -25,7 +25,7 @@ from enum import StrEnum
 import json
 import math
 import re
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from mufinder.domain.magnetic_properties import is_built_magnetic_model
@@ -50,7 +50,6 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
     contact_coupling_to_angstrom_minus3,
-    distribution_fields_from_json,
     muon_site_clearance_error,
 )
 from mufinder.science.magnetic_structure import (
@@ -332,6 +331,22 @@ def row_fractional_position(
             return None
         return triplet
     return None
+
+
+def row_site_text(document: ProjectDocument | None, row: MagneticFieldRow) -> str:
+    """Return the concise user-facing site label for ``row``."""
+
+    if row.stopping_site_id is not None:
+        site = document.stopping_sites.get(row.stopping_site_id) if document is not None else None
+        if site is None:
+            return "Missing site"
+        name = site.name.strip() or "Muon site"
+        is_uep = site.origin_kind == STOPPING_SITE_UEP_ORIGIN
+        return f"{name} (UEP)" if is_uep and "uep" not in name.casefold() else name
+    pos = row_fractional_position(document, row)
+    if pos is None:
+        return "Manual unavailable"
+    return f"Manual ({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
 
 
 def row_site_source(document: ProjectDocument | None, row: MagneticFieldRow) -> str:
@@ -1645,28 +1660,121 @@ def _entry_multiplicity(payload: Mapping[str, object]) -> int:
     return max(1, int(raw))
 
 
+@dataclass(frozen=True, slots=True)
+class _DistributionStats:
+    """Summary statistics extracted from one persisted distribution entry."""
+
+    kind: Literal["exact_mean", "approx_mean", "rms", "vector_mean"]
+    value: float
+    min_mag: float | None
+    max_mag: float | None
+
+
 def _distribution_magnitude_bounds(
     payload: Mapping[str, object],
-) -> tuple[float, float, float] | None:
-    """Return ``(mean_mag, min_mag, max_mag)`` in Tesla for one distribution payload."""
+) -> _DistributionStats | None:
+    """Return distribution magnitude statistics without decoding compact samples.
+
+    Prefers exact sample statistics when plain raw ``fields_T`` are stored;
+    otherwise summarizes persisted compact distributions from histogram bin
+    edges (marked approximate) or distinct scalar ``total_rms_T`` / vector-mean
+    metadata so listing or summarizing compact harmonic or factorised
+    distributions stays O(metadata) with zero sample reconstruction.
+    """
 
     import numpy as np
 
+    # 1. Exact statistics when plain raw fields_T are already stored directly.
+    raw_fields = payload.get("fields_T")
+    if raw_fields is not None:
+        try:
+            fields = np.asarray(raw_fields, dtype=float)
+        except (TypeError, ValueError):
+            fields = np.zeros((0, 3), dtype=float)
+        if fields.ndim == 2 and fields.shape[1] == 3 and fields.size:
+            mags = np.linalg.norm(fields, axis=1)
+            finite = mags[np.isfinite(mags)]
+            if finite.size:
+                return _DistributionStats(
+                    kind="exact_mean",
+                    value=float(np.mean(finite)),
+                    min_mag=float(np.min(finite)),
+                    max_mag=float(np.max(finite)),
+                )
+
+    # 2. Compact distribution with valid histogram metadata (outer occupied bin edges).
     try:
-        fields = distribution_fields_from_json(payload)
+        counts = np.asarray(payload.get("histogram_counts", ()), dtype=float)
     except (TypeError, ValueError):
-        fields = np.zeros((0, 3), dtype=float)
-    if fields.ndim == 2 and fields.shape[1] == 3 and fields.size:
-        mags = np.linalg.norm(fields, axis=1)
-        return (float(np.mean(mags)), float(np.min(mags)), float(np.max(mags)))
-    centres = np.asarray(payload.get("histogram_centres_T", ()), dtype=float)
-    counts = np.asarray(payload.get("histogram_counts", ()), dtype=float)
-    if centres.size and centres.shape == counts.shape and np.any(counts > 0):
+        counts = np.zeros(0, dtype=float)
+
+    try:
+        edges = np.asarray(payload.get("histogram_edges_T", ()), dtype=float)
+    except (TypeError, ValueError):
+        edges = np.zeros(0, dtype=float)
+    if edges.ndim == 1 and edges.size >= 2 and counts.ndim == 1 and edges.size == counts.size + 1:
+        mask = np.isfinite(edges[:-1]) & np.isfinite(edges[1:]) & np.isfinite(counts) & (counts > 0)
+        if np.any(mask):
+            edge_centres = 0.5 * (edges[:-1] + edges[1:])
+            c = edge_centres[mask]
+            w = counts[mask]
+            return _DistributionStats(
+                kind="approx_mean",
+                value=float(np.sum(c * w) / float(np.sum(w))),
+                min_mag=float(np.min(edges[:-1][mask])),
+                max_mag=float(np.max(edges[1:][mask])),
+            )
+
+    try:
+        centres = np.asarray(payload.get("histogram_centres_T", ()), dtype=float)
+    except (TypeError, ValueError):
+        centres = np.zeros(0, dtype=float)
+    if centres.ndim == 1 and centres.size and centres.shape == counts.shape:
         mask = np.isfinite(centres) & np.isfinite(counts) & (counts > 0)
         if np.any(mask):
+            occ = np.flatnonzero(mask)
             c = centres[mask]
             w = counts[mask]
-            return (float(np.sum(c * w) / float(np.sum(w))), float(np.min(c)), float(np.max(c)))
+            if centres.size >= 2 and np.all(np.isfinite(centres)):
+                diffs = np.diff(centres)
+                half_left = np.empty(centres.size, dtype=float)
+                half_right = np.empty(centres.size, dtype=float)
+                half_left[0] = 0.5 * abs(float(diffs[0]))
+                half_left[1:] = 0.5 * np.abs(diffs)
+                half_right[:-1] = 0.5 * np.abs(diffs)
+                half_right[-1] = 0.5 * abs(float(diffs[-1]))
+                min_edge = max(0.0, float(np.min(centres[occ] - half_left[occ])))
+                max_edge = float(np.max(centres[occ] + half_right[occ]))
+            else:
+                min_edge = float(np.min(c))
+                max_edge = float(np.max(c))
+            return _DistributionStats(
+                kind="approx_mean",
+                value=float(np.sum(c * w) / float(np.sum(w))),
+                min_mag=min_edge,
+                max_mag=max_edge,
+            )
+
+    # 3. Distinct scalar fallbacks when neither raw fields nor valid histograms exist.
+    raw_rms = payload.get("total_rms_T")
+    if isinstance(raw_rms, (int, float)) and not isinstance(raw_rms, bool):
+        val = float(raw_rms)
+        if math.isfinite(val) and val >= 0.0:
+            return _DistributionStats(kind="rms", value=val, min_mag=None, max_mag=None)
+    raw_mag = payload.get("magnitude_T")
+    if isinstance(raw_mag, (int, float)) and not isinstance(raw_mag, bool):
+        val = float(raw_mag)
+        if math.isfinite(val) and val >= 0.0:
+            return _DistributionStats(kind="exact_mean", value=val, min_mag=None, max_mag=None)
+    for vec_key in ("total_T", "mean_T"):
+        vec = float_triplet_or_none(payload.get(vec_key))
+        if vec is not None and all(math.isfinite(coord) for coord in vec):
+            return _DistributionStats(
+                kind="vector_mean",
+                value=math.sqrt(sum(coord * coord for coord in vec)),
+                min_mag=None,
+                max_mag=None,
+            )
     return None
 
 
@@ -1690,7 +1798,23 @@ def summarize_row_field_result(
     record = magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE)
     if record is None or not isinstance(record.data, Mapping):
         return RowFieldSummary(text=missing_text, warnings=(), tooltip="")
-    data = record.data
+    return summarize_field_result_data(
+        document,
+        magnetic_field_row_owner(row.id),
+        record.data,
+        missing_text=missing_text,
+    )
+
+
+def summarize_field_result_data(
+    document: ProjectDocument,
+    owner: str,
+    data: Mapping[str, Any],
+    *,
+    missing_text: str = "–",
+) -> RowFieldSummary:
+    """Format the inline ``|B| (T)`` summary, warning flags, and tooltip for one field record."""
+
     kind = str(data.get("kind", "")).strip()
     raw_entries = data.get("results")
     entries = (
@@ -1704,7 +1828,6 @@ def summarize_row_field_result(
     warnings: list[str] = []
     if is_unrelaxed_site_source(data.get("site_source")):
         warnings.append(UNRELAXED_SITE_NOTE)
-    owner = magnetic_field_row_owner(row.id)
     if field_result_uses_older_method(
         data,
         magnetic_field_owner_form(document, owner),
@@ -1772,31 +1895,80 @@ def summarize_row_field_result(
         for mag, mult, site_label in groups:
             tooltip_lines.append(f"{site_label}: {_fmt_group(mag, mult)} T")
     elif kind == "distribution":
-        stats: list[tuple[float, float, float, int, str]] = []
+        stats: list[tuple[_DistributionStats, int, str]] = []
         for idx, entry in enumerate(entries, start=1):
-            bounds = _distribution_magnitude_bounds(entry)
-            if bounds is None:
+            stat = _distribution_magnitude_bounds(entry)
+            if stat is None:
                 continue
-            mean_mag, min_mag, max_mag = bounds
             mult = _entry_multiplicity(entry)
             site_label = str(entry.get("site_label") or f"Group {idx}")
-            stats.append((mean_mag, min_mag, max_mag, mult, site_label))
+            stats.append((stat, mult, site_label))
         if not stats:
             return RowFieldSummary(text=missing_text, warnings=tuple(warnings), tooltip="")
+
+        def _format_single_dist(stat: _DistributionStats) -> str:
+            if stat.kind == "exact_mean":
+                if stat.min_mag is not None and stat.max_mag is not None:
+                    return f"{stat.value:.4f} ({stat.min_mag:.3f}–{stat.max_mag:.3f})"
+                return f"{stat.value:.4f}"
+            if stat.kind == "approx_mean":
+                if stat.min_mag is not None and stat.max_mag is not None:
+                    return f"~{stat.value:.4f} ({stat.min_mag:.3f}–{stat.max_mag:.3f})"
+                return f"~{stat.value:.4f}"
+            if stat.kind == "rms":
+                return f"RMS {stat.value:.4f} T"
+            return f"|⟨B⟩| {stat.value:.4f} T"
+
         if len(stats) == 1:
-            mean_mag, min_mag, max_mag, _mult, _label = stats[0]
-            base_text = f"{mean_mag:.4f} ({min_mag:.3f}–{max_mag:.3f})"
+            base_text = _format_single_dist(stats[0][0])
         else:
-            total_mult = sum(item[3] for item in stats)
-            weighted_mean = sum(item[0] * item[3] for item in stats) / max(1, total_mult)
-            overall_min = min(item[1] for item in stats)
-            overall_max = max(item[2] for item in stats)
-            base_text = f"{weighted_mean:.4f} ({overall_min:.3f}–{overall_max:.3f})"
-        for mean_mag, min_mag, max_mag, mult, site_label in stats:
+            kinds = {item[0].kind for item in stats}
+            total_mult = sum(item[1] for item in stats)
+            if kinds <= {"exact_mean", "approx_mean"}:
+                weighted_mean = sum(item[0].value * item[1] for item in stats) / max(1, total_mult)
+                prefix = "~" if "approx_mean" in kinds else ""
+                mins = [item[0].min_mag for item in stats if item[0].min_mag is not None]
+                maxs = [item[0].max_mag for item in stats if item[0].max_mag is not None]
+                if len(mins) == len(stats) and len(maxs) == len(stats):
+                    base_text = f"{prefix}{weighted_mean:.4f} ({min(mins):.3f}–{max(maxs):.3f})"
+                else:
+                    base_text = f"{prefix}{weighted_mean:.4f}"
+            elif kinds == {"rms"}:
+                weighted_rms = math.sqrt(
+                    sum((item[0].value ** 2) * item[1] for item in stats) / max(1, total_mult)
+                )
+                base_text = f"RMS {weighted_rms:.4f} T"
+            elif kinds == {"vector_mean"}:
+                vals = [item[0].value for item in stats]
+                if max(vals) - min(vals) <= 1e-4:
+                    base_text = f"|⟨B⟩| {vals[0]:.4f} T"
+                else:
+                    base_text = f"|⟨B⟩| {min(vals):.4f}–{max(vals):.4f} T"
+            elif len(stats) == 2:
+                base_text = ", ".join(_format_single_dist(item[0]) for item in stats)
+            else:
+                base_text = f"{len(stats)} distributions"
+
+        for stat, mult, site_label in stats:
             mult_suffix = f" (×{mult})" if mult > 1 else ""
-            tooltip_lines.append(
-                f"{site_label}{mult_suffix}: mean {mean_mag:.4f} T, range {min_mag:.3f}–{max_mag:.3f} T"
-            )
+            if stat.kind == "exact_mean" and stat.min_mag is not None and stat.max_mag is not None:
+                tooltip_lines.append(
+                    f"{site_label}{mult_suffix}: mean {stat.value:.4f} T, "
+                    f"range {stat.min_mag:.3f}–{stat.max_mag:.3f} T"
+                )
+            elif (
+                stat.kind == "approx_mean" and stat.min_mag is not None and stat.max_mag is not None
+            ):
+                tooltip_lines.append(
+                    f"{site_label}{mult_suffix}: ~mean {stat.value:.4f} T, "
+                    f"bin range {stat.min_mag:.3f}–{stat.max_mag:.3f} T"
+                )
+            elif stat.kind == "rms":
+                tooltip_lines.append(f"{site_label}{mult_suffix}: RMS {stat.value:.4f} T")
+            elif stat.kind == "vector_mean":
+                tooltip_lines.append(f"{site_label}{mult_suffix}: |⟨B⟩| {stat.value:.4f} T")
+            else:
+                tooltip_lines.append(f"{site_label}{mult_suffix}: {stat.value:.4f} T")
     else:
         return RowFieldSummary(text=missing_text, warnings=tuple(warnings), tooltip="")
 
@@ -2199,9 +2371,11 @@ __all__ = [
     "row_relaxed_structure",
     "row_relaxed_structure_id",
     "row_site_source",
+    "row_site_text",
     "store_row_dipolar_tensor_result",
     "store_row_field_result",
     "store_row_nuclear_relaxation_result",
+    "summarize_field_result_data",
     "summarize_row_field_result",
     "unique_row_label",
     "update_row",

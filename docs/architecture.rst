@@ -1664,15 +1664,19 @@ defined by two of these modules, and a pinned count may only fall.
        ``uep_results`` and the relaxation-analysis workspaces through the
        ``ui_state`` keys of ``project_summary``.
    * - ``mufinder.services.polarisation_simulations``
-     - The stored field results a polarisation simulation can use
-       (``field_sources``), running a weighted selection of them
-       (``run_polarisation_simulation``, or in two steps for a worker thread:
-       ``prepare_polarisation_simulation`` reads the project and
-       ``run_prepared_polarisation_simulation`` simulates without it), each
-       simulation's
-       ``muon_polarisation`` record (``store_polarisation_simulation``,
-       ``polarisation_simulations``, ``remove_polarisation_simulation``) and
-       whether its sources were recalculated since (``stale_sources``).
+     - Active-host stored field results as enriched ``FieldSource`` records
+       (``field_sources``), running a weighted selection of them with
+       cooperative cancellation (``run_polarisation_simulation``, or in two
+       steps for a worker thread: ``prepare_polarisation_simulation`` reads the
+       project and ``run_prepared_polarisation_simulation`` simulates without
+       it), host-scoped ``muon_polarisation`` records
+       (``store_polarisation_simulation``, ``polarisation_simulations``,
+       ``polarisation_simulation_summaries``, ``rename_polarisation_simulation``,
+       ``remove_polarisation_simulation``), staleness checks
+       (``stale_sources``), and UI-free presentation/export helpers
+       (``default_simulation_title``, ``duplicate_simulation_title``,
+       ``format_experiment_summary``, ``format_relaxation_summary``,
+       ``recommended_initial_time_limit_us``, ``polarisation_export_table``).
    * - ``mufinder.services.project_survey``
      - The muon sites found so far, in the active host's cell, for the project
        home's cell survey: the pinned sites in the order of the project home's
@@ -1857,8 +1861,9 @@ defined by two of these modules, and a pinned count may only fall.
        Vleck TF broadening, the ``|B|`` histogram evaluation, site weighting,
        grouped-result expansion (``expand_grouped_field_results``), shared
        stored applied-field helpers (``stored_applied_field_T``,
-       ``stored_applied_magnitudes_T``, ``strip_applied_field``), powder
-       averages (``calculate_polarisation``, ``calculate_lf_polarisation``,
+       ``stored_applied_magnitudes_T``, ``strip_applied_field``), cooperative
+       cancellation (``PolarisationCancelledError``), powder averages
+       (``calculate_polarisation``, ``calculate_lf_polarisation``,
        ``calculate_tf_polarisation``) and spectra (``calculate_spectrum``).
    * - ``mufinder.science.polarisation_simulation``
      - One polarisation simulation in the laboratory frame: geometry, scalar
@@ -1867,13 +1872,17 @@ defined by two of these modules, and a pinned count may only fall.
        lattice directions (``crystal_rotation_from_beam``,
        ``crystal_rotation_from_directions``), sample, nuclear field inclusion,
        single mutually exclusive dynamics model, grain-field isotropy check
-       (``grain_field_isotropy_warning``), time grid and spectrum processing
+       (``grain_field_isotropy_warning``), automatic time-grid sizing
+       (``automatic_time_points``), adaptive powder Fibonacci-sphere quadrature
+       (``ADAPTIVE_SPHERE_POINTS_STEPS``), fixed exact dynamics and ×4
+       zero-padded baseline-subtracted spectra, and legacy spectrum replay
        (``PolarisationSettings``, ``simulate_polarisation``,
        ``PolarisationSimulation``).
    * - ``mufinder.science.dynamics``
      - Strong-collision dynamic polarisation from a static trace
        (``calculate_dynamic_polarisation``, ``DynamicPolarisationResult``), by
-       the exact discrete recursion or the damped FFT.
+       the exact discrete recursion (with cooperative cancellation via
+       ``should_stop``) or the damped FFT.
    * - ``mufinder.science.relaxation_functions``
      - Reference relaxation functions (Kubo–Toyabe in zero and longitudinal
        field, dynamic Lorentzian, Keren, Abragam) and their descriptions

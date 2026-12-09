@@ -34,7 +34,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from mufinder.science.polarisation import PolarisationError
+from mufinder.science.polarisation import PolarisationCancelledError, PolarisationError
 
 DynamicsMethod = Literal["exact", "fft"]
 
@@ -44,6 +44,8 @@ DEFAULT_ALPHA_N = 10.0
 _MAX_ALPHA_N = 700.0
 # Relative tolerance on the grid step for a "uniform" grid.
 _GRID_TOLERANCE = 1e-6
+# Poll interval (in recursion steps) for cooperative cancellation in _exact.
+_EXACT_STOP_POLL_INTERVAL = 256
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +105,7 @@ def calculate_dynamic_polarisation(
     *,
     method: DynamicsMethod = "exact",
     alpha: float | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> DynamicPolarisationResult:
     """Return the strong-collision dynamic polarisation of a static trace.
 
@@ -114,8 +117,12 @@ def calculate_dynamic_polarisation(
     ``O(N²)`` with one dot product per step; it has no tuning parameter and no
     wrap-around error. ``method="fft"`` costs ``O(N log N)`` and suits very
     long grids; ``alpha`` is its damping exponent per step, ``10/N`` by default.
+    When ``should_stop`` is given and returns ``True``, raises
+    :class:`~mufinder.science.polarisation.PolarisationCancelledError`.
     """
 
+    if should_stop is not None and should_stop():
+        raise PolarisationCancelledError("dynamic polarisation calculation cancelled")
     times = np.asarray(times_us, dtype=float)
     step = _grid_step(times)
     static = _static_trace(static_polarisation, times)
@@ -137,9 +144,11 @@ def calculate_dynamic_polarisation(
     if rate == 0.0:
         dynamic = static.copy()
     elif method == "exact":
-        dynamic = _exact(static, rate * step)
+        dynamic = _exact(static, rate * step, should_stop=should_stop)
     else:
         assert alpha is not None
+        if should_stop is not None and should_stop():
+            raise PolarisationCancelledError("dynamic polarisation calculation cancelled")
         dynamic = _fft(static, rate * step, alpha)
     return DynamicPolarisationResult(
         times_us=times,
@@ -152,11 +161,18 @@ def calculate_dynamic_polarisation(
     )
 
 
-def _exact(static: np.ndarray, rate_step: float) -> np.ndarray:
+def _exact(
+    static: np.ndarray,
+    rate_step: float,
+    *,
+    should_stop: Callable[[], bool] | None = None,
+) -> np.ndarray:
     damped, kernel = _recursion_terms(static, rate_step)
     dynamic = np.empty_like(damped)
     dynamic[0] = damped[0]
     for n in range(1, damped.size):
+        if should_stop is not None and n % _EXACT_STOP_POLL_INTERVAL == 0 and should_stop():
+            raise PolarisationCancelledError("dynamic polarisation calculation cancelled")
         dynamic[n] = damped[n] + np.dot(kernel[1 : n + 1], dynamic[n - 1 :: -1])
     return dynamic
 

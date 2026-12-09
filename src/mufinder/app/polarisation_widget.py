@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+import threading
 from typing import Any
 
 from matplotlib.axes import Axes
@@ -25,7 +26,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QSpinBox,
     QStyle,
     QTableWidgetItem,
     QVBoxLayout,
@@ -64,16 +64,12 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.domain.text import plural
-from mufinder.science.polarisation import PolarisationError
+from mufinder.science.polarisation import PolarisationCancelledError, PolarisationError
 from mufinder.science.polarisation_simulation import (
-    MAX_PADDING_FACTOR,
-    MAX_SPHERE_POINTS,
-    MAX_TIME_POINTS,
     PolarisationSettings,
     dynamics_supported,
 )
 from mufinder.services.magnetic_field_results import (
-    UNRELAXED_RESULTS_NOTE,
     canonical_magnetic_field_owner,
 )
 from mufinder.services.polarisation_simulations import (
@@ -81,7 +77,9 @@ from mufinder.services.polarisation_simulations import (
     PolarisationSimulationRecord,
     SimulationSource,
     field_sources,
+    older_fields_note,
     older_method_sources,
+    polarisation_export_table,
     polarisation_simulation,
     polarisation_simulation_summaries,
     prepare_polarisation_simulation,
@@ -91,15 +89,14 @@ from mufinder.services.polarisation_simulations import (
     simulation_source_job_ids,
     source_host_lattice_vectors,
     sources_applied_field_summary,
+    stale_fields_note,
     stale_sources,
     store_polarisation_simulation,
 )
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.tabular_export import (
     ExportProvenance,
-    TableColumn,
     TableExport,
-    TableSection,
     export_provenance,
     write_table_export,
 )
@@ -117,10 +114,6 @@ DYNAMICS_MODEL_OPTIONS: tuple[tuple[str, str], ...] = (
     ("none", "None (static)"),
     ("phenomenological", "Phenomenological rates"),
     ("strong_collision", "Strong collision"),
-)
-DYNAMICS_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("exact", "Exact recursion"),
-    ("fft", "FFT (long grids)"),
 )
 # Above this many sites the per-site traces are drawn without a legend entry each.
 _MAX_LEGEND_SITES = 8
@@ -423,14 +416,7 @@ class PolarisationWidget(QWidget):
             lambda_z_per_us=lambda_z,
             sigma_per_us=sigma,
             collision_rate_per_us=collision_rate,
-            sphere_points=int(self._sphere_points.value()),
             end_time_us=float(self._end_time.value()),
-            time_points=int(self._time_points.value()),
-            dynamics_method=self._dynamics_method.currentData(),
-            subtract_baseline=self._subtract_baseline.isChecked(),
-            apodisation_sigma_us=_optional_positive(self._apodisation_sigma, "apodisation σ"),
-            apodisation_lambda_us=_optional_positive(self._apodisation_lambda, "apodisation λ"),
-            padding_factor=int(self._padding.value()),
         )
 
     @staticmethod
@@ -494,12 +480,6 @@ class PolarisationWidget(QWidget):
         self._sample.setAccessibleName("Sample")
         for polycrystalline, label in SAMPLE_OPTIONS:
             self._sample.addItem(label, polycrystalline)
-        self._sphere_points = QSpinBox(self)
-        self._sphere_points.setRange(1, MAX_SPHERE_POINTS)
-        self._sphere_points.setFixedWidth(103)
-        self._sphere_points.setToolTip(
-            "Orientations of the applied field in a polycrystal; the zero-field average is exact."
-        )
         self._along_beam = VectorInput(
             (0.0, 0.0, 1.0),
             name="Crystal [uvw] along beam",
@@ -538,49 +518,36 @@ class PolarisationWidget(QWidget):
         self._end_time.setSuffix(" μs")
         self._end_time.setMaximumWidth(130)
         self._end_time.setAccessibleName("End Time")
-        self._time_points = QSpinBox(self)
-        self._time_points.setRange(2, MAX_TIME_POINTS)
-        self._time_points.setMaximumWidth(100)
 
         self._collision_rate = _rate_input(
             "Strong-collision fluctuation rate ν (redraws to a random field direction); 0 is static",
             self,
         )
         self._collision_rate.setAccessibleName("Collision Rate ν")
-        self._dynamics_method = QComboBox(self)
-        self._dynamics_method.setAccessibleName("Dynamics Method")
-        for key, label in DYNAMICS_OPTIONS:
-            self._dynamics_method.addItem(label, key)
 
-        self._subtract_baseline = QCheckBox("Subtract baseline", self)
-        self._apodisation_sigma = _optional_time_input("Gaussian apodisation time", self)
-        self._apodisation_lambda = _optional_time_input("Exponential apodisation time", self)
-        self._apodisation_sigma.setAccessibleName("Apodisation σ")
-        self._apodisation_lambda.setAccessibleName("Apodisation λ")
-        self._padding = QSpinBox(self)
-        self._padding.setRange(1, MAX_PADDING_FACTOR)
-        self._padding.setPrefix("× ")
-        self._padding.setMaximumWidth(90)
+        self._numerics_note = QLabel(
+            "Time grid, powder sphere quadrature, exact dynamics, and ×4 zero-padded "
+            "baseline-subtracted spectra are chosen automatically.",
+            self,
+        )
+        self._numerics_note.setAccessibleName("Automatic numerics note")
+        self._numerics_note.setWordWrap(True)
+        self._numerics_note.setMinimumWidth(0)
+        style_hint_text(self._numerics_note)
 
-        for combo in (self._geometry, self._sample, self._dynamics_model, self._dynamics_method):
+        for combo in (self._geometry, self._sample, self._dynamics_model):
             combo.currentIndexChanged.connect(self._on_setting_changed)
-        for check in (self._include_nuclear_fields, self._subtract_baseline):
-            check.toggled.connect(self._on_setting_changed)
+        self._include_nuclear_fields.toggled.connect(self._on_setting_changed)
         for spin in (
-            self._sphere_points,
             self._lambda_z,
             self._sigma,
             self._end_time,
-            self._time_points,
             self._collision_rate,
-            self._padding,
         ):
             spin.valueChanged.connect(self._on_setting_changed)
         for edit in (
             self._title_edit,
             self._applied_field,
-            self._apodisation_sigma,
-            self._apodisation_lambda,
             self._along_beam,
             self._along_spin,
         ):
@@ -607,54 +574,16 @@ class PolarisationWidget(QWidget):
         applied_layout.addWidget(QLabel("mT", applied_row))
         applied_layout.addWidget(self._applied_summary, 1)
         form.addRow("Applied field", applied_row)
-        sample_row = QWidget(settings_group)
-        style_inline_group(sample_row)
-        sample_layout = QHBoxLayout(sample_row)
-        sample_layout.setContentsMargins(0, 0, 0, 0)
-        sample_layout.addWidget(self._sample)
-        sphere_points_label = QLabel("Sphere points", sample_row)
-        sphere_points_label.setBuddy(self._sphere_points)
-        sample_layout.addWidget(sphere_points_label)
-        sample_layout.addWidget(self._sphere_points)
-        sample_layout.addStretch(1)
-        form.addRow("Sample", sample_row)
+        form.addRow("Sample", self._sample)
         form.addRow("[uvw] along beam", self._along_beam)
         form.addRow("[uvw] along spin", self._along_spin)
         form.addRow("Nuclear fields", self._include_nuclear_fields)
         form.addRow("Dynamics", self._dynamics_model)
         form.addRow("λ<sub>z</sub>", self._lambda_z)
         form.addRow("σ", self._sigma)
-        dynamics_row = QWidget(settings_group)
-        style_inline_group(dynamics_row)
-        dynamics_layout = QHBoxLayout(dynamics_row)
-        dynamics_layout.setContentsMargins(0, 0, 0, 0)
-        dynamics_layout.addWidget(self._collision_rate)
-        dynamics_layout.addWidget(self._dynamics_method)
-        dynamics_layout.addStretch(1)
-        form.addRow("Collision rate ν", dynamics_row)
-        time_row = QWidget(settings_group)
-        style_inline_group(time_row)
-        time_layout = QHBoxLayout(time_row)
-        time_layout.setContentsMargins(0, 0, 0, 0)
-        time_layout.addWidget(self._end_time)
-        time_points_label = QLabel("Points", time_row)
-        time_points_label.setBuddy(self._time_points)
-        time_layout.addWidget(time_points_label)
-        time_layout.addWidget(self._time_points)
-        time_layout.addStretch(1)
-        form.addRow("End time", time_row)
-        form.addRow("Spectrum", self._subtract_baseline)
-        apodisation_row = QWidget(settings_group)
-        style_inline_group(apodisation_row)
-        apodisation_layout = QHBoxLayout(apodisation_row)
-        apodisation_layout.setContentsMargins(0, 0, 0, 0)
-        apodisation_layout.addWidget(QLabel("σ", apodisation_row))
-        apodisation_layout.addWidget(self._apodisation_sigma)
-        apodisation_layout.addWidget(QLabel("λ", apodisation_row))
-        apodisation_layout.addWidget(self._apodisation_lambda)
-        apodisation_layout.addStretch(1)
-        form.addRow("Apodisation (μs)", apodisation_row)
-        form.addRow("Zero padding", self._padding)
+        form.addRow("Collision rate ν", self._collision_rate)
+        form.addRow("End time", self._end_time)
+        form.addRow(self._numerics_note)
 
         simulations_group = QGroupBox("Simulations", self)
         simulations_layout = QVBoxLayout(simulations_group)
@@ -946,14 +875,19 @@ class PolarisationWidget(QWidget):
                 sources=sources,
                 simulation_id=simulation_id,
             )
+            cancel_event = threading.Event()
             record = run_blocking_call(
                 self,
-                lambda: run_prepared_polarisation_simulation(request),
+                lambda: run_prepared_polarisation_simulation(
+                    request, should_stop=cancel_event.is_set
+                ),
                 title="Polarisation",
                 description="Simulating the muon polarisation…",
                 cancellable=True,
+                cancel_event=cancel_event,
+                confirm_cancel=self._confirm_cancel_simulation,
             )
-        except BlockingCallCancelled:
+        except (BlockingCallCancelled, PolarisationCancelledError):
             self._status.setText("Simulation cancelled.")
             return
         except (PolarisationError, ValueError) as exc:
@@ -967,6 +901,16 @@ class PolarisationWidget(QWidget):
         # The form first, so the save that follows carries it.
         self._emit_form_state()
         self.simulations_changed.emit()
+
+    def _confirm_cancel_simulation(self, parent: QWidget) -> bool:
+        return workflow_table_utils.confirm_destructive(
+            parent,
+            "Cancel polarisation simulation",
+            "Cancel the running polarisation simulation?",
+            detail="The simulation will stop without saving a result.",
+            accept_label="Cancel simulation",
+            reject_label=workflow_table_utils.DONT_CANCEL_TEXT,
+        )
 
     def _unused_title(self) -> str:
         """``Simulation N`` with the smallest N no simulation is called."""
@@ -1008,15 +952,10 @@ class PolarisationWidget(QWidget):
             self._sample,
             self._include_nuclear_fields,
             self._dynamics_model,
-            self._dynamics_method,
-            self._subtract_baseline,
-            self._sphere_points,
             self._lambda_z,
             self._sigma,
             self._end_time,
-            self._time_points,
             self._collision_rate,
-            self._padding,
         ]
         previous = [widget.blockSignals(True) for widget in widgets]
         try:
@@ -1025,7 +964,6 @@ class PolarisationWidget(QWidget):
             self._sample.setCurrentIndex(self._sample.findData(settings.polycrystalline))
             self._along_beam.set_value(settings.crystal_along_beam_uvw)
             self._along_spin.set_value(settings.crystal_along_spin_uvw)
-            self._sphere_points.setValue(settings.sphere_points)
             self._include_nuclear_fields.setChecked(settings.include_nuclear_fields)
             self._dynamics_model.setCurrentIndex(
                 self._dynamics_model.findData(settings.dynamics_model)
@@ -1033,15 +971,7 @@ class PolarisationWidget(QWidget):
             self._lambda_z.setValue(settings.lambda_z_per_us)
             self._sigma.setValue(settings.sigma_per_us)
             self._end_time.setValue(settings.end_time_us)
-            self._time_points.setValue(settings.time_points)
             self._collision_rate.setValue(settings.collision_rate_per_us)
-            self._dynamics_method.setCurrentIndex(
-                self._dynamics_method.findData(settings.dynamics_method)
-            )
-            self._subtract_baseline.setChecked(settings.subtract_baseline)
-            self._apodisation_sigma.setText(_optional_text(settings.apodisation_sigma_us))
-            self._apodisation_lambda.setText(_optional_text(settings.apodisation_lambda_us))
-            self._padding.setValue(settings.padding_factor)
         finally:
             for widget, blocked in zip(widgets, previous, strict=True):
                 widget.blockSignals(blocked)
@@ -1059,7 +989,6 @@ class PolarisationWidget(QWidget):
         self._sync_applied_field()
         self._along_beam.setEnabled(not polycrystalline)
         self._along_spin.setEnabled(not polycrystalline and geometry == "transverse")
-        self._sphere_points.setEnabled(polycrystalline and not zero_field)
 
         strong_allowed = dynamics_supported(geometry, polycrystalline)
         strong_index = self._dynamics_model.findData("strong_collision")
@@ -1087,7 +1016,6 @@ class PolarisationWidget(QWidget):
             else "Strong-collision dynamics need a polycrystal in zero field "
             "or in a longitudinal field."
         )
-        self._dynamics_method.setEnabled(strong and self._collision_rate.value() > 0.0)
         has_sources = bool(self._sources)
         selected = self.selected_simulation_id() is not None
         self._add_button.setEnabled(self._document is not None and has_sources)
@@ -1277,44 +1205,18 @@ class PolarisationWidget(QWidget):
         report_export_saved(self, path)
 
 
-#: Said of a simulation while a field result it needs is missing, when Recalculate would fail.
-_UNTIL_FIELDS_EXIST = "It cannot be recalculated until the removed fields exist again."
-
-
 def _older_fields_note(
     older: Sequence[SimulationSource],
     stale: Sequence[SimulationSource],
     removed: Sequence[SimulationSource],
 ) -> str:
-    """The note for a simulation that ran from the ``older`` sources' fields.
-
-    A source also in ``stale`` has had its fields replaced or removed, so only the
-    simulation is left to run again, once every source in ``removed`` has fields.
-    """
-
-    names = ", ".join(source.title for source in older)
-    if removed:
-        update = _UNTIL_FIELDS_EXIST
-    elif all(source in stale for source in older):
-        update = "Recalculate it to update."
-    else:
-        update = "Calculate them to update, then recalculate this simulation."
-    return f"This simulation used fields of {names} calculated with an older method. {update}"
+    return older_fields_note(older, stale, removed)
 
 
 def _stale_fields_note(
     stale: Sequence[SimulationSource], removed: Sequence[SimulationSource]
 ) -> str:
-    """The note for a simulation whose ``stale`` sources' fields were replaced or removed."""
-
-    replaced = [source for source in stale if source not in removed]
-    changes = [
-        f"the fields of {', '.join(source.title for source in sources)} were {change}"
-        for sources, change in ((replaced, "recalculated"), (removed, "removed"))
-        if sources
-    ]
-    update = _UNTIL_FIELDS_EXIST if removed else "Recalculate it to use the current fields."
-    return f"Stale: {' and '.join(changes)} since this simulation ran. {update}"
+    return stale_fields_note(stale, removed)
 
 
 def export_table(
@@ -1325,50 +1227,14 @@ def export_table(
     removed: Sequence[SimulationSource] = (),
     older: Sequence[SimulationSource] = (),
 ) -> TableExport:
-    """The simulation as a table export: its settings as notes, the time block, the spectrum block.
+    """Build the simulation table export (delegates to :func:`polarisation_export_table`)."""
 
-    ``stale`` are the sources whose fields were replaced or removed since the simulation
-    ran, and ``removed`` those of them with no fields now.
-    """
-
-    static = record.simulation.static
-    notes = [
-        f"Simulation: {record.title}",
-        f"Sources: {', '.join(f'{s.title} (weight {s.weight:g})' for s in record.sources)}",
-    ]
-    if record.estimate:
-        notes.append(f"Estimate: {UNRELAXED_RESULTS_NOTE}")
-    if older:
-        notes.append(f"Older method: {_older_fields_note(older, stale, removed)}")
-    for key, value in record.settings.to_json().items():
-        notes.append(f"{key}: {value}")
-    for warning in record.simulation.warnings:
-        notes.append(f"Warning: {warning}")
-    labels = _unique_column_labels(static.site_labels)
-    time_columns = [
-        TableColumn("t_us", static.times_us, unit="μs"),
-        *(
-            TableColumn(f"P_{label}", values)
-            for label, values in zip(labels, np.atleast_2d(static.site_polarisations), strict=True)
-        ),
-        TableColumn("P_average", static.polarisation),
-    ]
-    if record.simulation.dynamic is not None:
-        time_columns.append(TableColumn("P_dynamic", record.simulation.dynamic.polarisation))
-    spectrum = record.simulation.spectrum
-    spectrum_columns = (
-        TableColumn("f_MHz", spectrum.frequencies_MHz, unit="MHz"),
-        TableColumn("B_T", spectrum.fields_T, unit="T"),
-        TableColumn("amplitude_per_MHz", spectrum.amplitudes, unit="MHz⁻¹"),
-    )
-    return TableExport(
-        title="MuFinder polarisation export",
-        sections=(
-            TableSection(time_columns, title="Time domain"),
-            TableSection(spectrum_columns, title="Spectrum"),
-        ),
+    return polarisation_export_table(
+        record,
         provenance=provenance,
-        notes=notes,
+        stale=stale,
+        removed=removed,
+        older=older,
     )
 
 
@@ -1392,48 +1258,8 @@ def _rate_input(tooltip: str, parent: QWidget) -> QDoubleSpinBox:
     return spin
 
 
-def _optional_time_input(tooltip: str, parent: QWidget) -> QLineEdit:
-    edit = QLineEdit(parent)
-    edit.setValidator(QDoubleValidator(0.0, 1_000_000.0, 6, edit))
-    edit.setPlaceholderText("none")
-    edit.setMaximumWidth(90)
-    edit.setToolTip(f"{tooltip} in μs; leave empty for none.")
-    return edit
-
-
-def _optional_positive(edit: QLineEdit, name: str) -> float | None:
-    text = edit.text().strip()
-    if not text:
-        return None
-    try:
-        value = float(text)
-    except ValueError as exc:
-        raise ValueError(f"{name} must be a decimal number of μs") from exc
-    if not value > 0.0:
-        raise ValueError(f"{name} must be > 0, or empty for none")
-    return value
-
-
-def _optional_text(value: float | None) -> str:
-    return "" if value is None else f"{value:g}"
-
-
 def _applied_field_text(value: float) -> str:
     return "0" if value == 0.0 else f"{float(value):.15g}"
-
-
-def _unique_column_labels(labels: Sequence[str]) -> list[str]:
-    """Column-safe site labels, numbered ``_2``, ``_3``… where two would read the same."""
-
-    unique: list[str] = []
-    for index, label in enumerate(labels, start=1):
-        base = _column_label(label) or f"site{index}"
-        name, count = base, 1
-        while name in unique:
-            count += 1
-            name = f"{base}_{count}"
-        unique.append(name)
-    return unique
 
 
 def _column_label(label: str) -> str:

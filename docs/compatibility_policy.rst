@@ -17,6 +17,51 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - Retired numerical ``PolarisationSettings`` keys: ``time_points``,
+       ``sphere_points``, ``dynamics_method``, ``subtract_baseline``,
+       ``apodisation_sigma_us``, ``apodisation_lambda_us``, and
+       ``padding_factor``; removed grid helpers ``PolarisationSettings.times_us``,
+       ``PolarisationSettings.nyquist_MHz``, and ``MAX_SPHERE_POINTS``;
+       optional ``host_structure_id`` on ``muon_polarisation`` ``Result.data``
+     - ``mufinder.science.polarisation_simulation``
+       (``PolarisationSettings.from_json`` / ``from_json_with_warnings``,
+       ``PolarisationSimulation.from_json``,
+       ``RETIRED_NUMERICAL_SETTINGS_KEYS``);
+       ``mufinder.services.polarisation_simulations``
+       (``store_polarisation_simulation``, ``polarisation_simulations``,
+       ``polarisation_simulation_summaries``, ``polarisation_export_table``);
+       ``muon_polarisation`` ``Result`` records and
+       ``ui_state["polarisation_form"]``
+     - New simulations choose ``time_points`` (via ``automatic_time_points``)
+       and powder ``sphere_points`` (adaptively over
+       ``300 → 600 → 1200 → 2400 → 4800``) automatically, run exact dynamics
+       (``dynamics_method="exact"``), and compute baseline-subtracted spectra
+       with ``padding_factor=4`` and no apodisation, recording all resolved
+       numerical parameters in ``PolarisationResult.parameters``.
+       ``PolarisationSettings`` no longer carries these seven fields or the
+       grid helpers ``times_us`` (replaced by ``simulation.static.times_us``),
+       ``nyquist_MHz`` (replaced by ``automatic_time_points`` and
+       ``0.5 * (simulation.time_points - 1) / settings.end_time_us``), or
+       ``MAX_SPHERE_POINTS`` (replaced by ``ADAPTIVE_SPHERE_POINTS_STEPS``).
+       ``PolarisationSettings.from_json_with_warnings`` ignores the seven
+       retired keys cleanly without errors or warnings when loading older
+       projects or form states.
+       ``PolarisationSimulation.from_json`` prefers resolved parameters in
+       ``static.parameters`` and falls back to legacy ``payload["settings"]``
+       (defaulting omitted ``padding_factor`` to ``1`` and validating
+       ``1 <= padding_factor <= MAX_PADDING_FACTOR`` before computing spectra)
+       so historical stored simulations with custom apodisation, baseline
+       subtraction, zero-padding, time-grid count, sphere points, or dynamics
+       method reload and reconstruct their stored spectra identically. New
+       ``muon_polarisation`` ``Result.data`` records also carry an additive
+       optional ``host_structure_id`` string (keeping schema version 11);
+       listings filter to the active host using ``data["host_structure_id"]``
+       first, inferring from referenced ``MagneticFieldRow`` records next only
+       when every source maps to a row on one host, and keeping unscoped or
+       partially identifiable legacy records visible across hosts.
+     - Read-side replay and additive optional metadata. Keep while stored
+       projects written before automatic numerics or host-scoped simulations
+       may be opened.
    * - Legacy ``PolarisationSettings`` keys: ``polarisation_direction``,
        ``detector_direction``, ``crystal_along_z_uvw``, ``crystal_along_x_uvw``,
        ``added_applied_field_T``, ``sigma_from_nuclear_widths``, missing

@@ -97,8 +97,11 @@ Settings
    * - ``Sample``
      - ``Polycrystal`` (default) or ``Single crystal``. In zero field the
        polycrystal average is exact. In an applied field the field's direction
-       in the crystal runs over ``Sphere points`` orientations, and the
-       rotation of the instrument about the field is averaged exactly.
+       in the crystal is averaged adaptively over a Fibonacci sphere
+       (300 → 600 → 1200 → 2400 → 4800 orientations until consecutive weighted
+       and per-site traces agree within ``2e-3``, warning if the
+       4800-orientation limit is reached without converging), and the rotation
+       of the instrument about the field is averaged exactly.
    * - ``[uvw] along beam`` / ``[uvw] along spin``
      - Orientation of a single crystal relative to the laboratory frame:
        ``[uvw] along beam`` places that lattice direction along laboratory
@@ -124,16 +127,17 @@ Settings
        oscillating part :math:`e^{-\sigma^2 t^2/2}`, in μs⁻¹), or ``Strong
        collision`` (fluctuation rate ``ν`` in μs⁻¹; see `Dynamics`_). Strong
        collisions are offered only for a polycrystal in zero field or in a
-       longitudinal field. ``Exact recursion`` is the default method; ``FFT``
-       suits very long grids.
-   * - ``End time`` / ``Points``
-     - The time grid, from zero. A warning is shown when the largest field
-       precesses faster than the grid resolves.
-   * - ``Spectrum``
-     - ``Subtract baseline`` removes the mean of the last 10 % of the trace;
-       ``Apodisation`` multiplies it by a Gaussian window of time σ and an
-       exponential window of time λ, each when given; ``Zero padding``
-       lengthens it before the transform.
+       longitudinal field and use the exact discrete recursion.
+   * - ``End time``
+     - The end of the time window, from zero, in μs. The number of time points
+       is chosen automatically from the largest internal, applied, and nuclear
+       dipolar field (oversampling the largest precession frequency by 2.5×)
+       and from the active relaxation, strong-collision, or transverse-field
+       secular nuclear damping rate (at least 10 steps per decay or collision
+       time), between 2001 and 65 536 points. Warnings are shown only when the
+       65 536-point limit leaves the largest field above Nyquist or fast
+       relaxation under-resolved. Spectra subtract the baseline of the last
+       10 % of the trace and zero-pad by ×4 without apodisation.
 
 Dynamics
 --------
@@ -200,12 +204,14 @@ Exported data
 columns. Every header line starts with ``#``. The header gives the project's
 name (never its folder), the jobs the muon sites of the field results come
 from, the time the file was written, then the simulation's name, its field
-results and weights, every setting, any warning and, for an estimate or fields
-from an older method, the same note. A field result recalculated or removed
-since the simulation ran names no job, because its saved site may no longer be
-the one the simulation used. Two blocks of columns follow, separated by a
-blank line, each under a title line, a ``# Columns:`` line and a ``# Units:``
-line (``-`` for a dimensionless column):
+results and weights, every lab-frame setting, the resolved numerical parameters
+(``time_points``, ``sphere_points``, ``dynamics_method``, ``subtract_baseline``,
+``padding_factor``, and any legacy apodisation window), any warning and, for an
+estimate or fields from an older method, the same note. A field result
+recalculated or removed since the simulation ran names no job, because its saved
+site may no longer be the one the simulation used. Two blocks of columns follow,
+separated by a blank line, each under a title line, a ``# Columns:`` line and a
+``# Units:`` line (``-`` for a dimensionless column):
 
 - the time domain: ``t_us`` (μs), one ``P_`` column per site, ``P_average``,
   and ``P_dynamic`` when there are dynamics;
@@ -220,9 +226,11 @@ For developers
 
 Each simulation is a ``Result`` of type ``muon_polarisation`` whose
 ``data["owner"]`` is ``polarisation:`` followed by the simulation id. It holds
-``title``, ``settings``, ``sources`` (each with ``owner``, ``record_id`` of the
+``title``, optional ``host_structure_id`` (scoping listings to the active host),
+``settings``, ``sources`` (each with ``owner``, ``record_id`` of the
 field result used, ``title``, ``weight`` and, when those fields had one,
-``calculation_version``), ``result`` (the static traces),
-``dynamic``, ``warnings`` and ``site_source``. The spectrum is recomputed from
-the traces. The page's form is saved in the UI state under
-``polarisation_form``. See :mod:`mufinder.services.polarisation_simulations`.
+``calculation_version``), ``result`` (the static traces and resolved numerical
+parameters in ``parameters``), ``dynamic``, ``warnings`` and ``site_source``.
+The spectrum is recomputed from the traces and recorded parameters. The page's
+form is saved in the UI state under ``polarisation_form``. See
+:mod:`mufinder.services.polarisation_simulations`.
