@@ -496,7 +496,7 @@ class PolarisationWidget(QWidget):
             self._sample.addItem(label, polycrystalline)
         self._sphere_points = QSpinBox(self)
         self._sphere_points.setRange(1, MAX_SPHERE_POINTS)
-        self._sphere_points.setFixedWidth(98)
+        self._sphere_points.setFixedWidth(103)
         self._sphere_points.setToolTip(
             "Orientations of the applied field in a polycrystal; the zero-field average is exact."
         )
