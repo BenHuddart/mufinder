@@ -1627,7 +1627,7 @@ def test_continue_relaxation_warns_and_does_not_submit_when_materialize_fails(
 
     # Force the continuation's own materialize call to fail, exactly like the
     # real one does on a caught ValueError/StructureBridgeError.
-    window._pristine_relaxation_controller.materialize = lambda keys: []
+    window._pristine_relaxation_controller.materialize = lambda *_args, **_kwargs: []
 
     monkeypatch.setattr(
         window._jobs, "submit_jobs_locally", lambda *_a, **_k: pytest.fail("must not submit")
@@ -3149,9 +3149,10 @@ def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
     from mufinder.services.analysis_workspaces import find_analysis_workspace
     from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
 
-    window, _service, doc, job, workspace = _grouped_muon_relaxation_window(
+    window, service, doc, job, workspace = _grouped_muon_relaxation_window(
         tmp_path, job_status=JobStatus.COMPLETED, checkpoint=True
     )
+    service.save_project(doc)
     fake_continue_dialog.accept = True
     warnings: list[str] = []
     monkeypatch.setattr(
@@ -3178,4 +3179,11 @@ def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
     assert updated["job_ids"] == [str(job.id)]
     assert has_applied_grouping(updated["clustering"])
     assert muon_sites_summary_snapshots(doc) != {}
+    # Reloading from disk also confirms the deferred autosave did not persist a DEFINED job.
+    reloaded = service.load_project(doc.project_root)
+    assert reloaded.jobs[job.id].status == JobStatus.COMPLETED
+    reloaded_ws = find_analysis_workspace(reloaded, workspace["id"])
+    assert reloaded_ws is not None and reloaded_ws["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(reloaded_ws["clustering"])
+    assert muon_sites_summary_snapshots(reloaded) != {}
     window.close()

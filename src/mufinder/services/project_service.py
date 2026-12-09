@@ -461,6 +461,25 @@ CONTINUABLE_JOB_STATUSES = frozenset({JobStatus.COMPLETED, JobStatus.ENDED})
 
 
 @dataclass(slots=True, frozen=True)
+class JobRunStateSnapshot:
+    """Lifecycle fields of a :class:`Job` captured before a transition for rollback."""
+
+    status: JobStatus
+    activity: JobActivity | None
+    submitted_at: datetime | None
+    started_at: datetime | None
+    completed_at: datetime | None
+    remote_job_id: str | None
+    num_processes: int | None
+    error_message: str | None
+    end_reason: EndReason | None
+    last_checked_at: datetime | None
+    last_status_source: str | None
+    last_status_message: str | None
+    dismissed_at: datetime | None
+
+
+@dataclass(slots=True, frozen=True)
 class PromotableHost:
     """A structure eligible to serve as the project's active host."""
 
@@ -2613,6 +2632,42 @@ class ProjectService:
         job.last_status_source = None
         job.last_status_message = None
         job.dismissed_at = None
+
+    def snapshot_job_state(self, job: Job) -> JobRunStateSnapshot:
+        """Capture ``job``'s lifecycle fields so an aborted continuation can roll back."""
+
+        return JobRunStateSnapshot(
+            status=job.status,
+            activity=job.activity,
+            submitted_at=job.submitted_at,
+            started_at=job.started_at,
+            completed_at=job.completed_at,
+            remote_job_id=job.remote_job_id,
+            num_processes=job.num_processes,
+            error_message=job.error_message,
+            end_reason=job.end_reason,
+            last_checked_at=job.last_checked_at,
+            last_status_source=job.last_status_source,
+            last_status_message=job.last_status_message,
+            dismissed_at=job.dismissed_at,
+        )
+
+    def restore_job_state(self, job: Job, snapshot: JobRunStateSnapshot) -> None:
+        """Restore ``job``'s lifecycle fields from ``snapshot`` after an aborted transition."""
+
+        job.status = snapshot.status
+        job.activity = snapshot.activity
+        job.submitted_at = snapshot.submitted_at
+        job.started_at = snapshot.started_at
+        job.completed_at = snapshot.completed_at
+        job.remote_job_id = snapshot.remote_job_id
+        job.num_processes = snapshot.num_processes
+        job.error_message = snapshot.error_message
+        job.end_reason = snapshot.end_reason
+        job.last_checked_at = snapshot.last_checked_at
+        job.last_status_source = snapshot.last_status_source
+        job.last_status_message = snapshot.last_status_message
+        job.dismissed_at = snapshot.dismissed_at
 
     def dismiss_job(self, job: Job) -> None:
         """Hide an ended job from the active dashboard without deleting it.

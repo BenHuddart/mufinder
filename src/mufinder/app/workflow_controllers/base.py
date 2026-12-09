@@ -1015,14 +1015,17 @@ class WorkflowJobController:
         self.save_materialized(kept, failure_message="Jobs were generated, but autosave failed.")
         return AcceptedJobs(jobs=kept, errors=errors)
 
-    def materialize(self, keys: list[object]) -> list[Job]:
+    def materialize(self, keys: list[object], *, save: bool = True) -> list[Job]:
         """Create (and write) the rows' jobs now, and rewrite their defined jobs' inputs.
 
         A submission does this only once it is accepted (:meth:`plan_jobs`,
         then :meth:`write_jobs`); outside one, continuing a relaxation does it
         at once, here. A configuration that does not expand creates nothing.
+        Subclasses that autosave after materializing honour ``save=False`` when
+        a caller (such as continuation) defers saving until later steps succeed.
         """
 
+        del save
         held = len(self._held_records)
         try:
             jobs = self.plan_jobs(keys)

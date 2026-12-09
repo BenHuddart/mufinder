@@ -551,6 +551,40 @@ def test_removing_an_import_in_ungrouped_workspace_keeps_plain_detail_and_refres
     assert project.refreshes == ["jobs", "summary"]
 
 
+def test_removing_an_import_still_detaches_and_saves_when_reconcile_raises(
+    project: _Project,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from mufinder.services import stopping_sites as stopping_sites_module
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    project.refreshes.clear()
+    provenance_before = len(project.provenance)
+
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        stopping_sites_module,
+        "reconcile_stopping_sites",
+        lambda _doc: (_ for _ in ()).throw(RuntimeError("reconcile boom")),
+    )
+
+    with caplog.at_level("ERROR"):
+        project.controller.remove_imported_relaxations()
+
+    assert project.document.jobs == {}
+    assert project.document.sites == {}
+    assert project.document.ui_state["muon_relaxation_form"]["rows"] == []
+    assert len(project.provenance) == provenance_before + 1
+    assert project.refreshes == ["jobs", "summary"]
+    assert "Could not reconcile the stopping sites" in caplog.text
+
+
 @_needs_permissions
 def test_a_run_file_that_cannot_be_read_is_named(project: _Project, tmp_path: Path) -> None:
     folder = build_folder(tmp_path / "runs", sites=(1, 2))

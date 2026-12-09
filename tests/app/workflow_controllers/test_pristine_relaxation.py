@@ -1158,7 +1158,7 @@ def test_pristine_controller_continue_job_returns_none_when_materialize_fails(
     # Force the continuation's own materialize call to fail exactly the way
     # the real one does on a caught ValueError/StructureBridgeError: return []
     # without raising.
-    controller.materialize = lambda keys: []
+    controller.materialize = lambda *_args, **_kwargs: []
 
     result = controller.continue_job("row1", {"geom_max_iter": 500})
 

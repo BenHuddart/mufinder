@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import logging
 import os
 from pathlib import Path
 import stat
@@ -70,6 +71,12 @@ from mufinder.app.workflow_controllers.labelled_rows import (
 )
 from mufinder.app.workflow_submission import effective_row_status
 from mufinder.app.workflow_table_utils import workflow_row_is_locked
+
+LOGGER = logging.getLogger(__name__)
+
+
+class ContinuationInputWriteError(OSError):
+    """Raised when writing overlaid continuation input files fails with an ``OSError``."""
 
 
 def _stat_regular_file(path: Path) -> os.stat_result | None:
@@ -207,6 +214,8 @@ class RelaxationController(LabelledRowController):
     configured_job_noun: str = ""
     #: Status message shown when autosave fails after :meth:`update_row_parameters`.
     parameters_autosave_failure: str = ""
+    #: Status message shown when autosave fails after :meth:`continue_job` completes.
+    continuation_autosave_failure: str = ""
     #: Key holding row CASTEP parameter dicts inside the widget's form state.
     form_parameter_key: str = "params"
     #: Whether :meth:`row_is_continuable` refuses jobs tagged with :data:`IMPORTED_JOB_TAG`.
@@ -946,48 +955,36 @@ class RelaxationController(LabelledRowController):
             return None
         if not self.update_row_parameters(key, parameter_values, added_advanced):
             return None
-        prior_job_state = {
-            field_name: getattr(job, field_name)
-            for field_name in (
-                "status",
-                "activity",
-                "submitted_at",
-                "started_at",
-                "completed_at",
-                "remote_job_id",
-                "num_processes",
-                "error_message",
-                "end_reason",
-                "last_checked_at",
-                "last_status_source",
-                "last_status_message",
-                "dismissed_at",
-            )
-        }
-
-        def _restore_job() -> None:
-            for field_name, value in prior_job_state.items():
-                setattr(job, field_name, value)
-
-        self._context.project_service.prepare_job_continuation(job)
-        if not self.materialize([key]):
-            _restore_job()
+        project_service = self._context.project_service
+        prior_job_state = project_service.snapshot_job_state(job)
+        project_service.prepare_job_continuation(job)
+        try:
+            materialized = self.materialize([key], save=False)
+        except Exception:
+            project_service.restore_job_state(job, prior_job_state)
+            raise
+        if not materialized:
+            project_service.restore_job_state(job, prior_job_state)
             return None
         if write_continuation_inputs is not None:
             try:
                 write_continuation_inputs(job)
-            except OSError:
-                _restore_job()
-                raise
+            except OSError as exc:
+                project_service.restore_job_state(job, prior_job_state)
+                raise ContinuationInputWriteError(str(exc)) from exc
         try:
-            self._context.project_service.record_job_continuation(
+            project_service.record_job_continuation(
                 document, job=job, remote_directory=job.remote_directory
             )
+        except OSError:
+            LOGGER.exception("Could not record continuation of job %s", job.id)
         finally:
             # A continued muon relaxation leaves any analysis holding it
             # (clearing applied groupings and summary pins) and reconciles
             # stopping sites, even if appending provenance fails.
             release_and_reconcile_relaxations(document, [job])
+            if self.continuation_autosave_failure:
+                self.save_materialized([job], failure_message=self.continuation_autosave_failure)
         return job
 
     # --- result contract ---
@@ -1015,4 +1012,9 @@ class RelaxationController(LabelledRowController):
         self._view.set_runtime_states(self.build_states())
 
 
-__all__ = ["RelaxationController", "RelaxationDeps", "RelaxationView"]
+__all__ = [
+    "ContinuationInputWriteError",
+    "RelaxationController",
+    "RelaxationDeps",
+    "RelaxationView",
+]

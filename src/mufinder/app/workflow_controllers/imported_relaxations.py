@@ -705,8 +705,6 @@ class ImportedRelaxationsController:
             detach_rows_from_definition(definition, gone)
             self._view.set_form_state(self._form_state_without(gone))
             document.ui_state["muon_relaxation_form"] = self._view.collect_state()
-        # The removed relaxations' stopping sites go with them.
-        reconcile_stopping_sites(document)
 
         # Appended once the document edits are done, because append_provenance
         # writes straight to provenance.jsonl: recording the removal before the

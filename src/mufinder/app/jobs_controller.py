@@ -101,6 +101,7 @@ from mufinder.app.workflow_submission import (
     RunAgainPlan,
 )
 from mufinder.app.workflow_controllers import (
+    ContinuationInputWriteError,
     RelaxationController,
     WorkflowJobController,
     controller_for_stage,
@@ -2344,7 +2345,7 @@ class JobsController(QObject):
                 if continuation_inputs is not None
                 else None
             )
-        except OSError as error:
+        except ContinuationInputWriteError as error:
             with contextlib.suppress(OSError):
                 write_job_inputs(output_dir, self._deps.job_seed_name(job), old_inputs)
             self._refresh_all_workflow_views()

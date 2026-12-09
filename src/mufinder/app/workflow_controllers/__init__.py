@@ -61,6 +61,7 @@ from mufinder.app.workflow_controllers.quantum_corrections import (
     QuantumCorrectionsDeps,
 )
 from mufinder.app.workflow_controllers.relaxation import (
+    ContinuationInputWriteError,
     RelaxationController,
     RelaxationDeps,
 )
@@ -79,6 +80,7 @@ __all__ = [
     "AnalysisWorkspacesDeps",
     "ComparisonTablesController",
     "ComparisonTablesDeps",
+    "ContinuationInputWriteError",
     "ControllerResult",
     "ConvergenceCutoffController",
     "ConvergenceCutoffDeps",

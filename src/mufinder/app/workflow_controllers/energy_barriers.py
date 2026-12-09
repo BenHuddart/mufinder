@@ -1457,16 +1457,18 @@ class EnergyBarriersController(CompletedRowEditsController):
         self.refresh_view()
         return dedupe_jobs(written[1].jobs)
 
-    def materialize(self, keys: list[object]) -> list[Job]:
-        """Create the paths' NEB jobs now and save.
+    def materialize(self, keys: list[object], *, save: bool = True) -> list[Job]:
+        """Create the paths' NEB jobs now and save when ``save`` is true.
 
         See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.materialize`.
         """
 
-        jobs = super().materialize(keys)
-        self.save_materialized(
-            jobs, failure_message="Energy Barriers NEB jobs were generated, but autosave failed."
-        )
+        jobs = super().materialize(keys, save=save)
+        if save:
+            self.save_materialized(
+                jobs,
+                failure_message="Energy Barriers NEB jobs were generated, but autosave failed.",
+            )
         return jobs
 
     # --- result contract ---
