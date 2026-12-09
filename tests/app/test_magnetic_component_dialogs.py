@@ -713,22 +713,89 @@ def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
     collinear_up = build_collinear_component(
         label="Up", selector=AtomSelector.indices([0]), q_coeff=(0.0, 0.0, 0.0), moment=(0, 0, 2.64)
     )
-    collinear_down = replace(
+    collinear_down = build_collinear_component(
+        label="Down",
+        selector=AtomSelector.indices([2]),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0, 0, -2.64),
+    )
+    collinear_half_turn = build_collinear_component(
+        label="Half turn",
+        selector=AtomSelector.indices([0]),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0, 0, 2.64),
+        phase_turns=0.5,
+    )
+    collinear_quarter_turn = build_collinear_component(
+        label="Quarter turn",
+        selector=AtomSelector.indices([0]),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0, 0, 2.64),
+        phase_turns=0.25,
+    )
+    collinear_afm = replace(
         build_collinear_component(
-            label="Down",
-            selector=AtomSelector.indices([2]),
+            label="Co AFM",
+            selector=AtomSelector.species("Co"),
             q_coeff=(0.0, 0.0, 0.0),
-            moment=(0, 0, -2.64),
-            phase_turns=0.25,
+            moment=(0, 0, 2.64),
         ),
         atom_phase_turns={2: 0.5},
     )
+    collinear_shifted_afm = replace(
+        build_collinear_component(
+            label="Co shifted AFM",
+            selector=AtomSelector.species("Co"),
+            q_coeff=(0.0, 0.0, 0.0),
+            moment=(0, 0, 2.64),
+            phase_turns=0.125,
+        ),
+        atom_phase_turns={2: 0.25},
+    )
+    collinear_general_phase = replace(
+        build_collinear_component(
+            label="Co phased",
+            selector=AtomSelector.species("Co"),
+            q_coeff=(0.0, 0.0, 0.0),
+            moment=(0, 0, 2.64),
+            phase_turns=0.125,
+        ),
+        atom_phase_turns={2: 0.125},
+    )
+    collinear_finite_q = build_collinear_component(
+        label="Finite q",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(1.0, 0.0, 0.0),
+        moment=(0, 0, 2.64),
+    )
+    global_half_turn_model = MagneticStructureModel(
+        q_basis_rlu=((0.5, 0.0, 0.0), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        global_phase_turns=0.5,
+    )
+
     assert component_moment_label(collinear_up, structure) == "2.64 μB along +c"
     assert component_moment_label(collinear_down, structure) == "2.64 μB along −c"
-    down_tip = component_moment_tooltip(collinear_down, structure)
-    assert "[0, 0, -2.64] μB" in down_tip
-    assert "Phase: 0.25 turns" in down_tip
-    assert "Per-atom phases: atom 3 +0.5 turns" in down_tip
+    assert component_moment_label(collinear_half_turn, structure) == "2.64 μB along −c"
+    assert component_moment_label(collinear_quarter_turn, structure) == "0 μB"
+    assert (
+        component_moment_label(collinear_up, structure, global_half_turn_model)
+        == "2.64 μB along −c"
+    )
+    assert component_moment_label(collinear_afm, structure) == "2.64 μB along ±c"
+    assert component_moment_label(collinear_afm) == "2.64 μB along ±z"
+    assert component_moment_label(collinear_shifted_afm, structure) == "1.87 μB along ±c"
+    assert component_moment_label(collinear_general_phase, structure) == "2.64 μB along c (phased)"
+    assert (
+        component_moment_label(collinear_finite_q, structure, global_half_turn_model)
+        == "2.64 μB along c"
+    )
+    phased_tip = component_moment_tooltip(
+        collinear_general_phase, structure, global_half_turn_model
+    )
+    assert "[0, 0, 2.64] μB" in phased_tip
+    assert "Global phase: 0.5 turns" in phased_tip
+    assert "Phase: 0.125 turns" in phased_tip
+    assert "Per-atom phases: atom 3 +0.125 turns" in phased_tip
 
     sdw = build_spin_density_wave_component(
         label="SDW",
@@ -790,6 +857,8 @@ def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
     assert component_moment_label(texture, structure) == "Hexagonal skyrmion (3 terms)"
     texture_tip = component_moment_tooltip(texture, structure)
     assert "3 Fourier terms" in texture_tip
+    assert "Largest Fourier coefficient norm: 1 μB" in texture_tip
+    assert "max |S|" not in texture_tip
     assert "q1:" in texture_tip
 
 

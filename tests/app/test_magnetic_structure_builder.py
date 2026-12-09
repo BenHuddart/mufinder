@@ -278,7 +278,8 @@ def test_builder_panel_preview_filter_hint_and_empty_space_click_clear(qapp, tmp
     panel = _builder_with_components(
         tmp_path, z_moment_component("one", "One", 0), z_moment_component("two", "Two", 1)
     )
-    panel.resize(760, 560)
+    panel.resize(760, 720)
+    panel._splitter.setSizes([360, 360])
     panel.show()
     qapp.processEvents()
     try:
@@ -297,10 +298,13 @@ def test_builder_panel_preview_filter_hint_and_empty_space_click_clear(qapp, tmp
             "Previewing 2 selected components — click empty space to show all"
         )
 
-        # Clicking empty viewport space below the rows clears selection and hides the hint.
-        viewport = panel._component_table.viewport()
-        empty_pos = QPoint(viewport.width() // 2, viewport.height() - 4)
-        assert not panel._component_table.indexAt(empty_pos).isValid()
+        # Clicking empty viewport space below the last row clears selection and hides the hint.
+        table = panel._component_table
+        viewport = table.viewport()
+        last_row_rect = table.visualRect(table.model().index(table.rowCount() - 1, 0))
+        empty_pos = QPoint(viewport.width() // 2, last_row_rect.bottom() + 8)
+        assert empty_pos.y() < viewport.height()
+        assert not table.indexAt(empty_pos).isValid()
         QTest.mouseClick(
             viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, empty_pos
         )

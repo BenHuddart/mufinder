@@ -645,7 +645,7 @@ def test_manager_save_as_and_new_draft_discard_behaviour(qapp, tmp_path, monkeyp
 
     _service, doc, host = _make_project(tmp_path)
     first = create_magnetic_structure(doc, name="Alpha", model=_simple_model(2.0))
-    create_magnetic_structure(doc, name="Beta", model=_simple_model(3.0))
+    second = create_magnetic_structure(doc, name="Beta", model=_simple_model(3.0))
 
     warnings: list[tuple[str, str]] = []
     monkeypatch.setattr(
@@ -682,13 +682,18 @@ def test_manager_save_as_and_new_draft_discard_behaviour(qapp, tmp_path, monkeyp
         # Dirty saved asset: Save as with another existing name warns cleanly.
         dialog._builder._set_model(_simple_model(5.0))
         dialog._name_edit.setText("Beta")
-        assert dialog._save_as_asset() is None
+        assert dialog._save_as_button.isEnabled()
+        dialog._save_as_button.click()
         assert "already exists" in warnings[-1][1]
+        assert dialog.current_structure_id() == first.id
 
         # Save as with a fresh name saves the edited copy and leaves Alpha untouched.
         dialog._name_edit.setText("Alpha v2")
-        copied = dialog._save_as_asset()
-        assert copied is not None
+        assert dialog._save_as_button.isEnabled()
+        dialog._save_as_button.click()
+        copied_id = dialog.current_structure_id()
+        assert copied_id is not None and copied_id not in {first.id, second.id}
+        copied = doc.magnetic_structures[copied_id]
         assert copied.name == "Alpha v2"
         assert magnetic_structure_model(doc.magnetic_structures[first.id]).components[0].terms[
             0

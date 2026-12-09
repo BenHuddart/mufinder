@@ -677,28 +677,14 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
             accept_label="Save changes",
         )
 
-    def _create_structure_from_editor(
-        self, *, disambiguate_same_as: SavedMagneticStructure | None = None
-    ) -> SavedMagneticStructure | None:
+    def _create_structure_from_editor(self, name: str) -> SavedMagneticStructure | None:
         if self._closing or self.viewers_shut_down() or self._host_structure is None:
             return None
-        label = self._name_edit.text().strip()
-        if (
-            disambiguate_same_as is not None
-            and label
-            and label.casefold() == disambiguate_same_as.name.casefold()
-        ):
-            label = unique_magnetic_structure_name(
-                self._document,
-                host_structure_id=self._host_structure.id,
-                base_name=label,
-                copy_style=True,
-            )
         try:
             snapped_model, snap_notes = snap_model_wavevectors(self._builder.model())
             saved = create_magnetic_structure(
                 self._document,
-                name=label,
+                name=name,
                 model=snapped_model,
                 host_structure_id=self._host_structure.id,
                 disambiguate_name=False,
@@ -719,12 +705,12 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     def _save_current(self) -> SavedMagneticStructure | None:
         if self._closing or self.viewers_shut_down() or self._host_structure is None:
             return None
+        label = self._name_edit.text().strip()
         if self._current_asset_id is None:
-            return self._create_structure_from_editor()
+            return self._create_structure_from_editor(label)
         entry = self._document.magnetic_structures.get(self._current_asset_id)
         if entry is None:
-            return self._create_structure_from_editor()
-        label = self._name_edit.text().strip()
+            return self._create_structure_from_editor(label)
         current_model = self._builder.model()
         try:
             canonical_current = canonical_magnetic_structure_model(current_model)
@@ -781,12 +767,22 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         return saved
 
     def _save_as_asset(self) -> SavedMagneticStructure | None:
+        if self._closing or self.viewers_shut_down() or self._host_structure is None:
+            return None
+        label = self._name_edit.text().strip()
         entry = (
             None
             if self._current_asset_id is None
             else self._document.magnetic_structures.get(self._current_asset_id)
         )
-        return self._create_structure_from_editor(disambiguate_same_as=entry)
+        if entry is not None and label and label.casefold() == entry.name.casefold():
+            label = unique_magnetic_structure_name(
+                self._document,
+                host_structure_id=self._host_structure.id,
+                base_name=label,
+                copy_style=True,
+            )
+        return self._create_structure_from_editor(label)
 
     def _duplicate_current(self) -> SavedMagneticStructure | None:
         if self._current_asset_id is None:

@@ -72,6 +72,7 @@ from mufinder.science.magnetic_structure import (
     build_cycloid_component,
     build_helix_component,
     build_spin_density_wave_component,
+    component_propagation_rlu,
     conical_component_geometry,
     constrained_secondary_direction,
     crystal_axis_direction,
@@ -2476,7 +2477,104 @@ def component_moment_label(
         direction = _moment_direction_label(axis_vec / axis_norm, structure, signed=False)
         return f"{_format_moment_magnitude(magnitude)} along {direction} (SDW)"
 
-    coefficient = component.terms[0].coefficient
+    return _single_term_moment_label(component, structure, model)
+
+
+def _is_zero_q_term(term: object, model: MagneticStructureModel | None) -> bool:
+    q_coeff = getattr(term, "q_coeff", (0.0, 0.0, 0.0))
+    if model is not None:
+        return bool(np.allclose(model.q_coeff_to_rlu(q_coeff), 0.0, atol=1e-12))
+    return all(abs(float(value)) <= 1e-12 for value in q_coeff)
+
+
+def _target_phase_turns(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> tuple[float, ...]:
+    base_phase = (0.0 if model is None else float(model.global_phase_turns)) + float(
+        component.phase_turns
+    )
+    if structure is not None:
+        try:
+            indices = resolve_atom_selector(structure, component.selector)
+        except MagneticStructureError:
+            indices = ()
+        if indices:
+            return tuple(
+                base_phase + float(component.atom_phase_turns.get(int(index), 0.0))
+                for index in indices
+            )
+    if component.selector.kind == "indices" and component.selector.indices:
+        return tuple(
+            base_phase + float(component.atom_phase_turns.get(int(index), 0.0))
+            for index in component.selector.indices
+        )
+    if not component.atom_phase_turns:
+        return (base_phase,)
+    return (
+        base_phase,
+        *(base_phase + float(phase) for phase in component.atom_phase_turns.values()),
+    )
+
+
+def _canonical_axis_unit(unit_vec: np.ndarray) -> np.ndarray:
+    for value in unit_vec:
+        if abs(float(value)) > 1e-9:
+            return -unit_vec if float(value) < 0.0 else unit_vec
+    return unit_vec
+
+
+def _zero_q_moment_label(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> str:
+    coefficient = component.terms[0].coefficient.to_array()
+    phases = _target_phase_turns(component, structure, model)
+    moments = [np.real(coefficient * np.exp(-2j * np.pi * phase)) for phase in phases]
+    first = moments[0]
+    if all(np.allclose(moment, first, atol=1e-9, rtol=0.0) for moment in moments[1:]):
+        norm = float(np.linalg.norm(first))
+        if norm <= 1e-12:
+            return "0 μB"
+        direction = _moment_direction_label(first / norm, structure, signed=True)
+        return f"{_format_moment_magnitude(norm)} along {direction}"
+
+    nonzero = [moment for moment in moments if float(np.linalg.norm(moment)) > 1e-12]
+    if not nonzero:
+        return "0 μB"
+    ref = nonzero[0]
+    ref_norm = float(np.linalg.norm(ref))
+    ref_unit = _canonical_axis_unit(ref / ref_norm)
+    if all(
+        np.allclose(moment, ref, atol=1e-9, rtol=0.0)
+        or np.allclose(moment, -ref, atol=1e-9, rtol=0.0)
+        for moment in moments
+    ):
+        direction = _moment_direction_label(ref_unit, structure, signed=False)
+        return f"{_format_moment_magnitude(ref_norm)} along ±{direction}"
+
+    amplitude = float(np.linalg.norm(coefficient))
+    if all(
+        float(np.linalg.norm(np.cross(moment / float(np.linalg.norm(moment)), ref_unit))) <= 1e-6
+        for moment in nonzero
+    ):
+        direction = _moment_direction_label(ref_unit, structure, signed=False)
+        return f"{_format_moment_magnitude(amplitude)} along {direction} (phased)"
+    return f"{_format_moment_magnitude(amplitude)} (phased)"
+
+
+def _single_term_moment_label(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> str:
+    term = component.terms[0]
+    if len(component.terms) == 1 and _is_zero_q_term(term, model):
+        return _zero_q_moment_label(component, structure, model)
+
+    coefficient = term.coefficient
     real = np.asarray(coefficient.real, dtype=float)
     imag = np.asarray(coefficient.imaginary, dtype=float)
     real_norm = float(np.linalg.norm(real))
@@ -2484,7 +2582,9 @@ def component_moment_label(
     if imag_norm <= 1e-12:
         if real_norm <= 1e-12:
             return "0 μB"
-        direction = _moment_direction_label(real / real_norm, structure, signed=True)
+        direction = _moment_direction_label(
+            _canonical_axis_unit(real / real_norm), structure, signed=False
+        )
         return f"{_format_moment_magnitude(real_norm)} along {direction}"
     magnitude = float(np.linalg.norm(coefficient.to_array()))
     if magnitude <= 1e-12:
@@ -2494,7 +2594,9 @@ def component_moment_label(
     ):
         axis_vec = real if real_norm >= imag_norm else imag
         axis_norm = float(np.linalg.norm(axis_vec))
-        direction = _moment_direction_label(axis_vec / axis_norm, structure, signed=False)
+        direction = _moment_direction_label(
+            _canonical_axis_unit(axis_vec / axis_norm), structure, signed=False
+        )
         return f"{_format_moment_magnitude(magnitude)} along {direction}"
     return f"{_format_moment_magnitude(magnitude)} (complex)"
 
@@ -2514,9 +2616,10 @@ def component_moment_tooltip(
             float(np.linalg.norm(term.coefficient.to_array())) for term in component.terms
         ]
         lines.append(
-            f"{_texture_mode_label(component)} "
-            f"({plural(len(component.terms), 'Fourier term')}, "
-            f"max |S| = {_format_moment_magnitude(max(magnitudes))})"
+            f"{_texture_mode_label(component)} ({plural(len(component.terms), 'Fourier term')})"
+        )
+        lines.append(
+            f"Largest Fourier coefficient norm: {_format_moment_magnitude(max(magnitudes))}"
         )
         for term in component.terms[:_MAX_TOOLTIP_TERMS]:
             expr = q_coeff_expression(term.q_coeff)
@@ -2556,6 +2659,8 @@ def component_moment_tooltip(
             if remaining > 0:
                 lines.append(f"… and {plural(remaining, 'more term')}")
 
+    if model is not None and abs(float(model.global_phase_turns)) > 1e-12:
+        lines.append(f"Global phase: {float(model.global_phase_turns):.8g} turns")
     if abs(float(component.phase_turns)) > 1e-12:
         lines.append(f"Phase: {float(component.phase_turns):.8g} turns")
     if component.atom_phase_turns:
@@ -2582,17 +2687,13 @@ def _component_q_direction(
 ) -> np.ndarray | None:
     if structure is None or model is None or not structure.lattice_vectors:
         return None
-    q_rlu: np.ndarray | None = None
-    for term in component.terms:
-        if any(abs(float(value)) > 1e-12 for value in term.q_coeff):
-            q_rlu = model.q_coeff_to_rlu(term.q_coeff)
-            break
-    if q_rlu is None:
+    q_rlu = component_propagation_rlu(model, component)
+    if np.allclose(q_rlu, 0.0, atol=1e-12):
         return None
     try:
         return propagation_direction(
             structure.lattice_vectors,
-            (float(q_rlu[0]), float(q_rlu[1]), float(q_rlu[2])),
+            q_rlu,
             allow_fallback=False,
         )
     except (MagneticStructureError, ValueError):
