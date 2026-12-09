@@ -334,6 +334,22 @@ def row_fractional_position(
     return None
 
 
+def row_site_text(document: ProjectDocument | None, row: MagneticFieldRow) -> str:
+    """Return the concise user-facing site label for ``row``."""
+
+    if row.stopping_site_id is not None:
+        site = document.stopping_sites.get(row.stopping_site_id) if document is not None else None
+        if site is None:
+            return "Missing site"
+        name = site.name.strip() or "Muon site"
+        is_uep = site.origin_kind == STOPPING_SITE_UEP_ORIGIN
+        return f"{name} (UEP)" if is_uep and "uep" not in name.casefold() else name
+    pos = row_fractional_position(document, row)
+    if pos is None:
+        return "Manual (unavailable)"
+    return f"Manual ({pos[0]:.3f}, {pos[1]:.3f}, {pos[2]:.3f})"
+
+
 def row_site_source(document: ProjectDocument | None, row: MagneticFieldRow) -> str:
     """Return the calculation site source key for ``row``."""
 
@@ -1690,7 +1706,23 @@ def summarize_row_field_result(
     record = magnetic_field_row_result(document, row.id, MAGNETIC_FIELD_RESULT_TYPE)
     if record is None or not isinstance(record.data, Mapping):
         return RowFieldSummary(text=missing_text, warnings=(), tooltip="")
-    data = record.data
+    return summarize_field_result_data(
+        document,
+        magnetic_field_row_owner(row.id),
+        record.data,
+        missing_text=missing_text,
+    )
+
+
+def summarize_field_result_data(
+    document: ProjectDocument,
+    owner: str,
+    data: Mapping[str, Any],
+    *,
+    missing_text: str = "–",
+) -> RowFieldSummary:
+    """Format the inline ``|B| (T)`` summary, warning flags, and tooltip for one field record."""
+
     kind = str(data.get("kind", "")).strip()
     raw_entries = data.get("results")
     entries = (
@@ -1704,7 +1736,6 @@ def summarize_row_field_result(
     warnings: list[str] = []
     if is_unrelaxed_site_source(data.get("site_source")):
         warnings.append(UNRELAXED_SITE_NOTE)
-    owner = magnetic_field_row_owner(row.id)
     if field_result_uses_older_method(
         data,
         magnetic_field_owner_form(document, owner),
@@ -2199,9 +2230,11 @@ __all__ = [
     "row_relaxed_structure",
     "row_relaxed_structure_id",
     "row_site_source",
+    "row_site_text",
     "store_row_dipolar_tensor_result",
     "store_row_field_result",
     "store_row_nuclear_relaxation_result",
+    "summarize_field_result_data",
     "summarize_row_field_result",
     "unique_row_label",
     "update_row",

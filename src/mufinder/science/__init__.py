@@ -140,6 +140,7 @@ from mufinder.science.nuclear_relaxation import (
     rotate_nuclear_width_tensors,
 )
 from mufinder.science.polarisation import (
+    PolarisationCancelledError,
     PolarisationError,
     PolarisationResult,
     SpectrumResult,
@@ -312,6 +313,7 @@ __all__ = [
     "load_isotopes",
     "nuclear_sigma_summary",
     "rotate_nuclear_width_tensors",
+    "PolarisationCancelledError",
     "PolarisationError",
     "PolarisationResult",
     "SpectrumResult",

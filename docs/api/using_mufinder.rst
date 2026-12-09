@@ -301,13 +301,15 @@ equivalent sites and for the translations of an order with ``q ≠ 0``). The rul
   default), and the rotation of the instrument about the applied field is
   averaged exactly. Equivalent sites in the result already make the domain
   average.
-- **Cost.** ``P(t)`` depends on the samples only through histograms of ``|B|``,
-  and, with ``"auto"``, of the nuclear width as well, with second-order
-  corrections for each sample's offset from its bin, so a distribution costs ``O(N_samples)`` per orientation plus
-  ``O(N_bins × N_times)``, never ``O(N_samples × N_times)``. There are at least
-  ``magnitude_bins`` bins, more when a long time window needs them. A
-  200 000-sample distribution on 1000 times takes a fraction of a second as a
-  single crystal and a few seconds as a powder in an applied field.
+- **Cost.** ``P(t)`` depends on the samples only through histograms of ``|B|``
+  (and, in secular transverse-field ``"auto"`` mode, of the nuclear width ``σ²``
+  as well; zero- and longitudinal-field ``"auto"`` mode convolves the 3D nuclear
+  dipolar fields before binning in ``|B|``), with second-order corrections for
+  each sample's offset from its bin, so a distribution costs ``O(N_samples)``
+  per orientation plus ``O(N_bins × N_times)``, never ``O(N_samples × N_times)``.
+  There are at least ``magnitude_bins`` bins, more when a long time window needs
+  them. A 200 000-sample distribution on 1000 times takes a fraction of a second
+  as a single crystal and a few seconds as a powder in an applied field.
 
 :func:`~mufinder.science.polarisation.calculate_spectrum` subtracts the
 baseline (the mean of the last 10 % of points), applies optional Gaussian and
@@ -320,9 +322,9 @@ to process the simulation the same way as the measured data.
 
 This example needs the ``scientific-backends`` extra, like the field example.
 It computes the field at the three octahedral sites of the bcc iron
-ferromagnet above, takes the nuclear width along each site's field, and
-evaluates the zero-field powder polarisation, its spectrum and the powder in a
-0.5 T longitudinal field:
+ferromagnet above, builds the nuclear dipolar width tensors at each site, and
+evaluates the zero-field powder polarisation (convolved with the 3D nuclear
+dipolar fields), its spectrum and the powder in a 0.5 T longitudinal field:
 
 .. literalinclude:: examples/polarisation.py
    :language: python
@@ -353,10 +355,39 @@ and single-crystal orientation from ``crystal_along_beam_uvw`` and (in TF)
 (:func:`~mufinder.science.polarisation_simulation.crystal_rotation_from_beam`),
 static nuclear dipolar field inclusion (``include_nuclear_fields=True`` by
 default: 3D nuclear-field convolution in ZF/LF and secular Van Vleck broadening
-in TF), one mutually
-exclusive ``dynamics_model`` (``"none"``, ``"phenomenological"`` or
-``"strong_collision"``), the time grid and the spectrum processing. Strong
-collisions redraw to a random field direction from the powder-averaged
+in TF), one mutually exclusive ``dynamics_model`` (``"none"``,
+``"phenomenological"`` or ``"strong_collision"``), and the end time
+``end_time_us``. Numerical discretisation settings are chosen automatically and
+recorded in :attr:`~mufinder.science.polarisation.PolarisationResult.parameters`
+and on :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation`:
+
+- **Automatic time grid.**
+  :func:`~mufinder.science.polarisation_simulation.automatic_time_points`
+  computes ``f_max`` from the electronic internal fields, applied field, and
+  (in ZF/LF with ``include_nuclear_fields=True``) a ``4.5 σ`` upper bound on the
+  3D nuclear dipolar field per site, returning
+  ``min(max(ceil(2.5 * f_max * end_time_us) + 1, 2001), 65_536)``. An aliasing
+  warning is emitted only when the largest field still exceeds the grid's
+  Nyquist frequency at the 65 536-point limit.
+- **Adaptive powder quadrature.** For a polycrystal in an applied field, the
+  Fibonacci sphere steps through ``(300, 600, 1200, 2400, 4800)`` orientations
+  and stops as soon as ``max_t |P_k(t) − P_prev(t)| < 2e-3`` (recording the
+  chosen count in ``parameters["sphere_points"]``). Zero-field and
+  single-crystal runs skip the sphere sweep (``sphere_points = None``).
+- **Fixed dynamics and spectrum defaults.** Strong-collision dynamics always use
+  the exact discrete recursion (``method="exact"``), and Fourier spectra use
+  baseline subtraction, no apodisation, and four-fold zero padding
+  (``padding_factor=4``). Legacy stored simulations with custom spectrum or
+  numerical settings replay their historical spectra identically through
+  :meth:`~mufinder.science.polarisation_simulation.PolarisationSimulation.from_json`.
+- **Cooperative cancellation.** ``simulate_polarisation``,
+  :func:`~mufinder.science.dynamics.calculate_dynamic_polarisation`, and
+  :func:`~mufinder.services.polarisation_simulations.run_prepared_polarisation_simulation`
+  accept ``should_stop`` and raise
+  :class:`~mufinder.science.polarisation.PolarisationCancelledError` when
+  stopped.
+
+Strong collisions redraw to a random field direction from the powder-averaged
 distribution and need a polycrystal in zero field or in a longitudinal field:
 only there does symmetry leave the measured component as the one that survives
 a redraw of the field, so the scalar strong-collision equation applies.
@@ -368,12 +399,16 @@ vanishing mean field and an isotropic second-moment tensor, and adds a warning
 whenever strong collisions run on anisotropic grain fields. ``simulate_polarisation`` returns a
 :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation` with
 the static traces, the dynamic trace, the spectrum, and any warnings. In a
-project, :mod:`mufinder.services.polarisation_simulations` lists the stored
-field results of the Magnetic Fields page and each saved workspace as sources
-(``field_sources``), simulates a weighted selection of them
-(``run_polarisation_simulation``) and stores each simulation as a
-``muon_polarisation`` record of its own (``store_polarisation_simulation``,
-``polarisation_simulations``). A simulation records the field record of each
+project, :mod:`mufinder.services.polarisation_simulations` lists the active
+host's stored field results as enriched :class:`~mufinder.services.polarisation_simulations.FieldSource`
+records (``field_sources``), simulates a weighted selection of them
+(``run_polarisation_simulation``), stores each simulation as a host-scoped
+``muon_polarisation`` record (``store_polarisation_simulation``,
+``polarisation_simulations``, ``polarisation_simulation_summaries``,
+``rename_polarisation_simulation``, ``remove_polarisation_simulation``), builds
+UI-free summaries, initial time-window recommendations
+(``recommended_initial_time_limit_us``), and text exports
+(``polarisation_export_table``). A simulation records the field record of each
 source, so ``stale_sources`` names the sources recalculated or removed since.
 A caller that simulates on a worker thread splits the run in two:
 ``prepare_polarisation_simulation`` reads what the simulation needs from the

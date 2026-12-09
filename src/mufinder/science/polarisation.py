@@ -9,17 +9,24 @@ Measured along a detector axis ``d̂`` its polarisation is
 
 With ``d̂ = p̂`` this is the familiar ``cos²θ e^{−λt} + sin²θ e^{−σ²t²/2} cos ωt``
 (Dalmas de Réotier et al., Phys. Rev. B 93, 144419 (2016), Eq. 14). ``λ_z`` is a
-phenomenological longitudinal rate and ``σ`` the nuclear transverse-field
-width along the local field (:class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors`).
+phenomenological longitudinal rate and ``σ`` is a Gaussian transverse damping
+width—either phenomenological or, in transverse-field ``"auto"`` mode, the
+secular Van Vleck nuclear width ``σ_TF(b̂)`` from
+:class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors`. In zero- and
+longitudinal-field ``"auto"`` mode, host nuclear dipolar fields are included
+directly by convolving each site's crystal-frame internal field samples with 3D
+Gaussian nuclear fields drawn from ``N(0, Σ_ZF / γ_μ²)`` (reproducing
+Kubo–Toyabe relaxation and longitudinal-field decoupling).
 
 The trace depends on the field samples only through weighted histograms of
-``|B|``, so evaluation costs ``O(N_samples)`` per geometry plus
-``O(N_bins × N_times)``, never ``O(N_samples × N_times)``.
+``|B|`` (and, in secular transverse-field ``"auto"`` mode, of ``σ²``), so
+evaluation costs ``O(N_samples)`` per geometry plus ``O(N_bins × N_times)``,
+never ``O(N_samples × N_times)``.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import lru_cache
 import math
@@ -66,8 +73,21 @@ _NUCLEAR_PERM_SEED = 1
 _SOBOL_CLIP = 1e-12
 
 
+# Poll interval (in powder orientations) for cooperative cancellation checks.
+_ORIENTATION_STOP_POLL_INTERVAL = 64
+
+
 class PolarisationError(ValueError):
     """Raised when polarisation or spectrum inputs are invalid."""
+
+
+class PolarisationCancelledError(Exception):
+    """Raised when a polarisation calculation is stopped via ``should_stop``."""
+
+
+def _check_stop(should_stop: Callable[[], bool] | None) -> None:
+    if should_stop is not None and should_stop():
+        raise PolarisationCancelledError("polarisation calculation cancelled")
 
 
 @dataclass(frozen=True, slots=True)
@@ -518,10 +538,13 @@ def _polarisation(
     nuclear_model: NuclearModel = "convolve",
     polycrystalline: bool = False,
     sphere_points: int = 600,
+    adaptive_sphere_points: tuple[Sequence[int], float] | None = None,
+    should_stop: Callable[[], bool] | None = None,
     site_weights: Sequence[float] | None = None,
     magnitude_bins: int = 2048,
     label: str = "P",
 ) -> PolarisationResult:
+    _check_stop(should_stop)
     results = _as_results(field_results)
     times = np.asarray(times_us, dtype=float)
     if times.ndim != 1 or times.size == 0 or not np.all(np.isfinite(times)):
@@ -539,6 +562,17 @@ def _polarisation(
         raise PolarisationError("magnitude_bins must be a positive integer")
     if int(sphere_points) != sphere_points or sphere_points < 1:
         raise PolarisationError("sphere_points must be a positive integer")
+    adaptive_steps: tuple[int, ...] | None = None
+    adaptive_tol = 0.0
+    if adaptive_sphere_points is not None:
+        raw_steps, raw_tol = adaptive_sphere_points
+        parsed_steps = tuple(int(step) for step in raw_steps)
+        if not parsed_steps or any(step < 1 for step in parsed_steps):
+            raise PolarisationError("adaptive_sphere_points steps must be positive integers")
+        adaptive_tol = float(raw_tol)
+        if not math.isfinite(adaptive_tol) or adaptive_tol <= 0.0:
+            raise PolarisationError("adaptive_sphere_points tolerance must be finite and > 0")
+        adaptive_steps = parsed_steps
     if nuclear_model not in ("convolve", "secular_tf"):
         raise PolarisationError(f"unknown nuclear_model {nuclear_model!r}")
     auto_sigma = isinstance(sigma_nuclear, str)
@@ -579,33 +613,20 @@ def _polarisation(
 
     applied_size = float(np.linalg.norm(applied))
     powder_field = applied_size if polycrystalline else 0.0
-    if powder_field > 0.0:
-        axis_lab = rotation @ applied / applied_size
-        orientations = fibonacci_sphere(int(sphere_points))
-
-        # One orientation at a time, so memory stays at one site's samples.
-        def geometries(site: _Site) -> Iterator[_Geometry]:
-            for axis in orientations:
-                yield _powder_geometry(site, spin, detector, axis_lab, axis, powder_field)
-
-    else:
-        # Crystal-frame directions; the rotation is orthogonal, so its inverse is its transpose.
-        spin_c, detector_c = rotation.T @ spin, rotation.T @ detector
-
-        orientations = np.zeros((1, 3))
-
-        def geometries(site: _Site) -> Iterator[_Geometry]:
-            yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
+    axis_lab = rotation @ applied / applied_size if powder_field > 0.0 else np.zeros(3)
+    spin_c, detector_c = rotation.T @ spin, rotation.T @ detector
 
     # Stream one site at a time (both samples and histograms) so peak memory stays O(1 site).
     single_site: _Site | None = None
     if len(results) == 1:
+        _check_stop(should_stop)
         single_site = _build_site(0)
         low, high = _site_magnitude_bounds(single_site, applied, powder_field)
     else:
         low = float("inf")
         high = 0.0
         for index in range(len(results)):
+            _check_stop(should_stop)
             site = _build_site(index)
             site_low, site_high = _site_magnitude_bounds(site, applied, powder_field)
             low = min(low, site_low)
@@ -616,25 +637,93 @@ def _polarisation(
     trace_context = _prepare_trace_context(
         centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
     )
-    traces = np.empty((len(results), times.size), dtype=float)
+
+    width_cache: dict[int, tuple[np.ndarray, float]] = {}
     max_width_levels = 1
-    for index in range(len(results)):
-        site = single_site if single_site is not None else _build_site(index)
+
+    def _evaluate_for_orientations(
+        orientations: np.ndarray, *, keep_single_site: bool
+    ) -> np.ndarray:
+        nonlocal max_width_levels, single_site
+        if powder_field > 0.0:
+
+            def geometries(site: _Site) -> Iterator[_Geometry]:
+                for axis in orientations:
+                    yield _powder_geometry(site, spin, detector, axis_lab, axis, powder_field)
+
+        else:
+
+            def geometries(site: _Site) -> Iterator[_Geometry]:
+                yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
+
+        step_traces = np.empty((len(results), times.size), dtype=float)
+        for index in range(len(results)):
+            _check_stop(should_stop)
+            site = single_site if single_site is not None else _build_site(index)
+            if not keep_single_site:
+                single_site = None
+            cached_widths = width_cache.get(index)
+            if cached_widths is None:
+                cached_widths = _width_levels(
+                    site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
+                )
+                if keep_single_site or adaptive_steps is not None:
+                    width_cache[index] = cached_widths
+            widths, width_floor = cached_widths
+            histogram = _site_histogram(
+                geometries(site),
+                len(orientations),
+                site,
+                edges,
+                centres,
+                widths,
+                width_floor,
+                should_stop=should_stop,
+            )
+            max_width_levels = max(max_width_levels, int(histogram.widths.size))
+            step_traces[index] = _evaluate_site_trace(histogram, trace_context)
+            del histogram
+            if not keep_single_site:
+                del site
+        return step_traces
+
+    chosen_sphere_points: int | None
+    if powder_field > 0.0 and adaptive_steps is not None:
+        traces = np.empty((len(results), times.size), dtype=float)
+        total_trace = np.empty(times.size, dtype=float)
+        prev_total: np.ndarray | None = None
+        chosen_sphere_points = adaptive_steps[0]
+        for step_index, step_count in enumerate(adaptive_steps):
+            _check_stop(should_stop)
+            orientations = fibonacci_sphere(step_count)
+            keep_single = len(results) == 1 and step_index < len(adaptive_steps) - 1
+            traces = _evaluate_for_orientations(orientations, keep_single_site=keep_single)
+            total_trace = weights @ traces
+            chosen_sphere_points = step_count
+            if (
+                prev_total is not None
+                and float(np.max(np.abs(total_trace - prev_total))) < adaptive_tol
+            ):
+                break
+            prev_total = total_trace
         single_site = None
-        widths, width_floor = _width_levels(
-            site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
-        )
-        histogram = _site_histogram(
-            geometries(site), len(orientations), site, edges, centres, widths, width_floor
-        )
-        max_width_levels = max(max_width_levels, int(histogram.widths.size))
-        traces[index] = _evaluate_site_trace(histogram, trace_context)
-        del histogram, site
+    elif powder_field > 0.0:
+        _check_stop(should_stop)
+        orientations = fibonacci_sphere(int(sphere_points))
+        traces = _evaluate_for_orientations(orientations, keep_single_site=False)
+        total_trace = weights @ traces
+        chosen_sphere_points = int(sphere_points)
+    else:
+        _check_stop(should_stop)
+        traces = _evaluate_for_orientations(np.zeros((1, 3)), keep_single_site=False)
+        total_trace = weights @ traces
+        chosen_sphere_points = None if adaptive_steps is not None else int(sphere_points)
+
     parameters: dict[str, object] = {
         "lambda_z": float(lambda_z),
         "sigma_nuclear": "auto" if auto_sigma else float(sigma_nuclear),
         "crystal_rotation": rotation.tolist(),
-        "sphere_points": int(sphere_points),
+        "sphere_points": chosen_sphere_points,
         "magnitude_bins": int(edges.size - 1),
         "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
         "max_field_T": float(max_field_T),
@@ -646,7 +735,7 @@ def _polarisation(
         parameters["extra_sigma"] = float(extra_sigma)
     return PolarisationResult(
         times_us=times,
-        polarisation=weights @ traces,
+        polarisation=total_trace,
         site_labels=tuple(result.site_label for result in results),
         site_polarisations=traces,
         site_weights=weights,
@@ -780,6 +869,8 @@ def _site_histogram(
     centres: np.ndarray,
     widths: np.ndarray,
     width_floor: float,
+    *,
+    should_stop: Callable[[], bool] | None = None,
 ) -> _Histogram:
     """Bin one site's samples, over all its orientations, in |B| and in σ².
 
@@ -794,7 +885,13 @@ def _site_histogram(
     orders = _MOMENT_ORDERS if site.tensors is not None else _MOMENT_ORDERS[:3]
     constant = 0.0
     moments = np.zeros((len(_MOMENT_ORDERS), levels * bins), dtype=complex)
-    for geometry in geometries:
+    for orientation_index, geometry in enumerate(geometries):
+        if (
+            should_stop is not None
+            and orientation_index > 0
+            and orientation_index % _ORIENTATION_STOP_POLL_INTERVAL == 0
+        ):
+            _check_stop(should_stop)
         weight = 1.0 / (orientation_count * geometry.magnitudes.size)
         constant += weight * float(np.sum(geometry.constant))
         scaled = (geometry.magnitudes - edges[0]) * (bins / (edges[-1] - edges[0]))

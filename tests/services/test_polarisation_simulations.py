@@ -12,11 +12,16 @@ import pytest
 from mufinder.science.magnetic_fields import MagneticFieldDistributionResult
 from mufinder.science.nuclear_relaxation import calculate_nuclear_width_tensors
 from mufinder.science.polarisation import (
+    PolarisationCancelledError,
     PolarisationError,
     calculate_polarisation,
     calculate_tf_polarisation,
 )
-from mufinder.science.polarisation_simulation import PolarisationSettings, simulate_polarisation
+from mufinder.science.polarisation_simulation import (
+    DEFAULT_TIME_POINTS,
+    PolarisationSettings,
+    simulate_polarisation,
+)
 from mufinder.services.magnetic_field_results import (
     CALCULATION_METHOD_VERSION,
     HOST_MOMENT_METHOD_VERSION,
@@ -41,15 +46,22 @@ from mufinder.services.magnetic_field_results import (
 from mufinder.services.polarisation_simulations import (
     PolarisationSimulationRequest,
     SimulationSource,
+    default_simulation_title,
+    duplicate_simulation_title,
     field_results_for_source,
     field_sources,
+    format_experiment_summary,
+    format_relaxation_summary,
     older_method_sources,
+    polarisation_export_table,
     polarisation_simulation,
     polarisation_simulation_summaries,
     polarisation_simulations,
     prepare_polarisation_simulation,
+    recommended_initial_time_limit_us,
     remove_polarisation_simulation,
     removed_sources,
+    rename_polarisation_simulation,
     run_polarisation_simulation,
     run_prepared_polarisation_simulation,
     simulation_owner,
@@ -67,7 +79,7 @@ from tests.support.magnetic_fields import (
 
 ZERO = (0.0, 0.0, 0.0)
 SETTINGS = PolarisationSettings(
-    polycrystalline=False, include_nuclear_fields=False, end_time_us=4.0, time_points=401
+    polycrystalline=False, include_nuclear_fields=False, end_time_us=4.0
 )
 
 
@@ -470,7 +482,9 @@ def test_a_simulation_weights_each_source_and_shares_it_among_its_equivalents(do
         _field((0.02, 0.0, 0.0), label="B1"),
         _field((0.0, 0.02, 0.0), label="B2"),
     ]
-    expected = calculate_polarisation(fields, SETTINGS.times_us, site_weights=(1.0, 1.5, 1.5))
+    expected = calculate_polarisation(
+        fields, record.simulation.static.times_us, site_weights=(1.0, 1.5, 1.5)
+    )
     np.testing.assert_allclose(record.simulation.static.polarisation, expected.polarisation)
     assert record.title == "ZF"
     assert record.estimate
@@ -486,7 +500,7 @@ def test_nuclear_widths_are_summed_at_each_field_position(tmp_path: Path) -> Non
         document,
         title="widths",
         settings=PolarisationSettings(
-            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
+            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0
         ),
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
@@ -546,7 +560,6 @@ def test_simulations_are_stored_listed_replaced_and_removed(document) -> None:
             polycrystalline=False,
             dynamics_model="phenomenological",
             end_time_us=4.0,
-            time_points=401,
             lambda_z_per_us=0.5,
         ),
         sources=source,
@@ -570,10 +583,8 @@ def test_a_simulation_survives_a_save_and_reload(document) -> None:
         title="dynamic",
         settings=PolarisationSettings(
             end_time_us=4.0,
-            time_points=401,
             dynamics_model="strong_collision",
             collision_rate_per_us=1.0,
-            padding_factor=2,
             polycrystalline=True,
         ),
         sources=[SimulationSource("ws-1", "", "")],
@@ -624,7 +635,7 @@ def test_a_malformed_simulation_record_is_skipped(document) -> None:
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
     stored = store_polarisation_simulation(document, record)
-    stored.data["settings"] = {"time_points": "many"}
+    stored.data["settings"] = {"end_time_us": "many"}
 
     assert polarisation_simulations(document) == []
     assert polarisation_simulation(document, record.simulation_id) is None
@@ -667,7 +678,7 @@ def test_nuclear_widths_are_summed_once_per_symmetry_orbit_and_cached(
         monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
 
         settings = PolarisationSettings(
-            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
+            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0
         )
         run_polarisation_simulation(
             document,
@@ -821,7 +832,7 @@ def _stored_finding_count(document) -> int:
 def test_each_distinct_simulation_records_one_finding(document) -> None:
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(_field((0.0, 0.0, 0.1))))
     source = SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "Magnetic Fields")
-    settings = PolarisationSettings(polycrystalline=True, sphere_points=8, time_points=11)
+    settings = PolarisationSettings(polycrystalline=True, end_time_us=1.0)
 
     def simulate(simulation_settings: PolarisationSettings, simulation_id: str | None = None):
         return store_and_return(
@@ -1021,10 +1032,10 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         return run_prepared_polarisation_simulation(req).simulation.static
 
     zf_poly = PolarisationSettings(
-        polycrystalline=True, include_nuclear_fields=False, end_time_us=2.0, time_points=201
+        polycrystalline=True, include_nuclear_fields=False, end_time_us=2.0
     )
     zf_sc = PolarisationSettings(
-        polycrystalline=False, include_nuclear_fields=False, end_time_us=2.0, time_points=201
+        polycrystalline=False, include_nuclear_fields=False, end_time_us=2.0
     )
     # Polycrystal ZF does not repeat identical per-image traces: 2 traces weighted (4/6, 2/6).
     fe_poly_grp = _sim(fe, fe_grp, zf_poly)
@@ -1064,7 +1075,6 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         include_nuclear_fields=False,
         applied_field_mT=100.0,
         end_time_us=2.0,
-        time_points=201,
     )
     np.testing.assert_allclose(
         _sim(cof2, cof2_grp, tf_sc).polarisation,
@@ -1078,7 +1088,6 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         include_nuclear_fields=True,
         applied_field_mT=100.0,
         end_time_us=2.0,
-        time_points=201,
     )
     np.testing.assert_allclose(
         _sim(cof2, cof2_grp, tf_sc_nuc, with_host=True).polarisation,
@@ -1094,7 +1103,7 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     near_b = _field((0.0, 0.0, 0.2002), label="near 2", position=(0.2, 0.0, 0.0))
     near_grp = group_commensurate_field_results([near_a, near_b])
     zf_long = PolarisationSettings(
-        polycrystalline=True, include_nuclear_fields=False, end_time_us=10.0, time_points=1001
+        polycrystalline=True, include_nuclear_fields=False, end_time_us=10.0
     )
     np.testing.assert_allclose(
         _sim(fe, near_grp, zf_long).polarisation,
@@ -1130,7 +1139,7 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     )
     # Grouped vs ungrouped MnSi 4a also matches identically with nuclear convolution enabled.
     zf_poly_nuc = PolarisationSettings(
-        polycrystalline=True, include_nuclear_fields=True, end_time_us=2.0, time_points=201
+        polycrystalline=True, include_nuclear_fields=True, end_time_us=2.0
     )
     np.testing.assert_allclose(
         _sim(mnsi, mnsi_grp, zf_poly_nuc, with_host=True).polarisation,
@@ -1151,7 +1160,6 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
         polycrystalline=False,
         include_nuclear_fields=False,
         end_time_us=1.0,
-        time_points=101,
     )
     record = run_polarisation_simulation(
         document,
@@ -1159,7 +1167,7 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
         settings=settings,
         sources=[SimulationSource(source.owner, source.record_id, source.title, 1.0)],
     )
-    expected = calculate_tf_polarisation([legacy], settings.times_us)
+    expected = calculate_tf_polarisation([legacy], record.simulation.static.times_us)
     np.testing.assert_allclose(
         record.simulation.static.polarisation, expected.polarisation, atol=1e-14
     )
@@ -1184,13 +1192,12 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
             polycrystalline=False,
             include_nuclear_fields=False,
             end_time_us=1.0,
-            time_points=101,
         ),
         sources=[SimulationSource(source.owner, source.record_id, source.title, 1.0)],
     )
     internal_only = _field((0.0, 0.0, 0.15), label="internal")
     expected_override = calculate_tf_polarisation(
-        [internal_only], override.settings.times_us, applied_field=(0.0, 0.0, 0.2)
+        [internal_only], override.simulation.static.times_us, applied_field=(0.0, 0.0, 0.2)
     )
     np.testing.assert_allclose(
         override.simulation.static.polarisation, expected_override.polarisation, atol=1e-14
@@ -1240,7 +1247,7 @@ def test_polarisation_simulation_supports_magnetic_field_row_owners_and_tracks_s
     assert row_source.title == "Row 4a"
     assert {src.owner for src in sources} >= {row_owner, MAGNETIC_FIELD_PAGE_OWNER, "ws-1"}
 
-    settings = PolarisationSettings(end_time_us=1.0, time_points=51)
+    settings = PolarisationSettings(end_time_us=1.0)
     sim = run_polarisation_simulation(
         document,
         title="Row sim",
@@ -1344,7 +1351,7 @@ def test_polarisation_restricts_row_sources_to_active_host_and_guards_edited_job
     assert magnetic_field_row_owner(row_a.id) in listed_owners
     assert magnetic_field_row_owner(row_other.id) not in listed_owners
 
-    settings = PolarisationSettings(end_time_us=1.0, time_points=32)
+    settings = PolarisationSettings(end_time_us=1.0)
     with pytest.raises(PolarisationError, match="different host structure"):
         prepare_polarisation_simulation(
             document,
@@ -1476,7 +1483,6 @@ def test_service_emits_grain_isotropy_warning_only_for_anisotropic_grains_and_su
         dynamics_model="strong_collision",
         collision_rate_per_us=2.0,
         end_time_us=2.0,
-        time_points=201,
     )
     aniso = run_polarisation_simulation(
         document,
@@ -1613,10 +1619,12 @@ def test_legacy_saved_simulations_resolve_source_host_lattice_and_trace_applied_
     base_sim = run_polarisation_simulation(
         document,
         title="Legacy multi-host",
-        settings=PolarisationSettings(end_time_us=1.0, time_points=51),
+        settings=PolarisationSettings(end_time_us=1.0),
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
     stored_ortho = store_polarisation_simulation(document, base_sim)
+    # Remove host_structure_id to simulate a pre-host-scoped legacy stored record.
+    stored_ortho.data.pop("host_structure_id", None)
     stored_ortho.data["sources"] = [
         SimulationSource(ortho_owner, str(ortho_field_record.id), "Ortho row").to_json()
     ]
@@ -1634,16 +1642,21 @@ def test_legacy_saved_simulations_resolve_source_host_lattice_and_trace_applied_
     assert reloaded is not None
     assert reloaded.settings.crystal_along_beam_uvw == pytest.approx((1.0, 0.5, 0.0))
     assert not any("cubic cell" in w.lower() for w in reloaded.simulation.warnings)
-    (summary,) = polarisation_simulation_summaries(document)
+    # Inferred host is ortho_host, so active cubic_host hides it while all_hosts/ortho_host shows it.
+    assert polarisation_simulation_summaries(document) == []
+    (summary,) = polarisation_simulation_summaries(document, all_hosts=True)
+    assert summary.host_structure_id == ortho_host.id
     assert summary.settings.crystal_along_beam_uvw == pytest.approx((1.0, 0.5, 0.0))
 
     # An unmigrated legacy page-owner simulation in a multi-host project cannot identify its host,
-    # so it falls back with the cubic-cell warning rather than silently using the active cubic host.
+    # so it stays visible on the active host and falls back with the cubic-cell warning.
     stored_ortho.data["sources"] = [
         SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "rec-legacy", "Magnetic Fields").to_json()
     ]
     ambiguous = polarisation_simulation(document, base_sim.simulation_id)
     assert ambiguous is not None
+    assert ambiguous.host_structure_id is None
+    assert len(polarisation_simulation_summaries(document)) == 1
     assert ambiguous.settings.crystal_along_beam_uvw == pytest.approx((1.0, 1.0, 0.0))
     assert any("cubic cell" in w.lower() for w in ambiguous.simulation.warnings)
 
@@ -1667,5 +1680,551 @@ def test_legacy_saved_simulations_resolve_source_host_lattice_and_trace_applied_
     assert lf_loaded is not None
     assert lf_loaded.settings.applied_field_mT == pytest.approx(50.0)
     assert any("beam" in w.lower() for w in lf_loaded.simulation.warnings)
-    (lf_summary,) = polarisation_simulation_summaries(document)
+    (lf_summary,) = polarisation_simulation_summaries(document, host_structure_id=ortho_host.id)
     assert lf_summary.settings.applied_field_mT == pytest.approx(50.0)
+
+
+# --- Wave 3: enriched FieldSource, host scoping, helpers, initial zoom, and export ------
+
+
+def test_field_sources_enrich_durable_rows_and_legacy_records(document) -> None:
+    from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, StoppingSite
+    from mufinder.science.demagnetization import DemagnetizingSample
+    from mufinder.science.magnetic_fields import group_commensurate_field_results
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        add_row_from_stopping_site,
+        magnetic_field_row_owner,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_samples import create_sample
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+
+    host_id = document.project.host_structure_id
+    stop = StoppingSite(
+        name="Site A",
+        origin_kind=STOPPING_SITE_UEP_ORIGIN,
+        host_structure_id=host_id,
+        fractional_position=[0.25, 0.25, 0.25],
+    )
+    document.stopping_sites[stop.id] = stop
+    mag = create_magnetic_structure(
+        document,
+        name="Collinear FM",
+        model=MagneticStructureModel(components=(z_moment_component("c1", "Co1", 0),)),
+    )
+    sample = create_sample(
+        document,
+        name="Sphere sample",
+        sample=DemagnetizingSample(shape="sphere").to_json(),
+    )
+    row_uep = add_row_from_stopping_site(
+        document,
+        stop.id,
+        label="UEP row",
+        magnetic_structure_id=mag.id,
+        sample_id=sample.id,
+    )
+    m1 = _field((0.0, 0.0, 0.2), label="m1", position=(0.25, 0.25, 0.25))
+    m2 = _field((0.0, 0.0, -0.2), label="m2", position=(0.75, 0.75, 0.75))
+    (grouped,) = group_commensurate_field_results([m1, m2])
+    store_row_field_result(
+        document,
+        row_uep.id,
+        kind="commensurate",
+        results=[grouped],
+        site_source=UEP_SITE_SOURCE,
+    )
+
+    row_manual = add_manual_row(
+        document,
+        (0.5, 0.0, 0.0),
+        label="Manual row",
+        magnetic_structure_id=mag.id,
+    )
+    store_row_field_result(
+        document,
+        row_manual.id,
+        kind="commensurate",
+        results=[_field((0.0, 0.0, 0.1234), label="man", position=(0.5, 0.0, 0.0))],
+    )
+
+    by_owner = {src.owner: src for src in field_sources(document)}
+    uep_src = by_owner[magnetic_field_row_owner(row_uep.id)]
+    assert uep_src.row_id == row_uep.id
+    assert uep_src.site_text == "Site A (UEP)"
+    assert uep_src.magnetic_structure_name == "Collinear FM"
+    assert uep_src.sample_name == "Sphere sample"
+    assert "0.2000" in uep_src.field_summary
+    assert uep_src.has_warning is True
+    assert uep_src.muon_positions == ((0.25, 0.25, 0.25), (0.75, 0.75, 0.75))
+
+    manual_src = by_owner[magnetic_field_row_owner(row_manual.id)]
+    assert manual_src.row_id == row_manual.id
+    assert manual_src.site_text == "Manual (0.500, 0.000, 0.000)"
+    assert manual_src.magnetic_structure_name == "Collinear FM"
+    assert manual_src.sample_name == ""
+    assert "0.1234" in manual_src.field_summary
+    assert manual_src.has_warning is False
+    assert manual_src.muon_positions == ((0.5, 0.0, 0.0),)
+
+    # Legacy page source still populates site_text, field_summary, and muon_positions cleanly.
+    legacy_src = by_owner[MAGNETIC_FIELD_PAGE_OWNER]
+    assert legacy_src.row_id is None
+    assert legacy_src.site_text == "site 1"
+    assert legacy_src.magnetic_structure_name == ""
+    assert legacy_src.sample_name == ""
+    assert "0.0100" in legacy_src.field_summary
+    assert legacy_src.muon_positions == ((0.25, 0.25, 0.25),)
+
+
+def test_simulations_record_host_structure_id_and_filter_to_active_host(document) -> None:
+    from mufinder.domain.models import PROJECT_SCHEMA_VERSION
+    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.services.magnetic_field_rows import (
+        add_manual_row,
+        magnetic_field_row_owner,
+        store_row_field_result,
+    )
+    from mufinder.services.magnetic_structures import create_magnetic_structure
+    from tests.support.magnetic_fields import z_moment_component
+    from tests.support.structures import silicon_oxide_host
+
+    assert PROJECT_SCHEMA_VERSION == 11
+    host_a_id = document.project.host_structure_id
+    host_b = silicon_oxide_host()
+    document.structures[host_b.id] = host_b
+
+    mag_a = create_magnetic_structure(
+        document,
+        name="FM A",
+        host_structure_id=host_a_id,
+        model=MagneticStructureModel(components=(z_moment_component("ca", "Co1", 0),)),
+    )
+    mag_b = create_magnetic_structure(
+        document,
+        name="FM B",
+        host_structure_id=host_b.id,
+        model=MagneticStructureModel(components=(z_moment_component("cb", "Si1", 0),)),
+    )
+    row_a = add_manual_row(
+        document,
+        (0.25, 0.25, 0.25),
+        label="Row A",
+        host_structure_id=host_a_id,
+        magnetic_structure_id=mag_a.id,
+    )
+    row_b = add_manual_row(
+        document,
+        (0.5, 0.0, 0.0),
+        label="Row B",
+        host_structure_id=host_b.id,
+        magnetic_structure_id=mag_b.id,
+    )
+    store_row_field_result(document, row_a.id, kind="commensurate", results=[_field((0, 0, 0.05))])
+    store_row_field_result(document, row_b.id, kind="commensurate", results=[_field((0, 0, 0.08))])
+
+    # Run sim A on host A.
+    sim_a = run_polarisation_simulation(
+        document,
+        title="Sim A",
+        settings=SETTINGS,
+        sources=[SimulationSource(magnetic_field_row_owner(row_a.id), "", "")],
+    )
+    stored_a = store_polarisation_simulation(document, sim_a)
+    assert stored_a.data["host_structure_id"] == str(host_a_id)
+
+    # Create an unscoped legacy simulation (no host_structure_id, legacy page owner).
+    legacy_sim = run_polarisation_simulation(
+        document,
+        title="Legacy unscoped",
+        settings=SETTINGS,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    stored_legacy = store_polarisation_simulation(document, legacy_sim)
+    stored_legacy.data.pop("host_structure_id", None)
+
+    # Switch to host B and run sim B.
+    document.project.host_structure_id = host_b.id
+    sim_b = run_polarisation_simulation(
+        document,
+        title="Sim B",
+        settings=SETTINGS,
+        sources=[SimulationSource(magnetic_field_row_owner(row_b.id), "", "")],
+    )
+    stored_b = store_polarisation_simulation(document, sim_b)
+    assert stored_b.data["host_structure_id"] == str(host_b.id)
+
+    # On host B: sees Sim B + unscoped legacy, NOT Sim A.
+    assert [r.title for r in polarisation_simulations(document)] == ["Legacy unscoped", "Sim B"]
+    assert [s.title for s in polarisation_simulation_summaries(document)] == [
+        "Legacy unscoped",
+        "Sim B",
+    ]
+    # On host A: sees Sim A + unscoped legacy, NOT Sim B.
+    assert [r.title for r in polarisation_simulations(document, host_structure_id=host_a_id)] == [
+        "Sim A",
+        "Legacy unscoped",
+    ]
+    # all_hosts=True sees all three.
+    assert [r.title for r in polarisation_simulations(document, all_hosts=True)] == [
+        "Sim A",
+        "Legacy unscoped",
+        "Sim B",
+    ]
+
+
+def test_rename_polarisation_simulation_and_title_and_summary_helpers(document) -> None:
+    record = run_polarisation_simulation(
+        document,
+        title="Original",
+        settings=SETTINGS,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    stored = store_polarisation_simulation(document, record)
+    findings_before = sum(r.action == "polarisation_simulated" for r in document.provenance)
+
+    # No-op rename returns the same Result untouched.
+    assert rename_polarisation_simulation(document, record.simulation_id, "  Original ") is stored
+
+    # Real rename updates title, keeps created_at and traces, changes result id, adds no finding.
+    renamed_result = rename_polarisation_simulation(
+        document, record.simulation_id, "  Renamed sim  "
+    )
+    assert renamed_result.id != stored.id
+    assert renamed_result.created_at == stored.created_at
+    assert sum(r.action == "polarisation_simulated" for r in document.provenance) == findings_before
+    loaded = polarisation_simulation(document, record.simulation_id)
+    assert loaded is not None
+    assert loaded.title == "Renamed sim"
+    np.testing.assert_allclose(
+        loaded.simulation.static.polarisation, record.simulation.static.polarisation
+    )
+
+    with pytest.raises(PolarisationError, match="empty"):
+        rename_polarisation_simulation(document, record.simulation_id, "   ")
+    with pytest.raises(PolarisationError, match="does not exist"):
+        rename_polarisation_simulation(document, "missing-id", "Title")
+
+    # duplicate_simulation_title
+    assert duplicate_simulation_title(["ZF powder"], "ZF powder") == "ZF powder copy"
+    assert (
+        duplicate_simulation_title(["ZF powder", "zf powder copy"], "ZF powder")
+        == "ZF powder copy 2"
+    )
+    assert (
+        duplicate_simulation_title(["ZF powder", "ZF powder copy"], "ZF powder copy")
+        == "ZF powder copy 2"
+    )
+    assert duplicate_simulation_title([], "   ") == "Simulation copy"
+
+    # default_simulation_title
+    s1 = SimulationSource("o1", "r1", "4a site")
+    s2 = SimulationSource("o2", "r2", "4b site")
+    assert default_simulation_title([s1], PolarisationSettings()) == "4a site · ZF powder"
+    assert (
+        default_simulation_title(
+            [s1],
+            PolarisationSettings(
+                geometry="longitudinal", applied_field_mT=50.0, polycrystalline=True
+            ),
+        )
+        == "4a site · LF 50 mT powder"
+    )
+    assert (
+        default_simulation_title(
+            [s1, s2],
+            PolarisationSettings(
+                geometry="transverse", applied_field_mT=100.0, polycrystalline=False
+            ),
+        )
+        == "2 sources · TF 100 mT single crystal"
+    )
+    assert (
+        default_simulation_title(
+            [s1],
+            PolarisationSettings(
+                dynamics_model="strong_collision", collision_rate_per_us=2.0, polycrystalline=True
+            ),
+        )
+        == "4a site · ZF powder, ν = 2 μs⁻¹"
+    )
+    assert default_simulation_title([], PolarisationSettings()) == "ZF powder"
+
+    # format_experiment_summary
+    assert format_experiment_summary(PolarisationSettings()) == "ZF · polycrystal"
+    assert (
+        format_experiment_summary(
+            PolarisationSettings(
+                geometry="longitudinal", applied_field_mT=50.0, polycrystalline=True
+            )
+        )
+        == "LF 50 mT · polycrystal"
+    )
+    assert (
+        format_experiment_summary(
+            PolarisationSettings(
+                geometry="zero_field",
+                polycrystalline=False,
+                crystal_along_beam_uvw=(1.0, 1.0, 1.0),
+            )
+        )
+        == "ZF · single crystal ([1 1 1] ∥ beam)"
+    )
+    assert (
+        format_experiment_summary(
+            PolarisationSettings(
+                geometry="transverse",
+                applied_field_mT=100.0,
+                polycrystalline=False,
+                crystal_along_beam_uvw=(0.0, 0.0, 1.0),
+                crystal_along_spin_uvw=(1.0, -1.0, 0.0),
+            )
+        )
+        == "TF 100 mT · single crystal ([0 0 1] ∥ beam, [1 -1 0] ∥ spin)"
+    )
+
+    # format_relaxation_summary
+    assert format_relaxation_summary(PolarisationSettings()) == "Static · nuclear fields"
+    assert format_relaxation_summary(PolarisationSettings(include_nuclear_fields=False)) == "Static"
+    assert (
+        format_relaxation_summary(
+            PolarisationSettings(
+                include_nuclear_fields=False,
+                dynamics_model="phenomenological",
+                lambda_z_per_us=0.2,
+                sigma_per_us=0.5,
+            )
+        )
+        == "λz = 0.2 μs⁻¹, σ = 0.5 μs⁻¹"
+    )
+    assert (
+        format_relaxation_summary(
+            PolarisationSettings(
+                include_nuclear_fields=True,
+                dynamics_model="strong_collision",
+                collision_rate_per_us=2.0,
+            )
+        )
+        == "Strong collision (ν = 2 μs⁻¹) · nuclear fields"
+    )
+
+
+def test_run_prepared_polarisation_simulation_honours_should_stop(document) -> None:
+    req = prepare_polarisation_simulation(
+        document,
+        title="Cancel me",
+        settings=PolarisationSettings(
+            geometry="longitudinal", applied_field_mT=50.0, polycrystalline=True
+        ),
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    with pytest.raises(PolarisationCancelledError):
+        run_prepared_polarisation_simulation(req, should_stop=lambda: True)
+
+
+def test_recommended_initial_time_limit_us_on_oscillatory_and_non_oscillatory_traces(
+    real_muesr,
+) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.science.magnetic_fields import (
+        MagneticFieldOptions,
+        calculate_commensurate_fields,
+        calculate_incommensurate_field_distributions,
+    )
+    from mufinder.science.magnetic_structure import (
+        AtomSelector,
+        MagneticStructureModel,
+        build_collinear_component,
+    )
+    from mufinder.science.nuclear_relaxation import cached_nuclear_width_tensors
+    from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+    from tests.support.structures import fcc_cu_host
+
+    cubic = np.eye(3) * 4.0
+
+    # 1. MnSi ZF powder (10 μs, with nuclear fields): dominant edge ~12 MHz -> ~1.68 μs in [0.7, 2.0].
+    mnsi = mnsi_structure()
+    mnsi_fields = calculate_incommensurate_field_distributions(
+        mnsi, mnsi_helix(), [MNSI_MUON], options=mnsi_options(group_equivalent_sites=False)
+    )
+    mnsi_tensors = cached_nuclear_width_tensors(mnsi, [f.muon_position for f in mnsi_fields])
+    mnsi_sim = simulate_polarisation(
+        PolarisationSettings(end_time_us=10.0, polycrystalline=True, include_nuclear_fields=True),
+        mnsi_fields,
+        lattice_vectors=mnsi.lattice_vectors,
+        nuclear_width_tensors=mnsi_tensors,
+    )
+    mnsi_limit = recommended_initial_time_limit_us(mnsi_sim)
+    assert mnsi_limit is not None
+    assert 0.7 <= mnsi_limit <= 2.0
+
+    # 2. bcc Fe ZF powder (10 μs): dominant peak at 27.3 MHz -> ~0.73 μs.
+    fe = Structure(
+        label="Fe",
+        lattice_vectors=[[2.868, 0.0, 0.0], [0.0, 2.868, 0.0], [0.0, 0.0, 2.868]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    fe_model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="FM", selector=AtomSelector.all(), q_coeff=(0, 0, 0), moment=(0, 0, 2.2)
+            ),
+        )
+    )
+    fe_fields = calculate_commensurate_fields(
+        fe,
+        fe_model,
+        [(0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.0, 0.0, 0.5)],
+        options=MagneticFieldOptions(find_equivalent_sites=False),
+    )
+    fe_sim = simulate_polarisation(
+        PolarisationSettings(end_time_us=10.0, polycrystalline=True, include_nuclear_fields=False),
+        fe_fields,
+        lattice_vectors=fe.lattice_vectors,
+    )
+    fe_limit = recommended_initial_time_limit_us(fe_sim)
+    assert fe_limit is not None
+    assert fe_limit == pytest.approx(0.733, abs=0.05)
+
+    # 3. TF 100 mT (~13.55 MHz -> ~1.48 μs) vs TF 10 mT (~1.355 MHz -> 14.8 μs >= 8 μs -> None).
+    zero_field_site = _field(ZERO)
+    tf100_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=100.0,
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            end_time_us=10.0,
+        ),
+        [zero_field_site],
+        lattice_vectors=cubic,
+    )
+    tf10_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=10.0,
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            end_time_us=10.0,
+        ),
+        [zero_field_site],
+        lattice_vectors=cubic,
+    )
+    assert recommended_initial_time_limit_us(tf100_sim) == pytest.approx(1.476, abs=0.05)
+    assert recommended_initial_time_limit_us(tf10_sim) is None
+
+    # 4. Static Cu Kubo-Toyabe -> None.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    cu_sim = simulate_polarisation(
+        PolarisationSettings(end_time_us=10.0, polycrystalline=True, include_nuclear_fields=True),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    assert recommended_initial_time_limit_us(cu_sim) is None
+
+    # 5. Pure exponential relaxation (zero field + lambda_z) -> None.
+    exp_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            dynamics_model="phenomenological",
+            lambda_z_per_us=1.0,
+            end_time_us=10.0,
+        ),
+        [zero_field_site],
+        lattice_vectors=cubic,
+    )
+    assert recommended_initial_time_limit_us(exp_sim) is None
+
+    # 6. Flat trace (zero field, static) -> None.
+    flat_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=False,
+            include_nuclear_fields=False,
+            end_time_us=10.0,
+        ),
+        [zero_field_site],
+        lattice_vectors=cubic,
+    )
+    assert recommended_initial_time_limit_us(flat_sim) is None
+
+
+def test_polarisation_export_table_records_auto_numerics_and_legacy_replay_notes(document) -> None:
+    from mufinder.science.polarisation_simulation import PolarisationSimulation
+    from mufinder.services.polarisation_simulations import PolarisationSimulationRecord
+
+    # 1. Powder LF simulation records auto time_points, converged sphere_points, padding=4, etc.
+    lf_rec = run_polarisation_simulation(
+        document,
+        title="LF auto",
+        settings=PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=50.0,
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            end_time_us=4.0,
+        ),
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    exported = polarisation_export_table(lf_rec)
+    assert f"time_points: {DEFAULT_TIME_POINTS}" in exported.notes
+    assert f"sphere_points: {lf_rec.simulation.sphere_points}" in exported.notes
+    assert "dynamics_method: exact" in exported.notes
+    assert "subtract_baseline: True" in exported.notes
+    assert "padding_factor: 4" in exported.notes
+    assert "geometry: longitudinal" in exported.notes
+    assert "applied_field_mT: 50.0" in exported.notes
+
+    # 2. ZF simulation records sphere_points: not used.
+    zf_rec = run_polarisation_simulation(
+        document,
+        title="ZF auto",
+        settings=SETTINGS,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    zf_export = polarisation_export_table(zf_rec)
+    assert "sphere_points: not used" in zf_export.notes
+
+    # 3. Legacy replayed simulation with custom apodisation/padding records its historical values.
+    legacy_payload = {
+        **zf_rec.simulation.to_json(),
+        "static": {
+            **zf_rec.simulation.static.to_json(),
+            "parameters": {
+                k: v
+                for k, v in zf_rec.simulation.static.parameters.items()
+                if k
+                not in {
+                    "subtract_baseline",
+                    "apodisation_sigma_us",
+                    "apodisation_lambda_us",
+                    "padding_factor",
+                }
+            },
+        },
+        "settings": {
+            "subtract_baseline": False,
+            "apodisation_sigma_us": 5.0,
+            "padding_factor": 2,
+        },
+    }
+    legacy_sim = PolarisationSimulation.from_json(legacy_payload, zf_rec.settings)
+    legacy_rec = PolarisationSimulationRecord(
+        simulation_id=zf_rec.simulation_id,
+        title="Legacy replay",
+        settings=zf_rec.settings,
+        sources=zf_rec.sources,
+        simulation=legacy_sim,
+    )
+    legacy_export = polarisation_export_table(legacy_rec)
+    assert "subtract_baseline: False" in legacy_export.notes
+    assert "padding_factor: 2" in legacy_export.notes
+    assert "apodisation_sigma_us: 5.0" in legacy_export.notes

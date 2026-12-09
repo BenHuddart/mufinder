@@ -209,8 +209,8 @@ def open_q_basis_dialog(window: MainWindow) -> None:
 def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
     """A scene step: calculate the four sites' fields, open ``Polarisation →`` and add a simulation.
 
-    The settings are those of the worked example: a polycrystal in zero field,
-    16 μs on 4001 points, a 6 μs Gaussian window and four-fold zero padding.
+    The settings are those of the worked example: a polycrystal in zero field
+    over 16 μs with automatic time-grid and spectrum settings.
     """
 
     def step(window: MainWindow) -> None:
@@ -220,9 +220,6 @@ def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
         page._title_edit.setText(title)
         page._sample.setCurrentIndex(page._sample.findData(True))
         page._end_time.setValue(16.0)
-        page._time_points.setValue(4001)
-        page._apodisation_sigma.setText("6")
-        page._padding.setValue(4)
         if collision_rate > 0.0:
             page._dynamics_model.setCurrentIndex(page._dynamics_model.findData("strong_collision"))
             page._collision_rate.setValue(collision_rate)

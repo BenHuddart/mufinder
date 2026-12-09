@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QPushButton,
-    QSpinBox,
     QTableWidget,
 )
 
@@ -35,7 +34,7 @@ from mufinder.app.decimal_input import VectorInput
 from mufinder.app.polarisation_widget import PolarisationWidget, export_table
 from mufinder.app.theme import plot_series_colours
 from mufinder.science.polarisation import PolarisationError
-from mufinder.science.polarisation_simulation import PolarisationSettings
+from mufinder.science.polarisation_simulation import DEFAULT_TIME_POINTS, PolarisationSettings
 from mufinder.services.magnetic_field_results import (
     CALCULATION_METHOD_VERSION,
     CALCULATION_VERSION_KEY,
@@ -116,9 +115,8 @@ def document(tmp_path: Path):
 def page(qapp, document):
     widget = PolarisationWidget()
     widget.set_document(document)
-    # A short grid keeps each simulation quick.
+    # A short end time keeps each simulation quick.
     find_control(widget, "End Time", QDoubleSpinBox).setValue(4.0)
-    find_control(widget, "Points", QSpinBox).setValue(401)
     yield widget
     widget.close()
 
@@ -232,27 +230,24 @@ def test_page_without_field_results_points_to_magnetic_fields(qapp, tmp_path) ->
 
 
 def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) -> None:
-    # Default is ZF polycrystal, dynamics = None.
+    # Default is ZF polycrystal, dynamics = None; automatic numerics note is shown.
     assert page.settings().polycrystalline is True
     assert not _edit(page, "Applied field (mT)").isEnabled()
     assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
-    assert not find_control(page, "Sphere points", QSpinBox).isEnabled()
     assert not _rate(page, "λz").isEnabled()
     assert not _rate(page, "σ").isEnabled()
     assert not _rate(page, "Collision Rate ν").isEnabled()
-    assert not _combo(page, "Dynamics Method").isEnabled()
+    assert "automatically" in find_control(page, "Automatic numerics note", QLabel).text()
 
-    # Longitudinal polycrystal enables applied field and sphere points.
+    # Longitudinal polycrystal enables applied field.
     _choose(page, "Geometry", "longitudinal")
     assert _edit(page, "Applied field (mT)").isEnabled()
-    assert find_control(page, "Sphere points", QSpinBox).isEnabled()
     assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
 
     # Single crystal enables along beam; TF also enables along spin.
     _choose(page, "Sample", False)
-    assert not find_control(page, "Sphere points", QSpinBox).isEnabled()
     assert _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
 
@@ -260,7 +255,7 @@ def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) ->
     assert _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert _vector(page, "Crystal [uvw] along spin").isEnabled()
 
-    # Phenomenological enables lambda_z and sigma; Strong collision enables nu & method.
+    # Phenomenological enables lambda_z and sigma; Strong collision enables nu.
     _choose(page, "Dynamics", "phenomenological")
     assert _rate(page, "λz").isEnabled()
     assert _rate(page, "σ").isEnabled()
@@ -272,9 +267,8 @@ def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) ->
     assert not _rate(page, "λz").isEnabled()
     assert not _rate(page, "σ").isEnabled()
     assert _rate(page, "Collision Rate ν").isEnabled()
-    assert not _combo(page, "Dynamics Method").isEnabled()
     _rate(page, "Collision Rate ν").setValue(1.0)
-    assert _combo(page, "Dynamics Method").isEnabled()
+    assert page.settings().collision_rate_per_us == pytest.approx(1.0)
 
 
 @pytest.mark.parametrize(
@@ -300,7 +294,6 @@ def test_dynamics_are_offered_only_where_symmetry_allows_them(
     _choose(page, "Sample", polycrystal)
 
     assert _rate(page, "Collision Rate ν").isEnabled() is allowed
-    assert _combo(page, "Dynamics Method").isEnabled() is allowed
     assert page.settings().collision_rate_per_us == (2.0 if allowed else 0.0)
     assert page.settings().dynamics_model == ("strong_collision" if allowed else "none")
     if not allowed:
@@ -621,8 +614,7 @@ def test_form_state_round_trips_settings_sources_and_selection(page, document) -
     _set_checked(page, {"ws-lf"})
     _choose(page, "Geometry", "longitudinal")
     _choose(page, "Sample", True)
-    find_control(page, "Sphere points", QSpinBox).setValue(120)
-    _edit(page, "Apodisation σ").setText("3")
+    _rate(page, "End Time").setValue(7.5)
     _edit(page, "Name").setText("LF powder")
     _button(page, "Add simulation").click()
     state = page.collect_state()
@@ -633,11 +625,11 @@ def test_form_state_round_trips_settings_sources_and_selection(page, document) -
 
     assert restored.selected_simulation_id() == page.selected_simulation_id()
     assert restored.settings() == page.settings()
-    assert restored.settings().apodisation_sigma_us == pytest.approx(3.0)
+    assert restored.settings().end_time_us == pytest.approx(7.5)
     assert _checked_owners(restored) == ["ws-lf"]
     assert _edit(restored, "Name").text() == "LF powder"
-    restored.set_form_state({"settings": {"time_points": "lots"}, "sources": [{"bad": 1}]})
-    assert restored.settings().time_points == PolarisationSettings().time_points
+    restored.set_form_state({"settings": {"end_time_us": "lots"}, "sources": [{"bad": 1}]})
+    assert restored.settings().end_time_us == PolarisationSettings().end_time_us
     assert _checked_owners(restored) == []
     restored.close()
 
@@ -701,7 +693,7 @@ def test_export_writes_the_traces_and_spectrum(page, document, tmp_path, monkeyp
         "# Units: μs - - - -",
     ]
     time_rows = [line for line in time_block.splitlines() if not line.startswith("#")]
-    assert len(time_rows) == 401
+    assert len(time_rows) == DEFAULT_TIME_POINTS
     assert len(time_rows[0].split()) == 5
     assert spectrum_block.splitlines()[:3] == [
         "# Spectrum",
@@ -790,15 +782,16 @@ def test_greyed_out_directions_do_not_block_a_polycrystal_or_lf_simulation(page,
 
 
 def test_an_invalid_box_keeps_the_last_valid_settings_in_the_form(page) -> None:
+    _choose(page, "Geometry", "longitudinal")
     _rate(page, "End Time").setValue(7.0)
-    _edit(page, "Apodisation σ").setText("3")
-    assert page.collect_state()["settings"]["apodisation_sigma_us"] == 3.0
+    _edit(page, "Applied field (mT)").setText("25")
+    assert page.collect_state()["settings"]["applied_field_mT"] == 25.0
 
-    _edit(page, "Apodisation σ").setText("0")
+    _edit(page, "Applied field (mT)").setText("1e")
 
     state = page.collect_state()
     assert state["settings"]["end_time_us"] == 7.0
-    assert state["settings"]["apodisation_sigma_us"] == 3.0
+    assert state["settings"]["applied_field_mT"] == 25.0
 
 
 def test_unnamed_simulations_take_the_first_unused_number(page, document) -> None:
@@ -817,7 +810,9 @@ def test_unnamed_simulations_take_the_first_unused_number(page, document) -> Non
 
 
 def test_export_columns_stay_distinct_when_labels_collide() -> None:
-    assert module._unique_column_labels(["site 1", "site-1", "?", "site_1"]) == [
+    from mufinder.services.polarisation_simulations import _unique_column_labels
+
+    assert _unique_column_labels(["site 1", "site-1", "?", "site_1"]) == [
         "site_1",
         "site_1_2",
         "site3",
@@ -922,7 +917,7 @@ def test_cancel_leaves_the_project_alone_while_the_worker_runs(page, document, m
     document.results.clear()
     document.structures.clear()
     record = worker()
-    assert record.simulation.static.polarisation.size == 401
+    assert record.simulation.static.polarisation.size == DEFAULT_TIME_POINTS
     assert document.results == {} and document.structures == {}
 
 
@@ -1014,7 +1009,6 @@ def test_polarisation_plot_follows_theme_switches_empty_and_plotted(
     widget = PolarisationWidget()
     widget.set_document(document)
     find_control(widget, "End Time", QDoubleSpinBox).setValue(4.0)
-    find_control(widget, "Points", QSpinBox).setValue(401)
     widget.show()
     qapp.processEvents()
 

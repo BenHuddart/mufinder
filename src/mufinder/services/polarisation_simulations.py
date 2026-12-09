@@ -49,10 +49,12 @@ A source with no calculation version recorded counts as older.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+import math
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -66,7 +68,8 @@ from mufinder.domain.models import (
     Structure,
     magnetic_field_row_owner,
 )
-from mufinder.persistence.codec import uuid_or_none
+from mufinder.domain.text import plural
+from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
 from mufinder.science.magnetic_fields import (
     distribution_has_samples,
     MagneticFieldDistributionResult,
@@ -75,13 +78,17 @@ from mufinder.science.magnetic_fields import (
 from mufinder.science.nuclear_relaxation import cached_nuclear_width_tensors
 from mufinder.science.polarisation import (
     FieldResult,
+    PolarisationCancelledError as PolarisationCancelledError,
     PolarisationError,
+    _check_stop,
+    calculate_spectrum,
     expand_grouped_field_results,
     stored_applied_field_T,
     stored_applied_magnitudes_T,
     strip_applied_field,
 )
 from mufinder.science.polarisation_simulation import (
+    DEFAULT_PADDING_FACTOR,
     PolarisationSettings,
     PolarisationSimulation,
     StoredAppliedFieldSummary,
@@ -96,6 +103,7 @@ from mufinder.services.magnetic_field_results import (
     MUON_POLARISATION_RESULT_TYPE,
     SIMULATION_OWNER_PREFIX,
     UEP_SITE_SOURCE,
+    UNRELAXED_RESULTS_NOTE,
     canonical_magnetic_field_owner,
     field_result_site_source,
     is_unrelaxed_site_source,
@@ -122,9 +130,26 @@ from mufinder.services.study_findings import (
     input_fingerprint,
     record_finding,
 )
+from mufinder.services.tabular_export import (
+    ExportProvenance,
+    TableColumn,
+    TableExport,
+    TableSection,
+)
 
 #: Title of the Magnetic Fields page as a source.
 MAGNETIC_FIELD_PAGE_TITLE = "Magnetic Fields"
+# Regex stripping trailing " copy" or " copy N" suffixes when duplicating simulation titles.
+_COPY_SUFFIX_RE = re.compile(r" copy( \d+)?$", re.IGNORECASE)
+# Said of a simulation while a field result it needs is missing, when Recalculate would fail.
+_UNTIL_FIELDS_EXIST = "It cannot be recalculated until the removed fields exist again."
+# Oscillation-detection thresholds for recommended_initial_time_limit_us.
+_INITIAL_ZOOM_PERIODS = 20.0
+_INITIAL_ZOOM_MAX_FRACTION = 0.8
+_INITIAL_ZOOM_MIN_SPAN = 0.02
+_INITIAL_ZOOM_MIN_PEAK_RATIO = 0.10
+_INITIAL_ZOOM_MAX_VALLEY_RATIO = 0.50
+_INITIAL_ZOOM_MIN_Q = 1.5
 
 # The keys each kind of field entry needs to be decoded.
 _FIELD_KEYS = {
@@ -142,11 +167,11 @@ _FIELD_KINDS = {
 class FieldSource:
     """A stored field result a simulation can use.
 
-    ``owner`` is :data:`MAGNETIC_FIELD_PAGE_OWNER` or a workspace id, and
-    ``record_id`` the field record's id, which changes whenever the fields are
-    recalculated. ``kind`` is ``"commensurate"`` or ``"distribution"``.
-    ``applied_T`` is the applied field the results carry, ``None`` when they
-    disagree.
+    ``owner`` is a durable magnetic-field row owner, :data:`MAGNETIC_FIELD_PAGE_OWNER`,
+    or a legacy workspace id, and ``record_id`` the field record's id, which
+    changes whenever the fields are recalculated. ``kind`` is
+    ``"commensurate"`` or ``"distribution"``. ``applied_T`` is the applied field
+    the results carry, ``None`` when they disagree.
     """
 
     owner: str
@@ -157,6 +182,13 @@ class FieldSource:
     site_source: str | None
     applied_T: tuple[float, float, float] | None
     applied_magnitudes_T: tuple[float, ...] = ()
+    row_id: UUID | None = None
+    site_text: str = ""
+    magnetic_structure_name: str = ""
+    sample_name: str = ""
+    field_summary: str = ""
+    has_warning: bool = False
+    muon_positions: tuple[tuple[float, float, float], ...] = ()
 
     @property
     def estimate(self) -> bool:
@@ -239,6 +271,7 @@ class PolarisationSimulationRecord:
     simulation: PolarisationSimulation
     site_source: str | None = None
     created_at: datetime | None = field(default=None, compare=False)
+    host_structure_id: UUID | None = None
 
     @property
     def owner(self) -> str:
@@ -264,6 +297,7 @@ class SimulationSummary:
     sources: tuple[SimulationSource, ...]
     site_source: str | None = None
     result_id: str = ""
+    host_structure_id: UUID | None = None
 
     @property
     def estimate(self) -> bool:
@@ -290,6 +324,7 @@ class PolarisationSimulationRequest:
     site_sources: tuple[str | None, ...]
     lattice_vectors: tuple[tuple[float, float, float], ...]
     host: Structure | None
+    host_structure_id: UUID | None = None
 
 
 def simulation_owner(simulation_id: str) -> str:
@@ -341,11 +376,13 @@ def run_polarisation_simulation(
     settings: PolarisationSettings,
     sources: Sequence[SimulationSource],
     simulation_id: str | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> PolarisationSimulationRecord:
     """Simulate ``sources`` with ``settings`` and return the record, not yet stored.
 
     Each source's ``record_id`` is set to the field record it is simulated
     from. ``simulation_id`` recalculates an existing simulation in place.
+    When ``should_stop`` returns ``True``, raises :class:`PolarisationCancelledError`.
     """
 
     return run_prepared_polarisation_simulation(
@@ -355,7 +392,8 @@ def run_polarisation_simulation(
             settings=settings,
             sources=sources,
             simulation_id=simulation_id,
-        )
+        ),
+        should_stop=should_stop,
     )
 
 
@@ -448,6 +486,7 @@ def prepare_polarisation_simulation(
         site_sources=tuple(site_sources),
         lattice_vectors=tuple((float(x), float(y), float(z)) for x, y, z in host.lattice_vectors),
         host=copy.deepcopy(host) if settings.include_nuclear_fields else None,
+        host_structure_id=host.id,
     )
 
 
@@ -460,9 +499,12 @@ def _entry_multiplicity(entry: FieldResult) -> int:
 
 def run_prepared_polarisation_simulation(
     request: PolarisationSimulationRequest,
+    *,
+    should_stop: Callable[[], bool] | None = None,
 ) -> PolarisationSimulationRecord:
     """Simulate ``request`` and return the record, not yet stored; reads no project."""
 
+    _check_stop(should_stop)
     settings = request.settings
     host = request.host
     site_sources = request.site_sources
@@ -490,12 +532,14 @@ def run_prepared_polarisation_simulation(
     )
     tensors = None
     if settings.include_nuclear_fields and host is not None:
+        _check_stop(should_stop)
         # Use symmetry-orbit reduction and the bounded LRU cache across sites and runs.
         tensors = cached_nuclear_width_tensors(
             host,
             [result.muon_position for result in results],
             site_labels=[result.site_label for result in results],
         )
+        _check_stop(should_stop)
     effective_settings = (
         settings
         if settings.applied_field_mT > 0.0 or resolved_applied_T == 0.0
@@ -507,6 +551,7 @@ def run_prepared_polarisation_simulation(
         lattice_vectors=request.lattice_vectors,
         site_weights=weights,
         nuclear_width_tensors=tensors,
+        should_stop=should_stop,
     )
     return PolarisationSimulationRecord(
         simulation_id=request.simulation_id,
@@ -517,6 +562,7 @@ def run_prepared_polarisation_simulation(
         site_source=UEP_SITE_SOURCE
         if any(is_unrelaxed_site_source(item) for item in site_sources)
         else next((item for item in site_sources if item), None),
+        host_structure_id=request.host_structure_id,
     )
 
 
@@ -525,13 +571,16 @@ def store_polarisation_simulation(
 ) -> Result:
     """Store ``record``, replacing the simulation of the same id, and return the record.
 
-    A simulation that gives different data is also recorded as a finding.
+    Records optional ``host_structure_id`` on ``Result.data`` so simulations
+    scope cleanly to their host structure without advancing the project schema
+    version. A simulation that gives different data is also recorded as a
+    finding.
     """
 
     existing = _simulation_result(document, record.simulation_id)
     # The static trace is "result", where polarisation_result reads it.
     traces = record.simulation.to_json()
-    data = {
+    data: dict[str, Any] = {
         "owner": record.owner,
         "simulation_id": record.simulation_id,
         "title": record.title,
@@ -540,6 +589,14 @@ def store_polarisation_simulation(
         "result": traces.pop("static"),
         **traces,
     }
+    host_id = (
+        record.host_structure_id
+        if record.host_structure_id is not None
+        else _inferred_host_structure_id_from_sources(document, record.sources)
+        or document.project.host_structure_id
+    )
+    if host_id is not None:
+        data["host_structure_id"] = str(host_id)
     if record.site_source:
         data["site_source"] = record.site_source
     if existing is not None:
@@ -639,14 +696,40 @@ def source_host_lattice_vectors(
     return None
 
 
-def polarisation_simulations(document: ProjectDocument) -> list[PolarisationSimulationRecord]:
-    """Return the stored simulations, oldest first; malformed records are skipped."""
+def polarisation_simulations(
+    document: ProjectDocument,
+    *,
+    host_structure_id: UUID | None = None,
+    all_hosts: bool = False,
+) -> list[PolarisationSimulationRecord]:
+    """Return the stored simulations for the active host (or all hosts), oldest first.
 
+    Checks ``data["host_structure_id"]`` first, falls back to the host of
+    referenced ``MagneticFieldRow`` records, and keeps unscoped legacy records
+    visible when no host can be inferred. Malformed records are skipped.
+    """
+
+    target_host = (
+        None
+        if all_hosts
+        else (
+            host_structure_id
+            if host_structure_id is not None
+            else document.project.host_structure_id
+        )
+    )
     records = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
         record = _simulation_from_result(document, result)
-        if record is not None:
-            records.append(record)
+        if record is None:
+            continue
+        if (
+            target_host is not None
+            and record.host_structure_id is not None
+            and record.host_structure_id != target_host
+        ):
+            continue
+        records.append(record)
     return records
 
 
@@ -667,18 +750,320 @@ def remove_polarisation_simulation(document: ProjectDocument, simulation_id: str
         del document.results[result.id]
 
 
-def polarisation_simulation_summaries(document: ProjectDocument) -> list[SimulationSummary]:
-    """Return the stored simulations without decoding their traces, oldest first.
+def rename_polarisation_simulation(
+    document: ProjectDocument,
+    simulation_id: str,
+    title: str,
+) -> Result:
+    """Rename the stored simulation ``simulation_id`` without altering its traces or settings."""
+
+    existing = _simulation_result(document, simulation_id)
+    if existing is None or not isinstance(existing.data, Mapping):
+        raise PolarisationError(f"simulation {simulation_id!r} does not exist")
+    cleaned = str(title).strip()
+    if not cleaned:
+        raise PolarisationError("simulation title must not be empty")
+    if existing.data.get("title") == cleaned:
+        return existing
+    updated_data = {**existing.data, "title": cleaned}
+    del document.results[existing.id]
+    replacement = Result(result_type=MUON_POLARISATION_RESULT_TYPE, data=updated_data)
+    replacement.created_at = existing.created_at
+    document.results[replacement.id] = replacement
+    return replacement
+
+
+def polarisation_simulation_summaries(
+    document: ProjectDocument,
+    *,
+    host_structure_id: UUID | None = None,
+    all_hosts: bool = False,
+) -> list[SimulationSummary]:
+    """Return the stored simulations for the active host without decoding traces, oldest first.
 
     Malformed records are skipped, as by :func:`polarisation_simulations`.
     """
 
+    target_host = (
+        None
+        if all_hosts
+        else (
+            host_structure_id
+            if host_structure_id is not None
+            else document.project.host_structure_id
+        )
+    )
     summaries = []
     for result in sorted(document.results.values(), key=lambda item: item.created_at):
         decoded = _simulation_header(document, result)
-        if decoded is not None:
-            summaries.append(decoded[0])
+        if decoded is None:
+            continue
+        summary = decoded[0]
+        if (
+            target_host is not None
+            and summary.host_structure_id is not None
+            and summary.host_structure_id != target_host
+        ):
+            continue
+        summaries.append(summary)
     return summaries
+
+
+def duplicate_simulation_title(existing_titles: Iterable[str], base_title: str) -> str:
+    """Return a unique ``'<stem> copy'`` / ``'<stem> copy N'`` title avoiding ``existing_titles``."""
+
+    cleaned = str(base_title).strip() or "Simulation"
+    stem = _COPY_SUFFIX_RE.sub("", cleaned).strip() or "Simulation"
+    taken = {str(item).strip().casefold() for item in existing_titles if str(item).strip()}
+    candidate = f"{stem} copy"
+    number = 2
+    while candidate.casefold() in taken:
+        candidate = f"{stem} copy {number}"
+        number += 1
+    return candidate
+
+
+def default_simulation_title(
+    sources: Sequence[FieldSource | SimulationSource],
+    settings: PolarisationSettings,
+) -> str:
+    """Build a concise default simulation title from ``sources`` and ``settings``."""
+
+    geom_part = _geometry_field_label(settings)
+    sample_part = "powder" if settings.polycrystalline else "single crystal"
+    body = f"{geom_part} {sample_part}"
+    if settings.dynamics_model == "strong_collision" and settings.collision_rate_per_us > 0.0:
+        body = f"{body}, ν = {settings.collision_rate_per_us:g} μs⁻¹"
+    if len(sources) == 1:
+        source_title = str(sources[0].title).strip()
+        if source_title:
+            return f"{source_title} · {body}"
+    elif len(sources) > 1:
+        return f"{plural(len(sources), 'source')} · {body}"
+    return body
+
+
+def format_experiment_summary(settings: PolarisationSettings) -> str:
+    """Format a concise UI-free summary of geometry, applied field, sample and orientation."""
+
+    geom_part = _geometry_field_label(settings)
+    if settings.polycrystalline:
+        return f"{geom_part} · polycrystal"
+    beam = _format_uvw(settings.crystal_along_beam_uvw)
+    if settings.geometry == "transverse":
+        spin = _format_uvw(settings.crystal_along_spin_uvw)
+        return f"{geom_part} · single crystal ({beam} ∥ beam, {spin} ∥ spin)"
+    return f"{geom_part} · single crystal ({beam} ∥ beam)"
+
+
+def format_relaxation_summary(settings: PolarisationSettings) -> str:
+    """Format a concise UI-free summary of nuclear fields and relaxation/dynamics settings."""
+
+    dynamics_text = "Static"
+    if settings.dynamics_model == "phenomenological":
+        rates: list[str] = []
+        if settings.lambda_z_per_us > 0.0:
+            rates.append(f"λz = {settings.lambda_z_per_us:g} μs⁻¹")
+        if settings.sigma_per_us > 0.0:
+            rates.append(f"σ = {settings.sigma_per_us:g} μs⁻¹")
+        if rates:
+            dynamics_text = ", ".join(rates)
+    elif settings.dynamics_model == "strong_collision" and settings.collision_rate_per_us > 0.0:
+        dynamics_text = f"Strong collision (ν = {settings.collision_rate_per_us:g} μs⁻¹)"
+    if settings.include_nuclear_fields:
+        return f"{dynamics_text} · nuclear fields"
+    return dynamics_text
+
+
+def recommended_initial_time_limit_us(
+    simulation: PolarisationSimulation | PolarisationSimulationRecord,
+) -> float | None:
+    """Return ~20 periods of the dominant non-DC oscillation peak, or ``None`` if non-oscillatory.
+
+    Inspects the baseline-subtracted Fourier spectrum of the displayed trace
+    for a sharp, prominent non-DC oscillation peak (quality factor
+    ``f_dom / FWHM >= 1.5``, peak height at least 10 % of the spectrum maximum,
+    and separated from the DC lobe by a valley below half its height). Returns
+    ``20 / f_dom`` when clear oscillations exist and ``20 / f_dom < 0.8 * end_time_us``;
+    returns ``None`` for non-oscillatory traces (such as static Kubo–Toyabe or
+    pure exponential relaxation) and for slow oscillations already well resolved
+    across the full time window.
+    """
+
+    sim = (
+        simulation.simulation
+        if isinstance(simulation, PolarisationSimulationRecord)
+        else simulation
+    )
+    times = np.asarray(sim.static.times_us, dtype=float)
+    shown = np.asarray(sim.shown_polarisation, dtype=float)
+    if times.size < 2 or shown.size != times.size:
+        return None
+    end_time_us = float(times[-1] - times[0])
+    if not math.isfinite(end_time_us) or end_time_us <= 0.0:
+        return None
+    if float(np.max(shown) - np.min(shown)) < _INITIAL_ZOOM_MIN_SPAN:
+        return None
+
+    if sim.subtract_baseline and sim.padding_factor >= 2:
+        spectrum = sim.spectrum
+    else:
+        spectrum = calculate_spectrum(
+            times,
+            shown,
+            subtract_baseline=True,
+            padding_factor=DEFAULT_PADDING_FACTOR,
+        )
+    frequencies = np.asarray(spectrum.frequencies_MHz, dtype=float)
+    amplitudes = np.asarray(spectrum.amplitudes, dtype=float)
+    if amplitudes.size < 3:
+        return None
+    a_max = float(np.max(amplitudes))
+    if not math.isfinite(a_max) or a_max <= 0.0:
+        return None
+
+    # Walk past the monotone DC lobe starting at f = 0.
+    dc_end = 0
+    while dc_end + 1 < amplitudes.size and amplitudes[dc_end + 1] <= amplitudes[dc_end]:
+        dc_end += 1
+
+    peaks = [
+        index
+        for index in range(max(1, dc_end), amplitudes.size - 1)
+        if amplitudes[index] >= amplitudes[index - 1]
+        and amplitudes[index] >= amplitudes[index + 1]
+        and (amplitudes[index] > amplitudes[index - 1] or amplitudes[index] > amplitudes[index + 1])
+    ]
+    if not peaks:
+        return None
+
+    dom = max(peaks, key=lambda idx: float(amplitudes[idx]))
+    f_dom = float(frequencies[dom])
+    a_dom = float(amplitudes[dom])
+    if f_dom <= 0.0 or a_dom < _INITIAL_ZOOM_MIN_PEAK_RATIO * a_max:
+        return None
+
+    left_valley = float(np.min(amplitudes[dc_end : dom + 1])) if dom > dc_end else a_dom
+    if left_valley > _INITIAL_ZOOM_MAX_VALLEY_RATIO * a_dom:
+        return None
+
+    half = 0.5 * a_dom
+    lo = dom
+    while lo > 0 and amplitudes[lo] >= half:
+        lo -= 1
+    hi = dom
+    while hi < amplitudes.size - 1 and amplitudes[hi] >= half:
+        hi += 1
+    fwhm = float(frequencies[hi] - frequencies[lo])
+    if fwhm <= 0.0 or (f_dom / fwhm) < _INITIAL_ZOOM_MIN_Q:
+        return None
+
+    limit_us = _INITIAL_ZOOM_PERIODS / f_dom
+    if not (0.0 < limit_us < _INITIAL_ZOOM_MAX_FRACTION * end_time_us):
+        return None
+    return limit_us
+
+
+def older_fields_note(
+    older: Sequence[SimulationSource],
+    stale: Sequence[SimulationSource],
+    removed: Sequence[SimulationSource],
+) -> str:
+    """The note for a simulation that ran from the ``older`` sources' fields.
+
+    A source also in ``stale`` has had its fields replaced or removed, so only the
+    simulation is left to run again, once every source in ``removed`` has fields.
+    """
+
+    names = ", ".join(source.title for source in older)
+    if removed:
+        update = _UNTIL_FIELDS_EXIST
+    elif all(source in stale for source in older):
+        update = "Recalculate it to update."
+    else:
+        update = "Calculate them to update, then recalculate this simulation."
+    return f"This simulation used fields of {names} calculated with an older method. {update}"
+
+
+def stale_fields_note(
+    stale: Sequence[SimulationSource], removed: Sequence[SimulationSource]
+) -> str:
+    """The note for a simulation whose ``stale`` sources' fields were replaced or removed."""
+
+    replaced = [source for source in stale if source not in removed]
+    changes = [
+        f"the fields of {', '.join(source.title for source in sources)} were {change}"
+        for sources, change in ((replaced, "recalculated"), (removed, "removed"))
+        if sources
+    ]
+    update = _UNTIL_FIELDS_EXIST if removed else "Recalculate it to use the current fields."
+    return f"Stale: {' and '.join(changes)} since this simulation ran. {update}"
+
+
+def polarisation_export_table(
+    record: PolarisationSimulationRecord,
+    *,
+    provenance: ExportProvenance = ExportProvenance(),
+    stale: Sequence[SimulationSource] = (),
+    removed: Sequence[SimulationSource] = (),
+    older: Sequence[SimulationSource] = (),
+) -> TableExport:
+    """Build the simulation table export: settings, resolved numerical notes, traces, and spectrum.
+
+    ``stale`` are the sources whose fields were replaced or removed since the
+    simulation ran, and ``removed`` those of them with no fields now.
+    """
+
+    static = record.simulation.static
+    notes = [
+        f"Simulation: {record.title}",
+        f"Sources: {', '.join(f'{s.title} (weight {s.weight:g})' for s in record.sources)}",
+    ]
+    if record.estimate:
+        notes.append(f"Estimate: {UNRELAXED_RESULTS_NOTE}")
+    if older:
+        notes.append(f"Older method: {older_fields_note(older, stale, removed)}")
+    for key, value in record.settings.to_json().items():
+        notes.append(f"{key}: {value}")
+    resolved = record.simulation.numerical_parameters
+    notes.append(f"time_points: {resolved['time_points']}")
+    sphere_value = resolved["sphere_points"]
+    notes.append(f"sphere_points: {'not used' if sphere_value is None else sphere_value}")
+    notes.append(f"dynamics_method: {resolved['dynamics_method']}")
+    notes.append(f"subtract_baseline: {resolved['subtract_baseline']}")
+    notes.append(f"padding_factor: {resolved['padding_factor']}")
+    if resolved["apodisation_sigma_us"] is not None:
+        notes.append(f"apodisation_sigma_us: {resolved['apodisation_sigma_us']}")
+    if resolved["apodisation_lambda_us"] is not None:
+        notes.append(f"apodisation_lambda_us: {resolved['apodisation_lambda_us']}")
+    for warning in record.simulation.warnings:
+        notes.append(f"Warning: {warning}")
+    labels = _unique_column_labels(static.site_labels)
+    time_columns = [
+        TableColumn("t_us", static.times_us, unit="μs"),
+        *(
+            TableColumn(f"P_{label}", values)
+            for label, values in zip(labels, np.atleast_2d(static.site_polarisations), strict=True)
+        ),
+        TableColumn("P_average", static.polarisation),
+    ]
+    if record.simulation.dynamic is not None:
+        time_columns.append(TableColumn("P_dynamic", record.simulation.dynamic.polarisation))
+    spectrum = record.simulation.spectrum
+    spectrum_columns = (
+        TableColumn("f_MHz", spectrum.frequencies_MHz, unit="MHz"),
+        TableColumn("B_T", spectrum.fields_T, unit="T"),
+        TableColumn("amplitude_per_MHz", spectrum.amplitudes, unit="MHz⁻¹"),
+    )
+    return TableExport(
+        title="MuFinder polarisation export",
+        sections=(
+            TableSection(time_columns, title="Time domain"),
+            TableSection(spectrum_columns, title="Spectrum"),
+        ),
+        provenance=provenance,
+        notes=notes,
+    )
 
 
 def stale_sources(
@@ -879,15 +1264,67 @@ def _field_source(document: ProjectDocument, owner: str, title: str) -> FieldSou
         )
     except (TypeError, ValueError, PolarisationError):
         return None
+
+    from mufinder.services.magnetic_field_rows import (
+        row_fractional_position,
+        row_id_from_owner,
+        row_site_text,
+        summarize_field_result_data,
+    )
+
+    site_labels = tuple(str(payload.get("site_label", "")) for payload in payloads)
+    row_id = row_id_from_owner(owner)
+    row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+    if row is not None:
+        site_text = row_site_text(document, row)
+        saved_struct = (
+            document.magnetic_structures.get(row.magnetic_structure_id)
+            if row.magnetic_structure_id is not None
+            else None
+        )
+        magnetic_structure_name = saved_struct.name.strip() if saved_struct is not None else ""
+        saved_sample = (
+            document.magnetic_samples.get(row.sample_id) if row.sample_id is not None else None
+        )
+        sample_name = saved_sample.name.strip() if saved_sample is not None else ""
+    else:
+        form = magnetic_field_owner_form(document, owner)
+        raw_site = form.get("selected_muon_site") if isinstance(form, Mapping) else None
+        form_label = str(raw_site.get("label", "")).strip() if isinstance(raw_site, Mapping) else ""
+        if form_label:
+            site_text = form_label
+        elif len(site_labels) == 1:
+            site_text = site_labels[0]
+        elif site_labels:
+            site_text = f"{site_labels[0]} (+{len(site_labels) - 1})"
+        else:
+            site_text = ""
+        magnetic_structure_name = ""
+        sample_name = ""
+
+    summary = summarize_field_result_data(document, owner, data)
+    positions = _extract_muon_positions(payloads)
+    if not positions and row is not None:
+        row_pos = row_fractional_position(document, row)
+        if row_pos is not None:
+            positions = (row_pos,)
+
     return FieldSource(
         owner=owner,
         record_id=str(record.id),
         title=title,
         kind=kind,
-        site_labels=tuple(str(payload.get("site_label", "")) for payload in payloads),
+        site_labels=site_labels,
         site_source=field_result_site_source(data),
         applied_T=applied.pop() if len(applied) == 1 else None,
         applied_magnitudes_T=magnitudes,
+        row_id=row_id if row is not None else None,
+        site_text=site_text,
+        magnetic_structure_name=magnetic_structure_name,
+        sample_name=sample_name,
+        field_summary=summary.text,
+        has_warning=bool(summary.warnings),
+        muon_positions=positions,
     )
 
 
@@ -989,7 +1426,13 @@ def _simulation_header(
         if not isinstance(raw_result, Mapping):
             return None
         sources = tuple(SimulationSource.from_json(item) for item in data["sources"])
-        lattice_vectors = source_host_lattice_vectors(document, sources)
+        host_id = _simulation_host_structure_id(document, data, sources)
+        host_struct = document.structures.get(host_id) if host_id is not None else None
+        lattice_vectors = (
+            host_struct.lattice_vectors
+            if host_struct is not None and host_struct.lattice_vectors
+            else source_host_lattice_vectors(document, sources)
+        )
         settings, load_warnings = PolarisationSettings.from_json_with_warnings(
             data["settings"],
             lattice_vectors=lattice_vectors,
@@ -1004,6 +1447,7 @@ def _simulation_header(
         sources=sources,
         site_source=str(data["site_source"]) if data.get("site_source") else None,
         result_id=str(result.id),
+        host_structure_id=host_id,
     )
     return summary, data, load_warnings
 
@@ -1035,4 +1479,91 @@ def _simulation_from_result(
         simulation=simulation,
         site_source=summary.site_source,
         created_at=result.created_at,
+        host_structure_id=summary.host_structure_id,
     )
+
+
+def _inferred_host_structure_id_from_sources(
+    document: ProjectDocument,
+    sources: Sequence[SimulationSource],
+) -> UUID | None:
+    """Infer a single host structure UUID from the ``MagneticFieldRow`` records referenced by ``sources``."""
+
+    host_ids: set[UUID] = set()
+    for source in sources:
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+            row_id = uuid_or_none(resolved_owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if row is not None and row.host_structure_id is not None:
+                host_ids.add(row.host_structure_id)
+    return next(iter(host_ids)) if len(host_ids) == 1 else None
+
+
+def _simulation_host_structure_id(
+    document: ProjectDocument,
+    data: Mapping[str, Any],
+    sources: Sequence[SimulationSource],
+) -> UUID | None:
+    """Resolve the host structure UUID owning a stored simulation record, or ``None``."""
+
+    recorded = uuid_or_none(data.get("host_structure_id"))
+    if recorded is not None:
+        return recorded
+    return _inferred_host_structure_id_from_sources(document, sources)
+
+
+def _extract_muon_positions(
+    payloads: Sequence[Mapping[str, Any]],
+) -> tuple[tuple[float, float, float], ...]:
+    """Extract finite host-cell fractional muon positions from raw field result payloads."""
+
+    positions: list[tuple[float, float, float]] = []
+    for payload in payloads:
+        raw_members = payload.get("members")
+        member_positions: list[tuple[float, float, float]] = []
+        if isinstance(raw_members, list):
+            for member in raw_members:
+                if not isinstance(member, Mapping):
+                    continue
+                pos = float_triplet_or_none(member.get("muon_position"))
+                if pos is not None and all(math.isfinite(val) for val in pos):
+                    member_positions.append(pos)
+        if member_positions:
+            positions.extend(member_positions)
+            continue
+        pos = float_triplet_or_none(payload.get("muon_position"))
+        if pos is not None and all(math.isfinite(val) for val in pos):
+            positions.append(pos)
+    return tuple(positions)
+
+
+def _geometry_field_label(settings: PolarisationSettings) -> str:
+    if settings.geometry == "zero_field":
+        return "ZF"
+    prefix = "LF" if settings.geometry == "longitudinal" else "TF"
+    if settings.applied_field_mT > 0.0:
+        return f"{prefix} {settings.applied_field_mT:g} mT"
+    return prefix
+
+
+def _format_uvw(vector: tuple[float, float, float]) -> str:
+    return f"[{vector[0]:g} {vector[1]:g} {vector[2]:g}]"
+
+
+def _unique_column_labels(labels: Sequence[str]) -> list[str]:
+    """Column-safe site labels, numbered ``_2``, ``_3``… where two would read the same."""
+
+    unique: list[str] = []
+    for index, label in enumerate(labels, start=1):
+        base = _column_label(label) or f"site{index}"
+        name, count = base, 1
+        while name in unique:
+            count += 1
+            name = f"{base}_{count}"
+        unique.append(name)
+    return unique
+
+
+def _column_label(label: str) -> str:
+    return "".join(character if character.isalnum() else "_" for character in label).strip("_")

@@ -1,15 +1,20 @@
 """One polarisation simulation: settings, the traces they give and their spectrum.
 
-:class:`PolarisationSettings` collects every input of a simulation that is not
-a field result: the laboratory-frame experiment geometry, scalar applied field
+:class:`PolarisationSettings` collects the physical experiment inputs of a
+simulation: the laboratory-frame experiment geometry, scalar applied field
 along the beam (laboratory ``+z``), sample type and single-crystal orientation,
 static nuclear dipolar field inclusion, one mutually exclusive dynamics model,
-the time grid and the spectrum processing. :func:`simulate_polarisation` runs
-the precession kernel of :mod:`mufinder.science.polarisation` on the internal
-fields, the strong-collision dynamics of :mod:`mufinder.science.dynamics` on
-the weighted average when selected, and
-:func:`~mufinder.science.polarisation.calculate_spectrum` on the trace that is
-shown, the dynamic one when there is one.
+and the end time ``end_time_us``. Numerical discretisation settings—the time
+grid (:func:`automatic_time_points`), adaptive powder Fibonacci-sphere
+quadrature (:data:`ADAPTIVE_SPHERE_POINTS_STEPS`), exact strong-collision
+dynamics recursion, and ×4 zero-padded baseline-subtracted Fourier spectra—are
+chosen automatically and recorded in :attr:`PolarisationResult.parameters`.
+
+:func:`simulate_polarisation` runs the precession kernel of
+:mod:`mufinder.science.polarisation` on the internal fields, the strong-collision
+dynamics of :mod:`mufinder.science.dynamics` on the weighted average when
+selected, and :func:`~mufinder.science.polarisation.calculate_spectrum` on the
+trace that is shown, the dynamic one when there is one.
 
 In the laboratory frame the applied field always lies along the beam (``+z``),
 the initial muon spin and detector lie along ``+z`` in zero-field (ZF) and
@@ -29,8 +34,8 @@ a warning stating that strong collisions also randomise the field direction.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 import math
 from typing import Any, Literal
 
@@ -42,12 +47,15 @@ from mufinder.science.dynamics import (
     DynamicsMethod,
     calculate_dynamic_polarisation,
 )
+from mufinder.science.magnetic_fields import MagneticFieldResult
 from mufinder.science.nuclear_relaxation import NuclearWidthTensors
 from mufinder.science.polarisation import (
     FieldResult,
+    PolarisationCancelledError as PolarisationCancelledError,
     PolarisationError,
     PolarisationResult,
     SpectrumResult,
+    _check_stop,
     _field_samples,
     _polarisation,
     _tuple3,
@@ -73,12 +81,26 @@ DYNAMICS_MODELS: tuple[DynamicsModel, ...] = (
 )
 DYNAMICS_METHODS: tuple[DynamicsMethod, ...] = ("exact", "fft")
 
-# Largest number of time points a simulation accepts; the exact dynamics cost O(N²).
+#: Minimum number of time points chosen by :func:`automatic_time_points`.
+DEFAULT_TIME_POINTS = 2001
+#: Largest number of time points chosen by :func:`automatic_time_points`.
 MAX_TIME_POINTS = 65_536
-# Largest number of Fibonacci-sphere orientations of a powder average in a field.
-MAX_SPHERE_POINTS = 20_000
-# Largest zero-padding factor of the spectrum.
-MAX_PADDING_FACTOR = 16
+#: Adaptive Fibonacci-sphere orientation counts for powder averages in an applied field.
+ADAPTIVE_SPHERE_POINTS_STEPS: tuple[int, ...] = (300, 600, 1200, 2400, 4800)
+#: Maximum pointwise trace difference ``max_t |P_k(t) − P_prev(t)|`` for sphere convergence.
+ADAPTIVE_SPHERE_POINTS_TOLERANCE: float = 2e-3
+#: Strong-collision recursion method used by new simulations.
+DEFAULT_DYNAMICS_METHOD: DynamicsMethod = "exact"
+#: Baseline subtraction flag used by new simulations' Fourier spectra.
+DEFAULT_SUBTRACT_BASELINE: bool = True
+#: Zero-padding factor used by new simulations' Fourier spectra.
+DEFAULT_PADDING_FACTOR: int = 4
+# Pre-automatic-numerics default zero-padding factor for legacy stored simulations.
+_LEGACY_DEFAULT_PADDING_FACTOR: int = 1
+# Oversampling factor above the precession frequency for automatic_time_points (1.25× Nyquist).
+_TIME_GRID_OVERSAMPLING: float = 2.5
+# Conservative Gaussian tail bound (in standard deviations) for 3D nuclear dipolar fields.
+_NUCLEAR_FIELD_SIGMA_BOUND: float = 4.5
 # Directions closer than this (sine of the angle) count as parallel.
 _PARALLEL_TOLERANCE = 1e-6
 # Tolerance (T) for comparing legacy stored applied-field magnitudes.
@@ -87,6 +109,19 @@ _APPLIED_MAGNITUDE_TOLERANCE_T = 1e-12
 _ZERO_FIELD_TOLERANCE_T = 1e-12
 # Maximum relative eigenvalue spread (λ_max − λ_min) / mean(λ) counted as isotropic.
 _ISOTROPY_TOLERANCE = 1e-2
+
+#: Legacy numerical/spectrum keys retired from :class:`PolarisationSettings`.
+RETIRED_NUMERICAL_SETTINGS_KEYS = frozenset(
+    {
+        "time_points",
+        "sphere_points",
+        "dynamics_method",
+        "subtract_baseline",
+        "apodisation_sigma_us",
+        "apodisation_lambda_us",
+        "padding_factor",
+    }
+)
 
 #: Warning emitted when strong-collision dynamics run on anisotropic grain internal fields.
 GRAIN_ISOTROPY_WARNING = (
@@ -97,7 +132,7 @@ GRAIN_ISOTROPY_WARNING = (
 
 @dataclass(frozen=True, slots=True)
 class PolarisationSettings:
-    """Every input of a polarisation simulation except the field results.
+    """Physical experiment inputs of a polarisation simulation.
 
     The experiment is described in the laboratory frame: the applied field
     magnitude ``applied_field_mT`` (mT) lies along the beam (laboratory ``+z``),
@@ -117,6 +152,10 @@ class PolarisationSettings:
     ``"none"`` (static), ``"phenomenological"`` (``lambda_z_per_us`` and
     ``sigma_per_us``), or ``"strong_collision"`` (``collision_rate_per_us``,
     allowed only for a polycrystal in zero or longitudinal field).
+
+    Numerical discretisation settings (time-grid point count, powder sphere
+    quadrature, exact dynamics recursion, and ×4 zero-padded baseline-subtracted
+    Fourier spectra) are chosen automatically by :func:`simulate_polarisation`.
     """
 
     geometry: PolarisationGeometry = "zero_field"
@@ -129,22 +168,13 @@ class PolarisationSettings:
     lambda_z_per_us: float = 0.0
     sigma_per_us: float = 0.0
     collision_rate_per_us: float = 0.0
-    sphere_points: int = 600
     end_time_us: float = 10.0
-    time_points: int = 2001
-    dynamics_method: DynamicsMethod = "exact"
-    subtract_baseline: bool = True
-    apodisation_sigma_us: float | None = None
-    apodisation_lambda_us: float | None = None
-    padding_factor: int = 1
 
     def __post_init__(self) -> None:
         if self.geometry not in POLARISATION_GEOMETRIES:
             raise PolarisationError(f"unknown geometry {self.geometry!r}")
         if self.dynamics_model not in DYNAMICS_MODELS:
             raise PolarisationError(f"unknown dynamics model {self.dynamics_model!r}")
-        if self.dynamics_method not in DYNAMICS_METHODS:
-            raise PolarisationError(f"unknown dynamics method {self.dynamics_method!r}")
         applied = _nonnegative_finite(self.applied_field_mT, "applied_field_mT")
         if self.geometry == "zero_field" and applied > 0.0:
             raise PolarisationError(
@@ -153,9 +183,6 @@ class PolarisationSettings:
             )
         for name in ("crystal_along_beam_uvw", "crystal_along_spin_uvw"):
             _nonzero_vector(getattr(self, name), name)
-        _integer_in_range(self.sphere_points, "sphere_points", 1, MAX_SPHERE_POINTS)
-        _integer_in_range(self.time_points, "time_points", 2, MAX_TIME_POINTS)
-        _integer_in_range(self.padding_factor, "padding_factor", 1, MAX_PADDING_FACTOR)
         lam = _nonnegative_finite(self.lambda_z_per_us, "lambda_z_per_us")
         sigma = _nonnegative_finite(self.sigma_per_us, "sigma_per_us")
         nu = _nonnegative_finite(self.collision_rate_per_us, "collision_rate_per_us")
@@ -185,21 +212,6 @@ class PolarisationSettings:
         end = _positive_finite(self.end_time_us, "end_time_us")
         if end <= 0.0:
             raise PolarisationError("end_time_us must be finite and > 0")
-        for name in ("apodisation_sigma_us", "apodisation_lambda_us"):
-            value = getattr(self, name)
-            if value is not None:
-                _positive_finite(value, name)
-
-    @property
-    def times_us(self) -> np.ndarray:
-        return np.linspace(0.0, float(self.end_time_us), int(self.time_points))
-
-    @property
-    def nyquist_MHz(self) -> float:
-        """The highest frequency the time grid resolves."""
-
-        step = float(self.end_time_us) / (int(self.time_points) - 1)
-        return 0.5 / step
 
     def to_json(self) -> dict[str, object]:
         payload = asdict(self)
@@ -256,9 +268,7 @@ class PolarisationSettings:
                     continue
                 raw = payload[name]
                 default = getattr(defaults, name)
-                if name in _OPTIONAL_FLOATS:
-                    values[name] = None if raw is None else _strict_float(raw, name)
-                elif isinstance(default, tuple):
+                if isinstance(default, tuple):
                     values[name] = _tuple3(raw)
                 elif isinstance(default, bool):
                     values[name] = _strict_bool(raw, name)
@@ -458,7 +468,6 @@ class PolarisationSettings:
         return cls(**values), tuple(warnings)
 
 
-_OPTIONAL_FLOATS = frozenset({"apodisation_sigma_us", "apodisation_lambda_us"})
 _LEGACY_SETTINGS_KEYS = frozenset(
     {
         "polarisation_direction",
@@ -478,8 +487,13 @@ class PolarisationSimulation:
     ``dynamic`` is ``None`` for a static simulation. ``spectrum`` is computed
     from ``dynamic.polarisation`` when there is one, from the static weighted
     average otherwise. ``warnings`` lists conditions worth showing, such as a
-    time grid too coarse for the largest field or anisotropic grain fields
-    under strong-collision dynamics.
+    time grid capped at :data:`MAX_TIME_POINTS` below the largest precession
+    frequency or anisotropic grain fields under strong-collision dynamics.
+
+    Resolved numerical parameters (``time_points``, ``sphere_points``,
+    ``dynamics_method``, ``subtract_baseline``, ``apodisation_sigma_us``,
+    ``apodisation_lambda_us``, ``padding_factor``) are stored in
+    ``static.parameters`` and exposed via matching read-only properties.
     """
 
     static: PolarisationResult
@@ -491,8 +505,58 @@ class PolarisationSimulation:
     def shown_polarisation(self) -> np.ndarray:
         return self.static.polarisation if self.dynamic is None else self.dynamic.polarisation
 
+    @property
+    def time_points(self) -> int:
+        return int(self.static.times_us.size)
+
+    @property
+    def sphere_points(self) -> int | None:
+        raw = self.static.parameters.get("sphere_points")
+        return None if raw is None else int(raw)  # type: ignore[arg-type]
+
+    @property
+    def dynamics_method(self) -> DynamicsMethod:
+        if self.dynamic is not None:
+            return self.dynamic.method
+        raw = self.static.parameters.get("dynamics_method", DEFAULT_DYNAMICS_METHOD)
+        return "fft" if raw == "fft" else "exact"
+
+    @property
+    def subtract_baseline(self) -> bool:
+        raw = self.static.parameters.get("subtract_baseline", DEFAULT_SUBTRACT_BASELINE)
+        return bool(raw)
+
+    @property
+    def apodisation_sigma_us(self) -> float | None:
+        raw = self.static.parameters.get("apodisation_sigma_us")
+        return None if raw is None else float(raw)  # type: ignore[arg-type]
+
+    @property
+    def apodisation_lambda_us(self) -> float | None:
+        raw = self.static.parameters.get("apodisation_lambda_us")
+        return None if raw is None else float(raw)  # type: ignore[arg-type]
+
+    @property
+    def padding_factor(self) -> int:
+        raw = self.static.parameters.get("padding_factor", DEFAULT_PADDING_FACTOR)
+        return int(raw)  # type: ignore[arg-type]
+
+    @property
+    def numerical_parameters(self) -> dict[str, object]:
+        """Return the resolved numerical and spectrum parameters of this simulation."""
+
+        return {
+            "time_points": self.time_points,
+            "sphere_points": self.sphere_points,
+            "dynamics_method": self.dynamics_method,
+            "subtract_baseline": self.subtract_baseline,
+            "apodisation_sigma_us": self.apodisation_sigma_us,
+            "apodisation_lambda_us": self.apodisation_lambda_us,
+            "padding_factor": self.padding_factor,
+        }
+
     def to_json(self) -> dict[str, object]:
-        """The traces; the spectrum is recomputed from them and the settings."""
+        """The traces; the spectrum is recomputed from them and their recorded parameters."""
 
         return {
             "static": self.static.to_json(),
@@ -502,8 +566,20 @@ class PolarisationSimulation:
 
     @classmethod
     def from_json(
-        cls, payload: Mapping[str, Any], settings: PolarisationSettings
+        cls,
+        payload: Mapping[str, Any],
+        settings: PolarisationSettings | Mapping[str, Any] | None = None,
     ) -> PolarisationSimulation:
+        """Rebuild a simulation from :meth:`to_json` or a legacy stored record.
+
+        New simulations record their resolved numerical and spectrum parameters
+        in ``static.parameters``. Legacy stored simulations that recorded custom
+        ``subtract_baseline``, ``apodisation_sigma_us``, ``apodisation_lambda_us``,
+        ``padding_factor``, ``time_points``, ``sphere_points`` or
+        ``dynamics_method`` inside ``payload["settings"]`` (or passed directly
+        as a raw settings mapping ``settings``) are replayed identically.
+        """
+
         try:
             static = PolarisationResult.from_json(payload["static"])
             raw_dynamic = payload.get("dynamic")
@@ -514,13 +590,29 @@ class PolarisationSimulation:
             if not isinstance(raw_warnings, list):
                 raise TypeError("warnings must be a list")
             warnings = tuple(str(item) for item in raw_warnings)
-        except (KeyError, TypeError) as exc:
+            legacy_settings: dict[str, Any] = {}
+            payload_settings = payload.get("settings")
+            if isinstance(payload_settings, Mapping):
+                legacy_settings.update(payload_settings)
+            if isinstance(settings, Mapping):
+                legacy_settings.update(settings)
+            resolved_params = _resolve_loaded_numerical_parameters(static, dynamic, legacy_settings)
+        except (KeyError, TypeError, ValueError) as exc:
             raise PolarisationError(f"malformed polarisation simulation: {exc}") from exc
-        shown = static.polarisation if dynamic is None else dynamic.polarisation
+        merged_static = replace(static, parameters={**static.parameters, **resolved_params})
+        shown = merged_static.polarisation if dynamic is None else dynamic.polarisation
+        spectrum = calculate_spectrum(
+            merged_static.times_us,
+            shown,
+            subtract_baseline=bool(resolved_params["subtract_baseline"]),
+            apodisation_sigma_us=resolved_params["apodisation_sigma_us"],  # type: ignore[arg-type]
+            apodisation_lambda_us=resolved_params["apodisation_lambda_us"],  # type: ignore[arg-type]
+            padding_factor=int(resolved_params["padding_factor"]),  # type: ignore[arg-type]
+        )
         return cls(
-            static=static,
+            static=merged_static,
             dynamic=dynamic,
-            spectrum=_spectrum(static.times_us, shown, settings),
+            spectrum=spectrum,
             warnings=warnings,
         )
 
@@ -692,6 +784,80 @@ def grain_field_isotropy_warning(
     return None
 
 
+def automatic_time_points(
+    field_results: Sequence[FieldResult],
+    end_time_us: float,
+    *,
+    applied_field_T: float | Sequence[float] | None = None,
+    polycrystalline: bool = True,
+    geometry: PolarisationGeometry = "zero_field",
+    include_nuclear_fields: bool = False,
+    nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
+) -> int:
+    """Return an automatic time-grid point count resolving the largest precession frequency.
+
+    Computes ``f_max_MHz = max_field_T * MUON_GAMMA_OVER_2PI_MHZ_T`` from the
+    electronic internal fields, the applied field, and (when
+    ``include_nuclear_fields`` is true and ``geometry != "transverse"``) a
+    conservative upper bound ``4.5 * sqrt(lambda_max(Σ_ZF)) / γ_μ`` on the 3D
+    Gaussian nuclear dipolar field per site, then returns
+    ``min(max(ceil(2.5 * f_max_MHz * end_time_us) + 1, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)``.
+    """
+
+    end = _positive_finite(end_time_us, "end_time_us")
+    if geometry not in POLARISATION_GEOMETRIES:
+        raise PolarisationError(f"unknown geometry {geometry!r}")
+    results = list(field_results)
+    if (
+        include_nuclear_fields
+        and geometry != "transverse"
+        and nuclear_width_tensors is not None
+        and len(nuclear_width_tensors) != len(results)
+    ):
+        raise PolarisationError("nuclear_width_tensors must have one entry per field result")
+
+    applied_vec: np.ndarray | None = None
+    applied_scalar: float | None = None
+    if applied_field_T is not None:
+        if isinstance(applied_field_T, (int, float, np.number)) and not isinstance(
+            applied_field_T, bool
+        ):
+            applied_scalar = _nonnegative_finite(applied_field_T, "applied_field_T")
+        else:
+            applied_vec = _finite_vector(applied_field_T, "applied_field_T")  # type: ignore[arg-type]
+            applied_scalar = float(np.linalg.norm(applied_vec))
+
+    max_field_T = applied_scalar if (not results and applied_scalar is not None) else 0.0
+    use_nuclear_bound = (
+        include_nuclear_fields and geometry != "transverse" and nuclear_width_tensors is not None
+    )
+    for index, result in enumerate(results):
+        internal, stored_applied = _result_internal_and_applied(result)
+        if applied_field_T is not None:
+            if polycrystalline or applied_vec is None:
+                assert applied_scalar is not None
+                site_elec_max = float(np.max(np.linalg.norm(internal, axis=1))) + applied_scalar
+            else:
+                site_elec_max = float(np.max(np.linalg.norm(internal + applied_vec, axis=1)))
+        elif polycrystalline:
+            site_elec_max = float(
+                np.max(np.linalg.norm(internal, axis=1) + np.linalg.norm(stored_applied, axis=1))
+            )
+        else:
+            site_elec_max = float(np.max(np.linalg.norm(internal + stored_applied, axis=1)))
+        nuclear_bound_T = 0.0
+        if use_nuclear_bound and nuclear_width_tensors is not None:
+            cov = nuclear_width_tensors[index].zf_covariance_us2()
+            eigvals = np.linalg.eigvalsh(cov)
+            lam_max = max(0.0, float(np.max(eigvals)))
+            nuclear_bound_T = _NUCLEAR_FIELD_SIGMA_BOUND * math.sqrt(lam_max) / MUON_GAMMA_RAD_US_T
+        max_field_T = max(max_field_T, site_elec_max + nuclear_bound_T)
+
+    f_max_MHz = max_field_T * MUON_GAMMA_OVER_2PI_MHZ_T
+    needed = math.ceil(_TIME_GRID_OVERSAMPLING * f_max_MHz * end) + 1
+    return min(max(needed, DEFAULT_TIME_POINTS), MAX_TIME_POINTS)
+
+
 def simulate_polarisation(
     settings: PolarisationSettings,
     field_results: Sequence[FieldResult],
@@ -699,14 +865,17 @@ def simulate_polarisation(
     lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
     site_weights: Sequence[float] | None = None,
     nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
+    should_stop: Callable[[], bool] | None = None,
 ) -> PolarisationSimulation:
     """Run one simulation of ``field_results`` with ``settings``.
 
     ``site_weights`` weight the field results, equal by default.
     ``nuclear_width_tensors``, one per field result, are needed when
-    ``settings.include_nuclear_fields`` is set.
+    ``settings.include_nuclear_fields`` is set. When ``should_stop`` is given
+    and returns ``True``, raises :class:`PolarisationCancelledError`.
     """
 
+    _check_stop(should_stop)
     results = list(field_results)
     if not results:
         raise PolarisationError("select at least one field result")
@@ -754,7 +923,16 @@ def simulate_polarisation(
         nuclear_width_tensors=nuclear_width_tensors if settings.include_nuclear_fields else None,
     )
 
-    times = settings.times_us
+    time_points = automatic_time_points(
+        expanded_results,
+        float(settings.end_time_us),
+        applied_field_T=applied_crystal if applied_crystal is not None else 0.0,
+        polycrystalline=bool(settings.polycrystalline),
+        geometry=settings.geometry,
+        include_nuclear_fields=bool(settings.include_nuclear_fields),
+        nuclear_width_tensors=resolved_tensors if settings.include_nuclear_fields else None,
+    )
+    times = np.linspace(0.0, float(settings.end_time_us), time_points)
     if settings.geometry == "transverse":
         spin = (1.0, 0.0, 0.0)
         label = "P_x"
@@ -776,6 +954,7 @@ def simulate_polarisation(
     )
     extra_sigma = phenom_sigma if settings.include_nuclear_fields else 0.0
 
+    powder_in_field = bool(settings.polycrystalline) and applied_T > 0.0
     static = _polarisation(
         expanded_results,
         times,
@@ -789,10 +968,21 @@ def simulate_polarisation(
         nuclear_width_tensors=resolved_tensors if settings.include_nuclear_fields else None,
         nuclear_model="secular_tf" if settings.geometry == "transverse" else "convolve",
         polycrystalline=bool(settings.polycrystalline),
-        sphere_points=int(settings.sphere_points),
+        adaptive_sphere_points=(ADAPTIVE_SPHERE_POINTS_STEPS, ADAPTIVE_SPHERE_POINTS_TOLERANCE),
+        should_stop=should_stop,
         site_weights=resolved_weights,
         label=label,
     )
+    resolved_numerical: dict[str, object] = {
+        "time_points": int(times.size),
+        "sphere_points": static.parameters.get("sphere_points") if powder_in_field else None,
+        "dynamics_method": DEFAULT_DYNAMICS_METHOD,
+        "subtract_baseline": DEFAULT_SUBTRACT_BASELINE,
+        "apodisation_sigma_us": None,
+        "apodisation_lambda_us": None,
+        "padding_factor": DEFAULT_PADDING_FACTOR,
+    }
+    static = replace(static, parameters={**static.parameters, **resolved_numerical})
 
     sampled_max_field_T = static.parameters.get("max_field_T")
     warnings = list(
@@ -800,6 +990,7 @@ def simulate_polarisation(
             expanded_results,
             applied_crystal,
             settings,
+            time_points=time_points,
             max_field_T=float(sampled_max_field_T) if sampled_max_field_T is not None else None,
         )
     )
@@ -809,7 +1000,8 @@ def simulate_polarisation(
             static.polarisation,
             times,
             float(settings.collision_rate_per_us),
-            method=settings.dynamics_method,
+            method=DEFAULT_DYNAMICS_METHOD,
+            should_stop=should_stop,
         )
         isotropy = grain_field_isotropy_warning(
             expanded_results,
@@ -820,25 +1012,111 @@ def simulate_polarisation(
             warnings.append(isotropy)
 
     shown = static.polarisation if dynamic is None else dynamic.polarisation
+    spectrum = calculate_spectrum(
+        times,
+        shown,
+        subtract_baseline=DEFAULT_SUBTRACT_BASELINE,
+        apodisation_sigma_us=None,
+        apodisation_lambda_us=None,
+        padding_factor=DEFAULT_PADDING_FACTOR,
+    )
     return PolarisationSimulation(
         static=static,
         dynamic=dynamic,
-        spectrum=_spectrum(times, shown, settings),
+        spectrum=spectrum,
         warnings=tuple(warnings),
     )
 
 
-def _spectrum(
-    times: np.ndarray, polarisation: np.ndarray, settings: PolarisationSettings
-) -> SpectrumResult:
-    return calculate_spectrum(
-        times,
-        polarisation,
-        subtract_baseline=bool(settings.subtract_baseline),
-        apodisation_sigma_us=settings.apodisation_sigma_us,
-        apodisation_lambda_us=settings.apodisation_lambda_us,
-        padding_factor=int(settings.padding_factor),
+def _resolve_loaded_numerical_parameters(
+    static: PolarisationResult,
+    dynamic: DynamicPolarisationResult | None,
+    legacy_settings: Mapping[str, Any],
+) -> dict[str, object]:
+    """Resolve numerical and spectrum parameters for a loaded simulation.
+
+    Prefers values recorded in ``static.parameters`` (all new simulations),
+    falling back to legacy ``settings`` payloads so stored simulations with
+    custom apodisation, baseline subtraction, zero-padding, time-grid count,
+    sphere points, or dynamics method replay identically.
+    """
+
+    params = static.parameters
+    has_legacy_payload = bool(
+        (RETIRED_NUMERICAL_SETTINGS_KEYS | _LEGACY_SETTINGS_KEYS) & legacy_settings.keys()
     )
+
+    def _pick(key: str, default: object) -> object:
+        if key in params:
+            return params[key]
+        if key in legacy_settings:
+            return legacy_settings[key]
+        return default
+
+    raw_subtract = _pick("subtract_baseline", DEFAULT_SUBTRACT_BASELINE)
+    subtract_baseline = _strict_bool(raw_subtract, "subtract_baseline")
+
+    raw_apod_sigma = _pick("apodisation_sigma_us", None)
+    apod_sigma = (
+        None
+        if raw_apod_sigma is None
+        else _positive_finite(
+            _strict_float(raw_apod_sigma, "apodisation_sigma_us"), "apodisation_sigma_us"
+        )
+    )
+    raw_apod_lambda = _pick("apodisation_lambda_us", None)
+    apod_lambda = (
+        None
+        if raw_apod_lambda is None
+        else _positive_finite(
+            _strict_float(raw_apod_lambda, "apodisation_lambda_us"), "apodisation_lambda_us"
+        )
+    )
+
+    default_padding = (
+        _LEGACY_DEFAULT_PADDING_FACTOR
+        if has_legacy_payload and "padding_factor" not in params
+        else DEFAULT_PADDING_FACTOR
+    )
+    raw_padding = _pick("padding_factor", default_padding)
+    padding_factor = _strict_int(raw_padding, "padding_factor")
+    if padding_factor < 1:
+        raise PolarisationError("padding_factor must be >= 1")
+
+    raw_sphere = _pick("sphere_points", None)
+    sphere_points = None if raw_sphere is None else _strict_int(raw_sphere, "sphere_points")
+    if sphere_points is not None and sphere_points < 1:
+        raise PolarisationError("sphere_points must be >= 1")
+
+    if dynamic is not None:
+        dynamics_method: DynamicsMethod = dynamic.method
+    else:
+        raw_method = str(_pick("dynamics_method", DEFAULT_DYNAMICS_METHOD))
+        if raw_method not in DYNAMICS_METHODS:
+            raise PolarisationError(f"unknown dynamics method {raw_method!r}")
+        dynamics_method = "fft" if raw_method == "fft" else "exact"
+
+    return {
+        "time_points": int(static.times_us.size),
+        "sphere_points": sphere_points,
+        "dynamics_method": dynamics_method,
+        "subtract_baseline": subtract_baseline,
+        "apodisation_sigma_us": apod_sigma,
+        "apodisation_lambda_us": apod_lambda,
+        "padding_factor": padding_factor,
+    }
+
+
+def _result_internal_and_applied(result: FieldResult) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(internal_vectors, stored_applied_vectors)`` in T for ``result``."""
+
+    if isinstance(result, MagneticFieldResult) and len(result.members) > 1:
+        applied = np.asarray([member.applied for member in result.members], dtype=float)
+        total = np.asarray([member.total for member in result.members], dtype=float)
+        return total - applied, applied
+    stored = np.asarray(stored_applied_field_T(result), dtype=float).reshape(1, 3)
+    samples = _field_samples(result)
+    return samples - stored, stored
 
 
 def dynamics_supported(
@@ -884,6 +1162,7 @@ def _aliasing_warnings(
     applied_crystal: Sequence[float] | None,
     settings: PolarisationSettings,
     *,
+    time_points: int,
     max_field_T: float | None = None,
 ) -> tuple[str, ...]:
     """Warn when the largest field precesses faster than the time grid resolves.
@@ -892,7 +1171,9 @@ def _aliasing_warnings(
     direction in the crystal, so a grain sees up to ``|B_int| + |B_app|``.
     When ``max_field_T`` is supplied from the static kernel, it already covers
     any convolved 3D nuclear dipolar fields alongside electronic and applied
-    fields.
+    fields. With automatic time-grid sizing, aliasing occurs only when the
+    required count reaches :data:`MAX_TIME_POINTS` (or a post-convolution tail
+    exceeds the grid's Nyquist limit).
     """
 
     if max_field_T is not None:
@@ -915,12 +1196,12 @@ def _aliasing_warnings(
                 size = float(np.max(np.linalg.norm(internal + applied, axis=1)))
             largest = max(largest, size)
     frequency = largest * MUON_GAMMA_OVER_2PI_MHZ_T
-    nyquist = settings.nyquist_MHz
+    nyquist = 0.5 * (int(time_points) - 1) / float(settings.end_time_us)
     if frequency <= nyquist:
         return ()
     return (
         f"The largest field, {largest * 1e3:.4g} mT, precesses at {frequency:.4g} MHz, above the "
-        f"{nyquist:.4g} MHz the time grid resolves; use more points or a shorter end time.",
+        f"{nyquist:.4g} MHz limit at {int(time_points)} points; shorten the end time to resolve it.",
     )
 
 
@@ -954,13 +1235,6 @@ def _strict_int(value: object, name: str) -> int:
     if not number.is_integer():
         raise ValueError(f"{name} must be an integer")
     return int(number)
-
-
-def _integer_in_range(value: object, name: str, minimum: int, maximum: int) -> None:
-    if isinstance(value, bool) or not isinstance(value, (int, np.integer)):
-        raise PolarisationError(f"{name} must be an integer")
-    if not minimum <= int(value) <= maximum:
-        raise PolarisationError(f"{name} must be between {minimum} and {maximum}")
 
 
 def _nonnegative_finite(value: object, name: str) -> float:

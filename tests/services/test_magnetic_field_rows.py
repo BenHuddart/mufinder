@@ -500,7 +500,7 @@ def test_schema_10_project_migrates_losslessly_and_survives_save_reload_with_pol
     sim_record = run_polarisation_simulation(
         doc,
         title="Combined sim",
-        settings=PolarisationSettings(end_time_us=2.0, time_points=32),
+        settings=PolarisationSettings(end_time_us=2.0),
         sources=[
             SimulationSource(owner=MAGNETIC_FIELD_PAGE_OWNER, record_id="", title="", weight=0.7),
             SimulationSource(owner="ws-uep", record_id="", title="", weight=0.3),

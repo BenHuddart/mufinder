@@ -814,7 +814,6 @@ def test_public_polarisation_api_weights_grouped_results_and_preserves_distinct_
         applied_field_mT=100.0,
         include_nuclear_fields=False,
         end_time_us=1.0,
-        time_points=201,
     )
     sim_grp = simulate_polarisation(sim_settings, cof2_grp, lattice_vectors=cof2.lattice_vectors)
     sim_raw = simulate_polarisation(sim_settings, cof2_raw, lattice_vectors=cof2.lattice_vectors)
