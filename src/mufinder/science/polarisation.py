@@ -60,6 +60,8 @@ _TOLERANCE = 1e-6
 NUCLEAR_CONVOLUTION_SAMPLES = 16_384
 # Fixed seed for deterministic Owen-scrambled 3D Sobol draws in nuclear convolution.
 _NUCLEAR_SOBOL_SEED = 0
+# Fixed seed for deterministically permuting nuclear draws against magnetic sample order.
+_NUCLEAR_PERM_SEED = 1
 # Clamping margin keeping Sobol coordinates strictly inside (0, 1) before norm.ppf.
 _SOBOL_CLIP = 1e-12
 
@@ -434,19 +436,32 @@ def _sobol_normal_base(count: int) -> np.ndarray:
     return normal
 
 
+@lru_cache(maxsize=16)
+def _nuclear_permutation(size: int) -> np.ndarray:
+    """Return a deterministic read-only permutation of ``range(size)``."""
+
+    perm = np.random.default_rng(_NUCLEAR_PERM_SEED).permutation(int(size))
+    perm.setflags(write=False)
+    return perm
+
+
 def _convolve_nuclear_fields(
     internal: np.ndarray,
     tensors: NuclearWidthTensors,
 ) -> np.ndarray:
     """Convolve crystal-frame internal field samples with 3D Gaussian nuclear fields ``N(0, Σ_ZF / γ_μ²)``.
 
+    Uses the basis-independent principal symmetric square root of ``Σ_ZF`` so
+    repeated eigenvalues (isotropic hosts) never depend on eigenvector choice.
     Spinless hosts (``Σ_ZF = 0``) return ``internal`` unchanged without
     expanding samples. Single commensurate fields expand to
     :data:`NUCLEAR_CONVOLUTION_SAMPLES` antithetic samples; smaller
-    distributions repeat in contiguous blocks (preserving Sobol balance) with
-    exact ``±B_nuc`` antithetic pairs per original sample up to at least
-    :data:`NUCLEAR_CONVOLUTION_SAMPLES`; distributions at or above that size
-    receive one deterministic antithetic-interleaved draw per sample.
+    distributions repeat in contiguous balanced Sobol blocks assigned by a
+    deterministic permutation with exact ``±B_nuc`` antithetic pairs per
+    original sample up to at least :data:`NUCLEAR_CONVOLUTION_SAMPLES`;
+    distributions at or above that size receive one deterministically permuted
+    antithetic draw per sample so Sobol-ordered multi-q magnetic phases never
+    correlate with the nuclear Sobol sequence.
     """
 
     cov = tensors.zf_covariance_us2()
@@ -454,24 +469,35 @@ def _convolve_nuclear_fields(
     eigvals = np.maximum(eigvals, 0.0)
     if float(np.max(eigvals)) <= 0.0:
         return internal
-    # Row-vector transform: Z @ transform_T has covariance Σ_ZF / γ_μ².
-    transform_T = (np.sqrt(eigvals)[:, None] * eigvecs.T) / MUON_GAMMA_RAD_US_T
+    # Principal symmetric square root Σ^{1/2} / γ_μ = (U diag(√λ) U^T) / γ_μ:
+    # continuous and basis-independent even at degenerate eigenvalues.
+    sqrt_cov = (eigvecs * np.sqrt(eigvals)[None, :]) @ eigvecs.T
+    transform = (0.5 * (sqrt_cov + sqrt_cov.T)) / MUON_GAMMA_RAD_US_T
     n_samples = int(internal.shape[0])
+    if n_samples == 1:
+        half_count = NUCLEAR_CONVOLUTION_SAMPLES // 2
+        b_nuc_half = _sobol_normal_base(half_count) @ transform
+        return np.vstack((internal + b_nuc_half, internal - b_nuc_half))
     if n_samples < NUCLEAR_CONVOLUTION_SAMPLES:
         half_repeats = max(1, math.ceil(NUCLEAR_CONVOLUTION_SAMPLES / (2 * n_samples)))
         half_total = half_repeats * n_samples
-        # Repeat contiguously (not tile) so each original sample spans a balanced Sobol sub-block.
+        # Repeat contiguously and permute block assignment across samples so each
+        # original sample gets a balanced Sobol sub-block with exact ±B_nuc zero mean
+        # without correlating with any Sobol ordering of ``internal``.
+        z_blocks = _sobol_normal_base(half_total).reshape(n_samples, half_repeats, 3)
+        z_half = z_blocks[_nuclear_permutation(n_samples)].reshape(half_total, 3)
+        b_nuc_half = z_half @ transform
         repeated = np.repeat(internal, half_repeats, axis=0)
-        b_nuc_half = _sobol_normal_base(half_total) @ transform_T
         return np.vstack((repeated + b_nuc_half, repeated - b_nuc_half))
     half = n_samples // 2
     remainder = n_samples % 2
-    b_nuc_base = _sobol_normal_base(half + remainder) @ transform_T
-    b_nuc = np.empty((n_samples, 3), dtype=float)
-    b_nuc[0 : 2 * half : 2] = b_nuc_base[:half]
-    b_nuc[1 : 2 * half : 2] = -b_nuc_base[:half]
+    z_base = _sobol_normal_base(half + remainder)
+    z_all = np.empty((n_samples, 3), dtype=float)
+    z_all[:half] = z_base[:half]
+    z_all[half : 2 * half] = -z_base[:half]
     if remainder:
-        b_nuc[-1] = b_nuc_base[-1]
+        z_all[-1] = z_base[-1]
+    b_nuc = z_all[_nuclear_permutation(n_samples)] @ transform
     return internal + b_nuc
 
 
@@ -533,19 +559,19 @@ def _polarisation(
     )
     convolve_nuclear = auto_sigma and nuclear_model == "convolve"
     secular_nuclear = auto_sigma and nuclear_model == "secular_tf"
-    sites = []
-    for index, result in enumerate(results):
+
+    def _build_site(index: int) -> _Site:
+        result = results[index]
         internal = _field_samples(result) - _stored_applied(result)
         site_tensors = expanded_tensors[index] if auto_sigma and expanded_tensors else None
         if convolve_nuclear and site_tensors is not None:
             internal = _convolve_nuclear_fields(internal, site_tensors)
-        sites.append(
-            _Site(
-                label=result.site_label,
-                internal=internal,
-                tensors=site_tensors if secular_nuclear else None,
-            )
+        return _Site(
+            label=result.site_label,
+            internal=internal,
+            tensors=site_tensors if secular_nuclear else None,
         )
+
     fixed_sigma_squared = 0.0 if auto_sigma else float(sigma_nuclear) ** 2
     extra_sigma_squared = float(extra_sigma) ** 2
 
@@ -569,18 +595,49 @@ def _polarisation(
         def geometries(site: _Site) -> Iterator[_Geometry]:
             yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
 
-    edges = _magnitude_edges(sites, applied, powder_field, times, int(magnitude_bins))
-    centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
-    histograms = []
-    for site in sites:
+    # Stream one site at a time so multi-site nuclear convolution keeps memory bounded to O(1 site).
+    if len(results) == 1:
+        single_site = _build_site(0)
+        low, high = _site_magnitude_bounds(single_site, applied, powder_field)
+        max_field_T = high
+        edges = _magnitude_edges_from_bounds(low, high, times, int(magnitude_bins))
+        centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
         widths, width_floor = _width_levels(
-            site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
+            single_site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
         )
-        histograms.append(
+        histograms = [
             _site_histogram(
-                geometries(site), len(orientations), site, edges, centres, widths, width_floor
+                geometries(single_site),
+                len(orientations),
+                single_site,
+                edges,
+                centres,
+                widths,
+                width_floor,
             )
-        )
+        ]
+    else:
+        low = float("inf")
+        high = 0.0
+        for index in range(len(results)):
+            site = _build_site(index)
+            site_low, site_high = _site_magnitude_bounds(site, applied, powder_field)
+            low = min(low, site_low)
+            high = max(high, site_high)
+        max_field_T = high
+        edges = _magnitude_edges_from_bounds(low, high, times, int(magnitude_bins))
+        centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
+        histograms = []
+        for index in range(len(results)):
+            site = _build_site(index)
+            widths, width_floor = _width_levels(
+                site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
+            )
+            histograms.append(
+                _site_histogram(
+                    geometries(site), len(orientations), site, edges, centres, widths, width_floor
+                )
+            )
     traces = _site_traces(
         histograms, centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
     )
@@ -591,6 +648,7 @@ def _polarisation(
         "sphere_points": int(sphere_points),
         "magnitude_bins": int(edges.size - 1),
         "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
+        "max_field_T": float(max_field_T),
         "width_levels": max(histogram.widths.size for histogram in histograms),
     }
     if auto_sigma:
@@ -600,7 +658,7 @@ def _polarisation(
     return PolarisationResult(
         times_us=times,
         polarisation=weights @ traces,
-        site_labels=tuple(site.label for site in sites),
+        site_labels=tuple(result.site_label for result in results),
         site_polarisations=traces,
         site_weights=weights,
         polarisation_direction=_tuple3(spin),
@@ -833,30 +891,33 @@ def _field_axes(site: _Site, geometry: _Geometry) -> np.ndarray:
     return axes
 
 
-def _magnitude_edges(
-    sites: Sequence[_Site],
+def _site_magnitude_bounds(
+    site: _Site,
     applied: np.ndarray,
     powder_field: float,
+) -> tuple[float, float]:
+    """Return ``(low, high)`` total-field magnitudes (T) reachable by one site."""
+
+    if powder_field > 0.0:
+        internal = np.sqrt(site.internal_squared)
+        return max(0.0, float(internal.min()) - powder_field), float(internal.max()) + powder_field
+    magnitudes = np.linalg.norm(site.internal + applied, axis=1)
+    return float(magnitudes.min()), float(magnitudes.max())
+
+
+def _magnitude_edges_from_bounds(
+    low: float,
+    high: float,
     times: np.ndarray,
     magnitude_bins: int,
 ) -> np.ndarray:
-    """Return |B| bin edges shared by every site and orientation.
+    """Return |B| bin edges spanning ``[low, high]`` within the in-bin phase limit.
 
-    In a powder with an applied field the range covers every orientation of
-    the field. The bin count rises above ``magnitude_bins`` until no sample
-    sits more than :data:`_MAX_IN_BIN_PHASE` from its bin centre at the last
-    time, up to :data:`MAX_MAGNITUDE_BINS`.
+    The bin count rises above ``magnitude_bins`` until no sample sits more than
+    :data:`_MAX_IN_BIN_PHASE` from its bin centre at the last time, up to
+    :data:`MAX_MAGNITUDE_BINS`.
     """
 
-    if powder_field > 0.0:
-        internal = np.concatenate([np.linalg.norm(site.internal, axis=1) for site in sites])
-        low = max(0.0, float(internal.min()) - powder_field)
-        high = float(internal.max()) + powder_field
-    else:
-        magnitudes = np.concatenate(
-            [np.linalg.norm(site.internal + applied, axis=1) for site in sites]
-        )
-        low, high = float(magnitudes.min()), float(magnitudes.max())
     pad = 1e-9 * max(1.0, high)
     if high - low < pad:
         low, high = max(0.0, low - pad), high + pad

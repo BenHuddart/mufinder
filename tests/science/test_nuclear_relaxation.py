@@ -38,7 +38,7 @@ from mufinder.science.nuclear_relaxation import (
     weighted_spin_factor,
 )
 from mufinder.science.polarisation import fibonacci_sphere
-from tests.support.structures import host_structure, hydrogen_host
+from tests.support.structures import fcc_cu_host, host_structure, hydrogen_host
 
 
 def _single_nucleus_structure(symbol: str = "H") -> Structure:
@@ -74,6 +74,17 @@ def isotope_table(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], N
 
     yield _install
     load_isotopes.cache_clear()
+
+
+@pytest.fixture
+def isolated_nuclear_cache() -> Iterator[None]:
+    """Ensure the nuclear tensor LRU cache starts and ends empty."""
+
+    clear_nuclear_width_tensors_cache()
+    try:
+        yield
+    finally:
+        clear_nuclear_width_tensors_cache()
 
 
 # Isotope data and spin weighting
@@ -866,15 +877,6 @@ _ALL_MODES = (
 )
 
 
-def _cu_conventional() -> Structure:
-    return host_structure(
-        label="Cu",
-        lattice=_CU_A,
-        species=("Cu", "Cu", "Cu", "Cu"),
-        positions=((0.0, 0.0, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5), (0.5, 0.5, 0.0)),
-    )
-
-
 def _cu_in_basis(basis: np.ndarray) -> Structure:
     return Structure(
         label="Cu",
@@ -962,7 +964,7 @@ def _relaxation(structure: Structure, site, mode: str, direction):
 @pytest.mark.parametrize(("mode", "direction"), _ALL_MODES)
 def test_the_same_lattice_in_a_sheared_basis_gives_the_same_width(mode: str, direction) -> None:
     octahedral = np.array([0.5, 0.5, 0.5]) * _CU_A
-    conventional = _relaxation(_cu_conventional(), (0.5, 0.5, 0.5), mode, direction)
+    conventional = _relaxation(fcc_cu_host(), (0.5, 0.5, 0.5), mode, direction)
 
     for basis in (_CU_PRIMITIVE, _CU_SHEARED):
         site = tuple(octahedral @ np.linalg.inv(basis))
@@ -976,7 +978,7 @@ def test_an_extreme_shear_of_the_cell_costs_nothing_and_changes_nothing() -> Non
     # a vector: a translation grid in the input basis would hold about 10⁸ cells.
     basis = np.array([[1, 0, 0], [1000, 1, 0], [0, 0, 1]]) @ _CU_PRIMITIVE
     site = tuple((np.array([0.5, 0.5, 0.5]) * _CU_A) @ np.linalg.inv(basis))
-    expected = calculate_nuclear_width_tensors(_cu_conventional(), (0.5, 0.5, 0.5))
+    expected = calculate_nuclear_width_tensors(fcc_cu_host(), (0.5, 0.5, 0.5))
 
     tensors = calculate_nuclear_width_tensors(_cu_in_basis(basis), site)
 
@@ -1038,9 +1040,9 @@ def test_the_tail_counts_only_the_selected_elements_and_their_quadrupolar_weight
         host, site, options=NuclearRelaxationOptions(mode="zf_polycrystal", elements=("F",))
     )
     quadrupolar = calculate_nuclear_width_tensors(
-        _cu_conventional(), (0.5, 0.5, 0.5), include_quadrupolar=True
+        fcc_cu_host(), (0.5, 0.5, 0.5), include_quadrupolar=True
     )
-    copper = calculate_nuclear_width_tensors(_cu_conventional(), (0.5, 0.5, 0.5))
+    copper = calculate_nuclear_width_tensors(fcc_cu_host(), (0.5, 0.5, 0.5))
 
     assert sum(everything.per_element_sigma_squared.values()) == pytest.approx(
         everything.sigma_squared, rel=1e-12
@@ -1284,7 +1286,7 @@ def test_rotate_nuclear_width_tensors_supports_proper_and_improper_rotations_and
 
 
 def test_cached_symmetry_rotated_tensors_match_direct_sums_to_1e_12_across_crystal_systems(
-    monkeypatch,
+    monkeypatch, isolated_nuclear_cache: None
 ) -> None:
     from tests.support.mnsi import MNSI_MUON, mnsi_structure
 
@@ -1370,8 +1372,9 @@ def test_cached_symmetry_rotated_tensors_match_direct_sums_to_1e_12_across_cryst
         np.testing.assert_allclose(fresh.quadratic, cached[0].quadratic, atol=1e-15)
 
 
-def test_cached_nuclear_width_tensors_reuses_orbit_across_calls_and_summarizes(monkeypatch) -> None:
-    clear_nuclear_width_tensors_cache()
+def test_cached_nuclear_width_tensors_reuses_orbit_across_calls_and_summarizes(
+    monkeypatch, isolated_nuclear_cache: None
+) -> None:
     host = _cof2_host()
     real_calc = nr.calculate_nuclear_width_tensors
     calls: list[tuple[float, ...]] = []
@@ -1405,7 +1408,131 @@ def test_cached_nuclear_width_tensors_reuses_orbit_across_calls_and_summarizes(m
     assert len(calls) == 2
     assert summary_two_orbits.zf_sigma_range_per_us[0] < summary_two_orbits.zf_sigma_range_per_us[1]
 
+    # NumPy (N, 3) arrays (both non-empty and empty) are accepted cleanly.
+    np_positions = np.array([[0.5, 0.0, 0.0], [0.0, 0.5, 0.0]], dtype=float)
+    np_tensors = cached_nuclear_width_tensors(host, np_positions)
+    assert len(np_tensors) == 2
+    assert len(calls) == 2
+    np_summary = nuclear_sigma_summary(host, np_positions)
+    assert np_summary.zf_sigma_per_us == pytest.approx(summary_4c.zf_sigma_per_us, rel=1e-12)
+    assert cached_nuclear_width_tensors(host, np.empty((0, 3), dtype=float)) == []
+    with pytest.raises(NuclearRelaxationError, match="muon position"):
+        nuclear_sigma_summary(host, np.empty((0, 3), dtype=float))
+
     with pytest.raises(NuclearRelaxationError, match="site_labels"):
         cached_nuclear_width_tensors(host, [(0.5, 0.0, 0.0)], site_labels=["a", "b"])
     with pytest.raises(NuclearRelaxationError, match="muon position"):
         nuclear_sigma_summary(host, [])
+
+
+def test_cached_tensors_reject_approximate_host_symmetry_on_distorted_cell(
+    monkeypatch, isolated_nuclear_cache: None
+) -> None:
+    # spglib at symprec=1e-3 Å sees body-centring (0.5, 0.5, 0.5) on a 4 Å cell shifted by 0.0001
+    # (4e-4 Å), yet the direct nuclear sums at (0.1, 0.1, 0.1) and (0.6, 0.6, 0.6) differ by ~0.2%.
+    distorted = host_structure(
+        label="DistortedH",
+        lattice=4.0,
+        species=("H", "H"),
+        positions=((0.0, 0.0, 0.0), (0.5001, 0.5, 0.5)),
+    )
+    sites = [(0.1, 0.1, 0.1), (0.6, 0.6, 0.6)]
+    real_calc = nr.calculate_nuclear_width_tensors
+    direct = [real_calc(distorted, pos) for pos in sites]
+    assert abs(direct[0].zf_isotropic - direct[1].zf_isotropic) / direct[0].zf_isotropic > 1e-3
+
+    calls: list[tuple[float, ...]] = []
+
+    def counting(structure, muon_position, **kwargs):
+        calls.append(tuple(float(v) for v in muon_position))
+        return real_calc(structure, muon_position, **kwargs)
+
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+    cached = cached_nuclear_width_tensors(distorted, sites)
+
+    assert len(calls) == 2
+    for got, ref in zip(cached, direct, strict=True):
+        assert got.isotropic == pytest.approx(ref.isotropic, abs=1e-12, rel=1e-12)
+        assert got.zf_isotropic == pytest.approx(ref.zf_isotropic, abs=1e-12, rel=1e-12)
+        np.testing.assert_allclose(got.quadratic, ref.quadratic, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(got.zf_quadratic, ref.zf_quadratic, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(got.quartic, ref.quartic, atol=1e-12, rtol=1e-12)
+
+
+def test_cached_tensors_prevent_orbit_match_chain_drift_across_calls(
+    monkeypatch, isolated_nuclear_cache: None
+) -> None:
+    # Stepping across sequential calls by sub-tolerance increments (6e-9 Å in a 4 Å cell) must
+    # never chain-match through rotated/matched cache entries; once > 1e-8 Å from the direct rep,
+    # a fresh direct lattice sum is evaluated.
+    host = host_structure(
+        label="H",
+        lattice=4.0,
+        species=("H",),
+        positions=((0.0, 0.0, 0.0),),
+    )
+    real_calc = nr.calculate_nuclear_width_tensors
+    calls: list[tuple[float, ...]] = []
+
+    def counting(structure, muon_position, **kwargs):
+        calls.append(tuple(float(v) for v in muon_position))
+        return real_calc(structure, muon_position, **kwargs)
+
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+
+    # Step 0: direct sum at x = 0.25.
+    # Step 1: 0.25 + 1.5e-9 (6e-9 Å from step 0 -> matches direct rep).
+    # Step 2: 0.25 + 3.0e-9 (1.2e-8 Å from step 0, only 6e-9 Å from step 1 -> MUST NOT chain!).
+    step = 1.5e-9
+    p0 = (0.25, 0.25, 0.25)
+    p1 = (0.25 + step, 0.25, 0.25)
+    p2 = (0.25 + 2.0 * step, 0.25, 0.25)
+
+    cached_nuclear_width_tensors(host, [p0])
+    assert len(calls) == 1
+    cached_nuclear_width_tensors(host, [p1])
+    assert len(calls) == 1
+    t2 = cached_nuclear_width_tensors(host, [p2])[0]
+    assert len(calls) == 2
+
+    # Even after 2000 tiny steps, a large displacement agrees with the direct sum to < 1e-12.
+    p_far = (0.25 + 1e-4, 0.25, 0.25)
+    t_far = cached_nuclear_width_tensors(host, [p_far])[0]
+    direct_far = real_calc(host, p_far)
+    np.testing.assert_allclose(
+        t_far.zf_covariance_us2(), direct_far.zf_covariance_us2(), atol=1e-12, rtol=1e-12
+    )
+    direct_p2 = real_calc(host, p2)
+    np.testing.assert_allclose(
+        t2.zf_covariance_us2(), direct_p2.zf_covariance_us2(), atol=1e-12, rtol=1e-12
+    )
+
+
+def test_cached_tensors_preserve_exact_unsnapped_position_near_cell_boundary(
+    isolated_nuclear_cache: None,
+) -> None:
+    host = host_structure(
+        label="H",
+        lattice=4.0,
+        species=("H",),
+        positions=((0.0, 0.0, 0.0),),
+    )
+    near_boundary = (-5e-7, 0.2, 0.3)
+    on_boundary = (0.0, 0.2, 0.3)
+
+    direct_near = calculate_nuclear_width_tensors(host, near_boundary)
+    direct_on = calculate_nuclear_width_tensors(host, on_boundary)
+    assert abs(direct_near.zf_quadratic[0, 1] - direct_on.zf_quadratic[0, 1]) > 1e-7
+
+    # Warm the boundary entry first, then request near_boundary: must not alias onto 0.0.
+    cached_nuclear_width_tensors(host, [on_boundary])
+    cached_near = cached_nuclear_width_tensors(host, [near_boundary])[0]
+
+    assert cached_near.muon_position == direct_near.muon_position
+    assert cached_near.isotropic == pytest.approx(direct_near.isotropic, abs=1e-12, rel=1e-12)
+    assert cached_near.zf_isotropic == pytest.approx(direct_near.zf_isotropic, abs=1e-12, rel=1e-12)
+    np.testing.assert_allclose(cached_near.quadratic, direct_near.quadratic, atol=1e-12, rtol=1e-12)
+    np.testing.assert_allclose(
+        cached_near.zf_quadratic, direct_near.zf_quadratic, atol=1e-12, rtol=1e-12
+    )
+    np.testing.assert_allclose(cached_near.quartic, direct_near.quartic, atol=1e-12, rtol=1e-12)

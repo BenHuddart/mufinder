@@ -36,7 +36,7 @@ from typing import Any, Literal
 
 import numpy as np
 
-from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
+from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T, MUON_GAMMA_RAD_US_T
 from mufinder.science.dynamics import (
     DynamicPolarisationResult,
     DynamicsMethod,
@@ -638,18 +638,21 @@ def resolve_applied_field_T(
 def grain_field_isotropy_warning(
     field_results: Sequence[FieldResult],
     site_weights: Sequence[float] | None = None,
+    nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
 ) -> str | None:
     """Return a warning when crystal-frame internal fields fail first- or second-moment isotropy.
 
     Computes the site-weighted crystal-frame mean field
     ``<B> = sum_s w_s <B_int>_s`` and second-moment tensor
-    ``T_ij = sum_s w_s <B_int,i B_int,j>_s`` after stripping any legacy stored
-    applied field and expanding grouped symmetry orbits so every distinct
-    member vector contributes with its multiplicity weight. Returns
-    :data:`GRAIN_ISOTROPY_WARNING` when ``sqrt(Tr(T)) > 1e-12 T`` (fields at or
-    below the ``1e-12 T`` RMS zero-field floor return ``None``) and either the
-    normalised mean field ``|<B>| / sqrt(Tr(T))`` or the relative eigenvalue
-    spread ``(λ_max − λ_min) / (Tr(T) / 3)`` exceeds ``1e-2``.
+    ``T_ij = sum_s w_s (<B_int,i B_int,j>_s + (Σ_ZF,s)_ij / γ_μ²)`` after
+    stripping any legacy stored applied field and expanding grouped symmetry
+    orbits so every distinct member vector (and, when ``nuclear_width_tensors``
+    are supplied, its zero-mean Gaussian nuclear dipolar covariance) contributes
+    with its multiplicity weight. Returns :data:`GRAIN_ISOTROPY_WARNING` when
+    ``sqrt(Tr(T)) > 1e-12 T`` (fields at or below the ``1e-12 T`` RMS zero-field
+    floor return ``None``) and either the normalised mean field
+    ``|<B>| / sqrt(Tr(T))`` or the relative eigenvalue spread
+    ``(λ_max − λ_min) / (Tr(T) / 3)`` exceeds ``1e-2``.
 
     This is a first- and second-moment diagnostic rather than a proof of full
     directional isotropy.
@@ -659,18 +662,23 @@ def grain_field_isotropy_warning(
     if not raw:
         return None
     internal = [strip_applied_field(result) for result in raw]
-    expanded, weights, _ = expand_grouped_field_results(
+    expanded, weights, expanded_tensors = expand_grouped_field_results(
         internal,
         site_weights=site_weights,
         polycrystalline=False,
+        expand_for_nuclear_widths=nuclear_width_tensors is not None,
+        nuclear_width_tensors=nuclear_width_tensors,
     )
     mean_field = np.zeros(3, dtype=float)
     tensor = np.zeros((3, 3), dtype=float)
-    for result, weight in zip(expanded, weights, strict=True):
+    inv_gamma_sq = 1.0 / (MUON_GAMMA_RAD_US_T * MUON_GAMMA_RAD_US_T)
+    for index, (result, weight) in enumerate(zip(expanded, weights, strict=True)):
         samples = _field_samples(result)
         w = float(weight)
         mean_field += w * np.mean(samples, axis=0)
         tensor += w * (samples.T @ samples) / float(samples.shape[0])
+        if expanded_tensors is not None:
+            tensor += w * (expanded_tensors[index].zf_covariance_us2() * inv_gamma_sq)
     tensor = 0.5 * (tensor + tensor.T)
     trace = float(np.trace(tensor))
     if trace <= _ZERO_FIELD_TOLERANCE_T * _ZERO_FIELD_TOLERANCE_T:
@@ -786,7 +794,15 @@ def simulate_polarisation(
         label=label,
     )
 
-    warnings = list(_aliasing_warnings(expanded_results, applied_crystal, settings))
+    sampled_max_field_T = static.parameters.get("max_field_T")
+    warnings = list(
+        _aliasing_warnings(
+            expanded_results,
+            applied_crystal,
+            settings,
+            max_field_T=float(sampled_max_field_T) if sampled_max_field_T is not None else None,
+        )
+    )
     dynamic = None
     if settings.dynamics_model == "strong_collision" and settings.collision_rate_per_us > 0.0:
         dynamic = calculate_dynamic_polarisation(
@@ -795,7 +811,11 @@ def simulate_polarisation(
             float(settings.collision_rate_per_us),
             method=settings.dynamics_method,
         )
-        isotropy = grain_field_isotropy_warning(internal_results, site_weights=site_weights)
+        isotropy = grain_field_isotropy_warning(
+            expanded_results,
+            site_weights=resolved_weights,
+            nuclear_width_tensors=resolved_tensors if settings.include_nuclear_fields else None,
+        )
         if isotropy is not None:
             warnings.append(isotropy)
 
@@ -863,27 +883,37 @@ def _aliasing_warnings(
     results: Sequence[FieldResult],
     applied_crystal: Sequence[float] | None,
     settings: PolarisationSettings,
+    *,
+    max_field_T: float | None = None,
 ) -> tuple[str, ...]:
     """Warn when the largest field precesses faster than the time grid resolves.
 
     A powder in an applied field turns the applied field through every
     direction in the crystal, so a grain sees up to ``|B_int| + |B_app|``.
+    When ``max_field_T`` is supplied from the static kernel, it already covers
+    any convolved 3D nuclear dipolar fields alongside electronic and applied
+    fields.
     """
 
-    applied = (
-        np.zeros(3, dtype=float)
-        if applied_crystal is None
-        else np.asarray(applied_crystal, dtype=float)
-    )
-    applied_size = float(np.linalg.norm(applied))
-    largest = 0.0
-    for result in results:
-        internal = _field_samples(result) - np.asarray(stored_applied_field_T(result), dtype=float)
-        if settings.polycrystalline and applied_size > 0.0:
-            size = float(np.max(np.linalg.norm(internal, axis=1))) + applied_size
-        else:
-            size = float(np.max(np.linalg.norm(internal + applied, axis=1)))
-        largest = max(largest, size)
+    if max_field_T is not None:
+        largest = float(max_field_T)
+    else:
+        applied = (
+            np.zeros(3, dtype=float)
+            if applied_crystal is None
+            else np.asarray(applied_crystal, dtype=float)
+        )
+        applied_size = float(np.linalg.norm(applied))
+        largest = 0.0
+        for result in results:
+            internal = _field_samples(result) - np.asarray(
+                stored_applied_field_T(result), dtype=float
+            )
+            if settings.polycrystalline and applied_size > 0.0:
+                size = float(np.max(np.linalg.norm(internal, axis=1))) + applied_size
+            else:
+                size = float(np.max(np.linalg.norm(internal + applied, axis=1)))
+            largest = max(largest, size)
     frequency = largest * MUON_GAMMA_OVER_2PI_MHZ_T
     nyquist = settings.nyquist_MHz
     if frequency <= nyquist:

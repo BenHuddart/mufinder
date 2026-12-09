@@ -650,64 +650,69 @@ def test_nuclear_widths_are_summed_once_per_symmetry_orbit_and_cached(
     from tests.support.magnetic_field_sites import cof2_host
 
     nr.clear_nuclear_width_tensors_cache()
-    document, _host = muon_host_document(ProjectService(), tmp_path)
-    translations = [
-        _field((0.0, 0.0, 0.01 * (n + 1)), label=f"t{n}", position=(0.25 + n, 0.25, 0.25))
-        for n in range(5)
-    ]
-    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(*translations))
-    calls: list[tuple[float, ...]] = []
-    real = nr.calculate_nuclear_width_tensors
+    try:
+        document, _host = muon_host_document(ProjectService(), tmp_path)
+        translations = [
+            _field((0.0, 0.0, 0.01 * (n + 1)), label=f"t{n}", position=(0.25 + n, 0.25, 0.25))
+            for n in range(5)
+        ]
+        _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(*translations))
+        calls: list[tuple[float, ...]] = []
+        real = nr.calculate_nuclear_width_tensors
 
-    def counting(host, position, **kwargs):
-        calls.append(tuple(float(v) for v in position))
-        return real(host, position, **kwargs)
+        def counting(host, position, **kwargs):
+            calls.append(tuple(float(v) for v in position))
+            return real(host, position, **kwargs)
 
-    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+        monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
 
-    settings = PolarisationSettings(
-        polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
-    )
-    run_polarisation_simulation(
-        document,
-        title="widths",
-        settings=settings,
-        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
-    )
-    assert calls == [(0.25, 0.25, 0.25)]
-
-    # Warm rerun reuses the bounded LRU cache with zero new lattice sums.
-    run_polarisation_simulation(
-        document,
-        title="widths warm",
-        settings=settings,
-        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
-    )
-    assert len(calls) == 1
-
-    # Four symmetry-equivalent CoF2 4c sites share one symmetry orbit: 1 lattice sum cold, 0 warm.
-    cof2 = cof2_host()
-    cof2_sites = [
-        _field((0.0, 0.0, 0.1), label=f"4c {i}", position=pos)
-        for i, pos in enumerate(
-            ((0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.5, 0.0, 0.5), (0.0, 0.5, 0.5))
+        settings = PolarisationSettings(
+            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
         )
-    ]
-    req = PolarisationSimulationRequest(
-        simulation_id="cof2-orbit",
-        title="CoF2 orbit",
-        settings=settings,
-        sources=(SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "r1", "Page", 1.0),),
-        field_results=(tuple(cof2_sites),),
-        site_sources=(None,),
-        lattice_vectors=tuple((float(x), float(y), float(z)) for x, y, z in cof2.lattice_vectors),
-        host=cof2,
-    )
-    calls.clear()
-    run_prepared_polarisation_simulation(req)
-    assert len(calls) == 1
-    run_prepared_polarisation_simulation(req)
-    assert len(calls) == 1
+        run_polarisation_simulation(
+            document,
+            title="widths",
+            settings=settings,
+            sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+        )
+        assert calls == [(0.25, 0.25, 0.25)]
+
+        # Warm rerun reuses the bounded LRU cache with zero new lattice sums.
+        run_polarisation_simulation(
+            document,
+            title="widths warm",
+            settings=settings,
+            sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+        )
+        assert len(calls) == 1
+
+        # Four symmetry-equivalent CoF2 4c sites share one symmetry orbit: 1 lattice sum cold, 0 warm.
+        cof2 = cof2_host()
+        cof2_sites = [
+            _field((0.0, 0.0, 0.1), label=f"4c {i}", position=pos)
+            for i, pos in enumerate(
+                ((0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.5, 0.0, 0.5), (0.0, 0.5, 0.5))
+            )
+        ]
+        req = PolarisationSimulationRequest(
+            simulation_id="cof2-orbit",
+            title="CoF2 orbit",
+            settings=settings,
+            sources=(SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "r1", "Page", 1.0),),
+            field_results=(tuple(cof2_sites),),
+            site_sources=(None,),
+            lattice_vectors=tuple(
+                (float(x), float(y), float(z)) for x, y, z in cof2.lattice_vectors
+            ),
+            host=cof2,
+        )
+        calls.clear()
+        run_prepared_polarisation_simulation(req)
+        assert len(calls) == 1
+        run_prepared_polarisation_simulation(req)
+        assert len(calls) == 1
+    finally:
+        nr.clear_nuclear_width_tensors_cache()
 
 
 def test_a_simulation_decodes_only_the_sources_it_uses(document, monkeypatch) -> None:

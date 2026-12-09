@@ -277,9 +277,10 @@ equivalent sites and for the translations of an order with ``q ≠ 0``). The rul
   ``Σ_ZF = 3 M_ZF + S_ZF I_3`` (μs⁻²), while ``tf_sigma_squared`` evaluates the
   secular TF width ``σ²_TF(n̂) ∝ 9 n_i n_j n_k n_l M_ijkl − 6 n_i n_j M_ij + S``.
   :func:`~mufinder.science.nuclear_relaxation.cached_nuclear_width_tensors`
-  groups positions into host symmetry orbits via
-  :mod:`mufinder.science.spglib_compat`, runs one lattice sum per orbit,
-  rotates tensors onto equivalent positions with
+  groups positions into exact host symmetry orbits via
+  :mod:`mufinder.science.spglib_compat` (admitting only operations that
+  preserve host atomic positions within ``1e-8 Å``), runs one lattice sum per
+  orbit, rotates tensors onto equivalent positions with
   :func:`~mufinder.science.nuclear_relaxation.rotate_nuclear_width_tensors`,
   and caches results in a bounded LRU cache;
   :func:`~mufinder.science.nuclear_relaxation.nuclear_sigma_summary` returns
@@ -287,8 +288,8 @@ equivalent sites and for the translations of an order with ``q ≠ 0``). The rul
   :func:`~mufinder.science.polarisation.calculate_polarisation` and
   :func:`~mufinder.science.polarisation.calculate_lf_polarisation`,
   ``sigma_nuclear="auto"`` convolves each site's crystal-frame internal field
-  samples with deterministic antithetic Owen-scrambled Sobol draws from
-  ``N(0, Σ_ZF / γ_μ²)`` (a no-op on spinless hosts with ``Σ_ZF = 0``); in
+  samples with deterministically permuted antithetic Owen-scrambled Sobol draws
+  from ``N(0, Σ_ZF / γ_μ²)`` (a no-op on spinless hosts with ``Σ_ZF = 0``); in
   :func:`~mufinder.science.polarisation.calculate_tf_polarisation`, it applies
   the exact secular Van Vleck width ``σ_TF(b̂)`` along each sample's total field
   direction.
@@ -361,9 +362,10 @@ only there does symmetry leave the measured component as the one that survives
 a redraw of the field, so the scalar strong-collision equation applies.
 :func:`~mufinder.science.polarisation_simulation.grain_field_isotropy_warning`
 runs a first- and second-moment isotropy diagnostic on the sites' crystal-frame
-internal fields—checking for both a vanishing mean field and an isotropic
-second-moment tensor—and adds a warning whenever strong collisions run on
-anisotropic grain fields. ``simulate_polarisation`` returns a
+internal fields—including the zero-mean nuclear dipolar covariance
+``Σ_ZF / γ_μ²`` when ``nuclear_width_tensors`` are supplied—checking for both a
+vanishing mean field and an isotropic second-moment tensor, and adds a warning
+whenever strong collisions run on anisotropic grain fields. ``simulate_polarisation`` returns a
 :class:`~mufinder.science.polarisation_simulation.PolarisationSimulation` with
 the static traces, the dynamic trace, the spectrum, and any warnings. In a
 project, :mod:`mufinder.services.polarisation_simulations` lists the stored

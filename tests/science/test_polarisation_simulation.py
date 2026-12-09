@@ -38,6 +38,7 @@ from tests.support.codata import MUON_GAMMA_RAD_S_T
 from tests.support.field_results import field_result
 from tests.support.magnetic_field_sites import cof2_antiferromagnet, cof2_host
 from tests.support.mnsi import MNSI_MUON, mnsi_helix, mnsi_options, mnsi_structure
+from tests.support.structures import fcc_cu_host
 
 GAMMA = MUON_GAMMA_RAD_S_T * 1e-6  # rad μs⁻¹ T⁻¹
 ZERO = (0.0, 0.0, 0.0)
@@ -907,17 +908,7 @@ def test_nuclear_fields_compose_with_phenomenological_and_strong_collision_model
     np.testing.assert_allclose(tf_comb.static.polarisation, expected_tf_comb, rtol=0.0, atol=1e-10)
 
     # 2. ZF/LF + phenomenological damping (λ_z and σ) composes cleanly with nuclear convolution.
-    cu = Structure(
-        label="Cu",
-        lattice_vectors=[[3.615, 0.0, 0.0], [0.0, 3.615, 0.0], [0.0, 0.0, 3.615]],
-        species=["Cu"] * 4,
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.0, 0.5, 0.5],
-            [0.5, 0.0, 0.5],
-            [0.5, 0.5, 0.0],
-        ],
-    )
+    cu = fcc_cu_host()
     t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
     delta_cu = float(np.sqrt(t_cu.zf_polycrystal_sigma_squared))
     zf_phenom = simulate_polarisation(
@@ -1015,6 +1006,94 @@ def test_coarse_time_grid_warns_that_the_largest_field_aliases() -> None:
 
     assert len(simulation.warnings) == 1
     assert "MHz" in simulation.warnings[0]
+
+
+def test_coarse_time_grid_warns_for_convolved_nuclear_fields_at_zero_electronic_field() -> None:
+    # A spinful nuclear host with B_int = 0 precesses in the convolved nuclear dipolar field
+    # (~2 mT tails in Cu, ~0.3 MHz). A 20 μs / 5-point grid (Nyquist 0.1 MHz) under-samples it.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    coarse = PolarisationSettings(
+        geometry="zero_field",
+        polycrystalline=True,
+        include_nuclear_fields=True,
+        end_time_us=20.0,
+        time_points=5,
+    )
+    simulation = simulate_polarisation(
+        coarse,
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    assert len(simulation.warnings) == 1
+    assert "MHz" in simulation.warnings[0]
+    assert float(simulation.static.parameters["max_field_T"]) > 1e-3
+
+    # With nuclear fields disabled, zero internal field has max_field_T == 0 and no aliasing warning.
+    off_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=False,
+            end_time_us=20.0,
+            time_points=5,
+        ),
+        [_field(ZERO, position=(0.5, 0.5, 0.5))],
+        lattice_vectors=cu.lattice_vectors,
+    )
+    assert off_sim.warnings == ()
+    assert float(off_sim.static.parameters["max_field_T"]) == 0.0
+
+
+def test_grain_field_isotropy_warning_includes_nuclear_covariance() -> None:
+    # Isotropic cubic fcc Cu at B_int = 0 has Σ_ZF ∝ I_3 -> no grain isotropy warning.
+    cu = fcc_cu_host()
+    t_cu = calculate_nuclear_width_tensors(cu, (0.5, 0.5, 0.5))
+    zero_cu = _field(ZERO, position=(0.5, 0.5, 0.5))
+    assert grain_field_isotropy_warning([zero_cu], nuclear_width_tensors=[t_cu]) is None
+
+    cu_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=4.0,
+            time_points=201,
+        ),
+        [zero_cu],
+        lattice_vectors=cu.lattice_vectors,
+        nuclear_width_tensors=[t_cu],
+    )
+    assert GRAIN_ISOTROPY_WARNING not in cu_sim.warnings
+
+    # Anisotropic non-cubic CoF2 4c site at B_int = 0 has distinct Σ_ZF eigenvalues -> warns.
+    cof2 = cof2_host()
+    t_cof2 = calculate_nuclear_width_tensors(cof2, (0.5, 0.0, 0.0))
+    zero_cof2 = _field(ZERO, position=(0.5, 0.0, 0.0))
+    assert (
+        grain_field_isotropy_warning([zero_cof2], nuclear_width_tensors=[t_cof2])
+        == GRAIN_ISOTROPY_WARNING
+    )
+    assert grain_field_isotropy_warning([zero_cof2]) is None
+
+    cof2_sim = simulate_polarisation(
+        PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            include_nuclear_fields=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=0.5,
+            end_time_us=4.0,
+            time_points=201,
+        ),
+        [zero_cof2],
+        lattice_vectors=cof2.lattice_vectors,
+        nuclear_width_tensors=[t_cof2],
+    )
+    assert GRAIN_ISOTROPY_WARNING in cof2_sim.warnings
 
 
 def test_simulation_round_trips_and_recomputes_its_spectrum() -> None:
