@@ -20,7 +20,8 @@ Compatibility ledger
    * - Legacy ``PolarisationSettings`` keys: ``polarisation_direction``,
        ``detector_direction``, ``crystal_along_z_uvw``, ``crystal_along_x_uvw``,
        ``added_applied_field_T``, ``sigma_from_nuclear_widths``, missing
-       ``dynamics_model`` and ``polycrystalline`` default
+       ``dynamics_model``, ``polycrystalline`` and ``include_nuclear_fields``
+       defaults
      - ``mufinder.science.polarisation_simulation``
        (``PolarisationSettings.from_json`` /
        ``from_json_with_warnings``);
@@ -32,8 +33,8 @@ Compatibility ledger
        frame with scalar ``applied_field_mT`` along lab ``+z``,
        ``polycrystalline`` defaulting to ``True``, ``crystal_along_beam_uvw``
        and ``crystal_along_spin_uvw`` (used in TF single crystal),
-       ``include_nuclear_fields``, and one mutually exclusive
-       ``dynamics_model`` (``"none"``, ``"phenomenological"``, or
+       ``include_nuclear_fields`` defaulting to ``True``, and one mutually
+       exclusive ``dynamics_model`` (``"none"``, ``"phenomenological"``, or
        ``"strong_collision"``). ``from_json_with_warnings`` accepts optional
        ``lattice_vectors`` (resolved from the simulation's source host via
        ``source_host_lattice_vectors`` in
@@ -63,10 +64,14 @@ Compatibility ledger
        ``"strong_collision"`` (clearing legacy ``sigma_per_us`` /
        ``lambda_z_per_us`` with a load warning when both were set), and
        otherwise infers ``"phenomenological"`` or ``"none"``. Stored records
-       always wrote ``polycrystalline`` explicitly; partial payloads omitting
-       ``polycrystalline`` take ``False`` when any legacy-only key is present
-       and the current default (``True``) otherwise. Journal entries format
-       both current and legacy stored keys.
+       always wrote ``polycrystalline`` and ``include_nuclear_fields``
+       explicitly; partial payloads omitting ``polycrystalline`` take
+       ``False`` when any legacy-only key is present and the current default
+       (``True``) otherwise, and partial payloads omitting both
+       ``include_nuclear_fields`` and ``sigma_from_nuclear_widths`` likewise
+       take ``False`` when any legacy-only key is present and the current
+       default (``True``) otherwise. Journal entries format both current and
+       legacy stored keys.
      - Read-side compatibility mapping. Keep while projects saved with legacy
        ``PolarisationSettings`` or ``polarisation_simulated`` provenance
        records may be opened.

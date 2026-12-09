@@ -23,13 +23,17 @@ from mufinder.science.nuclear_relaxation import (
     NuclearRelaxationError,
     NuclearRelaxationOptions,
     NuclearWidthTensors,
+    cached_nuclear_width_tensors,
     calculate_distortion_correction,
     calculate_nuclear_relaxation,
     calculate_nuclear_relaxation_with_distortion,
     calculate_nuclear_width_tensors,
+    clear_nuclear_width_tensors_cache,
     gyromagnetic_ratio_from_moment,
     isotopes_for_element,
     load_isotopes,
+    nuclear_sigma_summary,
+    rotate_nuclear_width_tensors,
     structure_to_atoms,
     weighted_spin_factor,
 )
@@ -1171,3 +1175,237 @@ def test_options_carry_neither_a_radius_nor_a_tolerance() -> None:
     assert not {"radius", "convergence_rtol"} & set(NuclearRelaxationOptions().to_json())
     with pytest.raises(TypeError):
         NuclearRelaxationOptions(radius=8.0)  # type: ignore[call-arg]
+
+
+# --- ZF covariance, symmetry rotation, bounded cache and summary ----------------------
+
+
+def _monoclinic_p21c_host() -> tuple[Structure, list[tuple[float, float, float]]]:
+    beta = np.deg2rad(108.0)
+    lattice = [[5.2, 0.0, 0.0], [0.0, 4.7, 0.0], [6.1 * np.cos(beta), 0.0, 6.1 * np.sin(beta)]]
+
+    def orbit(pos: tuple[float, float, float]) -> list[tuple[float, float, float]]:
+        u, v, w = pos
+        return [
+            (u, v, w),
+            (-u, v + 0.5, -w + 0.5),
+            (-u, -v, -w),
+            (u, -v + 0.5, w + 0.5),
+        ]
+
+    host = Structure(
+        label="MonoP21c",
+        lattice_vectors=lattice,
+        species=["Cu"] * 4 + ["F"] * 4,
+        fractional_positions=[
+            list(p) for p in orbit((0.17, 0.23, 0.11)) + orbit((0.39, 0.08, 0.31))
+        ],
+    )
+    return host, orbit((0.27, 0.41, 0.19))
+
+
+def _triclinic_pbar1_host() -> tuple[Structure, list[tuple[float, float, float]]]:
+    a, b, c = 4.6, 5.1, 5.8
+    al, be, ga = np.deg2rad([78.0, 103.0, 112.0])
+    cx = c * np.cos(be)
+    cy = c * (np.cos(al) - np.cos(be) * np.cos(ga)) / np.sin(ga)
+    cz = float(np.sqrt(c**2 - cx**2 - cy**2))
+    host = Structure(
+        label="TricP-1",
+        lattice_vectors=[[a, 0.0, 0.0], [b * np.cos(ga), b * np.sin(ga), 0.0], [cx, cy, cz]],
+        species=["Mn", "Mn", "F", "F"],
+        fractional_positions=[
+            [0.12, 0.24, 0.36],
+            [-0.12, -0.24, -0.36],
+            [0.41, 0.13, 0.22],
+            [-0.41, -0.13, -0.22],
+        ],
+    )
+    return host, [(0.21, 0.33, 0.44), (-0.21, -0.33, -0.44)]
+
+
+def test_zf_covariance_matches_parallel_width_and_trace_identities() -> None:
+    for include_quadrupolar in (False, True):
+        tensors = calculate_nuclear_width_tensors(
+            _low_symmetry_host(), _TENSOR_SITE, include_quadrupolar=include_quadrupolar
+        )
+        cov = tensors.zf_covariance_us2()
+
+        assert cov.shape == (3, 3)
+        np.testing.assert_allclose(cov, cov.T, atol=1e-15)
+        assert float(np.trace(cov)) == pytest.approx(6.0 * tensors.zf_isotropic, rel=1e-12)
+        assert float(np.trace(cov)) == pytest.approx(
+            3.0 * tensors.zf_polycrystal_sigma_squared, rel=1e-12
+        )
+        assert np.all(np.linalg.eigvalsh(cov) >= 0.0)
+        for direction in _random_directions(8):
+            assert float(direction @ cov @ direction) == pytest.approx(
+                tensors.zf_parallel_sigma_squared(direction), rel=1e-12
+            )
+
+
+def test_rotate_nuclear_width_tensors_supports_proper_and_improper_rotations_and_validates() -> (
+    None
+):
+    tensors = calculate_nuclear_width_tensors(_low_symmetry_host(), _TENSOR_SITE)
+    # Proper 90-degree rotation (det = +1) plus improper reflection, S_4 rotoinversion,
+    # and inversion (all det = -1).
+    proper = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    reflection = np.array([[0.0, -1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    rotoinversion = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
+    inversion = -np.eye(3)
+    assert np.linalg.det(proper) == pytest.approx(1.0)
+    for improper in (reflection, rotoinversion, inversion):
+        assert np.linalg.det(improper) == pytest.approx(-1.0)
+
+    for rot in (proper, reflection, rotoinversion, inversion):
+        rotated = rotate_nuclear_width_tensors(
+            tensors, rot, muon_position=(0.1, 0.2, 0.3), site_label="rot"
+        )
+        assert rotated.site_label == "rot"
+        assert rotated.muon_position == pytest.approx((0.1, 0.2, 0.3))
+        assert rotated.isotropic == pytest.approx(tensors.isotropic, rel=1e-15)
+        assert rotated.zf_isotropic == pytest.approx(tensors.zf_isotropic, rel=1e-15)
+        for direction in _random_directions(6):
+            r_dir = rot @ direction
+            assert rotated.tf_sigma_squared(r_dir) == pytest.approx(
+                tensors.tf_sigma_squared(direction), rel=1e-12
+            )
+            assert rotated.zf_sigma_squared(r_dir) == pytest.approx(
+                tensors.zf_sigma_squared(direction), rel=1e-12
+            )
+            assert rotated.zf_parallel_sigma_squared(r_dir) == pytest.approx(
+                tensors.zf_parallel_sigma_squared(direction), rel=1e-12
+            )
+
+    for bad in (np.eye(3) * 2.0, np.ones((3, 3)), np.eye(2), np.full((3, 3), np.nan)):
+        with pytest.raises(NuclearRelaxationError, match="orthogonal"):
+            rotate_nuclear_width_tensors(tensors, bad)
+
+
+def test_cached_symmetry_rotated_tensors_match_direct_sums_to_1e_12_across_crystal_systems(
+    monkeypatch,
+) -> None:
+    from tests.support.mnsi import MNSI_MUON, mnsi_structure
+
+    x = MNSI_MUON[0]
+    mnsi_4a = [
+        (x, x, x),
+        (-x + 0.5, -x, x + 0.5),
+        (-x, x + 0.5, -x + 0.5),
+        (x + 0.5, -x + 0.5, -x),
+    ]
+    cof2_4c = [(0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.5, 0.0, 0.5), (0.0, 0.5, 0.5)]
+    mono_host, mono_4e = _monoclinic_p21c_host()
+    tric_host, tric_2i = _triclinic_pbar1_host()
+    hex_host = Structure(
+        label="Hex",
+        lattice_vectors=[[4.2, 0.0, 0.0], [-2.1, 4.2 * np.sqrt(3) / 2.0, 0.0], [0.0, 0.0, 6.4]],
+        species=["Co", "Co", "H", "H"],
+        fractional_positions=[[1 / 3, 2 / 3, 0.25], [2 / 3, 1 / 3, 0.75], [0, 0, 0], [0, 0, 0.5]],
+    )
+    hex_sites = [
+        (0.21, 0.0, 0.12),
+        (0.0, 0.21, 0.12),
+        (-0.21, -0.21, 0.12),
+        (-0.21, 0.0, 0.12),
+        (0.0, -0.21, 0.12),
+        (0.21, 0.21, 0.12),
+    ]
+
+    cases = [
+        ("MnSi 4a", mnsi_structure(), mnsi_4a, False),
+        ("MnSi 4a quad", mnsi_structure(), mnsi_4a, True),
+        ("CoF2 4c", _cof2_host(), cof2_4c, False),
+        ("Monoclinic P2_1/c", mono_host, mono_4e, False),
+        ("Triclinic P-1", tric_host, tric_2i, False),
+        ("Hexagonal P6_3/mmc", hex_host, hex_sites, False),
+    ]
+
+    real_calc = nr.calculate_nuclear_width_tensors
+    calls: list[tuple[float, ...]] = []
+
+    def counting(structure, muon_position, **kwargs):
+        calls.append(tuple(float(v) for v in muon_position))
+        return real_calc(structure, muon_position, **kwargs)
+
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+
+    for _name, host, positions, quad in cases:
+        clear_nuclear_width_tensors_cache()
+        calls.clear()
+        labels = [f"s{i}" for i in range(len(positions))]
+        cached = cached_nuclear_width_tensors(
+            host, positions, site_labels=labels, include_quadrupolar=quad
+        )
+        # Every single-orbit case runs exactly ONE lattice sum cold.
+        assert len(calls) == 1
+        assert [item.site_label for item in cached] == labels
+
+        # Warm cache hit runs ZERO lattice sums and returns independent array copies.
+        warm = cached_nuclear_width_tensors(
+            host,
+            positions,
+            site_labels=[f"w{i}" for i in range(len(positions))],
+            include_quadrupolar=quad,
+        )
+        assert len(calls) == 1
+        assert [item.site_label for item in warm] == [f"w{i}" for i in range(len(positions))]
+        warm[0].quadratic[:] = -999.0
+
+        # Direct comparison against uncached lattice sums at every site: < 1e-12.
+        for pos, ct in zip(positions, cached, strict=True):
+            direct = real_calc(host, pos, include_quadrupolar=quad)
+            assert ct.isotropic == pytest.approx(direct.isotropic, abs=1e-12, rel=1e-12)
+            assert ct.zf_isotropic == pytest.approx(direct.zf_isotropic, abs=1e-12, rel=1e-12)
+            np.testing.assert_allclose(ct.quadratic, direct.quadratic, atol=1e-12, rtol=1e-12)
+            np.testing.assert_allclose(ct.zf_quadratic, direct.zf_quadratic, atol=1e-12, rtol=1e-12)
+            np.testing.assert_allclose(ct.quartic, direct.quartic, atol=1e-12, rtol=1e-12)
+            np.testing.assert_allclose(
+                ct.zf_covariance_us2(), direct.zf_covariance_us2(), atol=1e-12, rtol=1e-12
+            )
+
+        # Mutating returned arrays did not corrupt the cache.
+        fresh = cached_nuclear_width_tensors(host, [positions[0]], include_quadrupolar=quad)[0]
+        np.testing.assert_allclose(fresh.quadratic, cached[0].quadratic, atol=1e-15)
+
+
+def test_cached_nuclear_width_tensors_reuses_orbit_across_calls_and_summarizes(monkeypatch) -> None:
+    clear_nuclear_width_tensors_cache()
+    host = _cof2_host()
+    real_calc = nr.calculate_nuclear_width_tensors
+    calls: list[tuple[float, ...]] = []
+
+    def counting(structure, muon_position, **kwargs):
+        calls.append(tuple(float(v) for v in muon_position))
+        return real_calc(structure, muon_position, **kwargs)
+
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+
+    # First call warms orbit rep (0.5, 0, 0); second call rotates cached rep onto (0, 0.5, 0).
+    assert cached_nuclear_width_tensors(host, []) == []
+    cached_nuclear_width_tensors(host, [(0.5, 0.0, 0.0)])
+    assert len(calls) == 1
+    cached_nuclear_width_tensors(host, [(0.0, 0.5, 0.0)])
+    assert len(calls) == 1
+
+    # nuclear_sigma_summary shares the cache: 0 new sums for the same orbit, 1 for a new orbit.
+    summary_4c = nuclear_sigma_summary(host, [(0.5, 0.0, 0.0), (0.0, 0.5, 0.0)])
+    assert len(calls) == 1
+    expected = real_calc(host, (0.5, 0.0, 0.0))
+    assert summary_4c.zf_sigma_per_us == pytest.approx(
+        np.sqrt(expected.zf_polycrystal_sigma_squared), rel=1e-12
+    )
+    assert summary_4c.tf_sigma_per_us == pytest.approx(
+        np.sqrt(expected.tf_polycrystal_sigma_squared), rel=1e-12
+    )
+    assert summary_4c.zf_sigma_range_per_us[0] == pytest.approx(summary_4c.zf_sigma_range_per_us[1])
+
+    summary_two_orbits = nuclear_sigma_summary(host, [(0.5, 0.0, 0.0), (0.25, 0.25, 0.25)])
+    assert len(calls) == 2
+    assert summary_two_orbits.zf_sigma_range_per_us[0] < summary_two_orbits.zf_sigma_range_per_us[1]
+
+    with pytest.raises(NuclearRelaxationError, match="site_labels"):
+        cached_nuclear_width_tensors(host, [(0.5, 0.0, 0.0)], site_labels=["a", "b"])
+    with pytest.raises(NuclearRelaxationError, match="muon position"):
+        nuclear_sigma_summary(host, [])

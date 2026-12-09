@@ -72,10 +72,7 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldDistributionResult,
     MagneticFieldResult,
 )
-from mufinder.science.nuclear_relaxation import (
-    NuclearWidthTensors,
-    calculate_nuclear_width_tensors,
-)
+from mufinder.science.nuclear_relaxation import cached_nuclear_width_tensors
 from mufinder.science.polarisation import (
     FieldResult,
     PolarisationError,
@@ -493,17 +490,12 @@ def run_prepared_polarisation_simulation(
     )
     tensors = None
     if settings.include_nuclear_fields and host is not None:
-        # The nuclei repeat with the host cell, so the translated rows of one site share
-        # their widths: sum them once.
-        by_position: dict[tuple[float, ...], NuclearWidthTensors] = {}
-        tensors = []
-        for result in results:
-            key = tuple(round(float(value) % 1.0, 9) % 1.0 for value in result.muon_position)
-            if key not in by_position:
-                by_position[key] = calculate_nuclear_width_tensors(
-                    host, result.muon_position, site_label=result.site_label
-                )
-            tensors.append(by_position[key])
+        # Use symmetry-orbit reduction and the bounded LRU cache across sites and runs.
+        tensors = cached_nuclear_width_tensors(
+            host,
+            [result.muon_position for result in results],
+            site_labels=[result.site_label for result in results],
+        )
     effective_settings = (
         settings
         if settings.applied_field_mT > 0.0 or resolved_applied_T == 0.0

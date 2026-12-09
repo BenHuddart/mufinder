@@ -109,7 +109,10 @@ class PolarisationSettings:
     ``+z``, and ``crystal_along_spin_uvw`` fixes the lattice direction projected
     onto laboratory ``+x`` in ``"transverse"`` geometry.
 
-    ``include_nuclear_fields`` enables host nuclear dipolar widths.
+    ``include_nuclear_fields`` defaults to ``True`` and includes host nuclear
+    dipolar fields (3D Gaussian nuclear-field convolution in zero and
+    longitudinal fields, and secular Van Vleck transverse-field broadening in
+    transverse fields).
     ``dynamics_model`` chooses one mutually exclusive relaxation/dynamics model:
     ``"none"`` (static), ``"phenomenological"`` (``lambda_z_per_us`` and
     ``sigma_per_us``), or ``"strong_collision"`` (``collision_rate_per_us``,
@@ -121,7 +124,7 @@ class PolarisationSettings:
     polycrystalline: bool = True
     crystal_along_beam_uvw: tuple[float, float, float] = (0.0, 0.0, 1.0)
     crystal_along_spin_uvw: tuple[float, float, float] = (1.0, 0.0, 0.0)
-    include_nuclear_fields: bool = False
+    include_nuclear_fields: bool = True
     dynamics_model: DynamicsModel = "none"
     lambda_z_per_us: float = 0.0
     sigma_per_us: float = 0.0
@@ -266,12 +269,21 @@ class PolarisationSettings:
                 else:
                     values[name] = str(raw)
 
+            has_legacy_keys = any(key in payload for key in _LEGACY_SETTINGS_KEYS)
+
             # Partial legacy payloads saved before polycrystalline defaulted to True keep
             # the historical single-crystal default when polycrystalline is absent.
-            if "polycrystalline" not in payload and any(
-                key in payload for key in _LEGACY_SETTINGS_KEYS
-            ):
+            if "polycrystalline" not in payload and has_legacy_keys:
                 values["polycrystalline"] = False
+
+            # Partial legacy payloads saved before include_nuclear_fields defaulted to True
+            # keep nuclear fields off unless sigma_from_nuclear_widths explicitly enabled them.
+            if (
+                "include_nuclear_fields" not in payload
+                and "sigma_from_nuclear_widths" not in payload
+                and has_legacy_keys
+            ):
+                values["include_nuclear_fields"] = False
 
             geometry = str(values.get("geometry", defaults.geometry))
             polycrystalline = bool(values.get("polycrystalline", defaults.polycrystalline))
@@ -767,6 +779,7 @@ def simulate_polarisation(
         sigma_nuclear=sigma_nuclear,
         extra_sigma=extra_sigma,
         nuclear_width_tensors=resolved_tensors if settings.include_nuclear_fields else None,
+        nuclear_model="secular_tf" if settings.geometry == "transverse" else "convolve",
         polycrystalline=bool(settings.polycrystalline),
         sphere_points=int(settings.sphere_points),
         site_weights=resolved_weights,

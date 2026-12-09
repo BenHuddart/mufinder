@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from configparser import ConfigParser
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import lru_cache
 from importlib import resources
+import math
+import threading
 from typing import Literal
 
 from ase import Atoms
@@ -21,7 +24,7 @@ from mufinder.domain.constants import (
     NUCLEAR_MAGNETON_J_PER_T,
 )
 from mufinder.domain.models import Structure
-from mufinder.science.ase_bridge import element_symbol, structure_to_ase_atoms
+from mufinder.science.ase_bridge import element_symbol, is_muon_label, structure_to_ase_atoms
 from mufinder.science.lattice import (
     MUON_FRACTIONAL_SNAP_TOLERANCE,
     cartesian_to_fractional,
@@ -32,6 +35,12 @@ from mufinder.science.lattice import (
     wrap_fractional,
 )
 from mufinder.science.muon_distortion import MuonDistortion, map_muon_distortion
+from mufinder.science.spglib_compat import (
+    SYMMETRY_TOLERANCE_ANG,
+    operation_images,
+    spglib_cell,
+    symmetry_operations,
+)
 
 SEC2_TO_US2 = 1e-12
 
@@ -41,6 +50,12 @@ NUCLEAR_SUM_RADIUS_A = 20.0
 #: Each element's sum reaches at least this many mean spacings of its nuclei, which holds
 #: its continuum tail to about 0.05 % in σ when they are too sparse for 20 Å (one Cu in 16 Å).
 _SUM_RADIUS_MIN_SPACINGS = 5.0
+#: Maximum entries kept in the bounded LRU cache of :func:`cached_nuclear_width_tensors`.
+MAX_CACHED_NUCLEAR_WIDTH_TENSORS = 512
+#: Cartesian periodic distance tolerance (Å) for matching positions inside a host symmetry orbit.
+_ORBIT_MATCH_TOLERANCE_ANG = 1e-5
+#: Tolerance for verifying orthogonality ``R @ R.T ≈ I_3`` of Cartesian symmetry rotations.
+_ORTHOGONAL_TOLERANCE = 1e-6
 
 NuclearRelaxationMode = Literal[
     "tf_single_crystal",
@@ -237,6 +252,19 @@ class NuclearWidthTensors:
         quadratic = np.einsum("...i,ij,...j->...", n, self.zf_quadratic, n)
         values = 3.0 * quadratic + self.zf_isotropic
         return float(values) if scalar else values
+
+    def zf_covariance_us2(self) -> np.ndarray:
+        """Return the symmetric 3×3 Cartesian ZF nuclear-field covariance Σ_ZF (μs⁻²).
+
+        Defined as ``3 * zf_quadratic + zf_isotropic * I_3``, so that
+        ``n @ Σ_ZF @ n == zf_parallel_sigma_squared(n)`` for every unit vector ``n``
+        and ``Tr(Σ_ZF) == 6 * zf_isotropic == 3 * zf_polycrystal_sigma_squared``.
+        """
+
+        cov = 3.0 * np.asarray(self.zf_quadratic, dtype=float) + float(self.zf_isotropic) * np.eye(
+            3, dtype=float
+        )
+        return 0.5 * (cov + cov.T)
 
     @property
     def tf_polycrystal_sigma_squared(self) -> float:
@@ -442,6 +470,377 @@ def calculate_nuclear_width_tensors(
         include_quadrupolar=include_quadrupolar,
         convergence_radius_a=max(radii.values()),
         n_nuclei_summed=int(distances.size),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class NuclearSigmaSummary:
+    """Cached polycrystal ZF and TF nuclear dipolar widths (μs⁻¹) across one or more positions.
+
+    ``zf_sigma_per_us`` and ``tf_sigma_per_us`` are the root-mean-square
+    polycrystal ZF (``Δ_ZF``) and TF (``σ_TF``) widths across the requested
+    positions (identical to every site's width when all positions belong to one
+    symmetry orbit). ``zf_sigma_range_per_us`` and ``tf_sigma_range_per_us``
+    give ``(min, max)`` across the positions, and ``per_site_*`` list each
+    position's width in input order.
+    """
+
+    zf_sigma_per_us: float
+    tf_sigma_per_us: float
+    zf_sigma_range_per_us: tuple[float, float]
+    tf_sigma_range_per_us: tuple[float, float]
+    per_site_zf_sigma_per_us: tuple[float, ...]
+    per_site_tf_sigma_per_us: tuple[float, ...]
+    include_quadrupolar: bool = False
+
+
+def rotate_nuclear_width_tensors(
+    tensors: NuclearWidthTensors,
+    rotation_cart: Sequence[Sequence[float]] | np.ndarray,
+    *,
+    muon_position: Sequence[float] | None = None,
+    site_label: str | None = None,
+) -> NuclearWidthTensors:
+    """Rotate ``tensors`` by an orthogonal Cartesian symmetry matrix ``rotation_cart``.
+
+    Supports both proper (``det = +1``) and improper (``det = -1``) symmetry
+    operations: rank-2 tensors transform as ``R @ M @ R.T``, the rank-4 tensor
+    as ``einsum('ai,bj,ck,dl,ijkl->abcd', R, R, R, R, quartic)``, and scalar
+    moments stay invariant.
+    """
+
+    try:
+        rot = np.asarray(rotation_cart, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise NuclearRelaxationError("rotation_cart must be an orthogonal 3 x 3 matrix") from exc
+    if (
+        rot.shape != (3, 3)
+        or not np.all(np.isfinite(rot))
+        or not np.allclose(rot @ rot.T, np.eye(3), rtol=0.0, atol=_ORTHOGONAL_TOLERANCE)
+    ):
+        raise NuclearRelaxationError("rotation_cart must be an orthogonal 3 x 3 matrix")
+
+    wrapped_pos = (
+        tensors.muon_position if muon_position is None else _wrap_muon_position(muon_position)
+    )
+    label = tensors.site_label if site_label is None else str(site_label)
+    quadratic = rot @ np.asarray(tensors.quadratic, dtype=float) @ rot.T
+    quadratic = 0.5 * (quadratic + quadratic.T)
+    zf_quadratic = rot @ np.asarray(tensors.zf_quadratic, dtype=float) @ rot.T
+    zf_quadratic = 0.5 * (zf_quadratic + zf_quadratic.T)
+    quartic = np.einsum(
+        "ai,bj,ck,dl,ijkl->abcd",
+        rot,
+        rot,
+        rot,
+        rot,
+        np.asarray(tensors.quartic, dtype=float),
+        optimize=True,
+    )
+    return NuclearWidthTensors(
+        site_label=label,
+        muon_position=wrapped_pos,
+        isotropic=float(tensors.isotropic),
+        quadratic=quadratic,
+        quartic=quartic,
+        zf_isotropic=float(tensors.zf_isotropic),
+        zf_quadratic=zf_quadratic,
+        include_quadrupolar=bool(tensors.include_quadrupolar),
+        convergence_radius_a=float(tensors.convergence_radius_a),
+        n_nuclei_summed=int(tensors.n_nuclei_summed),
+    )
+
+
+_HostFingerprint = tuple[
+    tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+    tuple[tuple[str, tuple[float, float, float]], ...],
+]
+_TensorCacheKey = tuple[_HostFingerprint, tuple[float, float, float], bool]
+
+_TENSOR_CACHE_LOCK = threading.Lock()
+_TENSOR_CACHE: OrderedDict[_TensorCacheKey, NuclearWidthTensors] = OrderedDict()
+
+
+def clear_nuclear_width_tensors_cache() -> None:
+    """Clear the bounded LRU cache of :func:`cached_nuclear_width_tensors`."""
+
+    with _TENSOR_CACHE_LOCK:
+        _TENSOR_CACHE.clear()
+
+
+def cached_nuclear_width_tensors(
+    host: Structure,
+    positions: Sequence[Sequence[float]],
+    *,
+    site_labels: Sequence[str] | None = None,
+    include_quadrupolar: bool = False,
+) -> list[NuclearWidthTensors]:
+    """Return nuclear width tensors for ``positions`` using a bounded LRU cache and host symmetry.
+
+    Resolves host symmetry operations via :mod:`mufinder.science.spglib_compat`,
+    groups uncached positions into symmetry orbits, runs one explicit lattice
+    sum (:func:`calculate_nuclear_width_tensors`) per uncached symmetry orbit,
+    and rotates the tensors onto every symmetry-equivalent position via
+    :func:`rotate_nuclear_width_tensors`. Returned objects hold fresh array
+    copies and the caller's ``site_labels``.
+    """
+
+    if site_labels is not None and len(site_labels) != len(positions):
+        raise NuclearRelaxationError(
+            f"site_labels needs one label per position ({len(positions)}), got {len(site_labels)}."
+        )
+    if not positions:
+        return []
+
+    labels = (
+        [f"site {index + 1}" for index in range(len(positions))]
+        if site_labels is None
+        else [str(label) for label in site_labels]
+    )
+    wrapped = [_wrap_muon_position(position) for position in positions]
+    pos_keys = [_position_cache_key(pos) for pos in wrapped]
+    quad = bool(include_quadrupolar)
+
+    host_key, lattice, host_symbols, host_frac = _host_geometry_fingerprint(host)
+
+    resolved: dict[tuple[float, float, float], NuclearWidthTensors] = {}
+    missing: list[tuple[tuple[float, float, float], tuple[float, float, float], str]] = []
+    seen_missing: set[tuple[float, float, float]] = set()
+    seeded_entries: list[NuclearWidthTensors] = []
+
+    with _TENSOR_CACHE_LOCK:
+        for pos_key, pos, label in zip(pos_keys, wrapped, labels, strict=True):
+            cache_key: _TensorCacheKey = (host_key, pos_key, quad)
+            cached = _TENSOR_CACHE.get(cache_key)
+            if cached is not None:
+                _TENSOR_CACHE.move_to_end(cache_key)
+                resolved[pos_key] = cached
+            elif pos_key not in seen_missing:
+                seen_missing.add(pos_key)
+                missing.append((pos_key, pos, label))
+        if missing:
+            for (cached_host, _cached_pos, cached_quad), entry in _TENSOR_CACHE.items():
+                if cached_host == host_key and cached_quad == quad:
+                    seeded_entries.append(entry)
+
+    if missing:
+        sym_ops = _cartesian_symmetry_operations(lattice, host_symbols, host_frac)
+        orbit_reps: list[tuple[NuclearWidthTensors, np.ndarray]] = []
+        if sym_ops is not None:
+            rotations, translations, r_carts = sym_ops
+            for entry in seeded_entries:
+                images = operation_images(entry.muon_position, rotations, translations)
+                orbit_reps.append((entry, images))
+        else:
+            rotations = translations = r_carts = None
+
+        newly_computed: list[tuple[_TensorCacheKey, NuclearWidthTensors]] = []
+        for pos_key, pos, label in missing:
+            matched: NuclearWidthTensors | None = None
+            if sym_ops is not None and orbit_reps:
+                assert r_carts is not None
+                target = np.asarray(pos, dtype=float).reshape(1, 3)
+                best_dist = float("inf")
+                best_rep: NuclearWidthTensors | None = None
+                best_index = -1
+                for rep_tensors, images in orbit_reps:
+                    distances = nearest_image_distance_matrix(target, images, lattice)[0]
+                    idx = int(np.argmin(distances))
+                    dist = float(distances[idx])
+                    if dist < best_dist:
+                        best_dist = dist
+                        best_rep = rep_tensors
+                        best_index = idx
+                if best_rep is not None and best_dist <= _ORBIT_MATCH_TOLERANCE_ANG:
+                    matched = rotate_nuclear_width_tensors(
+                        best_rep,
+                        r_carts[best_index],
+                        muon_position=pos,
+                        site_label="",
+                    )
+
+            if matched is None:
+                computed = calculate_nuclear_width_tensors(
+                    host,
+                    pos,
+                    site_label=label,
+                    include_quadrupolar=quad,
+                )
+                frozen = _freeze_tensors(computed)
+                if sym_ops is not None:
+                    assert rotations is not None and translations is not None
+                    images = operation_images(frozen.muon_position, rotations, translations)
+                    orbit_reps.append((frozen, images))
+            else:
+                frozen = _freeze_tensors(matched)
+
+            resolved[pos_key] = frozen
+            newly_computed.append(((host_key, pos_key, quad), frozen))
+
+        with _TENSOR_CACHE_LOCK:
+            for cache_key, frozen in newly_computed:
+                _TENSOR_CACHE[cache_key] = frozen
+                _TENSOR_CACHE.move_to_end(cache_key)
+                while len(_TENSOR_CACHE) > MAX_CACHED_NUCLEAR_WIDTH_TENSORS:
+                    _TENSOR_CACHE.popitem(last=False)
+
+    return [
+        _copy_tensors(resolved[pos_key], site_label=label, muon_position=pos)
+        for pos_key, pos, label in zip(pos_keys, wrapped, labels, strict=True)
+    ]
+
+
+def nuclear_sigma_summary(
+    host: Structure,
+    positions: Sequence[Sequence[float]],
+    *,
+    include_quadrupolar: bool = False,
+) -> NuclearSigmaSummary:
+    """Return cached polycrystal ZF and TF nuclear widths (μs⁻¹) across ``positions``."""
+
+    if not positions:
+        raise NuclearRelaxationError("Provide at least one muon position.")
+    tensors = cached_nuclear_width_tensors(host, positions, include_quadrupolar=include_quadrupolar)
+    zf_sq = [max(float(item.zf_polycrystal_sigma_squared), 0.0) for item in tensors]
+    tf_sq = [max(float(item.tf_polycrystal_sigma_squared), 0.0) for item in tensors]
+    per_site_zf = tuple(math.sqrt(val) for val in zf_sq)
+    per_site_tf = tuple(math.sqrt(val) for val in tf_sq)
+    return NuclearSigmaSummary(
+        zf_sigma_per_us=math.sqrt(sum(zf_sq) / len(zf_sq)),
+        tf_sigma_per_us=math.sqrt(sum(tf_sq) / len(tf_sq)),
+        zf_sigma_range_per_us=(min(per_site_zf), max(per_site_zf)),
+        tf_sigma_range_per_us=(min(per_site_tf), max(per_site_tf)),
+        per_site_zf_sigma_per_us=per_site_zf,
+        per_site_tf_sigma_per_us=per_site_tf,
+        include_quadrupolar=bool(include_quadrupolar),
+    )
+
+
+def _wrap_muon_position(position: Sequence[float]) -> tuple[float, float, float]:
+    try:
+        arr = np.asarray(position, dtype=float).reshape(3)
+    except (TypeError, ValueError) as exc:
+        raise NuclearRelaxationError(f"muon_position must have 3 components: {exc}") from exc
+    if not np.all(np.isfinite(arr)):
+        raise NuclearRelaxationError("muon_position must be finite.")
+    wrapped = wrap_fractional(arr, snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE)
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+
+
+def _position_cache_key(wrapped: tuple[float, float, float]) -> tuple[float, float, float]:
+    key: list[float] = []
+    for value in wrapped:
+        rounded = round(float(value) % 1.0, 12) % 1.0
+        key.append(0.0 if rounded == 0.0 else rounded)
+    return (key[0], key[1], key[2])
+
+
+def _host_geometry_fingerprint(
+    host: Structure,
+) -> tuple[_HostFingerprint, np.ndarray, list[str], np.ndarray]:
+    # Validate the structure and reject empty/malformed hosts consistently with lattice sums.
+    structure_to_atoms(host, skip_muon=True)
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    if not np.all(np.isfinite(lattice)) or abs(float(np.linalg.det(lattice))) <= 1e-12:
+        raise NuclearRelaxationError(
+            "Host structure lattice vectors must be finite and invertible."
+        )
+    symbols: list[str] = []
+    positions: list[tuple[float, float, float]] = []
+    for raw_label, raw_pos in zip(host.species, host.fractional_positions, strict=True):
+        if is_muon_label(raw_label):
+            continue
+        pos = (float(raw_pos[0]), float(raw_pos[1]), float(raw_pos[2]))
+        if not all(math.isfinite(value) for value in pos):
+            raise NuclearRelaxationError("Host atom positions must be finite.")
+        symbols.append(element_symbol(raw_label, error=NuclearRelaxationError))
+        positions.append(pos)
+    lattice_key = (
+        (float(lattice[0, 0]), float(lattice[0, 1]), float(lattice[0, 2])),
+        (float(lattice[1, 0]), float(lattice[1, 1]), float(lattice[1, 2])),
+        (float(lattice[2, 0]), float(lattice[2, 1]), float(lattice[2, 2])),
+    )
+    fingerprint: _HostFingerprint = (
+        lattice_key,
+        tuple(zip(symbols, positions, strict=True)),
+    )
+    return fingerprint, lattice, symbols, np.asarray(positions, dtype=float).reshape(-1, 3)
+
+
+def _cartesian_symmetry_operations(
+    lattice: np.ndarray,
+    symbols: Sequence[str],
+    fractional_positions: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    cell = spglib_cell(
+        lattice_vectors=lattice,
+        species=symbols,
+        fractional_positions=fractional_positions,
+    )
+    if cell is None:
+        return None
+    operations = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
+    if operations is None:
+        return None
+    rotations, translations = operations
+    lattice_cols = lattice.T
+    inv_lattice_cols = np.linalg.inv(lattice_cols)
+    valid_rots: list[np.ndarray] = []
+    valid_trans: list[np.ndarray] = []
+    valid_carts: list[np.ndarray] = []
+    for rot, trans in zip(rotations, translations, strict=True):
+        r_cart = lattice_cols @ rot @ inv_lattice_cols
+        if np.allclose(r_cart @ r_cart.T, np.eye(3), rtol=0.0, atol=_ORTHOGONAL_TOLERANCE):
+            valid_rots.append(rot)
+            valid_trans.append(trans)
+            valid_carts.append(r_cart)
+    if not valid_rots:
+        return None
+    return (
+        np.asarray(valid_rots, dtype=float),
+        np.asarray(valid_trans, dtype=float),
+        np.asarray(valid_carts, dtype=float),
+    )
+
+
+def _freeze_tensors(tensors: NuclearWidthTensors) -> NuclearWidthTensors:
+    quadratic = np.array(tensors.quadratic, dtype=float, copy=True)
+    quartic = np.array(tensors.quartic, dtype=float, copy=True)
+    zf_quadratic = np.array(tensors.zf_quadratic, dtype=float, copy=True)
+    quadratic.setflags(write=False)
+    quartic.setflags(write=False)
+    zf_quadratic.setflags(write=False)
+    return NuclearWidthTensors(
+        site_label="",
+        muon_position=tensors.muon_position,
+        isotropic=float(tensors.isotropic),
+        quadratic=quadratic,
+        quartic=quartic,
+        zf_isotropic=float(tensors.zf_isotropic),
+        zf_quadratic=zf_quadratic,
+        include_quadrupolar=bool(tensors.include_quadrupolar),
+        convergence_radius_a=float(tensors.convergence_radius_a),
+        n_nuclei_summed=int(tensors.n_nuclei_summed),
+    )
+
+
+def _copy_tensors(
+    tensors: NuclearWidthTensors,
+    *,
+    site_label: str,
+    muon_position: tuple[float, float, float],
+) -> NuclearWidthTensors:
+    return NuclearWidthTensors(
+        site_label=site_label,
+        muon_position=muon_position,
+        isotropic=float(tensors.isotropic),
+        quadratic=np.array(tensors.quadratic, dtype=float, copy=True),
+        quartic=np.array(tensors.quartic, dtype=float, copy=True),
+        zf_isotropic=float(tensors.zf_isotropic),
+        zf_quadratic=np.array(tensors.zf_quadratic, dtype=float, copy=True),
+        include_quadrupolar=bool(tensors.include_quadrupolar),
+        convergence_radius_a=float(tensors.convergence_radius_a),
+        n_nuclei_summed=int(tensors.n_nuclei_summed),
     )
 
 

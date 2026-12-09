@@ -66,7 +66,9 @@ from tests.support.magnetic_fields import (
 )
 
 ZERO = (0.0, 0.0, 0.0)
-SETTINGS = PolarisationSettings(polycrystalline=False, end_time_us=4.0, time_points=401)
+SETTINGS = PolarisationSettings(
+    polycrystalline=False, include_nuclear_fields=False, end_time_us=4.0, time_points=401
+)
 
 
 def _field(total, *, label: str = "site 1", applied=ZERO, position=(0.25, 0.25, 0.25)):
@@ -641,9 +643,13 @@ def test_a_source_listed_twice_is_refused(document) -> None:
         )
 
 
-def test_nuclear_widths_are_summed_once_per_muon_position(tmp_path: Path, monkeypatch) -> None:
-    from mufinder.services import polarisation_simulations as module
+def test_nuclear_widths_are_summed_once_per_symmetry_orbit_and_cached(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from mufinder.science import nuclear_relaxation as nr
+    from tests.support.magnetic_field_sites import cof2_host
 
+    nr.clear_nuclear_width_tensors_cache()
     document, _host = muon_host_document(ProjectService(), tmp_path)
     translations = [
         _field((0.0, 0.0, 0.01 * (n + 1)), label=f"t{n}", position=(0.25 + n, 0.25, 0.25))
@@ -651,24 +657,57 @@ def test_nuclear_widths_are_summed_once_per_muon_position(tmp_path: Path, monkey
     ]
     _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(*translations))
     calls: list[tuple[float, ...]] = []
-    real = module.calculate_nuclear_width_tensors
+    real = nr.calculate_nuclear_width_tensors
 
     def counting(host, position, **kwargs):
-        calls.append(tuple(position))
+        calls.append(tuple(float(v) for v in position))
         return real(host, position, **kwargs)
 
-    monkeypatch.setattr(module, "calculate_nuclear_width_tensors", counting)
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
 
+    settings = PolarisationSettings(
+        polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
+    )
     run_polarisation_simulation(
         document,
         title="widths",
-        settings=PolarisationSettings(
-            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
-        ),
+        settings=settings,
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
-
     assert calls == [(0.25, 0.25, 0.25)]
+
+    # Warm rerun reuses the bounded LRU cache with zero new lattice sums.
+    run_polarisation_simulation(
+        document,
+        title="widths warm",
+        settings=settings,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    assert len(calls) == 1
+
+    # Four symmetry-equivalent CoF2 4c sites share one symmetry orbit: 1 lattice sum cold, 0 warm.
+    cof2 = cof2_host()
+    cof2_sites = [
+        _field((0.0, 0.0, 0.1), label=f"4c {i}", position=pos)
+        for i, pos in enumerate(
+            ((0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.5, 0.0, 0.5), (0.0, 0.5, 0.5))
+        )
+    ]
+    req = PolarisationSimulationRequest(
+        simulation_id="cof2-orbit",
+        title="CoF2 orbit",
+        settings=settings,
+        sources=(SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "r1", "Page", 1.0),),
+        field_results=(tuple(cof2_sites),),
+        site_sources=(None,),
+        lattice_vectors=tuple((float(x), float(y), float(z)) for x, y, z in cof2.lattice_vectors),
+        host=cof2,
+    )
+    calls.clear()
+    run_prepared_polarisation_simulation(req)
+    assert len(calls) == 1
+    run_prepared_polarisation_simulation(req)
+    assert len(calls) == 1
 
 
 def test_a_simulation_decodes_only_the_sources_it_uses(document, monkeypatch) -> None:
@@ -961,7 +1000,7 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         options=MagneticFieldOptions(radius=30.0, group_equivalent_sites=False),
     )
 
-    def _sim(host: Structure, entries, settings: PolarisationSettings):
+    def _sim(host: Structure, entries, settings: PolarisationSettings, *, with_host: bool = False):
         req = PolarisationSimulationRequest(
             simulation_id="sim",
             title="Sim",
@@ -972,12 +1011,16 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
             lattice_vectors=tuple(
                 (float(x), float(y), float(z)) for x, y, z in host.lattice_vectors
             ),
-            host=None,
+            host=host if with_host else None,
         )
         return run_prepared_polarisation_simulation(req).simulation.static
 
-    zf_poly = PolarisationSettings(polycrystalline=True, end_time_us=2.0, time_points=201)
-    zf_sc = PolarisationSettings(polycrystalline=False, end_time_us=2.0, time_points=201)
+    zf_poly = PolarisationSettings(
+        polycrystalline=True, include_nuclear_fields=False, end_time_us=2.0, time_points=201
+    )
+    zf_sc = PolarisationSettings(
+        polycrystalline=False, include_nuclear_fields=False, end_time_us=2.0, time_points=201
+    )
     # Polycrystal ZF does not repeat identical per-image traces: 2 traces weighted (4/6, 2/6).
     fe_poly_grp = _sim(fe, fe_grp, zf_poly)
     assert len(fe_poly_grp.site_labels) == 2
@@ -1013,6 +1056,7 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     tf_sc = PolarisationSettings(
         geometry="transverse",
         polycrystalline=False,
+        include_nuclear_fields=False,
         applied_field_mT=100.0,
         end_time_us=2.0,
         time_points=201,
@@ -1020,6 +1064,20 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     np.testing.assert_allclose(
         _sim(cof2, cof2_grp, tf_sc).polarisation,
         _sim(cof2, cof2_raw, tf_sc).polarisation,
+        atol=1e-14,
+    )
+    # With include_nuclear_fields=True (default), grouped and ungrouped CoF2 4c match identically.
+    tf_sc_nuc = PolarisationSettings(
+        geometry="transverse",
+        polycrystalline=False,
+        include_nuclear_fields=True,
+        applied_field_mT=100.0,
+        end_time_us=2.0,
+        time_points=201,
+    )
+    np.testing.assert_allclose(
+        _sim(cof2, cof2_grp, tf_sc_nuc, with_host=True).polarisation,
+        _sim(cof2, cof2_raw, tf_sc_nuc, with_host=True).polarisation,
         atol=1e-14,
     )
 
@@ -1030,7 +1088,9 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     near_a = _field((0.0, 0.0, 0.2000), label="near 1", position=(0.1, 0.0, 0.0))
     near_b = _field((0.0, 0.0, 0.2002), label="near 2", position=(0.2, 0.0, 0.0))
     near_grp = group_commensurate_field_results([near_a, near_b])
-    zf_long = PolarisationSettings(polycrystalline=True, end_time_us=10.0, time_points=1001)
+    zf_long = PolarisationSettings(
+        polycrystalline=True, include_nuclear_fields=False, end_time_us=10.0, time_points=1001
+    )
     np.testing.assert_allclose(
         _sim(fe, near_grp, zf_long).polarisation,
         _sim(fe, [near_a, near_b], zf_long).polarisation,
@@ -1063,6 +1123,15 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
         _sim(mnsi, mnsi_raw, zf_sc).polarisation,
         atol=1e-14,
     )
+    # Grouped vs ungrouped MnSi 4a also matches identically with nuclear convolution enabled.
+    zf_poly_nuc = PolarisationSettings(
+        polycrystalline=True, include_nuclear_fields=True, end_time_us=2.0, time_points=201
+    )
+    np.testing.assert_allclose(
+        _sim(mnsi, mnsi_grp, zf_poly_nuc, with_host=True).polarisation,
+        _sim(mnsi, mnsi_raw, zf_poly_nuc, with_host=True).polarisation,
+        atol=1e-13,
+    )
 
 
 def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(document) -> None:
@@ -1073,7 +1142,11 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     assert source.applied_T == (0.0, 0.0, 0.1)
 
     settings = PolarisationSettings(
-        geometry="transverse", polycrystalline=False, end_time_us=1.0, time_points=101
+        geometry="transverse",
+        polycrystalline=False,
+        include_nuclear_fields=False,
+        end_time_us=1.0,
+        time_points=101,
     )
     record = run_polarisation_simulation(
         document,
@@ -1104,6 +1177,7 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
             geometry="transverse",
             applied_field_mT=200.0,
             polycrystalline=False,
+            include_nuclear_fields=False,
             end_time_us=1.0,
             time_points=101,
         ),

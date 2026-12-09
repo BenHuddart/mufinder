@@ -109,9 +109,14 @@ Settings
        a perpendicular reference axis is chosen automatically. Both rows are
        ignored for a polycrystal.
    * - ``Nuclear fields``
-     - ``Include nuclear dipolar fields`` sums the nuclear dipolar widths of
-       the host at each muon position (all elements, natural abundance) and
-       includes the nuclear broadening independently of the dynamics choice.
+     - ``Include nuclear dipolar fields`` (on by default) includes the host
+       nuclear dipolar fields at each muon position (all elements, natural
+       abundance, computed once per host symmetry orbit and cached)
+       independently of the dynamics choice: in zero and longitudinal fields it
+       convolves each site's internal fields with the 3D Gaussian nuclear
+       dipolar field distribution (reproducing Kubo–Toyabe relaxation and
+       longitudinal-field decoupling), and in transverse fields it applies the
+       secular Van Vleck width along the local field direction.
    * - ``Dynamics``
      - One relaxation model: ``None (static)``, ``Phenomenological rates``
        (longitudinal rate λ\ :sub:`z` damping the non-oscillating part
