@@ -6,11 +6,19 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QLabel, QMessageBox, QTableWidget
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QTableWidget,
+)
 
 import mufinder.app.magnetic_component_dialogs as magnetic_component_dialogs_module
+import mufinder.app.screen_utils as screen_utils_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.magnetic_component_dialogs import (
     AtomPhaseDialog,
@@ -1007,3 +1015,264 @@ def test_an_out_of_range_component_value_is_refused_and_not_clamped(
     with pytest.raises(ValueError, match=message):
         _bounded_decimal(edit.text(), "value", edit.minimum(), edit.maximum())
     dialog.close()
+
+
+def test_component_dialog_allows_repairing_unresolved_symmetry_target(qapp, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    broken = replace(
+        build_collinear_component(
+            label="Broken target",
+            selector=AtomSelector.symmetry_equivalent(99),
+            q_coeff=(0.0, 0.0, 0.0),
+            moment=(0.0, 0.0, 1.0),
+        ),
+        atom_phase_turns={0: 0.5},
+    )
+
+    dialog = MagneticComponentDialog(
+        coo_structure(),
+        component=broken,
+        q_vector=(0.0, 0.0, 0.0),
+        q_coeff=(0.0, 0.0, 0.0),
+    )
+
+    assert dialog._target_combo.selector() == AtomSelector.symmetry_equivalent(99)
+    assert not dialog._atom_phase_button.isEnabled()
+    assert dialog._summary.text().startswith("Cannot build this component:")
+
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 1
+
+    # Selecting a valid target clears the error, re-enables per-atom phases and allows OK.
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    assert dialog._atom_phase_button.isEnabled()
+    assert "Cannot build" not in dialog._summary.text()
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.component((0.0, 0.0, 0.0)).selector == AtomSelector.species("Co")
+    dialog.close()
+
+
+def test_component_dialog_preserves_signed_direction_across_type_changes(qapp) -> None:
+    dialog = MagneticComponentDialog(coo_structure())
+    select_combo_data(dialog._direction_combo, "-c")
+
+    select_combo_data(dialog._kind_combo, "spin_density_wave")
+    assert dialog._direction_combo.currentData() == MagneticComponentDialog._DIRECTION_CUSTOM
+    sdw = dialog.component((1.0, 0.0, 0.0))
+    np.testing.assert_allclose(sdw.terms[0].coefficient.real, [0.0, 0.0, -1.0], atol=1e-12)
+
+    select_combo_data(dialog._kind_combo, "collinear")
+    assert dialog._direction_combo.currentData() == "-c"
+    collinear = dialog.component((0.0, 0.0, 0.0))
+    np.testing.assert_allclose(collinear.terms[0].coefficient.real, [0.0, 0.0, -1.0], atol=1e-12)
+    dialog.close()
+
+
+@pytest.mark.parametrize("cone_angle", [0.0, 180.0])
+def test_component_dialog_reopens_zero_and_180_degree_conical_with_valid_reference(
+    qapp, cone_angle: float
+) -> None:
+    conical = build_conical_component(
+        label="Degenerate cone",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(1.0, 0.0, 0.0),
+        total_moment=2.0,
+        real_axis_direction=(1.0, 0.0, 0.0),
+        imaginary_axis_direction=(0.0, 1.0, 0.0),
+        static_axis_direction=(0.0, 0.0, 1.0),
+        cone_angle_degrees=cone_angle,
+        component_id="degenerate-cone",
+    )
+
+    dialog = MagneticComponentDialog(
+        coo_structure(),
+        component=conical,
+        q_vector=(0.0, 0.0, 0.25),
+    )
+
+    assert dialog._direction_combo.currentData() == "a"
+    assert "Cannot build" not in dialog._summary.text()
+    dialog._label_edit.setText("Renamed cone")
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+
+    round_trip = dialog.component((1.0, 0.0, 0.0))
+    assert round_trip.label == "Renamed cone"
+    np.testing.assert_allclose(
+        round_trip.terms[0].coefficient.to_array(),
+        conical.terms[0].coefficient.to_array(),
+        atol=1e-12,
+    )
+    np.testing.assert_allclose(
+        round_trip.terms[1].coefficient.to_array(),
+        [0.0, 0.0, 0.0],
+        atol=1e-12,
+    )
+    dialog.close()
+
+
+def test_component_dialog_clamps_expansion_on_short_screen_with_buttons_visible(
+    qapp, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 1024, 533)
+    )
+    dialog = MagneticComponentDialog(feo_host_structure(), model=two_row_helix_model())
+    dialog.show()
+    qapp.processEvents()
+
+    select_combo_data(dialog._kind_combo, "conical")
+    select_combo_data(dialog._direction_combo, MagneticComponentDialog._DIRECTION_CUSTOM)
+    select_combo_data(dialog._q_source_combo, MagneticComponentDialog._Q_SOURCE_COMBINATION)
+    qapp.processEvents()
+
+    assert dialog.height() <= int(533 * 0.9)
+    assert not dialog._scroll_area.isAncestorOf(dialog._button_box)
+    assert dialog.rect().contains(dialog._button_box.geometry())
+    assert dialog._scroll_area.verticalScrollBar().maximum() > 0
+    dialog.close()
+
+    # On a standard desktop screen, all 5 component types fit with zero vertical scrollbar.
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 1280, 960)
+    )
+    desktop_dialog = MagneticComponentDialog(feo_host_structure(), model=two_row_helix_model())
+    desktop_dialog.show()
+    qapp.processEvents()
+    for kind in ("collinear", "spin_density_wave", "helix", "cycloid", "conical"):
+        select_combo_data(desktop_dialog._kind_combo, kind)
+        qapp.processEvents()
+        assert desktop_dialog._scroll_area.verticalScrollBar().maximum() == 0, kind
+    desktop_dialog.close()
+
+
+def test_component_dialog_resets_reference_axis_when_propagation_source_changes(qapp) -> None:
+    dialog = MagneticComponentDialog(feo_host_structure())
+    select_combo_data(dialog._kind_combo, "helix")
+    select_combo_data(dialog._direction_combo, "a")
+    dialog._direction_combo.activated.emit(dialog._direction_combo.currentIndex())
+
+    # Editing δ keeps the explicitly chosen axis.
+    dialog._wavevector.setText("0.3")
+    assert dialog._direction_combo.currentData() == "a"
+
+    # Switching Propagation to Along a* resets the reference axis to a perpendicular one.
+    select_combo_data(dialog._q_source_combo, "a*")
+    assert dialog._direction_combo.currentData() == "b"
+    assert "Cannot build" not in dialog._summary.text()
+    dialog.close()
+
+
+def test_component_dialog_keeps_out_of_range_wavevector_invalid_across_unit_switch(
+    qapp, monkeypatch
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    dialog = MagneticComponentDialog(feo_host_structure())
+    select_combo_data(dialog._kind_combo, "helix")
+    dialog._wavevector.setText("4.00000001")
+    assert "between -4 and 4" in dialog._summary.text()
+
+    select_combo_data(dialog._wavevector_unit, "inverse_angstrom")
+    assert "Cannot build this component" in dialog._summary.text()
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 1
+
+    select_combo_data(dialog._wavevector_unit, "rlu")
+    assert "Cannot build this component" in dialog._summary.text()
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 2
+    dialog.close()
+
+
+def test_q_basis_dialog_stays_open_when_invalid_cell_committed_by_ok(qapp, monkeypatch) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    model = two_row_helix_model()
+    dialog = QBasisDialog(model)
+    dialog.show()
+    dialog.activateWindow()
+    qapp.processEvents()
+
+    item = dialog._table.item(0, 1)
+    dialog._table.setCurrentItem(item)
+    dialog._table.editItem(item)
+    qapp.processEvents()
+    editor = dialog._table.viewport().findChild(QLineEdit)
+    assert editor is not None
+    editor.setText("0, 0, 0")
+
+    ok_button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+    ok_button.click()
+
+    assert len(warnings) == 1
+    assert "cannot be zero" in warnings[0]
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert dialog.model() == model
+    assert dialog._table.item(0, 1).text() == "0, 0, 0.25"
+
+    # Once the event turn settles, a deliberate OK click accepts normally.
+    qapp.processEvents()
+    ok_button.click()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    dialog.close()
+
+
+def test_component_dialog_preserves_near_axis_custom_direction_on_edit(qapp) -> None:
+    structure = coo_structure()
+    tilted = np.asarray((1.0, 9e-6, 0.0), dtype=float)
+    tilted /= np.linalg.norm(tilted)
+
+    collinear = build_collinear_component(
+        label="Tilted collinear",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=2.0 * tilted,
+    )
+    col_dialog = MagneticComponentDialog(
+        structure, component=collinear, q_vector=(0.0, 0.0, 0.0), q_coeff=(0.0, 0.0, 0.0)
+    )
+    assert col_dialog._direction_combo.currentData() == MagneticComponentDialog._DIRECTION_CUSTOM
+    col_dialog._label_edit.setText("Tilted collinear renamed")
+    rebuilt_col = col_dialog.component((0.0, 0.0, 0.0))
+    np.testing.assert_allclose(
+        rebuilt_col.terms[0].coefficient.real,
+        collinear.terms[0].coefficient.real,
+        atol=1e-7,
+    )
+    col_dialog.close()
+
+    helix = build_helix_component(
+        label="Tilted helix",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(1.0, 0.0, 0.0),
+        real_axis_vector=2.0 * tilted,
+        imaginary_axis_vector=2.0 * np.cross((0.0, 0.0, 1.0), tilted),
+    )
+    helix_dialog = MagneticComponentDialog(structure, component=helix, q_vector=(0.0, 0.0, 0.25))
+    assert helix_dialog._direction_combo.currentData() == MagneticComponentDialog._DIRECTION_CUSTOM
+    helix_dialog._label_edit.setText("Tilted helix renamed")
+    rebuilt_helix = helix_dialog.component((1.0, 0.0, 0.0))
+    np.testing.assert_allclose(
+        rebuilt_helix.terms[0].coefficient.to_array(),
+        helix.terms[0].coefficient.to_array(),
+        atol=1e-7,
+    )
+    helix_dialog.close()

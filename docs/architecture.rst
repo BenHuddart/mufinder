@@ -624,8 +624,8 @@ defined by two of these modules, and a pinned count may only fall.
        (``AtomTargetCardsMixin``), the component table
        (``MagneticComponentTable``), the q-basis table helpers
        (``create_q_basis_table``, ``fill_q_basis_table``,
-       ``configure_editable_q_basis_table``, ``parse_q_vector_text``,
-       ``q_vector_text``), the direction and decimal inputs
+       ``configure_editable_q_basis_table``, ``apply_q_basis_table_edit``,
+       ``parse_q_vector_text``, ``q_vector_text``), the direction and decimal inputs
        (``direction_inputs``, ``direction_group``, ``decimal_value``,
        ``unit_direction``, ``set_direction_inputs``) and the labels of atom
        selectors, components and moments (``selector_label``,

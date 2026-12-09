@@ -558,12 +558,12 @@ helix worked example (:doc:`/user_guide/examples/mnsi`). Each builder from
 ``mnsi_project`` saves the eight-atom B20 cell, the helix, and a Magnetic Fields
 form with the muon at the 4a site with every equivalent site, no demagnetizing
 field and the contact coupling that reproduces the edges of the published
-prediction. The helix is built by the ``Add magnetic
-preset`` dialog itself, driven through the choices the page describes: a
-left-handed helix of 0.385 μB Mn moments along the typed vector
-q = (0.0147, 0.0147, 0.0147), which is stored in the first q-basis row. The scenes show the builder with its
-checklist, the ``Propagation-Vector Basis`` panel alone, the component dialog's
-``q from`` choice, the preset helper opened on an empty builder,
+prediction. The helix is built by the ``Add magnetic component`` dialog itself,
+driven through the choices the page describes: a left-handed helix of 0.385 μB
+Mn moments along the typed vector q = (0.0147, 0.0147, 0.0147), which is stored
+in the first q-basis row. The scenes show the builder with its checklist, the
+``Propagation-Vector Basis`` panel alone, ``Edit magnetic component`` reopened
+on ``q1``, ``Add magnetic component`` opened on an empty builder,
 the results page, the distribution plot of the four sites, and the
 distribution breakdown at site II. The distribution is sampled on a grid of
 phases, which is deterministic, so every render gives the same pixels.

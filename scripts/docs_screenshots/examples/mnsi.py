@@ -273,12 +273,22 @@ SCENES: dict[str, Scene] = {
     "mnsi_q_picker": Scene(
         helix_project,
         "magnetic_fields",
-        Dialog(open_component_editor, kind="MagneticComponentDialog", prepare=focus_default_button),
+        Dialog(
+            open_component_editor,
+            kind="MagneticComponentDialog",
+            size=(620, 500),
+            prepare=focus_default_button,
+        ),
     ),
     "mnsi_preset_helper": Scene(
         mnsi_project("MnSi empty", model=MagneticStructureModel()),
         "magnetic_fields",
-        Dialog(open_preset_helper, kind="MagneticComponentDialog", prepare=choose_helix),
+        Dialog(
+            open_preset_helper,
+            kind="MagneticComponentDialog",
+            size=(620, 540),
+            prepare=choose_helix,
+        ),
     ),
     "mnsi_magnetic_fields_page": Scene(
         helix_project,

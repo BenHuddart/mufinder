@@ -13,7 +13,7 @@ from dataclasses import replace
 from html import escape
 
 import numpy as np
-from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -47,6 +47,7 @@ from mufinder.app.screen_utils import clamped_size
 from mufinder.app.table_keyboard import TabStopTable
 from mufinder.app.theme import (
     card_margins,
+    controls_scroll_area,
     current_palette,
     feature_dialog_stylesheet,
     form_spacing,
@@ -81,6 +82,7 @@ from mufinder.science.magnetic_structure import (
     default_preset_reference_axis,
     is_texture_component,
     nonzero_unit_direction,
+    perpendicular_unit_direction,
     propagation_direction,
     q_basis_combination_rlu,
     q_basis_slots,
@@ -99,7 +101,7 @@ from mufinder.science.magnetic_structure import (
 )
 
 _Q_BASIS_HEADERS = ("Row", "q (r.l.u.)", "Used by")
-_AXIS_MATCH_TOLERANCE = 1e-5
+_AXIS_MATCH_TOLERANCE = 1e-9
 
 
 #: The x, y and z fields of a direction or vector.
@@ -360,6 +362,7 @@ class QBasisDialog(QDialog):
         super().__init__(parent)
         self._model = model
         self._updating = False
+        self._reject_next_accept = False
 
         self.setWindowTitle("Edit propagation-vector basis")
         self.resize(clamped_size(self, 620, 260))
@@ -407,16 +410,27 @@ class QBasisDialog(QDialog):
     def _on_basis_row_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() != self._VECTOR_COLUMN:
             return
-        index = item.row()
-        try:
-            q_rlu = parse_q_vector_text(item.text())
-            if not np.allclose(q_rlu, self._model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
-                self._model = set_q_basis_vector(self._model, index, q_rlu)
-        except (MagneticStructureError, ValueError) as exc:
-            QMessageBox.warning(self, "Invalid propagation vector", str(exc))
-        self._updating = True
-        item.setText(q_vector_text(self._model.q_basis_rlu[index]))
-        self._updating = False
+        self._model, _changed, valid = apply_q_basis_table_edit(
+            self._table, item, self._model, self
+        )
+        if not valid:
+            self._reject_next_accept = True
+            QTimer.singleShot(0, self._clear_reject_next_accept)
+
+    def _clear_reject_next_accept(self) -> None:
+        self._reject_next_accept = False
+
+    def accept(self) -> None:  # noqa: D401 - Qt API override.
+        """Accept only when no pending or just-committed basis cell edit failed validation."""
+
+        if self._table.state() == QAbstractItemView.State.EditingState:
+            editor = self._table.focusWidget()
+            if editor is not None and self._table.viewport().isAncestorOf(editor):
+                editor.clearFocus()
+        if self._reject_next_accept:
+            self._reject_next_accept = False
+            return
+        super().accept()
 
     def model(self) -> MagneticStructureModel:
         """Return the model with any validated propagation-vector edits applied."""
@@ -487,8 +501,9 @@ class MagneticComponentDialog(QDialog):
         self._label_edited = component is not None
         self._direction_chosen = component is not None
         self._propagation_chosen = component is not None
-        # Exact value behind the text a unit switch wrote, so rounding the text never moves q.
-        self._converted_wavevector: tuple[str, float] | None = None
+        # Exact value and pre-conversion validity behind the text a unit switch wrote,
+        # so rounding the display text neither moves a valid q nor hides an out-of-range value.
+        self._converted_wavevector: tuple[str, float, bool] | None = None
         self._last_direction_choice: str | None = "+c"
         self._stored_q_rows = tuple(
             slot
@@ -498,7 +513,7 @@ class MagneticComponentDialog(QDialog):
         self._atom_phase_turns: dict[int, float] = (
             dict(component.atom_phase_turns) if component is not None else {}
         )
-        self.setStyleSheet(feature_dialog_stylesheet())
+        self.setStyleSheet(feature_dialog_stylesheet(include_scroll_area=True))
 
         # Controls are created in top-to-bottom, left-to-right layout order so natural Tab order matches.
         self._kind_combo = QComboBox()
@@ -672,18 +687,23 @@ class MagneticComponentDialog(QDialog):
             self._load_component(component, q_vector or (0.0, 0.0, 0.0), q_coeff)
         self._refresh_component_form()
         self._refresh_atom_phase_summary()
-        self.resize(clamped_size(self, 660, 520))
+        self.resize(clamped_size(self, 660, 480))
 
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
 
-        title = QLabel(self._title_text, self)
-        style_section_title(title)
-        layout.addWidget(title)
+        self._dialog_title = QLabel(self._title_text, self)
+        style_section_title(self._dialog_title)
+        layout.addWidget(self._dialog_title)
 
-        form_group = QGroupBox("Component", self)
+        scroll_content = QWidget(self)
+        content_layout = QVBoxLayout(scroll_content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.setSpacing(form_spacing())
+
+        form_group = QGroupBox("Component", scroll_content)
         form_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         form = QFormLayout(form_group)
         form.setContentsMargins(card_margins())
@@ -740,16 +760,21 @@ class MagneticComponentDialog(QDialog):
 
         form.addRow("Label", self._label_edit)
 
-        layout.addWidget(form_group)
-        layout.addWidget(self._summary)
-        layout.addStretch(1)
+        content_layout.addWidget(form_group)
+        content_layout.addWidget(self._summary)
+        content_layout.addStretch(1)
 
-        buttons = QDialogButtonBox(
+        self._scroll_content = scroll_content
+        self._scroll_area = controls_scroll_area(self)
+        self._scroll_area.setWidget(scroll_content)
+        layout.addWidget(self._scroll_area, 1)
+
+        self._button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self._button_box.accepted.connect(self.accept)
+        self._button_box.rejected.connect(self.reject)
+        layout.addWidget(self._button_box)
 
     def _kind(self) -> str:
         value = self._kind_combo.currentData()
@@ -794,31 +819,29 @@ class MagneticComponentDialog(QDialog):
         if self._loading:
             return
         kind = self._kind()
-        previous_direction = str(self._direction_combo.currentData() or "")
-        if kind == "collinear":
-            mapped_direction = {
-                "a": "+a",
-                "b": "+b",
-                "c": "+c",
-                self._DIRECTION_CUSTOM: self._DIRECTION_CUSTOM,
-            }.get(
-                previous_direction,
-                previous_direction if previous_direction.startswith(("+", "-")) else "+c",
-            )
-        else:
-            mapped_direction = {
-                "+a": "a",
-                "-a": "a",
-                "+b": "b",
-                "-b": "b",
-                "+c": "c",
-                "-c": "c",
-                self._DIRECTION_CUSTOM: self._DIRECTION_CUSTOM,
-            }.get(
-                previous_direction,
-                previous_direction if previous_direction in {"a", "b", "c"} else "a",
-            )
-        self._populate_direction_options(kind, preferred=mapped_direction)
+        try:
+            current_vec = self._raw_unit_direction()
+        except (MagneticStructureError, ValueError):
+            current_vec = None
+
+        self._populate_direction_options(kind, preferred="+c" if kind == "collinear" else "a")
+        self._direction_combo.blockSignals(True)
+        try:
+            if current_vec is not None:
+                matched = self._matching_signed_axis(kind, current_vec)
+                if matched is not None:
+                    self._select_direction_data(matched)
+                else:
+                    for edit in self._primary_direction:
+                        edit.blockSignals(True)
+                    set_direction_inputs(self._primary_direction, current_vec)
+                    for edit in self._primary_direction:
+                        edit.blockSignals(False)
+                    self._select_direction_data(self._DIRECTION_CUSTOM)
+            else:
+                self._select_direction_data(self._DIRECTION_CUSTOM)
+        finally:
+            self._direction_combo.blockSignals(False)
 
         previous_propagation = self._q_source()
         if kind == "collinear":
@@ -838,6 +861,22 @@ class MagneticComponentDialog(QDialog):
 
         self._auto_pick_reference_axis_if_needed()
         self._refresh_component_form()
+
+    def _matching_signed_axis(self, kind: str, vector: np.ndarray) -> str | None:
+        lattice = self._structure.lattice_vectors
+        for axis in ("a", "b", "c"):
+            try:
+                axis_vec = crystal_axis_direction(lattice, axis)
+            except MagneticStructureError:
+                continue
+            if kind == "collinear":
+                if np.allclose(vector, axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    return f"+{axis}"
+                if np.allclose(vector, -axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                    return f"-{axis}"
+            elif np.allclose(vector, axis_vec, atol=_AXIS_MATCH_TOLERANCE, rtol=0.0):
+                return axis
+        return None
 
     def _on_target_changed(self, *_args: object) -> None:
         if self._loading:
@@ -876,6 +915,7 @@ class MagneticComponentDialog(QDialog):
     def _on_propagation_changed(self, *_args: object) -> None:
         if self._loading:
             return
+        self._direction_chosen = False
         self._auto_pick_reference_axis_if_needed()
         self._refresh_component_form()
 
@@ -948,18 +988,32 @@ class MagneticComponentDialog(QDialog):
     def _wavevector_value(self, label: str) -> float:
         converted = self._converted_wavevector
         if converted is not None and converted[0] == self._wavevector.text():
-            # The rounded text may sit a hair past the range its exact value lies on the edge of.
-            limit = self._wavevector.maximum()
-            if abs(converted[1]) <= limit * (1.0 + 1e-12):
-                return converted[1]
+            exact_value = converted[1]
+            was_in_range = converted[2]
+            minimum = self._wavevector.minimum()
+            maximum = self._wavevector.maximum()
+            if not np.isfinite(exact_value):
+                raise ValueError(f"{label} must be between {minimum:g} and {maximum:g}")
+            # Allow floating-point round-off at the boundary only when the value was already
+            # in range before conversion; an out-of-range input must stay rejected.
+            tolerance = abs(maximum) * 1e-12 if was_in_range else 0.0
+            if exact_value < minimum - tolerance or exact_value > maximum + tolerance:
+                raise ValueError(f"{label} must be between {minimum:g} and {maximum:g}")
+            return exact_value
         return decimal_value(self._wavevector, label)
 
-    def _wavevector_value_in_previous_unit(self) -> float:
+    def _wavevector_value_in_previous_unit(self) -> tuple[float, bool]:
         text = self._wavevector.text().strip()
         converted = self._converted_wavevector
+        minimum = self._wavevector.minimum()
+        maximum = self._wavevector.maximum()
         if converted is not None and converted[0] == text:
-            return converted[1]
-        return float(text)
+            exact = converted[1]
+            tolerance = abs(maximum) * 1e-12 if converted[2] else 0.0
+            in_range = np.isfinite(exact) and (minimum - tolerance <= exact <= maximum + tolerance)
+            return exact, in_range
+        value = float(text)
+        return value, (np.isfinite(value) and minimum <= value <= maximum)
 
     def _on_wavevector_unit_changed(self, *_args: object) -> None:
         """Convert the typed wavevector to the new unit, so q stays exact."""
@@ -969,9 +1023,10 @@ class MagneticComponentDialog(QDialog):
         inverse_angstrom = self._wavevector_in_inverse_angstrom()
         axis = self._axis_source()
         previous: float | None = None
+        previous_in_range = False
         if axis is not None:
             try:
-                previous = self._wavevector_value_in_previous_unit()
+                previous, previous_in_range = self._wavevector_value_in_previous_unit()
                 axis_length = reciprocal_axis_length(self._structure.lattice_vectors, axis)
             except (MagneticStructureError, ValueError):
                 previous = None
@@ -981,7 +1036,7 @@ class MagneticComponentDialog(QDialog):
             self._wavevector.blockSignals(True)
             self._wavevector.setText(text)
             self._wavevector.blockSignals(False)
-            self._converted_wavevector = (text, converted)
+            self._converted_wavevector = (text, converted, previous_in_range)
         self._refresh_component_form()
 
     def _set_wavevector_range(self) -> None:
@@ -1073,6 +1128,35 @@ class MagneticComponentDialog(QDialog):
             )
             self._amplitude.setText(f"{amplitude:.8g}")
             self._cone_angle.setText(f"{cone_angle:.8g}")
+            rotating = component.terms[1].coefficient
+            rotating_norm = max(
+                float(np.linalg.norm(np.asarray(rotating.real, dtype=float))),
+                float(np.linalg.norm(np.asarray(rotating.imaginary, dtype=float))),
+            )
+            parallel_reference = (
+                axis is not None
+                and float(np.linalg.norm(real_direction - float(real_direction @ axis) * axis))
+                <= 1e-6
+            )
+            if rotating_norm <= 1e-12 or parallel_reference:
+                # A 0 deg or 180 deg cone has zero rotating term, so pick a perpendicular
+                # reference axis rather than leaving the fallback z vector parallel to q.
+                self._set_handedness(1)
+                try:
+                    default_axis = default_preset_reference_axis(
+                        self._structure.lattice_vectors, self.q_vector()
+                    )
+                except (MagneticStructureError, ValueError):
+                    default_axis = None
+                if default_axis is not None:
+                    self._select_direction_data(default_axis)
+                else:
+                    fallback = perpendicular_unit_direction(
+                        axis if axis is not None else (0.0, 0.0, 1.0)
+                    )
+                    set_direction_inputs(self._primary_direction, fallback)
+                    self._select_direction_data(self._DIRECTION_CUSTOM)
+                return
             self._set_handedness_from_axes(real_direction, imag_direction, axis)
             self._select_matching_direction(kind, real_direction, axis)
             return
@@ -1357,12 +1441,51 @@ class MagneticComponentDialog(QDialog):
         self._refresh_summary(kind)
         self._ensure_height_fits()
 
+    def _preferred_dialog_height(self, width: int) -> int:
+        self._form.invalidate()
+        self._scroll_content.layout().invalidate()
+        self._scroll_content.layout().activate()
+        margins = self.layout().contentsMargins()
+        vp_margins = self._scroll_area.viewportMargins()
+        frame = 2 * self._scroll_area.frameWidth()
+        content_width = max(
+            1,
+            width
+            - margins.left()
+            - margins.right()
+            - vp_margins.left()
+            - vp_margins.right()
+            - frame,
+        )
+        content_height = self._scroll_content.layout().totalHeightForWidth(content_width)
+        chrome = (
+            margins.top()
+            + margins.bottom()
+            + self._dialog_title.sizeHint().height()
+            + self._button_box.sizeHint().height()
+            + 2 * self.layout().spacing()
+            + vp_margins.top()
+            + vp_margins.bottom()
+            + frame
+        )
+        return chrome + content_height
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        width = max(
+            self._scroll_content.sizeHint().width()
+            + self.layout().contentsMargins().left()
+            + self.layout().contentsMargins().right(),
+            560,
+        )
+        return QSize(width, self._preferred_dialog_height(width))
+
     def _ensure_height_fits(self) -> None:
         if not self.isVisible():
             return
-        needed = self.layout().totalHeightForWidth(self.width())
-        if needed > self.height():
-            self.resize(self.width(), needed)
+        needed = self._preferred_dialog_height(self.width())
+        clamped = clamped_size(self, self.width(), needed)
+        if clamped.height() > self.height():
+            self.resize(self.width(), clamped.height())
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
@@ -1420,12 +1543,37 @@ class MagneticComponentDialog(QDialog):
             )
         self._summary.setText(text)
 
+    def _resolved_target_indices(self) -> tuple[int, ...]:
+        """Resolve the current atom target on the host structure, raising if invalid."""
+
+        return resolve_atom_selector(self._structure, self.selector())
+
     def _target_atom_phases(self) -> dict[int, float]:
         """Return the per-atom phases on the atoms the current target selects."""
 
-        return atom_phases_for_selection(self._structure, self._atom_phase_turns, self.selector())
+        try:
+            return atom_phases_for_selection(
+                self._structure, self._atom_phase_turns, self.selector()
+            )
+        except (MagneticStructureError, ValueError):
+            return {}
 
     def _refresh_atom_phase_summary(self) -> None:
+        try:
+            self._resolved_target_indices()
+        except (MagneticStructureError, ValueError):
+            self._atom_phase_button.setEnabled(False)
+            self._atom_phase_button.setToolTip(
+                "Choose a valid atom target before editing per-atom phases."
+            )
+            self._atom_phase_summary.setText("")
+            self._form.setRowVisible(self._atom_phase_summary, False)
+            self._ensure_height_fits()
+            return
+        self._atom_phase_button.setEnabled(True)
+        self._atom_phase_button.setToolTip(
+            "Give single atoms an extra phase in turns, added to the component's phase."
+        )
         phases = self._target_atom_phases()
         if phases:
             self._atom_phase_summary.setText(f"Per-atom: {_atom_phase_text(phases)}")
@@ -1436,7 +1584,11 @@ class MagneticComponentDialog(QDialog):
         self._ensure_height_fits()
 
     def _edit_atom_phases(self) -> None:
-        targeted = resolve_atom_selector(self._structure, self.selector())
+        try:
+            targeted = self._resolved_target_indices()
+        except (MagneticStructureError, ValueError) as exc:
+            QMessageBox.warning(self, "Invalid atom target", str(exc))
+            return
         dialog = AtomPhaseDialog(self._structure, targeted, self._target_atom_phases(), parent=self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
@@ -1452,6 +1604,7 @@ class MagneticComponentDialog(QDialog):
     def component(self, q_coeff: Sequence[float]) -> MagneticComponent:
         """Build the configured :class:`MagneticComponent` with ``q_coeff``."""
 
+        self._resolved_target_indices()
         return replace(
             self._component_without_atom_phases(q_coeff),
             atom_phase_turns=self._target_atom_phases(),
@@ -1502,6 +1655,7 @@ class MagneticComponentDialog(QDialog):
         )
 
     def _validated_state(self) -> tuple[tuple[float, float, float], MagneticComponent]:
+        self._resolved_target_indices()
         coeff = self.q_basis_coefficients()
         if coeff is not None:
             q_basis_combination_rlu(self._model, coeff)
@@ -2079,6 +2233,38 @@ def configure_editable_q_basis_table(table: QTableWidget, model: MagneticStructu
             vector_item.setToolTip(
                 "Unused: double-click to edit. Adding a component with a new q fills an unused row."
             )
+
+
+def apply_q_basis_table_edit(
+    table: QTableWidget,
+    item: QTableWidgetItem,
+    model: MagneticStructureModel,
+    parent: QWidget | None,
+) -> tuple[MagneticStructureModel, bool, bool]:
+    """Validate an edited q-basis cell, warn on error, and normalise or revert the cell text.
+
+    Returns ``(updated_model, changed, valid)``. Writes ``item``'s text back
+    with ``table`` signals blocked so re-entrant ``itemChanged`` signals do not fire.
+    """
+
+    index = item.row()
+    changed = False
+    valid = True
+    updated = model
+    try:
+        q_rlu = parse_q_vector_text(item.text())
+        if not np.allclose(q_rlu, model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
+            updated = set_q_basis_vector(model, index, q_rlu)
+            changed = True
+    except (MagneticStructureError, ValueError) as exc:
+        valid = False
+        QMessageBox.warning(parent, "Invalid propagation vector", str(exc))
+    blocked = table.blockSignals(True)
+    try:
+        item.setText(q_vector_text(updated.q_basis_rlu[index]))
+    finally:
+        table.blockSignals(blocked)
+    return updated, changed, valid
 
 
 def parse_q_vector_text(text: str) -> tuple[float, float, float]:

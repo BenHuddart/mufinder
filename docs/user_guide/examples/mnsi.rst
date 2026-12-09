@@ -58,18 +58,19 @@ q = (0.0147, 0.0147, 0.0147) in reciprocal lattice units, and the Mn moment is
 0.385 μB at 5 K (Dalmas de Réotier *et al.*, 2016). The helix is left-handed, and
 the moments turn in the plane perpendicular to [111].
 
-[111] is not a crystal axis, so in the builder's ``Add`` menu ``Helix, cycloid
-or SDW from a preset…`` takes the vector with ``Enter a vector (r.l.u.)`` as its
-``Propagation``. The builder stores q in the first free row of the q basis,
-``q1``.
+[111] is not a crystal axis, so in the builder's ``Add`` menu ``Single moment or
+modulation…`` opens ``Add magnetic component`` and takes the vector with
+``Enter a vector (r.l.u.)`` as its ``Propagation``. The builder stores q in the
+first free row of the q basis, ``q1``.
 
 .. figure:: ../../_generated/screenshots/mnsi_preset_helper.webp
-   :alt: The Add Magnetic Preset dialog set to a left-handed helix with the
+   :alt: The Add magnetic component dialog set to a left-handed helix with the
          typed vector q = (0.0147, 0.0147, 0.0147), moment 0.385 μB applied to
-         the species Mn.
+         Element: Mn.
 
-   The preset helper, with ``Helix`` along the typed q, ``Left-handed``, a moment
-   of 0.385 μB and the species ``Mn`` as the atoms it applies to.
+   ``Add magnetic component``, with ``Helix`` along the typed q,
+   ``Left-handed``, a moment of 0.385 μB and ``Element: Mn`` as the atoms it
+   applies to.
 
 The result is one helix component on the four Mn. The checklist is complete
 once the preview repeats the cell along every axis along which q is

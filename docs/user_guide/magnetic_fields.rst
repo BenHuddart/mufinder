@@ -212,13 +212,12 @@ To build a structure:
    saved structure.
 2. Add components from the ``Add`` menu:
 
-   - ``Single moment or modulation…`` creates a new propagation-vector component
-     using a preset for collinear, spin-density-wave, helix, cycloid, or conical
-     textures; its q comes from a typed vector or from the stored basis rows
-     (see `Set the propagation vectors`_).
-   - ``Helix, cycloid or SDW from a preset…`` builds a helix, conical, cycloid or
-     spin-density-wave component from a propagation direction and the crystal
-     axes (see `Use the preset helper`_).
+   - ``Single moment or modulation…`` opens the ``Add magnetic component``
+     dialog to create a collinear, spin-density-wave, helix, cycloid or conical
+     component from crystal axes or a custom Cartesian vector, with a
+     propagation vector along a reciprocal axis (in ``r.l.u.`` or ``Å⁻¹``), as
+     a typed vector, or from the stored basis rows (see `Configure a magnetic
+     component`_ and `Set the propagation vectors`_).
    - ``Multi-q texture…`` creates one grouped multi-q texture assignment,
      currently supporting square and hexagonal skyrmion lattices as well as
      custom Fourier texture terms (see `Add a multi-q texture`_).
@@ -227,16 +226,15 @@ To build a structure:
      ``Moment``. When the builder already holds components it first asks for
      confirmation, because the conversion replaces them.
 
-   Components can be applied to all atoms, to atoms of a species, to a
-   symmetry-equivalent atom group, or to atoms selected in the builder preview.
-   The add-component dialog presents these choices as adaptive radio-button
-   cards and disables unavailable options.
+   Components can be applied to all atoms, to atoms of an element, to a
+   symmetry-equivalent site, or to atoms selected in the builder preview via the
+   ``Apply to`` combo box.
 
 3. Adjust the table:
 
-   - ``Edit…`` reopens the selected component in the same preset-aware dialog
-     so its label, target, q vector, phase, and texture parameters can be
-     changed, including its :ref:`per-atom phases
+   - ``Edit…`` reopens the selected component in the ``Edit magnetic component``
+     dialog so its type, target, moment, direction, propagation vector, phase
+     and label can be changed, including its :ref:`per-atom phases
      <magnetic-fields-per-atom-phases>`. Double-clicking the ``Component`` cell
      renames a component in place.
    - ``Duplicate`` inserts a copy of each selected component directly below its
@@ -326,36 +324,40 @@ dialog that adds it, so nothing has to be typed into the basis beforehand.
    uses ``q1`` only, and ``q2`` and ``q3`` are unused.
 
 To choose a component's q, use ``Single moment or modulation…`` in the ``Add``
-menu (or ``Edit…``). The add-component dialog shows the same rows, read-only, in its own
-``Propagation-Vector Basis`` group, and its ``q from`` choice sets how the
-component's q is stored:
+menu (or ``Edit…``). The component dialog's ``Propagation`` choice sets how the
+component's q is defined and stored:
 
-- ``Enter a vector (r.l.u.)`` takes the typed ``q (r.l.u.)`` vector and
-  assigns a row automatically: the vector reuses a row that already holds it,
-  and otherwise fills a row that no other component uses. When every row is in
-  use by other components, the builder refuses the new wavevector with a
+- ``None (q = 0)`` (available for ``Collinear`` components) sets a uniform
+  q = 0 moment that uses no basis row;
+- ``Along a*``, ``Along b*`` or ``Along c*`` enters a signed scalar wavevector
+  along that reciprocal axis in ``r.l.u.`` or ``Å⁻¹`` and assigns a basis row
+  automatically;
+- ``Enter a vector (r.l.u.)`` takes a typed ``q (r.l.u.)`` vector and assigns a
+  row automatically: the vector reuses a row that already holds it, and
+  otherwise fills a row that no other component uses. When every row is in use
+  by other components, the builder refuses the new wavevector with a
   ``No q-basis slot available`` warning;
 - ``qN = (h, k, l)``, offered for each row that holds a non-zero vector, stores
   the component on that row;
 - ``Combination of basis rows`` shows ``Basis coefficients`` for ``q1``,
-  ``q2`` and ``q3`` (rows without a vector stay disabled) and stores the
-  component as that combination, for example ``q1 − q2``.
+  ``q2`` and ``q3`` (rows without a vector stay disabled) and a live expression
+  beneath them such as ``q = q1 − q2 = (-0.5, 0, 0.25)``, storing the component
+  as that combination.
 
 .. figure:: ../_generated/screenshots/mnsi_q_picker.webp
-   :alt: The component dialog for a left-handed helix, with q from set to q1 =
-         (0.0147, 0.0147, 0.0147) and the q fields shown read-only.
+   :alt: The Edit magnetic component dialog for a left-handed helix, with
+         Reference direction set to Crystal axis a and Propagation set to
+         q1 = (0.0147, 0.0147, 0.0147).
 
-   ``Edit…`` on the helix reopens it on the row it is stored as: ``q from``
-   reads ``q1 = (0.0147, 0.0147, 0.0147)``, and the component follows the row if
-   the row is edited.
+   ``Edit…`` on the helix reopens it with ``Reference direction`` restored to
+   ``Crystal axis a`` and ``Propagation`` set to ``q1 = (0.0147, 0.0147,
+   0.0147)``, so the component follows the row if the row is edited.
 
-While a row or combination is chosen, the ``q (r.l.u.)`` fields show the
-resulting vector read-only and a line beneath them gives the expression, such
-as ``q = q1 − q2 = (-0.5, 0, 0.25)``. A combination with no coefficient, one
-that uses a row without a vector, or one that sums to q = 0 is refused when
-the dialog is accepted. A component stored on rows follows them when a row is
-edited. ``Edit…`` reopens a component on the row or combination it is stored
-as; a component whose only q is zero reopens on vector entry.
+A combination with no coefficient, one that uses a row without a vector, or one
+that sums to q = 0 is refused when the dialog is accepted. A component stored on
+rows follows them when a row is edited. ``Edit…`` reopens a component on ``None
+(q = 0)`` when q = 0, on the stored basis row or combination it references, or
+on ``Enter a vector (r.l.u.)`` otherwise.
 
 To change a stored row directly while the panel is shown, double-click its
 ``q (r.l.u.)`` cell. The
@@ -391,18 +393,18 @@ phase and to the :math:`\mathbf{q} \cdot \mathbf{r}` phase of the atom's
 position, so a sublattice phase needs one component rather than one per atom.
 Half a turn reverses an atom's moment in a q = 0 component.
 
-The ``Per-atom phases`` row of the add-component dialog shows the phases set on
-the atoms the component applies to, or ``None``. ``Per-atom phases…`` opens a
-table of those atoms: number, species, fractional position and an editable
-``Extra phase (turns)`` cell, blank for 0. A phase must lie between -10 and 10
-turns; any other entry is refused with a warning that names the atom when
-``OK`` is clicked. ``Clear phases`` blanks every cell after a confirmation.
-``Cancel`` leaves the phases as they were.
+Next to ``Phase (turns)`` in the component dialog, ``Per-atom phases…`` opens a
+table of the targeted atoms: number, species, fractional position and an
+editable ``Extra phase (turns)`` cell, blank for 0. When any targeted atom has a
+non-zero phase, a summary line (``Per-atom: …``) appears beneath the phase row.
+A phase must lie between -10 and 10 turns; any other entry is refused with a
+warning that names the atom when ``OK`` is clicked. ``Clear phases`` blanks
+every cell after a confirmation. ``Cancel`` leaves the phases as they were.
 
-The table lists only the atoms the current ``Apply Component To`` choice
-selects, and the component keeps only their phases. While the dialog is open,
-the phase of an atom the target drops is remembered and comes back if the
-target covers it again.
+The table lists only the atoms the current ``Apply to`` choice selects, and the
+component keeps only their phases. While the dialog is open, the phase of an
+atom the target drops is remembered and comes back if the target covers it
+again.
 
 .. figure:: ../_generated/screenshots/cof2_atom_phases.webp
    :alt: The Per-Atom Phases dialog for a component on both Co atoms of CoF2,
@@ -411,20 +413,40 @@ target covers it again.
    The CoF₂ antiferromagnet as one q = 0 component on both Co: half a turn on
    the body-centre Co reverses its moment.
 
-Use the preset helper
-~~~~~~~~~~~~~~~~~~~~~
+Configure a magnetic component
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-``Helix, cycloid or SDW from a preset…`` in the ``Add`` menu opens the ``Add
-magnetic preset`` dialog, which builds one
-ordinary component from crystal-axis choices; the component can be edited like
-any other afterwards. In the dialog, set:
+``Single moment or modulation…`` in the ``Add`` menu opens ``Add magnetic
+component`` (and ``Edit…`` reopens an existing component as ``Edit magnetic
+component``). The dialog adapts its controls to the chosen component type:
 
-1. ``Structure``: ``Helix``, ``Conical``, ``Cycloid`` or ``Spin-density wave``.
-2. ``Propagation``: ``Along a*``, ``Along b*`` or ``Along c*`` with a
-   wavevector (default ``Along c*`` with δ = 0.25 r.l.u.), ``Enter a vector
-   (r.l.u.)`` with a typed ``q (r.l.u.)`` for any other direction, or a stored
-   basis row ``qN``, on which the component is then stored. The unit beside the
-   wavevector is ``r.l.u.`` (the default, ``Wavevector δ (r.l.u.)``) or ``Å⁻¹``
+1. ``Type``: ``Collinear``, ``Spin-density wave``, ``Helix``, ``Cycloid`` or
+   ``Conical``. The ``?`` button beside it explains the Fourier-coefficient and
+   real-space form for the current choices.
+2. ``Apply to``: ``All atoms``, an element (``Element: Co``), a
+   symmetry-equivalent site, or the atoms selected in the preview.
+3. ``Moment`` in ``μB`` (non-negative for ``Collinear``; positive for modulated
+   types).
+4. ``Direction`` (for ``Collinear`` and ``Spin-density wave``) or ``Reference
+   direction`` (for ``Helix``, ``Cycloid`` and ``Conical``): ``Along +a`` to
+   ``Along −c`` for collinear components, ``Crystal axis a`` to ``Crystal axis
+   c`` for modulated components, or ``Custom vector (x, y, z)``, which reveals
+   Cartesian ``Vector (x, y, z)`` fields. For rotating types the reference axis
+   defaults to the crystal axis most nearly perpendicular to q, preferring a,
+   then b, then c, and resets to that default when ``Propagation`` changes, but
+   not when only δ changes. A typed q follows the default until a direction is
+   chosen, and then keeps that direction; if q ends up parallel to it, the
+   summary line says so. For a helix and a conical structure the rotation plane
+   is perpendicular to q and the moment at zero phase lies along the reference
+   direction projected into that plane; a conical structure's cone axis is q.
+   For a cycloid the rotation plane holds q and the reference direction. For a
+   spin-density wave the moment is modulated along the chosen direction.
+5. ``Propagation``: ``None (q = 0)`` (the default for ``Collinear``), ``Along
+   a*``, ``Along b*`` or ``Along c*`` with a scalar wavevector (default ``Along
+   c*`` with δ = 0.25 r.l.u. for modulated types), ``Enter a vector (r.l.u.)``
+   with a typed ``q (r.l.u.)`` for any other direction, or a stored basis row
+   ``qN`` or ``Combination of basis rows``. The unit beside the scalar
+   wavevector is ``r.l.u.`` (``Wavevector δ (r.l.u.)``) or ``Å⁻¹``
    (``Wavevector k (Å⁻¹)``), the signed length of the wavevector along the
    chosen axis, :math:`2\pi` included. It is converted through the lattice,
    :math:`q_i = \mathbf{k} \cdot \mathbf{a}_i / 2\pi`, and the summary line
@@ -432,37 +454,28 @@ any other afterwards. In the dialog, set:
    between the same wavevectors in Å⁻¹, :math:`\pm 4 |\mathbf{a}^*|` along
    ``a*`` (likewise ``b*`` and ``c*``), so switching the unit converts the typed
    value and q stays the same.
-3. A reference crystal axis, ``a``, ``b`` or ``c``. It defaults to the axis
-   most nearly perpendicular to q, preferring a, then b, then c, and resets to
-   that default when the ``Propagation`` choice changes, but not when only δ
-   changes. A typed q follows the default until an axis is chosen, and then
-   keeps that axis; if q ends up parallel to it, the summary line says so. For a helix and a conical structure the rotation plane is
-   perpendicular to q and the moment at zero phase lies along the reference
-   axis projected into that plane; a conical structure's cone axis is q. For a
-   cycloid the rotation plane holds q and the reference axis. For a
-   spin-density wave the moment is modulated along the reference axis.
-4. ``Handedness`` (not for a spin-density wave) and, for a conical structure,
-   ``Cone angle (degrees)``, both with the same meaning as in the
-   add-component dialog.
-5. ``Moment`` in ``μB``, ``Apply to`` (all atoms, an element, a
-   symmetry-equivalent site or the preview selection) and a ``Label`` that
-   follows the choices, such as ``Helix along c*``, until it is typed over.
+6. ``Handedness`` (for ``Helix``, ``Cycloid`` and ``Conical``) and ``Cone angle
+   (degrees)`` (for ``Conical`` only).
+7. ``Phase (turns)`` with ``Per-atom phases…``, and a ``Label`` that follows the
+   choices, such as ``Collinear Co along +c`` or ``Helix along c*``, until it is
+   edited.
 
 .. figure:: ../_generated/screenshots/mnsi_preset_helper.webp
-   :alt: The Add Magnetic Preset dialog set to a left-handed helix with the
-         typed vector q = (0.0147, 0.0147, 0.0147), with the moment at zero phase
-         along crystal axis a, 0.385 μB, applied to the species Mn.
+   :alt: The Add magnetic component dialog set to a left-handed helix with the
+         typed vector q = (0.0147, 0.0147, 0.0147), Reference direction Crystal
+         axis a, moment 0.385 μB and Apply to set to Element: Mn.
 
    The helix of :doc:`/user_guide/examples/mnsi`. Its q has no crystal-axis
    choice, so it is entered with ``Enter a vector (r.l.u.)``.
 
-A summary line describes the structure the choices give. Only a conical
-structure reads the cone angle, so a hidden, invalid cone angle never blocks
-another structure. A reference axis parallel to q, a zero wavevector or a
-non-positive moment is reported there and refused when the dialog is accepted.
-A new q, along an axis or typed, is stored like a typed vector in the add-component dialog, and the
-moments come from the same helix, cycloid, conical and spin-density-wave
-builders.
+A live summary beneath the form describes the geometry the choices give. Only a
+conical component reads the cone angle, so a hidden, invalid cone angle never
+blocks another type. A reference direction parallel to q, a zero modulated
+wavevector, an unresolved atom target or a non-positive modulated moment is
+reported there and refused when the dialog is accepted. When ``Edit…`` reopens
+a component whose stored direction matches a crystal axis (or its projection
+perpendicular to q for a rotating type), that axis choice is restored
+automatically; off-axis directions reopen under ``Custom vector (x, y, z)``.
 
 Add a multi-q texture
 ~~~~~~~~~~~~~~~~~~~~~

@@ -33,14 +33,13 @@ from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.magnetic_component_dialogs import (
     MagneticComponentDialog,
     MagneticComponentTable,
+    apply_q_basis_table_edit,
     component_kind_label,
     component_moment_label,
     component_q_label,
     configure_editable_q_basis_table,
     create_q_basis_table,
     inline_group,
-    parse_q_vector_text,
-    q_vector_text,
     selector_label,
 )
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
@@ -79,7 +78,6 @@ from mufinder.science.magnetic_structure import (
     move_magnetic_components,
     q_basis_placeholder,
     set_magnetic_components_enabled,
-    set_q_basis_vector,
     snap_model_wavevectors,
     tiled_supercell_structure,
 )
@@ -446,18 +444,11 @@ class MagneticStructureBuilderPanel(QWidget):
     def _on_q_basis_item_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() != self._Q_BASIS_VECTOR_COLUMN:
             return
-        index = item.row()
-        changed = False
-        try:
-            q_rlu = parse_q_vector_text(item.text())
-            if not np.allclose(q_rlu, self._model.q_basis_rlu[index], atol=1e-12, rtol=0.0):
-                self._model = set_q_basis_vector(self._model, index, q_rlu)
-                changed = True
-        except (MagneticStructureError, ValueError) as exc:
-            QMessageBox.warning(self, "Invalid propagation vector", str(exc))
+        self._model, changed, _valid = apply_q_basis_table_edit(
+            self._q_basis_table, item, self._model, self
+        )
         # Update in place: rebuilding the table from inside its own itemChanged signal is unsafe.
         self._updating = True
-        item.setText(q_vector_text(self._model.q_basis_rlu[index]))
         for row, component in enumerate(self._model.components):
             q_item = self._component_table.item(row, 4)
             if q_item is not None:

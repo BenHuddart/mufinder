@@ -2391,8 +2391,8 @@ Calculation Settings dialog. ``mufinder.app`` is not in the API reference, no
 project data depends on where a class is defined, and only MuFinder's own code,
 tests and documentation scripts imported them from there.
 
-- ``MagneticComponentDialog``, ``AtomPhaseDialog``, ``MagneticPresetDialog``
-  and ``MagneticComponentTable``: ``mufinder.app.magnetic_component_dialogs``.
+- ``MagneticComponentDialog``, ``AtomPhaseDialog`` and
+  ``MagneticComponentTable``: ``mufinder.app.magnetic_component_dialogs``.
 - ``MagneticTextureDialog``, ``MagneticTexturePreview`` and
   ``CornerHelpGroupBox``: ``mufinder.app.magnetic_texture_dialog``.
 - ``MagneticStructureBuilderDialog``:
