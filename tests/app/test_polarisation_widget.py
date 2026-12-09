@@ -204,13 +204,13 @@ def test_page_lists_each_stored_field_result_and_checks_the_first(page) -> None:
     table = _table(page, "Field Results")
 
     assert table.rowCount() == 3
+    assert table.columnCount() == 3
     labels = [table.item(row, _column(table, "Field result")).text() for row in range(3)]
     assert labels == [
         "Magnetic Fields · 1 field at site 1",
         "In field · 1 field at site 1",
         "UEP site · 1 field at uep 1 (unrelaxed estimate)",
     ]
-    assert table.item(1, _column(table, "Applied field (T)")).text() == "0, 0, 0.05"
     assert _checked_owners(page) == [MAGNETIC_FIELD_PAGE_OWNER]
     assert not _button(page, "Go to Magnetic Fields →").isVisibleTo(page)
 
@@ -231,71 +231,96 @@ def test_page_without_field_results_points_to_magnetic_fields(qapp, tmp_path) ->
     page.close()
 
 
-def test_geometry_and_sample_enable_the_controls_they_use(page) -> None:
-    assert _vector(page, "Initial Polarisation").isEnabled()
-    assert not _vector(page, "Detector").isEnabled()
-    _check(page, "Along the spin").setChecked(False)
-    assert _vector(page, "Detector").isEnabled()
-
-    _choose(page, "Geometry", "longitudinal")
-    assert not _vector(page, "Initial Polarisation").isEnabled()
-    assert not _vector(page, "Detector").isEnabled()
-
+def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) -> None:
+    # Default is ZF polycrystal, dynamics = None.
+    assert page.settings().polycrystalline is True
+    assert not _rate(page, "Applied field (mT)").isEnabled()
+    assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
+    assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
     assert not find_control(page, "Sphere points", QSpinBox).isEnabled()
-    _choose(page, "Sample", True)
-    assert find_control(page, "Sphere points", QSpinBox).isEnabled()
-
-    _check(page, "From nuclear widths").setChecked(True)
+    assert not _rate(page, "λz").isEnabled()
     assert not _rate(page, "σ").isEnabled()
+    assert not _rate(page, "Collision Rate ν").isEnabled()
+    assert not _combo(page, "Dynamics Method").isEnabled()
+
+    # Longitudinal polycrystal enables applied field and sphere points.
+    _choose(page, "Geometry", "longitudinal")
+    assert _rate(page, "Applied field (mT)").isEnabled()
+    assert find_control(page, "Sphere points", QSpinBox).isEnabled()
+    assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
+    assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
+
+    # Single crystal enables along beam; TF also enables along spin.
+    _choose(page, "Sample", False)
+    assert not find_control(page, "Sphere points", QSpinBox).isEnabled()
+    assert _vector(page, "Crystal [uvw] along beam").isEnabled()
+    assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
+
+    _choose(page, "Geometry", "transverse")
+    assert _vector(page, "Crystal [uvw] along beam").isEnabled()
+    assert _vector(page, "Crystal [uvw] along spin").isEnabled()
+
+    # Phenomenological enables lambda_z and sigma; Strong collision enables nu & method.
+    _choose(page, "Dynamics", "phenomenological")
+    assert _rate(page, "λz").isEnabled()
+    assert _rate(page, "σ").isEnabled()
+    assert not _rate(page, "Collision Rate ν").isEnabled()
+
+    _choose(page, "Geometry", "zero_field")
+    _choose(page, "Sample", True)
+    _choose(page, "Dynamics", "strong_collision")
+    assert not _rate(page, "λz").isEnabled()
+    assert not _rate(page, "σ").isEnabled()
+    assert _rate(page, "Collision Rate ν").isEnabled()
     assert not _combo(page, "Dynamics Method").isEnabled()
     _rate(page, "Collision Rate ν").setValue(1.0)
     assert _combo(page, "Dynamics Method").isEnabled()
 
 
 @pytest.mark.parametrize(
-    ("geometry", "polycrystal", "detector", "allowed"),
+    ("geometry", "polycrystal", "allowed"),
     [
-        ("zero_field", True, None, True),
-        ("longitudinal", True, None, True),
-        ("zero_field", False, None, False),
-        ("zero_field", True, (1.0, 0.0, 0.0), False),
-        ("zero_field", True, (0.0, 0.0, 2.0), True),
-        ("transverse", True, None, False),
+        ("zero_field", True, True),
+        ("longitudinal", True, True),
+        ("zero_field", False, False),
+        ("longitudinal", False, False),
+        ("transverse", True, False),
+        ("transverse", False, False),
     ],
 )
 def test_dynamics_are_offered_only_where_symmetry_allows_them(
-    page, geometry: str, polycrystal: bool, detector, allowed: bool
+    page, geometry: str, polycrystal: bool, allowed: bool
 ) -> None:
+    _choose(page, "Geometry", "zero_field")
+    _choose(page, "Sample", True)
+    _choose(page, "Dynamics", "strong_collision")
     _rate(page, "Collision Rate ν").setValue(2.0)
+
     _choose(page, "Geometry", geometry)
     _choose(page, "Sample", polycrystal)
-    if detector is not None:
-        _check(page, "Along the spin").setChecked(False)
-        _vector(page, "Detector").set_value(detector)
 
     assert _rate(page, "Collision Rate ν").isEnabled() is allowed
     assert _combo(page, "Dynamics Method").isEnabled() is allowed
     assert page.settings().collision_rate_per_us == (2.0 if allowed else 0.0)
+    assert page.settings().dynamics_model == ("strong_collision" if allowed else "none")
     if not allowed:
         assert "polycrystal" in _rate(page, "Collision Rate ν").toolTip()
 
 
-def test_an_applied_field_can_be_added_only_to_zero_field_results(page) -> None:
-    assert _vector(page, "Add Applied Field (T)").isEnabled()
-    assert "can be added" in find_control(page, "Applied field", QLabel).text()
+def test_applied_field_summary_describes_geometry_and_legacy_field_sources(page) -> None:
+    assert "Not used in zero field" in find_control(page, "Applied field summary", QLabel).text()
+
+    _choose(page, "Geometry", "longitudinal")
+    assert "Along the beam" in find_control(page, "Applied field summary", QLabel).text()
 
     _set_checked(page, {"ws-lf"})
-    assert not _vector(page, "Add Applied Field (T)").isEnabled()
-    assert (
-        find_control(page, "Applied field", QLabel).text()
-        == "From the field results: (0, 0, 0.05) T."
-    )
-    assert page.settings().added_applied_field_T is None
+    assert "50 mT" in find_control(page, "Applied field summary", QLabel).text()
+    assert page.settings().applied_field_mT == 0.0
 
     _set_checked(page, {MAGNETIC_FIELD_PAGE_OWNER, "ws-lf"})
-    assert "different applied fields" in find_control(page, "Applied field", QLabel).text()
+    assert "override legacy" in find_control(page, "Applied field summary", QLabel).text()
     _set_checked(page, set())
-    assert find_control(page, "Applied field", QLabel).text() == "Select field results."
+    assert find_control(page, "Applied field summary", QLabel).text() == "Select field results."
 
 
 def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
@@ -303,12 +328,14 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
     page.simulations_changed.connect(lambda: changed.append(True))
     _set_checked(page, {MAGNETIC_FIELD_PAGE_OWNER, "ws-uep"})
     _edit(page, "Name").setText("ZF pair")
+    _choose(page, "Dynamics", "phenomenological")
     _rate(page, "λz").setValue(0.1)
 
     _button(page, "Add simulation").click()
 
     (record,) = polarisation_simulations(document)
     assert record.title == "ZF pair"
+    assert record.settings.dynamics_model == "phenomenological"
     assert record.settings.lambda_z_per_us == pytest.approx(0.1)
     assert [source.owner for source in record.sources] == [MAGNETIC_FIELD_PAGE_OWNER, "ws-uep"]
     assert changed == [True]
@@ -316,7 +343,7 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
     assert [table.item(0, column).text() for column in range(5)] == [
         "ZF pair",
         "Zero field",
-        "Single crystal",
+        "Polycrystal",
         "Magnetic Fields, UEP site",
         "Current, estimate",
     ]
@@ -340,7 +367,7 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
 
 def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> None:
     _choose(page, "Geometry", "longitudinal")
-    _vector(page, "Add Applied Field (T)").set_value((0.0, 0.0, 0.0))
+    _rate(page, "Applied field (mT)").setValue(0.0)
 
     _button(page, "Add simulation").click()
 
@@ -350,7 +377,8 @@ def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> N
 
 
 def test_invalid_settings_are_reported_before_running(page, document) -> None:
-    _vector(page, "Initial Polarisation").set_value((0.0, 0.0, 0.0))
+    _choose(page, "Sample", False)
+    _vector(page, "Crystal [uvw] along beam").set_value((0.0, 0.0, 0.0))
 
     _button(page, "Add simulation").click()
 
@@ -380,6 +408,7 @@ def test_recalculate_replaces_the_selected_simulation(page, document) -> None:
     _button(page, "Add simulation").click()
     simulation_id = page.selected_simulation_id()
 
+    _choose(page, "Dynamics", "strong_collision")
     _rate(page, "Collision Rate ν").setValue(2.0)
     _button(page, "Recalculate").click()
 
@@ -388,6 +417,7 @@ def test_recalculate_replaces_the_selected_simulation(page, document) -> None:
     assert record.simulation.dynamic is not None
     assert record.simulation.dynamic.collision_rate_per_us == pytest.approx(2.0)
     assert _figure(page).axes[0].lines[-1].get_label() == "dynamic, ν = 2 μs⁻¹"
+    assert _note(page, "The sites' fields are not isotropic")
 
 
 def test_recalculated_fields_mark_a_simulation_stale(page, document) -> None:
@@ -584,6 +614,7 @@ def test_export_writes_the_traces_and_spectrum(page, document, tmp_path, monkeyp
     }
     _set_checked(page, {MAGNETIC_FIELD_PAGE_OWNER, "ws-uep"})
     _choose(page, "Sample", True)
+    _choose(page, "Dynamics", "strong_collision")
     _rate(page, "Collision Rate ν").setValue(0.5)
     _edit(page, "Name").setText("ZF pair")
     _button(page, "Add simulation").click()
@@ -686,16 +717,18 @@ def test_an_unsaved_form_keeps_the_first_field_result_ticked(page) -> None:
     assert _checked_owners(page) == [MAGNETIC_FIELD_PAGE_OWNER]
 
 
-def test_greyed_out_directions_do_not_block_a_field_geometry(page, document) -> None:
+def test_greyed_out_directions_do_not_block_a_polycrystal_or_lf_simulation(page, document) -> None:
     _set_checked(page, {"ws-lf"})
-    _vector(page, "Initial Polarisation").set_value((0.0, 0.0, 0.0))
+    _choose(page, "Sample", False)
+    _vector(page, "Crystal [uvw] along beam").set_value((0.0, 0.0, 0.0))
+    _choose(page, "Sample", True)
     _choose(page, "Geometry", "longitudinal")
 
     _button(page, "Add simulation").click()
 
     assert len(polarisation_simulations(document)) == 1
-    _choose(page, "Geometry", "zero_field")
-    with pytest.raises(PolarisationError, match="polarisation_direction"):
+    _choose(page, "Sample", False)
+    with pytest.raises(PolarisationError, match="crystal_along_beam_uvw"):
         page.settings()
 
 
@@ -800,6 +833,7 @@ def test_a_changed_record_or_theme_is_decoded_and_drawn_again(page, document, mo
     decoded = _count_decodes(monkeypatch)
     drawn = _count_draws(page, monkeypatch)
 
+    _choose(page, "Dynamics", "strong_collision")
     _rate(page, "Collision Rate ν").setValue(2.0)
     _button(page, "Recalculate").click()
 
@@ -835,29 +869,45 @@ def test_cancel_leaves_the_project_alone_while_the_worker_runs(page, document, m
     assert document.results == {} and document.structures == {}
 
 
-def test_a_greyed_out_collision_rate_is_kept_in_the_saved_form(page, document) -> None:
+def test_switching_away_from_strong_collision_clears_model_and_keeps_legacy_form_loadable(
+    page, document
+) -> None:
     _choose(page, "Sample", True)
+    _choose(page, "Dynamics", "strong_collision")
     _rate(page, "Collision Rate ν").setValue(2.0)
     _choose(page, "Sample", False)
+    assert page.settings().dynamics_model == "none"
     assert page.settings().collision_rate_per_us == 0.0
 
-    state = page.collect_state()
-
-    assert state["settings"]["collision_rate_per_us"] == 2.0
+    # Restoring a legacy form with non-default spin and detector maps cleanly and notes the change.
     restored = PolarisationWidget()
     restored.set_document(document)
-    restored.set_form_state(state)
-    assert _rate(restored, "Collision Rate ν").value() == 2.0
+    restored.set_form_state(
+        {
+            "settings": {
+                "geometry": "zero_field",
+                "polycrystalline": False,
+                "polarisation_direction": [1.0, 1.0, 1.0],
+                "detector_direction": [1.0, 0.0, 0.0],
+                "collision_rate_per_us": 2.0,
+            }
+        }
+    )
+    assert restored.settings().crystal_along_beam_uvw == (1.0, 1.0, 1.0)
+    assert restored.settings().dynamics_model == "none"
     assert restored.settings().collision_rate_per_us == 0.0
-    _choose(restored, "Sample", True)
-    assert restored.settings().collision_rate_per_us == 2.0
+    assert _note(restored, "Loaded legacy settings:")
     restored.close()
 
 
 def test_each_vector_component_is_named_after_its_row(page) -> None:
-    names = [edit.accessibleName() for edit in _vector(page, "Initial Polarisation").edits]
+    names = [edit.accessibleName() for edit in _vector(page, "Crystal [uvw] along beam").edits]
 
-    assert names == ["Initial Polarisation x", "Initial Polarisation y", "Initial Polarisation z"]
+    assert names == [
+        "Crystal [uvw] along beam x",
+        "Crystal [uvw] along beam y",
+        "Crystal [uvw] along beam z",
+    ]
 
 
 def test_settings_scroll_area_is_not_a_tab_stop(page) -> None:
@@ -890,7 +940,7 @@ def test_tab_after_a_click_on_a_field_result_goes_to_its_weight(page, target) ->
     QApplication.processEvents()
     assert (use.checkState() != before) == (target == "use box")
 
-    assert press_key(Qt.Key.Key_Tab) is table.cellWidget(0, 3)
+    assert press_key(Qt.Key.Key_Tab) is table.cellWidget(0, 2)
 
 
 def test_polarisation_plot_follows_theme_switches_empty_and_plotted(

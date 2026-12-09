@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +12,7 @@ from matplotlib.lines import Line2D
 from matplotlib.text import Text
 import numpy as np
 from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QDoubleValidator
+from PySide6.QtGui import QDoubleValidator, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -60,7 +59,6 @@ from mufinder.app.theme import (
 from mufinder.app.workflow_table_utils import (
     bind_delete_shortcuts,
     create_workflow_table,
-    format_vector_components,
     name_row_control,
 )
 from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
@@ -109,8 +107,13 @@ GEOMETRY_OPTIONS: tuple[tuple[str, str], ...] = (
     ("transverse", "Transverse field"),
 )
 SAMPLE_OPTIONS: tuple[tuple[bool, str], ...] = (
-    (False, "Single crystal"),
     (True, "Polycrystal"),
+    (False, "Single crystal"),
+)
+DYNAMICS_MODEL_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("none", "None (static)"),
+    ("phenomenological", "Phenomenological rates"),
+    ("strong_collision", "Strong collision"),
 )
 DYNAMICS_OPTIONS: tuple[tuple[str, str], ...] = (
     ("exact", "Exact recursion"),
@@ -119,7 +122,7 @@ DYNAMICS_OPTIONS: tuple[tuple[str, str], ...] = (
 # Above this many sites the per-site traces are drawn without a legend entry each.
 _MAX_LEGEND_SITES = 8
 # Sources-table columns.
-_USE_COLUMN, _SOURCE_COLUMN, _APPLIED_COLUMN, _WEIGHT_COLUMN = range(4)
+_USE_COLUMN, _SOURCE_COLUMN, _WEIGHT_COLUMN = range(3)
 _OWNER_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 # The source and simulation tables stop growing at about five rows, then scroll.
 _TABLE_MAX_HEIGHT = 150
@@ -164,8 +167,8 @@ class PolarisationWidget(QWidget):
         style_section_subtitle(subtitle)
 
         self._sources_table = create_workflow_table(
-            ("Use", "Field result", "Applied field (T)", "Weight"),
-            resize_to_contents_columns=(_USE_COLUMN, _APPLIED_COLUMN, _WEIGHT_COLUMN),
+            ("Use", "Field result", "Weight"),
+            resize_to_contents_columns=(_USE_COLUMN, _WEIGHT_COLUMN),
             stretch_last_section=False,
             accessible_name="Field Results",
             parent=self,
@@ -318,11 +321,7 @@ class PolarisationWidget(QWidget):
         """The form: settings text, the checked sources and weights, the selection."""
 
         try:
-            # The form keeps the rate in the box even where the geometry runs static,
-            # so returning to a geometry with dynamics brings it back.
-            self._last_valid_settings = replace(
-                self.settings(), collision_rate_per_us=float(self._collision_rate.value())
-            )
+            self._last_valid_settings = self.settings()
         except (ValueError, PolarisationError):
             pass
         return {
@@ -337,14 +336,16 @@ class PolarisationWidget(QWidget):
 
         state = state if isinstance(state, Mapping) else {}
         self._restoring = True
+        load_warnings: tuple[str, ...] = ()
         try:
             raw_settings = state.get("settings")
             try:
-                settings = (
-                    PolarisationSettings.from_json(raw_settings)
-                    if isinstance(raw_settings, Mapping)
-                    else PolarisationSettings()
-                )
+                if isinstance(raw_settings, Mapping):
+                    settings, load_warnings = PolarisationSettings.from_json_with_warnings(
+                        raw_settings
+                    )
+                else:
+                    settings = PolarisationSettings()
             except PolarisationError:
                 settings = PolarisationSettings()
             self._show_settings(settings)
@@ -372,36 +373,51 @@ class PolarisationWidget(QWidget):
         finally:
             self._restoring = False
         self._show_selected_simulation()
+        if load_warnings:
+            self._status.setText(" ".join(load_warnings))
 
     def settings(self) -> PolarisationSettings:
         """The settings in the form; raises ``ValueError`` or ``PolarisationError`` when invalid."""
 
-        zero_field = self._geometry.currentData() == "zero_field"
-        spin = self._direction("initial polarisation", self._spin, strict=zero_field)
-        detector = None
-        if not self._detector_along_spin.isChecked():
-            detector = self._direction("detector direction", self._detector, strict=zero_field)
-        added = None
-        if self._added_field.isEnabled():
-            added = self._added_field.value("added applied field")
+        geometry = self._geometry.currentData()
+        polycrystalline = bool(self._sample.currentData())
+        applied_mT = 0.0 if geometry == "zero_field" else float(self._applied_field.value())
+        along_beam = self._direction(
+            "crystal direction along beam",
+            self._along_beam,
+            strict=not polycrystalline,
+            default=(0.0, 0.0, 1.0),
+        )
+        along_spin = self._direction(
+            "crystal direction along spin",
+            self._along_spin,
+            strict=(not polycrystalline and geometry == "transverse"),
+            default=(1.0, 0.0, 0.0),
+        )
+        dynamics_model = self._dynamics_model.currentData()
+        if dynamics_model == "strong_collision" and not dynamics_supported(
+            geometry, polycrystalline
+        ):
+            dynamics_model = "none"
+        lambda_z = float(self._lambda_z.value()) if dynamics_model == "phenomenological" else 0.0
+        sigma = float(self._sigma.value()) if dynamics_model == "phenomenological" else 0.0
+        collision_rate = (
+            float(self._collision_rate.value()) if dynamics_model == "strong_collision" else 0.0
+        )
         return PolarisationSettings(
-            geometry=self._geometry.currentData(),
-            polarisation_direction=spin,
-            detector_direction=detector,
-            crystal_along_z_uvw=self._along_z.value("crystal direction along z"),
-            crystal_along_x_uvw=self._along_x.value("crystal direction along x"),
-            added_applied_field_T=added,
-            polycrystalline=bool(self._sample.currentData()),
+            geometry=geometry,
+            applied_field_mT=applied_mT,
+            polycrystalline=polycrystalline,
+            crystal_along_beam_uvw=along_beam,
+            crystal_along_spin_uvw=along_spin,
+            include_nuclear_fields=self._include_nuclear_fields.isChecked(),
+            dynamics_model=dynamics_model,
+            lambda_z_per_us=lambda_z,
+            sigma_per_us=sigma,
+            collision_rate_per_us=collision_rate,
             sphere_points=int(self._sphere_points.value()),
-            lambda_z_per_us=float(self._lambda_z.value()),
-            sigma_per_us=float(self._sigma.value()),
-            sigma_from_nuclear_widths=self._sigma_from_widths.isChecked(),
             end_time_us=float(self._end_time.value()),
             time_points=int(self._time_points.value()),
-            # Dynamics apply only where the geometry allows them (see _dynamics_allowed).
-            collision_rate_per_us=float(self._collision_rate.value())
-            if self._dynamics_allowed(spin, detector)
-            else 0.0,
             dynamics_method=self._dynamics_method.currentData(),
             subtract_baseline=self._subtract_baseline.isChecked(),
             apodisation_sigma_us=_optional_positive(self._apodisation_sigma, "apodisation σ"),
@@ -410,17 +426,23 @@ class PolarisationWidget(QWidget):
         )
 
     @staticmethod
-    def _direction(name: str, box: VectorInput, *, strict: bool) -> tuple[float, float, float]:
-        """The direction in ``box``; when the geometry ignores it, a bad one reads as z."""
+    def _direction(
+        name: str,
+        box: VectorInput,
+        *,
+        strict: bool,
+        default: tuple[float, float, float] = (0.0, 0.0, 1.0),
+    ) -> tuple[float, float, float]:
+        """The direction in ``box``; when the geometry ignores it, a bad one takes ``default``."""
 
         try:
             value = box.value(name)
         except ValueError:
             if strict:
                 raise
-            return (0.0, 0.0, 1.0)
+            return default
         if not strict and not any(value):
-            return (0.0, 0.0, 1.0)
+            return default
         return value
 
     # --- Layout -------------------------------------------------------------------
@@ -434,41 +456,20 @@ class PolarisationWidget(QWidget):
         for key, label in GEOMETRY_OPTIONS:
             self._geometry.addItem(label, key)
         self._geometry.setToolTip(
-            "Zero field: choose the spin and detector directions. Longitudinal and transverse: "
-            "the spin lies along or across the applied field."
+            "Zero field: spin along the beam (lab z). Longitudinal: applied field and spin "
+            "along the beam. Transverse: applied field along the beam, spin along lab x."
         )
-        self._spin = VectorInput(
-            (0.0, 0.0, 1.0),
-            name="Initial Polarisation",
-            tooltip="Initial muon spin, lab frame",
-            parent=self,
-        )
-        self._detector_along_spin = QCheckBox("Along the spin", self)
-        self._detector_along_spin.setChecked(True)
-        self._detector = VectorInput(
-            (0.0, 0.0, 1.0), name="Detector", tooltip="Detector axis, lab frame", parent=self
-        )
-        self._along_z = VectorInput(
-            (0.0, 0.0, 1.0),
-            name="Crystal [uvw] Along z",
-            tooltip="Lattice direction [uvw] along lab z",
-            parent=self,
-        )
-        self._along_x = VectorInput(
-            (1.0, 0.0, 0.0),
-            name="Crystal [uvw] Along x",
-            tooltip="Lattice direction [uvw] along lab x",
-            parent=self,
-        )
+        self._applied_field = QDoubleSpinBox(self)
+        self._applied_field.setRange(0.0, 100_000.0)
+        self._applied_field.setDecimals(3)
+        self._applied_field.setSuffix(" mT")
+        self._applied_field.setMaximumWidth(140)
+        self._applied_field.setAccessibleName("Applied field (mT)")
+        self._applied_field.setToolTip("Applied magnetic field along the beam (lab z) in mT.")
         self._applied_summary = QLabel("", self)
+        self._applied_summary.setAccessibleName("Applied field summary")
         self._applied_summary.setWordWrap(True)
         style_hint_text(self._applied_summary)
-        self._added_field = VectorInput(
-            (0.0, 0.0, 0.0),
-            name="Add Applied Field (T)",
-            tooltip="Applied field added to zero-field results, T, crystal frame",
-            parent=self,
-        )
 
         self._sample = QComboBox(self)
         self._sample.setAccessibleName("Sample")
@@ -480,17 +481,37 @@ class PolarisationWidget(QWidget):
         self._sphere_points.setToolTip(
             "Orientations of the applied field in a polycrystal; the zero-field average is exact."
         )
+        self._along_beam = VectorInput(
+            (0.0, 0.0, 1.0),
+            name="Crystal [uvw] along beam",
+            tooltip="Lattice direction [uvw] along the beam (lab z)",
+            parent=self,
+        )
+        self._along_spin = VectorInput(
+            (1.0, 0.0, 0.0),
+            name="Crystal [uvw] along spin",
+            tooltip="Lattice direction [uvw] along the transverse-field spin (lab x)",
+            parent=self,
+        )
+
+        self._include_nuclear_fields = QCheckBox("Include nuclear dipolar fields", self)
+        self._include_nuclear_fields.setToolTip(
+            "Sum the nuclear dipolar widths of the host at each muon position."
+        )
+        self._dynamics_model = QComboBox(self)
+        self._dynamics_model.setAccessibleName("Dynamics")
+        for key, label in DYNAMICS_MODEL_OPTIONS:
+            self._dynamics_model.addItem(label, key)
+        self._dynamics_model.setToolTip(
+            "Choose at most one relaxation model: static, phenomenological rates, or "
+            "strong-collision fluctuations to a random field direction."
+        )
 
         self._lambda_z = _rate_input("Longitudinal relaxation rate λ_z", self)
         # The form label is rich text (λ<sub>z</sub>), which a buddy would read out as markup.
         self._lambda_z.setAccessibleName("λz")
         self._sigma = _rate_input("Gaussian width σ of the oscillating part", self)
         self._sigma.setAccessibleName("σ")
-        self._sigma_from_widths = QCheckBox("From nuclear widths", self)
-        self._sigma_from_widths.setToolTip(
-            "Sum the nuclear dipolar widths of the host at each muon position and damp each "
-            "field with the transverse width along it."
-        )
 
         self._end_time = QDoubleSpinBox(self)
         self._end_time.setRange(0.001, 1_000.0)
@@ -502,7 +523,10 @@ class PolarisationWidget(QWidget):
         self._time_points.setRange(2, MAX_TIME_POINTS)
         self._time_points.setMaximumWidth(100)
 
-        self._collision_rate = _rate_input("Strong-collision rate ν; 0 is static", self)
+        self._collision_rate = _rate_input(
+            "Strong-collision fluctuation rate ν (redraws to a random field direction); 0 is static",
+            self,
+        )
         self._collision_rate.setAccessibleName("Collision Rate ν")
         self._dynamics_method = QComboBox(self)
         self._dynamics_method.setAccessibleName("Dynamics Method")
@@ -519,11 +543,12 @@ class PolarisationWidget(QWidget):
         self._padding.setPrefix("× ")
         self._padding.setMaximumWidth(90)
 
-        for combo in (self._geometry, self._sample, self._dynamics_method):
+        for combo in (self._geometry, self._sample, self._dynamics_model, self._dynamics_method):
             combo.currentIndexChanged.connect(self._on_setting_changed)
-        for check in (self._detector_along_spin, self._sigma_from_widths, self._subtract_baseline):
+        for check in (self._include_nuclear_fields, self._subtract_baseline):
             check.toggled.connect(self._on_setting_changed)
         for spin in (
+            self._applied_field,
             self._sphere_points,
             self._lambda_z,
             self._sigma,
@@ -537,11 +562,8 @@ class PolarisationWidget(QWidget):
             self._title_edit,
             self._apodisation_sigma,
             self._apodisation_lambda,
-            self._spin,
-            self._detector,
-            self._along_z,
-            self._along_x,
-            self._added_field,
+            self._along_beam,
+            self._along_spin,
         ):
             edit.textChanged.connect(self._on_setting_changed)
 
@@ -558,18 +580,13 @@ class PolarisationWidget(QWidget):
         form = QFormLayout(settings_group)
         form.addRow("Name", self._title_edit)
         form.addRow("Geometry", self._geometry)
-        form.addRow("Initial polarisation", self._spin)
-        detector_row = QWidget(settings_group)
-        style_inline_group(detector_row)
-        detector_layout = QHBoxLayout(detector_row)
-        detector_layout.setContentsMargins(0, 0, 0, 0)
-        detector_layout.addWidget(self._detector_along_spin)
-        detector_layout.addWidget(self._detector, 1)
-        form.addRow("Detector", detector_row)
-        form.addRow("Crystal [uvw] along z", self._along_z)
-        form.addRow("Crystal [uvw] along x", self._along_x)
-        form.addRow("Applied field", self._applied_summary)
-        form.addRow("Add applied field (T)", self._added_field)
+        applied_row = QWidget(settings_group)
+        style_inline_group(applied_row)
+        applied_layout = QHBoxLayout(applied_row)
+        applied_layout.setContentsMargins(0, 0, 0, 0)
+        applied_layout.addWidget(self._applied_field)
+        applied_layout.addWidget(self._applied_summary, 1)
+        form.addRow("Applied field", applied_row)
         sample_row = QWidget(settings_group)
         style_inline_group(sample_row)
         sample_layout = QHBoxLayout(sample_row)
@@ -581,15 +598,20 @@ class PolarisationWidget(QWidget):
         sample_layout.addWidget(self._sphere_points)
         sample_layout.addStretch(1)
         form.addRow("Sample", sample_row)
+        form.addRow("Crystal [uvw] along beam", self._along_beam)
+        form.addRow("Crystal [uvw] along spin", self._along_spin)
+        form.addRow("Nuclear fields", self._include_nuclear_fields)
+        form.addRow("Dynamics", self._dynamics_model)
         form.addRow("λ<sub>z</sub>", self._lambda_z)
-        sigma_row = QWidget(settings_group)
-        style_inline_group(sigma_row)
-        sigma_layout = QHBoxLayout(sigma_row)
-        sigma_layout.setContentsMargins(0, 0, 0, 0)
-        sigma_layout.addWidget(self._sigma)
-        sigma_layout.addWidget(self._sigma_from_widths)
-        sigma_layout.addStretch(1)
-        form.addRow("σ", sigma_row)
+        form.addRow("σ", self._sigma)
+        dynamics_row = QWidget(settings_group)
+        style_inline_group(dynamics_row)
+        dynamics_layout = QHBoxLayout(dynamics_row)
+        dynamics_layout.setContentsMargins(0, 0, 0, 0)
+        dynamics_layout.addWidget(self._collision_rate)
+        dynamics_layout.addWidget(self._dynamics_method)
+        dynamics_layout.addStretch(1)
+        form.addRow("Collision rate ν", dynamics_row)
         time_row = QWidget(settings_group)
         style_inline_group(time_row)
         time_layout = QHBoxLayout(time_row)
@@ -601,14 +623,6 @@ class PolarisationWidget(QWidget):
         time_layout.addWidget(self._time_points)
         time_layout.addStretch(1)
         form.addRow("End time", time_row)
-        dynamics_row = QWidget(settings_group)
-        style_inline_group(dynamics_row)
-        dynamics_layout = QHBoxLayout(dynamics_row)
-        dynamics_layout.setContentsMargins(0, 0, 0, 0)
-        dynamics_layout.addWidget(self._collision_rate)
-        dynamics_layout.addWidget(self._dynamics_method)
-        dynamics_layout.addStretch(1)
-        form.addRow("Collision rate ν", dynamics_row)
         form.addRow("Spectrum", self._subtract_baseline)
         apodisation_row = QWidget(settings_group)
         style_inline_group(apodisation_row)
@@ -716,13 +730,6 @@ class PolarisationWidget(QWidget):
                 label.setFlags(Qt.ItemFlag.ItemIsEnabled)
                 label.setToolTip(", ".join(source.site_labels))
                 table.setItem(row, _SOURCE_COLUMN, label)
-                applied = QTableWidgetItem(
-                    "differs between sites"
-                    if source.applied_T is None
-                    else ", ".join(format_vector_components(np.asarray(source.applied_T)))
-                )
-                applied.setFlags(Qt.ItemFlag.ItemIsEnabled)
-                table.setItem(row, _APPLIED_COLUMN, applied)
                 weight = QDoubleSpinBox(table)
                 weight.setRange(0.0, 1_000.0)
                 weight.setDecimals(2)
@@ -766,25 +773,33 @@ class PolarisationWidget(QWidget):
             self._on_setting_changed()
 
     def _sync_applied_field(self) -> None:
-        """Offer an added field only when every checked result is a zero-field one."""
+        """Describe the beam-axis applied field and any legacy field carried by checked sources."""
 
         by_owner = {source.owner: source for source in self._sources}
         checked = [by_owner[source.owner] for source in self._checked_sources()]
-        applied = {source.applied_T for source in checked}
+        zero_field = self._geometry.currentData() == "zero_field"
         if not checked:
-            text, can_add = "Select field results.", False
-        elif None in applied or len(applied) > 1:
-            text, can_add = "The selected field results carry different applied fields.", False
+            text = "Select field results."
+        elif zero_field:
+            text = "Not used in zero field."
         else:
-            vector = applied.pop()
-            assert vector is not None
-            if any(value != 0.0 for value in vector):
-                components = ", ".join(format_vector_components(np.asarray(vector)))
-                text, can_add = f"From the field results: ({components}) T.", False
+            mags = {
+                None
+                if source.applied_T is None
+                else round(
+                    float(np.linalg.norm(np.asarray(source.applied_T, dtype=float))) * 1e3, 6
+                )
+                for source in checked
+            }
+            if len(mags) == 1:
+                only = mags.pop()
+                if only is not None and only > 0.0:
+                    text = f"Along the beam (legacy results carry {only:g} mT if left at 0 mT)."
+                else:
+                    text = "Along the beam (lab z)."
             else:
-                text, can_add = "None in the field results; one can be added below.", True
+                text = "Along the beam (lab z); enter a value to override legacy fields."
         self._applied_summary.setText(text)
-        self._added_field.setEnabled(can_add)
 
     # --- Simulations --------------------------------------------------------------
 
@@ -974,10 +989,11 @@ class PolarisationWidget(QWidget):
     def _show_settings(self, settings: PolarisationSettings) -> None:
         widgets: list[QWidget] = [
             self._geometry,
+            self._applied_field,
             self._sample,
+            self._include_nuclear_fields,
+            self._dynamics_model,
             self._dynamics_method,
-            self._detector_along_spin,
-            self._sigma_from_widths,
             self._subtract_baseline,
             self._sphere_points,
             self._lambda_z,
@@ -990,17 +1006,17 @@ class PolarisationWidget(QWidget):
         previous = [widget.blockSignals(True) for widget in widgets]
         try:
             self._geometry.setCurrentIndex(self._geometry.findData(settings.geometry))
-            self._spin.set_value(settings.polarisation_direction)
-            self._detector_along_spin.setChecked(settings.detector_direction is None)
-            self._detector.set_value(settings.detector_direction or settings.polarisation_direction)
-            self._along_z.set_value(settings.crystal_along_z_uvw)
-            self._along_x.set_value(settings.crystal_along_x_uvw)
-            self._added_field.set_value(settings.added_applied_field_T or (0.0, 0.0, 0.0))
+            self._applied_field.setValue(settings.applied_field_mT)
             self._sample.setCurrentIndex(self._sample.findData(settings.polycrystalline))
+            self._along_beam.set_value(settings.crystal_along_beam_uvw)
+            self._along_spin.set_value(settings.crystal_along_spin_uvw)
             self._sphere_points.setValue(settings.sphere_points)
+            self._include_nuclear_fields.setChecked(settings.include_nuclear_fields)
+            self._dynamics_model.setCurrentIndex(
+                self._dynamics_model.findData(settings.dynamics_model)
+            )
             self._lambda_z.setValue(settings.lambda_z_per_us)
             self._sigma.setValue(settings.sigma_per_us)
-            self._sigma_from_widths.setChecked(settings.sigma_from_nuclear_widths)
             self._end_time.setValue(settings.end_time_us)
             self._time_points.setValue(settings.time_points)
             self._collision_rate.setValue(settings.collision_rate_per_us)
@@ -1021,51 +1037,48 @@ class PolarisationWidget(QWidget):
         self._emit_form_state()
 
     def _sync_controls(self) -> None:
-        zero_field = self._geometry.currentData() == "zero_field"
-        for widget in (self._spin, self._detector_along_spin):
-            widget.setEnabled(zero_field)
-        self._detector.setEnabled(zero_field and not self._detector_along_spin.isChecked())
-        self._sphere_points.setEnabled(bool(self._sample.currentData()))
-        self._sigma.setEnabled(not self._sigma_from_widths.isChecked())
-        dynamics = self._dynamics_allowed()
-        self._collision_rate.setEnabled(dynamics)
+        geometry = self._geometry.currentData()
+        zero_field = geometry == "zero_field"
+        polycrystalline = bool(self._sample.currentData())
+        self._applied_field.setEnabled(not zero_field)
+        self._sync_applied_field()
+        self._along_beam.setEnabled(not polycrystalline)
+        self._along_spin.setEnabled(not polycrystalline and geometry == "transverse")
+        self._sphere_points.setEnabled(polycrystalline and not zero_field)
+
+        strong_allowed = dynamics_supported(geometry, polycrystalline)
+        strong_index = self._dynamics_model.findData("strong_collision")
+        model = self._dynamics_model.model()
+        if isinstance(model, QStandardItemModel) and strong_index >= 0:
+            item = model.item(strong_index)
+            if item is not None:
+                item.setEnabled(strong_allowed)
+        if not strong_allowed and self._dynamics_model.currentData() == "strong_collision":
+            previous = self._dynamics_model.blockSignals(True)
+            try:
+                self._dynamics_model.setCurrentIndex(self._dynamics_model.findData("none"))
+            finally:
+                self._dynamics_model.blockSignals(previous)
+
+        active_model = self._dynamics_model.currentData()
+        phenom = active_model == "phenomenological"
+        strong = active_model == "strong_collision" and strong_allowed
+        self._lambda_z.setEnabled(phenom)
+        self._sigma.setEnabled(phenom)
+        self._collision_rate.setEnabled(strong)
         self._collision_rate.setToolTip(
-            "Strong-collision rate ν; 0 is static."
-            if dynamics
-            else "Dynamics need a polycrystal in zero field with the detector along the spin, "
-            "or a polycrystal in a longitudinal field."
+            "Strong-collision fluctuation rate ν (redraws to a random field direction); 0 is static."
+            if strong_allowed
+            else "Strong-collision dynamics need a polycrystal in zero field "
+            "or in a longitudinal field."
         )
-        self._dynamics_method.setEnabled(dynamics and self._collision_rate.value() > 0.0)
+        self._dynamics_method.setEnabled(strong and self._collision_rate.value() > 0.0)
         has_sources = bool(self._sources)
         selected = self.selected_simulation_id() is not None
         self._add_button.setEnabled(self._document is not None and has_sources)
         self._recalculate_button.setEnabled(self._document is not None and selected)
         self._remove_button.setEnabled(selected)
         self._export_button.setEnabled(selected)
-
-    def _dynamics_allowed(
-        self,
-        spin: tuple[float, float, float] | None = None,
-        detector: tuple[float, float, float] | None = None,
-    ) -> bool:
-        """Whether the form's geometry allows dynamics (:func:`dynamics_supported`).
-
-        Without ``spin`` the rule reads the form; a detector box that does not
-        parse counts as not along the spin.
-        """
-
-        if spin is None:
-            try:
-                spin = self._spin.value("initial polarisation")
-                if not self._detector_along_spin.isChecked():
-                    detector = self._detector.value("detector direction")
-            except ValueError:
-                return False
-            if not any(spin) or (detector is not None and not any(detector)):
-                return False
-        return dynamics_supported(
-            self._geometry.currentData(), bool(self._sample.currentData()), spin, detector
-        )
 
     def _emit_form_state(self) -> None:
         if not self._restoring:

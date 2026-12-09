@@ -8,6 +8,18 @@ calculation rows on ``Magnetic Fields``, each weighted, so a signal from
 several inequivalent muon sites is one simulation. Every simulation is kept
 in the project.
 
+From fields to a signal
+-----------------------
+
+``Magnetic Fields`` computes internal local fields only: magnetic structure,
+muon site, contact coupling and sample shape. ``Polarisation`` describes the
+experiment: geometry, applied field along the beam, sample type and crystal
+orientation, static nuclear dipolar fields, dynamics and the time window. The
+applied field is added directly to the internal fields under the rigid-moment
+assumption; a soft ferromagnet whose moments rotate with an applied field needs
+a field-dependent magnetic structure or measured magnetisation on ``Magnetic
+Fields``.
+
 Before you start
 ----------------
 
@@ -30,10 +42,10 @@ Simulate the polarisation
    completed rows when none are selected), or select ``Polarisation`` in the
    project navigator.
 2. **Choose the field results.** The ``Field Results`` table lists each stored
-   result with its applied field. Tick the ones to simulate together and give
-   each a weight, for example the relative occupation of two inequivalent sites.
-   A result's weight is shared equally among the equivalent sites it holds.
-3. **Set the geometry and sample** (see `Settings`_).
+   internal-field result. Tick the ones to simulate together and give each a
+   weight, for example the relative occupation of two inequivalent sites. A
+   result's weight is shared equally among the equivalent sites it holds.
+3. **Set the geometry, applied field and sample** (see `Settings`_).
 4. **Click** ``Add simulation``. The simulation is added to the ``Simulations``
    table and drawn: :math:`P(t)` of each site and their weighted average above,
    and the spectrum of the average below, with the frequency along the bottom
@@ -69,47 +81,49 @@ Settings
    * - Setting
      - Meaning
    * - ``Geometry``
-     - ``Zero field``: the initial polarisation and the detector are the
-       directions given, in the laboratory frame; the detector is along the
-       spin unless ``Along the spin`` is unticked. ``Longitudinal field``: spin
-       and detector along the applied field (:math:`P_z`). ``Transverse field``:
-       spin and detector across the applied field (:math:`P_x`). The zero-field
-       geometry needs field results without an applied field; the other two need
-       one.
-   * - ``Crystal [uvw] along z`` / ``along x``
-     - The orientation of a single crystal: the lattice direction along the
-       laboratory :math:`z` axis (the beam) and the one along :math:`x`, made
-       perpendicular to the first. The defaults, ``[001]`` and ``[100]``, keep
-       the crystal's Cartesian frame for a cell with ``a`` along :math:`x` and
-       ``c`` along :math:`z`.
-   * - ``Applied field`` / ``Add applied field (T)``
-     - Magnetic Fields calculates internal fields only, so an external applied
-       field in tesla, in the crystal frame, is added here for longitudinal- or
-       transverse-field simulations. Legacy saved field results that carry a
-       non-zero applied field use that field directly; results with different
-       applied fields cannot be simulated together.
+     - The experiment in the laboratory frame, where the beam and any applied
+       field lie along laboratory :math:`+z` and the detector always lies along
+       the initial muon spin. ``Zero field``: no applied field, spin along the
+       beam (:math:`+z`). ``Longitudinal field``: applied field and spin along
+       the beam (:math:`P_z`). ``Transverse field``: applied field along the
+       beam, spin along laboratory :math:`+x` (:math:`P_x`).
+   * - ``Applied field``
+     - Scalar applied field magnitude, in mT, along the beam (laboratory
+       :math:`+z`). Used in longitudinal- and transverse-field geometries only
+       and unavailable in zero field. Legacy field results that already store a
+       non-zero applied field use its magnitude along the beam when this field
+       is left at 0 mT, or take the explicit value entered here without
+       double-counting.
    * - ``Sample``
-     - ``Single crystal`` or ``Polycrystal``. In zero field the polycrystal
-       average is exact. In an applied field the field's direction in the
-       crystal runs over ``Sphere points`` orientations, and the rotation of
-       the instrument about the field is averaged exactly.
-   * - λ\ :sub:`z`
-     - A rate, in μs⁻¹, damping the non-oscillating part
-       :math:`e^{-\lambda_z t}`.
-   * - ``σ``
-     - A Gaussian width, in μs⁻¹, damping the oscillating part
-       :math:`e^{-\sigma^2 t^2/2}`. ``From nuclear widths`` instead sums the
-       nuclear dipolar widths of the host at each muon position (all elements,
-       natural abundance) and damps each field with the transverse-field width
-       along it.
+     - ``Polycrystal`` (default) or ``Single crystal``. In zero field the
+       polycrystal average is exact. In an applied field the field's direction
+       in the crystal runs over ``Sphere points`` orientations, and the
+       rotation of the instrument about the field is averaged exactly.
+   * - ``Crystal [uvw] along beam`` / ``along spin``
+     - Orientation of a single crystal relative to the laboratory frame:
+       ``[uvw] along beam`` places that lattice direction along laboratory
+       :math:`+z` (the beam and applied-field axis). In transverse-field
+       geometry, ``[uvw] along spin`` fixes the component perpendicular to the
+       beam along laboratory :math:`+x` (the initial spin axis). In zero- and
+       longitudinal-field geometries the experiment is axial about the beam, so
+       a perpendicular reference axis is chosen automatically. Both rows are
+       ignored for a polycrystal.
+   * - ``Nuclear fields``
+     - ``Include nuclear dipolar fields`` sums the nuclear dipolar widths of
+       the host at each muon position (all elements, natural abundance) and
+       includes the nuclear broadening independently of the dynamics choice.
+   * - ``Dynamics``
+     - One relaxation model: ``None (static)``, ``Phenomenological rates``
+       (longitudinal rate λ\ :sub:`z` damping the non-oscillating part
+       :math:`e^{-\lambda_z t}` and Gaussian width ``σ`` damping the
+       oscillating part :math:`e^{-\sigma^2 t^2/2}`, in μs⁻¹), or ``Strong
+       collision`` (fluctuation rate ``ν`` in μs⁻¹; see `Dynamics`_). Strong
+       collisions are offered only for a polycrystal in zero field or in a
+       longitudinal field. ``Exact recursion`` is the default method; ``FFT``
+       suits very long grids.
    * - ``End time`` / ``Points``
      - The time grid, from zero. A warning is shown when the largest field
        precesses faster than the grid resolves.
-   * - ``Collision rate ν``
-     - Strong-collision dynamics (see `Dynamics`_); 0 is static. Offered for a
-       polycrystal in zero field with the detector along the spin, and for a
-       polycrystal in a longitudinal field. ``Exact recursion`` is the default;
-       ``FFT`` suits very long grids.
    * - ``Spectrum``
      - ``Subtract baseline`` removes the mean of the last 10 % of the trace;
        ``Apodisation`` multiplies it by a Gaussian window of time σ and an
@@ -119,19 +133,27 @@ Settings
 Dynamics
 --------
 
-With a collision rate ν the whole local field is redrawn from the static field
-distribution at random times, on average ν times a microsecond, without memory
-of the field before. This strong-collision model describes a muon hopping
-between sites and fast fluctuations of the moments. A hop redraws from every
-site, so the dynamics act on the weighted average: the plot shows the static
-average dashed and the dynamic one solid.
+With a strong-collision rate ν, the whole local field is redrawn from the
+powder-averaged static field distribution at Poisson times, on average ν times
+a microsecond, with no memory of the field before. This models fluctuations to
+a random field direction across the full site-weighted distribution: the plot
+shows the static average dashed and the dynamic one solid.
 
-The model is applied to the measured trace alone, which is exact only where
-symmetry makes that trace the one component of the spin that survives a new
-field: a polycrystal in zero field, measured along the spin, and a polycrystal
-in a longitudinal field. ``Collision rate ν`` is greyed out in every other
-geometry, such as a single crystal or a transverse field, where the dynamics
-would need the whole spin evolution.
+The scalar strong-collision equation is exact only where symmetry leaves the
+measured component as the sole component that survives a redraw: a polycrystal
+in zero field or in a longitudinal field. ``Strong collision`` is disabled in
+every other geometry, such as a single crystal or a transverse field, where
+dynamics require evolving the full spin vector.
+
+Because every collision redraws from the powder-averaged distribution, each
+event also randomises the field direction. That matches site-to-site hopping
+within a grain only when the ticked sites' crystal-frame internal fields
+average isotropically (their second-moment tensor
+:math:`\sum_s w_s \langle B_i B_j \rangle_s` is proportional to the identity),
+for example across a full cubic symmetry orbit. When a grain's internal fields
+are anisotropic—such as collinear :math:`\pm B \parallel c` sites or a single
+helical propagation domain—a warning notes that strong collisions here also
+randomise the field direction.
 
 .. figure:: ../_generated/screenshots/mnsi_polarisation_dynamics.webp
    :alt: The Polarisation page with the MnSi zero-field polycrystal simulated

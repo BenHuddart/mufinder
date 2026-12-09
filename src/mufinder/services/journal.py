@@ -1260,20 +1260,39 @@ def _polarisation_simulated_entry(record: ProvenanceRecord) -> JournalEntry:
     end = _number(settings.get("end_time_us"))
     if end is not None:
         parts.append(f"End time {end:g} µs")
-    added = settings.get("added_applied_field_T")
-    if isinstance(added, list) and any(_number(value) for value in added):
-        parts.append(f"added field {_vector_text(added)} T")
-    from_nuclei = bool(settings.get("sigma_from_nuclear_widths"))
-    for key, name in (
-        ("lambda_z_per_us", "λ"),
-        ("sigma_per_us", "σ"),
-        ("collision_rate_per_us", "collision rate"),
-    ):
-        value = _number(settings.get(key))
-        if value and not (key == "sigma_per_us" and from_nuclei):
-            parts.append(f"{name} {value:g} µs⁻¹")
-    if from_nuclei:
-        parts.append("σ from nuclear widths")
+    applied_mT = _number(settings.get("applied_field_mT"))
+    if applied_mT:
+        parts.append(f"applied field {applied_mT:g} mT")
+    else:
+        added = settings.get("added_applied_field_T")
+        if isinstance(added, list) and any(_number(value) for value in added):
+            parts.append(f"added field {_vector_text(added)} T")
+    include_nuclear = bool(settings.get("include_nuclear_fields"))
+    legacy_from_nuclei = bool(settings.get("sigma_from_nuclear_widths"))
+    dynamics_model = settings.get("dynamics_model")
+    if include_nuclear:
+        parts.append("nuclear dipolar fields")
+    if dynamics_model is not None:
+        if dynamics_model == "phenomenological":
+            for key, name in (("lambda_z_per_us", "λ"), ("sigma_per_us", "σ")):
+                value = _number(settings.get(key))
+                if value:
+                    parts.append(f"{name} {value:g} µs⁻¹")
+        elif dynamics_model == "strong_collision":
+            value = _number(settings.get("collision_rate_per_us"))
+            if value:
+                parts.append(f"collision rate {value:g} µs⁻¹")
+    else:
+        for key, name in (
+            ("lambda_z_per_us", "λ"),
+            ("sigma_per_us", "σ"),
+            ("collision_rate_per_us", "collision rate"),
+        ):
+            value = _number(settings.get(key))
+            if value and not (key == "sigma_per_us" and legacy_from_nuclei):
+                parts.append(f"{name} {value:g} µs⁻¹")
+        if legacy_from_nuclei:
+            parts.append("σ from nuclear widths")
     if parts:
         lines.append(" · ".join(parts))
     warnings = record.parameters.get("warnings")

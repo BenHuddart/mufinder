@@ -2232,6 +2232,47 @@ def test_a_single_crystal_field_simulation_says_so() -> None:
     assert entry.body == "TF single-crystal simulation from 1 site"
 
 
+def test_a_polarisation_entry_formats_lab_frame_applied_field_nuclear_and_dynamics_model() -> None:
+    strong = _finding_entry(
+        "polarisation_simulated",
+        WorkflowStage.MAGNETIC_FIELD,
+        title="LF dynamic",
+        site_count=4,
+        settings={
+            "geometry": "longitudinal",
+            "applied_field_mT": 100.0,
+            "polycrystalline": True,
+            "include_nuclear_fields": True,
+            "dynamics_model": "strong_collision",
+            "collision_rate_per_us": 2.0,
+            "end_time_us": 10.0,
+        },
+    )
+    assert strong.body == "LF polycrystal simulation from 4 sites"
+    assert (
+        entry_details(strong).lines[-1]
+        == "End time 10 µs · applied field 100 mT · nuclear dipolar fields · collision rate 2 µs⁻¹"
+    )
+
+    phenom = _finding_entry(
+        "polarisation_simulated",
+        WorkflowStage.MAGNETIC_FIELD,
+        title="ZF damped",
+        site_count=1,
+        settings={
+            "geometry": "zero_field",
+            "applied_field_mT": 0.0,
+            "polycrystalline": True,
+            "include_nuclear_fields": False,
+            "dynamics_model": "phenomenological",
+            "lambda_z_per_us": 0.1,
+            "sigma_per_us": 0.3,
+            "end_time_us": 5.0,
+        },
+    )
+    assert entry_details(phenom).lines[-1] == "End time 5 µs · λ 0.1 µs⁻¹ · σ 0.3 µs⁻¹"
+
+
 @pytest.mark.parametrize(
     ("changed", "suffix"),
     [(False, "; ordering unchanged"), (True, "; ordering changed"), (None, "")],

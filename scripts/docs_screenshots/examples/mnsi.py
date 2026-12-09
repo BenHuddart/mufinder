@@ -223,7 +223,9 @@ def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
         page._time_points.setValue(4001)
         page._apodisation_sigma.setText("6")
         page._padding.setValue(4)
-        page._collision_rate.setValue(collision_rate)
+        if collision_rate > 0.0:
+            page._dynamics_model.setCurrentIndex(page._dynamics_model.findData("strong_collision"))
+            page._collision_rate.setValue(collision_rate)
         page._add_button.click()
         if page.selected_simulation_id() is None:
             raise RuntimeError(f"The polarisation simulation failed: {page._status.text()}")

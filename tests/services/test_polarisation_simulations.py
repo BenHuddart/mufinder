@@ -66,7 +66,7 @@ from tests.support.magnetic_fields import (
 )
 
 ZERO = (0.0, 0.0, 0.0)
-SETTINGS = PolarisationSettings(end_time_us=4.0, time_points=401)
+SETTINGS = PolarisationSettings(polycrystalline=False, end_time_us=4.0, time_points=401)
 
 
 def _field(total, *, label: str = "site 1", applied=ZERO, position=(0.25, 0.25, 0.25)):
@@ -484,7 +484,7 @@ def test_nuclear_widths_are_summed_at_each_field_position(tmp_path: Path) -> Non
         document,
         title="widths",
         settings=PolarisationSettings(
-            sigma_from_nuclear_widths=True, end_time_us=4.0, time_points=401
+            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
         ),
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
@@ -540,7 +540,13 @@ def test_simulations_are_stored_listed_replaced_and_removed(document) -> None:
     again = run_polarisation_simulation(
         document,
         title="A, damped",
-        settings=PolarisationSettings(end_time_us=4.0, time_points=401, lambda_z_per_us=0.5),
+        settings=PolarisationSettings(
+            polycrystalline=False,
+            dynamics_model="phenomenological",
+            end_time_us=4.0,
+            time_points=401,
+            lambda_z_per_us=0.5,
+        ),
         sources=source,
         simulation_id=first.simulation_id,
     )
@@ -563,6 +569,7 @@ def test_a_simulation_survives_a_save_and_reload(document) -> None:
         settings=PolarisationSettings(
             end_time_us=4.0,
             time_points=401,
+            dynamics_model="strong_collision",
             collision_rate_per_us=1.0,
             padding_factor=2,
             polycrystalline=True,
@@ -656,7 +663,7 @@ def test_nuclear_widths_are_summed_once_per_muon_position(tmp_path: Path, monkey
         document,
         title="widths",
         settings=PolarisationSettings(
-            sigma_from_nuclear_widths=True, end_time_us=4.0, time_points=401
+            polycrystalline=False, include_nuclear_fields=True, end_time_us=4.0, time_points=401
         ),
         sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
     )
@@ -1006,7 +1013,7 @@ def test_grouped_commensurate_and_incommensurate_fields_weight_by_multiplicity(
     tf_sc = PolarisationSettings(
         geometry="transverse",
         polycrystalline=False,
-        added_applied_field_T=(0.0, 0.0, 0.1),
+        applied_field_mT=100.0,
         end_time_us=2.0,
         time_points=201,
     )
@@ -1065,7 +1072,9 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     source = next(s for s in field_sources(document) if s.owner == MAGNETIC_FIELD_PAGE_OWNER)
     assert source.applied_T == (0.0, 0.0, 0.1)
 
-    settings = PolarisationSettings(geometry="transverse", end_time_us=1.0, time_points=101)
+    settings = PolarisationSettings(
+        geometry="transverse", polycrystalline=False, end_time_us=1.0, time_points=101
+    )
     record = run_polarisation_simulation(
         document,
         title="Legacy TF",
@@ -1075,6 +1084,27 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     expected = calculate_tf_polarisation([legacy], settings.times_us)
     np.testing.assert_allclose(
         record.simulation.static.polarisation, expected.polarisation, atol=1e-14
+    )
+
+    # Explicit applied_field_mT overrides legacy applied_T cleanly without double-applying.
+    override = run_polarisation_simulation(
+        document,
+        title="Override TF",
+        settings=PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=200.0,
+            polycrystalline=False,
+            end_time_us=1.0,
+            time_points=101,
+        ),
+        sources=[SimulationSource(source.owner, source.record_id, source.title, 1.0)],
+    )
+    internal_only = _field((0.0, 0.0, 0.15), label="internal")
+    expected_override = calculate_tf_polarisation(
+        [internal_only], override.settings.times_us, applied_field=(0.0, 0.0, 0.2)
+    )
+    np.testing.assert_allclose(
+        override.simulation.static.polarisation, expected_override.polarisation, atol=1e-14
     )
 
 
@@ -1341,3 +1371,57 @@ def test_polarisation_excludes_durable_row_without_calculated_fingerprint(tmp_pa
             settings=SETTINGS,
             sources=[SimulationSource(owner, "", "", 1.0)],
         )
+
+
+def test_service_emits_grain_isotropy_warning_only_for_anisotropic_grains_and_surfaces_legacy_notes(
+    document,
+) -> None:
+    from mufinder.science.magnetic_fields import (
+        MagneticFieldResult,
+        group_commensurate_field_results,
+    )
+    from mufinder.science.polarisation_simulation import GRAIN_ISOTROPY_WARNING
+
+    strong = PolarisationSettings(
+        polycrystalline=True,
+        dynamics_model="strong_collision",
+        collision_rate_per_us=2.0,
+        end_time_us=2.0,
+        time_points=201,
+    )
+    aniso = run_polarisation_simulation(
+        document,
+        title="Anisotropic",
+        settings=strong,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    assert GRAIN_ISOTROPY_WARNING in aniso.simulation.warnings
+
+    # Grouped cubic full orbit with identical |B| stays unexpanded for ZF powder trace,
+    # yet isotropy check expands members and emits no warning.
+    rx = MagneticFieldResult("x", (0.5, 0.0, 0.0), (0.1, 0.0, 0.0), ZERO, ZERO, ZERO)
+    ry = MagneticFieldResult("y", (0.0, 0.5, 0.0), (0.0, 0.1, 0.0), ZERO, ZERO, ZERO)
+    rz = MagneticFieldResult("z", (0.0, 0.0, 0.5), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO)
+    (grouped_cubic,) = group_commensurate_field_results([rx, ry, rz])
+    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(grouped_cubic))
+    iso = run_polarisation_simulation(
+        document,
+        title="Cubic isotropic",
+        settings=strong,
+        sources=[SimulationSource(MAGNETIC_FIELD_PAGE_OWNER, "", "")],
+    )
+    assert GRAIN_ISOTROPY_WARNING not in iso.simulation.warnings
+
+    # Legacy stored simulation carrying a perpendicular detector surfaces its load warning.
+    stored = store_polarisation_simulation(document, iso)
+    stored.data["settings"] = {
+        "geometry": "zero_field",
+        "polycrystalline": False,
+        "polarisation_direction": [0.0, 0.0, 1.0],
+        "detector_direction": [1.0, 0.0, 0.0],
+        "end_time_us": 2.0,
+        "time_points": 201,
+    }
+    loaded = polarisation_simulation(document, iso.simulation_id)
+    assert loaded is not None
+    assert any("detector" in warning.lower() for warning in loaded.simulation.warnings)

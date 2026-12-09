@@ -20,7 +20,7 @@ The trace depends on the field samples only through weighted histograms of
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 from typing import Any, Literal
 
@@ -214,8 +214,12 @@ def calculate_lf_polarisation(
 ) -> PolarisationResult:
     """Return ``P_z``, the longitudinal-field polarisation: spin and detector along the field.
 
-    The applied field comes from the results or ``applied_field`` and must be
-    non-zero. Other keywords are those of :func:`calculate_polarisation`.
+    ``applied_field`` (T) is a crystal-frame vector; when rotating a single
+    crystal relative to a laboratory-frame beam and applied field, use
+    :func:`~mufinder.science.polarisation_simulation.simulate_polarisation`
+    (which places the scalar applied field along laboratory ``+z``). The applied
+    field comes from the results or ``applied_field`` and must be non-zero.
+    Other keywords are those of :func:`calculate_polarisation`.
     """
 
     _refuse_fixed_options(options, ("polarisation_direction", "detector_direction", "label"), "P_z")
@@ -245,6 +249,10 @@ def calculate_tf_polarisation(
 ) -> PolarisationResult:
     """Return ``P_x``, the transverse-field polarisation: spin and detector across the field.
 
+    ``applied_field`` (T) is a crystal-frame vector; for the laboratory-frame
+    experiment model (applied field along laboratory ``+z``, spin always along
+    laboratory ``+x``), use
+    :func:`~mufinder.science.polarisation_simulation.simulate_polarisation`.
     ``polarisation_direction`` must be perpendicular to the applied field in
     the laboratory frame; by default it is the laboratory x axis, or y when
     the field lies along x, made perpendicular to the field. Other keywords
@@ -393,6 +401,7 @@ def _polarisation(
     applied_field: Sequence[float] | None = None,
     lambda_z: float = 0.0,
     sigma_nuclear: float | str = 0.0,
+    extra_sigma: float = 0.0,
     nuclear_width_tensors: Sequence[NuclearWidthTensors] | None = None,
     polycrystalline: bool = False,
     sphere_points: int = 600,
@@ -411,6 +420,8 @@ def _polarisation(
     rotation = _rotation(crystal_rotation)
     if not lambda_z >= 0.0:
         raise PolarisationError("lambda_z must be >= 0")
+    if not math.isfinite(float(extra_sigma)) or float(extra_sigma) < 0.0:
+        raise PolarisationError("extra_sigma must be finite and >= 0")
     if int(magnitude_bins) != magnitude_bins or magnitude_bins < 1:
         raise PolarisationError("magnitude_bins must be a positive integer")
     if int(sphere_points) != sphere_points or sphere_points < 1:
@@ -442,6 +453,7 @@ def _polarisation(
         for index, result in enumerate(results)
     ]
     fixed_sigma_squared = 0.0 if auto_sigma else float(sigma_nuclear) ** 2
+    extra_sigma_squared = float(extra_sigma) ** 2
 
     applied_size = float(np.linalg.norm(applied))
     powder_field = applied_size if polycrystalline else 0.0
@@ -473,7 +485,20 @@ def _polarisation(
                 geometries(site), len(orientations), site, edges, centres, widths, width_floor
             )
         )
-    traces = _site_traces(histograms, centres, times, lambda_z)
+    traces = _site_traces(
+        histograms, centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
+    )
+    parameters: dict[str, object] = {
+        "lambda_z": float(lambda_z),
+        "sigma_nuclear": "auto" if auto_sigma else float(sigma_nuclear),
+        "crystal_rotation": rotation.tolist(),
+        "sphere_points": int(sphere_points),
+        "magnitude_bins": int(edges.size - 1),
+        "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
+        "width_levels": max(histogram.widths.size for histogram in histograms),
+    }
+    if extra_sigma > 0.0:
+        parameters["extra_sigma"] = float(extra_sigma)
     return PolarisationResult(
         times_us=times,
         polarisation=weights @ traces,
@@ -485,15 +510,7 @@ def _polarisation(
         polycrystalline=bool(polycrystalline),
         applied_field_T=_tuple3(applied),
         label=label,
-        parameters={
-            "lambda_z": float(lambda_z),
-            "sigma_nuclear": "auto" if auto_sigma else float(sigma_nuclear),
-            "crystal_rotation": rotation.tolist(),
-            "sphere_points": int(sphere_points),
-            "magnitude_bins": int(edges.size - 1),
-            "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
-            "width_levels": max(histogram.widths.size for histogram in histograms),
-        },
+        parameters=parameters,
     )
 
 
@@ -648,6 +665,8 @@ def _site_traces(
     centres: np.ndarray,
     times: np.ndarray,
     lambda_z: float,
+    *,
+    extra_sigma_squared: float = 0.0,
 ) -> np.ndarray:
     """Evaluate every site's trace from its binned moments.
 
@@ -678,7 +697,7 @@ def _site_traces(
     for site, histogram in enumerate(histograms):
         orders, levels, _ = histogram.moments.shape
         occupied = np.any(histogram.moments != 0.0, axis=(0, 1))
-        envelopes = np.exp(-half_squared * histogram.widths)  # (times, levels)
+        envelopes = np.exp(-half_squared * (histogram.widths + extra_sigma_squared))
         oscillation = np.zeros(times.size, dtype=complex)
         for start in range(0, centres.size, _BIN_CHUNK):
             stop = min(start + _BIN_CHUNK, centres.size)
@@ -771,14 +790,76 @@ def _field_samples(result: FieldResult) -> np.ndarray:
     return fields
 
 
+def stored_applied_field_T(result: FieldResult | Mapping[str, Any]) -> tuple[float, float, float]:
+    """Return the crystal-frame applied field (T) stored on a field result or JSON payload."""
+
+    if isinstance(result, MagneticFieldResult):
+        return _tuple3(result.applied)
+    if isinstance(result, MagneticFieldDistributionResult):
+        return (0.0, 0.0, 0.0) if result.applied_T is None else _tuple3(result.applied_T)
+    if isinstance(result, Mapping):
+        raw = result.get("applied_T")
+        return (0.0, 0.0, 0.0) if raw is None else _tuple3(raw)
+    raise PolarisationError(
+        f"expected magnetic-field result or payload, got {type(result).__name__}"
+    )
+
+
+def strip_applied_field(result: FieldResult) -> FieldResult:
+    """Return ``result`` with any legacy stored applied field removed, leaving internal fields only."""
+
+    if isinstance(result, MagneticFieldResult):
+        if not any(value != 0.0 for value in result.applied) and all(
+            not any(value != 0.0 for value in member.applied) for member in result.members
+        ):
+            return result
+        return replace(
+            result,
+            applied=(0.0, 0.0, 0.0),
+            members=tuple(replace(member, applied=(0.0, 0.0, 0.0)) for member in result.members),
+        )
+    stored = np.asarray(stored_applied_field_T(result), dtype=float)
+    if not np.any(stored != 0.0):
+        return result
+
+    def _strip_harmonics(harmonics: Any) -> Any:
+        if harmonics is None:
+            return None
+        offset = np.asarray(harmonics.offset_T, dtype=float) - stored
+        return replace(harmonics, offset_T=_tuple3(offset))
+
+    def _strip_factors(
+        factors: tuple[np.ndarray, np.ndarray] | None,
+    ) -> tuple[np.ndarray, np.ndarray] | None:
+        if factors is None:
+            return None
+        return (np.asarray(factors[0], dtype=float) - stored, np.asarray(factors[1], dtype=float))
+
+    members = tuple(
+        replace(
+            member,
+            fields_T=None
+            if member.fields_T is None
+            else np.asarray(member.fields_T, dtype=float) - stored,
+            fields_T_harmonics=_strip_harmonics(member.fields_T_harmonics),
+            fields_T_factors=_strip_factors(member.fields_T_factors),
+        )
+        for member in result.members
+    )
+    return replace(
+        result,
+        fields_T=np.asarray(result.fields_T, dtype=float) - stored,
+        applied_T=(0.0, 0.0, 0.0),
+        fields_T_harmonics=_strip_harmonics(result.fields_T_harmonics),
+        fields_T_factors=_strip_factors(result.fields_T_factors),
+        members=members,
+    )
+
+
 def _stored_applied(result: FieldResult) -> np.ndarray:
     """The applied field a result carries; none (zero) for a distribution saved without it."""
 
-    if isinstance(result, MagneticFieldResult):
-        return np.asarray(result.applied, dtype=float)
-    if result.applied_T is None:
-        return np.zeros(3)
-    return np.asarray(result.applied_T, dtype=float)
+    return np.asarray(stored_applied_field_T(result), dtype=float)
 
 
 def _applied_field(

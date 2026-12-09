@@ -17,6 +17,64 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - Legacy ``PolarisationSettings`` keys: ``polarisation_direction``,
+       ``detector_direction``, ``crystal_along_z_uvw``, ``crystal_along_x_uvw``,
+       ``added_applied_field_T``, ``sigma_from_nuclear_widths``, missing
+       ``dynamics_model`` and ``polycrystalline`` default
+     - ``mufinder.science.polarisation_simulation``
+       (``PolarisationSettings.from_json`` /
+       ``from_json_with_warnings``);
+       ``mufinder.services.polarisation_simulations``;
+       ``mufinder.services.journal`` (``_polarisation_simulated_entry``);
+       ``muon_polarisation`` ``Result`` records, ``polarisation_simulated``
+       provenance records and ``ui_state["polarisation_form"]``
+     - ``PolarisationSettings`` describes the experiment in the laboratory
+       frame with scalar ``applied_field_mT`` along lab ``+z``,
+       ``polycrystalline`` defaulting to ``True``, ``crystal_along_beam_uvw``
+       and ``crystal_along_spin_uvw`` (used in TF single crystal),
+       ``include_nuclear_fields``, and one mutually exclusive
+       ``dynamics_model`` (``"none"``, ``"phenomenological"``, or
+       ``"strong_collision"``). ``from_json_with_warnings`` maps legacy keys
+       on load: ``crystal_along_z_uvw`` → ``crystal_along_beam_uvw``,
+       ``crystal_along_x_uvw`` → ``crystal_along_spin_uvw``, non-default ZF
+       ``polarisation_direction`` → ``crystal_along_beam_uvw`` (rotated into
+       the crystal frame when legacy crystal axes were non-default),
+       ``added_applied_field_T`` → ``applied_field_mT = |B| × 10³`` (cleared
+       with a load warning in ZF; warns in single-crystal LF/TF when the
+       stored vector was not along ``+z``), and ``sigma_from_nuclear_widths``
+       → ``include_nuclear_fields`` (clearing the stale ignored
+       ``sigma_per_us`` on legacy payloads without ``dynamics_model``). A
+       non-default ZF ``detector_direction`` not parallel to the spin records
+       a load warning. Missing ``dynamics_model`` infers
+       ``"strong_collision"`` when ``collision_rate_per_us > 0`` and the
+       geometry/sample supports it (clearing legacy ``sigma_per_us`` /
+       ``lambda_z_per_us`` with a load warning when both were set), clears
+       inactive collision rates with a load warning where unsupported, and
+       otherwise infers ``"phenomenological"`` or ``"none"``. Stored records
+       always wrote ``polycrystalline`` explicitly; partial payloads omitting
+       it take the current default (``True``). Journal entries format both
+       current and legacy stored keys.
+     - Read-side compatibility mapping. Keep while projects saved with legacy
+       ``PolarisationSettings`` or ``polarisation_simulated`` provenance
+       records may be opened.
+   * - Legacy ``applied`` / ``applied_T`` on stored field results and
+       ``crystal_rotation_from_directions``
+     - ``mufinder.science.polarisation`` (``stored_applied_field_T``,
+       ``strip_applied_field``);
+       ``mufinder.science.polarisation_simulation``
+       (``resolve_applied_field_T``, ``crystal_rotation_from_directions``);
+       ``mufinder.services.polarisation_simulations``
+     - Magnetic Fields calculates internal fields only, while older stored
+       field results may carry a non-zero ``applied`` / ``applied_T`` vector.
+       ``simulate_polarisation`` strips any stored applied field to recover
+       the internal field, adopts a uniform legacy ``|applied_T|`` along the
+       beam in LF/TF when ``applied_field_mT == 0``, and applies
+       ``applied_field_mT`` without double-counting when positive.
+       ``crystal_rotation_from_directions`` remains as a public compatibility
+       wrapper delegating to ``crystal_rotation_from_beam``.
+     - Keep field-result readers while pre-internal-only field results may be
+       loaded; keep ``crystal_rotation_from_directions`` for public API
+       compatibility.
    * - ``DemagnetizingFieldAdvancedDialog``, ``ADVANCED_DEMAG_SHAPE_OPTIONS``
        and ``ADVANCED_DEMAG_SHAPES``
      - ``mufinder.app.demagnetizing_dialogs``
