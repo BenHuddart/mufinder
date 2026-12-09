@@ -234,9 +234,9 @@ the oscillating part. Host nuclear dipolar fields enter through
 :class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors`: in zero and
 longitudinal fields each site's crystal-frame internal fields are convolved
 with deterministic quasi-random 3D Gaussian nuclear dipolar field vectors drawn
-from ``N(0, Σ_ZF / γ_μ²)`` (reproducing exact zero-field Kubo–Toyabe
-relaxation, anisotropic single-crystal widths and longitudinal-field
-decoupling), while in transverse fields only the secular nuclear component
+from the exact Cartesian covariance ``N(0, Σ_ZF / γ_μ²)`` (approximating
+zero-field Kubo–Toyabe relaxation, anisotropic single-crystal widths and
+longitudinal-field decoupling to within ``~1e-3``), while in transverse fields only the secular nuclear component
 along ``B`` shifts the precession frequency, so each sample is damped with the
 exact Van Vleck width ``σ_TF(b̂)`` (whose powder variance is 2.5 times smaller
 than the zero-field Kubo–Toyabe ``Δ²``).

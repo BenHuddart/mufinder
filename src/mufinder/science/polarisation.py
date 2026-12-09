@@ -184,10 +184,12 @@ def calculate_polarisation(
     :class:`~mufinder.science.nuclear_relaxation.NuclearWidthTensors` per field
     result, each site's crystal-frame internal field samples are convolved with
     deterministic quasi-random 3D Gaussian nuclear dipolar field vectors drawn
-    from ``N(0, Σ_ZF / γ_μ²)`` (a no-op on spinless hosts with ``Σ_ZF = 0``),
-    capturing exact zero- and longitudinal-field Kubo–Toyabe relaxation and
-    decoupling. Use :func:`calculate_tf_polarisation` for transverse-field
-    secular Van Vleck damping along each sample's total field direction.
+    from the exact Cartesian covariance ``N(0, Σ_ZF / γ_μ²)`` (a no-op on
+    spinless hosts with ``Σ_ZF = 0``), approximating zero- and
+    longitudinal-field Kubo–Toyabe relaxation and decoupling (to within
+    ``~1e-3`` for Gaussian nuclear fields). Use
+    :func:`calculate_tf_polarisation` for transverse-field secular Van Vleck
+    damping along each sample's total field direction.
 
     ``polycrystalline`` averages over grain orientations. In zero applied field
     this is exact: each sample gives ``(d̂·p̂)[⅓ e^{−λt} + ⅔ e^{−σ²t²/2} cos ωt]``.
@@ -595,27 +597,11 @@ def _polarisation(
         def geometries(site: _Site) -> Iterator[_Geometry]:
             yield _single_geometry(site, spin_c, detector_c, applied, polycrystalline)
 
-    # Stream one site at a time so multi-site nuclear convolution keeps memory bounded to O(1 site).
+    # Stream one site at a time (both samples and histograms) so peak memory stays O(1 site).
+    single_site: _Site | None = None
     if len(results) == 1:
         single_site = _build_site(0)
         low, high = _site_magnitude_bounds(single_site, applied, powder_field)
-        max_field_T = high
-        edges = _magnitude_edges_from_bounds(low, high, times, int(magnitude_bins))
-        centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
-        widths, width_floor = _width_levels(
-            single_site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
-        )
-        histograms = [
-            _site_histogram(
-                geometries(single_site),
-                len(orientations),
-                single_site,
-                edges,
-                centres,
-                widths,
-                width_floor,
-            )
-        ]
     else:
         low = float("inf")
         high = 0.0
@@ -624,23 +610,26 @@ def _polarisation(
             site_low, site_high = _site_magnitude_bounds(site, applied, powder_field)
             low = min(low, site_low)
             high = max(high, site_high)
-        max_field_T = high
-        edges = _magnitude_edges_from_bounds(low, high, times, int(magnitude_bins))
-        centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
-        histograms = []
-        for index in range(len(results)):
-            site = _build_site(index)
-            widths, width_floor = _width_levels(
-                site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
-            )
-            histograms.append(
-                _site_histogram(
-                    geometries(site), len(orientations), site, edges, centres, widths, width_floor
-                )
-            )
-    traces = _site_traces(
-        histograms, centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
+    max_field_T = high
+    edges = _magnitude_edges_from_bounds(low, high, times, int(magnitude_bins))
+    centres = 0.5 * (edges[:-1] + edges[1:]) * MUON_GAMMA_RAD_US_T
+    trace_context = _prepare_trace_context(
+        centres, times, lambda_z, extra_sigma_squared=extra_sigma_squared
     )
+    traces = np.empty((len(results), times.size), dtype=float)
+    max_width_levels = 1
+    for index in range(len(results)):
+        site = single_site if single_site is not None else _build_site(index)
+        single_site = None
+        widths, width_floor = _width_levels(
+            site, fixed_sigma_squared, times, applied=applied, powder_field=powder_field
+        )
+        histogram = _site_histogram(
+            geometries(site), len(orientations), site, edges, centres, widths, width_floor
+        )
+        max_width_levels = max(max_width_levels, int(histogram.widths.size))
+        traces[index] = _evaluate_site_trace(histogram, trace_context)
+        del histogram, site
     parameters: dict[str, object] = {
         "lambda_z": float(lambda_z),
         "sigma_nuclear": "auto" if auto_sigma else float(sigma_nuclear),
@@ -649,7 +638,7 @@ def _polarisation(
         "magnitude_bins": int(edges.size - 1),
         "max_in_bin_phase_rad": _max_in_bin_phase(edges, times),
         "max_field_T": float(max_field_T),
-        "width_levels": max(histogram.widths.size for histogram in histograms),
+        "width_levels": max_width_levels,
     }
     if auto_sigma:
         parameters["nuclear_model"] = "secular_tf" if secular_nuclear else "convolution"
@@ -832,22 +821,27 @@ def _site_histogram(
     return _Histogram(constant, moments.reshape(len(_MOMENT_ORDERS), levels, bins), widths)
 
 
-def _site_traces(
-    histograms: Sequence[_Histogram],
+@dataclass(frozen=True, slots=True)
+class _TraceContext:
+    """Shared time-grid and chunk phase tables reused across sites."""
+
+    centres: np.ndarray
+    times: np.ndarray
+    half_squared: np.ndarray
+    factors: np.ndarray
+    decay: np.ndarray
+    table: np.ndarray
+    extra_sigma_squared: float
+
+
+def _prepare_trace_context(
     centres: np.ndarray,
     times: np.ndarray,
     lambda_z: float,
     *,
     extra_sigma_squared: float = 0.0,
-) -> np.ndarray:
-    """Evaluate every site's trace from its binned moments.
-
-    For a sample at ``ω_b + δ`` with width ``σ_l² + ε``,
-    ``z e^{iωt − σ²t²/2} ≈ z e^{iω_b t − σ_l² t²/2} (1 + iδt − δ²t²/2)(1 − xε + x²ε²/2)``
-    with ``x = t²/2``, kept to second order. The bin centres are evenly spaced,
-    so a chunk's phases are one base phase times a table of ``e^{ikΔω t}``
-    computed once, and the sum over bins is a matrix product.
-    """
+) -> _TraceContext:
+    """Precompute shared time factors and chunk phase tables for trace evaluation."""
 
     time = times[:, None]
     half_squared = 0.5 * time**2
@@ -863,24 +857,46 @@ def _site_traces(
         ],
         axis=1,
     )  # (times, orders, 1)
-    traces = np.outer([histogram.constant for histogram in histograms], np.exp(-lambda_z * times))
+    decay = np.exp(-lambda_z * times)
     step = centres[1] - centres[0] if centres.size > 1 else 0.0
     table = np.exp(1j * time * (step * np.arange(min(_BIN_CHUNK, centres.size))))
-    for site, histogram in enumerate(histograms):
-        orders, levels, _ = histogram.moments.shape
-        occupied = np.any(histogram.moments != 0.0, axis=(0, 1))
-        envelopes = np.exp(-half_squared * (histogram.widths + extra_sigma_squared))
-        oscillation = np.zeros(times.size, dtype=complex)
-        for start in range(0, centres.size, _BIN_CHUNK):
-            stop = min(start + _BIN_CHUNK, centres.size)
-            if not np.any(occupied[start:stop]):
-                continue
-            phases = np.exp(1j * times * centres[start])[:, None] * table[:, : stop - start]
-            chunk = histogram.moments[:, :, start:stop].reshape(orders * levels, stop - start)
-            summed = (phases @ chunk.T).reshape(times.size, orders, levels)
-            oscillation += np.sum(np.sum(summed * factors, axis=1) * envelopes, axis=1)
-        traces[site] += oscillation.real
-    return traces
+    return _TraceContext(
+        centres=centres,
+        times=times,
+        half_squared=half_squared,
+        factors=factors,
+        decay=decay,
+        table=table,
+        extra_sigma_squared=float(extra_sigma_squared),
+    )
+
+
+def _evaluate_site_trace(histogram: _Histogram, context: _TraceContext) -> np.ndarray:
+    """Evaluate one site's trace from its binned moments.
+
+    For a sample at ``ω_b + δ`` with width ``σ_l² + ε``,
+    ``z e^{iωt − σ²t²/2} ≈ z e^{iω_b t − σ_l² t²/2} (1 + iδt − δ²t²/2)(1 − xε + x²ε²/2)``
+    with ``x = t²/2``, kept to second order. The bin centres are evenly spaced,
+    so a chunk's phases are one base phase times a table of ``e^{ikΔω t}``
+    computed once, and the sum over bins is a matrix product.
+    """
+
+    orders, levels, _ = histogram.moments.shape
+    occupied = np.any(histogram.moments != 0.0, axis=(0, 1))
+    envelopes = np.exp(-context.half_squared * (histogram.widths + context.extra_sigma_squared))
+    oscillation = np.zeros(context.times.size, dtype=complex)
+    for start in range(0, context.centres.size, _BIN_CHUNK):
+        stop = min(start + _BIN_CHUNK, context.centres.size)
+        if not np.any(occupied[start:stop]):
+            continue
+        phases = (
+            np.exp(1j * context.times * context.centres[start])[:, None]
+            * context.table[:, : stop - start]
+        )
+        chunk = histogram.moments[:, :, start:stop].reshape(orders * levels, stop - start)
+        summed = (phases @ chunk.T).reshape(context.times.size, orders, levels)
+        oscillation += np.sum(np.sum(summed * context.factors, axis=1) * envelopes, axis=1)
+    return histogram.constant * context.decay + oscillation.real
 
 
 def _field_axes(site: _Site, geometry: _Geometry) -> np.ndarray:

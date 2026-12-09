@@ -1536,3 +1536,123 @@ def test_cached_tensors_preserve_exact_unsnapped_position_near_cell_boundary(
         cached_near.zf_quadratic, direct_near.zf_quadratic, atol=1e-12, rtol=1e-12
     )
     np.testing.assert_allclose(cached_near.quartic, direct_near.quartic, atol=1e-12, rtol=1e-12)
+
+
+def test_cached_tensors_key_exact_unrounded_coordinates_on_sheared_lattice(
+    monkeypatch, isolated_nuclear_cache: None
+) -> None:
+    # On a sheared lattice with b = (80000, 4, 0) Å, 4e-13 fractional is 3.2e-8 Å (> 1e-8 Å
+    # orbit tolerance), so rounding keys to 12 decimals would falsely alias distinct sites.
+    sheared = host_structure(
+        label="ShearedH",
+        lattice=[[4.0, 0.0, 0.0], [80000.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=("H",),
+        positions=((0.0, 0.0, 0.0),),
+    )
+    p1 = (0.1, 0.2, 0.3)
+    p2 = (0.1, 0.2 + 4e-13, 0.3)
+
+    real_calc = nr.calculate_nuclear_width_tensors
+    calls: list[tuple[float, ...]] = []
+
+    def counting(structure, muon_position, **kwargs):
+        calls.append(tuple(float(v) for v in muon_position))
+        return real_calc(structure, muon_position, **kwargs)
+
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting)
+    cached = cached_nuclear_width_tensors(sheared, [p1, p2])
+
+    assert len(calls) == 2
+    for pos, got in zip((p1, p2), cached, strict=True):
+        direct = real_calc(sheared, pos)
+        assert got.isotropic == pytest.approx(direct.isotropic, abs=1e-12, rel=1e-12)
+        assert got.zf_isotropic == pytest.approx(direct.zf_isotropic, abs=1e-12, rel=1e-12)
+        np.testing.assert_allclose(got.quadratic, direct.quadratic, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(got.zf_quadratic, direct.zf_quadratic, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(got.quartic, direct.quartic, atol=1e-12, rtol=1e-12)
+
+
+def test_cached_tensors_are_order_independent_for_shell_on_exact_cutoff_radius(
+    isolated_nuclear_cache: None,
+) -> None:
+    # For a = 5.218624584427538 Å, a Cu shell sits right on r == 20.0 Å. Both direct sums and
+    # cached orbit-rotated batches must include that shell consistently in any batch order.
+    host = fcc_cu_host(5.218624584427538)
+    p_a = (0.25, 0.25, 0.25)
+    p_b = (0.75, 0.75, 0.25)
+
+    direct_a = calculate_nuclear_width_tensors(host, p_a)
+    direct_b = calculate_nuclear_width_tensors(host, p_b)
+    assert direct_a.n_nuclei_summed == direct_b.n_nuclei_summed
+    assert direct_a.isotropic == pytest.approx(direct_b.isotropic, abs=1e-12, rel=1e-12)
+
+    clear_nuclear_width_tensors_cache()
+    fwd = cached_nuclear_width_tensors(host, [p_a, p_b])
+    clear_nuclear_width_tensors_cache()
+    rev = cached_nuclear_width_tensors(host, [p_b, p_a])
+
+    assert fwd[0].n_nuclei_summed == rev[1].n_nuclei_summed == direct_a.n_nuclei_summed
+    assert fwd[1].n_nuclei_summed == rev[0].n_nuclei_summed == direct_b.n_nuclei_summed
+    assert fwd[0].isotropic == rev[1].isotropic
+    assert fwd[1].isotropic == rev[0].isotropic
+    assert fwd[0].isotropic == pytest.approx(direct_a.isotropic, abs=1e-12, rel=1e-12)
+    assert fwd[1].isotropic == pytest.approx(direct_b.isotropic, abs=1e-12, rel=1e-12)
+
+
+def test_cached_tensors_defer_symmetry_on_single_site_and_reduce_large_supercell_fast(
+    monkeypatch, isolated_nuclear_cache: None
+) -> None:
+    # 32-atom 2x2x2 conventional fcc Cu supercell (1536 spglib symmetry operations).
+    fcc = ((0.0, 0.0, 0.0), (0.0, 0.5, 0.5), (0.5, 0.0, 0.5), (0.5, 0.5, 0.0))
+    positions = [
+        ((x + ix) / 2.0, (y + iy) / 2.0, (z + iz) / 2.0)
+        for ix in range(2)
+        for iy in range(2)
+        for iz in range(2)
+        for x, y, z in fcc
+    ]
+    supercell = host_structure(
+        label="Cu222",
+        lattice=2.0 * _CU_A,
+        species=("Cu",) * len(positions),
+        positions=positions,
+    )
+    sites = [(0.25, 0.25, 0.25), (0.75, 0.25, 0.25), (0.25, 0.75, 0.25), (0.75, 0.75, 0.75)]
+
+    real_sym = nr._cartesian_symmetry_operations
+    sym_calls = 0
+
+    def counting_sym(*args, **kwargs):
+        nonlocal sym_calls
+        sym_calls += 1
+        return real_sym(*args, **kwargs)
+
+    real_calc = nr.calculate_nuclear_width_tensors
+    sum_calls = 0
+
+    def counting_sum(*args, **kwargs):
+        nonlocal sum_calls
+        sum_calls += 1
+        return real_calc(*args, **kwargs)
+
+    monkeypatch.setattr(nr, "_cartesian_symmetry_operations", counting_sym)
+    monkeypatch.setattr(nr, "calculate_nuclear_width_tensors", counting_sum)
+
+    # Cold single-site request skips symmetry discovery altogether.
+    single = cached_nuclear_width_tensors(supercell, [sites[0]])
+    assert sym_calls == 0
+    assert sum_calls == 1
+
+    # Cold multi-site request runs symmetry verification once and computes 1 lattice sum.
+    clear_nuclear_width_tensors_cache()
+    sym_calls = 0
+    sum_calls = 0
+    multi = cached_nuclear_width_tensors(supercell, sites)
+    assert sym_calls == 1
+    assert sum_calls == 1
+    for pos, got in zip(sites, multi, strict=True):
+        direct = real_calc(supercell, pos)
+        assert got.isotropic == pytest.approx(direct.isotropic, abs=1e-12, rel=1e-12)
+        np.testing.assert_allclose(got.quadratic, direct.quadratic, atol=1e-12, rtol=1e-12)
+        np.testing.assert_allclose(got.quartic, direct.quartic, atol=1e-12, rtol=1e-12)
+    assert single[0].isotropic == pytest.approx(multi[0].isotropic, abs=1e-12, rel=1e-12)
