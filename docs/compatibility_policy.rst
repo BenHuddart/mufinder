@@ -17,6 +17,16 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``DemagnetizingFieldAdvancedDialog``, ``ADVANCED_DEMAG_SHAPE_OPTIONS``
+       and ``ADVANCED_DEMAG_SHAPES``
+     - ``mufinder.app.demagnetizing_dialogs``
+     - Removed. Demagnetizing sample editing lives in ``SampleEditorDialog``
+       (``mufinder.app.sample_editor_dialog``), while
+       ``mufinder.app.demagnetizing_dialogs`` keeps
+       ``create_sample_preview_canvas``, ``demag_sample_summary``,
+       ``DEMAG_ORIENTATION_OPTIONS``, ``DEMAG_VOXEL_GRID_OPTION`` and
+       ``DEMAG_SAVED_ROTATION_OPTION``.
+     - Removed; no compatibility shim needed.
    * - ``magnetic_field_form``, ``magnetic_field_workspaces``,
        ``show_every_relaxed_site_magnetic_fields`` in ``ui_state``
      - ``mufinder.persistence.migrations`` (``RETIRED_UI_STATE_KEYS``,

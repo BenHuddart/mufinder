@@ -587,12 +587,6 @@ def _q_basis(ctx):
     return _q_basis_dialog()
 
 
-def _demagnetizing(ctx):
-    from tests.app.test_demagnetizing_dialogs import _demag_dialog
-
-    return _demag_dialog(ctx.monkeypatch)
-
-
 def _field_distribution(ctx):
     from tests.app.test_plot_canvas_layout import _field_distribution
 
@@ -722,7 +716,6 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ConvergenceExaminerDialog": _convergence_examiner,
     "ConvergenceExaminerDialog (narrow)": _convergence_examiner_narrow,
     "CutoffRangeDialog": _cutoff_range,
-    "DemagnetizingFieldAdvancedDialog": _demagnetizing,
     "DipolarTensorDialog": _dipolar_tensor,
     "DisplacementAnalysisDialog": _displacement_analysis,
     "FailedJobDialog": _failed_job,

@@ -794,21 +794,27 @@ a row's ``Sample`` column set to ``None`` for no demagnetizing correction, or
 assign any saved sample:
 
 ``Sphere``
-   Uses the isotropic tensor ``diag(1/3, 1/3, 1/3)``.
+   Uses the isotropic tensor ``diag(1/3, 1/3, 1/3)``, independent of size and
+   orientation.
 
 ``Infinite plate``
    Uses the exact plate limit with demagnetizing factor 1 along the plate normal
-   and 0 along the in-plane directions (crystal ``c`` axis by default, or any
-   configured orientation).
+   and 0 along the in-plane directions. Choose ``Plate normal`` along
+   ``Cartesian z`` (default), ``Cartesian x``, ``Cartesian y``, or perpendicular
+   to a ``Crystal plane (h k l)``; in-plane orientation does not affect
+   :math:`N`.
 
 ``Ellipsoid``, ``Rectangular prism``, and ``Plate from photo``
-   In the ``Samples…`` editor, choose a ``Shape`` and its ``Parameters``, set
-   the ``Orientation`` (see `Orient the sample`_), and save the named sample.
-   A ``Plate from photo`` traces the sample outline from a photograph (see
-   `Outline a plate in a photograph`_). The editor reports the demagnetizing
-   tensor live and renders a 3D preview with arrows along the crystal axes
-   ``a``, ``b``, and ``c`` and the magnetisation direction ``M``. Lengths are
-   in arbitrary units, since only their ratios matter.
+   In the ``Sample editor`` window, choose a ``Shape`` in ``Geometry and
+   orientation``, enter relative lengths (``Semi-axes`` or ``Lengths``; only
+   ratios affect :math:`N`), set ``Sample axes`` (see `Orient the sample`_),
+   and click ``Save``. A ``Plate from photo`` traces the sample outline from a
+   photograph (see `Outline a plate in a photograph`_). The editor reports the
+   demagnetizing tensor live beside a 3D preview showing the sample mesh and
+   crystal axes ``a``, ``b`` and ``c`` (or Cartesian ``x``, ``y`` and ``z``
+   without a host lattice). ``Save`` saves a new draft directly or updates the
+   selected sample in place when it has unsaved changes; ``Save as`` saves a
+   copy of a saved sample under the entered ``Name``.
 
 .. figure:: ../_generated/screenshots/fe_demagnetizing_shapes.webp
    :alt: The Samples editor for bcc iron showing an Infinite plate sample with
@@ -861,21 +867,24 @@ outline from the photo:
 4. If the outline is wrong, drag ``Threshold``; the outline is redrawn once
    the drag pauses. ``Auto`` returns it to the Otsu level. ``Invert`` swaps sample and background. ``Fill holes``, on by default,
    counts background enclosed by the sample, such as a reflection, as sample.
-5. Enter the ``Width (along a)`` and ``Height (along b)`` of the outline's
-   bounding box and the ``Thickness (along c)``. Choosing a photo sets the
-   height from the width and the outline's aspect ratio; ``Match photo`` does
-   so again after the width changes.
+5. Once an outline is found, the size fields enable: enter the relative
+   ``Width (along a)`` and ``Height (along b)`` of the outline's bounding box
+   and the ``Thickness (along c)`` (only ratios affect :math:`N`). The corner
+   indicator on the photo preview marks ``a`` horizontally right and ``b``
+   vertically up. Choosing a photo sets the height from the width and the
+   outline's aspect ratio; ``Match photo`` does so again after the width
+   changes.
    The line under the fields warns when the outline is fewer than 8 voxels
    across, and says when the plate cannot be calculated, in which case ``Use
    outline`` stays disabled (see `How the Fourier method works`_).
 6. Click ``Use outline``, then ``Save``.
 
-The photo's ``x`` axis is the sample ``a`` axis, its ``y`` axis, up the photo,
-the ``b`` axis, and the plate normal the ``c`` axis, so ``Orientation`` places
-the plate in the crystal as for any shape: set ``Normal (h k l)`` to the face
-of the plate. An outline that is empty or covers the whole photo is reported
-under the fields, and ``Use outline`` stays disabled until the threshold or
-``Invert`` finds the sample.
+The photo's horizontal axis is the sample ``a`` axis, its vertical axis (up the
+photo) is the ``b`` axis, and the plate normal is the ``c`` axis, so
+``Sample axes`` in ``Geometry and orientation`` places the plate in the crystal
+as for any shape: set ``Normal (h k l)`` to the face of the plate. An outline
+that is empty or covers the whole photo is reported under the fields, and ``Use
+outline`` stays disabled until the threshold or ``Invert`` finds the sample.
 
 .. figure:: ../_generated/screenshots/fe_plate_photo_outline.webp
    :alt: The Plate from Photo window with a dark hexagonal platelet outlined in
@@ -890,12 +899,12 @@ under the fields, and ``Use outline`` stays disabled until the threshold or
          the tensor of the platelet with N along c of 0.92618 and its trace 1,
          and the voxelised platelet in the preview.
 
-   The same platelet as a ``Plate from photo`` of bcc iron, aligned with the
-   crystal axes. The line under the tensor gives its trace, the number of
-   voxels and the FFT box. The window calculates off the main thread and shows a
-   busy dialog with a ``Cancel`` button if this takes noticeably long.
-   ``Cancel`` stops the calculation at its next stage, within a second or two,
-   and frees the memory it was using.
+   The same platelet as a ``Plate from photo`` of bcc iron aligned with the
+   Cartesian axes ``(x, y, z)``. The line under the tensor gives its trace, the
+   number of voxels and the FFT box. The window calculates off the main thread
+   and shows a busy dialog with a ``Cancel`` button if this takes noticeably
+   long. ``Cancel`` stops the calculation at its next stage, within a second or
+   two, and frees the memory it was using.
 
 MuFinder saves the outline with the project, at up to 256 pixels along its
 longer side, with the photo's path and the segmentation settings. The tensor
@@ -910,19 +919,29 @@ Orient the sample
 
 A real crystal is cut or grown with a face on some :math:`(hkl)` plane and an
 edge along some :math:`[uvw]` direction, so the principal axes of its shape are
-not, in general, the Cartesian axes of the host lattice. The ``Orientation``
-group of the ``Sample editor`` window sets them:
+not, in general, the Cartesian axes of the host lattice. ``Geometry and
+orientation`` in the ``Sample editor`` window adapts its orientation controls
+to the chosen shape:
 
-``Aligned with crystal axes``
+- A ``Sphere`` is isotropic, so orientation controls are hidden.
+- An ``Infinite plate`` offers a single ``Plate normal`` choice: ``Cartesian
+  z``, ``Cartesian x``, ``Cartesian y`` or ``Crystal plane (h k l)``. Choosing
+  ``Crystal plane (h k l)`` shows only ``Normal (h k l)`` and computes
+  :math:`N = \hat{\mathbf{n}}\hat{\mathbf{n}}^\mathsf{T}` perpendicular to that
+  plane; in-plane orientation does not affect :math:`N`.
+- An ``Ellipsoid``, ``Rectangular prism``, ``Plate from photo`` or API-created
+  ``Voxel grid`` sets its axes through ``Sample axes``:
+
+``Cartesian axes (x, y, z)``
    The sample axes ``a``, ``b`` and ``c`` lie along Cartesian ``x``, ``y``
    and ``z`` of the host lattice vectors, and the tensor is diagonal. The
-   ``Normal (h k l)`` and ``In-plane axis [u v w]`` rows are greyed out, since
-   this choice ignores them; they keep their values for when you switch back.
+   ``Normal (h k l)`` and ``In-plane [u v w]`` fields are hidden while this
+   choice is active and keep their values for when you switch back.
 
 ``Crystal directions``
    The sample ``c`` axis is normal to the plane in ``Normal (h k l)``, taken
    through the reciprocal lattice as :math:`h\mathbf{a}^* + k\mathbf{b}^* +
-   l\mathbf{c}^*`. The sample ``a`` axis lies along ``In-plane axis [u v w]``,
+   l\mathbf{c}^*`. The sample ``a`` axis lies along ``In-plane [u v w]``,
    :math:`u\mathbf{a} + v\mathbf{b} + w\mathbf{c}`, and ``b`` completes a
    right-handed set. Indices may be negative or fractional.
 
@@ -937,14 +956,15 @@ exactly and uses the component of ``[u v w]`` in the plane as the ``a`` axis;
 the hint under the fields reports the angle between the two directions. A
 direction parallel to the normal, a zero index triplet or a blank index is
 reported there instead, and ``Save`` stays disabled until it is fixed.
-Orienting by crystal directions needs a host structure. Without one the
-``Orientation`` group cannot be changed: a new sample stays aligned, and a sample
+Orienting by crystal directions or crystal plane needs a host structure.
+Without one, ``Sample axes`` cannot be changed and ``Crystal plane (h k l)`` is
+unavailable: a new sample stays aligned with Cartesian axes, and a sample
 already oriented by crystal directions keeps them.
 
 A sample whose rotation was saved without crystal directions, for example one
 set up through the Python API, opens with ``Saved rotation`` selected, which
 keeps that rotation; the summary under the ``Demagnetizing field`` row then ends
-in ``rotated sample axes``. Choosing either of the other options replaces it.
+in ``rotated sample axes``. Choosing another option replaces it.
 
 The orientation is saved with the project as the Miller indices, so it follows
 the host lattice. The summary under the ``Demagnetizing field`` row lists them,

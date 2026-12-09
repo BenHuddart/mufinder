@@ -1,97 +1,40 @@
-"""Magnetic Fields demagnetizing-field sample dialog and its 3D preview."""
+"""Demagnetizing sample 3D preview canvas and shared option metadata."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-import threading
 
 import numpy as np
-from PySide6.QtCore import QEvent, Qt, QTimer
-from PySide6.QtWidgets import (
-    QComboBox,
-    QDialog,
-    QDialogButtonBox,
-    QFormLayout,
-    QGroupBox,
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QSizePolicy,
-    QStackedWidget,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import QEvent
+from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
 from mufinder.app.atomic_structure_viewer import (
     _configure_transparent_pyvista_background,
     _pyvista_modules,
     _shutdown_pyvista_widget,
 )
-from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
-from mufinder.app.magnetic_component_dialogs import DecimalTriple, direction_group, direction_inputs
-from mufinder.app.sample_photo_dialog import (
-    PREVIEW_DEBOUNCE_MS,
-    SamplePhotoDialog,
-    demag_length_input,
-    narrow_outline_warning,
-)
-from mufinder.app.theme import (
-    current_palette,
-    style_hint_text,
-    style_section_subtitle,
-    style_section_title,
-)
-from mufinder.app.viewer_dialog import StructureViewerDialog
-from mufinder.science.demagnetization import (
-    DemagnetizationError,
-    DemagnetizingSample,
-    FourierDemagnetizingResult,
-    SampleOrientation,
-    fourier_demagnetizing_result,
-    principal_demagnetizing_tensor,
-    sample_orientation,
-)
-
-ADVANCED_DEMAG_SHAPE_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("ellipsoid", "Ellipsoid"),
-    ("rectangular_prism", "Rectangular prism"),
-    ("image_plate", "Plate from photo"),
-)
-
+from mufinder.app.theme import current_palette
+from mufinder.science.demagnetization import DemagnetizationError, DemagnetizingSample
 
 # Offered only for a sample given as voxels through the Python API.
 DEMAG_VOXEL_GRID_OPTION = ("voxel_grid", "Voxel grid")
 
-
-ADVANCED_DEMAG_SHAPES = frozenset(
-    {key for key, _label in ADVANCED_DEMAG_SHAPE_OPTIONS} | {DEMAG_VOXEL_GRID_OPTION[0]}
-)
-
-
 # The preview draws at most this many voxels, skipping evenly through larger grids.
 _PREVIEW_MAX_VOXELS = 400_000
-_WIDEST_TENSOR_LINE = (
-    "N = [[0.00000, -0.00000, -0.00000], [-0.00000, 0.00000, -0.00000], "
-    "[-0.00000, -0.00000, 0.00000]]"
-)
-# The tensor and its trace, and a wrapped warning; or a wrapped refusal.
-_TENSOR_LABEL_LINES = 4
-
 
 DEMAG_ORIENTATION_OPTIONS: tuple[tuple[str, str], ...] = (
-    ("aligned", "Aligned with crystal axes"),
+    ("aligned", "Cartesian axes (x, y, z)"),
     ("directions", "Crystal directions"),
 )
-
 
 # Offered only for a sample whose rotation was saved without crystal directions.
 DEMAG_SAVED_ROTATION_OPTION = ("saved", "Saved rotation")
 
 
 def demag_sample_summary(sample: DemagnetizingSample) -> str:
-    """Return a one-line description of an advanced sample's shape, without its orientation."""
+    """Return a one-line description of a sample's shape, without its orientation."""
 
     shape = str(sample.shape).strip().lower()
     if shape == "ellipsoid":
@@ -111,7 +54,7 @@ def demag_sample_summary(sample: DemagnetizingSample) -> str:
     if shape == DEMAG_VOXEL_GRID_OPTION[0]:
         counts = "unset" if sample.voxels is None else " x ".join(map(str, sample.voxels.shape))
         return f"Voxel grid {counts} voxels"
-    return "No advanced shape selected."
+    return "No sample shape selected."
 
 
 class _DemagnetizingPyVistaCanvas(QWidget):
@@ -141,7 +84,7 @@ class _DemagnetizingPyVistaCanvas(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(self._plotter)
-        self.setMinimumSize(360, 280)
+        self.setMinimumSize(220, 200)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     @staticmethod
@@ -153,7 +96,6 @@ class _DemagnetizingPyVistaCanvas(QWidget):
             palette.accent,
             palette.success,
             palette.status_submitting,
-            palette.text_primary,
         )
 
     def set_sample(
@@ -237,15 +179,14 @@ class _DemagnetizingPyVistaCanvas(QWidget):
             )
         axis_colors = (palette.accent, palette.success, palette.status_submitting)
         directions = np.eye(3, dtype=float)
+        axis_labels = ("x", "y", "z")
         if self._lattice_vectors is not None and self._lattice_vectors.shape == (3, 3):
             lengths = np.linalg.norm(self._lattice_vectors, axis=1)
             if np.all(lengths > 0.0):
                 directions = self._lattice_vectors / lengths[:, None]
-        for direction, color, label in zip(directions, axis_colors, ("a", "b", "c"), strict=True):
+                axis_labels = ("a", "b", "c")
+        for direction, color, label in zip(directions, axis_colors, axis_labels, strict=True):
             self._add_arrow((0.0, 0.0, 0.0), 1.25 * extent * direction, color, label)
-        self._add_arrow(
-            (0.0, 0.0, -0.18 * extent), (0.0, 0.0, 1.65 * extent), palette.text_primary, "M"
-        )
         plotter.reset_camera()
         plotter.render()
 
@@ -380,466 +321,3 @@ def create_sample_preview_canvas(parent: QWidget | None = None) -> QWidget:
     """Return a PyVista sample preview canvas, raising ``RuntimeError`` if unavailable."""
 
     return _DemagnetizingPyVistaCanvas(parent)
-
-
-class DemagnetizingFieldAdvancedDialog(StructureViewerDialog):
-    """Advanced demagnetizing-field shape and tensor settings."""
-
-    def __init__(
-        self,
-        sample: DemagnetizingSample | None = None,
-        parent: QWidget | None = None,
-        *,
-        lattice_vectors: Sequence[Sequence[float]] | None = None,
-    ) -> None:
-        super().__init__(parent)
-        self.setWindowTitle("Advanced demagnetizing field")
-        self.resize(860, 560)
-        self._preview: _DemagnetizingPyVistaCanvas | QLabel
-        # The tensor follows every edit at once; the 3D preview redraws once edits pause.
-        self._pending_preview: DemagnetizingSample | None = None
-        self._preview_timer = QTimer(self)
-        self._preview_timer.setSingleShot(True)
-        self._preview_timer.setInterval(PREVIEW_DEBOUNCE_MS)
-        self._preview_timer.timeout.connect(self._draw_pending_preview)
-        self._lattice_vectors = (
-            None if lattice_vectors is None else [list(row) for row in lattice_vectors]
-        )
-
-        sample = sample or DemagnetizingSample(shape="ellipsoid")
-        if str(sample.shape).strip().lower() not in ADVANCED_DEMAG_SHAPES:
-            sample = DemagnetizingSample(shape="ellipsoid")
-
-        self._shape = QComboBox(self)
-        for key, label in ADVANCED_DEMAG_SHAPE_OPTIONS:
-            self._shape.addItem(label, key)
-        if sample.shape == DEMAG_VOXEL_GRID_OPTION[0]:
-            self._shape.addItem(DEMAG_VOXEL_GRID_OPTION[1], DEMAG_VOXEL_GRID_OPTION[0])
-        index = self._shape.findData(sample.shape)
-        self._shape.setCurrentIndex(index if index >= 0 else 0)
-
-        self._ellipsoid_a = demag_length_input(sample.semi_axes[0])
-        self._ellipsoid_b = demag_length_input(sample.semi_axes[1])
-        self._ellipsoid_c = demag_length_input(sample.semi_axes[2])
-        self._prism_a = demag_length_input(sample.prism_lengths[0])
-        self._prism_b = demag_length_input(sample.prism_lengths[1])
-        self._prism_c = demag_length_input(sample.prism_lengths[2])
-        # The plate and voxel grid are edited as a whole: through the photo
-        # dialog, or not at all.
-        self._plate_sample = (
-            sample if sample.shape == "image_plate" else DemagnetizingSample(shape="image_plate")
-        )
-        self._voxel_sample = sample if sample.shape == DEMAG_VOXEL_GRID_OPTION[0] else None
-        self._plate_summary = QLabel("", self)
-        self._plate_summary.setWordWrap(True)
-        style_hint_text(self._plate_summary)
-        self._photo_button = QPushButton("From photo…", self)
-        self._photo_button.clicked.connect(self._open_photo_dialog)
-        self._voxel_summary = QLabel("", self)
-        self._voxel_summary.setWordWrap(True)
-        style_hint_text(self._voxel_summary)
-
-        self._stack = QStackedWidget(self)
-        self._stack.addWidget(self._ellipsoid_page())
-        self._stack.addWidget(self._prism_page())
-        self._stack.addWidget(self._plate_page())
-        self._stack.addWidget(self._voxel_page())
-
-        # The seed's orientation is kept whenever the dialog cannot edit it: a
-        # rotation saved without crystal directions, or directions with no host.
-        self._seed = sample
-        self._principal: tuple[DemagnetizingSample, np.ndarray] | None = None
-        self._fourier_result: FourierDemagnetizingResult | None = None
-        self._cancelled_shape: DemagnetizingSample | None = None
-        self._orientation_mode = QComboBox(self)
-        for key, label in DEMAG_ORIENTATION_OPTIONS:
-            self._orientation_mode.addItem(label, key)
-        if sample.rotation is not None and sample.normal_hkl is None:
-            self._orientation_mode.addItem(
-                DEMAG_SAVED_ROTATION_OPTION[1], DEMAG_SAVED_ROTATION_OPTION[0]
-            )
-            initial_mode = DEMAG_SAVED_ROTATION_OPTION[0]
-        else:
-            initial_mode = "directions" if sample.normal_hkl is not None else "aligned"
-        self._orientation_mode.setCurrentIndex(self._orientation_mode.findData(initial_mode))
-        self._orientation_mode.setEnabled(self._lattice_vectors is not None)
-        self._normal_inputs = direction_inputs(
-            sample.normal_hkl or (0.0, 0.0, 1.0), placeholders="hkl"
-        )
-        self._in_plane_inputs = direction_inputs(
-            sample.in_plane_uvw or (1.0, 0.0, 0.0), placeholders="uvw"
-        )
-        for edit, name in zip(
-            (*self._normal_inputs, *self._in_plane_inputs),
-            ("Normal h", "Normal k", "Normal l", "In-plane u", "In-plane v", "In-plane w"),
-            strict=True,
-        ):
-            edit.setAccessibleName(name)
-        self._orientation_hint = QLabel("", self)
-        self._orientation_hint.setWordWrap(True)
-        style_hint_text(self._orientation_hint)
-
-        self._tensor_label = QLabel("", self)
-        self._tensor_label.setWordWrap(True)
-        # Wrapping must not let the window narrow until the tensor breaks or controls squash:
-        # the tensor keeps its line, and room is kept for a refusal or a warning beneath it.
-        metrics = self._tensor_label.fontMetrics()
-        self._tensor_label.setMinimumWidth(metrics.horizontalAdvance(_WIDEST_TENSOR_LINE))
-        self._tensor_label.setMinimumHeight(_TENSOR_LABEL_LINES * metrics.lineSpacing())
-        self._tensor_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        style_hint_text(self._tensor_label)
-
-        try:
-            self._preview = self.hold_viewer(_DemagnetizingPyVistaCanvas(self))
-        except RuntimeError as exc:
-            self._preview = QLabel(str(exc), self)
-            self._preview.setWordWrap(True)
-            self._preview.setMinimumSize(360, 280)
-            style_hint_text(self._preview)
-
-        title = QLabel("Advanced demagnetizing field", self)
-        style_section_title(title)
-        subtitle = QLabel(
-            "Choose a sample shape, inspect the demagnetizing tensor, and preview the geometry used for the field correction.",
-            self,
-        )
-        subtitle.setWordWrap(True)
-        style_section_subtitle(subtitle)
-
-        form = QFormLayout()
-        form.addRow("Shape", self._shape)
-        form.addRow("Parameters", self._stack)
-
-        orientation_group = QGroupBox("Orientation", self)
-        orientation_form = QFormLayout(orientation_group)
-        orientation_form.addRow("Sample axes", self._orientation_mode)
-        self._index_rows: list[QWidget] = []
-        for label, inputs in (
-            ("Normal (h k l)", self._normal_inputs),
-            ("In-plane axis [u v w]", self._in_plane_inputs),
-        ):
-            label_widget = QLabel(label, orientation_group)
-            group = direction_group(inputs)
-            orientation_form.addRow(label_widget, group)
-            self._index_rows.extend((label_widget, group))
-        orientation_form.addRow(self._orientation_hint)
-
-        left = QVBoxLayout()
-        left.addWidget(title)
-        left.addWidget(subtitle)
-        left.addLayout(form)
-        left.addWidget(orientation_group)
-        left.addWidget(self._tensor_label)
-        left.addStretch(1)
-
-        body = QHBoxLayout()
-        body.addLayout(left, 0)
-        body.addWidget(self._preview, 1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
-        )
-        self._use_button = buttons.button(QDialogButtonBox.StandardButton.Ok)
-        self._use_button.setText("Use shape")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-
-        layout = QVBoxLayout(self)
-        layout.addLayout(body)
-        layout.addWidget(buttons)
-
-        self._picked_shape_index = self._shape.currentIndex()
-        self._shape.currentIndexChanged.connect(self._on_shape_changed)
-        self._shape.activated.connect(self._on_shape_picked)
-        for widget in (
-            self._ellipsoid_a,
-            self._ellipsoid_b,
-            self._ellipsoid_c,
-            self._prism_a,
-            self._prism_b,
-            self._prism_c,
-        ):
-            widget.valueChanged.connect(self._sync)
-        self._orientation_mode.currentIndexChanged.connect(self._sync)
-        for edit in (*self._normal_inputs, *self._in_plane_inputs):
-            edit.textChanged.connect(self._sync)
-        self._sync()
-        # The dialog opens with its preview drawn.
-        self._draw_pending_preview()
-        self._fix_minimum_size()
-
-    def selected_sample(self) -> DemagnetizingSample:
-        """Return the configured sample, oriented when ``Crystal directions`` is chosen.
-
-        Raises :class:`DemagnetizationError` for unusable crystal directions.
-        """
-
-        return self._resolve()[0]
-
-    def _resolve(self) -> tuple[DemagnetizingSample, SampleOrientation | None]:
-        """Return the sample and, for directions set here, their resolved orientation."""
-
-        sample = self._shape_sample()
-        mode = self._orientation_key()
-        if mode == "aligned":
-            return sample, None
-        seed = self._seed
-        if mode == DEMAG_SAVED_ROTATION_OPTION[0] or self._lattice_vectors is None:
-            return (
-                replace(
-                    sample,
-                    rotation=seed.rotation,
-                    normal_hkl=seed.normal_hkl,
-                    in_plane_uvw=seed.in_plane_uvw,
-                ),
-                None,
-            )
-        normal = self._index_values(self._normal_inputs, "normal (h k l)")
-        in_plane = self._index_values(self._in_plane_inputs, "in-plane axis [u v w]")
-        orientation = sample_orientation(self._lattice_vectors, normal, in_plane)
-        return (
-            replace(
-                sample, rotation=orientation.rotation, normal_hkl=normal, in_plane_uvw=in_plane
-            ),
-            orientation,
-        )
-
-    def _shape_sample(self) -> DemagnetizingSample:
-        shape = str(self._shape.currentData() or "ellipsoid")
-        if shape == "image_plate":
-            return replace(self._plate_sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
-        if shape == DEMAG_VOXEL_GRID_OPTION[0] and self._voxel_sample is not None:
-            return replace(self._voxel_sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
-        return DemagnetizingSample(
-            shape=shape,
-            semi_axes=(
-                float(self._ellipsoid_a.value()),
-                float(self._ellipsoid_b.value()),
-                float(self._ellipsoid_c.value()),
-            ),
-            prism_lengths=(
-                float(self._prism_a.value()),
-                float(self._prism_b.value()),
-                float(self._prism_c.value()),
-            ),
-        )
-
-    def _on_shape_changed(self, *_args: object) -> None:
-        self._cancelled_shape = None
-        self._sync()
-
-    def _on_shape_picked(self, index: int) -> None:
-        """Try a cancelled tensor again when its shape is picked again; a change already has."""
-
-        picked_again = index == self._picked_shape_index
-        self._picked_shape_index = index
-        if picked_again:
-            self._on_shape_changed()
-
-    def _open_photo_dialog(self) -> None:
-        dialog = SamplePhotoDialog(self._plate_sample, self)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            self._plate_sample = dialog.selected_sample()
-        finally:
-            dialog.deleteLater()
-        self._cancelled_shape = None
-        self._sync()
-
-    def done(self, result: int) -> None:
-        """Close the dialog and shut its preview; one waiting for edits to pause is not drawn."""
-
-        self._preview_timer.stop()
-        self._pending_preview = None
-        super().done(result)
-
-    def closeEvent(self, event) -> None:  # noqa: N802
-        self._preview_timer.stop()
-        self._pending_preview = None
-        super().closeEvent(event)
-
-    def _fix_minimum_size(self) -> None:
-        """Keep the window tall enough to give every control the height it asks for."""
-
-        layout = self.layout()
-        layout.activate()
-        self.setMinimumHeight(layout.totalSizeHint().height())
-
-    def _ellipsoid_page(self) -> QWidget:
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.addRow("Semi-axis a", self._ellipsoid_a)
-        form.addRow("Semi-axis b", self._ellipsoid_b)
-        form.addRow("Semi-axis c", self._ellipsoid_c)
-        return page
-
-    def _prism_page(self) -> QWidget:
-        page = QWidget(self)
-        form = QFormLayout(page)
-        form.addRow("Length a", self._prism_a)
-        form.addRow("Length b", self._prism_b)
-        form.addRow("Length c", self._prism_c)
-        return page
-
-    def _plate_page(self) -> QWidget:
-        page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._plate_summary)
-        row = QHBoxLayout()
-        row.addWidget(self._photo_button)
-        row.addStretch(1)
-        layout.addLayout(row)
-        layout.addStretch(1)
-        return page
-
-    def _voxel_page(self) -> QWidget:
-        page = QWidget(self)
-        layout = QVBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self._voxel_summary)
-        layout.addStretch(1)
-        return page
-
-    def _sync_voxel_summaries(self) -> None:
-        self._plate_summary.setText(demag_sample_summary(self._plate_sample))
-        self._photo_button.setText(
-            "From photo…" if self._plate_sample.plate_mask is None else "Edit outline…"
-        )
-        if self._voxel_sample is not None:
-            self._voxel_summary.setText(
-                demag_sample_summary(self._voxel_sample)
-                + ". A voxel grid is set through the Python API and cannot be edited here."
-            )
-
-    def _orientation_key(self) -> str:
-        return str(self._orientation_mode.currentData() or "aligned")
-
-    @staticmethod
-    def _index_values(inputs: DecimalTriple, name: str) -> tuple[float, float, float]:
-        try:
-            h, k, l_ = (float(edit.text().strip()) for edit in inputs)
-        except ValueError as exc:
-            raise DemagnetizationError(f"enter three numbers for the {name}") from exc
-        return (h, k, l_)
-
-    def _orientation_text(self, orientation: SampleOrientation | None) -> str:
-        mode = self._orientation_key()
-        if mode == "aligned":
-            text = "The sample axes a, b and c lie along Cartesian x, y and z."
-            if self._lattice_vectors is None:
-                text += " Orienting the sample by crystal directions needs a host structure."
-            return text
-        if mode == DEMAG_SAVED_ROTATION_OPTION[0]:
-            return (
-                "The sample axes follow a rotation saved without crystal directions. Choose "
-                "Crystal directions to set them by (h k l) and [u v w]."
-            )
-        if self._lattice_vectors is None:
-            return "The saved crystal directions are kept; editing them needs a host structure."
-        text = "The sample c axis is normal to (h k l) and its a axis lies along [u v w]."
-        if orientation is not None and not orientation.orthogonal:
-            text += (
-                f" [u v w] is {orientation.angle_deg:.2f}° from the normal, so the a axis "
-                "follows its component in the plane."
-            )
-        return text
-
-    def _principal_tensor(self, sample: DemagnetizingSample) -> np.ndarray:
-        """Return the shape's principal tensor, reused while only the orientation changes."""
-
-        shape = replace(sample, rotation=None, normal_hkl=None, in_plane_uvw=None)
-        if shape == self._cancelled_shape:
-            # Editing the orientation does not start again what the user cancelled.
-            raise BlockingCallCancelled("the tensor of this shape was cancelled")
-        if self._principal is None or self._principal[0] != shape:
-            # A plate far thinner than it is wide takes seconds, so a Fourier shape runs off
-            # the GUI thread, with a busy dialog once it takes noticeably long. Cancel stops
-            # the calculation at its next stage, which frees its core and memory.
-            stop = threading.Event()
-            try:
-                result = (
-                    run_blocking_call(
-                        self,
-                        lambda: fourier_demagnetizing_result(shape, should_cancel=stop.is_set),
-                        title="Advanced demagnetizing field",
-                        description="Calculating the demagnetizing tensor…",
-                        cancellable=True,
-                        cancel_event=stop,
-                    )
-                    if shape.uses_fourier_method
-                    else None
-                )
-            except BlockingCallCancelled:
-                self._cancelled_shape = shape
-                raise
-            self._fourier_result = result
-            self._principal = (
-                shape,
-                principal_demagnetizing_tensor(shape) if result is None else result.tensor,
-            )
-        return self._principal[1]
-
-    def _sync(self, *_args: object) -> None:
-        shape = str(self._shape.currentData() or "ellipsoid")
-        pages = ("ellipsoid", "rectangular_prism", "image_plate", DEMAG_VOXEL_GRID_OPTION[0])
-        self._stack.setCurrentIndex(pages.index(shape) if shape in pages else 0)
-        self._sync_voxel_summaries()
-        editable = self._orientation_key() == "directions" and self._lattice_vectors is not None
-        for row in self._index_rows:
-            row.setEnabled(editable)
-        sample = self._shape_sample()
-        try:
-            sample, orientation = self._resolve()
-            self._orientation_hint.setText(self._orientation_text(orientation))
-        except DemagnetizationError as exc:
-            self._orientation_hint.setText(f"Orientation unavailable: {exc}")
-            self._tensor_label.setText("Tensor unavailable until the orientation is valid.")
-            self._use_button.setEnabled(False)
-            self._schedule_preview(sample)
-            return
-        try:
-            tensor = sample.rotate(self._principal_tensor(sample))
-        except BlockingCallCancelled:
-            self._tensor_label.setText("Tensor unavailable: its calculation was cancelled")
-            self._use_button.setEnabled(False)
-        except DemagnetizationError as exc:
-            self._tensor_label.setText(f"Tensor unavailable: {exc}")
-            self._use_button.setEnabled(False)
-        else:
-            # Elements that round to zero print as 0.00000, not -0.00000.
-            tensor = np.where(np.abs(tensor) < 5e-6, 0.0, tensor)
-            text = (
-                "N = "
-                f"[[{tensor[0, 0]:.5f}, {tensor[0, 1]:.5f}, {tensor[0, 2]:.5f}], "
-                f"[{tensor[1, 0]:.5f}, {tensor[1, 1]:.5f}, {tensor[1, 2]:.5f}], "
-                f"[{tensor[2, 0]:.5f}, {tensor[2, 1]:.5f}, {tensor[2, 2]:.5f}]]"
-            )
-            if self._fourier_result is not None and sample.uses_fourier_method:
-                # Kept from the worker: asking again could recalculate here on the GUI thread.
-                result = self._fourier_result
-                box = " x ".join(str(n) for n in result.box_shape)
-                text += (
-                    f"\nTr N = {result.trace:.5f} from {result.voxel_count} voxels in a "
-                    f"{box} FFT box."
-                )
-                if shape == "image_plate":
-                    warning = narrow_outline_warning(sample)
-                    if warning:
-                        text += f"\n{warning}"
-            self._tensor_label.setText(text)
-            self._use_button.setEnabled(True)
-        self._schedule_preview(sample)
-
-    def _schedule_preview(self, sample: DemagnetizingSample) -> None:
-        """Show ``sample`` in the 3D preview once no edit has come for ``PREVIEW_DEBOUNCE_MS``."""
-
-        self._pending_preview = sample
-        self._preview_timer.start()
-
-    def _draw_pending_preview(self) -> None:
-        self._preview_timer.stop()
-        sample, self._pending_preview = self._pending_preview, None
-        if sample is not None and isinstance(self._preview, _DemagnetizingPyVistaCanvas):
-            self._preview.set_sample(sample, self._lattice_vectors)

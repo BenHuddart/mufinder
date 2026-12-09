@@ -6,11 +6,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
 import mufinder.app.sample_photo_dialog as photo_module
+from mufinder.app import theme as theme_module
 from mufinder.app.sample_photo_dialog import SamplePhotoDialog, load_greyscale_image
 from mufinder.science.demagnetization import (
     DemagnetizationError,
@@ -366,3 +368,94 @@ def test_the_photo_dialog_draws_no_outline_after_it_is_closed(qapp, tmp_path, mo
     QTest.qWait(2 * photo_module.PREVIEW_DEBOUNCE_MS)
 
     assert drawn == []
+
+
+def test_photo_dialog_omits_arb_suffix_aligns_sizes_and_disables_until_outline(
+    qapp, tmp_path
+) -> None:
+    dialog = SamplePhotoDialog()
+    dialog.show()
+    qapp.processEvents()
+    try:
+        # No "arb." suffix and concise relative-length hint shown.
+        for box in (dialog._width, dialog._height, dialog._thickness):
+            assert box.suffix() == ""
+            assert not box.isEnabled()
+        assert "Relative lengths; only ratios affect N." in {
+            label.text() for label in dialog.findChildren(QLabel)
+        }
+
+        # Loading a photo enables size inputs and aligns Width/Height/Thickness cleanly.
+        assert dialog.load_photo(_plate_photo(tmp_path))
+        qapp.processEvents()
+        for box in (dialog._width, dialog._height, dialog._thickness):
+            assert box.isEnabled()
+        assert dialog._width.geometry().x() == dialog._height.geometry().x()
+        assert dialog._height.geometry().x() == dialog._thickness.geometry().x()
+        assert dialog._width.geometry().width() == dialog._height.geometry().width()
+        assert dialog._height.geometry().width() == dialog._thickness.geometry().width()
+        assert dialog._match_button.geometry().x() > dialog._height.geometry().right()
+
+        # Losing the outline via an extreme threshold disables size inputs again.
+        dialog._threshold_slider.setValue(10)
+        for box in (dialog._width, dialog._height, dialog._thickness):
+            assert not box.isEnabled()
+        assert not dialog._match_button.isEnabled()
+
+        # Restoring automatic threshold re-enables them.
+        dialog._use_auto_threshold()
+        for box in (dialog._width, dialog._height, dialog._thickness):
+            assert box.isEnabled()
+        assert dialog._match_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_photo_dialog_keeps_sizes_enabled_for_saved_outline_without_photo_file(
+    qapp, tmp_path
+) -> None:
+    outline = np.zeros((20, 10), dtype=bool)
+    outline[2:18, 1:9] = True
+    seed = DemagnetizingSample.image_plate(
+        outline, (4.0, 2.0), 0.1, photo=PlatePhoto(path=str(tmp_path / "missing.png"))
+    )
+    dialog = SamplePhotoDialog(seed)
+    try:
+        for box in (dialog._width, dialog._height, dialog._thickness):
+            assert box.isEnabled()
+        assert not dialog._match_button.isEnabled()
+    finally:
+        dialog.close()
+
+
+def test_photo_dialog_draws_corner_axis_indicators_and_updates_on_theme_change(
+    qapp, tmp_path
+) -> None:
+    # A uniform bright border makes the bottom-left corner axis indicator unmistakable.
+    path = _plate_photo(tmp_path)
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    dialog = SamplePhotoDialog()
+    try:
+        assert dialog.load_photo(path)
+        light_img = dialog._image.pixmap().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        h, w = light_img.height(), light_img.width()
+        light_arr = np.frombuffer(light_img.constBits(), dtype=np.uint8, count=h * w * 4).reshape(
+            h, w, 4
+        )
+        # Bottom-left corner contains coloured pixels from the a (accent) and b (success) arrows,
+        # unlike the uniform greyscale background in the top-left corner.
+        bl_patch = light_arr[h - 60 :, :60, :3]
+        tl_patch = light_arr[:60, :60, :3]
+        assert int(np.max(np.ptp(tl_patch, axis=2))) == 0
+        assert int(np.max(np.ptp(bl_patch, axis=2))) > 40
+
+        theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+        dialog.changeEvent(QEvent(QEvent.Type.ApplicationPaletteChange))
+        dark_img = dialog._image.pixmap().toImage().convertToFormat(QImage.Format.Format_RGBA8888)
+        dark_arr = np.frombuffer(dark_img.constBits(), dtype=np.uint8, count=h * w * 4).reshape(
+            h, w, 4
+        )
+        assert not np.array_equal(dark_arr[h - 60 :, :60, :3], bl_patch)
+    finally:
+        dialog.close()
+        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
