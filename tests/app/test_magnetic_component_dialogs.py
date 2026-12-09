@@ -26,8 +26,11 @@ from mufinder.app.magnetic_component_dialogs import (
     MagneticComponentDialog,
     QBasisDialog,
     _bounded_decimal,
+    component_kind_label,
     component_moment_label,
+    component_moment_tooltip,
     selector_label,
+    selector_tooltip,
 )
 from mufinder.app.theme import scaled_to_text
 from mufinder.domain.models import Structure
@@ -671,22 +674,123 @@ def test_equivalent_site_labels_include_species_position_and_group_size() -> Non
     )
 
     label = selector_label(AtomSelector.symmetry_equivalent(0), structure)
-
     assert label == "Fe site: atom 1 at (0, 0, 0); 2 equivalent atoms (1, 2)"
 
+    compact = selector_label(AtomSelector.symmetry_equivalent(0), structure, compact=True)
+    assert compact == "Fe site (2 atoms)"
+    tooltip = selector_tooltip(AtomSelector.symmetry_equivalent(0), structure)
+    assert "Equivalent site: Fe at (0, 0, 0) (2 atoms)" in tooltip
+    assert "Atom 1 (Fe) at (0, 0, 0)" in tooltip
+    assert "Atom 2 (Fe) at (0.5, 0.5, 0.5)" in tooltip
 
-def test_component_moment_label_summarises_conical_components(qapp) -> None:
-    dialog = MagneticComponentDialog(coo_structure(), selected_indices=(0,))
+
+def test_selector_label_and_tooltip_format_every_selector_kind() -> None:
+    structure = coo_structure()
+
+    assert selector_label(AtomSelector.all(), structure, compact=True) == "All atoms"
+    assert "Atom 1 (Co) at (0, 0, 0)" in selector_tooltip(AtomSelector.all(), structure)
+
+    assert selector_label(AtomSelector.species("Co"), structure, compact=True) == "Element: Co"
+    species_tip = selector_tooltip(AtomSelector.species("Co"), structure)
+    assert "Element: Co (2 atoms)" in species_tip
+    assert "Atom 1 (Co) at (0, 0, 0)" in species_tip
+
+    assert selector_label(AtomSelector.indices([0]), structure, compact=True) == "Atom 1 (Co)"
+    assert selector_tooltip(AtomSelector.indices([0]), structure) == "Atom 1 (Co) at (0, 0, 0)"
+
+    assert (
+        selector_label(AtomSelector.indices([0, 2]), structure, compact=True)
+        == "2 atoms (Co 1, Co 3)"
+    )
+    multi_tip = selector_tooltip(AtomSelector.indices([0, 2]), structure)
+    assert "2 selected atoms" in multi_tip
+    assert "Atom 3 (Co) at (0.25, 0.25, 0.25)" in multi_tip
+
+
+def test_component_moment_label_and_tooltip_cover_all_kinds(qapp) -> None:
+    structure = coo_structure()
+
+    collinear_up = build_collinear_component(
+        label="Up", selector=AtomSelector.indices([0]), q_coeff=(0.0, 0.0, 0.0), moment=(0, 0, 2.64)
+    )
+    collinear_down = replace(
+        build_collinear_component(
+            label="Down",
+            selector=AtomSelector.indices([2]),
+            q_coeff=(0.0, 0.0, 0.0),
+            moment=(0, 0, -2.64),
+            phase_turns=0.25,
+        ),
+        atom_phase_turns={2: 0.5},
+    )
+    assert component_moment_label(collinear_up, structure) == "2.64 μB along +c"
+    assert component_moment_label(collinear_down, structure) == "2.64 μB along −c"
+    down_tip = component_moment_tooltip(collinear_down, structure)
+    assert "[0, 0, -2.64] μB" in down_tip
+    assert "Phase: 0.25 turns" in down_tip
+    assert "Per-atom phases: atom 3 +0.5 turns" in down_tip
+
+    sdw = build_spin_density_wave_component(
+        label="SDW",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(1.0, 0.0, 0.0),
+        amplitude_vector=(2.64, 0.0, 0.0),
+    )
+    assert component_kind_label(sdw) == "Spin-density wave"
+    assert component_moment_label(sdw, structure) == "2.64 μB along a (SDW)"
+
+    helix_model = MagneticStructureModel(
+        q_basis_rlu=((0.0, 0.0, 0.25), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+    )
+    helix = build_helix_component(
+        label="Helix",
+        selector=AtomSelector.species("Co"),
+        q_coeff=(1.0, 0.0, 0.0),
+        real_axis_vector=(0.385, 0.0, 0.0),
+        imaginary_axis_vector=(0.0, -0.385, 0.0),
+    )
+    assert component_moment_label(helix, structure, helix_model) == "0.385 μB, left-handed"
+    helix_tip = component_moment_tooltip(helix, structure, helix_model)
+    assert "Re [0.385, 0, 0], Im [0, -0.385, 0] μB" in helix_tip
+
+    dialog = MagneticComponentDialog(structure, selected_indices=(0,))
     select_combo_data(dialog._kind_combo, "conical")
     select_combo_data(dialog._q_source_combo, "c*")
     dialog._wavevector.setText("0.5")
     dialog._amplitude.setText("2.5")
     dialog._cone_angle.setText("60")
-
-    label = component_moment_label(dialog.component((1.0, 0.0, 0.0)))
-
-    assert label == "Conical α≈60°\nstatic 1.25 μB\nrotating 2.17 μB"
+    conical = dialog.component((1.0, 0.0, 0.0))
+    conical_model = MagneticStructureModel(
+        q_basis_rlu=((0.0, 0.0, 0.5), (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        components=(conical,),
+    )
+    assert component_moment_label(conical) == "2.5 μB, cone 60°"
+    assert component_moment_label(conical, structure, conical_model) == (
+        "2.5 μB, cone 60°, right-handed"
+    )
+    conical_tip = component_moment_tooltip(conical, structure, conical_model)
+    assert "static 1.25 μB" in conical_tip
+    assert "rotating 2.17 μB" in conical_tip
+    assert "Re [" in conical_tip
     dialog.close()
+
+    texture = build_texture_component(
+        label="Skyrmion",
+        selector=AtomSelector.all(),
+        texture=MagneticTexture(
+            terms=(
+                MagneticTextureTerm.from_vector((1, 0, 0), (1, 0, 0)),
+                MagneticTextureTerm.from_vector((0, 1, 0), (0, 1, 0)),
+                MagneticTextureTerm.from_vector((-1, -1, 0), (0, 0, 1)),
+            )
+        ),
+        q_coeff_transform=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
+        metadata={"texture_mode": "hexagonal_skyrmion"},
+    )
+    assert component_moment_label(texture, structure) == "Hexagonal skyrmion (3 terms)"
+    texture_tip = component_moment_tooltip(texture, structure)
+    assert "3 Fourier terms" in texture_tip
+    assert "q1:" in texture_tip
 
 
 def test_component_dialog_validates_moment_ranges_and_zero_collinear_vs_modulated(qapp) -> None:

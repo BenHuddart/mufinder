@@ -402,16 +402,17 @@ Below its Néel temperature of 37.85 K, CoF₂'s ordered Co moments give the
 muon a static dipolar field. Define the order, then calculate the field at the
 pinned site.
 
-1. Select ``Magnetic Fields`` and click ``Edit magnetic structure…`` in the
-   ``Magnetic Structure`` card.
-2. In the ``Magnetic structure builder``, add one collinear component with
-   q = (0, 0, 0) on the corner Co with moment ``(0, 0, 2.64)`` μB, and one on
-   the body-centre Co with ``(0, 0, -2.64)``, then click ``Use structure``.
+1. Select ``Magnetic Fields`` and click ``Magnetic structures…`` in the page
+   header.
+2. In the ``Magnetic structure manager``, enter a ``Name`` (such as
+   ``CoF2 AFM``), use ``Add component…`` to add one collinear q = (0, 0, 0)
+   component on the corner Co with 2.64 μB along ``+c`` and one on the
+   body-centre Co with 2.64 μB along ``−c``, then click ``Save`` and ``Close``.
 
    .. figure:: ../_generated/screenshots/cof2_magnetic_structure_builder.webp
-      :alt: The Magnetic Structure Builder with two collinear components, Co
-            corner [0, 0, 2.64] and Co body centre [0, 0, -2.64], and the cell
-            preview with antiparallel moments.
+      :alt: The Magnetic structure manager with two collinear components, Co
+            corner (2.64 μB along +c) and Co body centre (2.64 μB along −c),
+            and the 3D cell preview with antiparallel moments.
 
       The antiferromagnet as two collinear components.
 

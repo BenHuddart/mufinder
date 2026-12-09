@@ -38,7 +38,7 @@ from ..render import (
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtWidgets import QApplication, QDialog, QGroupBox, QWidget
+from PySide6.QtWidgets import QApplication, QDialog
 
 from mufinder.domain.models import Structure
 from mufinder.science.magnetic_structure import (
@@ -172,9 +172,9 @@ def _manager_step(step) -> None:
 
 
 def open_preset_helper(window: MainWindow) -> None:
-    """Open the empty structure manager and choose the ``Add`` menu's component item."""
+    """Open the empty structure manager and click ``Add component…``."""
 
-    _manager_step(lambda manager: manager._builder._add_component_action.trigger())
+    _manager_step(lambda manager: manager._builder._add_component_button.click())
     open_magnetic_structure_manager(window)
 
 
@@ -199,19 +199,11 @@ def preview_two_cells(manager: QDialog) -> None:
     frame_viewers(manager)
 
 
-def select_helix(manager: QDialog) -> None:
-    """Select the helix so the q-basis panel marks the row it uses."""
+def open_q_basis_dialog(window: MainWindow) -> None:
+    """Open the structure manager and click ``Edit q basis…``."""
 
-    manager._builder._component_table.selectRow(0)
-
-
-def q_basis_panel(manager: QDialog) -> QWidget:
-    """The builder's ``Propagation-Vector Basis`` group."""
-
-    for group in manager._builder.findChildren(QGroupBox):
-        if group.title() == "Propagation-Vector Basis":
-            return group
-    raise RuntimeError("The builder has no Propagation-Vector Basis group")
+    _manager_step(lambda manager: manager._builder._edit_q_basis_button.click())
+    open_magnetic_structure_manager(window)
 
 
 def simulate_polarisation(title: str, *, collision_rate: float = 0.0):
@@ -263,11 +255,10 @@ SCENES: dict[str, Scene] = {
         helix_project,
         "magnetic_fields",
         Dialog(
-            open_magnetic_structure_manager,
-            kind="MagneticStructureManagerDialog",
-            size=(1220, 860),
-            prepare=select_helix,
-            region=q_basis_panel,
+            open_q_basis_dialog,
+            kind="QBasisDialog",
+            size=(620, 280),
+            prepare=focus_default_button,
         ),
     ),
     "mnsi_q_picker": Scene(

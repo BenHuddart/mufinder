@@ -1,23 +1,19 @@
-"""Magnetic Structure Builder panel and dialog."""
+"""Magnetic Structure Builder editor panel and 3D spin preview."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import replace
-from html import escape
 
 import numpy as np
-from PySide6.QtCore import QItemSelection, QItemSelectionModel, Qt, Signal
+from PySide6.QtCore import QEvent, QItemSelection, QItemSelectionModel, Qt, Signal
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
-    QDialogButtonBox,
-    QGroupBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMenu,
     QMessageBox,
     QPushButton,
     QSizePolicy,
@@ -30,35 +26,32 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.magnetic_component_dialogs import (
     MagneticComponentDialog,
     MagneticComponentTable,
-    apply_q_basis_table_edit,
+    QBasisDialog,
     component_kind_label,
     component_moment_label,
+    component_moment_tooltip,
     component_q_label,
-    configure_editable_q_basis_table,
-    create_q_basis_table,
     inline_group,
+    q_vector_text,
     selector_label,
+    selector_tooltip,
 )
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog
-from mufinder.app.screen_utils import clamped_size
 from mufinder.app.theme import (
     current_palette,
     form_spacing,
-    magnetic_structure_builder_stylesheet,
+    scaled_to_text,
     style_hint_text,
-    style_section_title,
     use_square_top_table_corners,
 )
-from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.magnetic_fields import classify_magnetic_model
 from mufinder.science.magnetic_structure import (
-    CHECKLIST_DONE,
-    CHECKLIST_PROBLEM,
     MagneticComponent,
     MagneticStructureError,
     MagneticStructureModel,
@@ -67,16 +60,12 @@ from mufinder.science.magnetic_structure import (
     atom_phases_for_selection,
     component_propagation_coeff,
     component_propagation_rlu,
-    component_q_basis_indices,
     duplicate_magnetic_components,
     enabled_magnetic_components,
     is_texture_component,
-    magnetic_builder_checklist,
     magnetic_model_for_host,
-    magnetic_model_from_host_spins,
     moments_in_supercell,
-    move_magnetic_components,
-    q_basis_placeholder,
+    q_basis_slots,
     set_magnetic_components_enabled,
     snap_model_wavevectors,
     tiled_supercell_structure,
@@ -94,16 +83,12 @@ class MagneticStructureBuilderPanel(QWidget):
     _COMPONENT_HEADERS = ("Enabled", "Component", "Type", "Apply to", "q", "Moment")
     _ENABLED_COLUMN = 0
     _LABEL_COLUMN = 1
-    _Q_BASIS_VECTOR_COLUMN = 1
-    _Q_BASIS_USERS_COLUMN = 2
+    _TYPE_COLUMN = 2
+    _APPLY_TO_COLUMN = 3
+    _Q_COLUMN = 4
+    _MOMENT_COLUMN = 5
 
-    def __init__(
-        self,
-        parent: QWidget | None = None,
-        *,
-        split_orientation: Qt.Orientation = Qt.Orientation.Horizontal,
-        show_checklist: bool = True,
-    ) -> None:
+    def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
         self._document: ProjectDocument | None = None
@@ -111,8 +96,33 @@ class MagneticStructureBuilderPanel(QWidget):
         self._model = MagneticStructureModel()
         self._updating = False
         self._preview_atom_indices = np.empty((0,), dtype=int)
-        self._split_orientation = split_orientation
-        self._show_checklist = bool(show_checklist)
+
+        # Controls are created in top-to-bottom, left-to-right screen order for natural Tab flow.
+        self._add_component_button = QPushButton("Add component…")
+        self._add_component_button.setToolTip(
+            "Add a collinear, spin-density-wave, helical, cycloidal or conical component."
+        )
+        self._add_component_button.clicked.connect(self._add_component)
+
+        self._add_texture_button = QPushButton("Add texture…")
+        self._add_texture_button.setToolTip(
+            "Add a multi-q spin texture such as a skyrmion lattice."
+        )
+        self._add_texture_button.clicked.connect(self._add_texture)
+
+        self._edit_button = QPushButton("Edit…")
+        self._edit_button.setToolTip("Edit the selected component.")
+        self._edit_button.clicked.connect(self._edit_selected_component)
+
+        self._duplicate_button = QPushButton("Duplicate")
+        self._duplicate_button.setToolTip(
+            "Add a copy of each selected component below its original."
+        )
+        self._duplicate_button.clicked.connect(self._duplicate_selected_components)
+
+        self._remove_button = QPushButton("Remove")
+        self._remove_button.setToolTip("Remove the selected components.")
+        self._remove_button.clicked.connect(self._remove_selected_components)
 
         self._preview_status = QLabel("Preview: -")
         self._classification = QLabel("Structure type: -")
@@ -124,6 +134,8 @@ class MagneticStructureBuilderPanel(QWidget):
         )
         self._component_table.setAccessibleName("Magnetic components")
         self._component_table.setHorizontalHeaderLabels(list(self._COMPONENT_HEADERS))
+        self._component_table.verticalHeader().setVisible(False)
+        self._component_table.setMinimumHeight(scaled_to_text(88))
         self._component_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._component_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._component_table.setEditTriggers(
@@ -132,80 +144,47 @@ class MagneticStructureBuilderPanel(QWidget):
         )
         self._component_table.itemSelectionChanged.connect(self._on_component_selection_changed)
         self._component_table.itemChanged.connect(self._on_component_item_changed)
+        self._component_table.cellDoubleClicked.connect(self._on_component_cell_double_clicked)
+        self._component_table.viewport().installEventFilter(self)
         self._configure_component_table_columns()
         use_square_top_table_corners(self._component_table)
 
-        self._q_basis_table = create_q_basis_table(editable=True)
-        self._q_basis_table.setAccessibleName("Propagation-vector basis")
-        self._q_basis_table.itemChanged.connect(self._on_q_basis_item_changed)
-        self._q_basis_hint = QLabel(
-            "Each component stores its q as a combination of these rows. Double-click a q vector to edit it; "
-            "every component that uses the row follows it. Rows used by a texture change through 'Edit…'."
-        )
-        self._q_basis_hint.setWordWrap(True)
-        style_hint_text(self._q_basis_hint)
-        self._q_basis_group = QGroupBox("Propagation-Vector Basis")
-        self._q_basis_placeholder = QLabel("")
-        style_hint_text(self._q_basis_placeholder)
+        self._preview_filter_hint = QLabel("")
+        self._preview_filter_hint.setWordWrap(True)
+        style_hint_text(self._preview_filter_hint)
+        self._preview_filter_hint.setVisible(False)
 
-        self._add_menu_button = QPushButton("Add")
-        add_menu = QMenu(self._add_menu_button)
-        add_menu.setToolTipsVisible(True)
-        self._add_component_action = add_menu.addAction("Single moment or modulation…")
-        self._add_component_action.triggered.connect(self._add_component)
-        self._add_texture_action = add_menu.addAction("Multi-q texture…")
-        self._add_texture_action.triggered.connect(self._add_texture)
-        self._build_from_host_action = add_menu.addAction("From host spins")
-        self._build_from_host_action.triggered.connect(self._build_from_host_spins)
-        self._add_menu_button.setMenu(add_menu)
-        self._edit_button = QPushButton("Edit…")
-        self._edit_button.clicked.connect(self._edit_selected_component)
-        self._duplicate_button = QPushButton("Duplicate")
-        self._duplicate_button.setToolTip(
-            "Add a copy of each selected component below its original."
+        self._q_basis_strip = QWidget()
+        self._q_basis_label = ElidingLabel("")
+        self._q_basis_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
         )
-        self._duplicate_button.clicked.connect(self._duplicate_selected_components)
-        self._remove_button = QPushButton("Remove")
-        self._remove_button.clicked.connect(self._remove_selected_components)
-        self._move_up_button = QPushButton("Move up")
-        self._move_up_button.clicked.connect(lambda: self._move_selected_components(-1))
-        self._move_down_button = QPushButton("Move down")
-        self._move_down_button.clicked.connect(lambda: self._move_selected_components(1))
+        self._edit_q_basis_button = QPushButton("Edit q basis…")
+        self._edit_q_basis_button.setToolTip("Edit the model's propagation-vector basis rows.")
+        self._edit_q_basis_button.clicked.connect(self._edit_q_basis)
+        self._q_basis_strip.setVisible(False)
 
+        self._viewer = AtomicStructureViewer()
+        self._viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._repeat_a = self._repeat_spinbox("a")
         self._repeat_b = self._repeat_spinbox("b")
         self._repeat_c = self._repeat_spinbox("c")
         for spinbox in (self._repeat_a, self._repeat_b, self._repeat_c):
             spinbox.valueChanged.connect(lambda *_: self._refresh_preview())
-
-        self._checklist_labels: dict[str, QLabel] = {}
-        self._checklist_group = QGroupBox("Checklist")
-        checklist_layout = QVBoxLayout(self._checklist_group)
-        checklist_layout.setSpacing(4)
-        for key in ("components", "q_basis", "preview", "ready"):
-            label = QLabel("")
-            label.setTextFormat(Qt.TextFormat.RichText)
-            label.setWordWrap(True)
-            self._checklist_labels[key] = label
-            checklist_layout.addWidget(label)
-        self._checklist_group.setVisible(self._show_checklist)
-
-        self._viewer = AtomicStructureViewer()
-        self._viewer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._viewer.add_control_widget(
             inline_group(
                 (
-                    QLabel("Preview cells"),
-                    QLabel("a"),
+                    QLabel("Preview cells (a × b × c)"),
                     self._repeat_a,
-                    QLabel("b"),
+                    QLabel("×"),
                     self._repeat_b,
-                    QLabel("c"),
+                    QLabel("×"),
                     self._repeat_c,
                 )
             )
         )
 
+        self._splitter = QSplitter(Qt.Orientation.Vertical)
         self._build_layout()
         self._sync_enabled_state()
 
@@ -214,57 +193,60 @@ class MagneticStructureBuilderPanel(QWidget):
 
         return self._viewer
 
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.
+        if (
+            watched is self._component_table.viewport()
+            and event.type() == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and not self._component_table.indexAt(event.position().toPoint()).isValid()
+        ):
+            self._component_table.clearSelection()
+            self._component_table.setCurrentItem(None)
+        return super().eventFilter(watched, event)
+
     def _build_layout(self) -> None:
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(form_spacing())
 
         action_row = QHBoxLayout()
-        action_row.addWidget(self._add_menu_button)
+        action_row.setSpacing(form_spacing())
+        action_row.addWidget(self._add_component_button)
+        action_row.addWidget(self._add_texture_button)
         action_row.addWidget(self._edit_button)
         action_row.addWidget(self._duplicate_button)
         action_row.addWidget(self._remove_button)
-        action_row.addWidget(self._move_up_button)
-        action_row.addWidget(self._move_down_button)
         action_row.addStretch(1)
         layout.addLayout(action_row)
 
         info_panel = QWidget()
         info_layout = QVBoxLayout(info_panel)
-        if self._split_orientation == Qt.Orientation.Vertical:
-            info_layout.setContentsMargins(0, 0, 0, 0)
-            info_layout.setSpacing(form_spacing())
-        if self._show_checklist:
-            info_layout.addWidget(self._checklist_group)
-        if self._split_orientation == Qt.Orientation.Vertical:
-            status_row = QHBoxLayout()
-            status_row.addWidget(self._preview_status, 1)
-            status_row.addWidget(self._classification)
-            info_layout.addLayout(status_row)
-        else:
-            info_layout.addWidget(self._preview_status)
-            info_layout.addWidget(self._classification)
-        info_layout.addWidget(self._component_table, 1)
-        q_basis_layout = QVBoxLayout(self._q_basis_group)
-        q_basis_layout.setSpacing(form_spacing())
-        q_basis_layout.addWidget(self._q_basis_table)
-        q_basis_layout.addWidget(self._q_basis_hint)
-        info_layout.addWidget(self._q_basis_group)
-        info_layout.addWidget(self._q_basis_placeholder)
+        info_layout.setContentsMargins(0, 0, 0, 0)
+        info_layout.setSpacing(form_spacing())
 
-        splitter = QSplitter(self._split_orientation)
-        splitter.addWidget(info_panel)
-        splitter.addWidget(self._viewer)
-        splitter.setChildrenCollapsible(False)
-        if self._split_orientation == Qt.Orientation.Vertical:
-            splitter.setStretchFactor(0, 6)
-            splitter.setStretchFactor(1, 5)
-            splitter.setSizes([350, 290])
-        else:
-            splitter.setStretchFactor(0, 5)
-            splitter.setStretchFactor(1, 6)
-            splitter.setSizes([620, 560])
-        layout.addWidget(splitter, 1)
+        status_row = QHBoxLayout()
+        status_row.setSpacing(form_spacing())
+        status_row.addWidget(self._preview_status, 1)
+        status_row.addWidget(self._classification)
+        info_layout.addLayout(status_row)
+
+        info_layout.addWidget(self._component_table, 1)
+        info_layout.addWidget(self._preview_filter_hint)
+
+        strip_layout = QHBoxLayout(self._q_basis_strip)
+        strip_layout.setContentsMargins(0, 0, 0, 0)
+        strip_layout.setSpacing(form_spacing())
+        strip_layout.addWidget(self._q_basis_label, 1)
+        strip_layout.addWidget(self._edit_q_basis_button)
+        info_layout.addWidget(self._q_basis_strip)
+
+        self._splitter.addWidget(info_panel)
+        self._splitter.addWidget(self._viewer)
+        self._splitter.setChildrenCollapsible(False)
+        self._splitter.setStretchFactor(0, 2)
+        self._splitter.setStretchFactor(1, 5)
+        self._splitter.setSizes([185, 370])
+        layout.addWidget(self._splitter, 1)
 
     def set_document(self, document: ProjectDocument | None) -> None:
         self._document = document
@@ -308,9 +290,9 @@ class MagneticStructureBuilderPanel(QWidget):
     ) -> tuple[MagneticStructureModel, tuple[str, ...]]:
         """Snap near-rational wavevectors on the current model.
 
-        Pass ``refresh=False`` when the panel is closing immediately (such as
-        ``MagneticStructureBuilderDialog.accept``) to avoid rebuilding tables
-        and re-rendering the 3D viewer right before shutdown.
+        Pass ``refresh=False`` when the enclosing dialog is closing immediately
+        to avoid rebuilding tables and re-rendering the 3D viewer right before
+        shutdown.
         """
 
         snapped_model, notes = snap_model_wavevectors(self._model)
@@ -332,35 +314,29 @@ class MagneticStructureBuilderPanel(QWidget):
 
     def _sync_enabled_state(self) -> None:
         has_host = self._host_structure is not None
-        self._add_menu_button.setEnabled(has_host)
+        self._add_component_button.setEnabled(has_host)
+        self._add_texture_button.setEnabled(has_host)
         selected_ids = self._selected_component_ids() if has_host else ()
-        selected_rows = self._selected_component_rows() if has_host else ()
-        row_count = self._component_table.rowCount()
         self._edit_button.setEnabled(has_host and len(selected_ids) == 1)
         self._duplicate_button.setEnabled(has_host and bool(selected_ids))
         self._remove_button.setEnabled(has_host and bool(selected_ids))
-        # A selection can move while it is not already packed against that end of the table.
-        self._move_up_button.setEnabled(
-            any(row != index for index, row in enumerate(selected_rows))
-        )
-        self._move_down_button.setEnabled(
-            any(
-                row != row_count - len(selected_rows) + index
-                for index, row in enumerate(selected_rows)
-            )
-        )
         self._component_table.setEnabled(has_host)
-        self._q_basis_table.setEnabled(has_host)
+        self._edit_q_basis_button.setEnabled(has_host)
 
     def _configure_component_table_columns(self) -> None:
         header = self._component_table.horizontalHeader()
         header.setStretchLastSection(False)
         header.setSectionResizeMode(self._ENABLED_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(self._LABEL_COLUMN, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
-        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(5, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(self._TYPE_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(self._Q_COLUMN, QHeaderView.ResizeMode.ResizeToContents)
+        workflow_table_utils.distribute_spare_column_width(
+            self._component_table,
+            {
+                self._LABEL_COLUMN: 2,
+                self._APPLY_TO_COLUMN: 1,
+                self._MOMENT_COLUMN: 2,
+            },
+        )
 
     def _populate_components(self) -> None:
         self._updating = True
@@ -377,87 +353,100 @@ class MagneticStructureBuilderPanel(QWidget):
             )
             self._component_table.setItem(row, self._ENABLED_COLUMN, enabled_item)
             self._set_item(
-                row, self._LABEL_COLUMN, component.label, component.component_id, editable=True
+                row,
+                self._LABEL_COLUMN,
+                component.label,
+                component.component_id,
+                editable=True,
+                tooltip=f"{component.label} (double-click to rename).",
             )
-            self._set_item(row, 2, component_kind_label(component))
-            self._set_item(row, 3, selector_label(component.selector, self._host_structure))
-            self._set_item(row, 4, component_q_label(self._model, component))
-            self._set_item(row, 5, component_moment_label(component))
+            self._set_item(row, self._TYPE_COLUMN, component_kind_label(component))
+            self._set_item(
+                row,
+                self._APPLY_TO_COLUMN,
+                selector_label(component.selector, self._host_structure, compact=True),
+                tooltip=selector_tooltip(component.selector, self._host_structure),
+            )
+            q_text = component_q_label(self._model, component)
+            self._set_item(row, self._Q_COLUMN, q_text, tooltip=q_text)
+            self._set_item(
+                row,
+                self._MOMENT_COLUMN,
+                component_moment_label(component, self._host_structure, self._model),
+                tooltip=component_moment_tooltip(component, self._host_structure, self._model),
+            )
             self._style_component_row(row, component.enabled)
         self._component_table.resizeRowsToContents()
-        self._populate_q_basis()
+        self._refresh_q_basis_strip()
+        self._update_preview_filter_hint()
         self._updating = False
 
-    def _populate_q_basis(self) -> None:
-        """Show each stored q-basis row, the components that use it, and whether it can be edited here."""
+    def _refresh_q_basis_strip(self) -> None:
+        """Show a single-line summary of active q-basis rows, hidden when all components have q = 0."""
 
-        placeholder = q_basis_placeholder(self._model)
-        self._q_basis_group.setVisible(placeholder is None)
-        self._q_basis_placeholder.setVisible(placeholder is not None)
-        self._q_basis_placeholder.setText(placeholder or "")
-        table = self._q_basis_table
-        configure_editable_q_basis_table(table, self._model)
-        self._highlight_selected_q_basis_rows()
-        if self._split_orientation == Qt.Orientation.Vertical:
-            table.resizeRowsToContents()
-            workflow_table_utils.fit_table_height_to_rows(table, minimum_rows=3, maximum_rows=3)
-
-    def _refresh_q_basis_panel(self) -> None:
-        """Rebuild the q-basis panel after a component change made in place (rename or enable toggle)."""
-
-        updating = self._updating
-        self._updating = True
-        self._populate_q_basis()
-        self._updating = updating
-
-    def _highlight_selected_q_basis_rows(self) -> None:
-        """Embolden the q-basis rows that the selected components reference."""
+        active_slots = [slot for slot in q_basis_slots(self._model) if slot.in_use]
+        if not active_slots:
+            self._q_basis_strip.setVisible(False)
+            self._q_basis_label.setText("")
+            self._q_basis_label.setToolTip("")
+            return
 
         selected = set(self._selected_component_ids())
-        used: set[int] = set()
-        for component in self._model.components:
-            if component.component_id in selected:
-                used.update(component_q_basis_indices(component))
-        updating = self._updating
-        self._updating = True
-        table = self._q_basis_table
-        accent = QColor(current_palette().accent)
-        for row in range(table.rowCount()):
-            highlighted = row in used
-            for column in range(table.columnCount()):
-                item = table.item(row, column)
-                if item is None:
+        components_by_id = {
+            component.component_id: component for component in self._model.components
+        }
+        summary_parts: list[str] = []
+        tooltip_lines: list[str] = []
+        for slot in active_slots:
+            vector = q_vector_text(slot.q_rlu)
+            summary_parts.append(f"{slot.label} = ({vector})")
+            users: list[str] = []
+            for component_id in slot.component_ids:
+                component = components_by_id.get(component_id)
+                if component is None:
                     continue
-                font = item.font()
-                font.setBold(highlighted)
-                item.setFont(font)
-            row_item = table.item(row, 0)
-            if row_item is not None:
-                if highlighted:
-                    row_item.setForeground(accent)
-                    row_item.setToolTip("Used by the selected component.")
-                else:
-                    row_item.setData(Qt.ItemDataRole.ForegroundRole, None)
-                    row_item.setToolTip("")
-        self._updating = updating
+                suffixes: list[str] = []
+                if component_id in selected:
+                    suffixes.append("selected")
+                if not component.enabled:
+                    suffixes.append("disabled")
+                suffix = f" ({', '.join(suffixes)})" if suffixes else ""
+                users.append(f"{component.label}{suffix}")
+            user_text = ", ".join(users)
+            tooltip_lines.append(
+                f"{slot.label} = ({vector}): {user_text}"
+                if user_text
+                else f"{slot.label} = ({vector})"
+            )
 
-    def _on_q_basis_item_changed(self, item: QTableWidgetItem) -> None:
-        if self._updating or item.column() != self._Q_BASIS_VECTOR_COLUMN:
-            return
-        self._model, changed, _valid = apply_q_basis_table_edit(
-            self._q_basis_table, item, self._model, self
+        self._q_basis_label.setText("Propagation vectors: " + "; ".join(summary_parts))
+        self._q_basis_label.setToolTip("\n".join(tooltip_lines))
+        self._q_basis_strip.setVisible(True)
+
+    def _update_preview_filter_hint(self) -> None:
+        selected_ids = self._selected_component_ids()
+        filtered = (
+            self._host_structure is not None and bool(self._model.components) and bool(selected_ids)
         )
-        # Update in place: rebuilding the table from inside its own itemChanged signal is unsafe.
-        self._updating = True
-        for row, component in enumerate(self._model.components):
-            q_item = self._component_table.item(row, 4)
-            if q_item is not None:
-                q_item.setText(component_q_label(self._model, component))
-        self._component_table.resizeRowsToContents()
-        self._updating = False
-        self._refresh_preview()
-        if changed:
-            self.model_changed.emit()
+        if filtered:
+            self._preview_filter_hint.setText(
+                f"Previewing {plural(len(selected_ids), 'selected component')} — "
+                "click empty space to show all"
+            )
+            self._preview_filter_hint.setVisible(True)
+        else:
+            self._preview_filter_hint.setText("")
+            self._preview_filter_hint.setVisible(False)
+
+    def _edit_q_basis(self) -> None:
+        if self._host_structure is None:
+            return
+        dialog = QBasisDialog(self._model, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        updated = dialog.model()
+        if updated != self._model:
+            self._set_model(updated, selected_ids=self._selected_component_ids())
 
     def _style_component_row(self, row: int, enabled: bool) -> None:
         """Show the row's enabled state on its checkbox and mute a disabled row's text."""
@@ -468,9 +457,9 @@ class MagneticStructureBuilderPanel(QWidget):
                 Qt.CheckState.Checked if enabled else Qt.CheckState.Unchecked
             )
             enabled_item.setToolTip(
-                "Included in the magnetic structure"
+                "Included in the magnetic structure."
                 if enabled
-                else "Disabled: excluded from the preview, moments and fields"
+                else "Disabled: excluded from the preview, moments and fields."
             )
         muted = QColor(current_palette().text_muted)
         for column in range(self._LABEL_COLUMN, self._component_table.columnCount()):
@@ -490,13 +479,24 @@ class MagneticStructureBuilderPanel(QWidget):
         component_id: str | None = None,
         *,
         editable: bool = False,
+        tooltip: str | None = None,
     ) -> None:
         item = QTableWidgetItem(text)
         if component_id is not None:
             item.setData(self._COMPONENT_ID_ROLE, component_id)
         if not editable:
             item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        if tooltip is not None:
+            item.setToolTip(tooltip)
         self._component_table.setItem(row, column, item)
+
+    def _on_component_cell_double_clicked(self, row: int, column: int) -> None:
+        if column in (self._ENABLED_COLUMN, self._LABEL_COLUMN):
+            return
+        if not (0 <= row < self._component_table.rowCount()):
+            return
+        self._component_table.selectRow(row)
+        self._edit_selected_component()
 
     def _on_component_item_changed(self, item: QTableWidgetItem) -> None:
         if self._updating or item.column() not in (self._ENABLED_COLUMN, self._LABEL_COLUMN):
@@ -532,7 +532,10 @@ class MagneticStructureBuilderPanel(QWidget):
             for component in self._model.components
         )
         self._model = replace(self._model, components=components)
-        self._refresh_q_basis_panel()
+        self._updating = True
+        item.setToolTip(f"{label} (double-click to rename).")
+        self._updating = False
+        self._refresh_q_basis_strip()
         self._refresh_preview()
         self._sync_enabled_state()
         self.model_changed.emit()
@@ -543,13 +546,14 @@ class MagneticStructureBuilderPanel(QWidget):
         self._updating = True
         self._style_component_row(row, enabled)
         self._updating = False
-        self._refresh_q_basis_panel()
+        self._refresh_q_basis_strip()
         self._refresh_preview()
         self._sync_enabled_state()
         self.model_changed.emit()
 
     def _on_component_selection_changed(self) -> None:
-        self._highlight_selected_q_basis_rows()
+        self._refresh_q_basis_strip()
+        self._update_preview_filter_hint()
         self._refresh_preview()
         self._sync_enabled_state()
 
@@ -727,22 +731,6 @@ class MagneticStructureBuilderPanel(QWidget):
             self._model, q_vectors, ignored_component_ids=ignored_component_ids
         )
 
-    def _build_from_host_spins(self) -> None:
-        if self._host_structure is None:
-            return
-        count = len(self._model.components)
-        if count and not workflow_table_utils.confirm_destructive(
-            self,
-            "Replace magnetic structure",
-            f"Replace the {plural(count, 'component', 'components')} "
-            "in the builder with components built from the host spins?",
-            "The current components are discarded.",
-            "Replace components",
-        ):
-            return
-        model = magnetic_model_from_host_spins(self._host_structure)
-        self._set_model(model)
-
     def _remove_selected_components(self) -> None:
         selected_ids = self._selected_component_ids()
         if not selected_ids:
@@ -764,14 +752,6 @@ class MagneticStructureBuilderPanel(QWidget):
             return
         model, copy_ids = duplicate_magnetic_components(self._model, selected_ids)
         self._set_model(model, selected_ids=copy_ids)
-
-    def _move_selected_components(self, offset: int) -> None:
-        selected_ids = self._selected_component_ids()
-        if not selected_ids:
-            return
-        self._set_model(
-            move_magnetic_components(self._model, selected_ids, offset), selected_ids=selected_ids
-        )
 
     def _selected_component_rows(self) -> tuple[int, ...]:
         return tuple(
@@ -814,6 +794,8 @@ class MagneticStructureBuilderPanel(QWidget):
             self._updating = True
             self._select_components(selected_ids)
             self._updating = False
+            self._refresh_q_basis_strip()
+            self._update_preview_filter_hint()
         self._sync_enabled_state()
         self._refresh_preview()
         if emit:
@@ -833,35 +815,7 @@ class MagneticStructureBuilderPanel(QWidget):
                 selected.append(int(self._preview_atom_indices[int(preview_index)]))
         return tuple(sorted(set(selected)))
 
-    def _refresh_checklist(self) -> None:
-        """Tick off the builder's steps from the current model and flag what is wrong with it."""
-
-        palette = current_palette()
-        marks = {
-            CHECKLIST_DONE: ("✓", palette.success),
-            CHECKLIST_PROBLEM: ("⚠", palette.warning),
-        }
-        items = magnetic_builder_checklist(
-            self._model,
-            has_host=self._host_structure is not None,
-            preview_repeats=self._supercell_repeats(),
-            max_preview_repeat=self._repeat_a.maximum(),
-        )
-        for item in items:
-            label = self._checklist_labels.get(item.key)
-            if label is None:
-                continue
-            mark, colour = marks.get(item.state, ("○", palette.text_muted))
-            label.setText(
-                f'<span style="color:{colour}; font-weight:600;">{mark}</span>&nbsp; '
-                f"<b>{escape(item.title)}</b> "
-                f'<span style="color:{palette.text_muted};">{escape(item.detail)}</span>'
-            )
-            label.setProperty("checklistState", item.state)
-            label.setToolTip(item.detail)
-
     def _refresh_preview(self) -> None:
-        self._refresh_checklist()
         if self._updating or self._host_structure is None:
             if self._host_structure is None:
                 self._preview_atom_indices = np.empty((0,), dtype=int)
@@ -910,7 +864,7 @@ class MagneticStructureBuilderPanel(QWidget):
                     else "full magnetic structure"
                 )
                 self._preview_status.setText(
-                    f"Preview: {mode} ({repeats[0]}x{repeats[1]}x{repeats[2]})"
+                    f"Preview: {mode} ({repeats[0]}×{repeats[1]}×{repeats[2]})"
                 )
             classification = classify_magnetic_model(self._host_structure, self._model)
             self._classification.setText(f"Structure type: {classification.replace('_', ' ')}")
@@ -918,114 +872,6 @@ class MagneticStructureBuilderPanel(QWidget):
             self._viewer.set_moment_vectors(None)
             self._preview_status.setText(f"Preview unavailable: {exc}")
             self._classification.setText("Structure type: -")
-
-
-class MagneticStructureBuilderDialog(StructureViewerDialog):
-    """Dialog for building and previewing a magnetic structure."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._snapped_wavevector_notes: tuple[str, ...] = ()
-
-        self.setWindowTitle("Magnetic structure builder")
-        self.resize(clamped_size(self, 1180, 760))
-        self.setMinimumSize(920, 620)
-
-        self._title = QLabel("Magnetic structure builder")
-        style_section_title(self._title)
-
-        self._panel = MagneticStructureBuilderPanel()
-        self._viewer = self.hold_viewer(self._panel.viewer())
-        self._preview_status = self._panel._preview_status
-        self._classification = self._panel._classification
-        self._component_table = self._panel._component_table
-        self._q_basis_table = self._panel._q_basis_table
-        self._q_basis_group = self._panel._q_basis_group
-        self._q_basis_placeholder = self._panel._q_basis_placeholder
-        self._checklist_labels = self._panel._checklist_labels
-        self._add_menu_button = self._panel._add_menu_button
-        self._add_component_action = self._panel._add_component_action
-        self._add_texture_action = self._panel._add_texture_action
-        self._build_from_host_action = self._panel._build_from_host_action
-        self._edit_button = self._panel._edit_button
-        self._duplicate_button = self._panel._duplicate_button
-        self._remove_button = self._panel._remove_button
-        self._move_up_button = self._panel._move_up_button
-        self._move_down_button = self._panel._move_down_button
-        self._repeat_a = self._panel._repeat_a
-        self._repeat_b = self._panel._repeat_b
-        self._repeat_c = self._panel._repeat_c
-
-        self.setStyleSheet(magnetic_structure_builder_stylesheet())
-        self._build_layout()
-
-    def _build_layout(self) -> None:
-        layout = QVBoxLayout(self)
-        layout.addWidget(self._title)
-        layout.addWidget(self._panel, 1)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Close
-        )
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Use structure")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-
-    def keyPressEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
-        # Enter reaches the dialog after a preview-repeat spin box commits its value; it must not
-        # press the default "Use Structure" button and close the builder.
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def set_document(self, document: ProjectDocument | None) -> None:
-        self._snapped_wavevector_notes = ()
-        self._panel.set_document(document)
-
-    def set_context(
-        self,
-        host_structure: Structure | None,
-        model: MagneticStructureModel | None,
-        *,
-        selected_indices: tuple[int, ...] = (),
-    ) -> None:
-        self._snapped_wavevector_notes = ()
-        self._panel.set_context(host_structure, model, selected_indices=selected_indices)
-
-    def model(self) -> MagneticStructureModel:
-        return self._panel.model()
-
-    def accept(self) -> None:
-        _snapped_model, notes = self._panel.snap_wavevectors(refresh=False)
-        self._snapped_wavevector_notes = notes
-        super().accept()
-
-    def snapped_wavevector_notes(self) -> tuple[str, ...]:
-        """Return status notes for wavevector basis rows snapped to exact fractions on accept."""
-
-        return self._snapped_wavevector_notes
-
-    def _set_model(
-        self, model: MagneticStructureModel, *, selected_ids: Sequence[str] = ()
-    ) -> None:
-        self._panel._set_model(model, selected_ids=selected_ids, emit=False)
-
-    def _selected_component_ids(self) -> tuple[str, ...]:
-        return self._panel._selected_component_ids()
-
-    def _add_component(self) -> None:
-        self._panel._add_component()
-
-    def _add_texture(self) -> None:
-        self._panel._add_texture()
-
-    def _edit_selected_component(self) -> None:
-        self._panel._edit_selected_component()
-
-    def _build_from_host_spins(self) -> None:
-        self._panel._build_from_host_spins()
 
 
 def _with_kept_atom_phases(

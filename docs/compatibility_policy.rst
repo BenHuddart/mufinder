@@ -44,6 +44,16 @@ Compatibility ledger
        ``magnetic_fields`` page. Historical ``field_calculated`` journal entries
        route to ``magnetic_fields``.
      - Removed; no compatibility shim needed.
+   * - ``MagneticStructureBuilderDialog``
+     - ``mufinder.app.magnetic_structure_builder``
+     - Removed. Magnetic structures are created, edited, previewed and saved
+       through ``MagneticStructureManagerDialog``
+       (``mufinder.app.magnetic_structure_manager_dialog``), which embeds
+       ``MagneticStructureBuilderPanel`` (``mufinder.app.magnetic_structure_builder``).
+       The underlying science helpers (``magnetic_builder_checklist``,
+       ``move_magnetic_components``) remain in
+       ``mufinder.science.magnetic_structure``.
+     - Removed; no compatibility shim needed.
    * - ``MuonSiteSelectionDialog`` / ``mufinder.app.magnetic_site_dialog`` and
        ``magnetic_fields_stylesheet``
      - ``mufinder.app``; ``mufinder.app.theme``
@@ -2395,8 +2405,6 @@ tests and documentation scripts imported them from there.
   ``MagneticComponentTable``: ``mufinder.app.magnetic_component_dialogs``.
 - ``MagneticTextureDialog``, ``MagneticTexturePreview`` and
   ``CornerHelpGroupBox``: ``mufinder.app.magnetic_texture_dialog``.
-- ``MagneticStructureBuilderDialog``:
-  ``mufinder.app.magnetic_structure_builder``.
 - ``MuonSiteSelectionDialog``: ``mufinder.app.magnetic_site_dialog``.
 - ``MagneticFieldDistributionDialog``:
   ``mufinder.app.magnetic_field_distribution_dialog``.

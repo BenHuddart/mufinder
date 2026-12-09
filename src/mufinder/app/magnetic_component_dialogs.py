@@ -2097,18 +2097,153 @@ def _atom_phase_text(phases: Mapping[int, float]) -> str:
     )
 
 
-def selector_label(selector: AtomSelector, structure: Structure | None = None) -> str:
+_MAX_TOOLTIP_ATOMS = 24
+_MAX_TOOLTIP_TERMS = 12
+_COMPONENT_KIND_LABELS: dict[str, str] = {
+    "legacy_moment": "Moment",
+    "collinear": "Collinear",
+    "spin_density_wave": "Spin-density wave",
+    "helix": "Helix",
+    "cycloid": "Cycloid",
+    "conical": "Conical",
+    "texture": "Texture",
+}
+_TEXTURE_MODE_LABELS: dict[str, str] = {
+    "hexagonal_skyrmion": "Hexagonal skyrmion",
+    "square_skyrmion": "Square skyrmion",
+    "custom": "Custom texture",
+}
+
+
+def selector_label(
+    selector: AtomSelector,
+    structure: Structure | None = None,
+    *,
+    compact: bool = False,
+) -> str:
+    """Format ``selector`` for display in tables (``compact=True``) or combo boxes."""
+
     if selector.kind == "all":
         return "All atoms"
     if selector.kind == "species":
-        return "Species: " + ", ".join(str(value) for value in selector.values)
+        return "Element: " + ", ".join(str(value) for value in selector.values)
     if selector.kind == "indices":
-        return "Selected atoms: " + ", ".join(str(int(value) + 1) for value in selector.values)
+        return _indices_selector_label(selector, structure)
     if selector.kind == "symmetry_equivalent" and selector.values:
+        if compact:
+            return _compact_equivalent_selector_label(selector, structure)
         if structure is not None:
             return _equivalent_selector_label(selector, structure)
         return f"Equivalent site containing atom {int(selector.values[0]) + 1}"
-    return selector.kind.replace("_", " ").title()
+    return selector.kind.replace("_", " ").capitalize()
+
+
+def selector_tooltip(selector: AtomSelector, structure: Structure | None = None) -> str:
+    """Return a detailed tooltip for ``selector`` with fractional coordinates and atom numbers."""
+
+    if selector.kind == "all":
+        if structure is None:
+            return "Applies to all atoms in the unit cell."
+        indices = tuple(range(len(structure.species)))
+        header = f"All atoms ({plural(len(indices), 'atom')})"
+        details = _atom_detail_lines(structure, indices)
+        return f"{header}\n{details}" if details else header
+    if selector.kind == "species":
+        species_names = ", ".join(str(value) for value in selector.values)
+        if structure is None:
+            return f"Element: {species_names}"
+        try:
+            indices = resolve_atom_selector(structure, selector)
+        except ValueError:
+            indices = ()
+        header = f"Element: {species_names} ({plural(len(indices), 'atom')})"
+        details = _atom_detail_lines(structure, indices)
+        return f"{header}\n{details}" if details else header
+    if selector.kind == "indices":
+        indices = tuple(int(value) for value in selector.values)
+        if not indices:
+            return "No atoms selected."
+        if structure is None:
+            return ", ".join(f"Atom {index + 1}" for index in indices)
+        if len(indices) == 1:
+            return _atom_detail_line(structure, indices[0])
+        header = plural(len(indices), "selected atom")
+        details = _atom_detail_lines(structure, indices)
+        return f"{header}\n{details}" if details else header
+    if selector.kind == "symmetry_equivalent" and selector.values:
+        representative = int(selector.values[0])
+        if structure is not None and 0 <= representative < len(structure.species):
+            species = str(structure.species[representative])
+            position = _fractional_position_label(structure.fractional_positions[representative])
+            try:
+                indices = resolve_atom_selector(structure, selector)
+            except ValueError:
+                indices = (representative,)
+            header = f"Equivalent site: {species} at ({position}) ({plural(len(indices), 'atom')})"
+            details = _atom_detail_lines(structure, indices)
+            return f"{header}\n{details}" if details else header
+        return f"Equivalent site containing atom {representative + 1}."
+    return selector_label(selector, structure)
+
+
+def _indices_selector_label(selector: AtomSelector, structure: Structure | None) -> str:
+    indices = [int(value) for value in selector.values]
+    if not indices:
+        return "No atoms"
+    if len(indices) == 1:
+        index = indices[0]
+        if structure is not None and 0 <= index < len(structure.species):
+            return f"Atom {index + 1} ({structure.species[index]})"
+        return f"Atom {index + 1}"
+    entries = [
+        f"{structure.species[index]} {index + 1}"
+        if structure is not None and 0 <= index < len(structure.species)
+        else str(index + 1)
+        for index in indices
+    ]
+    if len(entries) <= 3:
+        shown = ", ".join(entries)
+    else:
+        shown = ", ".join(entries[:2]) + ", …"
+    return f"{plural(len(indices), 'atom')} ({shown})"
+
+
+def _compact_equivalent_selector_label(selector: AtomSelector, structure: Structure | None) -> str:
+    representative = int(selector.values[0])
+    if structure is None or not (0 <= representative < len(structure.species)):
+        return f"Equivalent site (atom {representative + 1})"
+    species = str(structure.species[representative])
+    try:
+        indices = resolve_atom_selector(structure, selector)
+    except ValueError:
+        indices = (representative,)
+    return f"{species} site ({plural(len(indices), 'atom')})"
+
+
+def _atom_detail_line(structure: Structure, index: int) -> str:
+    if not (0 <= index < len(structure.species)):
+        return f"Atom {index + 1} (out of range)"
+    species = str(structure.species[index])
+    position = _fractional_position_label(structure.fractional_positions[index])
+    raw_labels = structure.properties.get("atom_labels")
+    label = (
+        str(raw_labels[index]).strip()
+        if isinstance(raw_labels, Sequence)
+        and not isinstance(raw_labels, (str, bytes))
+        and index < len(raw_labels)
+        else ""
+    )
+    if label and label != species:
+        return f"Atom {index + 1} ({species}, {label}) at ({position})"
+    return f"Atom {index + 1} ({species}) at ({position})"
+
+
+def _atom_detail_lines(structure: Structure, indices: Sequence[int]) -> str:
+    lines = [_atom_detail_line(structure, index) for index in indices[:_MAX_TOOLTIP_ATOMS]]
+    remaining = len(indices) - len(lines)
+    if remaining > 0:
+        lines.append(f"… and {plural(remaining, 'more atom')}")
+    return "\n".join(lines)
 
 
 def _equivalent_selector_label(selector: AtomSelector, structure: Structure) -> str:
@@ -2146,9 +2281,7 @@ def _compact_float(value: float) -> str:
 def component_kind_label(component: MagneticComponent) -> str:
     """The name a component's stored ``kind`` is shown under."""
 
-    if component.kind == "legacy_moment":
-        return "Moment"
-    return component.kind.replace("_", " ").title()
+    return _COMPONENT_KIND_LABELS.get(component.kind, component.kind.replace("_", " ").capitalize())
 
 
 def component_q_label(model: MagneticStructureModel, component: MagneticComponent) -> str:
@@ -2281,35 +2414,258 @@ def q_vector_text(values: Sequence[float]) -> str:
     )
 
 
-def component_moment_label(component: MagneticComponent) -> str:
+def component_moment_label(
+    component: MagneticComponent,
+    structure: Structure | None = None,
+    model: MagneticStructureModel | None = None,
+) -> str:
+    """Return a concise, human-readable summary of ``component``'s moment."""
+
     if not component.terms:
         return "-"
+    if is_texture_component(component):
+        return f"{_texture_mode_label(component)} ({plural(len(component.terms), 'term')})"
+    if component.kind == "conical" and len(component.terms) >= 2:
+        q_direction = _component_q_direction(component, structure, model)
+        if q_direction is not None:
+            amplitude, angle, real_dir, imag_dir, axis = conical_component_geometry(
+                component, q_direction
+            )
+            rotating = component.terms[1].coefficient
+            rotating_norm = 0.5 * (
+                float(np.linalg.norm(np.asarray(rotating.real, dtype=float)))
+                + float(np.linalg.norm(np.asarray(rotating.imaginary, dtype=float)))
+            )
+            parts = [_format_moment_magnitude(amplitude), f"cone {_compact_moment_value(angle)}°"]
+            if rotating_norm > 1e-12:
+                parts.append(_handedness_word(rotation_handedness(real_dir, imag_dir, axis)))
+            return ", ".join(parts)
+        static = float(np.linalg.norm(np.asarray(component.terms[0].coefficient.real, dtype=float)))
+        rotating_real = float(
+            np.linalg.norm(np.asarray(component.terms[1].coefficient.real, dtype=float))
+        )
+        rotating_imag = float(
+            np.linalg.norm(np.asarray(component.terms[1].coefficient.imaginary, dtype=float))
+        )
+        rotating_norm = 0.5 * (rotating_real + rotating_imag)
+        amplitude = float(np.hypot(static, rotating_norm))
+        angle = float(np.degrees(np.arctan2(rotating_norm, static)))
+        return f"{_format_moment_magnitude(amplitude)}, cone {_compact_moment_value(angle)}°"
+    if component.kind in {"helix", "cycloid"}:
+        coefficient = component.terms[0].coefficient
+        real_norm = float(np.linalg.norm(np.asarray(coefficient.real, dtype=float)))
+        imag_norm = float(np.linalg.norm(np.asarray(coefficient.imaginary, dtype=float)))
+        amplitude = 0.5 * (real_norm + imag_norm)
+        handedness = _rotating_handedness(component, structure, model)
+        if handedness is not None:
+            return f"{_format_moment_magnitude(amplitude)}, {_handedness_word(handedness)}"
+        return _format_moment_magnitude(amplitude)
+    if component.kind == "spin_density_wave":
+        coefficient = component.terms[0].coefficient
+        real = np.asarray(coefficient.real, dtype=float)
+        imag = np.asarray(coefficient.imaginary, dtype=float)
+        real_norm = float(np.linalg.norm(real))
+        imag_norm = float(np.linalg.norm(imag))
+        magnitude = (
+            real_norm if imag_norm <= 1e-12 else float(np.linalg.norm(coefficient.to_array()))
+        )
+        if magnitude <= 1e-12:
+            return "0 μB (SDW)"
+        axis_vec = real if real_norm >= imag_norm else imag
+        axis_norm = float(np.linalg.norm(axis_vec))
+        direction = _moment_direction_label(axis_vec / axis_norm, structure, signed=False)
+        return f"{_format_moment_magnitude(magnitude)} along {direction} (SDW)"
+
+    coefficient = component.terms[0].coefficient
+    real = np.asarray(coefficient.real, dtype=float)
+    imag = np.asarray(coefficient.imaginary, dtype=float)
+    real_norm = float(np.linalg.norm(real))
+    imag_norm = float(np.linalg.norm(imag))
+    if imag_norm <= 1e-12:
+        if real_norm <= 1e-12:
+            return "0 μB"
+        direction = _moment_direction_label(real / real_norm, structure, signed=True)
+        return f"{_format_moment_magnitude(real_norm)} along {direction}"
+    magnitude = float(np.linalg.norm(coefficient.to_array()))
+    if magnitude <= 1e-12:
+        return "0 μB"
+    if real_norm <= 1e-12 or float(np.linalg.norm(np.cross(real, imag))) <= (
+        1e-6 * real_norm * imag_norm
+    ):
+        axis_vec = real if real_norm >= imag_norm else imag
+        axis_norm = float(np.linalg.norm(axis_vec))
+        direction = _moment_direction_label(axis_vec / axis_norm, structure, signed=False)
+        return f"{_format_moment_magnitude(magnitude)} along {direction}"
+    return f"{_format_moment_magnitude(magnitude)} (complex)"
+
+
+def component_moment_tooltip(
+    component: MagneticComponent,
+    structure: Structure | None = None,
+    model: MagneticStructureModel | None = None,
+) -> str:
+    """Return a full mathematical tooltip for ``component``'s Fourier vectors and phases."""
+
+    if not component.terms:
+        return "No Fourier terms."
+    lines: list[str] = []
     if is_texture_component(component):
         magnitudes = [
             float(np.linalg.norm(term.coefficient.to_array())) for term in component.terms
         ]
-        mode = str(component.metadata.get("texture_mode", "texture")).replace("_", " ")
-        return f"{mode.title()}\n{plural(len(component.terms), 'Fourier term')}\nmax {_format_moment_magnitude(max(magnitudes))}"
-    if component.kind == "conical" and len(component.terms) >= 2:
-        static = np.linalg.norm(np.asarray(component.terms[0].coefficient.real, dtype=float))
-        rotating_real = np.linalg.norm(np.asarray(component.terms[1].coefficient.real, dtype=float))
-        rotating_imag = np.linalg.norm(
-            np.asarray(component.terms[1].coefficient.imaginary, dtype=float)
+        lines.append(
+            f"{_texture_mode_label(component)} "
+            f"({plural(len(component.terms), 'Fourier term')}, "
+            f"max |S| = {_format_moment_magnitude(max(magnitudes))})"
         )
-        rotating = 0.5 * (rotating_real + rotating_imag)
-        angle = np.degrees(np.arctan2(rotating, static))
-        return (
-            f"Conical α≈{angle:.3g}°\n"
-            f"static {_format_moment_magnitude(static)}\n"
-            f"rotating {_format_moment_magnitude(rotating)}"
+        for term in component.terms[:_MAX_TOOLTIP_TERMS]:
+            expr = q_coeff_expression(term.q_coeff)
+            lines.append(f"{expr}: {_format_fourier_vector(term.coefficient)}")
+        remaining = len(component.terms) - _MAX_TOOLTIP_TERMS
+        if remaining > 0:
+            lines.append(f"… and {plural(remaining, 'more term')}")
+    elif component.kind == "conical" and len(component.terms) >= 2:
+        static = float(np.linalg.norm(np.asarray(component.terms[0].coefficient.real, dtype=float)))
+        rotating = component.terms[1].coefficient
+        rotating_norm = 0.5 * (
+            float(np.linalg.norm(np.asarray(rotating.real, dtype=float)))
+            + float(np.linalg.norm(np.asarray(rotating.imaginary, dtype=float)))
         )
+        summary = component_moment_label(component, structure, model)
+        lines.append(
+            f"Conical: {summary} "
+            f"(static {_format_moment_magnitude(static)}, "
+            f"rotating {_format_moment_magnitude(rotating_norm)})"
+        )
+        lines.append(f"Static (q = 0): {_format_fourier_vector(component.terms[0].coefficient)}")
+        lines.append(f"Rotating: {_format_fourier_vector(component.terms[1].coefficient)}")
+    elif component.kind in {"helix", "cycloid"}:
+        summary = component_moment_label(component, structure, model)
+        lines.append(f"{component_kind_label(component)}: {summary}")
+        lines.append(f"Fourier vector: {_format_fourier_vector(component.terms[0].coefficient)}")
+    else:
+        if len(component.terms) == 1:
+            lines.append(
+                f"Fourier vector: {_format_fourier_vector(component.terms[0].coefficient)}"
+            )
+        else:
+            for term in component.terms[:_MAX_TOOLTIP_TERMS]:
+                expr = q_coeff_expression(term.q_coeff)
+                lines.append(f"{expr}: {_format_fourier_vector(term.coefficient)}")
+            remaining = len(component.terms) - _MAX_TOOLTIP_TERMS
+            if remaining > 0:
+                lines.append(f"… and {plural(remaining, 'more term')}")
+
+    if abs(float(component.phase_turns)) > 1e-12:
+        lines.append(f"Phase: {float(component.phase_turns):.8g} turns")
+    if component.atom_phase_turns:
+        lines.append(f"Per-atom phases: {_atom_phase_text(component.atom_phase_turns)}")
+    return "\n".join(lines)
+
+
+def _texture_mode_label(component: MagneticComponent) -> str:
+    mode = str(component.metadata.get("texture_mode", "custom")).strip()
+    if mode in _TEXTURE_MODE_LABELS:
+        return _TEXTURE_MODE_LABELS[mode]
+    cleaned = mode.replace("_", " ").strip()
+    return cleaned.capitalize() if cleaned else "Custom texture"
+
+
+def _handedness_word(sign: int) -> str:
+    return "right-handed" if int(sign) >= 0 else "left-handed"
+
+
+def _component_q_direction(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> np.ndarray | None:
+    if structure is None or model is None or not structure.lattice_vectors:
+        return None
+    q_rlu: np.ndarray | None = None
+    for term in component.terms:
+        if any(abs(float(value)) > 1e-12 for value in term.q_coeff):
+            q_rlu = model.q_coeff_to_rlu(term.q_coeff)
+            break
+    if q_rlu is None:
+        return None
+    try:
+        return propagation_direction(
+            structure.lattice_vectors,
+            (float(q_rlu[0]), float(q_rlu[1]), float(q_rlu[2])),
+            allow_fallback=False,
+        )
+    except (MagneticStructureError, ValueError):
+        return None
+
+
+def _rotating_handedness(
+    component: MagneticComponent,
+    structure: Structure | None,
+    model: MagneticStructureModel | None,
+) -> int | None:
+    q_direction = _component_q_direction(component, structure, model)
+    if q_direction is None or not component.terms:
+        return None
     coefficient = component.terms[0].coefficient
-    real = ", ".join(f"{value:.3g}" for value in coefficient.real)
-    imag = ", ".join(f"{value:.3g}" for value in coefficient.imaginary)
-    if any(abs(value) > 1e-12 for value in coefficient.imaginary):
-        return f"Re [{real}], Im [{imag}]"
-    return f"[{real}]"
+    real = np.asarray(coefficient.real, dtype=float)
+    imag = np.asarray(coefficient.imaginary, dtype=float)
+    if float(np.linalg.norm(real)) <= 1e-12 or float(np.linalg.norm(imag)) <= 1e-12:
+        return None
+    if component.kind == "cycloid":
+        return 1 if float(np.dot(imag, q_direction)) >= 0.0 else -1
+    primary = np.asarray(unit_direction_or(real, (0.0, 0.0, 1.0)), dtype=float)
+    secondary = np.asarray(unit_direction_or(imag, (1.0, 0.0, 0.0)), dtype=float)
+    return rotation_handedness(primary, secondary, q_direction)
+
+
+def _moment_direction_label(
+    unit_vec: np.ndarray,
+    structure: Structure | None,
+    *,
+    signed: bool,
+) -> str:
+    if structure is not None and structure.lattice_vectors:
+        for axis in ("a", "b", "c"):
+            try:
+                axis_vec = crystal_axis_direction(structure.lattice_vectors, axis)
+            except MagneticStructureError:
+                continue
+            if np.allclose(unit_vec, axis_vec, atol=1e-6, rtol=0.0):
+                return f"+{axis}" if signed else axis
+            if np.allclose(unit_vec, -axis_vec, atol=1e-6, rtol=0.0):
+                return f"−{axis}" if signed else axis
+    else:
+        for axis, basis in (
+            ("x", (1.0, 0.0, 0.0)),
+            ("y", (0.0, 1.0, 0.0)),
+            ("z", (0.0, 0.0, 1.0)),
+        ):
+            basis_arr = np.asarray(basis, dtype=float)
+            if np.allclose(unit_vec, basis_arr, atol=1e-6, rtol=0.0):
+                return f"+{axis}" if signed else axis
+            if np.allclose(unit_vec, -basis_arr, atol=1e-6, rtol=0.0):
+                return f"−{axis}" if signed else axis
+    coords = ", ".join(_compact_moment_value(value) for value in unit_vec)
+    return f"({coords})"
+
+
+def _format_fourier_vector(coefficient: object) -> str:
+    real_values = getattr(coefficient, "real", (0.0, 0.0, 0.0))
+    imag_values = getattr(coefficient, "imaginary", (0.0, 0.0, 0.0))
+    real = ", ".join(_compact_moment_value(value) for value in real_values)
+    if any(abs(float(value)) > 1e-12 for value in imag_values):
+        imag = ", ".join(_compact_moment_value(value) for value in imag_values)
+        return f"Re [{real}], Im [{imag}] μB"
+    return f"[{real}] μB"
+
+
+def _compact_moment_value(value: float) -> str:
+    scalar = float(value)
+    if abs(scalar) < 5e-13:
+        scalar = 0.0
+    return f"{scalar:.3g}"
 
 
 def _format_moment_magnitude(value: float) -> str:
-    return f"{float(value):.3g} μB"
+    return f"{_compact_moment_value(value)} μB"
