@@ -245,8 +245,12 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_dirty = False
         self._loaded_semi_axes: tuple[float, float, float] | None = None
         self._loaded_prism_lengths: tuple[float, float, float] | None = None
+        self._loaded_normal_hkl: tuple[float, float, float] | None = None
+        self._loaded_in_plane_uvw: tuple[float, float, float] | None = None
         self._ellipsoid_dirty = [False, False, False]
         self._prism_dirty = [False, False, False]
+        self._normal_dirty = [False, False, False]
+        self._in_plane_dirty = [False, False, False]
         self._active_fft_stop: threading.Event | None = None
         self._sync_generation = 0
 
@@ -447,6 +451,7 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_form: QFormLayout
         self._geometry_scroll = controls_scroll_area()
         self._tensor_group: QGroupBox
+        self._bottom_splitter: QSplitter
         self._editor_panel: QWidget
         self._build_layout()
         # Keep autoDefault off so focusing New or Delete never steals Enter's default button.
@@ -466,8 +471,14 @@ class SampleEditorDialog(StructureViewerDialog):
                 lambda *_args, axis=index: self._on_dimension_changed("prism", axis)
             )
         self._orientation_mode.currentIndexChanged.connect(self._on_geometry_control_changed)
-        for edit in (*self._normal_inputs, *self._in_plane_inputs):
-            edit.textChanged.connect(self._on_geometry_control_changed)
+        for index, edit in enumerate(self._normal_inputs):
+            edit.textChanged.connect(
+                lambda *_args, axis=index: self._on_direction_changed("normal", axis)
+            )
+        for index, edit in enumerate(self._in_plane_inputs):
+            edit.textChanged.connect(
+                lambda *_args, axis=index: self._on_direction_changed("in_plane", axis)
+            )
 
         self._open_initial_asset(initial_sample_id)
         self._draw_pending_preview()
@@ -592,7 +603,7 @@ class SampleEditorDialog(StructureViewerDialog):
         library_layout.addLayout(list_actions)
         library_layout.activate()
         library_panel.setMinimumWidth(
-            max(list_actions.minimumSize().width() + SPACING.sm, scaled_to_text(340))
+            max(list_actions.minimumSize().width() + SPACING.sm, min(scaled_to_text(340), 340))
         )
         self._library_panel = library_panel
 
@@ -633,6 +644,7 @@ class SampleEditorDialog(StructureViewerDialog):
         bottom_splitter.setStretchFactor(0, 4)
         bottom_splitter.setStretchFactor(1, 5)
         bottom_splitter.setSizes([310, 450])
+        self._bottom_splitter = bottom_splitter
         editor_layout.addWidget(bottom_splitter, 1)
         self._editor_panel = editor_panel
 
@@ -642,6 +654,7 @@ class SampleEditorDialog(StructureViewerDialog):
         splitter.setStretchFactor(0, 3)
         splitter.setStretchFactor(1, 7)
         splitter.setSizes([380, 780])
+        splitter.splitterMoved.connect(lambda *_args: self._refresh_geometry_layout())
         outer.addWidget(splitter, 1)
 
         bottom_row = QHBoxLayout()
@@ -873,8 +886,16 @@ class SampleEditorDialog(StructureViewerDialog):
         self._geometry_dirty = False
         self._loaded_semi_axes = tuple(float(v) for v in sample.semi_axes)
         self._loaded_prism_lengths = tuple(float(v) for v in sample.prism_lengths)
+        self._loaded_normal_hkl = (
+            None if sample.normal_hkl is None else tuple(float(v) for v in sample.normal_hkl)
+        )
+        self._loaded_in_plane_uvw = (
+            None if sample.in_plane_uvw is None else tuple(float(v) for v in sample.in_plane_uvw)
+        )
         self._ellipsoid_dirty = [False, False, False]
         self._prism_dirty = [False, False, False]
+        self._normal_dirty = [False, False, False]
+        self._in_plane_dirty = [False, False, False]
 
         widgets = (
             self._shape,
@@ -928,9 +949,9 @@ class SampleEditorDialog(StructureViewerDialog):
             normal = sample.normal_hkl or (0.0, 0.0, 1.0)
             in_plane = sample.in_plane_uvw or (1.0, 0.0, 0.0)
             for edit, value in zip(self._normal_inputs, normal, strict=True):
-                edit.setText(f"{float(value):g}")
+                edit.setText(f"{float(value):.15g}")
             for edit, value in zip(self._in_plane_inputs, in_plane, strict=True):
-                edit.setText(f"{float(value):g}")
+                edit.setText(f"{float(value):.15g}")
 
         self._sync_editor()
 
@@ -971,7 +992,7 @@ class SampleEditorDialog(StructureViewerDialog):
             if not self._sample_valid or self._resolved_sample is None:
                 return True
             try:
-                return canonical_sample_payload(self._resolved_sample) != entry.sample
+                return self._payload_for_persistence(self._resolved_sample) != entry.sample
             except (DemagnetizationError, TypeError, ValueError):
                 return True
         if current_name != self._draft_name:
@@ -1077,6 +1098,38 @@ class SampleEditorDialog(StructureViewerDialog):
             raise DemagnetizationError(f"enter three numbers for the {name}") from exc
         return (h, k, l_)
 
+    def _direction_values(self, kind: str, name: str) -> tuple[float, float, float]:
+        if kind == "normal":
+            inputs, dirty, loaded = self._normal_inputs, self._normal_dirty, self._loaded_normal_hkl
+        else:
+            inputs, dirty, loaded = (
+                self._in_plane_inputs,
+                self._in_plane_dirty,
+                self._loaded_in_plane_uvw,
+            )
+        parsed = self._index_values(inputs, name)
+        if loaded is None:
+            return parsed
+        return (
+            parsed[0] if dirty[0] else loaded[0],
+            parsed[1] if dirty[1] else loaded[1],
+            parsed[2] if dirty[2] else loaded[2],
+        )
+
+    def _payload_for_persistence(self, sample: DemagnetizingSample) -> dict[str, object]:
+        """Return canonical JSON payload, preserving ``rotation: None`` when matching a loaded entry."""
+
+        if (
+            self._loaded_entry_sample is not None
+            and self._loaded_entry_sample.get("rotation") is None
+            and sample.normal_hkl is not None
+            and sample.in_plane_uvw is not None
+        ):
+            unrotated = canonical_sample_payload(replace(sample, rotation=None))
+            if unrotated == self._loaded_entry_sample:
+                return unrotated
+        return canonical_sample_payload(sample)
+
     def _resolve(self) -> tuple[DemagnetizingSample, SampleOrientation | None]:
         # Preserve exact API-saved dimensions and legacy plate payloads until a geometry edit occurs.
         if not self._geometry_dirty and self._loaded_entry_sample is not None:
@@ -1117,7 +1170,7 @@ class SampleEditorDialog(StructureViewerDialog):
                 ):
                     preserved = preserved.resolve_orientation(self._lattice_vectors)
                 return preserved, None
-            normal = self._index_values(self._normal_inputs, "normal (h k l)")
+            normal = self._direction_values("normal", "normal (h k l)")
             seed_is_c_plate = (
                 str(seed.shape).strip().lower() in ("infinite_plate", "plate")
                 and _AXIS_TO_CANONICAL.get(str(seed.plate_normal_axis or "c").strip().lower(), "c")
@@ -1160,8 +1213,8 @@ class SampleEditorDialog(StructureViewerDialog):
                 ),
                 None,
             )
-        normal = self._index_values(self._normal_inputs, "normal (h k l)")
-        in_plane = self._index_values(self._in_plane_inputs, "in-plane axis [u v w]")
+        normal = self._direction_values("normal", "normal (h k l)")
+        in_plane = self._direction_values("in_plane", "in-plane axis [u v w]")
         orientation = sample_orientation(self._lattice_vectors, normal, in_plane)
         return (
             replace(
@@ -1219,6 +1272,21 @@ class SampleEditorDialog(StructureViewerDialog):
     def _refresh_geometry_layout(self) -> None:
         self._geometry_form.invalidate()
         self._geometry_group.updateGeometry()
+        editor_width = self._editor_panel.contentsRect().width()
+        min_side_by_side = (
+            max(self._tensor_group.minimumWidth(), self._tensor_group.minimumSizeHint().width())
+            + 220
+            + self._bottom_splitter.handleWidth()
+        )
+        if editor_width > 0 and editor_width < min_side_by_side:
+            if self._bottom_splitter.orientation() != Qt.Orientation.Vertical:
+                self._bottom_splitter.setOrientation(Qt.Orientation.Vertical)
+            self._preview.setMinimumSize(160, 110)
+        else:
+            if self._bottom_splitter.orientation() != Qt.Orientation.Horizontal:
+                self._bottom_splitter.setOrientation(Qt.Orientation.Horizontal)
+            self._preview.setMinimumSize(220, 200)
+
         viewport_width = self._geometry_scroll.viewport().width()
         if viewport_width <= 0:
             viewport_width = max(self._geometry_group.minimumSizeHint().width(), 1)
@@ -1233,7 +1301,12 @@ class SampleEditorDialog(StructureViewerDialog):
             or self._geometry_group.minimumSizeHint().width() > viewport_width
         ):
             needed_h += self._geometry_scroll.horizontalScrollBar().sizeHint().height()
-        self._geometry_scroll.setMinimumHeight(min(needed_h, scaled_to_text(110)))
+        min_scroll_h = (
+            scaled_to_text(80)
+            if self._bottom_splitter.orientation() == Qt.Orientation.Vertical
+            else scaled_to_text(110)
+        )
+        self._geometry_scroll.setMinimumHeight(min(needed_h, min_scroll_h))
         self._geometry_scroll.setMaximumHeight(needed_h)
         editor_layout = self._editor_panel.layout()
         if editor_layout is not None:
@@ -1348,6 +1421,14 @@ class SampleEditorDialog(StructureViewerDialog):
             self._ellipsoid_dirty[axis] = True
         else:
             self._prism_dirty[axis] = True
+        self._geometry_dirty = True
+        self._sync_editor()
+
+    def _on_direction_changed(self, kind: str, axis: int) -> None:
+        if kind == "normal":
+            self._normal_dirty[axis] = True
+        else:
+            self._in_plane_dirty[axis] = True
         self._geometry_dirty = True
         self._sync_editor()
 
@@ -1478,7 +1559,7 @@ class SampleEditorDialog(StructureViewerDialog):
         if not self._geometry_dirty:
             return True
         try:
-            current_payload = canonical_sample_payload(self._resolved_sample)
+            current_payload = self._payload_for_persistence(self._resolved_sample)
         except (DemagnetizationError, TypeError, ValueError):
             return False
         return current_payload == entry.sample
@@ -1598,8 +1679,16 @@ class SampleEditorDialog(StructureViewerDialog):
         self._loaded_plate_axis = str(parsed.plate_normal_axis or "c").strip().lower()
         self._loaded_semi_axes = tuple(float(v) for v in parsed.semi_axes)
         self._loaded_prism_lengths = tuple(float(v) for v in parsed.prism_lengths)
+        self._loaded_normal_hkl = (
+            None if parsed.normal_hkl is None else tuple(float(v) for v in parsed.normal_hkl)
+        )
+        self._loaded_in_plane_uvw = (
+            None if parsed.in_plane_uvw is None else tuple(float(v) for v in parsed.in_plane_uvw)
+        )
         self._ellipsoid_dirty = [False, False, False]
         self._prism_dirty = [False, False, False]
+        self._normal_dirty = [False, False, False]
+        self._in_plane_dirty = [False, False, False]
         with ExitStack() as blocked:
             for combo in (self._shape, self._plate_normal_combo, self._orientation_mode):
                 blocked.enter_context(QSignalBlocker(combo))
@@ -1661,7 +1750,7 @@ class SampleEditorDialog(StructureViewerDialog):
         if sample is None:
             return None
         try:
-            canonical_new = canonical_sample_payload(sample)
+            canonical_new = self._payload_for_persistence(sample)
         except (DemagnetizationError, ValueError) as exc:
             QMessageBox.warning(self, "Cannot save sample", str(exc))
             return None

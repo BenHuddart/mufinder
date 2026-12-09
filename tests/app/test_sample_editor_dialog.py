@@ -6,7 +6,7 @@ import threading
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRect, Qt, QTimer
 from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -154,6 +154,11 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
     qapp, tmp_path, monkeypatch
 ) -> None:
     _service, doc, host = _make_project(tmp_path)
+    mag = create_magnetic_structure(
+        doc,
+        name="Fe spins",
+        model=MagneticStructureModel(components=(z_moment_component("fe1", "Fe1", 0),)),
+    )
     # Legacy infinite_plate with plate_normal_axis="a", crystal directions, and no stored rotation.
     legacy = create_sample(
         doc,
@@ -165,6 +170,24 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
             "in_plane_uvw": [0.0, 0.0, 1.0],
             "rotation": None,
         },
+    )
+    row = add_manual_row(
+        doc,
+        (0.25, 0.25, 0.25),
+        label="Legacy row",
+        magnetic_structure_id=mag.id,
+        sample_id=legacy.id,
+    )
+    store_row_field_result(
+        doc, row.id, kind="commensurate", results=[field_result((0.0, 0.0, 0.1))]
+    )
+    assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+
+    prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _p, title, *_a, **_kw: prompts.append(title) or True,
     )
 
     dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=legacy.id, select_mode=True)
@@ -190,13 +213,25 @@ def test_sample_editor_infinite_plate_crystal_plane_and_legacy_preservation(
         assert saved_legacy.sample["normal_hkl"] == [1.0, 1.0, 0.0]
         assert saved_legacy.sample["rotation"] is None
 
-        # Switching away to Cartesian z and back to Saved rotation keeps the host-resolved rotation.
+        # Switching to Cartesian z and back to Saved rotation keeps the host-resolved rotation,
+        # restores clean state (Use selected enabled), and keeps rename-only Save non-invalidating.
         dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("c"))
+        assert dialog._has_unsaved_changes()
+        assert not dialog._use_button.isEnabled()
         assert dialog._tensor_cells[2][2].text() == "1.00000"
         dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("saved"))
         assert dialog._sample_valid
         assert dialog._tensor_cells[2][2].text() == "1.00000"
         assert "Tensor unavailable" not in dialog._tensor_readout.text()
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+        assert not dialog._save_button.isEnabled()
+
+        dialog._name_edit.setText("Legacy plate final")
+        dialog._save_button.click()
+        assert prompts == []
+        assert doc.magnetic_samples[legacy.id].sample["rotation"] is None
+        assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
 
         # Creating a new Crystal plane (h k l) plate hides In-plane [u v w] and sets N = n_hat n_hat^T.
         dialog._discard_confirmed = True
@@ -296,6 +331,50 @@ def test_sample_editor_preserves_plate_in_plane_uvw_on_repick_and_round_trip(
         dialog._save_button.click()
         assert doc.magnetic_samples[entry.id].sample["in_plane_uvw"] == [0.0, 1.0, 0.0]
         assert magnetic_field_row_status(doc, row) == MagneticFieldRowStatus.COMPLETED
+    finally:
+        dialog._discard_confirmed = True
+        dialog.close()
+
+
+def test_sample_editor_preserves_high_precision_fractional_plate_normal_across_mode_switch(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    _service, doc, host = _make_project(tmp_path)
+    exact_normal = (0.123456789, 1.0, 0.0)
+    custom_in_plane = (0.0, 0.0, 1.0)
+    entry = create_sample(
+        doc,
+        name="Fractional plate",
+        sample=DemagnetizingSample.oriented(
+            host.lattice_vectors,
+            exact_normal,
+            custom_in_plane,
+            shape="infinite_plate",
+            plate_normal_axis="c",
+        ),
+    )
+
+    dialog = _make_dialog(monkeypatch, doc, host, initial_sample_id=entry.id, select_mode=True)
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert dialog._plate_normal_combo.currentData() == "directions"
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+
+        # Switch to Cartesian z and back to Crystal plane (h k l) without editing any index:
+        # both the 9-digit normal and the saved in-plane direction stay intact and clean.
+        dialog._plate_normal_combo.setCurrentIndex(dialog._plate_normal_combo.findData("c"))
+        assert dialog._has_unsaved_changes()
+        dialog._plate_normal_combo.setCurrentIndex(
+            dialog._plate_normal_combo.findData("directions")
+        )
+        resolved = dialog.current_sample()
+        assert resolved.normal_hkl == pytest.approx(exact_normal, rel=0.0, abs=1e-12)
+        assert resolved.in_plane_uvw == pytest.approx(custom_in_plane, rel=0.0, abs=1e-12)
+        assert not dialog._has_unsaved_changes()
+        assert dialog._use_button.isEnabled()
+        assert not dialog._save_button.isEnabled()
     finally:
         dialog._discard_confirmed = True
         dialog.close()
@@ -842,6 +921,16 @@ def test_sample_editor_geometry_controls_stay_readable_at_large_text_scale(
         assert dialog._orientation_hint.height() >= dialog._orientation_hint.heightForWidth(
             dialog._orientation_hint.width()
         )
+        tensor_rect = QRect(
+            dialog._tensor_group.mapTo(dialog, QPoint(0, 0)), dialog._tensor_group.size()
+        )
+        preview_rect = QRect(dialog._preview.mapTo(dialog, QPoint(0, 0)), dialog._preview.size())
+        geom_rect = QRect(
+            dialog._geometry_scroll.mapTo(dialog, QPoint(0, 0)), dialog._geometry_scroll.size()
+        )
+        assert not tensor_rect.intersects(preview_rect)
+        assert not geom_rect.intersects(tensor_rect)
+        assert not geom_rect.intersects(preview_rect)
         if light_theme_at_text_scale == 1.0:
             assert dialog._geometry_scroll.verticalScrollBar().maximum() == 0
             assert dialog._geometry_scroll.horizontalScrollBar().maximum() == 0
