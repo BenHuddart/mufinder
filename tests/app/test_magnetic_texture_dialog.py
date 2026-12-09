@@ -7,9 +7,18 @@ import pytest
 from PySide6.QtCore import QItemSelectionModel, QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QScrollArea, QWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QBoxLayout,
+    QDialog,
+    QLabel,
+    QMessageBox,
+    QScrollArea,
+    QWidget,
+)
 
 import mufinder.app.magnetic_texture_dialog as magnetic_texture_dialog_module
+import mufinder.app.screen_utils as screen_utils_module
 from mufinder.app import theme as theme_module
 from mufinder.app import workflow_table_utils
 from mufinder.app.magnetic_texture_dialog import MagneticTextureDialog, MagneticTexturePreview
@@ -688,17 +697,40 @@ def test_a_long_equivalent_site_elides_at_the_minimum_size_and_shows_whole_in_it
 @pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
 @pytest.mark.parametrize("mode", ["hexagonal_skyrmion", "square_skyrmion"])
 def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
-    light_theme_at_text_scale, mode: str
+    light_theme_at_text_scale, monkeypatch, mode: str
 ) -> None:
+    monkeypatch.setattr(
+        screen_utils_module, "_available_geometry", lambda _w: QRect(0, 0, 1440, 900)
+    )
     dialog = MagneticTextureDialog(coo_structure())
     select_combo_data(dialog._mode_combo, mode)
     dialog.resize(1020, 640)
     dialog.show()
     QApplication.processEvents()
 
+    assert dialog._parameter_row.direction() == QBoxLayout.Direction.LeftToRight
     assert dialog._grid_group.isHidden()
     assert dialog._normalise_threshold.isHidden()
     assert dialog._controls_scroll.verticalScrollBar().maximum() == 0
+    assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0
+    dialog.close()
+    dialog.deleteLater()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [2.0], indirect=True)
+def test_dialog_stacks_parameter_groups_to_fit_1440_screen_at_2x_text_scale(
+    light_theme_at_text_scale, monkeypatch
+) -> None:
+    available = QRect(0, 0, 1440, 900)
+    monkeypatch.setattr(screen_utils_module, "_available_geometry", lambda _w: available)
+
+    dialog = MagneticTextureDialog(coo_structure())
+    dialog.show()
+    QApplication.processEvents()
+
+    assert dialog._parameter_row.direction() == QBoxLayout.Direction.TopToBottom
+    assert dialog.minimumSize().width() <= available.width()
+    assert dialog.frameGeometry().width() <= available.width()
     assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0
     dialog.close()
     dialog.deleteLater()
@@ -773,8 +805,14 @@ def test_custom_mode_sampling_grid_resolves_high_harmonic_diagnostics(qapp) -> N
     # A 32-oscillation term along u aliases to a constant on a 32-point grid (std ~ 0),
     # whereas increasing grid u resolves the modulation (std > 0).
     dialog._custom_table.setRowCount(0)
-    dialog._add_custom_term_row(values=(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
-    dialog._add_custom_term_row(values=(32.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0))
+    for values in (
+        (0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0),
+        (32.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0),
+    ):
+        dialog._add_term_button.click()
+        row = dialog._custom_table.rowCount() - 1
+        for col, value in enumerate(values):
+            dialog._custom_table.item(row, col).setText(f"{value:g}")
     dialog._grid_u.setValue(32)
     aliased_text = dialog._diagnostics.text()
     assert "range 1.5–1.5." in aliased_text
@@ -783,6 +821,34 @@ def test_custom_mode_sampling_grid_resolves_high_harmonic_diagnostics(qapp) -> N
     resolved_text = dialog._diagnostics.text()
     assert resolved_text != aliased_text
     assert "range 1.5–1.5." not in resolved_text
+    dialog.close()
+
+
+def test_target_resolution_is_cached_across_field_edits(qapp, monkeypatch) -> None:
+    calls = 0
+    original_resolve = magnetic_texture_dialog_module.resolve_atom_target
+
+    def counting_resolve(structure, selector):
+        nonlocal calls
+        calls += 1
+        return original_resolve(structure, selector)
+
+    monkeypatch.setattr(magnetic_texture_dialog_module, "resolve_atom_target", counting_resolve)
+
+    dialog = MagneticTextureDialog(coo_structure())
+    dialog._target_combo.set_selector(AtomSelector.symmetry_equivalent(0))
+    calls_after_pick = calls
+
+    dialog._label_edit.setText("Edited label")
+    dialog._amplitude.setText("2.0")
+    dialog._cone_angle.setText("75")
+    set_direction_inputs_text(dialog._q1, (0.08, 0.0, 0.0))
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert calls == calls_after_pick
+
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    assert calls == calls_after_pick + 1
     dialog.close()
 
 

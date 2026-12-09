@@ -12,6 +12,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QBoxLayout,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -36,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from mufinder.app import workflow_table_utils
+from mufinder.app import screen_utils, workflow_table_utils
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.icons import icon
 from mufinder.app.magnetic_component_dialogs import (
@@ -500,6 +501,7 @@ class MagneticTextureDialog(QDialog):
         self._preview_error: str | None = None
         self._texture_diagnostic_lines: list[str] = []
         self._texture_error: str | None = None
+        self._resolved_target_cache: tuple[AtomSelector, str | None] | None = None
 
         # Create controls in visual top-to-bottom, left-to-right order so natural Tab order matches.
         self._mode_combo = QComboBox()
@@ -514,7 +516,7 @@ class MagneticTextureDialog(QDialog):
 
         self._label_edit = QLineEdit("Magnetic texture")
         self._label_edit.setAccessibleName("Label")
-        self._label_edit.setMinimumWidth(scaled_to_text(140))
+        self._label_edit.setMinimumWidth(scaled_to_text(100))
 
         self._amplitude = DecimalLineEdit(
             standard_notation=True, text="1.0", minimum=0.0, maximum=1000.0, placeholder="1.0"
@@ -676,6 +678,7 @@ class MagneticTextureDialog(QDialog):
         layout.addWidget(subtitle)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        self._splitter = splitter
         controls = QWidget(self)
         self._controls_panel = controls
         controls_layout = QVBoxLayout(controls)
@@ -718,9 +721,9 @@ class MagneticTextureDialog(QDialog):
         component_form.addRow("Label", label_amp_group)
         controls_layout.addWidget(component_group)
 
-        parameter_row = QHBoxLayout()
-        parameter_row.setContentsMargins(0, 0, 0, 0)
-        parameter_row.setSpacing(form_spacing())
+        self._parameter_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+        self._parameter_row.setContentsMargins(0, 0, 0, 0)
+        self._parameter_row.setSpacing(form_spacing())
 
         q_group = QGroupBox("Propagation basis", controls)
         q_group.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
@@ -738,7 +741,7 @@ class MagneticTextureDialog(QDialog):
         self._q_form.addRow("q2 (r.l.u.)", self._q2_group)
         self._q_form.addRow("q3 (r.l.u.)", self._q3_group)
         self._q_form.addRow(self._generated_q_hint)
-        parameter_row.addWidget(q_group, 1)
+        self._parameter_row.addWidget(q_group, 1)
 
         self._skyrmion_group = QGroupBox("Skyrmion parameters", controls)
         self._skyrmion_group.setSizePolicy(
@@ -755,8 +758,8 @@ class MagneticTextureDialog(QDialog):
         self._skyrmion_form.addRow("Helicity", self._helicity)
         self._skyrmion_form.addRow("Cone angle (°)", self._cone_angle)
         self._skyrmion_form.addRow("Background", self._background)
-        parameter_row.addWidget(self._skyrmion_group, 1)
-        controls_layout.addLayout(parameter_row)
+        self._parameter_row.addWidget(self._skyrmion_group, 1)
+        controls_layout.addLayout(self._parameter_row)
 
         self._custom_group = QGroupBox("Custom Fourier terms", controls)
         custom_layout = QVBoxLayout(self._custom_group)
@@ -840,21 +843,54 @@ class MagneticTextureDialog(QDialog):
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
 
-    def _fit_minimum_width_to_controls(self) -> None:
-        """Make the controls column, and so the dialog, at least as wide as its controls.
+    def _measure_minimum_dialog_width(self) -> tuple[int, int]:
+        """Return ``(controls_min_width, dialog_min_width)`` for the current layout direction."""
 
-        The column then never scrolls sideways, at any window size or splitter position.
-        It is measured with a skyrmion texture type, whose controls are the widest.
-        """
-
-        self.ensurePolished()
         area = self._controls_scroll
-        area.setMinimumWidth(
+        self._controls_panel.layout().invalidate()
+        self._controls_panel.layout().activate()
+        controls_width = (
             self._controls_panel.minimumSizeHint().width()
             + area.verticalScrollBar().sizeHint().width()
             + 2 * area.frameWidth()
         )
-        self.setMinimumSize(self.layout().minimumSize().width(), 560)
+        area.setMinimumWidth(controls_width)
+        self._splitter.updateGeometry()
+        self.layout().invalidate()
+        self.layout().activate()
+        return controls_width, self.layout().minimumSize().width()
+
+    def _fit_minimum_width_to_controls(self) -> None:
+        """Make the controls column, and so the dialog, at least as wide as its controls.
+
+        The column then never scrolls sideways, at any window size or splitter position.
+        It is measured with a skyrmion texture type, whose controls are the widest. When
+        the side-by-side parameter row would make the dialog wider than the available
+        screen (for example at high text scale), stack ``Propagation basis`` and
+        ``Skyrmion parameters`` vertically so the dialog still fits on screen.
+        """
+
+        self.ensurePolished()
+        self._parameter_row.setDirection(QBoxLayout.Direction.LeftToRight)
+        controls_width, dialog_width = self._measure_minimum_dialog_width()
+        available = screen_utils._available_geometry(self)
+        if available is not None:
+            max_content_width = max(1, available.width() - 16)
+            if dialog_width > max_content_width:
+                self._parameter_row.setDirection(QBoxLayout.Direction.TopToBottom)
+                controls_width, dialog_width = self._measure_minimum_dialog_width()
+                if dialog_width > max_content_width:
+                    overflow = dialog_width - max_content_width
+                    capped_controls = max(scaled_to_text(220), controls_width - overflow)
+                    self._controls_scroll.setMinimumWidth(capped_controls)
+                    self._splitter.updateGeometry()
+                    self.layout().invalidate()
+                    self.layout().activate()
+                    dialog_width = min(self.layout().minimumSize().width(), max_content_width)
+        min_height = 560
+        if available is not None and available.height() < min_height:
+            min_height = available.height()
+        self.setMinimumSize(dialog_width, min_height)
 
     @staticmethod
     def _mode_hint(key: str) -> str:
@@ -963,7 +999,7 @@ class MagneticTextureDialog(QDialog):
         selection_model = self._custom_table.selectionModel()
         if selection_model is None:
             return []
-        return sorted({index.row() for index in selection_model.selectedIndexes()}, reverse=True)
+        return sorted({index.row() for index in selection_model.selectedRows()}, reverse=True)
 
     def _refresh_custom_term_actions(self) -> None:
         custom = self.mode() == "custom"
@@ -1202,7 +1238,7 @@ class MagneticTextureDialog(QDialog):
         q_coeff_transform: Sequence[Sequence[float]],
         q_basis_rlu: Sequence[Sequence[float]],
     ) -> MagneticComponent:
-        resolve_atom_target(self._structure, self.selector())
+        self._validate_target()
         texture = self.texture()
         metadata = self._texture_metadata(texture, q_basis_rlu)
         return build_texture_component(
@@ -1460,11 +1496,22 @@ class MagneticTextureDialog(QDialog):
         edit.setText(f"{float(value):.8g}")
 
     def _target_error_message(self) -> str | None:
+        selector = self.selector()
+        cached = self._resolved_target_cache
+        if cached is not None and cached[0] == selector:
+            return cached[1]
         try:
-            resolve_atom_target(self._structure, self.selector())
+            resolve_atom_target(self._structure, selector)
+            error: str | None = None
         except (MagneticStructureError, ValueError) as exc:
-            return str(exc)
-        return None
+            error = str(exc)
+        self._resolved_target_cache = (selector, error)
+        return error
+
+    def _validate_target(self) -> None:
+        error = self._target_error_message()
+        if error is not None:
+            raise ValueError(error)
 
     def _refresh_target_diagnostics(self, *_args) -> None:
         if self._loading:
@@ -1526,7 +1573,7 @@ class MagneticTextureDialog(QDialog):
         """Accept only if the texture and atom target can be generated."""
 
         try:
-            resolve_atom_target(self._structure, self.selector())
+            self._validate_target()
             self.q_basis_vectors()
             self.texture()
         except (MagneticStructureError, ValueError) as exc:
