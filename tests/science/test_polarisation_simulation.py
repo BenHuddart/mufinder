@@ -10,6 +10,7 @@ import pytest
 from mufinder.domain.models import Structure
 from mufinder.science.dynamics import calculate_dynamic_polarisation
 from mufinder.science.magnetic_fields import (
+    MagneticFieldGroupMember,
     MagneticFieldOptions,
     MagneticFieldResult,
     calculate_commensurate_fields,
@@ -169,7 +170,7 @@ def test_malformed_or_conflicting_settings_payload_is_refused(payload: dict, mes
 
 
 def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dynamics() -> None:
-    # 1. Legacy ZF spin along (1, 1, 1) maps cleanly to crystal_along_beam_uvw = (1, 1, 1).
+    # 1. Legacy ZF spin along (1, 1, 1) with cubic lattice maps cleanly without warning.
     zf_spin, warnings = PolarisationSettings.from_json_with_warnings(
         {
             "geometry": "zero_field",
@@ -178,23 +179,66 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
             "detector_direction": None,
             "crystal_along_z_uvw": [0.0, 0.0, 1.0],
             "crystal_along_x_uvw": [1.0, 0.0, 0.0],
-        }
+        },
+        lattice_vectors=CUBIC,
     )
     assert zf_spin.polycrystalline is False
-    assert zf_spin.crystal_along_beam_uvw == (1.0, 1.0, 1.0)
+    np.testing.assert_allclose(zf_spin.crystal_along_beam_uvw, (1.0, 1.0, 1.0), atol=1e-12)
     assert zf_spin.crystal_along_spin_uvw == (1.0, 0.0, 0.0)
     assert warnings == ()
 
-    # 1b. Non-default crystal axes combined with non-default spin rotate into the crystal frame.
-    zf_rot, _ = PolarisationSettings.from_json_with_warnings(
+    # 1a. Without lattice_vectors, cubic fallback maps (1, 1, 1) and emits an explicit warning.
+    zf_no_lat, no_lat_warnings = PolarisationSettings.from_json_with_warnings(
+        {"geometry": "zero_field", "polarisation_direction": [1.0, 1.0, 1.0]}
+    )
+    # Legacy payload omitting polycrystalline preserves historical single-crystal default (False).
+    assert zf_no_lat.polycrystalline is False
+    assert zf_no_lat.crystal_along_beam_uvw == (1.0, 1.0, 1.0)
+    assert any("cubic cell" in warning.lower() for warning in no_lat_warnings)
+
+    # 1b. Non-cubic orthorhombic cell (2, 4, 6) with legacy lab spin (1, 1, 0):
+    #     beam_uvw @ lattice must be parallel to rot.T @ spin, preserving ZF P(t) exactly!
+    ortho = np.diag([2.0, 4.0, 6.0])
+    zf_ortho, ortho_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "zero_field",
+            "polycrystalline": False,
+            "polarisation_direction": [1.0, 1.0, 0.0],
+            "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+            "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+            "time_points": 201,
+            "end_time_us": 2.0,
+        },
+        lattice_vectors=ortho,
+    )
+    assert ortho_warnings == ()
+    beam_cart = np.asarray(zf_ortho.crystal_along_beam_uvw) @ ortho
+    np.testing.assert_allclose(
+        beam_cart / np.linalg.norm(beam_cart),
+        np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0),
+        atol=1e-12,
+    )
+    site_ortho = _field((0.1, 0.0, 0.0))
+    migrated_sim = simulate_polarisation(zf_ortho, [site_ortho], lattice_vectors=ortho)
+    legacy_ref = calculate_polarisation(
+        [site_ortho], zf_ortho.times_us, polarisation_direction=(1.0, 1.0, 0.0)
+    )
+    np.testing.assert_allclose(
+        migrated_sim.static.polarisation, legacy_ref.polarisation, atol=1e-12
+    )
+
+    # 1c. Non-default crystal axes combined with non-default spin rotate into crystal frame.
+    zf_rot, rot_warnings = PolarisationSettings.from_json_with_warnings(
         {
             "geometry": "zero_field",
             "polycrystalline": False,
             "polarisation_direction": [1.0, 0.0, 0.0],
             "crystal_along_z_uvw": [1.0, 0.0, 0.0],
             "crystal_along_x_uvw": [0.0, 1.0, 0.0],
-        }
+        },
+        lattice_vectors=CUBIC,
     )
+    assert rot_warnings == ()
     np.testing.assert_allclose(zf_rot.crystal_along_beam_uvw, (0.0, 1.0, 0.0), atol=1e-12)
 
     # 2. Legacy non-default detector records a load warning.
@@ -220,16 +264,45 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert lf_legacy.applied_field_mT == pytest.approx(50.0)
     assert lf_warnings == ()
 
-    # 3b. Legacy non-z added_applied_field_T in single crystal warns to check beam orientation.
-    lf_sc, lf_sc_warnings = PolarisationSettings.from_json_with_warnings(
+    # 3b. Legacy single-crystal added_applied_field_T misaligned with actual beam axis warns
+    #     both for cubic [100] + (0, 0, 0.1) and non-cubic hosts, and stays quiet when aligned.
+    for lattice_arg in (CUBIC, None):
+        lf_mismatch, mismatch_warnings = PolarisationSettings.from_json_with_warnings(
+            {
+                "geometry": "longitudinal",
+                "polycrystalline": False,
+                "crystal_along_z_uvw": [1.0, 0.0, 0.0],
+                "crystal_along_x_uvw": [0.0, 1.0, 0.0],
+                "added_applied_field_T": [0.0, 0.0, 0.1],
+            },
+            lattice_vectors=lattice_arg,
+        )
+        assert lf_mismatch.applied_field_mT == pytest.approx(100.0)
+        assert any("beam" in warning.lower() for warning in mismatch_warnings)
+
+    _, ortho_aligned_warnings = PolarisationSettings.from_json_with_warnings(
         {
             "geometry": "longitudinal",
             "polycrystalline": False,
-            "added_applied_field_T": [0.05, 0.0, 0.0],
-        }
+            "crystal_along_z_uvw": [1.0, 1.0, 0.0],
+            "crystal_along_x_uvw": [0.0, 0.0, 1.0],
+            "added_applied_field_T": [0.02, 0.04, 0.0],  # parallel to [1,1,0] @ diag(2,4,6)
+        },
+        lattice_vectors=ortho,
     )
-    assert lf_sc.applied_field_mT == pytest.approx(50.0)
-    assert any("beam" in warning.lower() for warning in lf_sc_warnings)
+    assert ortho_aligned_warnings == ()
+
+    _, ortho_misaligned_warnings = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "longitudinal",
+            "polycrystalline": False,
+            "crystal_along_z_uvw": [1.0, 1.0, 0.0],
+            "crystal_along_x_uvw": [0.0, 0.0, 1.0],
+            "added_applied_field_T": [0.05, 0.05, 0.0],  # NOT parallel to (2, 4, 0)
+        },
+        lattice_vectors=ortho,
+    )
+    assert any("beam" in warning.lower() for warning in ortho_misaligned_warnings)
 
     # 3c. Legacy unused added_applied_field_T in ZF is cleared with a note.
     zf_cleared, zf_warnings = PolarisationSettings.from_json_with_warnings(
@@ -289,6 +362,23 @@ def test_legacy_json_maps_orientation_spin_detector_applied_field_nuclear_and_dy
     assert inactive.dynamics_model == "none"
     assert inactive.collision_rate_per_us == 0.0
     assert len(i_warn) == 1
+
+    # 5b. Legacy ZF powder with perpendicular detector had inactive collision rate: keep it off!
+    inactive_det, idet_warn = PolarisationSettings.from_json_with_warnings(
+        {
+            "geometry": "zero_field",
+            "polycrystalline": True,
+            "polarisation_direction": [0.0, 0.0, 1.0],
+            "detector_direction": [1.0, 0.0, 0.0],
+            "collision_rate_per_us": 2.0,
+            "sigma_per_us": 0.3,
+        }
+    )
+    assert inactive_det.dynamics_model == "phenomenological"
+    assert inactive_det.collision_rate_per_us == 0.0
+    assert inactive_det.sigma_per_us == pytest.approx(0.3)
+    assert any("detector" in w.lower() for w in idet_warn)
+    assert any("inactive strong-collision" in w.lower() for w in idet_warn)
 
 
 # --- crystal orientation ----------------------------------------------------------------
@@ -608,6 +698,42 @@ def test_one_internal_result_serves_a_field_scan_and_overrides_legacy_without_do
             ],
             "different applied fields",
         ),
+        (
+            PolarisationSettings(geometry="longitudinal"),
+            [
+                MagneticFieldResult(
+                    "grouped",
+                    (0.1, 0.0, 0.0),
+                    (0.0, 0.0, 0.02),
+                    ZERO,
+                    ZERO,
+                    ZERO,
+                    applied=(0.0, 0.0, 0.05),
+                    multiplicity=2,
+                    members=(
+                        MagneticFieldGroupMember(
+                            "m1",
+                            (0.1, 0.0, 0.0),
+                            (0.0, 0.0, 0.02),
+                            ZERO,
+                            ZERO,
+                            ZERO,
+                            applied=(0.0, 0.0, 0.05),
+                        ),
+                        MagneticFieldGroupMember(
+                            "m2",
+                            (0.2, 0.0, 0.0),
+                            (0.0, 0.0, 0.02),
+                            ZERO,
+                            ZERO,
+                            ZERO,
+                            applied=(0.0, 0.0, 0.02),
+                        ),
+                    ),
+                )
+            ],
+            "different applied fields",
+        ),
         (PolarisationSettings(include_nuclear_fields=True), [_field((0, 0, 0.02))], "width"),
     ],
 )
@@ -717,12 +843,11 @@ def test_malformed_simulation_payload_is_refused() -> None:
 
 
 def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_orbits() -> None:
-    # 1. Collinear +/-B || c (grouped CoF2 4c) warns.
-    cof2 = cof2_host()
-    cof2_fields = calculate_commensurate_fields(
-        cof2, cof2_antiferromagnet(), [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
-    )
-    assert grain_field_isotropy_warning(cof2_fields) == GRAIN_ISOTROPY_WARNING
+    # 1. Collinear +/-B || c grouped into one entry warns.
+    up = MagneticFieldResult("up", (0.5, 0.0, 0.0), (0.0, 0.0, 0.25), ZERO, ZERO, ZERO)
+    down = MagneticFieldResult("down", (0.0, 0.5, 0.0), (0.0, 0.0, -0.25), ZERO, ZERO, ZERO)
+    (collinear_grp,) = group_commensurate_field_results([up, down])
+    assert grain_field_isotropy_warning([collinear_grp]) == GRAIN_ISOTROPY_WARNING
 
     # 2. Cubic full orbit of orthogonal vectors grouped into ONE entry expands members and does NOT warn.
     rx = MagneticFieldResult("x", (0.5, 0.0, 0.0), (0.2, 0.0, 0.0), ZERO, ZERO, ZERO)
@@ -732,29 +857,9 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
     assert grouped_cubic.multiplicity == 3
     assert len(grouped_cubic.members) == 3
     assert grain_field_isotropy_warning([grouped_cubic]) is None
-
-    # 3. Single-domain ferromagnetic bcc Fe (all octahedral fields along M || [001]) warns;
-    #    zero internal field does not warn.
-    fe = Structure(
-        label="Fe",
-        lattice_vectors=[[2.868, 0.0, 0.0], [0.0, 2.868, 0.0], [0.0, 0.0, 2.868]],
-        species=["Fe", "Fe"],
-        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
-    )
-    fe_model = MagneticStructureModel(
-        components=(
-            build_collinear_component(
-                label="FM", selector=AtomSelector.all(), q_coeff=(0, 0, 0), moment=(0, 0, 2.2)
-            ),
-        )
-    )
-    fe_fields = calculate_commensurate_fields(
-        fe, fe_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
-    )
-    assert grain_field_isotropy_warning(fe_fields) == GRAIN_ISOTROPY_WARNING
     assert grain_field_isotropy_warning([_field(ZERO)]) is None
 
-    # 4. Warning is emitted in simulate_polarisation only when strong collisions run with nu > 0.
+    # 3. Warning is emitted in simulate_polarisation only when strong collisions run with nu > 0.
     dyn_aniso = simulate_polarisation(
         PolarisationSettings(
             polycrystalline=True,
@@ -763,8 +868,8 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
             end_time_us=1.0,
             time_points=201,
         ),
-        cof2_fields,
-        lattice_vectors=cof2.lattice_vectors,
+        [collinear_grp],
+        lattice_vectors=CUBIC,
     )
     assert GRAIN_ISOTROPY_WARNING in dyn_aniso.warnings
 
@@ -789,10 +894,55 @@ def test_grain_isotropy_warning_distinguishes_anisotropic_and_cubic_isotropic_or
             end_time_us=1.0,
             time_points=201,
         ),
-        cof2_fields,
-        lattice_vectors=cof2.lattice_vectors,
+        [collinear_grp],
+        lattice_vectors=CUBIC,
     )
     assert GRAIN_ISOTROPY_WARNING not in static_aniso.warnings
+
+
+def test_grain_isotropy_warning_on_cof2_and_bcc_fe_backends(real_muesr) -> None:
+    # Collinear +/-B || c (grouped CoF2 4c) warns.
+    cof2 = cof2_host()
+    cof2_fields = calculate_commensurate_fields(
+        cof2, cof2_antiferromagnet(), [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
+    )
+    assert grain_field_isotropy_warning(cof2_fields) == GRAIN_ISOTROPY_WARNING
+
+    # Single-domain ferromagnetic bcc Fe (all octahedral fields along M || [001]) warns;
+    # combining all 3 cubic ferromagnetic domains averages isotropically and does not warn.
+    fe = Structure(
+        label="Fe",
+        lattice_vectors=[[2.868, 0.0, 0.0], [0.0, 2.868, 0.0], [0.0, 0.0, 2.868]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    fe_model = MagneticStructureModel(
+        components=(
+            build_collinear_component(
+                label="FM", selector=AtomSelector.all(), q_coeff=(0, 0, 0), moment=(0, 0, 2.2)
+            ),
+        )
+    )
+    fe_fields = calculate_commensurate_fields(
+        fe, fe_model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
+    )
+    assert grain_field_isotropy_warning(fe_fields) == GRAIN_ISOTROPY_WARNING
+
+    fe_three_domains = []
+    for moment in ((2.2, 0.0, 0.0), (0.0, 2.2, 0.0), (0.0, 0.0, 2.2)):
+        model = MagneticStructureModel(
+            components=(
+                build_collinear_component(
+                    label="FM", selector=AtomSelector.all(), q_coeff=(0, 0, 0), moment=moment
+                ),
+            )
+        )
+        fe_three_domains.extend(
+            calculate_commensurate_fields(
+                fe, model, [(0.5, 0.0, 0.0)], options=MagneticFieldOptions(radius=25.0)
+            )
+        )
+    assert grain_field_isotropy_warning(fe_three_domains) is None
 
 
 # --- MnSi, the incommensurate-helix worked example (tests/support/mnsi.py) ------------
@@ -936,3 +1086,6 @@ def test_dynamics_supported_names_the_symmetric_powder_geometries(
     geometry: str, polycrystalline: bool, supported: bool
 ) -> None:
     assert dynamics_supported(geometry, polycrystalline) is supported
+    # Optional trailing spin/detector arguments remain compatible for earlier callers.
+    assert dynamics_supported("zero_field", True, (0.0, 0.0, 1.0), (0.0, 0.0, 2.0)) is True
+    assert dynamics_supported("zero_field", True, (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)) is False

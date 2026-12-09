@@ -234,7 +234,7 @@ def test_page_without_field_results_points_to_magnetic_fields(qapp, tmp_path) ->
 def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) -> None:
     # Default is ZF polycrystal, dynamics = None.
     assert page.settings().polycrystalline is True
-    assert not _rate(page, "Applied field (mT)").isEnabled()
+    assert not _edit(page, "Applied field (mT)").isEnabled()
     assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
     assert not find_control(page, "Sphere points", QSpinBox).isEnabled()
@@ -245,7 +245,7 @@ def test_geometry_sample_and_dynamics_enable_only_the_controls_they_use(page) ->
 
     # Longitudinal polycrystal enables applied field and sphere points.
     _choose(page, "Geometry", "longitudinal")
-    assert _rate(page, "Applied field (mT)").isEnabled()
+    assert _edit(page, "Applied field (mT)").isEnabled()
     assert find_control(page, "Sphere points", QSpinBox).isEnabled()
     assert not _vector(page, "Crystal [uvw] along beam").isEnabled()
     assert not _vector(page, "Crystal [uvw] along spin").isEnabled()
@@ -367,13 +367,52 @@ def test_adding_a_simulation_stores_shows_and_plots_it(page, document) -> None:
 
 def test_a_failed_simulation_reports_why_and_stores_nothing(page, document) -> None:
     _choose(page, "Geometry", "longitudinal")
-    _rate(page, "Applied field (mT)").setValue(0.0)
+    _edit(page, "Applied field (mT)").setText("0")
 
     _button(page, "Add simulation").click()
 
     failure = _note(page, "Simulation failed:")
     assert failure is not None and "applied field" in failure
     assert polarisation_simulations(document) == []
+
+
+def test_small_positive_applied_field_round_trips_without_rounding_to_zero(page, document) -> None:
+    _choose(page, "Geometry", "longitudinal")
+    _edit(page, "Applied field (mT)").setText("0.0004")
+
+    assert page.settings().applied_field_mT == pytest.approx(0.0004)
+    state = page.collect_state()
+    restored = PolarisationWidget()
+    restored.set_document(document)
+    restored.set_form_state(state)
+    assert restored.settings().applied_field_mT == pytest.approx(0.0004)
+    restored.close()
+
+
+def test_adopted_legacy_field_appears_in_export_and_equal_magnitude_hint_matches_science(
+    page, document
+) -> None:
+    _set_checked(page, {"ws-lf"})
+    _choose(page, "Geometry", "longitudinal")
+    _edit(page, "Applied field (mT)").setText("0")
+    _button(page, "Add simulation").click()
+
+    (record,) = polarisation_simulations(document)
+    assert record.settings.applied_field_mT == pytest.approx(50.0)
+    exported = export_table(record)
+    assert "applied_field_mT: 50.0" in exported.notes
+
+    # A source whose sites have equal |applied| along orthogonal axes still advertises 50 mT.
+    _store_fields(
+        document,
+        "ws-lf",
+        field_result((0.05, 0.0, 0.0), applied=(0.05, 0.0, 0.0), label="x"),
+        field_result((0.0, 0.05, 0.0), applied=(0.0, 0.05, 0.0), label="y"),
+    )
+    page.refresh()
+    _set_checked(page, {"ws-lf"})
+    _choose(page, "Geometry", "longitudinal")
+    assert "50 mT" in find_control(page, "Applied field summary", QLabel).text()
 
 
 def test_invalid_settings_are_reported_before_running(page, document) -> None:

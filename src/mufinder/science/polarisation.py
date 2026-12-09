@@ -805,8 +805,44 @@ def stored_applied_field_T(result: FieldResult | Mapping[str, Any]) -> tuple[flo
     )
 
 
+def stored_applied_magnitudes_T(result: FieldResult | Mapping[str, Any]) -> tuple[float, ...]:
+    """Return all legacy stored applied-field magnitudes (T) carried by ``result`` and its members."""
+
+    if isinstance(result, MagneticFieldResult):
+        magnitudes = [float(np.linalg.norm(np.asarray(result.applied, dtype=float)))]
+        magnitudes.extend(
+            float(np.linalg.norm(np.asarray(member.applied, dtype=float)))
+            for member in result.members
+        )
+        return tuple(magnitudes)
+    if isinstance(result, MagneticFieldDistributionResult):
+        return (float(np.linalg.norm(np.asarray(stored_applied_field_T(result), dtype=float))),)
+    if isinstance(result, Mapping):
+        magnitudes = [
+            float(np.linalg.norm(np.asarray(stored_applied_field_T(result), dtype=float)))
+        ]
+        raw_members = result.get("members")
+        if isinstance(raw_members, Sequence) and not isinstance(raw_members, (str, bytes)):
+            for member in raw_members:
+                if isinstance(member, Mapping) and ("applied_T" in member or "dipolar_T" in member):
+                    magnitudes.append(
+                        float(
+                            np.linalg.norm(np.asarray(stored_applied_field_T(member), dtype=float))
+                        )
+                    )
+        return tuple(magnitudes)
+    raise PolarisationError(
+        f"expected magnetic-field result or payload, got {type(result).__name__}"
+    )
+
+
 def strip_applied_field(result: FieldResult) -> FieldResult:
-    """Return ``result`` with any legacy stored applied field removed, leaving internal fields only."""
+    """Return ``result`` with any legacy stored applied field removed, leaving internal fields only.
+
+    For a :class:`MagneticFieldDistributionResult`, recomputes the histogram,
+    total RMS, and per-member mean/RMS statistics so every derived field stays
+    consistent with the stripped internal samples.
+    """
 
     if isinstance(result, MagneticFieldResult):
         if not any(value != 0.0 for value in result.applied) and all(
@@ -835,25 +871,62 @@ def strip_applied_field(result: FieldResult) -> FieldResult:
             return None
         return (np.asarray(factors[0], dtype=float) - stored, np.asarray(factors[1], dtype=float))
 
-    members = tuple(
-        replace(
+    stripped_fields = np.asarray(result.fields_T, dtype=float) - stored
+    magnitudes = np.linalg.norm(stripped_fields, axis=1)
+    if magnitudes.size > 0:
+        centres, counts = field_magnitude_histogram(
+            magnitudes, bins=automatic_histogram_bins(magnitudes.size)
+        )
+        total_rms_T = float(np.sqrt(np.mean(magnitudes * magnitudes)))
+    else:
+        centres, counts = np.zeros(0, dtype=float), np.zeros(0, dtype=float)
+        total_rms_T = 0.0
+    stripped_terms = {key: value for key, value in result.terms.items() if key != "applied"}
+
+    preliminary_parent = replace(
+        result,
+        fields_T=stripped_fields,
+        histogram_centres_T=centres,
+        histogram_counts=counts,
+        terms=stripped_terms,
+        total_rms_T=None if result.total_rms_T is None else total_rms_T,
+        applied_T=(0.0, 0.0, 0.0),
+        fields_T_harmonics=_strip_harmonics(result.fields_T_harmonics),
+        fields_T_factors=_strip_factors(result.fields_T_factors),
+        members=(),
+    )
+
+    stored_sq = float(np.dot(stored, stored))
+    stripped_members: list[MagneticFieldDistributionMember] = []
+    for member in result.members:
+        old_mean = np.asarray(member.mean_T, dtype=float)
+        stripped_member = replace(
             member,
+            mean_T=_tuple3(old_mean - stored),
+            terms={key: value for key, value in member.terms.items() if key != "applied"},
             fields_T=None
             if member.fields_T is None
             else np.asarray(member.fields_T, dtype=float) - stored,
             fields_T_harmonics=_strip_harmonics(member.fields_T_harmonics),
             fields_T_factors=_strip_factors(member.fields_T_factors),
         )
-        for member in result.members
-    )
-    return replace(
-        result,
-        fields_T=np.asarray(result.fields_T, dtype=float) - stored,
-        applied_T=(0.0, 0.0, 0.0),
-        fields_T_harmonics=_strip_harmonics(result.fields_T_harmonics),
-        fields_T_factors=_strip_factors(result.fields_T_factors),
-        members=members,
-    )
+        if member.total_rms_T is not None:
+            rebuilt_fields = distribution_member_fields(preliminary_parent, stripped_member)
+            if rebuilt_fields is not None and rebuilt_fields.shape[0] > 0:
+                member_rms = float(
+                    np.sqrt(np.mean(np.einsum("ij,ij->i", rebuilt_fields, rebuilt_fields)))
+                )
+            else:
+                rms_sq = (
+                    float(member.total_rms_T) ** 2
+                    - 2.0 * float(np.dot(old_mean, stored))
+                    + stored_sq
+                )
+                member_rms = float(math.sqrt(max(0.0, rms_sq)))
+            stripped_member = replace(stripped_member, total_rms_T=member_rms)
+        stripped_members.append(stripped_member)
+
+    return replace(preliminary_parent, members=tuple(stripped_members))
 
 
 def _stored_applied(result: FieldResult) -> np.ndarray:

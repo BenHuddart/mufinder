@@ -1852,13 +1852,15 @@ defined by two of these modules, and a pinned count may only fall.
      - Muon-spin polarisation from field results: the precession kernel, the
        ``|B|`` histogram evaluation, site weighting, grouped-result expansion
        (``expand_grouped_field_results``), shared stored applied-field helpers
-       (``stored_applied_field_T``, ``strip_applied_field``), powder averages
-       (``calculate_polarisation``, ``calculate_lf_polarisation``,
-       ``calculate_tf_polarisation``) and spectra (``calculate_spectrum``).
+       (``stored_applied_field_T``, ``stored_applied_magnitudes_T``,
+       ``strip_applied_field``), powder averages (``calculate_polarisation``,
+       ``calculate_lf_polarisation``, ``calculate_tf_polarisation``) and
+       spectra (``calculate_spectrum``).
    * - ``mufinder.science.polarisation_simulation``
      - One polarisation simulation in the laboratory frame: geometry, scalar
-       applied field along the beam (``resolve_applied_field_T``), crystal
-       orientation from lattice directions (``crystal_rotation_from_beam``,
+       applied field along the beam (``resolve_applied_field_T``,
+       ``summarize_stored_applied_magnitudes_T``), crystal orientation from
+       lattice directions (``crystal_rotation_from_beam``,
        ``crystal_rotation_from_directions``), sample, nuclear field inclusion,
        single mutually exclusive dynamics model, grain-field isotropy check
        (``grain_field_isotropy_warning``), time grid and spectrum processing

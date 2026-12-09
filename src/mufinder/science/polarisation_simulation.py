@@ -54,6 +54,7 @@ from mufinder.science.polarisation import (
     calculate_spectrum,
     expand_grouped_field_results,
     stored_applied_field_T,
+    stored_applied_magnitudes_T,
     strip_applied_field,
 )
 
@@ -203,20 +204,34 @@ class PolarisationSettings:
         return payload
 
     @classmethod
-    def from_json(cls, payload: Mapping[str, Any]) -> PolarisationSettings:
-        """Rebuild settings from :meth:`to_json` or a legacy payload; missing keys take defaults."""
+    def from_json(
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
+    ) -> PolarisationSettings:
+        """Rebuild settings from :meth:`to_json` or a legacy payload; missing keys take defaults.
 
-        settings, _warnings = cls.from_json_with_warnings(payload)
+        Pass ``lattice_vectors`` (host ``a``, ``b``, ``c`` rows in Å) when
+        available so legacy laboratory-frame spin vectors and crystal-frame
+        applied fields convert accurately on non-cubic hosts.
+        """
+
+        settings, _warnings = cls.from_json_with_warnings(payload, lattice_vectors=lattice_vectors)
         return settings
 
     @classmethod
     def from_json_with_warnings(
-        cls, payload: Mapping[str, Any]
+        cls,
+        payload: Mapping[str, Any],
+        *,
+        lattice_vectors: Sequence[Sequence[float]] | np.ndarray | None = None,
     ) -> tuple[PolarisationSettings, tuple[str, ...]]:
         """Rebuild settings from ``payload``, returning any warnings from mapping legacy keys."""
 
         if not isinstance(payload, Mapping):
             raise PolarisationError("malformed polarisation settings: expected a mapping")
+        lattice = None if lattice_vectors is None else _validate_lattice(lattice_vectors)
         defaults = cls()
         values: dict[str, Any] = {}
         warnings: list[str] = []
@@ -239,6 +254,13 @@ class PolarisationSettings:
                 else:
                     values[name] = str(raw)
 
+            # Partial legacy payloads saved before polycrystalline defaulted to True keep
+            # the historical single-crystal default when polycrystalline is absent.
+            if "polycrystalline" not in payload and any(
+                key in payload for key in _LEGACY_SETTINGS_KEYS
+            ):
+                values["polycrystalline"] = False
+
             geometry = str(values.get("geometry", defaults.geometry))
             polycrystalline = bool(values.get("polycrystalline", defaults.polycrystalline))
 
@@ -248,21 +270,49 @@ class PolarisationSettings:
             if "crystal_along_spin_uvw" not in payload and "crystal_along_x_uvw" in payload:
                 values["crystal_along_spin_uvw"] = _tuple3(payload["crystal_along_x_uvw"])
 
-            # Map legacy spin and detector vectors.
+            # Parse legacy spin and detector vectors.
             legacy_spin: np.ndarray | None = None
+            legacy_detector: np.ndarray | None = None
             if "polarisation_direction" in payload:
                 legacy_spin = _nonzero_vector(
                     _tuple3(payload["polarisation_direction"]), "polarisation_direction"
                 )
-                if "crystal_along_beam_uvw" not in payload and geometry == "zero_field":
-                    spin_unit = legacy_spin / float(np.linalg.norm(legacy_spin))
-                    if not np.allclose(spin_unit, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE):
-                        z_dir = values.get(
-                            "crystal_along_beam_uvw", defaults.crystal_along_beam_uvw
-                        )
-                        x_dir = values.get(
-                            "crystal_along_spin_uvw", defaults.crystal_along_spin_uvw
-                        )
+            if "detector_direction" in payload and payload["detector_direction"] is not None:
+                legacy_detector = _nonzero_vector(
+                    _tuple3(payload["detector_direction"]), "detector_direction"
+                )
+                spin_ref = np.array([0.0, 0.0, 1.0]) if legacy_spin is None else legacy_spin
+                cosine = float(np.dot(spin_ref, legacy_detector)) / float(
+                    np.linalg.norm(spin_ref) * np.linalg.norm(legacy_detector)
+                )
+                if geometry == "zero_field" and cosine <= 1.0 - _PARALLEL_TOLERANCE:
+                    warnings.append(
+                        "Loaded legacy settings: separate detector directions are no longer "
+                        "configurable; the detector now follows the initial spin."
+                    )
+
+            # Map a non-default legacy ZF spin vector onto crystal_along_beam_uvw.
+            if (
+                legacy_spin is not None
+                and "crystal_along_beam_uvw" not in payload
+                and geometry == "zero_field"
+            ):
+                spin_unit = legacy_spin / float(np.linalg.norm(legacy_spin))
+                if not np.allclose(spin_unit, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE):
+                    z_dir = values.get("crystal_along_beam_uvw", defaults.crystal_along_beam_uvw)
+                    x_dir = values.get("crystal_along_spin_uvw", defaults.crystal_along_spin_uvw)
+                    if lattice is not None:
+                        try:
+                            rot = crystal_rotation_from_directions(lattice, z_dir, x_dir)
+                        except PolarisationError:
+                            rot = np.eye(3)
+                        beam_cart = rot.T @ spin_unit
+                        beam_uvw = np.linalg.solve(lattice.T, beam_cart)
+                        scale = float(np.max(np.abs(beam_uvw)))
+                        if scale > 0.0:
+                            beam_uvw = beam_uvw / scale
+                        values["crystal_along_beam_uvw"] = _tuple3(beam_uvw)
+                    else:
                         if z_dir == (0.0, 0.0, 1.0) and x_dir == (1.0, 0.0, 0.0):
                             values["crystal_along_beam_uvw"] = _tuple3(legacy_spin)
                         else:
@@ -271,20 +321,11 @@ class PolarisationSettings:
                                 values["crystal_along_beam_uvw"] = _tuple3(rot.T @ legacy_spin)
                             except PolarisationError:
                                 values["crystal_along_beam_uvw"] = _tuple3(legacy_spin)
-
-            if "detector_direction" in payload and payload["detector_direction"] is not None:
-                raw_det = _nonzero_vector(
-                    _tuple3(payload["detector_direction"]), "detector_direction"
-                )
-                spin_ref = np.array([0.0, 0.0, 1.0]) if legacy_spin is None else legacy_spin
-                cosine = float(np.dot(spin_ref, raw_det)) / float(
-                    np.linalg.norm(spin_ref) * np.linalg.norm(raw_det)
-                )
-                if geometry == "zero_field" and cosine <= 1.0 - _PARALLEL_TOLERANCE:
-                    warnings.append(
-                        "Loaded legacy settings: separate detector directions are no longer "
-                        "configurable; the detector now follows the initial spin."
-                    )
+                        warnings.append(
+                            "Loaded legacy settings: mapped the legacy spin direction to "
+                            "[uvw] along beam assuming a cubic cell (host lattice unavailable); "
+                            "check [uvw] along beam for non-cubic hosts."
+                        )
 
             # Map legacy crystal-frame applied field vector to scalar applied_field_mT along beam.
             if (
@@ -305,17 +346,36 @@ class PolarisationSettings:
                         )
                     else:
                         values["applied_field_mT"] = mag_T * 1e3
-                        unit_added = added_vec / mag_T
-                        if not polycrystalline and not np.allclose(
-                            unit_added, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE
-                        ):
-                            warnings.append(
-                                "Loaded legacy settings: applied fields now lie along the beam "
-                                "(lab z); check [uvw] along beam for the crystal orientation."
+                        if not polycrystalline:
+                            unit_added = added_vec / mag_T
+                            beam_uvw = values.get(
+                                "crystal_along_beam_uvw", defaults.crystal_along_beam_uvw
                             )
+                            if lattice is not None:
+                                beam_cart = np.asarray(beam_uvw, dtype=float) @ lattice
+                                beam_unit = beam_cart / float(np.linalg.norm(beam_cart))
+                                aligned = bool(
+                                    np.allclose(unit_added, beam_unit, atol=_PARALLEL_TOLERANCE)
+                                )
+                            else:
+                                beam_arr = np.asarray(beam_uvw, dtype=float)
+                                beam_unit_naive = beam_arr / float(np.linalg.norm(beam_arr))
+                                aligned = bool(
+                                    np.allclose(
+                                        beam_unit_naive, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE
+                                    )
+                                    and np.allclose(
+                                        unit_added, (0.0, 0.0, 1.0), atol=_PARALLEL_TOLERANCE
+                                    )
+                                )
+                            if not aligned:
+                                warnings.append(
+                                    "Loaded legacy settings: applied fields now lie along the "
+                                    "beam (lab z); check [uvw] along beam for the crystal "
+                                    "orientation."
+                                )
 
             # Map legacy nuclear width toggle.
-            legacy_nuclear = False
             if "include_nuclear_fields" not in payload and "sigma_from_nuclear_widths" in payload:
                 legacy_nuclear = _strict_bool(
                     payload["sigma_from_nuclear_widths"], "sigma_from_nuclear_widths"
@@ -325,13 +385,17 @@ class PolarisationSettings:
                     # Previously sigma_from_nuclear_widths replaced sigma_per_us.
                     values["sigma_per_us"] = 0.0
 
-            # Infer dynamics_model for legacy payloads saved before it existed.
+            # Infer dynamics_model for legacy payloads saved before it existed,
+            # respecting legacy ZF detector parallelism so inactive rates stay off.
             if "dynamics_model" not in payload:
                 nu = float(values.get("collision_rate_per_us", 0.0))
                 sigma = float(values.get("sigma_per_us", 0.0))
                 lam = float(values.get("lambda_z_per_us", 0.0))
+                legacy_active = dynamics_supported(
+                    geometry, polycrystalline, legacy_spin, legacy_detector
+                )
                 if nu > 0.0:
-                    if dynamics_supported(geometry, polycrystalline):
+                    if legacy_active:
                         values["dynamics_model"] = "strong_collision"
                         if sigma > 0.0 or lam > 0.0:
                             values["sigma_per_us"] = 0.0
@@ -360,6 +424,16 @@ class PolarisationSettings:
 
 
 _OPTIONAL_FLOATS = frozenset({"apodisation_sigma_us", "apodisation_lambda_us"})
+_LEGACY_SETTINGS_KEYS = frozenset(
+    {
+        "polarisation_direction",
+        "detector_direction",
+        "crystal_along_z_uvw",
+        "crystal_along_x_uvw",
+        "added_applied_field_T",
+        "sigma_from_nuclear_widths",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -470,6 +544,26 @@ def crystal_rotation_from_directions(
     return crystal_rotation_from_beam(lattice_vectors, along_z_uvw, along_x_uvw)
 
 
+@dataclass(frozen=True, slots=True)
+class StoredAppliedFieldSummary:
+    """Summary of legacy stored applied-field magnitudes across one or more field results."""
+
+    status: Literal["none", "uniform", "mixed"]
+    magnitude_T: float = 0.0
+
+
+def summarize_stored_applied_magnitudes_T(
+    magnitudes_T: Sequence[float],
+) -> StoredAppliedFieldSummary:
+    """Classify stored applied-field magnitudes (T) as ``none``, ``uniform`` or ``mixed``."""
+
+    if not magnitudes_T or all(mag <= _APPLIED_MAGNITUDE_TOLERANCE_T for mag in magnitudes_T):
+        return StoredAppliedFieldSummary("none", 0.0)
+    if max(magnitudes_T) - min(magnitudes_T) <= _APPLIED_MAGNITUDE_TOLERANCE_T:
+        return StoredAppliedFieldSummary("uniform", float(magnitudes_T[0]))
+    return StoredAppliedFieldSummary("mixed", 0.0)
+
+
 def resolve_applied_field_T(
     settings: PolarisationSettings,
     field_results: Sequence[FieldResult],
@@ -478,9 +572,10 @@ def resolve_applied_field_T(
 
     For ``"zero_field"`` returns ``0.0``. For ``"longitudinal"`` and
     ``"transverse"`` uses ``settings.applied_field_mT * 1e-3`` when positive;
-    otherwise adopts a uniform non-zero legacy stored ``|applied_T|`` from
-    ``field_results``, raising :class:`PolarisationError` if none is available
-    or if legacy sources carry differing applied-field magnitudes.
+    otherwise inspects every stored applied-field magnitude across
+    ``field_results`` and any grouped ``members`` and adopts a uniform non-zero
+    legacy magnitude, raising :class:`PolarisationError` if none is available
+    or if results/members carry differing applied-field magnitudes.
     """
 
     if settings.geometry == "zero_field":
@@ -493,16 +588,16 @@ def resolve_applied_field_T(
     if settings.applied_field_mT > 0.0:
         return float(settings.applied_field_mT) * 1e-3
     magnitudes = [
-        float(np.linalg.norm(np.asarray(stored_applied_field_T(result), dtype=float)))
-        for result in field_results
+        magnitude for result in field_results for magnitude in stored_applied_magnitudes_T(result)
     ]
-    if not magnitudes or all(mag == 0.0 for mag in magnitudes):
+    summary = summarize_stored_applied_magnitudes_T(magnitudes)
+    if summary.status == "none":
         raise PolarisationError("a longitudinal or transverse geometry needs an applied field")
-    if max(magnitudes) - min(magnitudes) > _APPLIED_MAGNITUDE_TOLERANCE_T:
+    if summary.status == "mixed":
         raise PolarisationError(
             "the field results carry different applied fields; set applied_field_mT explicitly"
         )
-    return magnitudes[0]
+    return summary.magnitude_T
 
 
 def grain_field_isotropy_warning(
@@ -680,14 +775,42 @@ def _spectrum(
     )
 
 
-def dynamics_supported(geometry: str, polycrystalline: bool) -> bool:
+def dynamics_supported(
+    geometry: str,
+    polycrystalline: bool,
+    polarisation_direction: Sequence[float] | None = None,
+    detector_direction: Sequence[float] | None = None,
+) -> bool:
     """Whether symmetry reduces the strong-collision dynamics to the measured trace alone.
 
     True for a polycrystal in zero field or in a longitudinal field, where the
     powder average is isotropic or axial about the beam (spin and detector axis).
+
+    The optional ``polarisation_direction`` and ``detector_direction`` arguments
+    are kept for compatibility with earlier callers; when ``detector_direction``
+    is supplied in zero field, returns ``True`` only if it is parallel to
+    ``polarisation_direction`` (defaulting to ``(0, 0, 1)``).
     """
 
-    return bool(polycrystalline) and geometry in ("zero_field", "longitudinal")
+    if not polycrystalline:
+        return False
+    if geometry == "longitudinal":
+        return True
+    if geometry != "zero_field":
+        return False
+    if detector_direction is None:
+        return True
+    spin = np.asarray(
+        (0.0, 0.0, 1.0) if polarisation_direction is None else polarisation_direction,
+        dtype=float,
+    )
+    detector = np.asarray(detector_direction, dtype=float)
+    spin_norm = float(np.linalg.norm(spin))
+    det_norm = float(np.linalg.norm(detector))
+    if spin_norm == 0.0 or det_norm == 0.0:
+        return False
+    cosine = float(spin @ detector) / (spin_norm * det_norm)
+    return cosine > 1.0 - _PARALLEL_TOLERANCE
 
 
 def _aliasing_warnings(

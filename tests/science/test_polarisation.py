@@ -717,12 +717,17 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
 ):
     from mufinder.science.magnetic_fields import (
         FieldHarmonicDecomposition,
+        FieldTermStatistics,
         MagneticFieldDistributionMember,
         MagneticFieldGroupMember,
         MagneticFieldResult,
         distribution_member_fields,
     )
-    from mufinder.science.polarisation import stored_applied_field_T, strip_applied_field
+    from mufinder.science.polarisation import (
+        stored_applied_field_T,
+        stored_applied_magnitudes_T,
+        strip_applied_field,
+    )
 
     member = MagneticFieldGroupMember(
         site_label="s1",
@@ -733,6 +738,15 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
         demag=ZERO,
         applied=(0.0, 0.0, 0.05),
     )
+    member_zero = MagneticFieldGroupMember(
+        site_label="s2",
+        muon_position=(0.2, 0.0, 0.0),
+        dipolar=(0.0, 0.0, 0.2),
+        lorentz=ZERO,
+        contact=ZERO,
+        demag=ZERO,
+        applied=ZERO,
+    )
     comm = MagneticFieldResult(
         site_label="s1",
         muon_position=(0.1, 0.0, 0.0),
@@ -741,12 +755,15 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
         contact=ZERO,
         demag=ZERO,
         applied=(0.0, 0.0, 0.05),
-        multiplicity=1,
-        members=(member,),
+        multiplicity=2,
+        members=(member, member_zero),
     )
     assert stored_applied_field_T(comm) == (0.0, 0.0, 0.05)
     assert stored_applied_field_T(comm.to_json()) == (0.0, 0.0, 0.05)
     assert stored_applied_field_T({}) == ZERO
+    # stored_applied_magnitudes_T inspects grouped members, including omitted zero applied_T in JSON.
+    assert stored_applied_magnitudes_T(comm) == pytest.approx((0.05, 0.05, 0.0))
+    assert stored_applied_magnitudes_T(comm.to_json()) == pytest.approx((0.05, 0.05, 0.0))
 
     stripped_comm = strip_applied_field(comm)
     assert stored_applied_field_T(stripped_comm) == ZERO
@@ -769,22 +786,29 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
         "component_phase_coefficients": [[1.0]],
         "listed_phase_q_rlu": [],
     }
-    raw_fields = np.tile(np.asarray([[0.1, 0.0, 0.05]]), (8, 1))
+    applied_stat = FieldTermStatistics((0.0, 0.0, 0.05), 0.05)
+    dipolar_stat = FieldTermStatistics(ZERO, 0.1)
+    # Distribution consisting solely of applied_T: stripping must zero total_rms_T and histogram.
+    pure_applied_fields = np.tile(np.asarray([[0.0, 0.0, 0.05]]), (8, 1))
     dist_member = MagneticFieldDistributionMember(
         site_label="d1",
         muon_position=(0.1, 0.0, 0.0),
         mean_T=(0.0, 0.0, 0.05),
         std_T=(0.07, 0.07, 0.0),
+        total_rms_T=float(np.hypot(0.1, 0.05)),
+        terms={"dipolar": dipolar_stat, "applied": applied_stat},
         fields_T_harmonics=harmonics,
         calculation_parameters=params,
     )
     dist = MagneticFieldDistributionResult(
         site_label="d1",
         muon_position=(0.1, 0.0, 0.0),
-        fields_T=raw_fields,
-        histogram_centres_T=np.asarray([0.11]),
+        fields_T=pure_applied_fields,
+        histogram_centres_T=np.asarray([0.05]),
         histogram_counts=np.asarray([8.0]),
         calculation_parameters=params,
+        terms={"applied": applied_stat},
+        total_rms_T=0.05,
         applied_T=(0.0, 0.0, 0.05),
         fields_T_harmonics=harmonics,
         members=(dist_member,),
@@ -792,9 +816,16 @@ def test_stored_applied_field_and_strip_applied_field_handle_commensurate_and_di
     assert stored_applied_field_T(dist) == (0.0, 0.0, 0.05)
     stripped_dist = strip_applied_field(dist)
     assert stored_applied_field_T(stripped_dist) == ZERO
-    np.testing.assert_allclose(stripped_dist.fields_T, raw_fields - np.array([0.0, 0.0, 0.05]))
+    np.testing.assert_allclose(stripped_dist.fields_T, 0.0, atol=1e-15)
+    assert stripped_dist.total_rms_T == pytest.approx(0.0, abs=1e-15)
+    assert np.max(stripped_dist.histogram_centres_T) == pytest.approx(0.0, abs=1e-9)
+    assert "applied" not in stripped_dist.terms
     assert stripped_dist.fields_T_harmonics is not None
     assert stripped_dist.fields_T_harmonics.offset_T == pytest.approx(ZERO)
-    member_fields = distribution_member_fields(stripped_dist, stripped_dist.members[0])
+    stripped_member = stripped_dist.members[0]
+    assert stripped_member.mean_T == pytest.approx(ZERO, abs=1e-15)
+    assert stripped_member.total_rms_T == pytest.approx(0.1, abs=1e-12)
+    assert "applied" not in stripped_member.terms
+    member_fields = distribution_member_fields(stripped_dist, stripped_member)
     assert member_fields is not None
     np.testing.assert_allclose(np.mean(member_fields, axis=0), ZERO, atol=1e-12)

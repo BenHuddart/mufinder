@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.blocking_call import BlockingCallCancelled, run_blocking_call
-from mufinder.app.decimal_input import VectorInput
+from mufinder.app.decimal_input import DecimalLineEdit, VectorInput
 from mufinder.app.export_dialogs import (
     DATA_TEXT_FORMATS,
     ask_save_path,
@@ -88,10 +88,11 @@ from mufinder.services.polarisation_simulations import (
     removed_sources,
     run_prepared_polarisation_simulation,
     simulation_source_job_ids,
+    sources_applied_field_summary,
     stale_sources,
     store_polarisation_simulation,
 )
-from mufinder.services.project_document import ProjectDocument
+from mufinder.services.project_document import ProjectDocument, active_host_structure
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableColumn,
@@ -339,10 +340,12 @@ class PolarisationWidget(QWidget):
         load_warnings: tuple[str, ...] = ()
         try:
             raw_settings = state.get("settings")
+            host = None if self._document is None else active_host_structure(self._document)
+            lattice = None if host is None else host.lattice_vectors
             try:
                 if isinstance(raw_settings, Mapping):
                     settings, load_warnings = PolarisationSettings.from_json_with_warnings(
-                        raw_settings
+                        raw_settings, lattice_vectors=lattice
                     )
                 else:
                     settings = PolarisationSettings()
@@ -381,7 +384,7 @@ class PolarisationWidget(QWidget):
 
         geometry = self._geometry.currentData()
         polycrystalline = bool(self._sample.currentData())
-        applied_mT = 0.0 if geometry == "zero_field" else float(self._applied_field.value())
+        applied_mT = 0.0 if geometry == "zero_field" else self._applied_field_value()
         along_beam = self._direction(
             "crystal direction along beam",
             self._along_beam,
@@ -445,6 +448,18 @@ class PolarisationWidget(QWidget):
             return default
         return value
 
+    def _applied_field_value(self) -> float:
+        text = self._applied_field.text().strip()
+        if not text:
+            return 0.0
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError("applied field must be a decimal number of mT") from exc
+        if not np.isfinite(value) or value < 0.0:
+            raise ValueError("applied field must be finite and >= 0 mT")
+        return value
+
     # --- Layout -------------------------------------------------------------------
 
     def _build_settings_controls(self) -> None:
@@ -459,11 +474,14 @@ class PolarisationWidget(QWidget):
             "Zero field: spin along the beam (lab z). Longitudinal: applied field and spin "
             "along the beam. Transverse: applied field along the beam, spin along lab x."
         )
-        self._applied_field = QDoubleSpinBox(self)
-        self._applied_field.setRange(0.0, 100_000.0)
-        self._applied_field.setDecimals(3)
-        self._applied_field.setSuffix(" mT")
-        self._applied_field.setMaximumWidth(140)
+        self._applied_field = DecimalLineEdit(
+            self,
+            minimum=0.0,
+            maximum=1_000_000.0,
+            decimals=8,
+            restore_value=lambda: 0.0,
+        )
+        self._applied_field.setMaximumWidth(110)
         self._applied_field.setAccessibleName("Applied field (mT)")
         self._applied_field.setToolTip("Applied magnetic field along the beam (lab z) in mT.")
         self._applied_summary = QLabel("", self)
@@ -548,7 +566,6 @@ class PolarisationWidget(QWidget):
         for check in (self._include_nuclear_fields, self._subtract_baseline):
             check.toggled.connect(self._on_setting_changed)
         for spin in (
-            self._applied_field,
             self._sphere_points,
             self._lambda_z,
             self._sigma,
@@ -560,6 +577,7 @@ class PolarisationWidget(QWidget):
             spin.valueChanged.connect(self._on_setting_changed)
         for edit in (
             self._title_edit,
+            self._applied_field,
             self._apodisation_sigma,
             self._apodisation_lambda,
             self._along_beam,
@@ -585,6 +603,7 @@ class PolarisationWidget(QWidget):
         applied_layout = QHBoxLayout(applied_row)
         applied_layout.setContentsMargins(0, 0, 0, 0)
         applied_layout.addWidget(self._applied_field)
+        applied_layout.addWidget(QLabel("mT", applied_row))
         applied_layout.addWidget(self._applied_summary, 1)
         form.addRow("Applied field", applied_row)
         sample_row = QWidget(settings_group)
@@ -783,20 +802,14 @@ class PolarisationWidget(QWidget):
         elif zero_field:
             text = "Not used in zero field."
         else:
-            mags = {
-                None
-                if source.applied_T is None
-                else round(
-                    float(np.linalg.norm(np.asarray(source.applied_T, dtype=float))) * 1e3, 6
+            summary = sources_applied_field_summary(checked)
+            if summary.status == "uniform":
+                text = (
+                    f"Along the beam (legacy results carry {summary.magnitude_T * 1e3:g} mT "
+                    "if left at 0 mT)."
                 )
-                for source in checked
-            }
-            if len(mags) == 1:
-                only = mags.pop()
-                if only is not None and only > 0.0:
-                    text = f"Along the beam (legacy results carry {only:g} mT if left at 0 mT)."
-                else:
-                    text = "Along the beam (lab z)."
+            elif summary.status == "none":
+                text = "Along the beam (lab z)."
             else:
                 text = "Along the beam (lab z); enter a value to override legacy fields."
         self._applied_summary.setText(text)

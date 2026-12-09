@@ -34,46 +34,60 @@ Compatibility ledger
        and ``crystal_along_spin_uvw`` (used in TF single crystal),
        ``include_nuclear_fields``, and one mutually exclusive
        ``dynamics_model`` (``"none"``, ``"phenomenological"``, or
-       ``"strong_collision"``). ``from_json_with_warnings`` maps legacy keys
-       on load: ``crystal_along_z_uvw`` → ``crystal_along_beam_uvw``,
-       ``crystal_along_x_uvw`` → ``crystal_along_spin_uvw``, non-default ZF
-       ``polarisation_direction`` → ``crystal_along_beam_uvw`` (rotated into
-       the crystal frame when legacy crystal axes were non-default),
-       ``added_applied_field_T`` → ``applied_field_mT = |B| × 10³`` (cleared
-       with a load warning in ZF; warns in single-crystal LF/TF when the
-       stored vector was not along ``+z``), and ``sigma_from_nuclear_widths``
-       → ``include_nuclear_fields`` (clearing the stale ignored
-       ``sigma_per_us`` on legacy payloads without ``dynamics_model``). A
-       non-default ZF ``detector_direction`` not parallel to the spin records
-       a load warning. Missing ``dynamics_model`` infers
-       ``"strong_collision"`` when ``collision_rate_per_us > 0`` and the
-       geometry/sample supports it (clearing legacy ``sigma_per_us`` /
-       ``lambda_z_per_us`` with a load warning when both were set), clears
-       inactive collision rates with a load warning where unsupported, and
-       otherwise infers ``"phenomenological"`` or ``"none"``. Stored records
-       always wrote ``polycrystalline`` explicitly; partial payloads omitting
-       it take the current default (``True``). Journal entries format both
-       current and legacy stored keys.
+       ``"strong_collision"``). ``from_json_with_warnings`` accepts optional
+       ``lattice_vectors`` (threaded from the active host structure by
+       ``services.polarisation_simulations`` and ``PolarisationWidget``) and
+       maps legacy keys on load: ``crystal_along_z_uvw`` →
+       ``crystal_along_beam_uvw``, ``crystal_along_x_uvw`` →
+       ``crystal_along_spin_uvw``, non-default ZF ``polarisation_direction`` →
+       ``crystal_along_beam_uvw`` (solved in fractional ``[uvw]`` using
+       ``lattice_vectors`` when supplied, or with a cubic-cell fallback and
+       load warning when unavailable), ``added_applied_field_T`` →
+       ``applied_field_mT = |B| × 10³`` (cleared with a load warning in ZF;
+       warns in single-crystal LF/TF whenever the stored crystal-Cartesian
+       vector does not align with the actual beam axis ``[uvw] @ lattice``),
+       and ``sigma_from_nuclear_widths`` → ``include_nuclear_fields``
+       (clearing the stale ignored ``sigma_per_us`` on legacy payloads without
+       ``dynamics_model``). A non-default ZF ``detector_direction`` not
+       parallel to the spin records a load warning. Missing ``dynamics_model``
+       checks legacy eligibility (including legacy ZF detector parallelism) so
+       inactive collision rates stay cleared with a load warning; active
+       ``collision_rate_per_us > 0`` infers ``"strong_collision"`` (clearing
+       legacy ``sigma_per_us`` / ``lambda_z_per_us`` with a load warning when
+       both were set), and otherwise infers ``"phenomenological"`` or
+       ``"none"``. Stored records always wrote ``polycrystalline`` explicitly;
+       partial payloads omitting ``polycrystalline`` take ``False`` when any
+       legacy-only key is present and the current default (``True``)
+       otherwise. Journal entries format both current and legacy stored keys.
      - Read-side compatibility mapping. Keep while projects saved with legacy
        ``PolarisationSettings`` or ``polarisation_simulated`` provenance
        records may be opened.
-   * - Legacy ``applied`` / ``applied_T`` on stored field results and
-       ``crystal_rotation_from_directions``
+   * - Legacy ``applied`` / ``applied_T`` on stored field results,
+       ``crystal_rotation_from_directions``, and optional direction arguments
+       on ``dynamics_supported``
      - ``mufinder.science.polarisation`` (``stored_applied_field_T``,
-       ``strip_applied_field``);
+       ``stored_applied_magnitudes_T``, ``strip_applied_field``);
        ``mufinder.science.polarisation_simulation``
-       (``resolve_applied_field_T``, ``crystal_rotation_from_directions``);
+       (``resolve_applied_field_T``, ``summarize_stored_applied_magnitudes_T``,
+       ``crystal_rotation_from_directions``, ``dynamics_supported``);
        ``mufinder.services.polarisation_simulations``
+       (``sources_applied_field_summary``)
      - Magnetic Fields calculates internal fields only, while older stored
        field results may carry a non-zero ``applied`` / ``applied_T`` vector.
        ``simulate_polarisation`` strips any stored applied field to recover
-       the internal field, adopts a uniform legacy ``|applied_T|`` along the
-       beam in LF/TF when ``applied_field_mT == 0``, and applies
-       ``applied_field_mT`` without double-counting when positive.
-       ``crystal_rotation_from_directions`` remains as a public compatibility
-       wrapper delegating to ``crystal_rotation_from_beam``.
+       the internal field, inspects every result and grouped member magnitude,
+       adopts a uniform legacy ``|applied_T|`` along the beam in LF/TF when
+       ``applied_field_mT == 0`` (recording the resolved ``applied_field_mT``
+       on the saved ``PolarisationSimulationRecord``), and applies explicit
+       ``applied_field_mT`` without double-counting.
+       ``crystal_rotation_from_directions`` delegates to
+       ``crystal_rotation_from_beam``. ``dynamics_supported`` keeps optional
+       ``polarisation_direction`` and ``detector_direction`` trailing arguments
+       (defaulting to ``None``) so callers passing either two or four arguments
+       stay compatible.
      - Keep field-result readers while pre-internal-only field results may be
-       loaded; keep ``crystal_rotation_from_directions`` for public API
+       loaded; keep ``crystal_rotation_from_directions`` and the optional
+       trailing arguments on ``dynamics_supported`` for public API
        compatibility.
    * - ``DemagnetizingFieldAdvancedDialog``, ``ADVANCED_DEMAG_SHAPE_OPTIONS``
        and ``ADVANCED_DEMAG_SHAPES``

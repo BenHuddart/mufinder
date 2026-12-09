@@ -1085,6 +1085,16 @@ def test_legacy_saved_result_with_nonzero_applied_field_simulates_identically(do
     np.testing.assert_allclose(
         record.simulation.static.polarisation, expected.polarisation, atol=1e-14
     )
+    # Adopted legacy magnitude is recorded on the saved simulation, journal entry, and summaries.
+    assert record.settings.applied_field_mT == pytest.approx(100.0)
+    store_polarisation_simulation(document, record)
+    (summary,) = polarisation_simulation_summaries(document)
+    assert summary.settings.applied_field_mT == pytest.approx(100.0)
+    from mufinder.services.journal import build_journal, entry_details
+
+    journal = build_journal(document.project.name, document.provenance)
+    entries = [entry for day in journal.days for entry in day.entries]
+    assert any("applied field 100 mT" in line for line in entry_details(entries[-1]).lines)
 
     # Explicit applied_field_mT overrides legacy applied_T cleanly without double-applying.
     override = run_polarisation_simulation(
@@ -1425,3 +1435,68 @@ def test_service_emits_grain_isotropy_warning_only_for_anisotropic_grains_and_su
     loaded = polarisation_simulation(document, iso.simulation_id)
     assert loaded is not None
     assert any("detector" in warning.lower() for warning in loaded.simulation.warnings)
+
+    # sources_applied_field_summary matches science magnitude rules (equal |B| in orthogonal
+    # directions is uniform; grouped members with differing |B| are mixed).
+    from mufinder.science.magnetic_fields import MagneticFieldGroupMember
+    from mufinder.services.polarisation_simulations import sources_applied_field_summary
+
+    _store_fields(
+        document,
+        MAGNETIC_FIELD_PAGE_OWNER,
+        _commensurate(
+            _field((0.05, 0.0, 0.0), applied=(0.05, 0.0, 0.0), label="s1"),
+            _field((0.0, 0.05, 0.0), applied=(0.0, 0.05, 0.0), label="s2"),
+        ),
+    )
+    equal_mag_src = next(s for s in field_sources(document) if s.owner == MAGNETIC_FIELD_PAGE_OWNER)
+    assert equal_mag_src.applied_T is None
+    equal_summary = sources_applied_field_summary([equal_mag_src])
+    assert equal_summary.status == "uniform"
+    assert equal_summary.magnitude_T == pytest.approx(0.05)
+
+    mixed_member_entry = MagneticFieldResult(
+        "g",
+        (0.1, 0.0, 0.0),
+        (0.0, 0.0, 0.1),
+        ZERO,
+        ZERO,
+        ZERO,
+        applied=(0.0, 0.0, 0.05),
+        multiplicity=2,
+        members=(
+            MagneticFieldGroupMember(
+                "m1", (0.1, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=(0.0, 0.0, 0.05)
+            ),
+            MagneticFieldGroupMember(
+                "m2", (0.2, 0.0, 0.0), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, applied=ZERO
+            ),
+        ),
+    )
+    _store_fields(document, MAGNETIC_FIELD_PAGE_OWNER, _commensurate(mixed_member_entry))
+    mixed_src = next(s for s in field_sources(document) if s.owner == MAGNETIC_FIELD_PAGE_OWNER)
+    assert sources_applied_field_summary([mixed_src]).status == "mixed"
+
+    # Decoding a legacy ZF spin simulation uses the active host's non-cubic lattice vectors.
+    host = document.structures[document.project.host_structure_id]
+    host.lattice_vectors = [[2.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 6.0]]
+    stored.data["settings"] = {
+        "geometry": "zero_field",
+        "polycrystalline": False,
+        "polarisation_direction": [1.0, 1.0, 0.0],
+        "crystal_along_z_uvw": [0.0, 0.0, 1.0],
+        "crystal_along_x_uvw": [1.0, 0.0, 0.0],
+        "end_time_us": 2.0,
+        "time_points": 201,
+    }
+    ortho_loaded = polarisation_simulation(document, iso.simulation_id)
+    assert ortho_loaded is not None
+    beam_cart = np.asarray(ortho_loaded.settings.crystal_along_beam_uvw) @ np.asarray(
+        host.lattice_vectors
+    )
+    np.testing.assert_allclose(
+        beam_cart / np.linalg.norm(beam_cart),
+        np.array([1.0, 1.0, 0.0]) / np.sqrt(2.0),
+        atol=1e-12,
+    )
+    assert not any("cubic cell" in w.lower() for w in ortho_loaded.simulation.warnings)
