@@ -610,13 +610,14 @@ Normalise a texture
 Linear multi-q superpositions can produce large spatial variations in ``|m|``.
 The ``Magnitude and pruning`` group of the texture dialog therefore offers
 opt-in magnitude normalisation: tick ``Normalise moment magnitude`` to reveal
-``Grid (u, v, w)`` and ``Threshold``, and optionally choose a ``Pruning`` mode
-(``No pruning``, ``Coefficient threshold`` with ``Prune threshold``, or ``Keep
-strongest N`` with ``Keep N``). Normalisation is never applied automatically;
-the accepted coefficients are exactly the coefficients shown by the dialog
-diagnostics. The information button in this group summarises the
-Fourier-modulation algorithm, practical threshold choices, and the main caveats
-for near-zero moment textures.
+``Threshold`` alongside the sampling ``Grid (u, v, w)`` (the grid is also
+shown whenever ``Show |m| map`` or ``Custom Fourier texture`` is active), and
+optionally choose a ``Pruning`` mode (``No pruning``, ``Coefficient threshold``
+with ``Prune threshold``, or ``Keep strongest N`` with ``Keep N``). Normalisation
+is never applied automatically; the accepted coefficients are exactly the
+coefficients shown by the dialog diagnostics. The information button in this
+group summarises the Fourier-modulation algorithm, practical threshold choices,
+and the main caveats for near-zero moment textures.
 
 MuFinder samples the texture on a regular reduced-coordinate grid, estimates
 ``1 / |m|``, Fourier transforms that correction, and convolves it with the

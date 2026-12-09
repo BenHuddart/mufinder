@@ -112,7 +112,15 @@ def atom_target_label(selector: AtomSelector, structure: Structure | None = None
     if selector.kind == "species":
         return "Element: " + ", ".join(str(value) for value in selector.values)
     if selector.kind == "indices":
-        return "Selected atoms: " + ", ".join(str(int(value) + 1) for value in selector.values)
+        if not selector.values:
+            return "Selected atoms (none)"
+        raw = [int(value) for value in selector.values]
+        index_text = ", ".join(str(value + 1) for value in raw)
+        if structure is not None and any(
+            value < 0 or value >= len(structure.species) for value in raw
+        ):
+            return f"Selected atoms: {index_text} (out of range)"
+        return f"Selected atoms: {index_text}"
     if selector.kind == "symmetry_equivalent" and selector.values:
         representative = int(selector.values[0])
         if structure is not None and 0 <= representative < len(structure.species):
@@ -206,27 +214,27 @@ class AtomTargetCombo(ElidingComboBox):
 
         if selector.kind == "indices":
             atom_count = len(self._structure.species)
-            wanted = tuple(
-                sorted({int(value) for value in selector.values if 0 <= int(value) < atom_count})
-            )
-            if not wanted:
-                self.setCurrentIndex(0)
+            raw_indices = tuple(int(value) for value in selector.values)
+            if not raw_indices or any(value < 0 or value >= atom_count for value in raw_indices):
+                for index in range(self.count()):
+                    if self.itemData(index) == selector:
+                        self.setCurrentIndex(index)
+                        self.setToolTip(self.currentText())
+                        return
+                self.setCurrentIndex(self._append_selector(selector))
                 self.setToolTip(self.currentText())
                 return
+            wanted = tuple(sorted(set(raw_indices)))
             normalized = AtomSelector.indices(wanted)
             for index in range(self.count()):
                 candidate = self.itemData(index)
                 if isinstance(candidate, AtomSelector) and candidate.kind == "indices":
-                    candidate_indices = tuple(
-                        sorted(
-                            {
-                                int(value)
-                                for value in candidate.values
-                                if 0 <= int(value) < atom_count
-                            }
-                        )
-                    )
-                    if candidate_indices == wanted:
+                    candidate_raw = tuple(int(value) for value in candidate.values)
+                    if (
+                        candidate_raw
+                        and all(0 <= value < atom_count for value in candidate_raw)
+                        and tuple(sorted(set(candidate_raw))) == wanted
+                    ):
                         self.setCurrentIndex(index)
                         self.setToolTip(self.currentText())
                         return

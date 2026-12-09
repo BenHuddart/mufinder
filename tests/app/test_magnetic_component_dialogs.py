@@ -1383,6 +1383,58 @@ def test_component_dialog_rejects_empty_species_target_until_repaired(qapp, monk
     dialog.close()
 
 
+@pytest.mark.parametrize(
+    ("bad_indices", "preview_selection"),
+    [
+        ((999,), ()),
+        ((999,), (0, 2)),
+        ((0, 999), (0,)),
+    ],
+)
+def test_component_dialog_preserves_and_rejects_out_of_range_indices_until_repaired(
+    qapp, monkeypatch, bad_indices: tuple[int, ...], preview_selection: tuple[int, ...]
+) -> None:
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox,
+        "warning",
+        lambda _parent, _title, text: warnings.append(text),
+    )
+    stale = build_collinear_component(
+        label="Stale indices",
+        selector=AtomSelector.indices(bad_indices),
+        q_coeff=(0.0, 0.0, 0.0),
+        moment=(0.0, 0.0, 1.0),
+    )
+
+    dialog = MagneticComponentDialog(
+        coo_structure(),
+        selected_indices=preview_selection,
+        component=stale,
+        q_vector=(0.0, 0.0, 0.0),
+        q_coeff=(0.0, 0.0, 0.0),
+    )
+
+    assert dialog._target_combo.selector() == AtomSelector.indices(bad_indices)
+    assert "(out of range)" in dialog._target_combo.currentText()
+    assert not dialog._atom_phase_button.isEnabled()
+    assert "out-of-range" in dialog._summary.text()
+
+    dialog.accept()
+    assert dialog.result() != QDialog.DialogCode.Accepted
+    assert len(warnings) == 1
+    assert "out-of-range" in warnings[0]
+
+    # Selecting a valid target clears the error, re-enables per-atom phases and allows OK.
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    assert dialog._atom_phase_button.isEnabled()
+    assert "Cannot build" not in dialog._summary.text()
+    dialog.accept()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.component((0.0, 0.0, 0.0)).selector == AtomSelector.species("Co")
+    dialog.close()
+
+
 def test_component_dialog_clears_converted_wavevector_cache_on_edit(qapp, monkeypatch) -> None:
     warnings: list[str] = []
     monkeypatch.setattr(

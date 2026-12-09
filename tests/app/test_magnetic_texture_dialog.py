@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, Qt
-from PySide6.QtGui import QColor, QKeyEvent
+from PySide6.QtCore import QItemSelectionModel, QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QLabel, QMessageBox, QScrollArea, QWidget
 
@@ -312,6 +312,10 @@ def test_magnetic_texture_dialog_custom_table_remove_button_and_keys_confirm(
 
     dialog = MagneticTextureDialog(coo_structure())
     select_combo_data(dialog._mode_combo, "custom")
+    dialog.show()
+    dialog.activateWindow()
+    QTest.qWaitForWindowActive(dialog)
+    qapp.processEvents()
     assert not dialog._remove_term_button.isEnabled()
 
     row_count = dialog._custom_table.rowCount()
@@ -343,8 +347,6 @@ def test_magnetic_texture_dialog_custom_table_remove_button_and_keys_confirm(
     dialog._custom_table.clearSelection()
     dialog._custom_table.selectRow(0)
     dialog._custom_table.setCurrentCell(1, 0)
-    from PySide6.QtCore import QItemSelectionModel
-
     model_index = dialog._custom_table.model().index(0, 0)
     dialog._custom_table.selectionModel().select(
         model_index,
@@ -358,18 +360,28 @@ def test_magnetic_texture_dialog_custom_table_remove_button_and_keys_confirm(
         "Remove 2 terms",
     )
 
-    # Delete and Backspace go through the same confirmation path.
+    # Delete and Backspace go through the same confirmation path via real key delivery.
     dialog._add_custom_term_row()
     dialog._add_custom_term_row()
     after_add = dialog._custom_table.rowCount()
+    dialog._custom_table.setFocus()
+    qapp.processEvents()
+
+    answer = False
     dialog._custom_table.selectRow(0)
-    event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Delete, Qt.KeyboardModifier.NoModifier)
-    dialog._custom_table.eventFilter(dialog._custom_table.viewport(), event)
+    QTest.keyClick(dialog._custom_table, Qt.Key.Key_Delete)
+    qapp.processEvents()
+    assert dialog._custom_table.rowCount() == after_add
+
+    answer = True
+    dialog._custom_table.selectRow(0)
+    QTest.keyClick(dialog._custom_table, Qt.Key.Key_Delete)
+    qapp.processEvents()
     assert dialog._custom_table.rowCount() == after_add - 1
 
     dialog._custom_table.selectRow(0)
-    event = QKeyEvent(QEvent.Type.KeyPress, Qt.Key.Key_Backspace, Qt.KeyboardModifier.NoModifier)
-    dialog._custom_table.eventFilter(dialog._custom_table.viewport(), event)
+    QTest.keyClick(dialog._custom_table, Qt.Key.Key_Backspace)
+    qapp.processEvents()
     assert dialog._custom_table.rowCount() == after_add - 2
     assert not dialog._remove_term_button.isEnabled()
     dialog.close()
@@ -673,9 +685,10 @@ def test_a_long_equivalent_site_elides_at_the_minimum_size_and_shows_whole_in_it
     dialog.deleteLater()
 
 
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
 @pytest.mark.parametrize("mode", ["hexagonal_skyrmion", "square_skyrmion"])
 def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
-    designed_text_scale, mode: str
+    light_theme_at_text_scale, mode: str
 ) -> None:
     dialog = MagneticTextureDialog(coo_structure())
     select_combo_data(dialog._mode_combo, mode)
@@ -683,6 +696,8 @@ def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
     dialog.show()
     QApplication.processEvents()
 
+    assert dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
     assert dialog._controls_scroll.verticalScrollBar().maximum() == 0
     assert dialog._controls_scroll.horizontalScrollBar().maximum() == 0
     dialog.close()
@@ -692,11 +707,25 @@ def test_skyrmion_modes_fit_without_vertical_scrolling_at_default_size(
 def test_magnitude_and_pruning_progressive_disclosure(qapp) -> None:
     dialog = MagneticTextureDialog(coo_structure())
 
-    # Collapsed by default: only the checkbox and Pruning combo are visible.
+    # Collapsed by default in unnormalised skyrmion arrow view: only checkbox and Pruning show.
     assert dialog._grid_group.isHidden()
     assert dialog._normalise_threshold.isHidden()
     assert dialog._prune_threshold.isHidden()
     assert dialog._prune_top_n.isHidden()
+
+    # Ticking Show |m| map reveals the sampling grid while keeping Threshold hidden.
+    dialog._magnitude_map_check.setChecked(True)
+    assert not dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
+    dialog._magnitude_map_check.setChecked(False)
+    assert dialog._grid_group.isHidden()
+
+    # Switching to Custom Fourier texture also reveals the sampling grid while keeping Threshold hidden.
+    select_combo_data(dialog._mode_combo, "custom")
+    assert not dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
+    select_combo_data(dialog._mode_combo, "hexagonal_skyrmion")
+    assert dialog._grid_group.isHidden()
 
     dialog._normalise_check.setChecked(True)
     assert not dialog._grid_group.isHidden()
@@ -719,12 +748,76 @@ def test_magnitude_and_pruning_progressive_disclosure(qapp) -> None:
     assert dialog._prune_threshold.isHidden()
     assert dialog._prune_top_n.isHidden()
 
-    # Hidden invalid fields do not block accepting when disabled/hidden.
+    # Hidden invalid fields do not block accepting or building component() and fall back cleanly.
     dialog._normalise_threshold.setText("")
     dialog._prune_threshold.setText("")
     dialog._background.setText("")
     dialog.accept()
     assert dialog.result() == QDialog.DialogCode.Accepted
+    component = dialog.component(
+        ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 0.0)),
+        dialog.q_basis_vectors(),
+    )
+    assert component.metadata["normalization"]["threshold"] == 0.001
+    assert component.metadata["pruning"]["threshold"] == 0.001
+    assert component.metadata["builder"]["square_background"] == 0.0
+    dialog.close()
+
+
+def test_custom_mode_sampling_grid_resolves_high_harmonic_diagnostics(qapp) -> None:
+    dialog = MagneticTextureDialog(coo_structure())
+    select_combo_data(dialog._mode_combo, "custom")
+    assert not dialog._grid_group.isHidden()
+    assert dialog._normalise_threshold.isHidden()
+
+    # A 32-oscillation term along u aliases to a constant on a 32-point grid (std ~ 0),
+    # whereas increasing grid u resolves the modulation (std > 0).
+    dialog._custom_table.setRowCount(0)
+    dialog._add_custom_term_row(values=(0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0))
+    dialog._add_custom_term_row(values=(32.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0))
+    dialog._grid_u.setValue(32)
+    aliased_text = dialog._diagnostics.text()
+    assert "range 1.5–1.5." in aliased_text
+
+    dialog._grid_u.setValue(65)
+    resolved_text = dialog._diagnostics.text()
+    assert resolved_text != aliased_text
+    assert "range 1.5–1.5." not in resolved_text
+    dialog.close()
+
+
+def test_changing_target_updates_diagnostics_without_recomputing_preview(qapp, monkeypatch) -> None:
+    dialog = MagneticTextureDialog(coo_structure())
+    preview_calls = 0
+    texture_calls = 0
+    original_eval = magnetic_texture_dialog_module.evaluate_texture_preview_grid
+    original_texture = dialog.texture
+
+    def counting_eval(*args, **kwargs):
+        nonlocal preview_calls
+        preview_calls += 1
+        return original_eval(*args, **kwargs)
+
+    def counting_texture(*args, **kwargs):
+        nonlocal texture_calls
+        texture_calls += 1
+        return original_texture(*args, **kwargs)
+
+    monkeypatch.setattr(
+        magnetic_texture_dialog_module, "evaluate_texture_preview_grid", counting_eval
+    )
+    monkeypatch.setattr(dialog, "texture", counting_texture)
+
+    dialog._target_combo.set_selector(AtomSelector.species("Fe"))
+    assert "Target unavailable:" in dialog._diagnostics.text()
+    assert "matches no atoms" in dialog._diagnostics.text()
+    assert preview_calls == 0
+    assert texture_calls == 0
+
+    dialog._target_combo.set_selector(AtomSelector.species("Co"))
+    assert "Target unavailable" not in dialog._diagnostics.text()
+    assert preview_calls == 0
+    assert texture_calls == 0
     dialog.close()
 
 
@@ -801,6 +894,35 @@ def test_magnetic_texture_dialog_atom_target_selection_and_zero_atom_rejection(
     equiv_dialog.accept()
     assert equiv_dialog.result() == QDialog.DialogCode.Accepted
     equiv_dialog.close()
+
+    # Stale out-of-range explicit indices (full or partial) are preserved and rejected until fixed.
+    for bad_indices, preview_selection in (
+        ((999,), ()),
+        ((999,), (0, 2)),
+        ((0, 999), (0,)),
+    ):
+        stale_idx = MagneticComponent(
+            component_id="stale-indices",
+            label="Stale indices",
+            kind="texture",
+            selector=AtomSelector.indices(bad_indices),
+            terms=stale.terms,
+            metadata=stale.metadata,
+        )
+        idx_dialog = MagneticTextureDialog(
+            structure, selected_indices=preview_selection, component=stale_idx
+        )
+        assert idx_dialog.selector() == AtomSelector.indices(bad_indices)
+        assert "(out of range)" in idx_dialog._target_combo.currentText()
+        assert "Target unavailable" in idx_dialog._diagnostics.text()
+        assert "out-of-range" in idx_dialog._diagnostics.text()
+        idx_dialog.accept()
+        assert idx_dialog.result() != QDialog.DialogCode.Accepted
+        assert "out-of-range" in warnings[-1]
+        idx_dialog._target_combo.set_selector(AtomSelector.species("Co"))
+        idx_dialog.accept()
+        assert idx_dialog.result() == QDialog.DialogCode.Accepted
+        idx_dialog.close()
 
     # Empty host structure also rejects "All atoms" cleanly.
     empty = Structure(

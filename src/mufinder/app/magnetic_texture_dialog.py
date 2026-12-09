@@ -463,7 +463,7 @@ class MagneticTextureDialog(QDialog):
     _ARROW_LEGEND = "Colour shows the out-of-plane moment; arrows show the in-plane moment."
     _MAGNITUDE_LEGEND = (
         "Colour shows the moment magnitude |m| over one magnetic cell, on the u–v plane "
-        "of the normalisation grid."
+        "of the sampling grid."
     )
 
     _MODES = (
@@ -498,6 +498,8 @@ class MagneticTextureDialog(QDialog):
         self._editing_component_id = component.component_id if component is not None else None
         self._loading = False
         self._preview_error: str | None = None
+        self._texture_diagnostic_lines: list[str] = []
+        self._texture_error: str | None = None
 
         # Create controls in visual top-to-bottom, left-to-right order so natural Tab order matches.
         self._mode_combo = QComboBox()
@@ -593,9 +595,9 @@ class MagneticTextureDialog(QDialog):
         self._normalise_check.setToolTip(
             "Use Fourier modulation to reduce spatial variation in |m|."
         )
-        self._grid_u = self._integer_input(32, 4, 128, accessible_name="Normalisation grid u")
-        self._grid_v = self._integer_input(32, 4, 128, accessible_name="Normalisation grid v")
-        self._grid_w = self._integer_input(1, 1, 64, accessible_name="Normalisation grid w")
+        self._grid_u = self._integer_input(32, 4, 128, accessible_name="Sampling grid u")
+        self._grid_v = self._integer_input(32, 4, 128, accessible_name="Sampling grid v")
+        self._grid_w = self._integer_input(1, 1, 64, accessible_name="Sampling grid w")
         self._normalise_threshold = DecimalLineEdit(
             standard_notation=True, text="0.001", minimum=1e-8, maximum=1.0, placeholder="0.001"
         )
@@ -611,7 +613,7 @@ class MagneticTextureDialog(QDialog):
 
         self._magnitude_map_check = QCheckBox("Show |m| map")
         self._magnitude_map_check.setToolTip(
-            "Show the moment magnitude over one magnetic cell, sampled on the normalisation grid."
+            "Show the moment magnitude over one magnetic cell, sampled on the grid."
         )
         self._magnitude_map_check.toggled.connect(self._refresh_preview_page)
         self._preview_canvas_group = QButtonGroup(self)
@@ -888,7 +890,7 @@ class MagneticTextureDialog(QDialog):
 
     def _connect_preview_updates(self) -> None:
         self._mode_combo.currentIndexChanged.connect(self._refresh_mode_controls)
-        self._target_combo.currentIndexChanged.connect(lambda *_: self._refresh_preview())
+        self._target_combo.currentIndexChanged.connect(self._refresh_target_diagnostics)
         for edit in (
             self._label_edit,
             self._amplitude,
@@ -931,6 +933,7 @@ class MagneticTextureDialog(QDialog):
         self._custom_table.setEnabled(custom)
         self._add_term_button.setEnabled(custom)
         self._background.setEnabled(square)
+        self._apply_magnitude_visibility()
         self._refresh_custom_term_actions()
 
     def _refresh_mode_controls(self, *_args) -> None:
@@ -941,7 +944,8 @@ class MagneticTextureDialog(QDialog):
 
     def _apply_magnitude_visibility(self) -> None:
         normalise = self._normalise_check.isChecked()
-        self._magnitude_form.setRowVisible(self._grid_group, normalise)
+        show_grid = normalise or self._magnitude_map_check.isChecked() or self.mode() == "custom"
+        self._magnitude_form.setRowVisible(self._grid_group, show_grid)
         self._magnitude_form.setRowVisible(self._normalise_threshold, normalise)
         prune_mode = self._prune_mode.currentText()
         self._magnitude_form.setRowVisible(
@@ -977,6 +981,7 @@ class MagneticTextureDialog(QDialog):
         self._preview_legend.setText(self._MAGNITUDE_LEGEND if show_map else self._ARROW_LEGEND)
         for button in (self._preview_light_button, self._preview_dark_button):
             button.setVisible(not show_map)
+        self._apply_magnitude_visibility()
         if show_map:
             self._refresh_preview()
 
@@ -1457,9 +1462,23 @@ class MagneticTextureDialog(QDialog):
     def _target_error_message(self) -> str | None:
         try:
             resolve_atom_target(self._structure, self.selector())
-        except ValueError as exc:
+        except (MagneticStructureError, ValueError) as exc:
             return str(exc)
         return None
+
+    def _refresh_target_diagnostics(self, *_args) -> None:
+        if self._loading:
+            return
+        if self._texture_error is not None:
+            self._diagnostics.setText(f"Texture preview unavailable: {self._texture_error}")
+            self._preview_error = self._texture_error
+            return
+        target_error = self._target_error_message()
+        lines = list(self._texture_diagnostic_lines)
+        if target_error is not None:
+            lines.append(f"Target unavailable: {target_error}.")
+        self._diagnostics.setText("\n".join(lines) if lines else "Texture: –")
+        self._preview_error = target_error
 
     def _refresh_preview(self) -> None:
         if self._loading:
@@ -1484,26 +1503,24 @@ class MagneticTextureDialog(QDialog):
             )
             before = texture_diagnostics(self._base_texture(), self._grid_resolution())
             after = texture_diagnostics(texture, self._grid_resolution())
-            lines = [
+            self._texture_diagnostic_lines = [
                 "Texture: "
                 f"{plural(before.term_count, 'term')} → {plural(after.term_count, 'term')}; "
                 f"|m| mean {after.magnitude_mean:.4g} μB, std {after.magnitude_std:.4g}, "
                 f"range {after.magnitude_min:.4g}–{after.magnitude_max:.4g}.",
                 self._topological_charge_text(texture),
             ]
-            target_error = self._target_error_message()
-            if target_error is not None:
-                lines.append(f"Target unavailable: {target_error}.")
-            self._diagnostics.setText("\n".join(lines))
+            self._texture_error = None
+            self._refresh_target_diagnostics()
             if self._magnitude_map_check.isChecked():
                 self._draw_magnitude_map(texture)
-            self._preview_error = target_error
-        except ValueError as exc:
+        except (MagneticStructureError, ValueError) as exc:
             self._preview.set_moments(None)
             if self._magnitude_map_check.isChecked():
                 self._draw_magnitude_map(None)
-            self._diagnostics.setText(f"Texture preview unavailable: {exc}")
-            self._preview_error = str(exc)
+            self._texture_diagnostic_lines = []
+            self._texture_error = str(exc)
+            self._refresh_target_diagnostics()
 
     def accept(self) -> None:  # noqa: D401 - Qt API override.
         """Accept only if the texture and atom target can be generated."""
@@ -1512,7 +1529,7 @@ class MagneticTextureDialog(QDialog):
             resolve_atom_target(self._structure, self.selector())
             self.q_basis_vectors()
             self.texture()
-        except ValueError as exc:
+        except (MagneticStructureError, ValueError) as exc:
             QMessageBox.warning(self, "Invalid magnetic texture", str(exc))
             return
         super().accept()
