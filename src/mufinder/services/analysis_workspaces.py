@@ -50,6 +50,7 @@ from mufinder.domain.models import (
     utc_now,
 )
 from mufinder.persistence.codec import parse_datetime, uuid_or_none
+from mufinder.persistence.project_codec import decode_preserved_site_annotations
 from mufinder.persistence.migrations import (
     RELAXATION_ANALYSIS_VIEW_STATES_KEY,
     extract_workspace_view_state,
@@ -226,12 +227,12 @@ def set_analysis_workspaces(
         else:
             ws_uuid = uuid4()
 
+        previous = existing.get(ws_uuid)
         if ws_uuid in new_entities:
             position = new_entities[ws_uuid].position
             created_at = new_entities[ws_uuid].created_at
         else:
             position = len(new_entities)
-            previous = existing.get(ws_uuid)
             if previous is not None:
                 created_at = previous.created_at
             else:
@@ -261,15 +262,33 @@ def set_analysis_workspaces(
         clustering = (
             copy.deepcopy(dict(raw_clustering)) if isinstance(raw_clustering, Mapping) else {}
         )
+        charge_state = _normalized_charge_state(workspace.get("charge_state"))
+        host_structure_id = uuid_or_none(workspace.get("host_structure_id"))
+        same_context = (
+            previous is not None
+            and previous.host_structure_id == host_structure_id
+            and _normalized_charge_state(previous.charge_state) == charge_state
+        )
+        if "preserved_site_annotations" in workspace:
+            preserved_site_annotations = (
+                decode_preserved_site_annotations(workspace.get("preserved_site_annotations"))
+                if previous is None or same_context
+                else []
+            )
+        elif same_context and previous is not None:
+            preserved_site_annotations = copy.deepcopy(previous.preserved_site_annotations)
+        else:
+            preserved_site_annotations = []
 
         new_entities[ws_uuid] = RelaxationAnalysisWorkspace(
             id=ws_uuid,
             name=workspace_name(workspace),
-            charge_state=_normalized_charge_state(workspace.get("charge_state")),
-            host_structure_id=uuid_or_none(workspace.get("host_structure_id")),
+            charge_state=charge_state,
+            host_structure_id=host_structure_id,
             job_ids=job_ids,
             clustering=clustering,
             position=position,
+            preserved_site_annotations=preserved_site_annotations,
             created_at=created_at,
         )
 

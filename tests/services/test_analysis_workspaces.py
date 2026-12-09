@@ -865,3 +865,40 @@ def test_release_and_reconcile_relaxations_covers_workspace_single_and_failure(
     )
     assert release_and_reconcile_relaxations(doc, [low_a_job]) == ()
     assert not any(r.representative_job_id == low_a_job.id for r in stopping_sites(doc))
+
+
+def test_set_analysis_workspaces_carries_over_preserved_annotations_and_clears_on_host_change(
+    project,
+) -> None:
+    from mufinder.services.analysis_grouping import cleared_clustering_state
+
+    service, doc, host = project
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    (first, _second) = _cluster_records(doc, workspace["id"])
+    assert rename_stopping_site(doc, first.id, "Custom A")
+    assert set_site_notes(doc, first.id, "Saved note")
+
+    cleared = {**workspace, "clustering": cleared_clustering_state(workspace["clustering"])}
+    set_analysis_workspaces(doc, [cleared])
+    (entity,) = doc.analysis_workspaces.values()
+    preserved = list(entity.preserved_site_annotations)
+    assert len(preserved) == 1
+
+    # UI view dicts never expose internal preserved_site_annotations.
+    (read,) = analysis_workspaces(doc)
+    assert "preserved_site_annotations" not in read
+
+    # Editing workspace name or view state carries over preserved_site_annotations.
+    read["name"] = "Renamed analysis"
+    read["show_shifted_positions"] = True
+    set_analysis_workspaces(doc, [read])
+    (entity,) = doc.analysis_workspaces.values()
+    assert entity.preserved_site_annotations == preserved
+
+    # Switching host_structure_id clears preserved_site_annotations (coordinates belong to old host).
+    other_host = host_structure()
+    service.add_structure(doc, other_host)
+    read["host_structure_id"] = str(other_host.id)
+    set_analysis_workspaces(doc, [read])
+    (entity,) = doc.analysis_workspaces.values()
+    assert entity.preserved_site_annotations == []

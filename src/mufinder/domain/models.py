@@ -290,10 +290,11 @@ class RelaxationAnalysisWorkspace:
     """A durable relaxation-analysis workspace grouping completed muon relaxations.
 
     Scientific fields (identity, charge state, host structure, included
-    relaxation jobs, clustering configuration/results, tab position and
-    creation time) live in ``entities/analysis_workspaces/<id>.json``;
-    display-only view state (``show_shifted_positions``, ``viewer_state``,
-    ``displacement_state``) stays in ``ui_state["relaxation_analysis_view_states"]``.
+    relaxation jobs, clustering configuration/results, preserved custom site
+    annotations across cleared groupings, tab position and creation time) live
+    in ``entities/analysis_workspaces/<id>.json``; display-only view state
+    (``show_shifted_positions``, ``viewer_state``, ``displacement_state``) stays
+    in ``ui_state["relaxation_analysis_view_states"]``.
     """
 
     id: UUID = field(default_factory=uuid4)
@@ -303,6 +304,7 @@ class RelaxationAnalysisWorkspace:
     job_ids: list[UUID] = field(default_factory=list)
     clustering: dict[str, Any] = field(default_factory=dict)
     position: int = 0
+    preserved_site_annotations: list[dict[str, Any]] = field(default_factory=list)
     created_at: datetime = field(default_factory=utc_now)
 
 

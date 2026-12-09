@@ -835,6 +835,10 @@ class ProjectService:
         )
         pins_before = to_jsonable(document.project.muon_sites_summary)
         manifest_before = self._manifest_hash(document)
+        workspace_hashes_before = {
+            ws_id: self._payload_hash(to_jsonable(workspace))
+            for ws_id, workspace in document.analysis_workspaces.items()
+        }
         try:
             reconciled = reconcile_stopping_sites(
                 document, prune_stale=not needs_magnetic_finalization
@@ -845,6 +849,10 @@ class ProjectService:
         for site_id in reconciled:
             self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
             unsaved_keys.add(("stopping_sites", str(site_id)))
+        for ws_id, workspace in document.analysis_workspaces.items():
+            if workspace_hashes_before.get(ws_id) != self._payload_hash(to_jsonable(workspace)):
+                self._content_hashes.pop((root_key, "analysis_workspaces", str(ws_id)), None)
+                unsaved_keys.add(("analysis_workspaces", str(ws_id)))
         magnetic_finalization_warning: str | None = None
         if needs_magnetic_finalization:
             from mufinder.services.magnetic_field_rows import (
@@ -882,6 +890,10 @@ class ProjectService:
                 )
                 unsaved_keys |= dropped_deferred
         if needs_magnetic_finalization and magnetic_finalization_warning is None:
+            workspace_hashes_before_prune = {
+                ws_id: self._payload_hash(to_jsonable(workspace))
+                for ws_id, workspace in document.analysis_workspaces.items()
+            }
             try:
                 pruned = reconcile_stopping_sites(document, prune_stale=True)
             except Exception:  # noqa: BLE001 - pruning unreferenced stale sites must not stop opening.
@@ -890,6 +902,12 @@ class ProjectService:
             for site_id in pruned:
                 self._content_hashes.pop((root_key, "stopping_sites", str(site_id)), None)
                 unsaved_keys.add(("stopping_sites", str(site_id)))
+            for ws_id, workspace in document.analysis_workspaces.items():
+                if workspace_hashes_before_prune.get(ws_id) != self._payload_hash(
+                    to_jsonable(workspace)
+                ):
+                    self._content_hashes.pop((root_key, "analysis_workspaces", str(ws_id)), None)
+                    unsaved_keys.add(("analysis_workspaces", str(ws_id)))
         # An upgrade made here is kept by the next save, even if nothing else changes:
         # no recorded hash is what ``unsaved_changes`` reports as still to write.
         ui_key = (root_key, self._UI_STATE_ENTITY_TYPE, self._UI_STATE_ENTITY_ID)

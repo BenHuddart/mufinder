@@ -1379,7 +1379,16 @@ defined by two of these modules, and a pinned count may only fall.
        from every grouped UEP batch search and any orphaned or shifted
        generated UEP cluster site. ``reconcile_stopping_sites`` is the one code
        path that builds and updates them, and drops a summary pin whose
-       analysis is gone or holds no grouping; it runs when a project loads,
+       analysis is gone or holds no grouping; when an analysis's grouping is
+       cleared it captures pruned custom-annotated cluster records onto
+       ``RelaxationAnalysisWorkspace.preserved_site_annotations`` while at
+       least one member relaxation remains eligible in the workspace (and
+       ``reconcile_after_magnetic_field_change`` captures custom-annotated
+       cluster orphans dropped when their last Magnetic Fields row leaves an
+       ungrouped workspace), restoring custom names, notes and unused ids by
+       representative job or nearest-image distance within the grouping
+       tolerance when clustering is re-applied and clearing the list once
+       grouped. It runs when a project loads,
        when workspaces are stored, when a pin is stored or removed, when
        relaxations are imported or an import is removed, when UEP batch
        searches are stored or forgotten (``uep_results``), when UEP cluster
@@ -1447,8 +1456,8 @@ defined by two of these modules, and a pinned count may only fall.
        its display name (``workspace_name``); lightweight presence, count and
        ordered label queries (``has_analysis_workspaces``,
        ``analysis_workspace_count``, ``analysis_workspace_labels``);
-       assembling and splitting the list in tab ``position`` order (``analysis_workspaces``, which returns copies,
-       ``set_analysis_workspaces``, ``find_analysis_workspace``), adding a
+       assembling and splitting the list in tab ``position`` order (``analysis_workspaces``, which returns copies without exposing internal ``preserved_site_annotations`` to view state,
+       ``set_analysis_workspaces``, which carries over ``preserved_site_annotations`` across edits on the same host and charge state and clears them if either changes, ``find_analysis_workspace``), adding a
        workspace with its Journal record (``add_analysis_workspace``), deleting
        one together with its view state and the summary pins taken from it
        (``delete_analysis_workspace``, ``pinned_charge_states``), taking

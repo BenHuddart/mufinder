@@ -385,6 +385,60 @@ def has_valid_created_at(payload: Mapping[str, Any]) -> bool:
         return False
 
 
+def decode_preserved_site_annotations(raw: object) -> list[dict[str, Any]]:
+    """Decode and normalize remembered custom site annotations; malformed entries are skipped."""
+
+    if not isinstance(raw, list):
+        return []
+    decoded: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for entry in raw:
+        if not isinstance(entry, Mapping):
+            continue
+        site_id = uuid_or_none(entry.get("site_id"))
+        if site_id is None:
+            continue
+        site_id_text = str(site_id)
+        if site_id_text in seen_ids:
+            continue
+        position = _finite_triplet_or_none(entry.get("fractional_position"))
+        if position is None:
+            continue
+        raw_name = _text(entry.get("name"))
+        name_is_custom = entry.get("name_is_custom") is True and bool(raw_name)
+        name = raw_name if name_is_custom else ""
+        raw_notes = entry.get("notes")
+        notes = raw_notes if isinstance(raw_notes, str) else ""
+        if not name_is_custom and not notes.strip():
+            continue
+        rep_id = uuid_or_none(entry.get("representative_job_id"))
+        member_ids: list[str] = []
+        seen_members: set[str] = set()
+        for raw_member in _list_or_empty(entry.get("member_job_ids")):
+            member_uuid = uuid_or_none(raw_member)
+            if member_uuid is None:
+                continue
+            member_text = str(member_uuid)
+            if member_text not in seen_members:
+                seen_members.add(member_text)
+                member_ids.append(member_text)
+        if not member_ids and rep_id is not None:
+            member_ids.append(str(rep_id))
+        seen_ids.add(site_id_text)
+        decoded.append(
+            {
+                "site_id": site_id_text,
+                "name": name,
+                "name_is_custom": name_is_custom,
+                "notes": notes if notes.strip() else "",
+                "representative_job_id": str(rep_id) if rep_id is not None else None,
+                "member_job_ids": member_ids,
+                "fractional_position": [float(value) for value in position],
+            }
+        )
+    return decoded
+
+
 def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisWorkspace:
     """Decode one relaxation-analysis workspace; malformed optional values use safe defaults."""
 
@@ -410,6 +464,9 @@ def analysis_workspace_from_dict(payload: dict[str, Any]) -> RelaxationAnalysisW
         ],
         clustering=dict(raw_clustering) if isinstance(raw_clustering, dict) else {},
         position=position if position is not None else 0,
+        preserved_site_annotations=decode_preserved_site_annotations(
+            payload.get("preserved_site_annotations")
+        ),
         created_at=as_aware_utc(_datetime_or_now(payload.get("created_at"))),
     )
 

@@ -73,6 +73,20 @@ Compatibility ledger
        ``MagneticFieldWidget`` uses the shared ``theme.py`` scales and
        application stylesheet without a page-specific stylesheet.
      - Removed; no compatibility shim needed.
+   * - ``preserved_site_annotations`` on ``RelaxationAnalysisWorkspace``
+     - ``entities/analysis_workspaces/<id>.json``; ``mufinder.domain.models``;
+       ``mufinder.persistence.project_codec``;
+       ``mufinder.services.analysis_workspaces``;
+       ``mufinder.services.stopping_sites``
+     - Optional additive list of plain dicts (defaulting to ``[]``) storing
+       custom-annotated cluster records (``site_id``, ``name``,
+       ``name_is_custom``, ``notes``, ``representative_job_id``,
+       ``member_job_ids``, ``fractional_position``) remembered while a
+       workspace's grouping is cleared so re-applying clustering restores
+       custom site names, notes and ids. Older schema-11 workspaces saved
+       without the key decode cleanly as ``[]`` and malformed entries are
+       skipped.
+     - Current schema-11 optional field, not deprecated.
    * - ``dipolar_tensor_selector`` / ``nuclear_relaxation_options`` on
        ``MagneticFieldRow``
      - ``entities/magnetic_field_rows/<id>.json``; ``mufinder.domain.models``;
