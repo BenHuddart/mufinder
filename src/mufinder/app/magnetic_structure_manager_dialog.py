@@ -96,8 +96,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
     _ID_COLUMN = 0
     _NAME_COLUMN = 1
     _ORDER_COLUMN = 2
-    _COMPONENTS_COLUMN = 3
-    _USAGE_COLUMN = 4
+    _USAGE_COLUMN = 3
 
     def __init__(
         self,
@@ -142,7 +141,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
 
         # Left pane controls (created in screen order for natural Tab traversal).
         self._asset_table = create_workflow_table(
-            ("Id", "Name", "Order", "Components", "Usage"),
+            ("Id", "Name", "Order", "Usage"),
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
             stretch_last_section=False,
             accessible_name="Saved magnetic structures",
@@ -219,7 +218,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         header.setSectionResizeMode(self._ID_COLUMN, QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(self._NAME_COLUMN, QHeaderView.ResizeMode.Interactive)
         self._asset_table.setColumnWidth(self._NAME_COLUMN, scaled_to_text(90))
-        for column in (self._ORDER_COLUMN, self._COMPONENTS_COLUMN, self._USAGE_COLUMN):
+        for column in (self._ORDER_COLUMN, self._USAGE_COLUMN):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
         workflow_table_utils.distribute_spare_column_width(
             self._asset_table, {self._NAME_COLUMN: 1}
@@ -248,7 +247,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         list_actions.addWidget(self._delete_button)
         list_actions.addWidget(self._from_host_button)
         library_layout.addLayout(list_actions)
-        library_panel.setMinimumWidth(scaled_to_text(270))
+        library_panel.setMinimumWidth(scaled_to_text(310))
         self._library_panel = library_panel
 
         editor_panel = QWidget()
@@ -273,7 +272,7 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
         self._splitter.setChildrenCollapsible(False)
         self._splitter.setStretchFactor(0, 3)
         self._splitter.setStretchFactor(1, 7)
-        self._splitter.setSizes([380, 820])
+        self._splitter.setSizes([360, 840])
         outer.addWidget(self._splitter, 1)
 
         bottom_row = QHBoxLayout()
@@ -402,18 +401,19 @@ class MagneticStructureManagerDialog(StructureViewerDialog):
                 except (MagneticStructureError, TypeError, ValueError):
                     model = MagneticStructureModel()
                 order_label = _structure_order_label(self._host_structure, model)
-                self._asset_table.setItem(row, self._ORDER_COLUMN, QTableWidgetItem(order_label))
-
+                order_item = QTableWidgetItem(order_label)
                 total_components = len(model.components)
                 enabled_count = len(enabled_magnetic_components(model))
-                count_item = QTableWidgetItem(str(total_components))
                 if total_components and enabled_count != total_components:
-                    count_item.setToolTip(
-                        f"{plural(total_components, 'component')} ({enabled_count} enabled)."
+                    order_item.setToolTip(
+                        f"{order_label} — {plural(total_components, 'component')} "
+                        f"({enabled_count} enabled)."
                     )
                 else:
-                    count_item.setToolTip(f"{plural(total_components, 'component')}.")
-                self._asset_table.setItem(row, self._COMPONENTS_COLUMN, count_item)
+                    order_item.setToolTip(
+                        f"{order_label} — {plural(total_components, 'component')}."
+                    )
+                self._asset_table.setItem(row, self._ORDER_COLUMN, order_item)
 
                 usage_text, usage_tooltip = self._asset_usage(entry.id)
                 usage_item = QTableWidgetItem(usage_text)

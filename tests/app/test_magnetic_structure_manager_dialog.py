@@ -82,9 +82,16 @@ def test_manager_creates_names_and_lists_magnetic_structures(qapp, tmp_path) -> 
         assert saved is not None
         assert saved.id in doc.magnetic_structures
         assert dialog._asset_table.rowCount() == 1
+        assert [
+            dialog._asset_table.horizontalHeaderItem(col).text()
+            for col in (dialog._NAME_COLUMN, dialog._ORDER_COLUMN, dialog._USAGE_COLUMN)
+        ] == ["Name", "Order", "Usage"]
         assert dialog._asset_table.item(0, dialog._NAME_COLUMN).text() == "Collinear Fe"
         assert dialog._asset_table.item(0, dialog._ORDER_COLUMN).text() == "commensurate"
-        assert dialog._asset_table.item(0, dialog._COMPONENTS_COLUMN).text() == "1"
+        assert (
+            dialog._asset_table.item(0, dialog._ORDER_COLUMN).toolTip()
+            == "commensurate — 1 component."
+        )
         assert dialog._asset_table.item(0, dialog._USAGE_COLUMN).text() == "Not used"
         assert dialog._status_label.text() == "Saved 'Collinear Fe'"
         assert dialog._status_label.textFormat() == Qt.TextFormat.PlainText
@@ -115,15 +122,15 @@ def test_manager_creates_names_and_lists_magnetic_structures(qapp, tmp_path) -> 
         orders = {
             dialog._asset_table.item(r, dialog._NAME_COLUMN).text(): (
                 dialog._asset_table.item(r, dialog._ORDER_COLUMN).text(),
-                dialog._asset_table.item(r, dialog._COMPONENTS_COLUMN).text(),
+                dialog._asset_table.item(r, dialog._ORDER_COLUMN).toolTip(),
             )
             for r in range(dialog._asset_table.rowCount())
         }
         assert orders == {
-            "Collinear Fe": ("commensurate", "1"),
-            "Collinear Fe copy": ("commensurate", "1"),
-            "Empty draft": ("empty", "0"),
-            "Helix": ("incommensurate", "1"),
+            "Collinear Fe": ("commensurate", "commensurate — 1 component."),
+            "Collinear Fe copy": ("commensurate", "commensurate — 1 component."),
+            "Empty draft": ("empty", "empty — 0 components."),
+            "Helix": ("incommensurate", "incommensurate — 1 component."),
         }
     finally:
         dialog.close()
@@ -621,7 +628,9 @@ def test_manager_layout_gives_viewer_at_least_half_right_pane_height(
     _ = light_theme_at_text_scale
     _service, doc, host = _make_project(tmp_path)
     model = _incommensurate_model() if incommensurate else _simple_model()
-    entry = create_magnetic_structure(doc, name="Model", model=model)
+    name = "MnSi helix" if incommensurate else "CoF2 AFM"
+    entry = create_magnetic_structure(doc, name=name, model=model)
+    add_manual_row(doc, (0.5, 0.5, 0.5), label="Row 1", magnetic_structure_id=entry.id)
     dialog = MagneticStructureManagerDialog(
         document=doc,
         source_structure=host,
@@ -632,12 +641,22 @@ def test_manager_layout_gives_viewer_at_least_half_right_pane_height(
     dialog.show()
     qapp.processEvents()
     try:
+        assert dialog._asset_table.horizontalScrollBar().maximum() == 0
+        assert not dialog._asset_table.horizontalScrollBar().isVisible()
         editor_height = dialog._editor_panel.height()
         viewer_height = dialog._builder.viewer().height()
         assert viewer_height >= 0.50 * editor_height
         assert dialog._builder._q_basis_strip.isVisibleTo(dialog) is incommensurate
         if size == (1220, 780):
             assert dialog._library_panel.width() <= 390
+
+        # Even with a component selected (showing both the filter bar and q strip),
+        # the 3D viewer still keeps at least half of the right pane's height.
+        dialog._builder._component_table.selectRow(0)
+        qapp.processEvents()
+        assert dialog._builder._preview_filter_strip.isVisibleTo(dialog)
+        assert dialog._builder._q_basis_strip.isVisibleTo(dialog) is incommensurate
+        assert dialog._builder.viewer().height() >= 0.50 * dialog._editor_panel.height()
     finally:
         dialog.close()
 

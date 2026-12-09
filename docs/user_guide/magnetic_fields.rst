@@ -131,11 +131,11 @@ Define magnetic structures
 MuFinder stores named magnetic structures per host in the project's
 ``Magnetic structures…`` manager (``Magnetic structure manager``). Each
 magnetic structure is a set of Fourier components with propagation vectors
-applied to chosen atoms (see :doc:`/user_guide/magnetic_fields_theory`). The
-left pane lists the host's saved structures (name, magnetic order, component
-count and calculation-row usage) with ``New``, ``Duplicate``, ``Delete`` and
-``From host spins``; the right pane edits the active draft's ``Name``,
-components, propagation-vector basis and 3D spin preview.
+applied to chosen atoms (see :doc:`/user_guide/magnetic_fields_theory`). The left pane lists the host's saved structures (name, magnetic order and
+calculation-row usage, with component counts in the order tooltip) with
+``New``, ``Duplicate``, ``Delete`` and ``From host spins``; the right pane
+edits the active draft's ``Name``, components, propagation-vector basis and 3D
+spin preview.
 
 When a host has spins set on :doc:`/user_guide/host_structure` or moments
 imported from an ``.mcif`` file (see `Import a structure from an MCIF file`_),

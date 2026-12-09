@@ -135,7 +135,7 @@ class MagneticStructureBuilderPanel(QWidget):
         self._component_table.setAccessibleName("Magnetic components")
         self._component_table.setHorizontalHeaderLabels(list(self._COMPONENT_HEADERS))
         self._component_table.verticalHeader().setVisible(False)
-        self._component_table.setMinimumHeight(scaled_to_text(88))
+        self._component_table.setMinimumHeight(scaled_to_text(72))
         self._component_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._component_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._component_table.setEditTriggers(
@@ -263,7 +263,7 @@ class MagneticStructureBuilderPanel(QWidget):
         self._splitter.setChildrenCollapsible(False)
         self._splitter.setStretchFactor(0, 2)
         self._splitter.setStretchFactor(1, 5)
-        self._splitter.setSizes([185, 370])
+        self._splitter.setSizes([165, 390])
         layout.addWidget(self._splitter, 1)
 
     def set_document(self, document: ProjectDocument | None) -> None:
