@@ -2575,3 +2575,27 @@ def test_polarisation_export_table_disambiguates_colliding_site_labels() -> None
         if column.name.startswith("P_") and column.name != "P_average"
     ]
     assert site_columns == ["P_site_1", "P_site_1_2", "P_site3", "P_site_1_3"]
+
+
+def test_flatten_weighted_field_results_and_sources_grain_isotropy_warning() -> None:
+    from mufinder.science.magnetic_fields import MagneticFieldResult
+    from mufinder.science.polarisation_simulation import GRAIN_ISOTROPY_WARNING
+    from mufinder.services.polarisation_simulations import (
+        flatten_weighted_field_results,
+        sources_grain_isotropy_warning,
+    )
+
+    single = MagneticFieldResult("s1", (0.25, 0.25, 0.25), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO)
+    triple = MagneticFieldResult(
+        "s3", (0.5, 0.5, 0.5), (0.0, 0.0, 0.1), ZERO, ZERO, ZERO, multiplicity=3
+    )
+    flat_results, flat_weights = flatten_weighted_field_results([(2.0, [single, triple])])
+    assert flat_results == [single, triple]
+    assert flat_weights == pytest.approx([0.5, 1.5])
+
+    with pytest.raises(PolarisationError, match=">= 0"):
+        flatten_weighted_field_results([(-1.0, [single])])
+    with pytest.raises(PolarisationError, match="positive weight"):
+        flatten_weighted_field_results([(0.0, [single])])
+
+    assert sources_grain_isotropy_warning([(1.0, [single])]) == GRAIN_ISOTROPY_WARNING

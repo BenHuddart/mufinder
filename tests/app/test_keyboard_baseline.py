@@ -696,6 +696,42 @@ def _magnetic_field_results(ctx, *, distribution: bool = False):
     return MagneticFieldResultsDialog(doc, row.id)
 
 
+def _polarisation_configure(ctx, *, stage: int = 0, edit_mode: bool = False):
+    from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
+    from mufinder.science.nuclear_relaxation import clear_nuclear_width_tensors_cache
+    from mufinder.science.polarisation_simulation import PolarisationSettings
+    from tests.support.field_results import feo_field_sources_project
+
+    clear_nuclear_width_tensors_cache()
+    doc, _host, _rows = feo_field_sources_project(ctx.tmp, f"pol_cfg_{stage}_{edit_mode}", count=2)
+    if stage == 1:
+        initial_settings = PolarisationSettings(
+            geometry="transverse",
+            applied_field_mT=100.0,
+            polycrystalline=False,
+            crystal_along_beam_uvw=(0.0, 0.0, 1.0),
+            crystal_along_spin_uvw=(1.0, 0.0, 0.0),
+        )
+    elif stage == 2:
+        initial_settings = PolarisationSettings(
+            geometry="longitudinal",
+            applied_field_mT=50.0,
+            polycrystalline=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=1.5,
+        )
+    else:
+        initial_settings = PolarisationSettings()
+    dialog = PolarisationConfigureDialog(
+        doc,
+        settings=initial_settings,
+        title="FeO test" if edit_mode else "",
+        edit_mode=edit_mode,
+    )
+    dialog.set_current_stage(stage)
+    return dialog
+
+
 def _polarisation_results(ctx, *, oscillatory: bool = True):
     from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
     from tests.support.polarisation import (
@@ -763,6 +799,13 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ParameterDialog": _parameter,
     "ParameterDialog (tall)": _parameter_tall,
     "ParameterHelpDialog": _parameter_help,
+    "PolarisationConfigureDialog": _polarisation_configure,
+    "PolarisationConfigureDialog (experiment)": lambda ctx: _polarisation_configure(
+        ctx, stage=1, edit_mode=True
+    ),
+    "PolarisationConfigureDialog (relaxation)": lambda ctx: _polarisation_configure(
+        ctx, stage=2, edit_mode=False
+    ),
     "PolarisationResultsDialog": _polarisation_results,
     "PolarisationResultsDialog (full window)": lambda ctx: _polarisation_results(
         ctx, oscillatory=False
@@ -912,6 +955,10 @@ def test_dialog_meets_the_keyboard_baseline(target, qapp, tmp_path, monkeypatch)
         faults.update(_key_faults(dialog, opening, stops))
         _check(target, faults, dialog)
     finally:
+        if target.startswith("PolarisationConfigureDialog"):
+            from mufinder.science.nuclear_relaxation import clear_nuclear_width_tensors_cache
+
+            clear_nuclear_width_tensors_cache()
         for widget in (dialog, *ctx.keep):
             if shiboken6.isValid(widget):
                 widget.hide()

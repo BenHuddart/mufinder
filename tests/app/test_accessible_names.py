@@ -756,3 +756,49 @@ def test_magnetic_texture_dialog_names_every_control(qapp) -> None:
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
     finally:
         dialog.close()
+
+
+def test_polarisation_configure_dialog_names_every_control(qapp, tmp_path) -> None:
+    from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
+    from mufinder.science.nuclear_relaxation import clear_nuclear_width_tensors_cache
+    from tests.support.field_results import feo_field_sources_project
+
+    clear_nuclear_width_tensors_cache()
+    try:
+        doc, _host, _rows = feo_field_sources_project(tmp_path, "PolCfgA11y", count=1)
+
+        for edit_mode in (False, True):
+            dialog = PolarisationConfigureDialog(
+                doc, title="Site A · ZF powder" if edit_mode else "", edit_mode=edit_mode
+            )
+            dialog.show()
+            qapp.processEvents()
+            try:
+                # Stage 1: Field sources
+                dialog.set_current_stage(0)
+                qapp.processEvents()
+                assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+                # Stage 2: Experiment (TF single crystal reveals all orientation + field controls)
+                dialog.set_current_stage(1)
+                dialog._tf_radio.setChecked(True)
+                dialog._single_crystal_radio.setChecked(True)
+                qapp.processEvents()
+                assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+                # Stage 3: Relaxation and window (phenomenological and strong collision)
+                dialog.set_current_stage(2)
+                dialog._dynamics_phenom_radio.setChecked(True)
+                qapp.processEvents()
+                assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+
+                dialog._zf_radio.setChecked(True)
+                dialog._polycrystal_radio.setChecked(True)
+                dialog._dynamics_strong_radio.setChecked(True)
+                qapp.processEvents()
+                assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+            finally:
+                dialog._discard_confirmed = True
+                dialog.close()
+    finally:
+        clear_nuclear_width_tensors_cache()

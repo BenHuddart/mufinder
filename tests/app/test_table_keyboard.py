@@ -1826,3 +1826,31 @@ def test_unchecking_a_chosen_option_restores_tab_stops(qapp) -> None:
         assert window.stops() == ["A"]
     finally:
         window.close()
+
+
+def test_screen_order_faults_merges_cyclic_seam_without_hiding_mid_walk_jumps(qapp) -> None:
+    from PySide6.QtWidgets import QTabWidget
+    from tests.support.keyboard import screen_order_faults
+
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    tabs = QTabWidget(dialog)
+    page = QWidget(tabs)
+    page_layout = QVBoxLayout(page)
+    edit = QLineEdit(page)
+    page_layout.addWidget(edit)
+    tabs.addTab(page, "Stage 1")
+    layout.addWidget(tabs)
+    btn_a = QPushButton("Next", dialog)
+    btn_b = QPushButton("Cancel", dialog)
+    layout.addWidget(btn_a)
+    layout.addWidget(btn_b)
+    _ordered_and_shown(dialog)
+    try:
+        # Cyclic walk opening on QTabBar -> edit -> btn_a -> btn_b -> QTabBar is valid.
+        assert screen_order_faults([edit, btn_a, btn_b, tabs.tabBar()], dialog, cycle=True) == []
+        # Leaving the tab widget and returning mid-walk before btn_b still reports a fault.
+        faults = screen_order_faults([edit, btn_a, edit, btn_b, tabs.tabBar()], dialog, cycle=True)
+        assert faults != []
+    finally:
+        dialog.close()
