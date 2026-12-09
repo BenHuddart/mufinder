@@ -131,6 +131,7 @@ class _Project:
     controller: ImportedRelaxationsController
     messages: list[tuple[str, str, str]]
     parent: QWidget
+    refreshes: list[str] = field(default_factory=list)
 
     @property
     def provenance(self) -> list[str]:
@@ -167,20 +168,21 @@ def project(qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_
             if str(definition.id) == document.ui_state.get(ACTIVE_MUON_RELAXATION_DEFINITION_KEY)
         ]
 
+    refreshes: list[str] = []
     deps = ImportedRelaxationsDeps(
         dialog_parent=lambda: parent,
         set_import_enabled=lambda _enabled: None,
         clear_status=lambda: None,
         active_muon_relaxation_definition=active_definition,
         refresh_muon_relaxation_rows=remember_definition,
-        refresh_jobs_table=lambda: None,
-        refresh_muon_sites_summary=lambda: None,
+        refresh_jobs_table=lambda: refreshes.append("jobs"),
+        refresh_muon_sites_summary=lambda: refreshes.append("summary"),
         show_kept_folders=lambda _kept: None,
     )
     controller = ImportedRelaxationsController(
         make_context(document=document, project_service=service), deps, MuonRelaxationWidget()
     )
-    yield _Project(document, host, controller, messages, parent)
+    yield _Project(document, host, controller, messages, parent, refreshes)
     parent.deleteLater()
 
 
@@ -444,6 +446,143 @@ def test_removing_an_import_removes_its_stopping_sites(
     project.controller.remove_imported_relaxations()
 
     assert project.document.stopping_sites == {}
+
+
+def test_removing_an_import_clears_affected_grouping_and_names_it_in_confirmation(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        pin_analysis_workspace,
+        set_analysis_workspaces,
+    )
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    job_ids = list(project.document.jobs)
+    workspace = clustered_workspace(
+        project.host,
+        [
+            ClusterSpec(1, job_ids[0], (0.25, 0.25, 0.25), 0.0, "8c"),
+            ClusterSpec(2, job_ids[1], (0.5, 0.0, 0.0), 0.2, "4b"),
+        ],
+        name="Positive muon analysis",
+    )
+    set_analysis_workspaces(project.document, [workspace])
+    pin_analysis_workspace(project.document, workspace["id"])
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(project.document)
+
+    confirmed: list[tuple[str, str, str]] = []
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda _parent, title, text, detail, **_kwargs: (
+            confirmed.append((title, text, detail)) or False
+        ),
+    )
+
+    # Cancelling leaves the imported relaxations, workspace grouping, and pin intact.
+    project.controller.remove_imported_relaxations()
+
+    assert len(confirmed) == 1
+    assert confirmed[0][2] == (
+        "MuFinder did not run these calculations and cannot recreate them.\n\n"
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    )
+    assert len(project.document.jobs) == 2
+    assert has_applied_grouping(
+        find_analysis_workspace(project.document, workspace["id"])["clustering"]
+    )
+    assert POSITIVE_MUON_CHARGE_STATE in muon_sites_summary_snapshots(project.document)
+
+    # Accepting removes the batch, clears the grouping, and drops the summary pin.
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda *_args, **_kwargs: True,
+    )
+    project.controller.remove_imported_relaxations()
+
+    assert project.document.jobs == {}
+    updated = find_analysis_workspace(project.document, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    assert not has_applied_grouping(updated["clustering"])
+    assert muon_sites_summary_snapshots(project.document) == {}
+    assert project.document.stopping_sites == {}
+
+
+def test_removing_an_import_in_ungrouped_workspace_keeps_plain_detail_and_refreshes_consumers(
+    project: _Project, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        find_analysis_workspace,
+        set_analysis_workspaces,
+    )
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    project.refreshes.clear()
+
+    ungrouped = default_workspace_state(
+        name="Ungrouped",
+        charge_state="positive_muon",
+        host_structure_id=project.host.id,
+        job_ids=list(project.document.jobs),
+    )
+    set_analysis_workspaces(project.document, [ungrouped])
+
+    confirmed: list[str] = []
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda _parent, _title, _text, detail, **_kwargs: confirmed.append(detail) or True,
+    )
+
+    project.controller.remove_imported_relaxations()
+
+    assert confirmed == ["MuFinder did not run these calculations and cannot recreate them."]
+    updated = find_analysis_workspace(project.document, ungrouped["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    assert project.refreshes == ["jobs", "summary"]
+
+
+def test_removing_an_import_still_detaches_and_saves_when_reconcile_raises(
+    project: _Project,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from mufinder.services import stopping_sites as stopping_sites_module
+
+    project.commit(build_folder(tmp_path / "runs", sites=(1, 2)))
+    project.refreshes.clear()
+    provenance_before = len(project.provenance)
+
+    monkeypatch.setattr(f"{_CONTROLLER}.choose_import_batch", lambda *_args, **_kwargs: 0)
+    monkeypatch.setattr(
+        "mufinder.app.workflow_table_utils.confirm_destructive",
+        lambda *_args, **_kwargs: True,
+    )
+    monkeypatch.setattr(
+        stopping_sites_module,
+        "reconcile_stopping_sites",
+        lambda _doc: (_ for _ in ()).throw(RuntimeError("reconcile boom")),
+    )
+
+    with caplog.at_level("ERROR"):
+        project.controller.remove_imported_relaxations()
+
+    assert project.document.jobs == {}
+    assert project.document.sites == {}
+    assert project.document.ui_state["muon_relaxation_form"]["rows"] == []
+    assert len(project.provenance) == provenance_before + 1
+    assert project.refreshes == ["jobs", "summary"]
+    assert "Could not reconcile the stopping sites" in caplog.text
 
 
 @_needs_permissions

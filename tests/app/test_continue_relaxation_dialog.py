@@ -792,3 +792,63 @@ def test_diff_tracks_spin_polarized_true_to_unspecified_and_reset(qapp) -> None:
         assert dialog._diff_no_changes_label.isHidden() is False
     finally:
         dialog.close()
+
+
+def test_analysis_note_shows_warning_above_parameter_changes_and_omits_when_empty(qapp) -> None:
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QDialog
+
+    note = (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    )
+    plain = _make_dialog()
+    try:
+        assert plain._analysis_note_label is None
+        plain_buttons = plain.findChild(QDialogButtonBox)
+        assert plain_buttons is not None
+        accepted: list[bool] = []
+        plain.accepted.connect(lambda: accepted.append(True))
+        plain.show()
+        qapp.processEvents()
+        assert plain_buttons.button(QDialogButtonBox.StandardButton.Ok).isDefault() is True
+        assert plain_buttons.button(QDialogButtonBox.StandardButton.Cancel).isDefault() is False
+        QTest.keyClick(plain, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert accepted == [True]
+        assert plain.result() == QDialog.DialogCode.Accepted
+        assert not plain.isVisible()
+    finally:
+        plain.close()
+
+    warned = _make_dialog(analysis_note=note)
+    try:
+        assert warned._analysis_note_label is not None
+        assert warned._analysis_note_label.text() == note
+        assert warned._analysis_note_label.accessibleName() == "Affected analysis warning"
+        assert warned._analysis_note_label.objectName() == "warningText"
+
+        root = warned.layout()
+        assert root is not None
+        note_idx = root.indexOf(warned._analysis_note_label)
+        diff_idx = root.indexOf(warned._diff_group)
+        summary_idx = root.indexOf(warned._summary_label)
+        assert summary_idx < note_idx < diff_idx
+
+        warned_buttons = warned.findChild(QDialogButtonBox)
+        assert warned_buttons is not None
+        rejected: list[bool] = []
+        warned.rejected.connect(lambda: rejected.append(True))
+        warned.show()
+        qapp.processEvents()
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Ok).isDefault() is False
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Ok).autoDefault() is False
+        assert warned_buttons.button(QDialogButtonBox.StandardButton.Cancel).isDefault() is True
+        QTest.keyClick(warned, Qt.Key.Key_Return)
+        qapp.processEvents()
+        assert rejected == [True]
+        assert warned.result() == QDialog.DialogCode.Rejected
+        assert not warned.isVisible()
+    finally:
+        warned.close()

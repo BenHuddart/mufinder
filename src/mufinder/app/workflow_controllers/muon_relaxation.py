@@ -247,6 +247,7 @@ class MuonRelaxationController(RelaxationController):
     setup_invalid_title = "Muon relaxation setup invalid"
     configured_job_noun = "muon relaxation job"
     parameters_autosave_failure = "Muon relaxation parameters were updated, but autosave failed."
+    continuation_autosave_failure = "Muon relaxation jobs were generated, but autosave failed."
     form_parameter_key = "parameter_values"
     refuse_imported_continuation = True
     removal_autosave_failure = "Muon relaxation rows were removed, but autosave failed."
@@ -1294,16 +1295,17 @@ class MuonRelaxationController(RelaxationController):
             seed_mapping[planned.key] = planned.folder.name
         return dedupe_jobs(jobs)
 
-    def materialize(self, keys: list[object]) -> list[Job]:
-        """Create the rows' jobs now and save, as continuing a relaxation needs.
+    def materialize(self, keys: list[object], *, save: bool = True) -> list[Job]:
+        """Create the rows' jobs now and save (when ``save`` is true), as continuing a relaxation needs.
 
         See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.materialize`.
         """
 
-        jobs = super().materialize(keys)
-        self.save_materialized(
-            jobs, failure_message="Muon relaxation jobs were generated, but autosave failed."
-        )
+        jobs = super().materialize(keys, save=save)
+        if save:
+            self.save_materialized(
+                jobs, failure_message="Muon relaxation jobs were generated, but autosave failed."
+            )
         return jobs
 
     # --- result contract ---

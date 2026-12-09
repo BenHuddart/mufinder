@@ -811,6 +811,67 @@ def test_a_stale_site_whose_relaxation_remains_reads_grouping_cleared(project) -
     assert row.stale_reason == STALE_GROUPING_CLEARED_REASON
 
 
+def test_regrouping_without_a_removed_relaxation_keeps_relaxation_stale_reason(project) -> None:
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+
+    _service, doc, host = project
+    low_a, low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+
+    remove_relaxation_jobs(doc, high)
+    assert doc.stopping_sites[high_record.id].stale_reason == STALE_RELAXATION_REASON
+
+    # Regroup the cleared analysis with only the surviving relaxations.
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    _regroup(doc, updated, [ClusterSpec(1, relaxation_job_id(doc, low_a))])
+
+    kept = doc.stopping_sites[high_record.id]
+    assert kept.stale_reason == STALE_RELAXATION_REASON
+    assert not kept.pinned
+    (row,) = [row for row in site_browser_rows(doc) if row.site_id == high_record.id]
+    assert row.stale_reason == STALE_RELAXATION_REASON
+    assert reconcile_stopping_sites(doc) == set()
+    assert row.member_count is None
+
+
+def test_regrouping_without_a_restarted_relaxation_keeps_relaxation_stale_reason(project) -> None:
+    from mufinder.services.analysis_workspaces import (
+        find_analysis_workspace,
+        release_removed_relaxations,
+    )
+
+    _service, doc, host = project
+    low_a, _low_b, high, workspace = _bound_project(doc, host)
+    store_workspaces(doc, workspace)
+    _pin(doc, workspace)
+    high_record = next(
+        r for r in _clusters(doc) if r.representative_job_id == relaxation_job_id(doc, high)
+    )
+    _use_in_hyperfine(doc, high_record.source_key)
+
+    high_job = doc.jobs[relaxation_job_id(doc, high)]
+    high_job.status = JobStatus.DEFINED
+    release_removed_relaxations(doc, [high_job.id])
+    assert doc.stopping_sites[high_record.id].stale_reason == STALE_RELAXATION_REASON
+
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    _regroup(doc, updated, [ClusterSpec(1, relaxation_job_id(doc, low_a))])
+
+    kept = doc.stopping_sites[high_record.id]
+    assert kept.stale_reason == STALE_RELAXATION_REASON
+    assert not kept.pinned
+    (row,) = [row for row in site_browser_rows(doc) if row.site_id == high_record.id]
+    assert row.stale_reason == STALE_RELAXATION_REASON
+    assert reconcile_stopping_sites(doc) == set()
+
+
 def test_browser_rows_link_each_use_to_its_page_and_row(project, monkeypatch) -> None:
     _service, doc, host = project
     low_a, _low_b, high, _workspace = two_site_project(doc, host)

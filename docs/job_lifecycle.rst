@@ -1282,13 +1282,17 @@ submission silently.
   ``Start again`` or ``Cancel``. It says which checkpoints were found or could
   not be checked. ``Continue`` is the default, unless a job may still have
   output on its cluster that was never retrieved
-  (``has_unretrieved_cluster_output``): then the question adds
-  ``unretrieved_output_note`` with ``Starting again`` and ``Cancel`` is the
-  default.
-- Every other job starts again. When none could continue but one may still have
-  unretrieved output on its cluster, ``confirm_destructive`` asks ``Start
-  again`` or ``Cancel`` (the default) with the same note; otherwise nothing is
-  asked. The user never gets two boxes.
+  (``has_unretrieved_cluster_output``) or a restarted/continued muon relaxation
+  belongs to a grouped relaxation analysis
+  (``analysis_workspaces.relaxation_removal_note``): then the question adds
+  ``unretrieved_output_note`` (with ``Starting again``) and/or the analysis
+  warning naming each cleared grouping and unpinned summary, and ``Cancel`` is
+  the default.
+- Every other job starts again. When none could continue (or only completed
+  jobs are being replaced), if any job may still have unretrieved output on its
+  cluster or any muon relaxation belongs to a grouped analysis,
+  ``confirm_destructive`` asks ``Start again`` or ``Cancel`` (the default) with
+  the same note(s); otherwise nothing is asked. The user never gets two boxes.
 
 Jobs are created only once a submission is accepted and every refusal is
 past, and the run-again plan is applied then too, so nothing is lost before.

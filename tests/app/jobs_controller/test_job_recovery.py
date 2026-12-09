@@ -878,7 +878,10 @@ def fake_continue_dialog(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
         jobs_controller_module, "ContinueRelaxationDialog", _FakeContinueRelaxationDialog
     )
-    return _FakeContinueRelaxationDialog
+    try:
+        yield _FakeContinueRelaxationDialog
+    finally:
+        _FakeContinueRelaxationDialog.captured_kwargs.clear()
 
 
 class _FakeClusterSubmissionDialogForContinue:
@@ -1624,7 +1627,7 @@ def test_continue_relaxation_warns_and_does_not_submit_when_materialize_fails(
 
     # Force the continuation's own materialize call to fail, exactly like the
     # real one does on a caught ValueError/StructureBridgeError.
-    window._pristine_relaxation_controller.materialize = lambda keys: []
+    window._pristine_relaxation_controller.materialize = lambda *_args, **_kwargs: []
 
     monkeypatch.setattr(
         window._jobs, "submit_jobs_locally", lambda *_a, **_k: pytest.fail("must not submit")
@@ -1642,10 +1645,10 @@ def test_continue_relaxation_warns_and_does_not_submit_when_materialize_fails(
     window._jobs.on_continue_relaxation_requested(WorkflowStage.PRISTINE_RELAXATION, "row_1")
 
     assert len(warnings) == 1
-    # The job was still transitioned (prepare_job_continuation ran before the
-    # failed materialize) -- it stays recoverable -- but nothing was submitted,
-    # and no provenance milestone claims a continuation that never happened.
-    assert job.status == JobStatus.DEFINED
+    # Materialize failed, so the job's prior terminal state is restored (still
+    # continuable), nothing was submitted, and no provenance milestone was written.
+    assert job.status == JobStatus.ENDED
+    assert job.end_reason == EndReason.UNKNOWN
     assert "GEOM_MAX_ITER : 500" not in param_path.read_text(encoding="utf-8")
     assert not any(record.action == "job_continuation" for record in doc.provenance)
     window.close()
@@ -2871,4 +2874,316 @@ def test_a_sweep_job_without_unretrieved_output_runs_again_without_a_question(
     assert answered_choices == [] and confirmed == []
     assert submitted == [[job]]
     assert not (job_dir / f"{job.label}.castep").exists()
+    window.close()
+
+
+def _grouped_muon_relaxation_window(
+    tmp_path: Path,
+    *,
+    job_status: JobStatus = JobStatus.COMPLETED,
+    checkpoint: bool = False,
+):
+    from mufinder.services.analysis_workspaces import (
+        pin_analysis_workspace,
+        set_analysis_workspaces,
+    )
+    from tests.support.muon_sites import ClusterSpec, clustered_workspace
+
+    window, service, doc, definition, job, _output_root, param_path = _muon_continue_fixture(
+        tmp_path
+    )
+    host = doc.structures[doc.project.host_structure_id]
+    for site in doc.sites.values():
+        site.source_structure_id = host.id
+    job.execution_target = "local"
+    job.status = JobStatus.COMPLETED
+    job_dir = param_path.parent
+    seed = window._job_seed_name(job)
+    if checkpoint:
+        (job_dir / f"{seed}.check").write_bytes(b"chk")
+
+    workspace = clustered_workspace(
+        host,
+        [ClusterSpec(1, job.id, (0.25, 0.25, 0.25), 0.0, "8c")],
+        name="Positive muon analysis",
+    )
+    set_analysis_workspaces(doc, [workspace])
+    pin_analysis_workspace(doc, workspace["id"])
+    if job_status == JobStatus.ENDED:
+        job.status = JobStatus.ENDED
+        job.end_reason = EndReason.WALLTIME
+    window._muon_relaxation_view.set_form_state(definition.parameters["configuration"])
+    window._muon_relaxation_controller.refresh_view()
+    return window, service, doc, job, workspace
+
+
+def test_continue_relaxation_shows_analysis_note_and_clears_grouping_on_accept(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_continue_dialog
+) -> None:
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    window, _service, doc, job, workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.COMPLETED, checkpoint=True
+    )
+    expected_note = (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    )
+    fake_continue_dialog.accept = False
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
+
+    assert len(fake_continue_dialog.captured_kwargs) == 1
+    assert fake_continue_dialog.captured_kwargs[0]["analysis_note"] == expected_note
+    assert submitted == []
+    assert has_applied_grouping(find_analysis_workspace(doc, workspace["id"])["clustering"])
+    assert muon_sites_summary_snapshots(doc) != {}
+
+    fake_continue_dialog.accept = True
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
+
+    assert submitted == [[job]]
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    assert not has_applied_grouping(updated["clustering"])
+    assert muon_sites_summary_snapshots(doc) == {}
+    window.close()
+
+
+def test_run_again_question_warns_about_grouped_analysis_and_defaults_to_cancel(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _service, _doc, job, _workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.ENDED, checkpoint=True
+    )
+    asked = _answer_run_again(monkeypatch, "cancel")
+
+    plan = window._jobs.prepare_jobs_for_resubmission([job])
+
+    assert plan is None
+    (question,) = asked
+    assert question["default"] == "cancel"
+    assert (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    ) in question["detail"]
+    window.close()
+
+
+def test_start_again_without_checkpoint_confirms_affected_grouped_analysis(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _service, _doc, job, _workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.ENDED, checkpoint=False
+    )
+    confirmed: list[tuple] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *prompt, **_kwargs: confirmed.append(prompt) or False,
+    )
+
+    plan = window._jobs.prepare_jobs_for_resubmission([job])
+
+    assert plan is None
+    assert len(confirmed) == 1
+    title, text, detail, accept_label = confirmed[0]
+    assert (title, text, accept_label) == (
+        "Run again",
+        f"Start '{job.label}' again?",
+        "Start again",
+    )
+    assert (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    ) in detail
+    window.close()
+
+
+def test_restarting_completed_member_relaxation_confirms_affected_grouped_analysis(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, _service, _doc, job, _workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.COMPLETED, checkpoint=False
+    )
+    confirmed: list[tuple] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *prompt, **_kwargs: confirmed.append(prompt) or False,
+    )
+
+    plan = window._jobs.prepare_jobs_for_resubmission([job])
+
+    assert plan is None
+    assert len(confirmed) == 1
+    title, text, detail, accept_label = confirmed[0]
+    assert (title, text, accept_label) == (
+        "Run again",
+        f"Start '{job.label}' again?",
+        "Start again",
+    )
+    assert (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    ) in detail
+    window.close()
+
+
+def test_start_again_end_to_end_clears_grouped_analysis_and_combines_unretrieved_note(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    window, _service, doc, job, workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.ENDED, checkpoint=False
+    )
+    job.execution_target = "alpha"
+    job.remote_directory = "/remote/work/site1"
+    job.end_reason = EndReason.INTERRUPTED
+    expected_analysis_note = (
+        "The grouping of analysis 'Positive muon analysis' will be cleared and its "
+        "sites unpinned from the Muon Sites summary."
+    )
+
+    # When checkpoint probe is UNAVAILABLE (not connected to alpha), the continue-or-start-again
+    # prompt includes both the unretrieved-output warning and the analysis note, defaulting to cancel.
+    asked = _answer_run_again(monkeypatch, "cancel")
+    assert window._jobs.prepare_jobs_for_resubmission([job]) is None
+    assert len(asked) == 1
+    assert asked[0]["default"] == "cancel"
+    assert "Its output may still be on alpha and has not been retrieved." in asked[0]["detail"]
+    assert expected_analysis_note in asked[0]["detail"]
+
+    # When checkpoint is ABSENT, confirm_destructive includes both notes as well.
+    monkeypatch.setattr(
+        window._jobs,
+        "_checkpoint_probes",
+        lambda jobs: {item.id: CheckpointProbeResult.absent() for item in jobs},
+    )
+    confirmed: list[tuple] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *prompt, **_kwargs: confirmed.append(prompt) or False,
+    )
+    assert window._jobs.prepare_jobs_for_resubmission([job]) is None
+    assert len(confirmed) == 1
+    detail = confirmed[0][2]
+    assert "Its output may still be on alpha and has not been retrieved." in detail
+    assert expected_analysis_note in detail
+
+    # Accepting Start again locally resets the job, removes it from the workspace,
+    # clears the grouping, and drops the summary pin.
+    job.execution_target = "local"
+    job.remote_directory = None
+    job.end_reason = EndReason.WALLTIME
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda *_args, **_kwargs: True,
+    )
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._muon_relaxation_controller.submit(["positivemuon:Site 1"], target="local")
+
+    assert submitted == [[job]]
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    assert not has_applied_grouping(updated["clustering"])
+    assert muon_sites_summary_snapshots(doc) == {}
+    window.close()
+
+
+def test_continue_relaxation_on_ungrouped_workspace_omits_warning_and_removes_member(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_continue_dialog
+) -> None:
+    from mufinder.services.analysis_workspaces import (
+        default_workspace_state,
+        find_analysis_workspace,
+        set_analysis_workspaces,
+    )
+
+    window, _service, doc, job, _grouped = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.COMPLETED, checkpoint=True
+    )
+    host = doc.structures[doc.project.host_structure_id]
+    ungrouped = default_workspace_state(
+        name="Ungrouped analysis",
+        charge_state="positive_muon",
+        host_structure_id=host.id,
+        job_ids=[job.id],
+    )
+    set_analysis_workspaces(doc, [ungrouped])
+    fake_continue_dialog.accept = True
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
+
+    assert len(fake_continue_dialog.captured_kwargs) == 1
+    assert fake_continue_dialog.captured_kwargs[0]["analysis_note"] == ""
+    assert submitted == [[job]]
+    updated = find_analysis_workspace(doc, ungrouped["id"])
+    assert updated is not None
+    assert updated["job_ids"] == []
+    window.close()
+
+
+def test_continue_relaxation_preserves_grouping_when_write_job_inputs_fails(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_continue_dialog
+) -> None:
+    from mufinder.services.analysis_grouping import has_applied_grouping
+    from mufinder.services.analysis_workspaces import find_analysis_workspace
+    from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
+
+    window, service, doc, job, workspace = _grouped_muon_relaxation_window(
+        tmp_path, job_status=JobStatus.COMPLETED, checkpoint=True
+    )
+    service.save_project(doc)
+    fake_continue_dialog.accept = True
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda _parent, title, _text, **_kwargs: warnings.append(title),
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "write_job_inputs",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("read-only folder")),
+    )
+    submitted = fake_local_submission(window, monkeypatch)
+
+    window._jobs.on_continue_relaxation_requested(
+        WorkflowStage.MUON_RELAXATION, "positivemuon:Site 1"
+    )
+
+    assert warnings == ["Relaxation not continued"]
+    assert submitted == []
+    assert job.status == JobStatus.COMPLETED
+    updated = find_analysis_workspace(doc, workspace["id"])
+    assert updated is not None
+    assert updated["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(updated["clustering"])
+    assert muon_sites_summary_snapshots(doc) != {}
+    # Reloading from disk also confirms the deferred autosave did not persist a DEFINED job.
+    reloaded = service.load_project(doc.project_root)
+    assert reloaded.jobs[job.id].status == JobStatus.COMPLETED
+    reloaded_ws = find_analysis_workspace(reloaded, workspace["id"])
+    assert reloaded_ws is not None and reloaded_ws["job_ids"] == [str(job.id)]
+    assert has_applied_grouping(reloaded_ws["clustering"])
+    assert muon_sites_summary_snapshots(reloaded) != {}
     window.close()

@@ -2165,12 +2165,12 @@ class MainWindow(QMainWindow):
             dialog_parent=lambda: self,
             set_import_enabled=_set_import_enabled,
             clear_status=lambda: self.statusBar().clearMessage(),
-            active_muon_relaxation_definition=lambda: (
-                self._muon_relaxation_controller.active_definition()
-            ),
+            active_muon_relaxation_definition=self._muon_relaxation_controller.active_definition,
             refresh_muon_relaxation_rows=lambda: self._refresh_muon_relaxation_rows(),
             refresh_jobs_table=lambda: self._refresh_jobs_table(),
-            refresh_muon_sites_summary=lambda: self._refresh_muon_sites_summary(),
+            refresh_muon_sites_summary=lambda: self._refresh_pinned_site_consumers(
+                include_summary=True
+            ),
             show_kept_folders=lambda kept: self._show_kept_folders(kept),
         )
 

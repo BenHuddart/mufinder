@@ -89,6 +89,47 @@ def add_relaxed_muon_site(
     return site
 
 
+def attach_completed_relaxation_result(
+    doc: ProjectDocument,
+    host: Structure,
+    site: MuonSite,
+    job: Job,
+    *,
+    position: tuple[float, float, float] = (0.25, 0.25, 0.25),
+    total_energy: float = -100.0,
+) -> Result:
+    """Attach a completed relaxation structure, run, and result to an existing ``site`` and ``job``."""
+
+    relaxed = Structure(
+        label=f"{site.label} relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, list(position)],
+        parent_structure_id=host.id,
+        properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+    )
+    doc.structures[relaxed.id] = relaxed
+    run = CalculationRun(
+        job_id=job.id, run_index=1, status=JobStatus.COMPLETED, convergence_achieved=True
+    )
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=job.calc_type,
+        derived_structure_ids=[relaxed.id],
+        data={"total_energy": total_energy},
+    )
+    run.result_id = result.id
+    doc.runs[run.id] = run
+    doc.results[result.id] = result
+    site.status = "relaxed"
+    site.relaxation_run_id = run.id
+    site.relaxed_fractional_position = list(position)
+    site.total_energy_eV = total_energy
+    job.status = JobStatus.COMPLETED
+    return result
+
+
 def relaxation_job_id(doc: ProjectDocument, site: MuonSite) -> UUID:
     """Return the id of the muon-relaxation job that produced ``site``."""
 

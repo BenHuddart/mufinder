@@ -241,10 +241,17 @@ folder. MuFinder does not offer to delete or move it: the status bar counts it a
 and a box says why with the name under ``Details``. A folder that is a link keeps the
 row until you remove the link.
 
-The reference check covers quantum-corrections and energy-barrier definitions,
-comparison tables, relaxation-analysis workspaces, and muon-sites summary
-snapshots. Remove those references first: an imported relaxation owns the only
-copy of its results, so removal refuses rather than leave a dangling reference.
+The reference check covers quantum-corrections and energy-barrier definitions
+and comparison tables. Remove those references first: an imported relaxation
+owns the only copy of its results, so removal refuses rather than leave a
+dangling reference.
+
+Relaxation-analysis workspaces do not block removal. If any imported relaxation
+in the batch belongs to an analysis workspace, removing the batch takes it out
+of every workspace holding it, clears any applied grouping and tolerance scan
+(keeping the clustering method and tolerances), and removes any ``Muon Sites``
+summary pin taken from that workspace. The confirmation names each grouped
+analysis this clears and says when its sites are unpinned.
 
 Limitations
 -----------
@@ -255,5 +262,5 @@ Limitations
   tenth of a percent, so a run built on a different relaxed host lattice is
   refused.
 - Re-importing a folder does not detect runs already imported.
-- An import cannot be removed while downstream calculations, comparison tables
-  or analysis workspaces still reference it.
+- An import cannot be removed while downstream calculations or comparison tables
+  still reference it.

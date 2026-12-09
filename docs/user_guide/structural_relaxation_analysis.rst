@@ -280,11 +280,15 @@ removed as well, and the confirmation says so. Removing every relaxation leaves
 an empty workspace that you can repopulate with ``Add structure to analysis``
 or delete.
 
-Removing a relaxation's row on the ``Relaxations`` page removes its job from
-the project, and the relaxation leaves every workspace that holds it in the
-same way: the grouping is cleared and any pin taken from the workspace is
-removed. That page's confirmation names each grouped analysis the removal
-clears (see :ref:`muon-relaxation-row-removal`).
+Removing a relaxation's row on the ``Relaxations`` page, removing an import
+batch with ``File > Remove imported relaxations…``, starting a member
+relaxation again (``Start again``) or continuing it with ``Continue
+relaxation…`` all take the relaxation out of every workspace holding it in the
+same way: any applied grouping and tolerance scan are cleared, any pin taken
+from the workspace is removed, and the confirmation (or the ``Continue
+relaxation`` dialog) names each grouped analysis that will be cleared (see
+:ref:`muon-relaxation-row-removal`). Once a continued or restarted relaxation
+completes again, you can add it back through ``Add structure to analysis``.
 
 Deleting a workspace
 ~~~~~~~~~~~~~~~~~~~~
@@ -330,14 +334,14 @@ with ``Cancel`` as the default).
 Click ``Unpin`` — or press ``Delete`` (``Backspace`` on macOS) while focus is
 inside a pinned card — to clear a card after confirmation (``Unpin``, with
 ``Cancel`` as the default). Unpinning clears only the summary card; the
-analysis workspace and its relaxations stay in the project. A pinned card
-follows its workspace's current grouping: applying a new grouping changes the
-card, and clearing the grouping (by removing relaxations from the workspace,
-or removing a member relaxation's row on the ``Relaxations`` page) or deleting
-the workspace removes the pin. Each pinned site remembers the relaxation that
-represents its cluster; when that relaxation is started again, the site stays
-on the card, and the workflows that list pinned sites report it as no longer
-resolving until the relaxation completes again.
+analysis workspace and its relaxations stay in the project. A pinned card follows its workspace's current grouping: applying a new grouping
+changes the card, and clearing the grouping (by removing relaxations from the
+workspace, removing a member relaxation's row or import batch, or starting
+again or continuing a member relaxation) or deleting the workspace removes the
+pin. Any downstream row that already references a site whose representative
+relaxation was started again, continued or removed keeps a stale record stating
+``Its relaxation was started again or removed.``, even after the analysis is
+regrouped without it.
 
 Once at least one card is pinned, the page header shows a concise summary
 subtitle rather than the pin-guidance hint. Each card also states how its sites
@@ -630,7 +634,11 @@ or to change its parameters and carry on.
    (checkpoint found, not found, or could not be verified), a note that the
    ``.cell`` is regenerated from the row's structure (this dialog does not edit
    atomic positions), and a summary naming the execution target and the
-   directory that will be reused. ``Parameter changes`` compares the job's
+   directory that will be reused. When continuing a muon relaxation belonging
+   to a grouped analysis workspace, a warning above ``Parameter changes`` names
+   each affected grouped analysis and whether its sites will be unpinned from
+   the ``Muon Sites`` summary, and ``Cancel`` is the default button.
+   ``Parameter changes`` compares the job's
    ``.cell`` and ``.param`` on disk with the files ``Continue`` will write, and
    updates as you edit. Each row names the file (``.cell`` or ``.param``), the
    keyword or block, whether it is ``Added``, ``Changed`` or ``Removed``, and

@@ -523,7 +523,10 @@ summary pin taken from it is removed. The confirmation names each grouped
 analysis this clears and says when its sites are unpinned, for example
 ``The grouping of analysis 'Positive muon analysis' will be cleared and its
 sites unpinned from the Muon Sites summary.`` When no grouped analysis holds
-the relaxation, the confirmation has no such sentence.
+the relaxation, the confirmation has no such sentence. Starting a member
+relaxation again (``Start again``) or continuing it (``Continue relaxation…``)
+follows the same rule, naming any affected grouped analysis in the run-again
+confirmation or inside the ``Continue relaxation`` dialog.
 
 What MuFinder writes
 ~~~~~~~~~~~~~~~~~~~~

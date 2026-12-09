@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import logging
 import os
 from pathlib import Path
 import stat
@@ -49,11 +50,11 @@ from mufinder.domain.models import (
     Structure,
 )
 from mufinder.domain.text import plural
+from mufinder.services.analysis_workspaces import release_and_reconcile_relaxations
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_paths import folder_seed_owners, normalized_dir_key
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.project_service import CONTINUABLE_JOB_STATUSES
-from mufinder.services.stopping_sites import reconcile_after_relaxation_change
 from mufinder.workflow import StructureBridgeError, render_job
 from mufinder.workflow.types import JobSpec
 
@@ -70,6 +71,12 @@ from mufinder.app.workflow_controllers.labelled_rows import (
 )
 from mufinder.app.workflow_submission import effective_row_status
 from mufinder.app.workflow_table_utils import workflow_row_is_locked
+
+LOGGER = logging.getLogger(__name__)
+
+
+class ContinuationInputWriteError(OSError):
+    """Raised when writing overlaid continuation input files fails with an ``OSError``."""
 
 
 def _stat_regular_file(path: Path) -> os.stat_result | None:
@@ -207,6 +214,8 @@ class RelaxationController(LabelledRowController):
     configured_job_noun: str = ""
     #: Status message shown when autosave fails after :meth:`update_row_parameters`.
     parameters_autosave_failure: str = ""
+    #: Status message shown when autosave fails after :meth:`continue_job` completes.
+    continuation_autosave_failure: str = ""
     #: Key holding row CASTEP parameter dicts inside the widget's form state.
     form_parameter_key: str = "params"
     #: Whether :meth:`row_is_continuable` refuses jobs tagged with :data:`IMPORTED_JOB_TAG`.
@@ -917,6 +926,8 @@ class RelaxationController(LabelledRowController):
         key: object,
         parameter_values: Mapping[str, object],
         added_advanced: Sequence[str] | None = None,
+        *,
+        write_continuation_inputs: Callable[[Job], None] | None = None,
     ) -> Job | None:
         """Mutate the row in place, prepare its job for continuation, and re-render.
 
@@ -924,8 +935,13 @@ class RelaxationController(LabelledRowController):
         calling :meth:`update_row_parameters` so a non-continuable row or
         closed project never mutates stored parameters. Calls
         ``ProjectService.prepare_job_continuation``, then :meth:`materialize`
-        to rewrite the job directory in place, and appends the provenance
-        milestone only after materialization succeeds.
+        to rewrite the job directory in place and optional
+        ``write_continuation_inputs`` to overlay kept run inputs. If
+        materialization returns empty or ``write_continuation_inputs`` raises
+        ``OSError``, the job's prior terminal fields are restored and no
+        analysis workspace grouping, summary pin, or provenance record is
+        touched. Otherwise releases the job from any analysis workspace holding
+        it and reconciles stopping sites even if appending provenance fails.
         """
 
         if not self.row_is_continuable(key):
@@ -939,14 +955,36 @@ class RelaxationController(LabelledRowController):
             return None
         if not self.update_row_parameters(key, parameter_values, added_advanced):
             return None
-        self._context.project_service.prepare_job_continuation(job)
-        # A continued muon relaxation is no longer a relaxed source until it completes again.
-        reconcile_after_relaxation_change(document, [job])
-        if not self.materialize([key]):
+        project_service = self._context.project_service
+        prior_job_state = project_service.snapshot_job_state(job)
+        project_service.prepare_job_continuation(job)
+        try:
+            materialized = self.materialize([key], save=False)
+        except Exception:
+            project_service.restore_job_state(job, prior_job_state)
+            raise
+        if not materialized:
+            project_service.restore_job_state(job, prior_job_state)
             return None
-        self._context.project_service.record_job_continuation(
-            document, job=job, remote_directory=job.remote_directory
-        )
+        if write_continuation_inputs is not None:
+            try:
+                write_continuation_inputs(job)
+            except OSError as exc:
+                project_service.restore_job_state(job, prior_job_state)
+                raise ContinuationInputWriteError(str(exc)) from exc
+        try:
+            project_service.record_job_continuation(
+                document, job=job, remote_directory=job.remote_directory
+            )
+        except OSError:
+            LOGGER.exception("Could not record continuation of job %s", job.id)
+        finally:
+            # A continued muon relaxation leaves any analysis holding it
+            # (clearing applied groupings and summary pins) and reconciles
+            # stopping sites, even if appending provenance fails.
+            release_and_reconcile_relaxations(document, [job])
+            if self.continuation_autosave_failure:
+                self.save_materialized([job], failure_message=self.continuation_autosave_failure)
         return job
 
     # --- result contract ---
@@ -974,4 +1012,9 @@ class RelaxationController(LabelledRowController):
         self._view.set_runtime_states(self.build_states())
 
 
-__all__ = ["RelaxationController", "RelaxationDeps", "RelaxationView"]
+__all__ = [
+    "ContinuationInputWriteError",
+    "RelaxationController",
+    "RelaxationDeps",
+    "RelaxationView",
+]

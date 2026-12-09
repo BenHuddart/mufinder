@@ -1134,7 +1134,7 @@ defined by two of these modules, and a pinned count may only fall.
        every item with ``stop_on_error``, alone at its turn), deletes
        the records (``delete_job_records``), takes the muon relaxations among
        them out of the analysis workspaces holding them
-       (``analysis_workspaces.release_removed_relaxations``) and reconciles the
+       (``analysis_workspaces.release_and_reconcile_relaxations``) and reconciles the
        stopping sites once,
        and returns a ``JobCleanupOutcome`` naming each folder deleted, archived
        or kept. A link is refused and its item stays; any other folder that is not
@@ -1385,10 +1385,15 @@ defined by two of these modules, and a pinned count may only fall.
        searches are stored or forgotten (``uep_results``), when UEP cluster
        sites are added or removed, when a muon relaxation or UEP job
        completes, is continued, is reset or is removed
-       (``reconcile_after_relaxation_change`` and ``job_file_cleanup``; a
-       removed relaxation first leaves every analysis workspace holding it, its
-       grouping cleared, through
-       ``analysis_workspaces.release_removed_relaxations``), and when a
+       (``reconcile_after_relaxation_change``, ``job_execution_controller``,
+       ``relaxation``, ``job_file_cleanup`` and ``relaxation_import_removal``;
+       a removed, restarted or continued muon relaxation first leaves every
+       analysis workspace holding it, its grouping and summary pin cleared,
+       through ``analysis_workspaces.release_and_reconcile_relaxations`` /
+       ``release_removed_relaxations``, and a kept stale cluster record whose
+       representative relaxation is gone or no longer completed keeps
+       ``STALE_RELAXATION_REASON`` even after its analysis is regrouped), and
+       when a
        Magnetic Fields row changes or is deleted while stale orphan sites exist
        (``reconcile_after_magnetic_field_change``). Downstream use is read from
        the stored rows, including ``document.magnetic_field_rows`` for Magnetic
@@ -1449,12 +1454,17 @@ defined by two of these modules, and a pinned count may only fall.
        (``delete_analysis_workspace``, ``pinned_charge_states``), taking
        relaxations out of one workspace with its grouping and summary pin
        cleared (``remove_relaxations_from_workspace``, behind ``Remove from
-       analysis``) and, through that same function, taking relaxation jobs that
-       leave the project out of every workspace holding them
-       (``release_removed_relaxations``, which ``job_file_cleanup`` calls when
-       their records go) with the sentence a row removal's confirmation ends
-       with (``relaxation_removal_note``, read through
-       ``WorkflowJobController.removal_note``), the question
+       analysis``) and, through that same function, taking removed, restarted
+       or continued relaxation jobs out of every workspace holding them
+       (``release_removed_relaxations``, ``release_and_reconcile_relaxation_ids``
+       and ``release_and_reconcile_relaxations``, used by ``job_file_cleanup``,
+       ``job_execution_controller``, ``relaxation`` and
+       ``relaxation_import_removal``) with the warning
+       sentence naming each cleared grouped analysis and any unpinned summary
+       (``relaxation_removal_note``, used by
+       ``WorkflowJobController.removal_note``, ``ImportedRelaxationsController``
+       and ``JobsController`` for ``Start again`` and ``Continue relaxation…``),
+       the question
        asked before a grouping is applied to a pinned analysis
        (``apply_grouping_confirmation``), the host it
        was made for (``workspace_host``), recording an applied grouping as a
