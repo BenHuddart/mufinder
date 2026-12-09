@@ -6,6 +6,8 @@ from uuid import UUID
 
 _COMPARISON_ROUTE_PREFIX = "pristine_relaxation/comparison/"
 RELAXATION_ANALYSIS_WORKSPACE_ROUTE_PREFIX = "muon_analysis/workspace/"
+MAGNETIC_FIELDS_POLARISATION_ROUTE = "magnetic_fields:polarisation"
+LEGACY_POLARISATION_ROUTE = "polarisation"
 
 
 def relaxation_analysis_workspace_route(workspace_id: str) -> str:

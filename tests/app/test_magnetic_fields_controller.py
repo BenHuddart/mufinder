@@ -365,7 +365,7 @@ def test_batch_calculate_cancel_error_recording_and_secondary_analyses(
 def test_out_of_date_row_excluded_from_polarisation_button_handoff_and_sources(
     qapp, tmp_path: Path
 ) -> None:
-    """Editing a calculated row disables Polarisation → and excludes the stale row until recalculated."""
+    """Editing a calculated row disables Simulate polarisation… and excludes the stale row until recalculated."""
 
     from mufinder.services.magnetic_field_rows import update_row
     from mufinder.services.polarisation_simulations import field_sources

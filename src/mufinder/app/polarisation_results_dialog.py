@@ -83,6 +83,7 @@ from mufinder.services.polarisation_simulations import (
     format_relaxation_summary,
     older_fields_note,
     older_method_sources,
+    out_of_date_sources,
     polarisation_export_table,
     polarisation_simulation,
     polarisation_simulation_summaries,
@@ -517,8 +518,9 @@ class PolarisationResultsDialog(QDialog):
 
         stale = stale_sources(document, record)
         removed = removed_sources(document, record)
-        if stale or removed:
-            self._stale_banner.setText(stale_fields_note(stale, removed))
+        out_of_date = out_of_date_sources(document, record)
+        if stale or removed or out_of_date:
+            self._stale_banner.setText(stale_fields_note(stale, removed, out_of_date=out_of_date))
             self._stale_banner.setVisible(True)
         else:
             self._stale_banner.setText("")
@@ -552,6 +554,13 @@ class PolarisationResultsDialog(QDialog):
             self._recalculate_button.setEnabled(False)
             self._recalculate_button.setToolTip(
                 f"Cannot recalculate because the field results of {removed_names} were removed."
+            )
+        elif out_of_date:
+            edited_names = ", ".join(source.title.strip() or source.owner for source in out_of_date)
+            self._recalculate_button.setEnabled(False)
+            self._recalculate_button.setToolTip(
+                f"Cannot recalculate because the local-field inputs of {edited_names} were edited. "
+                "Recalculate them on Local fields first."
             )
         else:
             self._recalculate_button.setEnabled(True)

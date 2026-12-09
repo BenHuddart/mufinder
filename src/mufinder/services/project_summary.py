@@ -29,7 +29,14 @@ from mufinder.domain.charge_states import (
     muon_relaxation_calc_type,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
+from mufinder.domain.models import (
+    MAGNETIC_FIELD_ROW_OWNER_PREFIX,
+    CalculationDefinition,
+    CalculationRun,
+    Job,
+    Result,
+    Structure,
+)
 from mufinder.domain.text import plural, space_group_text
 from mufinder.domain.workflows import (
     HYPERFINE_CALC_TYPE,
@@ -235,11 +242,6 @@ WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
         WorkflowStage.MAGNETIC_FIELD,
         "Complete at least one magnetic-field calculation.",
     ),
-    WorkflowStageInfo(
-        "polarisation",
-        "Polarisation",
-        "Run at least one polarisation simulation.",
-    ),
     _stage_entry(
         WorkflowStage.QUANTUM_CORRECTIONS,
         "Complete at least one quantum phonon analysis.",
@@ -260,7 +262,6 @@ STAGE_PHASES: tuple[StagePhase, ...] = (
         (
             "hyperfine_coupling",
             "magnetic_fields",
-            "polarisation",
             "quantum_corrections",
             "energy_barriers",
         ),
@@ -428,14 +429,47 @@ def magnetic_structure_has_components(magnetic_structure: object) -> bool:
     return isinstance(moments, list) and bool(moments)
 
 
-def polarisation_complete(document: ProjectDocument) -> bool:
-    return any(_is_polarisation_simulation(result) for result in document.results.values())
-
-
 def _is_polarisation_simulation(result: Result) -> bool:
     if result.result_type != MUON_POLARISATION_RESULT_TYPE or not isinstance(result.data, Mapping):
         return False
     return str(result.data.get("owner", "")).startswith(SIMULATION_OWNER_PREFIX)
+
+
+def _simulation_matches_active_host(document: ProjectDocument, result: Result) -> bool:
+    if not _is_polarisation_simulation(result):
+        return False
+    target_host = document.project.host_structure_id
+    if target_host is None:
+        return True
+    data = result.data
+    recorded_host = uuid_or_none(data.get("host_structure_id"))
+    if recorded_host is not None:
+        return recorded_host == target_host
+    raw_sources = data.get("sources")
+    if isinstance(raw_sources, list) and raw_sources:
+        host_ids: set[UUID] = set()
+        for item in raw_sources:
+            if not isinstance(item, Mapping):
+                return True
+            owner = str(item.get("owner", ""))
+            if not owner.startswith(MAGNETIC_FIELD_ROW_OWNER_PREFIX):
+                return True
+            row_id = uuid_or_none(owner[len(MAGNETIC_FIELD_ROW_OWNER_PREFIX) :])
+            row = None if row_id is None else document.magnetic_field_rows.get(row_id)
+            if row is None or row.host_structure_id is None:
+                return True
+            host_ids.add(row.host_structure_id)
+        if len(host_ids) == 1:
+            return next(iter(host_ids)) == target_host
+    return True
+
+
+def _active_host_polarisation_simulation_count(document: ProjectDocument) -> int:
+    return sum(
+        1
+        for result in document.results.values()
+        if _simulation_matches_active_host(document, result)
+    )
 
 
 def hyperfine_coupling_complete(document: ProjectDocument) -> bool:
@@ -468,7 +502,6 @@ _STAGE_COMPLETION_CHECKS: dict[str, Callable[[ProjectDocument], bool]] = {
     "muon_analysis": relaxation_analysis_complete,
     "hyperfine_coupling": hyperfine_coupling_complete,
     "magnetic_fields": magnetic_fields_complete,
-    "polarisation": polarisation_complete,
     "quantum_corrections": quantum_corrections_complete,
     "energy_barriers": energy_barriers_complete,
 }
@@ -634,7 +667,6 @@ def stage_statuses(summary: ProjectSummary) -> dict[str, StageStatus]:
 #: The later workflows whose facts the project home joins into one line, in its order.
 OTHER_RESULT_STAGES = (
     "magnetic_fields",
-    "polarisation",
     "hyperfine_coupling",
     "quantum_corrections",
     "energy_barriers",
@@ -644,7 +676,6 @@ OTHER_RESULT_STAGES = (
 #: What each later workflow's facts say while it has nothing to show.
 _NOTHING_YET = {
     "magnetic_fields": "No field calculations yet",
-    "polarisation": "No polarisation simulations yet",
     "hyperfine_coupling": "No hyperfine calculations yet",
     "quantum_corrections": "No quantum calculations yet",
     "energy_barriers": "No barrier calculations yet",
@@ -687,9 +718,8 @@ def _last_stage(document: ProjectDocument, stages: list[StageSummary]) -> LastSt
     return LastStage(stage.key, stage.title, timestamp, stage.fact_line)
 
 
-#: Journal records whose page is not their workflow stage's: a polarisation
-#: simulation is recorded under Magnetic Fields but made on the Polarisation page.
-_RECORD_ACTION_STAGE_KEYS = {"polarisation_simulated": "polarisation"}
+#: Explicit stage-key overrides for Journal actions that map to a workflow page.
+_RECORD_ACTION_STAGE_KEYS = {"polarisation_simulated": "magnetic_fields"}
 
 
 def _latest_activity(document: ProjectDocument) -> tuple[str, datetime] | None:
@@ -800,8 +830,10 @@ def _has_partial_work(document: ProjectDocument, key: str) -> bool:
     if key == "muon_relaxations":
         return any(site.status in {"staged", "relaxed"} for site in document.sites.values())
     if key == "magnetic_fields":
-        return bool(_active_host_magnetic_structures(document)) or bool(
-            _active_host_magnetic_rows(document)
+        return (
+            bool(_active_host_magnetic_structures(document))
+            or bool(_active_host_magnetic_rows(document))
+            or _active_host_polarisation_simulation_count(document) > 0
         )
     return False
 
@@ -955,15 +987,13 @@ def _magnetic_facts(document: ProjectDocument) -> tuple[str, ...]:
         facts.append(f"{plural(completed, 'field calculation')} complete")
     elif rows:
         facts.append(plural(len(rows), "calculation row"))
+    simulations = _active_host_polarisation_simulation_count(document)
+    if simulations:
+        facts.append(plural(simulations, "polarisation simulation"))
     structures = _active_host_magnetic_structures(document)
     if structures:
         facts.append(plural(len(structures), "magnetic structure"))
     return tuple(facts) or (_NOTHING_YET["magnetic_fields"],)
-
-
-def _polarisation_facts(document: ProjectDocument) -> tuple[str, ...]:
-    count = sum(1 for result in document.results.values() if _is_polarisation_simulation(result))
-    return (plural(count, "simulation"),) if count else (_NOTHING_YET["polarisation"],)
 
 
 def _hyperfine_facts(document: ProjectDocument) -> tuple[str, ...]:
@@ -1012,7 +1042,6 @@ _FACTS: dict[str, Callable[[ProjectDocument], tuple[str, ...]]] = {
     "muon_analysis": _analysis_facts,
     "hyperfine_coupling": _hyperfine_facts,
     "magnetic_fields": _magnetic_facts,
-    "polarisation": _polarisation_facts,
     "quantum_corrections": _quantum_facts,
     "energy_barriers": _barrier_facts,
 }

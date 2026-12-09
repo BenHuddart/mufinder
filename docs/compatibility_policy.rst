@@ -17,6 +17,30 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``PolarisationWidget`` (``mufinder.app.polarisation_widget``),
+       standalone ``"polarisation"`` navigator stage, and
+       ``ui_state["polarisation_form"]``
+     - ``mufinder.app``; ``mufinder.domain.routes``
+       (``MAGNETIC_FIELDS_POLARISATION_ROUTE``, ``LEGACY_POLARISATION_ROUTE``);
+       ``mufinder.app.polarisation_controller``
+       (``register_magnetic_fields_routes``); ``mufinder.persistence.migrations``
+       (``RETIRED_UI_STATE_KEYS``); ``mufinder.services.project_summary``;
+       ``mufinder.services.journal``
+     - Retired. Polarisation simulations live on the ``Polarisation`` tab inside
+       ``MagneticFieldWidget`` (``PolarisationTabWidget`` +
+       ``PolarisationController`` + ``PolarisationConfigureDialog`` +
+       ``PolarisationResultsDialog``) rather than in a standalone navigator
+       stage. New ``polarisation_simulated`` journal entries route to
+       ``"magnetic_fields:polarisation"``; legacy ``"polarisation"`` routes open
+       Magnetic Fields on its ``Polarisation`` tab and highlight
+       ``"magnetic_fields"`` in the Project Navigator. ``"polarisation_form"``
+       is listed in ``RETIRED_UI_STATE_KEYS`` so ``drop_retired_ui_state_keys``
+       strips it on load (after the schema 10 → 11 source-owner remap) and
+       production code never writes it. Stored ``muon_polarisation`` ``Result``
+       records remain unchanged and load directly into the ``Polarisation`` tab.
+     - Keep the legacy ``"polarisation"`` route alias and
+       ``RETIRED_UI_STATE_KEYS`` stripping while older projects with legacy
+       journal entries or ``polarisation_form`` UI state may be opened.
    * - Retired numerical ``PolarisationSettings`` keys: ``time_points``,
        ``sphere_points``, ``dynamics_method``, ``subtract_baseline``,
        ``apodisation_sigma_us``, ``apodisation_lambda_us``, and
@@ -30,7 +54,7 @@ Compatibility ledger
        ``mufinder.services.polarisation_simulations``
        (``store_polarisation_simulation``, ``polarisation_simulations``,
        ``polarisation_simulation_summaries``, ``polarisation_export_table``);
-       ``muon_polarisation`` ``Result`` records and
+       ``muon_polarisation`` ``Result`` records and retired
        ``ui_state["polarisation_form"]``
      - New simulations choose ``time_points`` (via ``automatic_time_points``)
        and powder ``sphere_points`` (adaptively over
@@ -72,8 +96,8 @@ Compatibility ledger
        ``from_json_with_warnings``);
        ``mufinder.services.polarisation_simulations``;
        ``mufinder.services.journal`` (``_polarisation_simulated_entry``);
-       ``muon_polarisation`` ``Result`` records, ``polarisation_simulated``
-       provenance records and ``ui_state["polarisation_form"]``
+       ``muon_polarisation`` ``Result`` records and ``polarisation_simulated``
+       provenance records
      - ``PolarisationSettings`` describes the experiment in the laboratory
        frame with scalar ``applied_field_mT`` along lab ``+z``,
        ``polycrystalline`` defaulting to ``True``, ``crystal_along_beam_uvw``
@@ -83,7 +107,7 @@ Compatibility ledger
        ``"strong_collision"``). ``from_json_with_warnings`` accepts optional
        ``lattice_vectors`` (resolved from the simulation's source host via
        ``source_host_lattice_vectors`` in
-       ``services.polarisation_simulations`` and ``PolarisationWidget``,
+       ``services.polarisation_simulations``,
        falling back to ``None`` when sources span multiple hosts or a
        multi-host source's host cannot be identified) and optional
        ``fallback_applied_field_T`` (from ``data["result"]["applied_field_T"]``

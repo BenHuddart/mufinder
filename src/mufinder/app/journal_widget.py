@@ -31,6 +31,7 @@ from mufinder.app.export_dialogs import (
     write_export,
     report_export_saved,
 )
+from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     make_empty_state_label,
     reading_scroll_area,
@@ -403,6 +404,7 @@ class JournalWidget(QWidget):
             self._rebuild_view()
         else:
             self._refresh_open_buttons()
+        set_screen_tab_order(self)
         self._mark_built(records)
 
     def _mark_built(self, records: Sequence[ProvenanceRecord]) -> None:
@@ -519,6 +521,7 @@ class JournalWidget(QWidget):
         key = self._entry_key(card.entry)
         if expanded:
             self._expanded_entries.add(key)
+            set_screen_tab_order(self)
             self._card_to_reveal = card
             self._reveal_timer.start()
         else:

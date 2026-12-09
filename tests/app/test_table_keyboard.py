@@ -568,6 +568,34 @@ def _magnetic_fields_page():
     return page
 
 
+def _polarisation_tab_page():
+    from mufinder.app.polarisation_tab_widget import PolarisationRowDisplay, PolarisationTabWidget
+
+    page = PolarisationTabWidget()
+    page.set_state(
+        rows=[
+            PolarisationRowDisplay(
+                simulation_id=f"sim-{index}",
+                title=f"ZF powder {index}",
+                sources_text="Site 1",
+                sources_tooltip="Sources: Site 1",
+                experiment_text="ZF · polycrystal",
+                experiment_tooltip="ZF · polycrystal · 10 μs",
+                relaxation_text="Static · nuclear fields",
+                relaxation_tooltip="Static · nuclear fields · 10 μs",
+                status_text="Current",
+                status_key="completed",
+                status_tooltip="Up to date.",
+                row_tooltip=f"Simulation: ZF powder {index}",
+            )
+            for index in (1, 2)
+        ],
+        has_completed_fields=True,
+        has_host=True,
+    )
+    return page
+
+
 def _hubbard_u_dialog():
     dialog = HubbardUDialog(species_options=("Fe", "O"))
     dialog._add_blank_row()
@@ -704,13 +732,13 @@ TABLES = {
         _page("hyperfine_coupling_widget", "HyperfineCouplingWidget"),
         ("Hyperfine Jobs",),
     ),
-    "polarisation": (
-        _page("polarisation_widget", "PolarisationWidget"),
-        ("Simulations", "Field Results"),
+    "polarisation tab": (
+        _polarisation_tab_page,
+        ("Polarisation Simulations",),
     ),
     "magnetic fields": (
         _magnetic_fields_page,
-        ("Field Calculations",),
+        ("Field Calculations", "Polarisation Simulations"),
     ),
     "hubbard u": (_hubbard_u_dialog, ("",)),
     "block parameter": (_block_dialog, ("",)),

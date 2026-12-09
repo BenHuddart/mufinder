@@ -274,6 +274,8 @@ def test_help_lists_the_project_argument_before_qt_starts(monkeypatch, capsys):
     help_text = capsys.readouterr().out
     assert "project" in help_text
     assert "--page" in help_text
+    assert "polarisation" not in main_module.PAGE_ROUTES
+    assert "magnetic_fields" in main_module.PAGE_ROUTES
 
 
 def test_qt_options_are_left_for_qt_before_it_starts(monkeypatch, tmp_path):

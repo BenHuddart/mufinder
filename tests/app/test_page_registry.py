@@ -141,3 +141,26 @@ def test_register_validates_route_keys_and_lazy_factories() -> None:
 
     with pytest.raises(TypeError, match="callable"):
         PageEntry(widget=object(), lazy=True).resolve_widget()
+
+
+def test_navigator_route_alias_resolves_parent_route() -> None:
+    page = object()
+    shown: list[str] = []
+    registry = PageRegistry(fallback=object())
+    registry.register("magnetic_fields", page, on_show=lambda: shown.append("local"))
+    registry.register(
+        "magnetic_fields:polarisation",
+        page,
+        on_show=lambda: shown.append("polarisation"),
+        navigator_route="magnetic_fields",
+    )
+
+    assert registry.navigator_route_for("magnetic_fields") == "magnetic_fields"
+    assert registry.navigator_route_for("magnetic_fields:polarisation") == "magnetic_fields"
+    assert registry.navigator_route_for("unknown") == "unknown"
+    assert registry.navigator_route_for(None) is None
+    assert registry.activate("magnetic_fields:polarisation") is page
+    assert shown == ["polarisation"]
+
+    with pytest.raises(ValueError, match="Navigator route"):
+        registry.register("bad_nav", page, navigator_route="   ")

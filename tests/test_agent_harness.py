@@ -74,8 +74,8 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3085
-PINNED_MAIN_WINDOW_METHODS = 124
+PINNED_MAIN_WINDOW_LINES = 3075
+PINNED_MAIN_WINDOW_METHODS = 120
 
 
 # App modules that still build their matplotlib canvas directly instead of
@@ -3137,7 +3137,6 @@ ALLOWED_UI_STATE_KEYS: frozenset[str] = frozenset(
         "muon_generation_form",
         "muon_relaxation_form",
         "muon_sites_dialog",
-        "polarisation_form",
         "pristine_relaxation_form",
         "relaxation_analysis_view_states",
         "uep_analysis_states",

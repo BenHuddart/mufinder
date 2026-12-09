@@ -96,8 +96,16 @@ def test_empty_state_and_header_buttons(qapp) -> None:
         assert manage_sample == [([], False)]
 
         assert not find_control(widget, "Calculate all", QPushButton).isEnabled()
-        assert not find_control(widget, "Polarisation →", QPushButton).isEnabled()
+        assert not find_control(widget, "Simulate polarisation…", QPushButton).isEnabled()
         assert not find_control(widget, "Open results", QPushButton).isEnabled()
+        assert widget.active_tab_key() == "local_fields"
+        assert "simulate μSR polarisation spectra" in widget._subtitle.text()
+
+        # Tab switching API and Go to Local fields button on Polarisation empty state.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
+        widget.polarisation_tab._go_to_local_fields_button.click()
+        assert widget.active_tab_key() == "local_fields"
     finally:
         widget.close()
 
@@ -226,8 +234,11 @@ def test_selection_action_bar_calculate_button_and_polarisation_handoff(qapp) ->
         widget._polarisation_button.click()
         assert pol == [[]]
 
-        # Selecting row 2 switches Calculate button to "Calculate selected" and configures selected.
+        # Selecting row 2 switches back to Local fields, sets Calculate selected, and configures.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
         widget.select_rows_for_keys([str(r2.row_id)])
+        assert widget.active_tab_key() == "local_fields"
         assert calc_btn.text() == "Calculate selected"
         calc_btn.click()
         assert calculated[-1] == [r2.row_id]
@@ -496,5 +507,53 @@ def test_closed_combo_direct_keyboard_activation_snapshots_selection_and_restore
 
         assert seen_snapshots == [[r1.row_id, r2.row_id], [r1.row_id, r2.row_id]]
         assert assigned == [([r1.row_id, r2.row_id], struct_b[0])]
+    finally:
+        widget.close()
+
+
+def test_background_set_state_refreshes_preserve_active_tab(qapp) -> None:
+    from mufinder.app.polarisation_tab_widget import PolarisationRowDisplay
+
+    r1 = _row("Site 1", status="completed", field_text="0.1000", has_result=True)
+    sim = PolarisationRowDisplay(
+        simulation_id="s1",
+        title="ZF powder",
+        sources_text="Site 1",
+        sources_tooltip="Site 1",
+        experiment_text="ZF · polycrystal",
+        experiment_tooltip="ZF · polycrystal",
+        relaxation_text="Static",
+        relaxation_tooltip="Static",
+        status_text="Current",
+        status_key="completed",
+        status_tooltip="Up to date.",
+        row_tooltip="ZF powder",
+    )
+    widget = MagneticFieldWidget()
+    widget.show()
+    QApplication.processEvents()
+    try:
+        widget.set_state(rows=[r1], magnetic_structures=[], samples=[], has_host=True)
+        widget.polarisation_tab.set_state(rows=[sim], has_completed_fields=True, has_host=True)
+        widget.select_rows_for_keys([str(r1.row_id)])
+        widget.polarisation_tab.select_simulations(["s1"], reveal_tab=False)
+
+        # Stay on Local fields when PolarisationTabWidget.set_state() refreshes a selected row.
+        widget.show_local_fields_tab()
+        assert widget.active_tab_key() == "local_fields"
+        widget.polarisation_tab.set_state(rows=[sim], has_completed_fields=True, has_host=True)
+        assert widget.active_tab_key() == "local_fields"
+        assert widget.polarisation_tab.selected_simulation_ids() == ("s1",)
+
+        # Stay on Polarisation when MagneticFieldWidget.set_state() refreshes a selected row.
+        widget.show_polarisation_tab()
+        assert widget.active_tab_key() == "polarisation"
+        widget.set_state(rows=[r1], magnetic_structures=[], samples=[], has_host=True)
+        assert widget.active_tab_key() == "polarisation"
+        assert widget.selected_row_ids() == (r1.row_id,)
+
+        # Explicit navigation still switches back to Local fields.
+        widget.select_rows_for_keys([str(r1.row_id)])
+        assert widget.active_tab_key() == "local_fields"
     finally:
         widget.close()

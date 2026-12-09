@@ -112,7 +112,11 @@ from mufinder.app.jobs_controller import JobsController, JobsControllerDeps
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.app.magnetic_field_widget import MagneticFieldWidget
 from mufinder.app.magnetic_fields_controller import MagneticFieldsController, MagneticFieldsDeps
-from mufinder.app.polarisation_widget import PolarisationWidget
+from mufinder.app.polarisation_controller import (
+    PolarisationController,
+    PolarisationControllerDeps,
+    register_magnetic_fields_routes,
+)
 from mufinder.app.muon_generation_widget import MuonGenerationWidget
 from mufinder.app.new_project_dialog import NewProjectDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip, ProjectDefaultsSummary
@@ -303,7 +307,6 @@ class MainWindow(QMainWindow):
     _ACTIVE_MUON_RELAXATION_DEFINITION_KEY = MuonRelaxationController.active_key
     _ACTIVE_UEP_DEFINITION_KEY = UepController.active_key
     _UEP_ANALYSIS_STATES_KEY = UEP_ANALYSIS_STATES_KEY
-    _POLARISATION_FORM_KEY = "polarisation_form"
 
     def __init__(self) -> None:
         super().__init__()
@@ -696,29 +699,33 @@ class MainWindow(QMainWindow):
         self._muon_sites_summary_view.focus_site_requested.connect(workspaces.focus_pinned_site)
         self._muon_sites_summary_view.unpin_requested.connect(workspaces.unpin)
         self._magnetic_field_view = MagneticFieldWidget()
+        shared_mf_deps = dict(
+            document=lambda: self._document,
+            dialog_parent=lambda: self,
+            persist_document=self._persist_document_ui_state,
+            refresh_navigator=self._refresh_navigator,
+            refresh_journal=self._refresh_journal_view,
+            show_status=lambda message: self.statusBar().showMessage(message),
+            shutting_down=lambda: self._shutting_down,
+        )
+        self._polarisation_controller = PolarisationController(
+            PolarisationControllerDeps(
+                **shared_mf_deps,
+                show_polarisation_tab=self._magnetic_field_view.show_polarisation_tab,
+                show_local_fields_tab=self._magnetic_field_view.show_local_fields_tab,
+            ),
+            self._magnetic_field_view.polarisation_tab,
+            parent=self,
+        )
         self._magnetic_fields_controller = MagneticFieldsController(
             MagneticFieldsDeps(
-                document=lambda: self._document,
-                dialog_parent=lambda: self,
-                persist_document=self._persist_document_ui_state,
-                refresh_navigator=self._refresh_navigator,
-                refresh_journal=self._refresh_journal_view,
-                refresh_polarisation=self._refresh_polarisation_view,
-                show_status=lambda message: self.statusBar().showMessage(message),
+                **shared_mf_deps,
+                refresh_polarisation=self._polarisation_controller.refresh_view,
                 show_page=self.show_page,
-                open_polarisation_for_owners=self._open_polarisation_for_owners,
-                shutting_down=lambda: self._shutting_down,
+                open_polarisation_for_owners=self._polarisation_controller.open_new_simulation,
             ),
             self._magnetic_field_view,
             parent=self,
-        )
-        self._polarisation_view = PolarisationWidget()
-        self._polarisation_view.form_state_changed.connect(self._on_polarisation_form_state_changed)
-        self._polarisation_view.simulations_changed.connect(
-            self._on_polarisation_simulations_changed
-        )
-        self._polarisation_view.open_magnetic_fields_requested.connect(
-            lambda: self._set_active_route("magnetic_fields")
         )
         self._hyperfine_coupling_view = HyperfineCouplingWidget()
         # Hyperfine-coupling controller: one magres job per relaxed site, in the
@@ -796,7 +803,11 @@ class MainWindow(QMainWindow):
         )
         self._workflow_controllers.append(self._energy_barriers_controller)
         self._journal_view = JournalWidget()
-        self._journal_view.set_route_checker(lambda route: self._project_navigator.has_route(route))
+        self._journal_view.set_route_checker(
+            lambda route: self._project_navigator.has_route(
+                self._page_registry.navigator_route_for(route) or route
+            )
+        )
         self._journal_view.open_route_requested.connect(self.show_page)
         self._main_stack.addWidget(self._home_page)
         self._main_stack.addWidget(self._host_structure_view)
@@ -812,7 +823,6 @@ class MainWindow(QMainWindow):
         self._main_stack.addWidget(self._muon_sites_summary_view)
         self._main_stack.addWidget(self._hyperfine_coupling_view)
         self._main_stack.addWidget(self._magnetic_field_view)
-        self._main_stack.addWidget(self._polarisation_view)
         self._main_stack.addWidget(self._quantum_corrections_view)
         self._main_stack.addWidget(self._journal_view)
         self._page_registry = self._build_page_registry()
@@ -1001,6 +1011,8 @@ class MainWindow(QMainWindow):
             # before the autosave coalescing these were already on disk.
             self._flush_dashboard()
         self._shutting_down = True
+        if (polarisation := getattr(self, "_polarisation_controller", None)) is not None:
+            polarisation.shutdown()
         self._close_workflow_dialogs()
         relaxation_analysis_view = getattr(self, "_relaxation_analysis_view", None)
         if relaxation_analysis_view is not None:
@@ -1306,7 +1318,8 @@ class MainWindow(QMainWindow):
         if self._document is None:
             QMessageBox.warning(self, "No project open", f"Open a project to show '{route}'.")
             return False
-        if not self._project_navigator.has_route(route):
+        nav_route = self._page_registry.navigator_route_for(route) or route
+        if not self._project_navigator.has_route(nav_route):
             QMessageBox.warning(
                 self,
                 "Unknown page",
@@ -1443,6 +1456,9 @@ class MainWindow(QMainWindow):
         magnetic_fields = getattr(self, "_magnetic_fields_controller", None)
         if magnetic_fields is not None:
             magnetic_fields.close_results_windows()
+        polarisation = getattr(self, "_polarisation_controller", None)
+        if polarisation is not None:
+            polarisation.close_all_dialogs()
 
     def _refresh_ui_after_project_change(self) -> None:
         if self._document is None:
@@ -1478,8 +1494,8 @@ class MainWindow(QMainWindow):
                 self._refresh_host_structure_view(force=True)
             with trace.stage("magnetic fields view"):
                 self._magnetic_fields_controller.refresh_view()
-            with trace.stage("_refresh_polarisation_view"):
-                self._refresh_polarisation_view()
+            with trace.stage("polarisation view"):
+                self._polarisation_controller.refresh_view()
             with trace.stage("_refresh_muon_generation_table"):
                 self._refresh_muon_generation_table()
             with trace.stage("convergence views"):
@@ -1782,15 +1798,11 @@ class MainWindow(QMainWindow):
             self._muon_sites_summary_view,
             on_show=self._refresh_muon_sites_summary,
         )
-        registry.register(
-            WorkflowStage.MAGNETIC_FIELD,
+        register_magnetic_fields_routes(
+            registry,
             self._magnetic_field_view,
-            on_show=self._magnetic_fields_controller.refresh_view,
-        )
-        registry.register(
-            "polarisation",
-            self._polarisation_view,
-            on_show=self._polarisation_view.refresh,
+            self._magnetic_fields_controller,
+            self._polarisation_controller,
         )
         registry.register(
             WorkflowStage.HYPERFINE_COUPLING,
@@ -1850,7 +1862,9 @@ class MainWindow(QMainWindow):
     def _set_active_route(self, route: str) -> None:
         if route == PROJECT_HOME_ROUTE:
             self._show_project_home()
-        elif self._project_navigator.set_current_route(route):
+        elif self._project_navigator.set_current_route(
+            self._page_registry.navigator_route_for(route) or route
+        ):
             self._show_route(route)
 
     def _show_project_home(self) -> None:
@@ -2324,6 +2338,7 @@ class MainWindow(QMainWindow):
     def _refresh_pinned_site_consumers(self, *, include_summary: bool = False) -> None:
         self._hyperfine_coupling_controller.refresh_view()
         self._magnetic_fields_controller.refresh_view()
+        self._polarisation_controller.refresh_view()
         self._quantum_corrections_controller.refresh_view()
         self._energy_barriers_controller.refresh_view()
         if include_summary:
@@ -2909,6 +2924,7 @@ class MainWindow(QMainWindow):
             self._host_structure_view.set_structure(None)
             self._host_structure_view.set_promotable_hosts([], None)
             self._magnetic_fields_controller.refresh_view()
+            self._polarisation_controller.refresh_view()
             self._muon_generation_view.set_active_host(None)
             return
 
@@ -2918,6 +2934,7 @@ class MainWindow(QMainWindow):
         source = self._project_service.host_structure_source(self._document, host, promotable)
         self._host_structure_view.set_structure(host, source=source, force=force)
         self._magnetic_fields_controller.refresh_view()
+        self._polarisation_controller.refresh_view()
         self._muon_generation_view.set_active_host(host)
 
     def _on_active_host_change_requested(self, structure_id_str: str) -> None:
@@ -3054,32 +3071,5 @@ class MainWindow(QMainWindow):
             payload.get("propagation_vector", [0.0, 0.0, 0.0]),
         ):
             self._magnetic_fields_controller.refresh_view()
+            self._polarisation_controller.refresh_view()
             self._refresh_navigator()
-
-    def _refresh_polarisation_view(self) -> None:
-        self._polarisation_view.set_document(
-            self._document,
-            None
-            if self._document is None
-            else self._document.ui_state.get(self._POLARISATION_FORM_KEY, {}),
-        )
-
-    def _open_polarisation_for_owners(self, owners: Sequence[str]) -> None:
-        """Show the Polarisation page with ``owners`` selected."""
-
-        self._set_active_route("polarisation")
-        self._polarisation_view.select_sources(owners)
-
-    def _on_polarisation_form_state_changed(self, state: dict) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        self._document.ui_state[self._POLARISATION_FORM_KEY] = state
-
-    def _on_polarisation_simulations_changed(self) -> None:
-        if self._document is None or self._shutting_down:
-            return
-        self._refresh_navigator()
-        self._persist_document_ui_state(
-            failure_message="The polarisation simulation was kept, but autosave failed."
-        )
-        self._refresh_journal_view()

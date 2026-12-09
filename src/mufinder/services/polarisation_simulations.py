@@ -49,7 +49,7 @@ A source with no calculation version recorded counts as older.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -1055,17 +1055,38 @@ def older_fields_note(
 
 
 def stale_fields_note(
-    stale: Sequence[SimulationSource], removed: Sequence[SimulationSource]
+    stale: Sequence[SimulationSource],
+    removed: Sequence[SimulationSource],
+    *,
+    out_of_date: Sequence[SimulationSource] = (),
 ) -> str:
-    """The note for a simulation whose ``stale`` sources' fields were replaced or removed."""
+    """The note for a simulation whose sources' fields were replaced, edited, or removed."""
 
-    replaced = [source for source in stale if source not in removed]
-    changes = [
-        f"the fields of {', '.join(source.title for source in sources)} were {change}"
-        for sources, change in ((replaced, "recalculated"), (removed, "removed"))
-        if sources
+    removed_set = set(removed)
+    out_of_date_set = set(out_of_date) - removed_set
+    replaced = [
+        source for source in stale if source not in removed_set and source not in out_of_date_set
     ]
-    update = _UNTIL_FIELDS_EXIST if removed else "Recalculate it to use the current fields."
+    edited = [source for source in out_of_date if source not in removed_set]
+    changes: list[str] = []
+    if replaced:
+        changes.append(
+            f"the fields of {', '.join(source.title or source.owner for source in replaced)} were recalculated"
+        )
+    if edited:
+        changes.append(
+            f"the local-field inputs of {', '.join(source.title or source.owner for source in edited)} were edited"
+        )
+    if removed:
+        changes.append(
+            f"the fields of {', '.join(source.title or source.owner for source in removed)} were removed"
+        )
+    if removed:
+        update = _UNTIL_FIELDS_EXIST
+    elif edited:
+        update = "Recalculate those local-field rows on Local fields before recalculating this simulation."
+    else:
+        update = "Recalculate it to use the current fields."
     return f"Stale: {' and '.join(changes)} since this simulation ran. {update}"
 
 
@@ -1158,6 +1179,35 @@ def removed_sources(
         for source in record.sources
         if magnetic_field_result(document, source.owner, MAGNETIC_FIELD_RESULT_TYPE) is None
     ]
+
+
+def out_of_date_sources(
+    document: ProjectDocument,
+    record: PolarisationSimulationRecord | SimulationSummary,
+    *,
+    ready_owners: Collection[str] | None = None,
+) -> list[SimulationSource]:
+    """Return sources that still hold an older field record but whose local-field row is not ready.
+
+    A durable ``MagneticFieldRow`` whose inputs were edited (or whose
+    recalculation failed or needs configuration) retains its older stored field
+    record until recalculated, yet :func:`prepare_polarisation_simulation`
+    refuses it until its local fields are recalculated.
+    """
+
+    available = (
+        {canonical_magnetic_field_owner(document, src.owner) for src in field_sources(document)}
+        if ready_owners is None
+        else set(ready_owners)
+    )
+    out_of_date: list[SimulationSource] = []
+    for source in record.sources:
+        if magnetic_field_result(document, source.owner, MAGNETIC_FIELD_RESULT_TYPE) is None:
+            continue
+        resolved_owner = canonical_magnetic_field_owner(document, source.owner)
+        if resolved_owner not in available:
+            out_of_date.append(source)
+    return out_of_date
 
 
 def simulation_source_job_ids(

@@ -116,9 +116,12 @@ and ``p(|B|)`` plot.
          with its assigned helical magnetic structure and inline distribution
          summary.
 
-   The 4a site row of the MnSi helix on ``Magnetic Fields``. Opening the row's
-   results window shows site I (mean 0.0879 T) and sites II–IV (mean 0.1541 T),
-   along with the term-by-term RMS breakdown and convergence checks.
+   The 4a site row of the MnSi helix on the ``Local fields`` tab of ``Magnetic
+   Fields``. Opening the row's results window shows site I (mean 0.0879 T) and
+   sites II–IV (mean 0.1541 T), along with the term-by-term RMS breakdown and
+   convergence checks. Clicking ``Simulate polarisation…`` simulates the
+   zero-field powder :math:`P(t)` and Fourier spectrum on the ``Polarisation``
+   tab (shown in :doc:`/user_guide/polarisation`).
 
 Site I, on the axis, sees a circle: its field has the same magnitude at every
 phase, 87.9 mT, an isolated line. Sites II to IV see an ellipse, so their

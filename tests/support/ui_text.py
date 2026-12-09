@@ -31,6 +31,7 @@ UI_CONTROL_PHRASES = (
     "Change on Muon Sites",
     "Open in Analysis",
     "Go to Analysis",
+    "Go to Local fields",
     "Open Journal",
 )
 

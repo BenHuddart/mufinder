@@ -79,6 +79,7 @@ RETIRED_UI_STATE_KEYS = frozenset(
         "_integrity_warnings",
         "magnetic_field_form",
         "magnetic_field_workspaces",
+        "polarisation_form",
         "show_every_relaxed_site_magnetic_fields",
     }
 )
@@ -93,6 +94,9 @@ and its findings are never saved. ``magnetic_field_form``,
 held the pre-schema-11 Magnetic Fields form, child workspaces, and site-picker
 scope before Magnetic Fields moved to durable ``SavedMagneticStructure``,
 ``SavedSample``, and ``MagneticFieldRow`` entities and the Site catalogue.
+``polarisation_form`` held the retired standalone Polarisation page's draft form
+state before Polarisation integrated as a tab inside Magnetic Fields backed by
+modal configuration dialogs and durable ``muon_polarisation`` result records.
 :func:`drop_retired_ui_state_keys` removes them when a project loads, whatever
 its schema version (after Schema 10 → 11 post-load finalization finishes
 reading legacy forms).

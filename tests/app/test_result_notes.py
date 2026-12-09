@@ -36,10 +36,11 @@ def test_the_older_method_note_starts_hidden_and_says_how_to_update(qapp) -> Non
     parent.close()
 
 
-def test_the_polarisation_page_does_not_load_the_magnetic_fields_page() -> None:
+def test_polarisation_dialogs_do_not_load_the_magnetic_fields_page() -> None:
     code = (
         "import sys\n"
-        "import mufinder.app.polarisation_widget\n"
+        "import mufinder.app.polarisation_configure_dialog\n"
+        "import mufinder.app.polarisation_results_dialog\n"
         "assert 'mufinder.app.magnetic_field_widget' not in sys.modules, 'loaded'\n"
     )
 

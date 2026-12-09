@@ -12,7 +12,7 @@ Owns all Magnetic Fields orchestration off ``MainWindow``:
   lifecycle (reuse, refresh on changes, auto-close on row removal, host switch,
   or project close).
 - Secondary single-site dialogs (``Dipolar tensor…`` and ``Nuclear widths…``).
-- ``Polarisation →`` hand-off.
+- ``Simulate polarisation…`` hand-off to :class:`~mufinder.app.polarisation_controller.PolarisationController`.
 """
 
 from __future__ import annotations
@@ -1228,10 +1228,10 @@ class MagneticFieldsController(QObject):
         box.exec()
 
     def open_polarisation(self, row_ids: object = ()) -> None:
-        """Open Polarisation with selected completed rows (or all completed rows if none selected)."""
+        """Open a new polarisation simulation pre-filled with selected (or all) completed rows."""
 
         run_guarded_action(
-            "opening Polarisation",
+            "simulating polarisation",
             self._open_polarisation_impl,
             row_ids,
             parent=self._deps.dialog_parent,
@@ -1263,9 +1263,9 @@ class MagneticFieldsController(QObject):
                 for row in pool
             )
             self._deps.show_status(
-                "Recalculate out-of-date magnetic-field calculations before opening Polarisation."
+                "Recalculate out-of-date magnetic-field calculations before simulating polarisation."
                 if has_stale
-                else "Complete at least one magnetic-field calculation before opening Polarisation."
+                else "Complete at least one magnetic-field calculation before simulating polarisation."
             )
             return
         self._deps.open_polarisation_for_owners(completed_owners)

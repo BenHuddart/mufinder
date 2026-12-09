@@ -80,9 +80,10 @@ The sections read from top to bottom:
      - The active host's cell with the pinned sites, or, with nothing pinned,
        the most refined positions found so far (see `Survey of the cell`_).
    * - Other results
-     - One line joining the facts of Magnetic Fields, Polarisation, Hyperfine
-       Coupling, Quantum Corrections and Energy Barriers, leaving out each one
-       that has not started. Hidden while none has.
+     - One line joining the facts of Magnetic Fields (including active-host
+       polarisation simulations), Hyperfine Coupling, Quantum Corrections and
+       Energy Barriers, leaving out each one that has not started. Hidden while
+       none has.
    * - Recent activity
      - The five newest Journal entries, newest first, each with its day and
        title. Hidden while the Journal is empty.

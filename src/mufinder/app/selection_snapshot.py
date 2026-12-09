@@ -578,22 +578,28 @@ def _select_table_rows(table: QTableWidget, rows: Sequence[int]) -> None:
     )
 
 
-def select_and_reveal_table_rows(table: QTableWidget, rows: Sequence[int]) -> bool:
+def select_and_reveal_table_rows(
+    table: QTableWidget, rows: Sequence[int], *, reveal_tab: bool = True
+) -> bool:
     """Select *rows* of *table* and bring the first into view; False when there are none.
 
-    A table on a hidden tab (a charge-state tab, say) has that tab shown first.
+    When *reveal_tab* is True (the default), a table on a hidden tab (a
+    charge-state tab, say) has that tab shown first. Pass ``reveal_tab=False``
+    when restoring selection during a background state refresh so a hidden tab
+    does not pull focus away from the active tab.
     """
     if not rows:
         return False
-    ancestor = table.parentWidget()
-    while ancestor is not None:
-        if isinstance(ancestor, QTabWidget):
-            for index in range(ancestor.count()):
-                page = ancestor.widget(index)
-                if page is table or page.isAncestorOf(table):
-                    ancestor.setCurrentIndex(index)
-                    break
-        ancestor = ancestor.parentWidget()
+    if reveal_tab:
+        ancestor = table.parentWidget()
+        while ancestor is not None:
+            if isinstance(ancestor, QTabWidget):
+                for index in range(ancestor.count()):
+                    page = ancestor.widget(index)
+                    if page is table or page.isAncestorOf(table):
+                        ancestor.setCurrentIndex(index)
+                        break
+            ancestor = ancestor.parentWidget()
     first = table.model().index(min(rows), 0)
     table.setCurrentIndex(first)
     _select_table_rows(table, rows)

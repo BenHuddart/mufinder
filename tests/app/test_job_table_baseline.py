@@ -93,6 +93,9 @@ NOT_JOB_TABLES: dict[str, str] = {
     "magnetic_fields:Field Calculations": (
         "Local in-app magnetic-field calculations, not CASTEP jobs tracked on the Job Dashboard."
     ),
+    "magnetic_fields:Polarisation Simulations": (
+        "Local in-app polarisation simulations, not CASTEP jobs tracked on the Job Dashboard."
+    ),
 }
 
 

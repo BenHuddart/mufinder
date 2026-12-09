@@ -78,7 +78,7 @@ Application shell
   ``Cutoff Energy`` and ``K-Point Grid``, ``Pristine Relaxation``), ``Find
   sites`` (``UEP``, ``Muon Sites`` with ``Generation``, ``Relaxations`` and
   ``Analysis``) and ``Interpret`` (``Hyperfine Coupling``, ``Magnetic Fields``,
-  ``Polarisation``, ``Quantum Corrections``, ``Energy Barriers``). Saved
+  ``Quantum Corrections``, ``Energy Barriers``). Saved
   comparison tables and analysis workspaces are listed one step in under their
   stage. Each stage shows a seal: a dotted ring
   when not started, a half-filled seal when under way and a gold seal with a
@@ -343,12 +343,15 @@ row's ``Configure…`` dialog). See
 Magnetic Fields
 ~~~~~~~~~~~~~~~
 
-The ``Magnetic Fields`` workflow presents a unified ``Field Calculations``
-table pairing candidate muon sites with saved magnetic structures (managed in
-``Magnetic structures…``) and optional demagnetizing samples (managed in
-``Samples…``). Magnetic structures use the propagation-vector formalism,
-including host-spin conversion and skyrmion or custom Fourier textures that
-report their topological charge per magnetic cell and moment-magnitude map.
+The ``Magnetic Fields`` workflow hosts two tabs under a shared header with
+``Magnetic structures…`` and ``Samples…``: ``Local fields`` (a unified
+``Field Calculations`` table pairing candidate muon sites with saved magnetic
+structures and optional demagnetizing samples) and ``Polarisation`` (a
+``Polarisation Simulations`` table simulating :math:`P(t)` and Fourier spectra
+from completed local field rows). Magnetic structures use the propagation-vector
+formalism, including host-spin conversion and skyrmion or custom Fourier
+textures that report their topological charge per magnetic cell and
+moment-magnitude map.
 Components can be edited, duplicated and disabled without deleting them, with a
 shared propagation-vector basis and guided helix/conical/cycloid/SDW presets.
 Each calculation row computes:
@@ -384,17 +387,18 @@ width, :doc:`/user_guide/examples/fe` the field of a ferromagnet at two
 interstitial sites, and :doc:`/user_guide/examples/mnsi` the field distribution
 of an incommensurate helix.
 
-Polarisation
-~~~~~~~~~~~~
+Polarisation (tab in Magnetic Fields)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-The ``Polarisation`` page simulates the muon polarisation :math:`P(t)` and its
-spectrum from completed Magnetic Fields rows, weighted and combined: in zero,
-longitudinal or transverse field,
-for a single crystal in a chosen orientation or a polycrystal, with
-phenomenological or nuclear-dipolar damping and optional strong-collision
-dynamics. Every simulation is kept in the project, is marked stale when its
-fields are recalculated, and can be exported. See
-:doc:`/user_guide/polarisation`.
+The ``Polarisation`` tab inside ``Magnetic Fields`` simulates the muon
+polarisation :math:`P(t)` and its Fourier spectrum from completed ``Local
+fields`` rows, weighted and combined via a three-stage configuration dialog: in
+zero, longitudinal or transverse field, for a single crystal in a chosen
+orientation or a polycrystal, with static nuclear dipolar fields and
+phenomenological or strong-collision dynamics. Every simulation is kept in the
+project, opens in a non-modal results window for side-by-side comparison, is
+marked stale when its fields are recalculated or removed, and can be exported.
+See :doc:`/user_guide/polarisation`.
 
 Quantum Corrections
 ~~~~~~~~~~~~~~~~~~~
