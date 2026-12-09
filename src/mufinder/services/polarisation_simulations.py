@@ -92,6 +92,7 @@ from mufinder.science.polarisation_simulation import (
     PolarisationSettings,
     PolarisationSimulation,
     StoredAppliedFieldSummary,
+    grain_field_isotropy_warning,
     resolve_applied_field_T,
     simulate_polarisation,
     summarize_stored_applied_magnitudes_T,
@@ -497,6 +498,71 @@ def _entry_multiplicity(entry: FieldResult) -> int:
     return max(1, int(raw))
 
 
+def flatten_weighted_field_results(
+    weighted_entries: Sequence[tuple[float, Sequence[FieldResult]]],
+) -> tuple[list[FieldResult], list[float]]:
+    """Expand per-source ``(weight, field_results)`` pairs into flat results and entry weights.
+
+    Each source's weight is split among its entries in proportion to their
+    ``multiplicity``, matching :func:`run_prepared_polarisation_simulation`.
+    Raises :class:`PolarisationError` if any weight is negative or non-finite,
+    or if no positive weight remains.
+    """
+
+    raw_results: list[FieldResult] = []
+    raw_weights: list[float] = []
+    for source_weight, entries in weighted_entries:
+        weight = float(source_weight)
+        if not math.isfinite(weight) or weight < 0.0:
+            raise PolarisationError("source weights must be >= 0")
+        total_mult = sum(_entry_multiplicity(entry) for entry in entries)
+        if total_mult <= 0:
+            continue
+        for entry in entries:
+            mult = _entry_multiplicity(entry)
+            raw_results.append(entry)
+            raw_weights.append(weight * float(mult) / float(total_mult))
+    if sum(raw_weights) <= 0.0:
+        raise PolarisationError("at least one source needs a positive weight")
+    return raw_results, raw_weights
+
+
+def sources_grain_isotropy_warning(
+    weighted_entries: Sequence[tuple[float, Sequence[FieldResult]]],
+    *,
+    include_nuclear_fields: bool = False,
+    host: Structure | None = None,
+) -> str | None:
+    """Return the strong-collision grain-field isotropy warning for weighted sources, or ``None``.
+
+    Expands grouped field results and (when ``include_nuclear_fields`` is true
+    and ``host`` is supplied) includes cached nuclear dipolar covariance tensors
+    using the same weighting and expansion path as
+    :func:`run_prepared_polarisation_simulation`.
+    """
+
+    raw_results, raw_weights = flatten_weighted_field_results(weighted_entries)
+    internal_results = [strip_applied_field(entry) for entry in raw_results]
+    expanded, weights, _ = expand_grouped_field_results(
+        internal_results,
+        site_weights=raw_weights,
+        polycrystalline=False,
+        expand_for_nuclear_widths=bool(include_nuclear_fields),
+    )
+    tensors = None
+    if include_nuclear_fields and host is not None and host.species and host.lattice_vectors:
+        tensors = cached_nuclear_width_tensors(
+            host,
+            [result.muon_position for result in expanded],
+            site_labels=[result.site_label for result in expanded],
+        )
+    return grain_field_isotropy_warning(
+        expanded,
+        site_weights=weights,
+        nuclear_width_tensors=tensors,
+    )
+
+
 def run_prepared_polarisation_simulation(
     request: PolarisationSimulationRequest,
     *,
@@ -508,18 +574,12 @@ def run_prepared_polarisation_simulation(
     settings = request.settings
     host = request.host
     site_sources = request.site_sources
-    raw_results: list[FieldResult] = []
-    raw_weights: list[float] = []
-    for source, entries in zip(request.sources, request.field_results, strict=True):
-        total_mult = sum(_entry_multiplicity(entry) for entry in entries)
-        if total_mult <= 0:
-            continue
-        for entry in entries:
-            mult = _entry_multiplicity(entry)
-            raw_results.append(entry)
-            raw_weights.append(float(source.weight) * float(mult) / float(total_mult))
-    if sum(raw_weights) <= 0.0:
-        raise PolarisationError("at least one source needs a positive weight")
+    raw_results, raw_weights = flatten_weighted_field_results(
+        [
+            (float(source.weight), entries)
+            for source, entries in zip(request.sources, request.field_results, strict=True)
+        ]
+    )
     resolved_applied_T = resolve_applied_field_T(settings, raw_results)
     internal_results = [strip_applied_field(entry) for entry in raw_results]
     applied_vector = (0.0, 0.0, resolved_applied_T) if resolved_applied_T > 0.0 else None

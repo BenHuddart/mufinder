@@ -4,13 +4,18 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QDoubleSpinBox, QPushButton
 
+import mufinder.app.polarisation_configure_dialog as dlg_mod
+from mufinder.app import workflow_table_utils
 from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
 from mufinder.domain.models import Structure, magnetic_field_row_owner
 from mufinder.science.magnetic_fields import MagneticFieldGroupMember, MagneticFieldResult
-from mufinder.science.magnetic_structure import MagneticStructureModel
-from mufinder.science.nuclear_relaxation import nuclear_sigma_summary
+from mufinder.science.nuclear_relaxation import (
+    clear_nuclear_width_tensors_cache,
+    nuclear_sigma_summary,
+)
 from mufinder.science.polarisation_simulation import (
     GRAIN_ISOTROPY_WARNING,
     PolarisationSettings,
@@ -23,8 +28,6 @@ from mufinder.services.magnetic_field_results import (
     UNRELAXED_RESULTS_NOTE,
     magnetic_field_result,
 )
-from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
-from mufinder.services.magnetic_structures import create_magnetic_structure
 from mufinder.services.polarisation_simulations import (
     FieldSource,
     SimulationSource,
@@ -33,46 +36,27 @@ from mufinder.services.polarisation_simulations import (
     format_experiment_summary,
     format_relaxation_summary,
 )
-from mufinder.services.project_service import ProjectService
-from tests.support.field_results import ZERO, field_result
+from tests.support.field_results import ZERO, feo_field_sources_project, field_result
 from tests.support.keyboard import screen_order_faults, tab_walk
 from tests.support.magnetic_field_sites import feo_host_structure
-from tests.support.magnetic_fields import set_direction_inputs_text, z_moment_component
+from tests.support.magnetic_fields import set_direction_inputs_text
 from tests.support.qt import open_and_take_focus
 
 
-def _two_source_project(tmp_path):
-    """Build a project with an FeO host and two completed field calculation rows."""
+@pytest.fixture(autouse=True)
+def _isolate_nuclear_cache():
+    """Keep process-wide nuclear tensor cache isolated before and after each test."""
 
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "pol_cfg.mufinder", "PolarisationCfg")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    mag_struct = create_magnetic_structure(
-        doc,
-        name="FM z",
-        model=MagneticStructureModel(components=(z_moment_component("c1", "FM z", 0),)),
-    )
-    row_a = add_manual_row(
-        doc, (0.25, 0.25, 0.25), label="Site A", magnetic_structure_id=mag_struct.id
-    )
-    row_b = add_manual_row(
-        doc, (0.25, 0.5, 0.25), label="Site B", magnetic_structure_id=mag_struct.id
-    )
-    store_row_field_result(
-        doc,
-        row_a.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.12), label="site A", position=(0.25, 0.25, 0.25))],
-    )
-    store_row_field_result(
-        doc,
-        row_b.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.08), label="site B", position=(0.25, 0.5, 0.25))],
-    )
-    return doc, host, row_a, row_b
+    clear_nuclear_width_tensors_cache()
+    try:
+        yield
+    finally:
+        clear_nuclear_width_tensors_cache()
+
+
+def _close_silently(dialog: PolarisationConfigureDialog) -> None:
+    dialog._discard_confirmed = True
+    dialog.close()
 
 
 def _make_source(
@@ -154,7 +138,7 @@ def _isotropic_cubic_result(
 
 
 def test_create_and_edit_modes_titles_buttons_and_submit_modes(qapp, tmp_path) -> None:
-    doc, _host, _row_a, _row_b = _two_source_project(tmp_path)
+    doc, _host, _rows = feo_field_sources_project(tmp_path)
 
     create_dlg = PolarisationConfigureDialog(doc)
     try:
@@ -176,9 +160,9 @@ def test_create_and_edit_modes_titles_buttons_and_submit_modes(qapp, tmp_path) -
         assert create_dlg.result() == PolarisationConfigureDialog.DialogCode.Accepted
         assert create_dlg.submit_mode() == "create"
     finally:
-        create_dlg.close()
+        _close_silently(create_dlg)
 
-    # Edit mode: Update simulation (default) vs Save as new
+    # Edit mode: Update simulation (default) vs Save as new, plus direct accept() reset.
     sources = field_sources(doc)
     edit_dlg = PolarisationConfigureDialog(
         doc,
@@ -205,20 +189,27 @@ def test_create_and_edit_modes_titles_buttons_and_submit_modes(qapp, tmp_path) -
         edit_dlg._save_as_new_button.click()
         assert edit_dlg.result() == PolarisationConfigureDialog.DialogCode.Accepted
         assert edit_dlg.submit_mode() == "save_as_new"
-    finally:
-        edit_dlg.close()
 
-    edit_update_dlg = PolarisationConfigureDialog(doc, title="Run 2", edit_mode=True)
-    try:
-        edit_update_dlg._primary_button.click()
-        assert edit_update_dlg.result() == PolarisationConfigureDialog.DialogCode.Accepted
-        assert edit_update_dlg.submit_mode() == "update"
+        # Direct accept() resets submit_mode() to "update" rather than keeping stale "save_as_new".
+        edit_dlg.accept()
+        assert edit_dlg.submit_mode() == "update"
     finally:
-        edit_update_dlg.close()
+        _close_silently(edit_dlg)
+
+    # Edit mode preserves labels longer than 80 characters without truncation.
+    long_title = "Very long polarisation simulation label " + "x" * 90
+    assert len(long_title) > 80
+    long_dlg = PolarisationConfigureDialog(doc, title=long_title, edit_mode=True)
+    try:
+        assert long_dlg._label_edit.text() == long_title
+        assert long_dlg.title() == long_title
+        assert long_dlg.windowTitle() == f"Configure polarisation simulation — {long_title}"
+    finally:
+        _close_silently(long_dlg)
 
 
 def test_stage_navigation_tabs_back_next_and_persistent_summary(qapp, tmp_path) -> None:
-    doc, _host, _row_a, _row_b = _two_source_project(tmp_path)
+    doc, _host, _rows = feo_field_sources_project(tmp_path)
     dlg = PolarisationConfigureDialog(doc)
     dlg.show()
     qapp.processEvents()
@@ -259,11 +250,11 @@ def test_stage_navigation_tabs_back_next_and_persistent_summary(qapp, tmp_path) 
         assert format_relaxation_summary(settings) in summary
         assert "10 μs" in summary
     finally:
-        dlg.close()
+        _close_silently(dlg)
 
 
 def test_stage1_columns_live_percentage_shares_warnings_and_validation(qapp, tmp_path) -> None:
-    doc, _host, row_a, row_b = _two_source_project(tmp_path)
+    doc, _host, (row_a, _row_b) = feo_field_sources_project(tmp_path)
     # Mark row_a's stored field record as an older calculation method and unrelaxed UEP site.
     rec_a = magnetic_field_result(
         doc, magnetic_field_row_owner(row_a.id), MAGNETIC_FIELD_RESULT_TYPE
@@ -304,8 +295,8 @@ def test_stage1_columns_live_percentage_shares_warnings_and_validation(qapp, tmp
         _set_row_checked(dlg, 1, True)
         _set_row_weight(dlg, 0, 1.0)
         _set_row_weight(dlg, 1, 3.0)
-        assert (
-            dlg._share_label.text() == "2 field calculations selected: Site A (25%), Site B (75%)."
+        assert dlg._share_label.text() == (
+            "2 field calculations selected: Site A (25%), Site B (75%)."
         )
 
         # Untick Site A -> unrelaxed and older-method notes hide cleanly.
@@ -328,7 +319,31 @@ def test_stage1_columns_live_percentage_shares_warnings_and_validation(qapp, tmp
         assert "at least one field calculation" in dlg._summary_label.text().lower()
         assert dlg._share_label.text() == "No field calculations selected."
     finally:
-        dlg.close()
+        _close_silently(dlg)
+
+
+def test_stage1_bounded_shares_keeps_table_spacious_with_fifty_sources_at_min_size(qapp) -> None:
+    sources = [_make_source(f"row:{idx}", f"Site {idx}") for idx in range(1, 51)]
+    dlg = PolarisationConfigureDialog(
+        sources=sources,
+        selected_source_ids=[source.owner for source in sources],
+    )
+    dlg.resize(640, 480)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        inline = dlg._share_label.text()
+        tooltip = dlg._share_label.toolTip()
+        assert "50 field calculations selected:" in inline
+        assert "+ 47 more" in inline
+        assert "Site 1 (2%)" in inline
+        assert "Site 50 (2%)" not in inline
+        assert "Site 50 (2%)" in tooltip
+        # Table keeps comfortable height instead of being crushed by a 50-item wrap.
+        assert dlg._sources_table.height() >= 200
+        assert dlg._share_label.height() <= 60
+    finally:
+        _close_silently(dlg)
 
 
 def test_stage1_missing_edit_source_and_legacy_applied_field_notes(qapp) -> None:
@@ -362,7 +377,7 @@ def test_stage1_missing_edit_source_and_legacy_applied_field_notes(qapp) -> None
         assert dlg._legacy_applied_note.isVisible()
         assert "differing legacy applied fields" in dlg._legacy_applied_note.text().lower()
     finally:
-        dlg.close()
+        _close_silently(dlg)
 
 
 def test_stage2_geometry_applied_field_precision_and_single_crystal_validation(qapp) -> None:
@@ -388,7 +403,7 @@ def test_stage2_geometry_applied_field_precision_and_single_crystal_validation(q
         assert not dlg._along_spin.isVisible()
         assert "Zero field" in dlg._lab_frame_hint.text()
 
-        # Switching ZF -> LF defaults applied field from 0 to 100 mT.
+        # Switching ZF -> LF defaults applied field from 0 to 100 mT on non-legacy sources.
         dlg._lf_radio.setChecked(True)
         qapp.processEvents()
         assert dlg._applied_field_row.isVisible()
@@ -469,7 +484,48 @@ def test_stage2_geometry_applied_field_precision_and_single_crystal_validation(q
         assert resolved.crystal_along_beam_uvw == (1.0, 1.0, 0.0)
         assert resolved.crystal_along_spin_uvw == (0.0, 0.0, 1.0)
     finally:
-        dlg.close()
+        _close_silently(dlg)
+
+
+def test_stage2_preserves_legacy_zero_applied_field_adoption_across_zf_switches(qapp) -> None:
+    src_legacy = _make_source(
+        "row:legacy", "Site Legacy", applied_T=(0.0, 0.0, 0.04), applied_magnitudes_T=(0.04,)
+    )
+    # Edit mode opened in LF with 0 mT adopting legacy 40 mT -> ZF -> TF must NOT become 100 mT.
+    edit_dlg = PolarisationConfigureDialog(
+        sources=[src_legacy],
+        settings=PolarisationSettings(geometry="longitudinal", applied_field_mT=0.0),
+        edit_mode=True,
+        title="Legacy LF",
+    )
+    edit_dlg.show()
+    edit_dlg.set_current_stage(1)
+    qapp.processEvents()
+    try:
+        assert edit_dlg._applied_field_edit.text() == "0"
+        edit_dlg._zf_radio.setChecked(True)
+        qapp.processEvents()
+        edit_dlg._tf_radio.setChecked(True)
+        qapp.processEvents()
+        assert edit_dlg._applied_field_edit.text() == "0"
+        assert edit_dlg._primary_button.isEnabled()
+        assert edit_dlg.settings().applied_field_mT == pytest.approx(0.0)
+    finally:
+        _close_silently(edit_dlg)
+
+    # Create mode starting in ZF with a uniform legacy source -> LF keeps 0 mT to adopt legacy.
+    create_dlg = PolarisationConfigureDialog(sources=[src_legacy])
+    create_dlg.show()
+    create_dlg.set_current_stage(1)
+    qapp.processEvents()
+    try:
+        create_dlg._lf_radio.setChecked(True)
+        qapp.processEvents()
+        assert create_dlg._applied_field_edit.text() == "0"
+        assert create_dlg._primary_button.isEnabled()
+        assert create_dlg.settings().applied_field_mT == pytest.approx(0.0)
+    finally:
+        _close_silently(create_dlg)
 
 
 def test_stage2_sub_microtesla_initial_settings_round_trip(qapp) -> None:
@@ -485,7 +541,61 @@ def test_stage2_sub_microtesla_initial_settings_round_trip(qapp) -> None:
             assert dlg.settings().applied_field_mT == pytest.approx(field_mT)
             assert dlg._primary_button.isEnabled()
         finally:
-            dlg.close()
+            _close_silently(dlg)
+
+
+def test_stage2_shows_immediate_notice_on_automatic_dynamics_switch(qapp) -> None:
+    src = _make_source("row:1", "FeO site")
+    dlg = PolarisationConfigureDialog(
+        sources=[src],
+        host=feo_host_structure(),
+        settings=PolarisationSettings(
+            geometry="zero_field",
+            polycrystalline=True,
+            dynamics_model="strong_collision",
+            collision_rate_per_us=2.0,
+        ),
+        edit_mode=True,
+        title="Dynamic ZF",
+    )
+    dlg.show()
+    dlg.set_current_stage(1)
+    qapp.processEvents()
+    try:
+        assert not dlg._stage2_dynamics_notice.isVisible()
+
+        # Switching to TF on Stage 2 switches Strong collision -> None (static) with visible notice.
+        dlg._tf_radio.setChecked(True)
+        qapp.processEvents()
+        assert dlg.settings().dynamics_model == "none"
+        assert dlg._stage2_dynamics_notice.isVisible()
+        assert "None (static)" in dlg._stage2_dynamics_notice.text()
+        assert "Static" in dlg._summary_label.text()
+
+        # Visiting Stage 3 clears the Stage 2 banner while Stage 3 shows its own note.
+        dlg.set_current_stage(2)
+        qapp.processEvents()
+        assert not dlg._stage2_dynamics_notice.isVisible()
+        assert dlg._strong_unavailable_note.isVisible()
+
+        # Returning to ZF polycrystal and picking Strong collision again, then switching to
+        # Single crystal on Stage 2 raises the notice again and clears when returning to Polycrystal.
+        dlg._zf_radio.setChecked(True)
+        dlg._dynamics_strong_radio.setChecked(True)
+        dlg.set_current_stage(1)
+        qapp.processEvents()
+        assert not dlg._stage2_dynamics_notice.isVisible()
+
+        dlg._single_crystal_radio.setChecked(True)
+        qapp.processEvents()
+        assert dlg._stage2_dynamics_notice.isVisible()
+        assert dlg.settings().dynamics_model == "none"
+
+        dlg._polycrystal_radio.setChecked(True)
+        qapp.processEvents()
+        assert not dlg._stage2_dynamics_notice.isVisible()
+    finally:
+        _close_silently(dlg)
 
 
 def test_stage3_nuclear_sigma_dynamics_auto_switch_and_label_placeholder(qapp) -> None:
@@ -583,7 +693,54 @@ def test_stage3_nuclear_sigma_dynamics_auto_switch_and_label_placeholder(qapp) -
         assert dlg.title() == "Custom FeO study"
         assert dlg.raw_title() == "Custom FeO study"
     finally:
-        dlg.close()
+        _close_silently(dlg)
+
+
+def test_nuclear_preview_is_lazy_until_stage3_with_nuclear_checked_and_uses_cache(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    doc, _host, _rows = feo_field_sources_project(tmp_path)
+    calls: list[tuple[tuple[float, float, float], ...]] = []
+    real_summary = dlg_mod.nuclear_sigma_summary
+
+    def _counting_summary(host_arg, positions, **kwargs):
+        calls.append(tuple(tuple(float(v) for v in p) for p in positions))
+        return real_summary(host_arg, positions, **kwargs)
+
+    monkeypatch.setattr(dlg_mod, "nuclear_sigma_summary", _counting_summary)
+
+    dlg = PolarisationConfigureDialog(doc)
+    dlg.show()
+    qapp.processEvents()
+    try:
+        # Constructing on Stage 1 and ticking/unticking sources runs 0 nuclear lattice sums.
+        assert calls == []
+        _set_row_checked(dlg, 1, True)
+        _set_row_weight(dlg, 1, 2.0)
+        dlg.set_current_stage(1)
+        dlg._lf_radio.setChecked(True)
+        qapp.processEvents()
+        assert calls == []
+
+        # Opening Stage 3 with nuclear fields unchecked runs 0 lattice sums.
+        dlg._include_nuclear_check.setChecked(False)
+        dlg.set_current_stage(2)
+        qapp.processEvents()
+        assert calls == []
+        assert "excluded" in dlg._nuclear_sigma_label.text().lower()
+
+        # Re-checking nuclear fields on Stage 3 computes once per ticked source (2 sources).
+        dlg._include_nuclear_check.setChecked(True)
+        qapp.processEvents()
+        assert len(calls) == 2
+
+        # Subsequent edits on Stage 3 hit the dialog cache (0 additional calls).
+        dlg._end_time_spin.setValue(5.0)
+        dlg._label_edit.setText("Cached run")
+        qapp.processEvents()
+        assert len(calls) == 2
+    finally:
+        _close_silently(dlg)
 
 
 def test_stage3_isotropy_warning_respects_electronic_and_nuclear_covariance(qapp) -> None:
@@ -632,10 +789,45 @@ def test_stage3_isotropy_warning_respects_electronic_and_nuclear_covariance(qapp
         qapp.processEvents()
         assert not dlg._isotropy_warning_label.isVisible()
     finally:
-        dlg.close()
+        _close_silently(dlg)
 
 
-def test_stage3_nuclear_sigma_handles_spinless_unsupported_and_missing_host(qapp) -> None:
+def test_unsupported_host_isotopes_block_submit_until_nuclear_fields_unchecked(qapp) -> None:
+    he_host = Structure(
+        label="Unsupported He",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["He"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    src = _make_source("row:1", "Site 1", muon_positions=((0.5, 0.5, 0.5),))
+    dlg = PolarisationConfigureDialog(sources=[src], host=he_host, edit_mode=True, title="He run")
+    dlg.show()
+    qapp.processEvents()
+    try:
+        # Even on Stage 1, submit buttons are disabled with clear isotope error.
+        assert not dlg._primary_button.isEnabled()
+        assert dlg._save_as_new_button is not None
+        assert not dlg._save_as_new_button.isEnabled()
+        assert "no isotope data" in dlg._summary_label.text().lower()
+        dlg.accept()
+        assert dlg.result() == 0
+
+        # Stage 3 nuclear preview surfaces the same error without crashing.
+        dlg.set_current_stage(2)
+        qapp.processEvents()
+        assert "no isotope data" in dlg._nuclear_sigma_label.text().lower()
+
+        # Unchecking nuclear dipolar fields re-enables all submit buttons immediately.
+        dlg._include_nuclear_check.setChecked(False)
+        qapp.processEvents()
+        assert dlg._primary_button.isEnabled()
+        assert dlg._save_as_new_button.isEnabled()
+        assert dlg.settings().include_nuclear_fields is False
+    finally:
+        _close_silently(dlg)
+
+
+def test_stage3_nuclear_sigma_handles_spinless_and_missing_host(qapp) -> None:
     spinless_host = Structure(
         label="Spinless Ce",
         lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
@@ -644,32 +836,84 @@ def test_stage3_nuclear_sigma_handles_spinless_unsupported_and_missing_host(qapp
     )
     src = _make_source("row:1", "Site 1", muon_positions=((0.5, 0.5, 0.5),))
     spinless_dlg = PolarisationConfigureDialog(sources=[src], host=spinless_host)
+    spinless_dlg.set_current_stage(2)
+    qapp.processEvents()
     try:
         assert "no nuclear spins" in spinless_dlg._nuclear_sigma_label.text().lower()
+        assert spinless_dlg._primary_button.isEnabled()
     finally:
-        spinless_dlg.close()
-
-    unsupported_host = Structure(
-        label="Unsupported He",
-        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
-        species=["He"],
-        fractional_positions=[[0.0, 0.0, 0.0]],
-    )
-    unsupported_dlg = PolarisationConfigureDialog(sources=[src], host=unsupported_host)
-    try:
-        assert "no isotope data" in unsupported_dlg._nuclear_sigma_label.text().lower()
-    finally:
-        unsupported_dlg.close()
+        _close_silently(spinless_dlg)
 
     no_host_dlg = PolarisationConfigureDialog(sources=[src], host=None)
+    no_host_dlg.set_current_stage(2)
+    qapp.processEvents()
     try:
         assert "unavailable" in no_host_dlg._nuclear_sigma_label.text().lower()
     finally:
-        no_host_dlg.close()
+        _close_silently(no_host_dlg)
+
+
+def test_dismissal_confirms_dirty_edits_and_skips_prompt_when_clean(
+    qapp, tmp_path, monkeypatch
+) -> None:
+    doc, _host, _rows = feo_field_sources_project(tmp_path)
+    prompts: list[dict[str, object]] = []
+    answer = {"choice": "keep"}
+
+    def _fake_confirm_choice(parent, title, text, choices, **kwargs):
+        prompts.append({"title": title, "text": text, "choices": tuple(choices), **kwargs})
+        return answer["choice"]
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _fake_confirm_choice)
+
+    # Clean dialog dismisses without prompting.
+    clean_dlg = PolarisationConfigureDialog(doc)
+    clean_dlg.show()
+    qapp.processEvents()
+    clean_dlg._cancel_button.click()
+    assert prompts == []
+    assert clean_dlg.result() == PolarisationConfigureDialog.DialogCode.Rejected
+
+    # Dirty dialog prompts on Cancel, Escape, and window close.
+    for trigger in ("cancel", "escape", "close"):
+        prompts.clear()
+        dirty_dlg = PolarisationConfigureDialog(doc)
+        dirty_dlg.show()
+        qapp.processEvents()
+        dirty_dlg._label_edit.setText("Unsaved draft")
+        qapp.processEvents()
+        assert dirty_dlg._is_dirty()
+
+        # First: Keep editing -> dialog remains open.
+        answer["choice"] = "keep"
+        if trigger == "cancel":
+            dirty_dlg._cancel_button.click()
+        elif trigger == "escape":
+            QTest.keyClick(dirty_dlg, Qt.Key.Key_Escape)
+        else:
+            dirty_dlg.close()
+        qapp.processEvents()
+        assert len(prompts) == 1
+        assert prompts[0]["choices"] == (("discard", "Discard changes"), ("keep", "Keep editing"))
+        assert prompts[0]["default"] == "keep"
+        assert prompts[0]["escape"] == "keep"
+        assert dirty_dlg.isVisible()
+
+        # Second: Discard changes -> dialog closes cleanly.
+        answer["choice"] = "discard"
+        if trigger == "cancel":
+            dirty_dlg._cancel_button.click()
+        elif trigger == "escape":
+            QTest.keyClick(dirty_dlg, Qt.Key.Key_Escape)
+        else:
+            dirty_dlg.close()
+        qapp.processEvents()
+        assert len(prompts) == 2
+        assert not dirty_dlg.isVisible()
 
 
 def test_intra_tab_screen_reading_order_across_stages(qapp, tmp_path) -> None:
-    doc, _host, _row_a, _row_b = _two_source_project(tmp_path)
+    doc, _host, _rows = feo_field_sources_project(tmp_path)
     dlg = PolarisationConfigureDialog(
         doc,
         settings=PolarisationSettings(
@@ -698,7 +942,7 @@ def test_intra_tab_screen_reading_order_across_stages(qapp, tmp_path) -> None:
             assert inside
             assert screen_order_faults(inside, content, cycle=False) == []
     finally:
-        dlg.close()
+        _close_silently(dlg)
 
 
 def test_empty_sources_disables_submit_buttons(qapp) -> None:
@@ -714,4 +958,4 @@ def test_empty_sources_disables_submit_buttons(qapp) -> None:
             if isinstance(btn, QPushButton)
         )
     finally:
-        dlg.close()
+        _close_silently(dlg)

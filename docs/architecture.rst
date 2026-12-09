@@ -622,12 +622,13 @@ defined by two of these modules, and a pinned count may only fall.
        for creating and editing polarisation simulations across clickable
        numbered stages (``1. Field sources``, ``2. Experiment``,
        ``3. Relaxation and window``) with ``← Back`` / ``Next →`` stepping,
-       a persistent single-line live summary footer, live source-weight
+       a persistent single-line live summary footer, bounded inline source-weight
        percentage shares and provenance/legacy warnings, progressive lab-frame
-       experiment and orientation controls, cached per-source nuclear dipolar
-       width previews (``nuclear_sigma_summary``), and mutually exclusive
-       dynamics with live grain-field isotropy warnings
-       (``grain_field_isotropy_warning``).
+       experiment and orientation controls (with immediate Stage 2 auto-switch
+       feedback), fast host nuclear-isotope validation with lazy Stage 3
+       per-source nuclear width previews (``nuclear_sigma_summary``), mutually
+       exclusive dynamics with live grain-field isotropy warnings via
+       ``sources_grain_isotropy_warning``, and dirty-draft dismissal confirmation.
    * - ``mufinder.app.polarisation_results_dialog``
      - Non-modal Polarisation results window (``PolarisationResultsDialog``)
        displaying a ``FactCard`` header (sources with normalised weights,
@@ -1694,8 +1695,10 @@ defined by two of these modules, and a pinned count may only fall.
        (``store_polarisation_simulation``, ``polarisation_simulations``,
        ``polarisation_simulation_summaries``, ``rename_polarisation_simulation``,
        ``remove_polarisation_simulation``), staleness checks
-       (``stale_sources``), and UI-free presentation/export helpers
-       (``default_simulation_title``, ``duplicate_simulation_title``,
+       (``stale_sources``), shared weighted-source expansion and grain-isotropy
+       helpers (``flatten_weighted_field_results``,
+       ``sources_grain_isotropy_warning``), and UI-free presentation/export
+       helpers (``default_simulation_title``, ``duplicate_simulation_title``,
        ``format_experiment_summary``, ``format_relaxation_summary``,
        ``recommended_initial_time_limit_us``, ``polarisation_export_table``).
    * - ``mufinder.services.project_survey``

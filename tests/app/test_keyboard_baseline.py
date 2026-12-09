@@ -698,45 +698,12 @@ def _magnetic_field_results(ctx, *, distribution: bool = False):
 
 def _polarisation_configure(ctx, *, stage: int = 0, edit_mode: bool = False):
     from mufinder.app.polarisation_configure_dialog import PolarisationConfigureDialog
-    from mufinder.science.magnetic_structure import MagneticStructureModel
+    from mufinder.science.nuclear_relaxation import clear_nuclear_width_tensors_cache
     from mufinder.science.polarisation_simulation import PolarisationSettings
-    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
-    from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.project_service import ProjectService
-    from tests.support.field_results import field_result
-    from tests.support.magnetic_field_sites import feo_host_structure
-    from tests.support.magnetic_fields import z_moment_component
+    from tests.support.field_results import feo_field_sources_project
 
-    service = ProjectService()
-    doc = service.create_project(
-        ctx.tmp / f"pol_cfg_{stage}_{edit_mode}.mufinder", "Polarisation Configure"
-    )
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    mag_struct = create_magnetic_structure(
-        doc,
-        name="FM",
-        model=MagneticStructureModel(components=(z_moment_component("c1", "FM", 0),)),
-    )
-    row1 = add_manual_row(
-        doc, (0.25, 0.25, 0.25), label="Site A", magnetic_structure_id=mag_struct.id
-    )
-    row2 = add_manual_row(
-        doc, (0.25, 0.5, 0.25), label="Site B", magnetic_structure_id=mag_struct.id
-    )
-    store_row_field_result(
-        doc,
-        row1.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.12), label="site 1", position=(0.25, 0.25, 0.25))],
-    )
-    store_row_field_result(
-        doc,
-        row2.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.08), label="site 2", position=(0.25, 0.5, 0.25))],
-    )
+    clear_nuclear_width_tensors_cache()
+    doc, _host, _rows = feo_field_sources_project(ctx.tmp, f"pol_cfg_{stage}_{edit_mode}", count=2)
     if stage == 1:
         initial_settings = PolarisationSettings(
             geometry="transverse",
@@ -988,6 +955,10 @@ def test_dialog_meets_the_keyboard_baseline(target, qapp, tmp_path, monkeypatch)
         faults.update(_key_faults(dialog, opening, stops))
         _check(target, faults, dialog)
     finally:
+        if target.startswith("PolarisationConfigureDialog"):
+            from mufinder.science.nuclear_relaxation import clear_nuclear_width_tensors_cache
+
+            clear_nuclear_width_tensors_cache()
         for widget in (dialog, *ctx.keep):
             if shiboken6.isValid(widget):
                 widget.hide()

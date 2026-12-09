@@ -23,7 +23,7 @@ from typing import Literal
 
 import numpy as np
 from PySide6.QtCore import QLocale, QSignalBlocker, Qt
-from PySide6.QtGui import QDoubleValidator
+from PySide6.QtGui import QCloseEvent, QDoubleValidator
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QButtonGroup,
@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QTableWidgetItem,
@@ -45,6 +46,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.decimal_input import VectorInput
 from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.result_notes import older_method_results_note, unrelaxed_results_note
@@ -75,22 +77,17 @@ from mufinder.domain.text import plural
 from mufinder.science.nuclear_relaxation import (
     NuclearRelaxationError,
     NuclearSigmaSummary,
-    cached_nuclear_width_tensors,
+    isotopes_for_element,
     nuclear_sigma_summary,
+    structure_to_atoms,
 )
-from mufinder.science.polarisation import (
-    FieldResult,
-    PolarisationError,
-    expand_grouped_field_results,
-    strip_applied_field,
-)
+from mufinder.science.polarisation import FieldResult, PolarisationError
 from mufinder.science.polarisation_simulation import (
     DynamicsModel,
     PolarisationGeometry,
     PolarisationSettings,
     crystal_rotation_from_beam,
     dynamics_supported,
-    grain_field_isotropy_warning,
 )
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_FIELD_RESULT_TYPE,
@@ -111,6 +108,7 @@ from mufinder.services.polarisation_simulations import (
     format_experiment_summary,
     format_relaxation_summary,
     sources_applied_field_summary,
+    sources_grain_isotropy_warning,
 )
 from mufinder.services.project_document import ProjectDocument, active_host_structure
 
@@ -118,6 +116,7 @@ SubmitMode = Literal["create", "update", "save_as_new"]
 
 _OWNER_ROLE = int(Qt.ItemDataRole.UserRole) + 1
 _DEFAULT_APPLIED_FIELD_MT = 100.0
+_MAX_INLINE_SHARE_SOURCES = 3
 _DEFAULT_BEAM_UVW: tuple[float, float, float] = (0.0, 0.0, 1.0)
 _DEFAULT_SPIN_UVW: tuple[float, float, float] = (1.0, 0.0, 0.0)
 _AUTOMATIC_NUMERICS_CAPTION = (
@@ -158,11 +157,33 @@ def _format_share_percent(weight: float, total_weight: float) -> str:
     return f"{pct:.1f}%"
 
 
-def _entry_multiplicity(entry: FieldResult) -> int:
-    raw = getattr(entry, "multiplicity", 1)
-    if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
-        return 1
-    return max(1, int(raw))
+def _bounded_items_text(
+    items: Sequence[str], *, limit: int = _MAX_INLINE_SHARE_SOURCES
+) -> tuple[str, str]:
+    """Return ``(inline_text, full_text)`` capping inline items to ``limit`` plus ``+ N more``."""
+
+    full = ", ".join(items)
+    if len(items) <= limit:
+        return full, full
+    shown = ", ".join(items[:limit])
+    return f"{shown}, + {len(items) - limit} more", full
+
+
+def _resolve_host_nuclear_error(host: Structure | None, *, has_document: bool) -> str | None:
+    """Fast host nuclear-isotope check (zero lattice sums)."""
+
+    if host is None:
+        if has_document:
+            return "Nuclear dipolar fields require an active host structure."
+        return None
+    try:
+        atoms = structure_to_atoms(host, skip_muon=True)
+        for symbol in sorted(set(atoms.get_chemical_symbols())):
+            isotopes_for_element(symbol)
+    except NuclearRelaxationError as exc:
+        message = str(exc).strip()
+        return message if message.endswith(".") else f"{message}."
+    return None
 
 
 def _format_sigma_value(value: float, value_range: tuple[float, float]) -> str:
@@ -256,14 +277,24 @@ class PolarisationConfigureDialog(QDialog):
                 self._field_results_cache[self._canonical_owner(owner)] = tuple(results)
 
         self._older_method_owners = self._resolve_older_method_owners(older_method_source_ids)
+        self._host_nuclear_error: str | None = _resolve_host_nuclear_error(
+            self._host, has_document=self._document is not None
+        )
         self._nuclear_summary_cache: dict[tuple[str, str], NuclearSigmaSummary | str] = {}
+        self._nuclear_errors_by_source: dict[tuple[str, str], str] = {}
         self._isotropy_cache_key: tuple[object, ...] | None = None
         self._isotropy_warning_cached: str | None = None
         self._strong_auto_switched = False
+        self._stage2_auto_switch_notice_visible = False
+        self._discard_confirmed = False
+        self._closing = False
         self._updating = False
 
         initial_settings = settings if settings is not None else PolarisationSettings()
         self._previous_geometry: PolarisationGeometry = initial_settings.geometry
+        self._has_applied_field_value: bool = (
+            initial_settings.geometry != "zero_field" or initial_settings.applied_field_mT > 0.0
+        )
         self._last_valid_settings: PolarisationSettings = initial_settings
 
         initial_checked, initial_weights, self._missing_source_names = (
@@ -351,6 +382,7 @@ class PolarisationConfigureDialog(QDialog):
         self._connect_signals()
         self._sync_navigation()
         self._refresh_all(update_tab_order=False)
+        self._initial_snapshot = self._draft_snapshot()
         set_screen_tab_order(self)
 
     # ------------------------------------------------------------------ public API
@@ -489,11 +521,31 @@ class PolarisationConfigureDialog(QDialog):
         self._tabs.setCurrentIndex(clamped)
 
     def accept(self) -> None:  # noqa: N802 - Qt API naming.
-        self._interpret_spinboxes()
-        if self._validation_error() is not None:
-            self._refresh_all(update_tab_order=False)
+        self._submit_with_mode("update" if self._edit_mode else "create")
+
+    def reject(self) -> None:  # noqa: N802 - Qt API naming.
+        if not self._confirm_discard_unsaved_changes():
             return
-        super().accept()
+        self._discard_confirmed = True
+        super().reject()
+
+    def done(self, result: int) -> None:  # noqa: N802 - Qt API naming.
+        self._discard_confirmed = True
+        self._closing = True
+        super().done(result)
+
+    def closeEvent(self, event: QCloseEvent) -> None:  # noqa: N802 - Qt API naming.
+        if (
+            self.isVisible()
+            and not self._discard_confirmed
+            and not self._closing
+            and not self._confirm_discard_unsaved_changes()
+        ):
+            event.ignore()
+            return
+        self._discard_confirmed = True
+        self._closing = True
+        super().closeEvent(event)
 
     # ------------------------------------------------------------------ stage builders
 
@@ -751,6 +803,13 @@ class PolarisationConfigureDialog(QDialog):
         style_hint_text(self._lab_frame_hint)
         layout.addWidget(self._lab_frame_hint)
 
+        self._stage2_dynamics_notice = QLabel("", content)
+        self._stage2_dynamics_notice.setAccessibleName("Dynamics auto-switch notice")
+        self._stage2_dynamics_notice.setWordWrap(True)
+        style_warning_text(self._stage2_dynamics_notice)
+        self._stage2_dynamics_notice.setVisible(False)
+        layout.addWidget(self._stage2_dynamics_notice)
+
         self._experiment_warning = QLabel("", content)
         self._experiment_warning.setAccessibleName("Experiment validation warning")
         self._experiment_warning.setWordWrap(True)
@@ -901,7 +960,6 @@ class PolarisationConfigureDialog(QDialog):
         window_form.addRow(self._numerics_caption)
 
         self._label_edit = QLineEdit(window_group)
-        self._label_edit.setMaxLength(80)
         self._label_edit.setAccessibleName("Simulation label")
         self._label_edit.setToolTip(
             "Optional custom name for this simulation. Leave blank to use the automatic label."
@@ -1015,7 +1073,7 @@ class PolarisationConfigureDialog(QDialog):
         self._tabs.currentChanged.connect(self._on_tab_changed)
         self._sources_table.itemChanged.connect(self._on_source_item_changed)
         self._geometry_group.buttonToggled.connect(self._on_geometry_toggled)
-        self._applied_field_edit.textChanged.connect(self._on_setting_changed)
+        self._applied_field_edit.textChanged.connect(self._on_applied_field_text_changed)
         self._sample_group.buttonToggled.connect(self._on_sample_toggled)
         self._along_beam.textChanged.connect(self._on_setting_changed)
         self._along_spin.textChanged.connect(self._on_setting_changed)
@@ -1035,9 +1093,15 @@ class PolarisationConfigureDialog(QDialog):
     def _go_next(self) -> None:
         self.set_current_stage(self._tabs.currentIndex() + 1)
 
-    def _on_tab_changed(self, _index: int) -> None:
+    def _on_tab_changed(self, index: int) -> None:
         self._sync_navigation()
-        self._refresh_stage3_isotropy_warning()
+        if index == 2:
+            if self._stage2_auto_switch_notice_visible:
+                self._stage2_auto_switch_notice_visible = False
+                self._stage2_dynamics_notice.setVisible(False)
+            self._refresh_nuclear_sigma_readout()
+            self._refresh_stage3_isotropy_warning()
+            self._refresh_summary_and_buttons()
         set_screen_tab_order(self)
 
     def _sync_navigation(self) -> None:
@@ -1046,7 +1110,7 @@ class PolarisationConfigureDialog(QDialog):
         self._next_button.setEnabled(index < self._tabs.count() - 1)
 
     def _on_primary_submit(self) -> None:
-        self._submit_with_mode("update" if self._edit_mode else "create")
+        self.accept()
 
     def _on_save_as_new(self) -> None:
         self._submit_with_mode("save_as_new")
@@ -1058,6 +1122,73 @@ class PolarisationConfigureDialog(QDialog):
             return
         self._submit_mode = mode
         super().accept()
+
+    def _draft_snapshot(self) -> tuple[object, ...]:
+        rows_state: list[tuple[str, bool, str]] = []
+        for row in range(self._sources_table.rowCount()):
+            item = self._sources_table.item(row, _USE_COL)
+            owner = str(item.data(_OWNER_ROLE) or "") if item is not None else ""
+            checked = item is not None and item.checkState() == Qt.CheckState.Checked
+            weight_widget = self._sources_table.cellWidget(row, _WEIGHT_COL)
+            weight_text = (
+                weight_widget.text().strip() if isinstance(weight_widget, QDoubleSpinBox) else ""
+            )
+            rows_state.append((owner, checked, weight_text))
+        geometry = self._selected_geometry()
+        polycrystalline = self._is_polycrystalline()
+        applied_text = "" if geometry == "zero_field" else self._applied_field_edit.text().strip()
+        beam_texts = (
+            None
+            if polycrystalline
+            else tuple(edit.text().strip() for edit in self._along_beam.edits)
+        )
+        spin_texts = (
+            None
+            if polycrystalline or geometry != "transverse"
+            else tuple(edit.text().strip() for edit in self._along_spin.edits)
+        )
+        dynamics_model = self._selected_dynamics_model()
+        sigma_text = self._sigma_spin.text().strip() if dynamics_model == "phenomenological" else ""
+        lambda_text = (
+            self._lambda_z_spin.text().strip() if dynamics_model == "phenomenological" else ""
+        )
+        nu_text = (
+            self._collision_rate_spin.text().strip() if dynamics_model == "strong_collision" else ""
+        )
+        return (
+            tuple(rows_state),
+            geometry,
+            applied_text,
+            polycrystalline,
+            beam_texts,
+            spin_texts,
+            self._include_nuclear_check.isChecked(),
+            dynamics_model,
+            sigma_text,
+            lambda_text,
+            nu_text,
+            self._end_time_spin.text().strip(),
+            self._label_edit.text().strip(),
+        )
+
+    def _is_dirty(self) -> bool:
+        return self._draft_snapshot() != self._initial_snapshot
+
+    def _confirm_discard_unsaved_changes(self) -> bool:
+        if self._discard_confirmed or not self._is_dirty():
+            return True
+        choice = workflow_table_utils.confirm_choice(
+            self,
+            "Discard unsaved changes",
+            "Discard your changes to this polarisation simulation?",
+            (("discard", "Discard changes"), ("keep", "Keep editing")),
+            default="keep",
+            escape="keep",
+            detail="Your edits to the simulation configuration have not been run yet.",
+            destructive=("discard",),
+            icon=QMessageBox.Icon.Warning,
+        )
+        return choice == "discard"
 
     def _interpret_spinboxes(self) -> None:
         for row in range(self._sources_table.rowCount()):
@@ -1087,11 +1218,23 @@ class PolarisationConfigureDialog(QDialog):
             return
         new_geometry = self._selected_geometry()
         if self._previous_geometry == "zero_field" and new_geometry != "zero_field":
-            if self._applied_field_is_zero_or_empty():
+            ticked = [source for source, _weight in self.selected_sources()]
+            applied_summary = sources_applied_field_summary(ticked) if ticked else None
+            if (
+                self._applied_field_is_zero_or_empty()
+                and not self._has_applied_field_value
+                and (applied_summary is None or applied_summary.status != "uniform")
+            ):
                 with QSignalBlocker(self._applied_field_edit):
                     self._applied_field_edit.setText(_applied_field_text(_DEFAULT_APPLIED_FIELD_MT))
         self._previous_geometry = new_geometry
         self._refresh_all(update_tab_order=True)
+
+    def _on_applied_field_text_changed(self, text: str) -> None:
+        if self._updating:
+            return
+        self._has_applied_field_value = bool(text.strip())
+        self._refresh_all(update_tab_order=False)
 
     def _on_sample_toggled(self, _button: object, checked: bool) -> None:
         if not checked or self._updating:
@@ -1102,6 +1245,7 @@ class PolarisationConfigureDialog(QDialog):
         if not checked or self._updating:
             return
         self._strong_auto_switched = False
+        self._stage2_auto_switch_notice_visible = False
         self._refresh_all(update_tab_order=True)
 
     def _on_setting_changed(self, *_args: object) -> None:
@@ -1196,27 +1340,35 @@ class PolarisationConfigureDialog(QDialog):
                 "No completed field calculations are available for the active host. "
                 "Calculate fields on Magnetic Fields first."
             )
+            self._share_label.setToolTip("")
         elif not selected:
             self._share_label.setText("No field calculations selected.")
+            self._share_label.setToolTip("")
         elif total_weight <= 0.0:
-            self._share_label.setText(
+            text = (
                 f"{plural(len(selected), 'field calculation')} selected "
                 "(total weight is 0; set a positive weight for at least one)."
             )
+            self._share_label.setText(text)
+            self._share_label.setToolTip(text)
         else:
-            shares = ", ".join(
+            share_entries = [
                 f"{source.title.strip() or source.label} "
                 f"({_format_share_percent(weight, total_weight)})"
                 for source, weight in selected
-            )
-            self._share_label.setText(
-                f"{plural(len(selected), 'field calculation')} selected: {shares}."
-            )
+            ]
+            inline_shares, full_shares = _bounded_items_text(share_entries)
+            prefix = f"{plural(len(selected), 'field calculation')} selected"
+            self._share_label.setText(f"{prefix}: {inline_shares}.")
+            self._share_label.setToolTip(f"{prefix}: {full_shares}.")
 
         if self._missing_source_names:
-            names = ", ".join(self._missing_source_names)
+            inline_missing, full_missing = _bounded_items_text(self._missing_source_names)
             self._missing_sources_note.setText(
-                f"Previously used field calculations are no longer available: {names}."
+                f"Previously used field calculations are no longer available: {inline_missing}."
+            )
+            self._missing_sources_note.setToolTip(
+                f"Previously used field calculations are no longer available: {full_missing}."
             )
             self._missing_sources_note.setVisible(True)
         else:
@@ -1230,8 +1382,12 @@ class PolarisationConfigureDialog(QDialog):
             if source.owner in self._older_method_owners
         ]
         if older_selected:
+            inline_older, full_older = _bounded_items_text(older_selected)
             self._older_method_note.setText(
-                f"Older field method on {', '.join(older_selected)}. {OLDER_METHOD_RESULTS_NOTE}"
+                f"Older field method on {inline_older}. {OLDER_METHOD_RESULTS_NOTE}"
+            )
+            self._older_method_note.setToolTip(
+                f"Older field method on {full_older}. {OLDER_METHOD_RESULTS_NOTE}"
             )
             self._older_method_note.setVisible(True)
         else:
@@ -1353,6 +1509,8 @@ class PolarisationConfigureDialog(QDialog):
 
         if not strong_allowed and self._dynamics_strong_radio.isChecked():
             self._strong_auto_switched = True
+            if self._tabs.currentIndex() != 2:
+                self._stage2_auto_switch_notice_visible = True
             self._updating = True
             try:
                 self._dynamics_none_radio.setChecked(True)
@@ -1360,6 +1518,12 @@ class PolarisationConfigureDialog(QDialog):
                 self._updating = False
         elif strong_allowed:
             self._strong_auto_switched = False
+            self._stage2_auto_switch_notice_visible = False
+
+        self._stage2_dynamics_notice.setText(
+            _STRONG_COLLISION_AUTO_SWITCHED_TEXT if self._stage2_auto_switch_notice_visible else ""
+        )
+        self._stage2_dynamics_notice.setVisible(self._stage2_auto_switch_notice_visible)
 
         self._dynamics_strong_radio.setEnabled(strong_allowed)
         self._dynamics_strong_radio.setToolTip(
@@ -1388,23 +1552,39 @@ class PolarisationConfigureDialog(QDialog):
     def _refresh_nuclear_sigma_readout(self) -> None:
         included = self._include_nuclear_check.isChecked()
         selected = self.selected_sources()
+        if not included:
+            self._set_label_style(self._nuclear_sigma_label, warning=False)
+            self._nuclear_sigma_label.setText("Nuclear dipolar fields are excluded.")
+            return
         if not selected:
+            self._set_label_style(self._nuclear_sigma_label, warning=False)
             self._nuclear_sigma_label.setText(
                 "Select at least one field calculation to preview nuclear dipolar widths."
             )
             return
+        if self._host_nuclear_error is not None:
+            self._set_label_style(self._nuclear_sigma_label, warning=True)
+            self._nuclear_sigma_label.setText(f"Nuclear σ unavailable: {self._host_nuclear_error}")
+            return
         if self._host is None or not self._host.species or not self._host.lattice_vectors:
+            self._set_label_style(self._nuclear_sigma_label, warning=False)
             self._nuclear_sigma_label.setText(
                 "Nuclear σ unavailable (no host structure with atoms and lattice)."
             )
             return
+        if self._tabs.currentIndex() != 2:
+            # Defer cold lattice sums until Stage 3 is open with nuclear fields checked.
+            return
 
-        prefix = "Nuclear σ (polycrystal)" if included else "Nuclear σ (not included)"
+        has_error = False
         lines: list[str] = []
         for source, _weight in selected:
             name = source.title.strip() or source.label
             summary_or_msg = self._cached_nuclear_summary(source)
             if isinstance(summary_or_msg, str):
+                has_error = has_error or (
+                    (source.owner, source.record_id) in self._nuclear_errors_by_source
+                )
                 lines.append(f"{name}: {summary_or_msg}")
             elif summary_or_msg.zf_sigma_per_us < 1e-9 and summary_or_msg.tf_sigma_per_us < 1e-9:
                 lines.append(f"{name}: 0 μs⁻¹ (host has no nuclear spins)")
@@ -1417,6 +1597,8 @@ class PolarisationConfigureDialog(QDialog):
                 )
                 lines.append(f"{name}: ZF {zf_text}, TF {tf_text}")
 
+        self._set_label_style(self._nuclear_sigma_label, warning=has_error)
+        prefix = "Nuclear σ (polycrystal)"
         if len(lines) == 1:
             self._nuclear_sigma_label.setText(f"{prefix}: {lines[0]}.")
         else:
@@ -1434,7 +1616,12 @@ class PolarisationConfigureDialog(QDialog):
             try:
                 result = nuclear_sigma_summary(self._host, positions)
             except NuclearRelaxationError as exc:
-                result = str(exc)
+                message = str(exc).strip()
+                formatted = message if message.endswith(".") else f"{message}."
+                self._nuclear_errors_by_source[cache_key] = formatted
+                result = formatted
+            else:
+                self._nuclear_errors_by_source.pop(cache_key, None)
         self._nuclear_summary_cache[cache_key] = result
         return result
 
@@ -1472,6 +1659,8 @@ class PolarisationConfigureDialog(QDialog):
         return decoded
 
     def _refresh_stage3_isotropy_warning(self) -> None:
+        if self._tabs.currentIndex() != 2:
+            return
         active_model = self._selected_dynamics_model()
         strong_allowed = dynamics_supported(self._selected_geometry(), self._is_polycrystalline())
         nu = float(self._collision_rate_spin.value())
@@ -1509,50 +1698,22 @@ class PolarisationConfigureDialog(QDialog):
         *,
         include_nuclear: bool,
     ) -> str | None:
-        raw_results: list[FieldResult] = []
-        raw_weights: list[float] = []
+        weighted_entries: list[tuple[float, Sequence[FieldResult]]] = []
         for source, weight in selected:
             if weight <= 0.0:
                 continue
             entries = self._field_results_for_source(source.owner)
-            total_mult = sum(_entry_multiplicity(entry) for entry in entries)
-            if total_mult <= 0:
-                continue
-            for entry in entries:
-                mult = _entry_multiplicity(entry)
-                raw_results.append(entry)
-                raw_weights.append(float(weight) * float(mult) / float(total_mult))
-        if not raw_results or sum(raw_weights) <= 0.0:
+            if entries:
+                weighted_entries.append((float(weight), entries))
+        if not weighted_entries:
             return None
         try:
-            internal = [strip_applied_field(entry) for entry in raw_results]
-            expanded, weights, _ = expand_grouped_field_results(
-                internal,
-                site_weights=raw_weights,
-                polycrystalline=False,
-                expand_for_nuclear_widths=bool(include_nuclear),
+            return sources_grain_isotropy_warning(
+                weighted_entries,
+                include_nuclear_fields=include_nuclear and self._host_nuclear_error is None,
+                host=self._host,
             )
-            tensors = None
-            if (
-                include_nuclear
-                and self._host is not None
-                and self._host.species
-                and self._host.lattice_vectors
-            ):
-                try:
-                    tensors = cached_nuclear_width_tensors(
-                        self._host,
-                        [result.muon_position for result in expanded],
-                        site_labels=[result.site_label for result in expanded],
-                    )
-                except NuclearRelaxationError:
-                    tensors = None
-            return grain_field_isotropy_warning(
-                expanded,
-                site_weights=weights,
-                nuclear_width_tensors=tensors,
-            )
-        except (PolarisationError, ValueError):
+        except (PolarisationError, NuclearRelaxationError, ValueError):
             return None
 
     # ------------------------------------------------------------------ validation & summary
@@ -1615,6 +1776,17 @@ class PolarisationConfigureDialog(QDialog):
                     return "Crystal [uvw] along beam and [uvw] along spin must not be parallel."
         return None
 
+    def _stage3_validation_error(self) -> str | None:
+        if not self._include_nuclear_check.isChecked():
+            return None
+        if self._host_nuclear_error is not None:
+            return self._host_nuclear_error
+        for source, _weight in self.selected_sources():
+            error = self._nuclear_errors_by_source.get((source.owner, source.record_id))
+            if error is not None:
+                return error
+        return None
+
     def _validation_error(self) -> str | None:
         stage1 = self._stage1_validation_error()
         if stage1 is not None:
@@ -1622,6 +1794,9 @@ class PolarisationConfigureDialog(QDialog):
         stage2 = self._stage2_validation_error()
         if stage2 is not None:
             return stage2
+        stage3 = self._stage3_validation_error()
+        if stage3 is not None:
+            return stage3
         try:
             self.settings()
         except (ValueError, PolarisationError) as exc:
