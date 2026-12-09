@@ -541,7 +541,10 @@ def _finite_triplet_or_none(value: object) -> tuple[float, float, float] | None:
         return None
     if any(isinstance(item, bool) for item in value):
         return None
-    triplet = float_triplet_or_none(value)
+    try:
+        triplet = float_triplet_or_none(value)
+    except OverflowError:
+        return None
     if triplet is None or not all(math.isfinite(item) for item in triplet):
         return None
     return triplet

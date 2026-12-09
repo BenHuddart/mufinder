@@ -515,6 +515,12 @@ def test_an_analysis_workspace_round_trips_and_tolerates_malformed_optional_fiel
                 },
                 {
                     "site_id": str(uuid4()),
+                    "name": "Overflow pos",
+                    "name_is_custom": True,
+                    "fractional_position": [10**400, 0.0, 0.0],
+                },
+                {
+                    "site_id": str(uuid4()),
                     "name": "   ",
                     "name_is_custom": True,
                     "notes": "   ",
