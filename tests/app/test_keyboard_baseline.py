@@ -698,63 +698,13 @@ def _magnetic_field_results(ctx, *, distribution: bool = False):
 
 def _polarisation_results(ctx, *, oscillatory: bool = True):
     from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
-    from mufinder.science.magnetic_structure import (
-        AtomSelector,
-        MagneticStructureModel,
-        build_collinear_component,
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
     )
-    from mufinder.science.polarisation_simulation import PolarisationSettings
-    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
-    from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.polarisation_simulations import (
-        SimulationSource,
-        field_sources,
-        run_polarisation_simulation,
-        store_polarisation_simulation,
-    )
-    from mufinder.services.project_service import ProjectService
-    from tests.support.field_results import field_result
-    from tests.support.magnetic_field_sites import feo_host_structure
 
-    service = ProjectService()
-    doc = service.create_project(ctx.tmp / f"pol_res_{oscillatory}.mufinder", "Pol Results")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    mag_struct = create_magnetic_structure(
-        doc,
-        name="Fe FM",
-        model=MagneticStructureModel(
-            components=(
-                build_collinear_component(
-                    label="Fe FM",
-                    selector=AtomSelector.species("Fe"),
-                    q_coeff=(0.0, 0.0, 0.0),
-                    moment=(0.0, 0.0, 2.0),
-                ),
-            )
-        ),
-    )
-    row = add_manual_row(
-        doc, (0.25, 0.25, 0.25), label="Site 1", magnetic_structure_id=mag_struct.id
-    )
-    field_vec = (0.0, 0.0, 0.12) if oscillatory else (0.0, 0.0, 0.0)
-    store_row_field_result(
-        doc, row.id, kind="commensurate", results=[field_result(field_vec, label="site 1")]
-    )
-    source = field_sources(doc)[0]
-    record = run_polarisation_simulation(
-        doc,
-        title="Oscillatory ZF" if oscillatory else "Static ZF",
-        settings=PolarisationSettings(
-            geometry="zero_field",
-            polycrystalline=True,
-            include_nuclear_fields=not oscillatory,
-            end_time_us=10.0,
-        ),
-        sources=[SimulationSource(source.owner, source.record_id, source.title)],
-    )
-    store_polarisation_simulation(doc, record)
+    _service, doc, _host, mag_struct = polarisation_host_project(ctx.tmp, f"PolRes_{oscillatory}")
+    record = store_sample_polarisation_simulation(doc, mag_struct.id, oscillatory=oscillatory)
     return PolarisationResultsDialog(doc, record.simulation_id)
 
 

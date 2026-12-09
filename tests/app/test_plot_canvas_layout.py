@@ -305,52 +305,24 @@ def _polarisation_page() -> QDialog:
 def _polarisation_results_dialog() -> QDialog:
     """Non-modal PolarisationResultsDialog showing an oscillatory dynamic simulation."""
 
-    from mufinder.science.polarisation_simulation import PolarisationSettings
-    from mufinder.services.magnetic_field_results import (
-        MAGNETIC_FIELD_PAGE_OWNER,
-        store_magnetic_field_results,
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
     )
-    from mufinder.services.polarisation_simulations import (
-        SimulationSource,
-        field_sources,
-        run_polarisation_simulation,
-        store_polarisation_simulation,
-    )
-    from mufinder.services.project_service import ProjectService
-    from tests.support.field_results import field_result
 
     directory = tempfile.TemporaryDirectory()
-    service = ProjectService()
-    document = service.create_project(Path(directory.name) / "pol_res.mufinder", "PolResults")
-    host = _cubic_host()
-    service.add_structure(document, host)
-    document.project.host_structure_id = host.id
-    fields = [field_result((0.0, 0.0, 0.1 * n), label=f"site {n}") for n in (1, 2, 3)]
-    store_magnetic_field_results(
-        document,
-        MAGNETIC_FIELD_PAGE_OWNER,
-        {
-            "magnetic_field_results": {
-                "kind": "commensurate",
-                "results": [f.to_json() for f in fields],
-            }
-        },
+    _service, document, _host, mag_struct = polarisation_host_project(
+        Path(directory.name), "PolResults"
     )
-    source = field_sources(document)[0]
-    record = run_polarisation_simulation(
+    record = store_sample_polarisation_simulation(
         document,
+        mag_struct.id,
+        oscillatory=True,
+        dynamic=True,
+        site_count=3,
         title="Three-site ZF dynamic",
-        settings=PolarisationSettings(
-            geometry="zero_field",
-            polycrystalline=True,
-            include_nuclear_fields=False,
-            dynamics_model="strong_collision",
-            collision_rate_per_us=0.5,
-            end_time_us=10.0,
-        ),
-        sources=[SimulationSource(source.owner, source.record_id, source.title)],
+        end_time_us=10.0,
     )
-    store_polarisation_simulation(document, record)
     dialog = PolarisationResultsDialog(document, record.simulation_id)
     dialog.project_directory = directory
     assert dialog._figure.axes[0].lines, "polarisation-results fixture drew no trace"

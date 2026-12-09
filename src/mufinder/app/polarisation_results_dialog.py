@@ -4,20 +4,22 @@ Displays a stored polarisation simulation:
 - :class:`~mufinder.app.fact_card.FactCard` header with ``Sources``, ``Experiment``,
   ``Relaxation``, and ``Window and numerics`` (end time, automatic time-grid count,
   powder sphere quadrature when applicable, and zero-padding factor).
-- Conditional warning banners for stale or removed field sources, older-method field
-  sources, unrelaxed UEP estimates, and simulation warnings (such as grain-field
-  anisotropy, time-point cap, sphere-quadrature convergence, or legacy load notes).
+- Bounded scrollable conditional warning banners for stale or removed field sources,
+  older-method field sources, unrelaxed UEP estimates, and simulation warnings (such as
+  grain-field anisotropy, time-point cap, sphere-quadrature convergence, or legacy load
+  notes).
 - Embedded :class:`~mufinder.app.plot_canvas.PlotFrame` rendering ``P(t)`` (top,
   opening on ~20 periods of the dominant oscillation when applicable with a checkable
-  ``Full window`` toggle) and Fourier amplitude vs ``f`` (MHz) with a secondary
-  ``B`` (mT) axis (bottom), supporting in-place light/dark theme restyling that
-  preserves user zoom and navigation-toolbar history.
+  ``Full window`` toggle synced to the live ``P(t)`` x-limits) and Fourier amplitude vs
+  ``f`` (MHz) with a secondary ``B`` (mT) axis (bottom), supporting in-place light/dark
+  theme restyling that preserves user zoom and navigation-toolbar history.
 - Footer bar with ``Configure…``, ``Recalculate``, ``Export data…``, and ``Close``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import math
 from pathlib import Path
 from typing import Any
 
@@ -26,13 +28,14 @@ from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
 import numpy as np
 from PySide6.QtCore import QEvent, QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtGui import QCloseEvent, QResizeEvent
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QToolButton,
     QVBoxLayout,
@@ -59,11 +62,14 @@ from mufinder.app.theme import (
     make_empty_state_label,
     page_margins,
     plot_series_colours,
+    reading_scroll_area,
+    scaled_to_text,
     style_hint_text,
     style_plot_axes,
     style_plot_legend,
     style_small_checked_tool_button,
     style_subsection_title,
+    style_transparent_surface,
     style_warning_text,
 )
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT
@@ -71,6 +77,7 @@ from mufinder.domain.constants import MUON_GAMMA_OVER_2PI_MHZ_T
 from mufinder.services.polarisation_simulations import (
     PolarisationSimulationRecord,
     SimulationSource,
+    SimulationSummary,
     format_experiment_summary,
     format_relaxation_summary,
     older_fields_note,
@@ -81,6 +88,7 @@ from mufinder.services.polarisation_simulations import (
     recommended_initial_time_limit_us,
     removed_sources,
     simulation_source_job_ids,
+    source_host_lattice_vectors,
     stale_fields_note,
     stale_sources,
 )
@@ -89,6 +97,9 @@ from mufinder.services.tabular_export import export_provenance, write_table_expo
 
 # Above this many sites, per-site traces stay drawn without individual legend entries.
 _MAX_LEGEND_SITES = 8
+# Scrollable warning banners height bounds at 1x text scale (keeps plot unclipped at 860x540).
+_MIN_BANNERS_HEIGHT = 44
+_MAX_BANNERS_HEIGHT = 96
 
 
 def _safe_filename_stem(label: str) -> str:
@@ -137,16 +148,25 @@ def _format_numerics_summary(record: PolarisationSimulationRecord) -> str:
     return " · ".join(parts)
 
 
-def _format_zoom_time_us(value: float) -> str:
-    """Format a computed initial zoom bound concisely in microseconds."""
+def _format_time_number(value: float) -> str:
+    """Format a time coordinate in microseconds concisely without trailing zeros."""
 
-    if value >= 10.0:
+    if abs(value) < 1e-12:
+        return "0"
+    mag = abs(value)
+    if mag >= 10.0:
         text = f"{value:.1f}".rstrip("0").rstrip(".")
-    elif value >= 0.1:
+    elif mag >= 0.1:
         text = f"{value:.2f}".rstrip("0").rstrip(".")
     else:
         text = f"{value:.3g}"
-    return f"{text} μs"
+    return "0" if text in {"-0", "-0.0"} else text
+
+
+def _format_zoom_time_us(value: float) -> str:
+    """Format a computed initial zoom bound concisely in microseconds."""
+
+    return f"{_format_time_number(value)} μs"
 
 
 def _spectrum_upper_limit(frequencies: np.ndarray, amplitudes: np.ndarray, nyquist: float) -> float:
@@ -192,6 +212,28 @@ def _same_plotted_simulation(
     )
 
 
+def _simulation_decode_key(
+    document: ProjectDocument,
+    summary: SimulationSummary,
+) -> tuple[object, ...]:
+    """Return a cache key sensitive to both stored record identity and host-lattice context."""
+
+    host_struct = (
+        document.structures.get(summary.host_structure_id)
+        if summary.host_structure_id is not None
+        else None
+    )
+    lattice = (
+        host_struct.lattice_vectors
+        if host_struct is not None and host_struct.lattice_vectors
+        else source_host_lattice_vectors(document, summary.sources)
+    )
+    lattice_key = (
+        tuple(tuple(float(val) for val in row) for row in lattice) if lattice is not None else None
+    )
+    return (summary.result_id, summary.host_structure_id, summary.settings, lattice_key)
+
+
 class PolarisationResultsDialog(QDialog):
     """Non-modal plot and results window for one stored polarisation simulation."""
 
@@ -213,13 +255,14 @@ class PolarisationResultsDialog(QDialog):
         self._document: ProjectDocument | None = document
         self._simulation_id = str(simulation_id)
         self._record: PolarisationSimulationRecord | None = None
-        self._cached_result_id: str | None = None
+        self._cached_decode_key: tuple[object, ...] | None = None
         self._drawn_palette: object | None = None
         self._time_start_us = 0.0
         self._time_end_us = 10.0
         self._initial_time_limit_us: float | None = None
 
         self._time_axis: Axes | None = None
+        self._time_xlim_cid: int | None = None
         self._spectrum_axis: Axes | None = None
         self._field_axis: Axes | None = None
         self._site_lines: list[Line2D] = []
@@ -239,18 +282,46 @@ class PolarisationResultsDialog(QDialog):
 
         self._fact_card = FactCard(accessible_name="Polarisation simulation summary", parent=self)
 
-        self._stale_banner = QLabel("", self)
+        self._banners_scroll = reading_scroll_area(self)
+        self._banners_scroll.setObjectName("polarisationWarningsScrollArea")
+        self._banners_scroll.setAccessibleName("Simulation warnings")
+        self._banners_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._banners_scroll.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        self._banners_container = QWidget(self._banners_scroll)
+        style_transparent_surface(self._banners_container)
+        banners_layout = QVBoxLayout(self._banners_container)
+        banners_layout.setContentsMargins(0, 0, 0, 0)
+        banners_layout.setSpacing(SPACING.xs)
+
+        self._stale_banner = QLabel("", self._banners_container)
+        self._stale_banner.setTextFormat(Qt.TextFormat.PlainText)
         self._stale_banner.setWordWrap(True)
         style_warning_text(self._stale_banner)
         self._stale_banner.setVisible(False)
 
-        self._older_method_banner = older_method_results_note(self)
-        self._estimate_banner = unrelaxed_results_note(self)
+        self._older_method_banner = older_method_results_note(self._banners_container)
+        self._older_method_banner.setTextFormat(Qt.TextFormat.PlainText)
+        self._estimate_banner = unrelaxed_results_note(self._banners_container)
+        self._estimate_banner.setTextFormat(Qt.TextFormat.PlainText)
 
-        self._warning_banner = QLabel("", self)
+        self._warning_banner = QLabel("", self._banners_container)
+        self._warning_banner.setTextFormat(Qt.TextFormat.PlainText)
         self._warning_banner.setWordWrap(True)
         style_warning_text(self._warning_banner)
         self._warning_banner.setVisible(False)
+
+        self._banners: tuple[QLabel, ...] = (
+            self._stale_banner,
+            self._older_method_banner,
+            self._estimate_banner,
+            self._warning_banner,
+        )
+        for banner in self._banners:
+            banners_layout.addWidget(banner)
+        self._banners_scroll.setWidget(self._banners_container)
+        self._banners_scroll.setVisible(False)
 
         self._stack = QStackedWidget(self)
         self._empty_page = self._build_empty_page()
@@ -290,10 +361,7 @@ class PolarisationResultsDialog(QDialog):
         root.setContentsMargins(page_margins())
         root.setSpacing(form_spacing())
         root.addWidget(self._fact_card)
-        root.addWidget(self._stale_banner)
-        root.addWidget(self._older_method_banner)
-        root.addWidget(self._estimate_banner)
-        root.addWidget(self._warning_banner)
+        root.addWidget(self._banners_scroll)
         root.addWidget(self._stack, 1)
 
         footer = QHBoxLayout()
@@ -326,6 +394,10 @@ class PolarisationResultsDialog(QDialog):
         if self._drawn_palette is None or palette == self._drawn_palette:
             return
         self._restyle_plot()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._update_banners_height()
 
     def done(self, result: int) -> None:
         self._release_popped_out_plot()
@@ -363,6 +435,7 @@ class PolarisationResultsDialog(QDialog):
         heading = QLabel("Polarisation and spectrum", page)
         style_subsection_title(heading)
         self._window_hint_label = QLabel("", page)
+        self._window_hint_label.setTextFormat(Qt.TextFormat.PlainText)
         style_hint_text(self._window_hint_label)
         self._full_window_button = QToolButton(page)
         style_small_checked_tool_button(self._full_window_button)
@@ -411,7 +484,8 @@ class PolarisationResultsDialog(QDialog):
             self._show_unavailable_state()
             return
 
-        if summary.result_id == self._cached_result_id and self._record is not None:
+        decode_key = _simulation_decode_key(document, summary)
+        if decode_key == self._cached_decode_key and self._record is not None:
             record = self._record
             traces_changed = False
         else:
@@ -422,7 +496,7 @@ class PolarisationResultsDialog(QDialog):
             traces_changed = not _same_plotted_simulation(self._record, decoded)
             record = decoded
             self._record = record
-            self._cached_result_id = summary.result_id
+            self._cached_decode_key = decode_key
 
         label = record.title.strip() or "Simulation"
         self.setWindowTitle(f"Polarisation simulation — {label}")
@@ -464,6 +538,8 @@ class PolarisationResultsDialog(QDialog):
             self._warning_banner.setText("")
             self._warning_banner.setVisible(False)
 
+        self._update_banners_height()
+
         self._configure_button.setEnabled(True)
         self._configure_button.setToolTip(
             "Edit sources, experiment geometry, relaxation, or time window for this simulation."
@@ -489,6 +565,58 @@ class PolarisationResultsDialog(QDialog):
 
         set_screen_tab_order(self)
 
+    def _update_banners_height(self) -> None:
+        visible_banners = [banner for banner in self._banners if not banner.isHidden()]
+        if not visible_banners:
+            self._banners_scroll.setVisible(False)
+            self._banners_scroll.setMinimumHeight(0)
+            self._banners_scroll.setMaximumHeight(0)
+            return
+
+        self._banners_scroll.setVisible(True)
+        margins = page_margins()
+        vm = self._banners_scroll.viewportMargins()
+        frame_px = 2 * self._banners_scroll.frameWidth()
+        fallback_w = self.width() - margins.left() - margins.right() - vm.left() - vm.right()
+        avail_w = max(self._banners_scroll.viewport().width(), fallback_w, 200)
+        content_h = 0
+        for index, banner in enumerate(visible_banners):
+            if index:
+                content_h += SPACING.xs
+            label_h = banner.heightForWidth(avail_w)
+            content_h += label_h if label_h > 0 else banner.sizeHint().height()
+        needed = content_h + vm.top() + vm.bottom() + frame_px
+
+        min_cap = scaled_to_text(_MIN_BANNERS_HEIGHT)
+        max_cap = scaled_to_text(_MAX_BANNERS_HEIGHT)
+        fact_w = max(self.width() - margins.left() - margins.right(), 200)
+        fact_h = (
+            self._fact_card.heightForWidth(fact_w)
+            if self._fact_card.hasHeightForWidth()
+            else self._fact_card.sizeHint().height()
+        )
+        header_h = max(
+            self._full_window_button.sizeHint().height(),
+            self._window_hint_label.sizeHint().height(),
+        )
+        footer_h = max(
+            self._configure_button.sizeHint().height(),
+            self._button_box.sizeHint().height(),
+        )
+        chrome_h = (
+            margins.top()
+            + margins.bottom()
+            + max(fact_h, 0)
+            + header_h
+            + footer_h
+            + 4 * form_spacing()
+            + SPACING.xs
+        )
+        room = self.height() - chrome_h - self._canvas.minimumHeight()
+        effective_max = min(max_cap, max(min_cap, room))
+        self._banners_scroll.setMinimumHeight(min(needed, min_cap))
+        self._banners_scroll.setMaximumHeight(min(needed, effective_max))
+
     def _show_unavailable_state(self) -> None:
         self._plot_frame.show_here()
         self.setWindowTitle("Polarisation simulation")
@@ -499,8 +627,9 @@ class PolarisationResultsDialog(QDialog):
         self._estimate_banner.setVisible(False)
         self._warning_banner.setText("")
         self._warning_banner.setVisible(False)
+        self._update_banners_height()
         self._record = None
-        self._cached_result_id = None
+        self._cached_decode_key = None
         self._initial_time_limit_us = None
         self._clear_plot_artists()
         self._figure.clear()
@@ -517,6 +646,9 @@ class PolarisationResultsDialog(QDialog):
     # --- Plot rendering & zoom ----------------------------------------------
 
     def _clear_plot_artists(self) -> None:
+        if self._time_axis is not None and self._time_xlim_cid is not None:
+            self._time_axis.callbacks.disconnect(self._time_xlim_cid)
+        self._time_xlim_cid = None
         self._time_axis = None
         self._spectrum_axis = None
         self._field_axis = None
@@ -531,8 +663,8 @@ class PolarisationResultsDialog(QDialog):
         palette = current_palette()
         series = plot_series_colours()
         self._figure.set_facecolor(palette.bg_surface)
-        self._figure.clear()
         self._clear_plot_artists()
+        self._figure.clear()
 
         time_axis, spectrum_axis = self._figure.subplots(2, 1)
         self._time_axis = time_axis
@@ -584,14 +716,14 @@ class PolarisationResultsDialog(QDialog):
                 linewidth=1.0,
                 alpha=0.7,
                 color=series.reference,
-                label="static average",
+                label="Static average",
             )[0]
             self._dynamic_line = time_axis.plot(
                 times,
                 dynamic.polarisation,
                 linewidth=2.2,
                 color=series.total,
-                label=f"dynamic, ν = {dynamic.collision_rate_per_us:g} μs⁻¹",
+                label=f"Dynamic, ν = {dynamic.collision_rate_per_us:g} μs⁻¹",
             )[0]
         else:
             first_label = static.site_labels[0] if static.site_labels else "P(t)"
@@ -600,7 +732,7 @@ class PolarisationResultsDialog(QDialog):
                 static.polarisation,
                 linewidth=2.2,
                 color=series.total,
-                label="weighted average" if sites.shape[0] > 1 else first_label,
+                label="Weighted average" if sites.shape[0] > 1 else first_label,
             )[0]
 
         if times.size >= 2:
@@ -617,8 +749,6 @@ class PolarisationResultsDialog(QDialog):
             with QSignalBlocker(self._full_window_button):
                 self._full_window_button.setVisible(True)
                 self._full_window_button.setEnabled(True)
-                self._full_window_button.setChecked(False)
-                self._full_window_button.setToolTip("Show the full simulated time window on P(t).")
         else:
             time_axis.set_xlim(self._time_start_us, self._time_end_us)
             with QSignalBlocker(self._full_window_button):
@@ -627,7 +757,10 @@ class PolarisationResultsDialog(QDialog):
                 self._full_window_button.setVisible(False)
                 self._full_window_button.setToolTip("Already showing the full time window.")
 
-        self._update_window_hint()
+        self._time_xlim_cid = time_axis.callbacks.connect(
+            "xlim_changed", self._on_time_xlim_changed
+        )
+        self._sync_time_window_state()
         time_axis.set_ylim(-1.05, 1.05)
         self._apply_time_legend()
 
@@ -653,27 +786,54 @@ class PolarisationResultsDialog(QDialog):
             return
         if checked or self._initial_time_limit_us is None:
             x_upper = self._time_end_us
-            self._full_window_button.setToolTip(
-                "Return P(t) to the first ~20 periods of the dominant oscillation."
-                if self._initial_time_limit_us is not None
-                else "Already showing the full time window."
-            )
         else:
             x_upper = min(self._time_start_us + self._initial_time_limit_us, self._time_end_us)
-            self._full_window_button.setToolTip("Show the full simulated time window on P(t).")
         self._time_axis.set_xlim(self._time_start_us, x_upper)
-        self._update_window_hint()
+        self._sync_time_window_state()
         self._canvas.draw_idle()
 
-    def _update_window_hint(self) -> None:
-        end_text = f"{self._time_end_us:g} μs"
-        if self._initial_time_limit_us is not None and not self._full_window_button.isChecked():
-            zoom_end = min(self._time_start_us + self._initial_time_limit_us, self._time_end_us)
-            self._window_hint_label.setText(
-                f"Showing first {_format_zoom_time_us(zoom_end)} (~20 periods) of {end_text}."
+    def _on_time_xlim_changed(self, _axis: Axes) -> None:
+        self._sync_time_window_state()
+
+    def _sync_time_window_state(self) -> None:
+        if self._time_axis is None:
+            return
+        x0, x1 = self._time_axis.get_xlim()
+        lo, hi = (min(float(x0), float(x1)), max(float(x0), float(x1)))
+        span = max(self._time_end_us - self._time_start_us, 1e-12)
+        tol = max(1e-4 * span, 1e-9)
+        is_full = math.isclose(lo, self._time_start_us, abs_tol=tol) and math.isclose(
+            hi, self._time_end_us, abs_tol=tol
+        )
+
+        if self._initial_time_limit_us is not None:
+            with QSignalBlocker(self._full_window_button):
+                self._full_window_button.setChecked(is_full)
+            self._full_window_button.setToolTip(
+                "Return P(t) to the first ~20 periods of the dominant oscillation."
+                if is_full
+                else "Show the full simulated time window on P(t)."
             )
-        else:
+
+        end_text = f"{self._time_end_us:g} μs"
+        if is_full:
             self._window_hint_label.setText(f"Showing full {end_text} time window.")
+            return
+
+        if self._initial_time_limit_us is not None:
+            zoom_end = min(self._time_start_us + self._initial_time_limit_us, self._time_end_us)
+            is_initial = math.isclose(lo, self._time_start_us, abs_tol=tol) and math.isclose(
+                hi, zoom_end, abs_tol=tol
+            )
+            if is_initial:
+                self._window_hint_label.setText(
+                    f"Showing first {_format_zoom_time_us(zoom_end)} (~20 periods) of {end_text}."
+                )
+                return
+
+        self._window_hint_label.setText(
+            f"Showing {_format_time_number(lo)}–{_format_time_number(hi)} μs of {end_text}."
+        )
 
     def _restyle_plot(self) -> None:
         """Recolour axes, artists, legend, and secondary B axis in place without clearing."""

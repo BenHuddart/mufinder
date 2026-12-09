@@ -153,6 +153,22 @@ def test_pop_out_window_offers_navigation_without_layout_editing(qapp, host) -> 
     assert host.canvas.toolbar is toolbar
 
 
+def test_pop_out_window_toolbar_buttons_accept_keyboard_focus(qapp, host) -> None:
+    host.frame.pop_out()
+    _settle(qapp)
+
+    toolbar = host.frame.popped_out_window.toolbar
+    action_buttons = [
+        toolbar.widgetForAction(action)
+        for action in toolbar.actions()
+        if action.text() in {"Home", "Back", "Forward", "Pan", "Zoom", "Save"}
+    ]
+    assert len(action_buttons) == 6
+    for button in action_buttons:
+        assert button is not None
+        assert button.focusPolicy() == Qt.FocusPolicy.StrongFocus
+
+
 def test_pop_out_takes_over_from_an_active_dialog_toolbar(qapp) -> None:
     """A dialog toolbar left in pan mode must not lock the window's tools out."""
 

@@ -664,98 +664,18 @@ def test_magnetic_field_results_dialog_names_every_control(qapp, tmp_path) -> No
 
 def test_polarisation_results_dialog_names_every_control(qapp, tmp_path) -> None:
     from mufinder.app.polarisation_results_dialog import PolarisationResultsDialog
-    from mufinder.science.magnetic_structure import (
-        AtomSelector,
-        MagneticStructureModel,
-        build_collinear_component,
+    from tests.support.polarisation import (
+        polarisation_host_project,
+        store_sample_polarisation_simulation,
     )
-    from mufinder.science.polarisation_simulation import PolarisationSettings
-    from mufinder.services.magnetic_field_rows import add_manual_row, store_row_field_result
-    from mufinder.services.magnetic_structures import create_magnetic_structure
-    from mufinder.services.polarisation_simulations import (
-        SimulationSource,
-        field_sources,
-        run_polarisation_simulation,
-        store_polarisation_simulation,
-    )
-    from mufinder.services.project_service import ProjectService
-    from tests.support.field_results import field_result
-    from tests.support.magnetic_field_sites import feo_host_structure
 
-    service = ProjectService()
-    doc = service.create_project(tmp_path / "acc_pol_res.mufinder", "AccPolRes")
-    host = feo_host_structure()
-    service.add_structure(doc, host)
-    doc.project.host_structure_id = host.id
-    mag_struct = create_magnetic_structure(
-        doc,
-        name="Fe FM",
-        model=MagneticStructureModel(
-            components=(
-                build_collinear_component(
-                    label="Fe FM",
-                    selector=AtomSelector.species("Fe"),
-                    q_coeff=(0.0, 0.0, 0.0),
-                    moment=(0.0, 0.0, 2.0),
-                ),
-            )
-        ),
+    _service, doc, _host, mag_struct = polarisation_host_project(tmp_path, "AccPolRes")
+    osc_record = store_sample_polarisation_simulation(
+        doc, mag_struct.id, oscillatory=True, row_label="Osc site", position=(0.25, 0.25, 0.25)
     )
-    osc_row = add_manual_row(
-        doc, (0.25, 0.25, 0.25), label="Osc site", magnetic_structure_id=mag_struct.id
+    kt_record = store_sample_polarisation_simulation(
+        doc, mag_struct.id, oscillatory=False, row_label="KT site", position=(0.25, 0.5, 0.25)
     )
-    store_row_field_result(
-        doc,
-        osc_row.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.12), label="site 1")],
-    )
-    kt_row = add_manual_row(
-        doc, (0.25, 0.5, 0.25), label="KT site", magnetic_structure_id=mag_struct.id
-    )
-    store_row_field_result(
-        doc,
-        kt_row.id,
-        kind="commensurate",
-        results=[field_result((0.0, 0.0, 0.0), label="site 2")],
-    )
-    sources = {source.title: source for source in field_sources(doc)}
-    osc_record = run_polarisation_simulation(
-        doc,
-        title="Oscillatory ZF",
-        settings=PolarisationSettings(
-            geometry="zero_field",
-            polycrystalline=True,
-            include_nuclear_fields=False,
-            end_time_us=10.0,
-        ),
-        sources=[
-            SimulationSource(
-                sources["Osc site"].owner,
-                sources["Osc site"].record_id,
-                sources["Osc site"].title,
-            )
-        ],
-    )
-    store_polarisation_simulation(doc, osc_record)
-    kt_record = run_polarisation_simulation(
-        doc,
-        title="Static KT",
-        settings=PolarisationSettings(
-            geometry="zero_field",
-            polycrystalline=True,
-            include_nuclear_fields=True,
-            end_time_us=10.0,
-        ),
-        sources=[
-            SimulationSource(
-                sources["KT site"].owner,
-                sources["KT site"].record_id,
-                sources["KT site"].title,
-            )
-        ],
-    )
-    store_polarisation_simulation(doc, kt_record)
 
     for record, expect_full_window_visible in ((osc_record, True), (kt_record, False)):
         dialog = PolarisationResultsDialog(doc, record.simulation_id)
