@@ -535,6 +535,9 @@ def _focusable_children(window: MainWindow) -> list[QWidget]:
 
 def test_focus_on_a_control_hidden_behind_the_tray_collapses_it(window, service) -> None:
     area = _page_area(window)
+    # Keep the window short enough that the capped tray leaves upper controls
+    # visible while pushing the page's lower enabled controls wholly below it.
+    window.resize(WINDOW_SIZE[0], 800)
     window.show_page("convergence_cutoff")
     _add_jobs(window, service, ["failed"] * 60)
     assert pump_until(lambda: area.is_clipped())
@@ -573,6 +576,9 @@ def test_a_tray_expanded_over_the_focused_control_takes_focus_to_its_button(
     window, service
 ) -> None:
     area = _page_area(window)
+    # Keep the window short enough that the capped tray covers the page's lower
+    # enabled controls wholly once expanded.
+    window.resize(WINDOW_SIZE[0], 800)
     window.show_page("convergence_cutoff")
     _add_jobs(window, service, ["failed"] * 60)
     assert pump_until(lambda: area.is_clipped())
