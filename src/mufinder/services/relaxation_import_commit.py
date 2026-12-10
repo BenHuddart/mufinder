@@ -959,6 +959,14 @@ def build_relaxation_import(
             "geom_converged": run.converged,
             "imported": True,
         }
+        if run.unconstrained_muon_force_eV_per_A is not None:
+            payload["unconstrained_muon_force_eV_per_A"] = float(
+                run.unconstrained_muon_force_eV_per_A
+            )
+        if run.unconstrained_muon_force_vector_eV_per_A is not None:
+            payload["unconstrained_muon_force_vector_eV_per_A"] = [
+                float(component) for component in run.unconstrained_muon_force_vector_eV_per_A
+            ]
         if final_supercell is not None and final_host is not None:
             payload["muon_final_fractional_position_supercell"] = list(final_supercell)
             payload["muon_final_fractional_position_host"] = list(final_host)

@@ -1007,3 +1007,30 @@ class TestTheFileStep:
         discard_staged_import(staged)
 
         assert _tree(document.project_root) == project_before
+
+
+def test_imported_relaxation_persists_unconstrained_muon_force(
+    tmp_path: Path, document: ProjectDocument, host_structure: Structure
+) -> None:
+    folder = build_folder(tmp_path / "runs", sites=(1,))
+    castep_path = next(folder.rglob("*.castep"))
+    original = castep_path.read_text(encoding="utf-8")
+    force_block = "\n".join(
+        [
+            "******************** Symmetrised Forces ********************",
+            " *  Fe              1       0.00000    0.00000    0.00000  *",
+            " *  H:mu            1       0.00000    0.03600    0.00000  *",
+            "************************************************************",
+        ]
+    )
+    castep_path.write_text(f"{original}\n{force_block}\n", encoding="utf-8")
+
+    _commit(document, folder, host_structure)
+    results = [
+        res for res in document.results.values() if res.result_type == "castep_muon_relaxation"
+    ]
+    assert len(results) == 1
+    assert results[0].data["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.036)
+    assert results[0].data["unconstrained_muon_force_vector_eV_per_A"] == pytest.approx(
+        [0.0, 0.036, 0.0]
+    )

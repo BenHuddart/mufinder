@@ -147,6 +147,8 @@ class DetectedRun:
     completed: bool = False
     converged: bool | None = None
     total_energy: float | None = None
+    unconstrained_muon_force_eV_per_A: float | None = None
+    unconstrained_muon_force_vector_eV_per_A: tuple[float, float, float] | None = None
 
     supercell_matrix: (
         tuple[tuple[int, int, int], tuple[int, int, int], tuple[int, int, int]] | None
@@ -704,6 +706,12 @@ def _detect_run(
         completed=completed,
         converged=converged,
         total_energy=result.total_energy if result is not None else None,
+        unconstrained_muon_force_eV_per_A=(
+            result.unconstrained_muon_force_eV_per_A if result is not None else None
+        ),
+        unconstrained_muon_force_vector_eV_per_A=(
+            result.unconstrained_muon_force_vector_eV_per_A if result is not None else None
+        ),
         supercell_matrix=detection.matrix
         if detection is not None and detection.is_supercell
         else None,

@@ -2343,17 +2343,30 @@ def _position_wyckoff(host: Structure | None, position: Sequence[float]) -> tupl
     return "", None
 
 
-def _transition_state_metadata_for_charge(
+def transition_state_metadata_for_charge(
     site: MuonSite, charge_state: str | None
 ) -> Mapping[str, Any]:
+    """Return merged transition-state metadata for ``site`` in ``charge_state``.
+
+    Reads charge-specific entries from ``site.properties["transition_state"]["by_charge"][charge]``
+    and merges them over the base ``transition_state`` dictionary.
+    """
+
     raw_meta = site.properties.get("transition_state")
     base_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
     by_charge = base_meta.get("by_charge")
-    if charge_state is not None and isinstance(by_charge, Mapping):
-        per_charge = by_charge.get(charge_state)
+    canonical = canonical_charge_state(charge_state) if charge_state else None
+    if canonical and isinstance(by_charge, Mapping):
+        per_charge = by_charge.get(canonical)
         if isinstance(per_charge, Mapping):
             return {**base_meta, **per_charge}
     return base_meta
+
+
+def _transition_state_metadata_for_charge(
+    site: MuonSite, charge_state: str | None
+) -> Mapping[str, Any]:
+    return transition_state_metadata_for_charge(site, charge_state)
 
 
 def _transition_state_host_position(
@@ -5341,4 +5354,5 @@ __all__ = [
     "stopping_sites_state",
     "stopping_site_by_key",
     "stopping_sites",
+    "transition_state_metadata_for_charge",
 ]

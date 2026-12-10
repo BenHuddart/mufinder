@@ -94,6 +94,7 @@ from mufinder.domain.models import (
     SITE_KIND_TRANSITION_STATE,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
+    CalculationRun,
     MuonSite,
     SiteKind,
     StoppingSite,
@@ -150,6 +151,7 @@ from mufinder.services.stopping_sites import (
     site_use_link_text,
     stopping_sites_state,
     store_site_catalogue_filter,
+    transition_state_metadata_for_charge,
 )
 from mufinder.services.zpe_ranking import phonon_job_for_row
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
@@ -259,14 +261,9 @@ def _record_muon_site(document: ProjectDocument, record: StoppingSite) -> MuonSi
 def _ts_metadata_for_record(site: MuonSite | None, charge_state: str) -> Mapping[str, object]:
     if site is None:
         return {}
-    raw = site.properties.get("transition_state")
-    if not isinstance(raw, Mapping):
-        return {}
-    canonical = canonical_charge_state(charge_state)
-    nested = raw.get(canonical) if canonical else None
-    if isinstance(nested, Mapping):
-        return nested
-    return raw
+    return transition_state_metadata_for_charge(
+        site, canonical_charge_state(charge_state) or charge_state or None
+    )
 
 
 def _format_locus_dimension(dimension: int, site_symmetry: str | None = None) -> str:
@@ -368,7 +365,7 @@ def _transition_state_provenance_facts(
             if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0:
                 relax_tol = float(raw_tol)
 
-    current_phonon_force: float | None = None
+    current_verdict_force: float | None = None
     hessian_text = "Not run"
     zpe_text = "—"
     if record.source_key:
@@ -399,33 +396,43 @@ def _transition_state_provenance_facts(
             phonon_data = phonon_result.data if isinstance(phonon_result.data, Mapping) else {}
             raw_pf = float_or_none(phonon_data.get("unconstrained_muon_force_eV_per_A"))
             phonon_force = float(raw_pf) if raw_pf is not None and math.isfinite(raw_pf) else None
+            raw_ptol = float_or_none(phonon_data.get("geom_force_tol_eV_per_A"))
+            phonon_tol = (
+                float(raw_ptol)
+                if raw_ptol is not None and math.isfinite(raw_ptol) and raw_ptol > 0.0
+                else None
+            )
             candidate = phonon_source_candidate_by_key(
                 document, record.source_key, include_unrelaxed_transition_states=True
             )
             result_is_unrelaxed = bool(
                 phonon_data.get("source_unrelaxed_transition_state")
                 or phonon_data.get("unrelaxed_estimate")
+                or phonon_data.get("source_unrelaxed")
             )
             source_state = (
                 phonon_result_source_state(candidate, matched_def, matched_job, phonon_result)
                 if candidate is not None
                 else PhononZpeSource.CURRENT
             )
-            # Only combine current relaxation force/tolerance with a phonon result from
-            # the same geometry; never leak an earlier geometry's force into current facts
-            # or feed current relaxation forces into an earlier geometry's Hessian verdict.
+            # Only combine current relaxation force/tolerance or current unrelaxed status
+            # when the phonon result matches the current geometry; historical results are
+            # classified solely from their own recorded provenance (matching Energy Barriers).
             geometry_matches = source_state is PhononZpeSource.CURRENT
-            if geometry_matches and phonon_force is not None:
-                current_phonon_force = phonon_force
+            force_override = relax_force if geometry_matches and phonon_force is None else None
+            tol_override = relax_tol if geometry_matches and phonon_tol is None else None
+            if geometry_matches:
+                current_verdict_force = phonon_force if phonon_force is not None else force_override
+                verdict_is_unrelaxed = (
+                    isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
+                )
+            else:
+                verdict_is_unrelaxed = result_is_unrelaxed
             verdict = evaluate_hessian_saddle_verdict(
                 phonon_data,
-                is_unrelaxed=(
-                    isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
-                ),
-                unconstrained_muon_force_eV_per_A=(
-                    relax_force if geometry_matches and phonon_force is None else None
-                ),
-                force_tolerance_eV_per_A=relax_tol if geometry_matches else None,
+                is_unrelaxed=verdict_is_unrelaxed,
+                unconstrained_muon_force_eV_per_A=force_override,
+                force_tolerance_eV_per_A=tol_override,
             )
             zpe_val = float_or_none(phonon_data.get("muon_zpe_total_eV"))
             zpe_formatted = format_whole_mev(zpe_val, missing="—")
@@ -439,7 +446,7 @@ def _transition_state_provenance_facts(
                 hessian_text = verdict.label
                 zpe_text = zpe_formatted
 
-    effective_force = relax_force if relax_force is not None else current_phonon_force
+    effective_force = current_verdict_force if current_verdict_force is not None else relax_force
     if effective_force is not None:
         force_text = f"{effective_force:.3f} eV/Å"
     elif muon_constraint == "symmetry":
@@ -464,7 +471,51 @@ def _transition_state_provenance_facts(
 
 
 def _catalogue_live_state(document: ProjectDocument) -> object:
-    """Comparable snapshot covering site records plus phonon/relaxation results shown in FactCard."""
+    """Comparable snapshot covering site records plus TS phonon/relaxation results shown in FactCard."""
+
+    sites_snapshot = stopping_sites_state(document)
+    ts_records = [
+        record
+        for record in document.stopping_sites.values()
+        if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    ]
+    if not ts_records:
+        return (sites_snapshot, (), ())
+
+    ts_source_keys = {record.source_key for record in ts_records if record.source_key}
+    tracked_job_ids: set[UUID] = {
+        record.representative_job_id
+        for record in ts_records
+        if record.representative_job_id is not None
+    }
+    quantum_defs = []
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.QUANTUM_CORRECTIONS
+            or definition.calc_type != QUANTUM_PHONON_SET_CALC_TYPE
+        ):
+            continue
+        raw_mapping = definition.parameters.get("job_ids_by_label")
+        mapping = raw_mapping if isinstance(raw_mapping, Mapping) else {}
+        relevant_pairs: list[tuple[str, str]] = []
+        for key in sorted(ts_source_keys):
+            raw_job_id = mapping.get(key)
+            job_id = uuid_or_none(raw_job_id)
+            if job_id is not None:
+                tracked_job_ids.add(job_id)
+                relevant_pairs.append((key, str(job_id)))
+        quantum_defs.append((str(definition.id), tuple(relevant_pairs)))
+    quantum_defs.sort()
+
+    # Build latest-run lookup once in O(runs) rather than calling latest_run_for_job per job.
+    latest_run_by_job: dict[UUID, CalculationRun] = {}
+    if tracked_job_ids:
+        for run in document.runs.values():
+            if run.job_id not in tracked_job_ids:
+                continue
+            previous = latest_run_by_job.get(run.job_id)
+            if previous is None or run.run_index > previous.run_index:
+                latest_run_by_job[run.job_id] = run
 
     def _result_sig(result_id: UUID | None) -> tuple[object, ...]:
         if result_id is None:
@@ -496,41 +547,16 @@ def _catalogue_live_state(document: ProjectDocument) -> object:
             data.get("source_relaxation_run_id"),
             bool(data.get("source_unrelaxed_transition_state")),
             bool(data.get("unrelaxed_estimate")),
+            bool(data.get("source_unrelaxed")),
             mode_sig,
         )
 
-    quantum_defs = sorted(
-        (
-            str(definition.id),
-            tuple(
-                sorted(
-                    (str(key), str(val))
-                    for key, val in (
-                        definition.parameters.get("job_ids_by_label").items()
-                        if isinstance(definition.parameters.get("job_ids_by_label"), Mapping)
-                        else ()
-                    )
-                )
-            ),
-        )
-        for definition in document.calculations.values()
-        if definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
-        and definition.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
-    )
-    tracked_job_ids: set[UUID] = {
-        record.representative_job_id
-        for record in document.stopping_sites.values()
-        if record.representative_job_id is not None
-    }
-    for job in document.jobs.values():
-        if job.calc_type == QUANTUM_PHONON_CALC_TYPE:
-            tracked_job_ids.add(job.id)
     job_sigs = []
     for job_id in sorted(tracked_job_ids, key=str):
         job = document.jobs.get(job_id)
         if job is None:
             continue
-        run = latest_run_for_job(document, job_id)
+        run = latest_run_by_job.get(job_id)
         job_sigs.append(
             (
                 str(job_id),
@@ -539,7 +565,7 @@ def _catalogue_live_state(document: ProjectDocument) -> object:
                 _result_sig(run.result_id if run is not None else None),
             )
         )
-    return (stopping_sites_state(document), tuple(quantum_defs), tuple(job_sigs))
+    return (sites_snapshot, tuple(quantum_defs), tuple(job_sigs))
 
 
 def _reclassification_state(
@@ -734,7 +760,10 @@ class MuonSitesDialog(StructureViewerDialog):
             self._choose(preselected_sites(document, self._rows, select))
         # Only a filter the user changes is stored, so a visit that changes nothing saves
         # nothing; an edit is compared with the stored filter, not this visit's opening one.
+        # ``_user_filter`` tracks the user's explicit choice separately from temporary
+        # visibility overrides (opening at a hidden site, or keeping a reclassified site visible).
         self._opening_filter = self._filter
+        self._user_filter = self._filter
         if site_id is not None and not any(
             row.site_id == site_id for row in self._filtered(self._filter)
         ):
@@ -1126,6 +1155,7 @@ class MuonSitesDialog(StructureViewerDialog):
             # mode keeps its default filters, so a saved search never hides a site there.
             self._filter = site_catalogue_filter(self._document, self._rows)
             self._opening_filter = self._filter
+            self._user_filter = self._filter
         # A charge state or analysis whose last site went shows "All", and filters as it.
         fitted = self._filter.fitted_to(self._rows)
         if self._select is not None and self._filter.kind == self._select.accepted_kinds:
@@ -1227,6 +1257,7 @@ class MuonSitesDialog(StructureViewerDialog):
             pinned_only=pinned_only,
             kind=kind,
         )
+        self._user_filter = self._filter
         self._sync_pinned_only_box(self._filter)
         self._filter_edited = True
         self._apply_filters()
@@ -1248,6 +1279,7 @@ class MuonSitesDialog(StructureViewerDialog):
 
     def _clear_filters(self) -> None:
         self._filter = self._filter.cleared()
+        self._user_filter = self._filter
         self._filter_edited = True
         self._show_filter(self._filter)
         with QSignalBlocker(self.can_be_used_box):
@@ -1628,8 +1660,8 @@ class MuonSitesDialog(StructureViewerDialog):
         if (
             self._select is None
             and self._filter_edited
-            and self._filter != self._opening_filter
-            and store_site_catalogue_filter(self._document, self._filter)
+            and self._user_filter != self._opening_filter
+            and store_site_catalogue_filter(self._document, self._user_filter)
         ):
             self.changed = True
         super().done(result)
