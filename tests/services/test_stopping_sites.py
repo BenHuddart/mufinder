@@ -3683,6 +3683,39 @@ def test_nudge_in_place_unbinds_only_target_charge_and_keeps_history_and_other_c
     assert pos_job.id not in eq_clustering_jobs
     assert mu0_job.id not in eq_clustering_jobs
 
+    # Even if the underlying MuonSite is later deleted or reclassified to stopping_site,
+    # the superseded saddle relaxation row MUST stay excluded from equilibrium clustering!
+    from mufinder.domain.models import SITE_KIND_STOPPING_SITE
+
+    set_site_kind_for_charge(muon_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_STOPPING_SITE)
+    eq_after_reclass = {
+        src.job_id
+        for src in completed_muon_relaxation_sources(
+            doc,
+            relax_rows,
+            run_for_job=lambda jid: latest_run_for_job(doc, jid),
+            total_energy_for_job=lambda _jid: -99.5,
+        )
+    }
+    assert pos_job.id not in eq_after_reclass
+    set_site_kind_for_charge(muon_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+
+    # Also verify deletion of the site still keeps superseded rows out of equilibrium clustering.
+    saved_site = doc.sites.pop(muon_site.id)
+    try:
+        eq_after_delete = {
+            src.job_id
+            for src in completed_muon_relaxation_sources(
+                doc,
+                relax_rows,
+                run_for_job=lambda jid: latest_run_for_job(doc, jid),
+                total_energy_for_job=lambda _jid: -99.5,
+            )
+        }
+        assert pos_job.id not in eq_after_delete
+    finally:
+        doc.sites[saved_site.id] = saved_site
+
     # Case 2: Also nudge the secondary muonium TS in-place while another site is relaxed!
     # Re-relax positive_muon so it holds site.relaxation_run_id again, then nudge muonium.
     _complete_relaxation_for_site(
@@ -3960,3 +3993,156 @@ def test_transition_state_mutations_propagate_provenance_oserror_and_roll_back(
         set_stopping_site_kind(doc, eq_record.id, SITE_KIND_TRANSITION_STATE)
     assert doc.stopping_sites[eq_record.id].origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
     assert len(doc.provenance) == prov_before
+
+
+def test_promote_neb_peak_resolves_muonium_charge_from_bound_neb_definition(project) -> None:
+    from pathlib import Path
+
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import (
+        NUDGED_ELASTIC_BAND_CALC_TYPE,
+        NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    )
+
+    _service, doc, _host = project
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+
+    # Case 1: NEB result has NO charge_state in Result.data, form state is empty,
+    # link goes ONLY via run.result_id (result.calculation_run_id=None), and the
+    # source snapshot lives ONLY on the NUDGED_ELASTIC_BAND_SET_CALC_TYPE definition!
+    neb_job = Job(
+        label="neb_mu0",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[neb_job.id] = neb_job
+    neb_result = Result(
+        calculation_run_id=None,  # reverse-only link via run.result_id!
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    neb_run = CalculationRun(
+        job_id=neb_job.id,
+        status=JobStatus.COMPLETED,
+        result_id=neb_result.id,
+    )
+    doc.runs[neb_run.id] = neb_run
+    doc.results[neb_result.id] = neb_result
+    neb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"path_mu0": str(neb_job.id)},
+            "configuration": {
+                "sources": [
+                    {
+                        "key": "path_mu0",
+                        "charge_state": MUONIUM_CHARGE_STATE,
+                    }
+                ]
+            },
+        },
+    )
+    doc.calculations[neb_def.id] = neb_def
+    doc.ui_state.clear()
+
+    promoted = promote_neb_peak_to_transition_state(doc, neb_result.id, label="ts_mu0_promoted")
+    assert promoted.charge_state == MUONIUM_CHARGE_STATE
+
+    # Case 2: Source snapshot omits charge_state, but reactant_job_id names a muonium relaxation job.
+    reactant_mu0_job = Job(
+        label="relax_mu0",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(MUONIUM_CHARGE_STATE),
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[reactant_mu0_job.id] = reactant_mu0_job
+    neb_def.parameters["configuration"]["sources"][0] = {
+        "key": "path_mu0",
+        "reactant_job_id": str(reactant_mu0_job.id),
+    }
+    promoted_from_job = promote_neb_peak_to_transition_state(
+        doc, neb_result.id, label="ts_mu0_from_job"
+    )
+    assert promoted_from_job.charge_state == MUONIUM_CHARGE_STATE
+
+
+def test_provenance_failure_rolls_back_reconciliation_side_effects(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from mufinder.domain.models import Result
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        nudge_transition_state_off_ridge,
+        promote_neb_peak_to_transition_state,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    service, doc, host = project
+    low_a, _low_b, _high, ws_dict = two_site_project(doc, host)
+    store_workspaces(doc, ws_dict)
+    ws_id = next(iter(doc.analysis_workspaces))
+    workspace = doc.analysis_workspaces[ws_id]
+    # Put a remembered annotation on a grouped workspace (reconcile_stopping_sites clears it)
+    # and a bogus summary pin pointing at a non-existent workspace (reconcile_stopping_sites drops it)!
+    fake_annotation = [
+        {
+            "site_id": str(uuid4()),
+            "name": "Pending Annotation",
+            "name_is_custom": True,
+            "notes": "Must survive rollback",
+            "representative_job_id": str(relaxation_job_id(doc, low_a)),
+            "member_job_ids": [str(relaxation_job_id(doc, low_a))],
+            "fractional_position": [0.25, 0.25, 0.25],
+        }
+    ]
+    bogus_pin = {
+        POSITIVE_MUON_CHARGE_STATE: {
+            "workspace_id": str(uuid4()),
+            "workspace_name": "Stale Pin",
+        }
+    }
+    ts_existing = create_transition_state_site(doc, (0.5, 0.5, 0.5), label="ts_reconcile_rb")
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    doc.results[neb_result.id] = neb_result
+    service.save_project(doc)
+
+    # Inject reconciliation-owned state AFTER save (not yet reconciled).
+    workspace.preserved_site_annotations = list(fake_annotation)
+    doc.project.muon_sites_summary = dict(bogus_pin)
+
+    def _boom(_document, _record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stopping_sites_mod, "append_provenance", _boom)
+
+    with pytest.raises(OSError, match="disk full"):
+        create_transition_state_site(doc, (0.5, 0.25, 0.25), label="rb_create")
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin
+
+    with pytest.raises(OSError, match="disk full"):
+        promote_neb_peak_to_transition_state(doc, neb_result.id, label="rb_promote")
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin
+
+    with pytest.raises(OSError, match="disk full"):
+        nudge_transition_state_off_ridge(
+            doc,
+            ts_existing.id,
+            mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            hop_tangent_cartesian=[1.0, 0.0, 0.0],
+            in_place=True,
+        )
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin

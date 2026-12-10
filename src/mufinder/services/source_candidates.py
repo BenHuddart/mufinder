@@ -807,7 +807,23 @@ def _unrelaxed_transition_state_structure(
 
     if host is None:
         return None, None, stored_matrix
-    site_frac = float_triplet_or_none(site.current_fractional_position())
+    per_charge_map = (
+        by_charge.get(charge_state)
+        if charge_state is not None and isinstance(by_charge, Mapping)
+        else None
+    )
+    if site.relaxation_run_id is not None:
+        # Another charge state owns site.relaxation_run_id / relaxed_fractional_position;
+        # never pull its relaxed coordinates into this unrelaxed transition state.
+        site_frac = float_triplet_or_none(
+            meta.get("seed_site_fractional")
+        ) or float_triplet_or_none(site.initial_fractional_position)
+    elif isinstance(per_charge_map, Mapping):
+        site_frac = float_triplet_or_none(
+            per_charge_map.get("seed_site_fractional")
+        ) or float_triplet_or_none(site.initial_fractional_position)
+    else:
+        site_frac = float_triplet_or_none(site.initial_fractional_position)
     if site_frac is None:
         return None, None, stored_matrix
     if stored_matrix is not None:
@@ -1754,6 +1770,36 @@ def energy_barrier_max_path_length_text(document: ProjectDocument | None) -> str
         return ""
 
 
+def eligible_energy_barrier_endpoint_candidates(
+    document: ProjectDocument | None,
+) -> list[QuantumSourceCandidate]:
+    """Return relaxed equilibrium sites eligible as Energy Barriers path endpoints.
+
+    Excludes transition-state sites in their charge state so only equilibrium
+    stopping sites can be picked as initial or final hop endpoints.
+    """
+
+    return [
+        candidate
+        for candidate in eligible_quantum_source_candidates(document)
+        if not phonon_source_is_transition_state(candidate)
+    ]
+
+
+def _transition_state_source_keys(document: ProjectDocument | None) -> set[str]:
+    if document is None:
+        return set()
+    keys: set[str] = {
+        candidate.key
+        for candidate in eligible_quantum_source_candidates(document)
+        if phonon_source_is_transition_state(candidate)
+    }
+    for site in document.sites.values():
+        for charge_state in site_transition_state_charges(site):
+            keys.add(site_source_key_for_charge(document, site, charge_state))
+    return keys
+
+
 def selected_energy_barrier_endpoint_keys(
     document: ProjectDocument | None,
     available_keys: Sequence[str] | None = None,
@@ -1761,18 +1807,20 @@ def selected_energy_barrier_endpoint_keys(
     """Return the ``(initial, final)`` endpoint keys the form selects.
 
     ``available_keys`` are the endpoints the pickers offer, in order (default:
-    every eligible source). A missing selection, or one not among them, falls
-    back to the first available key for the initial endpoint and the first other
-    available key for the final one.
+    every eligible equilibrium source). Transition-state keys are always
+    excluded even when ``available_keys`` is passed explicitly. A missing
+    selection, or one not among the remaining keys, falls back to the first
+    available key for the initial endpoint and the first other available key
+    for the final one.
     """
 
     if available_keys is None:
-        available_keys = [
-            candidate.key
-            for candidate in eligible_quantum_source_candidates(document)
-            if not phonon_source_is_transition_state(candidate)
+        available = [
+            candidate.key for candidate in eligible_energy_barrier_endpoint_candidates(document)
         ]
-    available = list(available_keys)
+    else:
+        ts_keys = _transition_state_source_keys(document)
+        available = [key for key in available_keys if key not in ts_keys]
     state = energy_barrier_form_state(document)
     reactant_key = str(state.get("selected_reactant_key", "")).strip()
     product_key = str(state.get("selected_product_key", "")).strip()
@@ -2177,28 +2225,49 @@ def energy_barrier_source_stale_reason(
     return ""
 
 
+def _bound_energy_barrier_job_keys(document: ProjectDocument) -> set[str]:
+    bound: set[str] = set()
+    for definition in document.calculations.values():
+        if definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS:
+            continue
+        mapping = definition.parameters.get("job_ids_by_label")
+        if not isinstance(mapping, Mapping):
+            continue
+        for key, raw_job_id in mapping.items():
+            job_id = uuid_or_none(raw_job_id)
+            if job_id is not None and job_id in document.jobs:
+                bound.add(str(key).strip())
+    return bound
+
+
 def energy_barrier_neb_source_candidates(
     document: ProjectDocument | None,
     *,
     include_stale: bool = False,
 ) -> list[EnergyBarrierNebCandidate]:
-    """Return every keyed generated path eligible for NEB submission, sorted by key.
+    """Return every keyed generated path for NEB state and submission, sorted by key.
 
-    By default (``include_stale=False``), paths whose endpoint was reclassified
-    as a transition state or that carry a ``stale_reason`` are excluded so they
-    cannot be submitted or treated as ready, while completed NEB bands remain
-    readable via :func:`completed_energy_barrier_neb_candidates` and
-    :func:`energy_barrier_neb_sources_by_job_id`.
+    By default (``include_stale=False``), unsubmitted paths whose endpoint was
+    reclassified as a transition state or that carry a ``stale_reason`` are
+    excluded so they cannot be submitted, while paths that already bind a job
+    remain included so existing running/completed/failed job statuses are
+    preserved in table views (check :func:`energy_barrier_source_stale_reason`
+    for their stale status).
     """
 
     if document is None:
         return []
+    bound_keys = _bound_energy_barrier_job_keys(document)
     candidates: list[EnergyBarrierNebCandidate] = []
     for source in energy_barrier_generated_sources(document):
         key = str(source.get("key", "")).strip()
         if not key:
             continue
-        if not include_stale and energy_barrier_source_stale_reason(document, source):
+        if (
+            not include_stale
+            and key not in bound_keys
+            and energy_barrier_source_stale_reason(document, source)
+        ):
             continue
         candidates.append(EnergyBarrierNebCandidate(key=key, source=source))
     return sorted(candidates, key=lambda item: item.key)
@@ -2489,8 +2558,10 @@ _OBSERVED_ENERGY_EVIDENCE_KEYS = frozenset(
         "xc_functional",
         "kpoint_mp_grid",
         "kpoint_mp_spacing",
+        "kpoints_list",
     }
 )
+_OBSERVED_KPOINT_KEYS = frozenset({"kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"})
 
 
 def _observed_comparability_parameters(
@@ -2502,16 +2573,22 @@ def _observed_comparability_parameters(
     if output_dir is not None:
         seed_name = job_seed_name(job, output_directory)
         cell_path = output_dir / f"{seed_name}.cell"
-        if cell_path.is_file() and "kpoint_mp_grid" not in observed:
+        if cell_path.is_file():
             try:
                 parsed_cell = parse_cell_file(cell_path)
             except (CellParseError, OSError, ValueError):
                 parsed_cell = None
-            if (
-                parsed_cell is not None
-                and getattr(parsed_cell.cell_file, "kpoint_mp_spacing", None) is not None
-            ):
-                observed["kpoint_mp_spacing"] = parsed_cell.cell_file.kpoint_mp_spacing
+            if parsed_cell is not None:
+                cell_file = parsed_cell.cell_file
+                if "kpoint_mp_grid" not in observed and cell_file.kpoint_mp_grid is not None:
+                    observed["kpoint_mp_grid"] = cell_file.kpoint_mp_grid
+                if cell_file.kpoint_mp_spacing is not None:
+                    observed["kpoint_mp_spacing"] = cell_file.kpoint_mp_spacing
+                if cell_file.kpoints_list:
+                    observed["kpoints_list"] = tuple(
+                        (tuple(float(c) for c in kp.coordinates), float(kp.weight))
+                        for kp in cell_file.kpoints_list
+                    )
         param_path = output_dir / f"{seed_name}.param"
         if param_path.is_file():
             try:
@@ -2626,11 +2703,16 @@ def compare_relaxation_comparability(
                     key for key in observed_keys if len({obs.get(key) for obs in observed_list}) > 1
                 ]
             else:
-                differing_obs = [
-                    key
-                    for key in observed_keys
-                    if len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1
+                with_kpoints = [
+                    obs for obs in observed_nonempty if set(obs) & _OBSERVED_KPOINT_KEYS
                 ]
+                differing_obs = []
+                for key in observed_keys:
+                    if key in _OBSERVED_KPOINT_KEYS and len(with_kpoints) >= 2:
+                        if len({obs.get(key) for obs in with_kpoints}) > 1:
+                            differing_obs.append(key)
+                    elif len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1:
+                        differing_obs.append(key)
             if differing_obs:
                 reasons.append(
                     f"Observed relaxation input parameters differ: {', '.join(differing_obs)}."
@@ -2934,18 +3016,22 @@ def _neb_endpoint_revision_matches(
         if isinstance(val, str) and val.strip()
     ]
 
-    if recorded_runs or recorded_structs or recorded_fps:
+    # Identity check: matching structure ID alone never proves revision identity
+    # (continued relaxations update coordinates in place under the same structure ID),
+    # whereas a differing structure ID immediately invalidates the endpoint.
+    if any(struct_id != cand_struct_id for struct_id in recorded_structs):
+        return (
+            False,
+            f"{role_label} ZPE was excluded from the NEB barrier because the endpoint "
+            "structure changed since the NEB band ran.",
+        )
+
+    if recorded_runs or recorded_fps:
         if any(run_id != cand_run_id for run_id in recorded_runs):
             return (
                 False,
                 f"{role_label} ZPE was excluded from the NEB barrier because the endpoint was "
                 "re-relaxed since the NEB band ran.",
-            )
-        if any(struct_id != cand_struct_id for struct_id in recorded_structs):
-            return (
-                False,
-                f"{role_label} ZPE was excluded from the NEB barrier because the endpoint "
-                "structure changed since the NEB band ran.",
             )
         if any(fp != cand_fp for fp in recorded_fps):
             return (
@@ -2974,7 +3060,7 @@ def _neb_endpoint_revision_matches(
     return (
         False,
         f"{role_label} ZPE was excluded from the NEB barrier because the band does not record "
-        "which endpoint relaxation it used.",
+        "which endpoint relaxation revision it used.",
     )
 
 
@@ -3282,13 +3368,11 @@ def completed_muon_relaxation_sources(
             continue
         entry = rows_by_job.get(job.id)
         if not include_transition_states:
+            if isinstance(entry, Mapping) and str(entry.get("superseded_site_id") or "").strip():
+                continue
             site = (
                 document.sites.get(site_id) if site_id is not None else site_by_run_id.get(run.id)
             )
-            if site is None and isinstance(entry, Mapping):
-                superseded_id = uuid_from_source(entry, "superseded_site_id")
-                if superseded_id is not None:
-                    site = document.sites.get(superseded_id)
             resolved_charge = charge_state_for_job(job) or canonical_charge_state(charge_state)
             if site is not None and is_transition_state_for_charge(site, resolved_charge):
                 continue
@@ -3501,6 +3585,7 @@ __all__ = [
     "completed_muon_relaxation_sources",
     "completed_pristine_relaxation_jobs",
     "default_displacement_reference_id",
+    "eligible_energy_barrier_endpoint_candidates",
     "eligible_energy_barrier_source_candidates",
     "eligible_phonon_source_candidates",
     "eligible_quantum_source_candidates",

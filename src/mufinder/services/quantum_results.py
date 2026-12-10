@@ -189,36 +189,47 @@ def _non_acoustic_host_frequencies(
     data: Mapping[str, object],
     modes: list[Mapping[str, object]],
     muon_freqs: tuple[float, ...],
-) -> tuple[float, ...] | None:
-    """Return full-cell non-muon Gamma frequencies excluding the three acoustic branches.
+    *,
+    acoustic_tolerance_cm: float,
+) -> tuple[tuple[float, ...] | None, bool]:
+    """Return ``(host_optical, acoustic_verified)`` for a full-cell Gamma spectrum.
 
-    Returns ``None`` when the full Gamma-point spectrum
-    (``phonon_mode_eigenvalues_cm``) is missing, malformed, too short to hold
-    the three acoustic branches plus the selected muon modes, or cannot be
-    matched against the selected muon modes.
+    Returns ``(None, False)`` when ``phonon_mode_eigenvalues_cm`` is missing,
+    malformed, too short to hold three acoustic branches plus the selected muon
+    modes, or cannot match all selected muon modes.
+
+    Verifies that three non-muon modes lie within ``|nu| <= acoustic_tolerance_cm``
+    before excluding them as translational acoustic branches; any non-muon mode
+    outside that tolerance is never silently discarded as acoustic, and
+    ``acoustic_verified`` is ``False`` when fewer than three modes satisfy the
+    tolerance.
     """
 
     raw_all = data.get("phonon_mode_eigenvalues_cm")
     if not isinstance(raw_all, list) or not raw_all:
-        return None
+        return None, False
     all_freqs: list[float] = []
     for item in raw_all:
         parsed = parse_numeric(item)
         if parsed is None or not math.isfinite(parsed):
-            return None
+            return None, False
         all_freqs.append(float(parsed))
 
     n_total = len(all_freqs)
     if n_total < len(muon_freqs) + 3:
-        return None
+        return None, False
 
     selected_indices: list[int] = []
     for mode in modes:
         raw_index = mode.get("mode_index")
+        mode_freq = parse_numeric(mode.get("frequency_cm"))
         if (
             isinstance(raw_index, int)
             and not isinstance(raw_index, bool)
             and 1 <= raw_index <= n_total
+            and mode_freq is not None
+            and math.isfinite(mode_freq)
+            and abs(all_freqs[raw_index - 1] - float(mode_freq)) <= 1e-3
         ):
             selected_indices.append(raw_index - 1)
 
@@ -236,14 +247,18 @@ def _non_acoustic_host_frequencies(
                 remaining.pop(best_idx)
                 matched_count += 1
         if matched_count != len(muon_freqs):
-            return None
+            return None, False
         non_muon = remaining
 
     if len(non_muon) < 3:
-        return None
-    acoustic_indices = set(sorted(range(len(non_muon)), key=lambda idx: abs(non_muon[idx]))[:3])
+        return None, False
+    tol = max(0.0, float(acoustic_tolerance_cm))
+    ordered_by_abs = sorted(range(len(non_muon)), key=lambda idx: abs(non_muon[idx]))
+    verified_acoustic = [idx for idx in ordered_by_abs[:3] if abs(non_muon[idx]) <= tol]
+    acoustic_verified = len(verified_acoustic) == 3
+    acoustic_indices = set(verified_acoustic)
     host_optical = [freq for idx, freq in enumerate(non_muon) if idx not in acoustic_indices]
-    return tuple(sorted(host_optical))
+    return tuple(sorted(host_optical)), acoustic_verified
 
 
 def evaluate_hessian_saddle_verdict(
@@ -253,6 +268,7 @@ def evaluate_hessian_saddle_verdict(
     unconstrained_muon_force_eV_per_A: float | None = None,
     force_tolerance_eV_per_A: float | None = None,
     near_zero_threshold_cm: float = NEAR_ZERO_FREQUENCY_CM,
+    acoustic_tolerance_cm: float | None = None,
     phonon_scope: PhononScopeName | None = None,
 ) -> HessianSaddleVerdict:
     """Classify a Gamma-point quantum-phonon result honestly for transition-state validation.
@@ -346,13 +362,25 @@ def evaluate_hessian_saddle_verdict(
     muon_near_zero = sum(1 for freq in muon_freqs if abs(freq) <= near_zero_tol)
 
     full_spectrum_missing = False
+    acoustic_unverified = False
+    acoustic_tol = (
+        max(0.0, float(acoustic_tolerance_cm))
+        if acoustic_tolerance_cm is not None
+        else near_zero_tol
+    )
     if scope == PHONON_SCOPE_FULL_CELL:
-        host_optical = _non_acoustic_host_frequencies(data, modes, muon_freqs)
+        host_optical, acoustic_verified = _non_acoustic_host_frequencies(
+            data,
+            modes,
+            muon_freqs,
+            acoustic_tolerance_cm=acoustic_tol,
+        )
         if host_optical is None:
             full_spectrum_missing = True
             host_imag_freqs: tuple[float, ...] = ()
             host_near_zero = 0
         else:
+            acoustic_unverified = not acoustic_verified
             host_imag_freqs = tuple(freq for freq in host_optical if freq < -near_zero_tol)
             host_near_zero = sum(1 for freq in host_optical if abs(freq) <= near_zero_tol)
     else:
@@ -367,6 +395,8 @@ def evaluate_hessian_saddle_verdict(
         flags.add("muon_only_subspace")
     if full_spectrum_missing:
         flags.add("incomplete_full_spectrum")
+    if acoustic_unverified:
+        flags.add("acoustic_modes_unverified")
     if unrelaxed:
         flags.add("unrelaxed_estimate")
     if force is not None and force > force_tol:
@@ -480,17 +510,26 @@ def evaluate_hessian_saddle_verdict(
 
     if scope == PHONON_SCOPE_FULL_CELL and host_imag > 0:
         host_list = ", ".join(f"{freq:.1f}" for freq in host_imag_freqs)
+        if acoustic_unverified:
+            detail = (
+                "Full-cell Gamma-point phonons contain "
+                f"{plural(host_imag, 'imaginary non-muon mode')} ({host_list} cm⁻¹) and fewer "
+                f"than three near-zero acoustic modes (|ν| ≤ {acoustic_tol:g} cm⁻¹); "
+                "this cannot confirm a pure first-order muon saddle."
+            )
+        else:
+            detail = (
+                "Full-cell Gamma-point phonons contain "
+                f"{plural(host_imag, 'imaginary non-muon branch', 'imaginary non-muon branches')} "
+                f"({host_list} cm⁻¹) beyond the three acoustic modes; this is a "
+                "host-lattice instability rather than a pure first-order muon saddle."
+            )
         return HessianSaddleVerdict(
             kind=HessianVerdictKind.HOST_INSTABILITY,
             label=(
                 f"host instability ({muon_imag} muon imag, {host_imag} host imag) {WARNING_MARK}"
             ),
-            detail=(
-                "Full-cell Gamma-point phonons contain "
-                f"{plural(host_imag, 'imaginary non-muon branch', 'imaginary non-muon branches')} "
-                f"({host_list} cm⁻¹) beyond the three acoustic modes; this is a "
-                "host-lattice instability rather than a pure first-order muon saddle."
-            ),
+            detail=detail,
             phonon_scope=scope,
             is_unrelaxed_estimate=False,
             is_warning=True,
@@ -501,6 +540,30 @@ def evaluate_hessian_saddle_verdict(
             host_near_zero_count=host_near_zero,
             muon_frequencies_cm=muon_freqs,
             host_imaginary_frequencies_cm=host_imag_freqs,
+            unconstrained_muon_force_eV_per_A=force,
+            force_tolerance_eV_per_A=force_tol,
+            flags=frozen_flags,
+        )
+
+    if scope == PHONON_SCOPE_FULL_CELL and acoustic_unverified:
+        return HessianSaddleVerdict(
+            kind=HessianVerdictKind.INCOMPLETE,
+            label=f"unverified acoustic modes {WARNING_MARK}",
+            detail=(
+                "Full-cell Gamma-point spectrum does not contain three near-zero translational "
+                f"acoustic modes within |ν| ≤ {acoustic_tol:g} cm⁻¹; non-muon host stability "
+                "cannot be verified to confirm a full-cell saddle."
+            ),
+            phonon_scope=scope,
+            is_unrelaxed_estimate=False,
+            is_warning=True,
+            muon_morse_index=muon_imag,
+            host_imaginary_count=0,
+            total_morse_index=muon_imag,
+            muon_near_zero_count=muon_near_zero,
+            host_near_zero_count=host_near_zero,
+            muon_frequencies_cm=muon_freqs,
+            host_imaginary_frequencies_cm=(),
             unconstrained_muon_force_eV_per_A=force,
             force_tolerance_eV_per_A=force_tol,
             flags=frozen_flags,

@@ -392,3 +392,64 @@ def test_evaluate_hessian_saddle_verdict_requires_three_muon_modes_and_full_spec
     assert minimal_full.is_confirmed_first_order_saddle is True
     assert minimal_full.host_imaginary_count == 0
     assert minimal_full.total_morse_index == 1
+
+    # 4. Acoustic mode verification: never silently discard a large imaginary mode like -30 cm^-1
+    #    as one of the three translational acoustic modes!
+    fake_acoustic_imag = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [
+                -420.0,
+                -30.0,
+                0.0,
+                1.0,
+                100.0,
+                200.0,
+                300.0,
+                1520.0,
+                1910.0,
+            ],
+        }
+    )
+    assert fake_acoustic_imag.kind is HessianVerdictKind.HOST_INSTABILITY
+    assert fake_acoustic_imag.is_warning is True
+    assert not fake_acoustic_imag.is_confirmed_first_order_saddle
+    assert fake_acoustic_imag.host_imaginary_frequencies_cm == (-30.0,)
+    assert "acoustic_modes_unverified" in fake_acoustic_imag.flags
+    assert "host_instability" in fake_acoustic_imag.flags
+
+    # 5. Missing near-zero translational acoustic modes (all positive non-muon modes) -> INCOMPLETE.
+    no_acoustic_modes = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [
+                -420.0,
+                25.0,
+                40.0,
+                50.0,
+                100.0,
+                200.0,
+                1520.0,
+                1910.0,
+            ],
+        }
+    )
+    assert no_acoustic_modes.kind is HessianVerdictKind.INCOMPLETE
+    assert no_acoustic_modes.is_warning is True
+    assert not no_acoustic_modes.is_confirmed_first_order_saddle
+    assert "acoustic_modes_unverified" in no_acoustic_modes.flags
+
+    # 6. Explicit acoustic_tolerance_cm allows moderate acoustic drift when requested, while still
+    #    catching modes beyond that tolerance.
+    custom_tol_ok = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [-420.0, -7.0, 0.0, 6.0, 120.0, 240.0, 1520.0, 1910.0],
+        },
+        acoustic_tolerance_cm=10.0,
+    )
+    assert custom_tol_ok.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
+    assert custom_tol_ok.is_confirmed_first_order_saddle is True

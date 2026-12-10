@@ -168,6 +168,7 @@ from mufinder.services.source_candidates import (
     relaxed_site_job_keys,
     relaxed_site_row_keys,
     result_row_key,
+    run_for_result,
     site_charge_state_relaxation_jobs,
     site_key_charge_state,
     site_linked_charge_state,
@@ -2397,6 +2398,10 @@ def _transition_state_host_position(
             if seed_site_frac is not None:
                 wrapped = wrap_fractional(seed_site_frac)
                 return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+            initial_frac = float_triplet_or_none(site.initial_fractional_position)
+            if initial_frac is not None:
+                wrapped = wrap_fractional(initial_frac)
+                return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
     wrapped = wrap_fractional(site.current_fractional_position())
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
@@ -3955,6 +3960,49 @@ class SiteKindChangeOutcome:
     marked_stale_rows: tuple[str, ...] = ()
 
 
+@dataclass(slots=True)
+class _SiteMutationSnapshot:
+    """Full snapshot of every mutable document slice touched by site mutations or reconciliation."""
+
+    structures: dict[UUID, Structure]
+    sites: dict[UUID, MuonSite]
+    stopping_sites: dict[UUID, StoppingSite]
+    analysis_workspaces: dict[UUID, RelaxationAnalysisWorkspace]
+    muon_sites_summary: Any
+    magnetic_field_rows: Any
+    calculations: dict[UUID, CalculationDefinition]
+    ui_state: dict[str, Any]
+    provenance_len: int
+
+
+def _snapshot_site_mutation_state(document: ProjectDocument) -> _SiteMutationSnapshot:
+    return _SiteMutationSnapshot(
+        structures=copy.deepcopy(document.structures),
+        sites=copy.deepcopy(document.sites),
+        stopping_sites=copy.deepcopy(document.stopping_sites),
+        analysis_workspaces=copy.deepcopy(document.analysis_workspaces),
+        muon_sites_summary=copy.deepcopy(document.project.muon_sites_summary),
+        magnetic_field_rows=copy.deepcopy(document.magnetic_field_rows),
+        calculations=copy.deepcopy(document.calculations),
+        ui_state=copy.deepcopy(document.ui_state),
+        provenance_len=len(document.provenance),
+    )
+
+
+def _restore_site_mutation_state(
+    document: ProjectDocument, snapshot: _SiteMutationSnapshot
+) -> None:
+    document.structures = snapshot.structures
+    document.sites = snapshot.sites
+    document.stopping_sites = snapshot.stopping_sites
+    document.analysis_workspaces = snapshot.analysis_workspaces
+    document.project.muon_sites_summary = snapshot.muon_sites_summary
+    document.magnetic_field_rows = snapshot.magnetic_field_rows
+    document.calculations = snapshot.calculations
+    document.ui_state = snapshot.ui_state
+    del document.provenance[snapshot.provenance_len :]
+
+
 def _record_site_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
     if document.project_root is not None and (document.project_root / "project.json").is_file():
         append_provenance(document, record)
@@ -4125,15 +4173,8 @@ def set_stopping_site_kind(
             "reclassifying it as a stopping site."
         )
 
-    # Snapshot every mutable slice for true transactional rollback on error.
-    sites_snapshot = copy.deepcopy(document.sites)
-    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
-    workspaces_snapshot = copy.deepcopy(document.analysis_workspaces)
-    pins_snapshot = copy.deepcopy(document.project.muon_sites_summary)
-    magnetic_rows_snapshot = copy.deepcopy(document.magnetic_field_rows)
-    calculations_snapshot = copy.deepcopy(document.calculations)
-    ui_state_snapshot = copy.deepcopy(document.ui_state)
-    provenance_len = len(document.provenance)
+    # Snapshot every mutable slice (including reconciliation-owned state) for transactional rollback.
+    snapshot = _snapshot_site_mutation_state(document)
 
     try:
         key_charge = site_key_charge_state(document, muon_site)
@@ -4272,7 +4313,9 @@ def set_stopping_site_kind(
                     path_key = str(source.get("key", "")).strip()
                     if path_key in submitted_barrier_keys:
                         continue
-                    src_charge = canonical_charge_state(str(source.get("charge_state") or ""))
+                    src_charge = (
+                        canonical_charge_state(str(source.get("charge_state") or "")) or None
+                    )
                     uses_endpoint = (
                         uuid_or_none(source.get("reactant_job_id")) in detach_job_ids
                         or uuid_or_none(source.get("product_job_id")) in detach_job_ids
@@ -4404,14 +4447,7 @@ def set_stopping_site_kind(
             marked_stale_rows=tuple(dict.fromkeys(marked_stale_rows)),
         )
     except Exception:
-        document.sites = sites_snapshot
-        document.stopping_sites = stopping_sites_snapshot
-        document.analysis_workspaces = workspaces_snapshot
-        document.project.muon_sites_summary = pins_snapshot
-        document.magnetic_field_rows = magnetic_rows_snapshot
-        document.calculations = calculations_snapshot
-        document.ui_state = ui_state_snapshot
-        del document.provenance[provenance_len:]
+        _restore_site_mutation_state(document, snapshot)
         raise
 
 
@@ -4545,9 +4581,7 @@ def create_transition_state_site(
     stays ``str(site.id)`` before, during, and after its first relaxation.
     """
 
-    sites_snapshot = copy.deepcopy(document.sites)
-    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
-    provenance_len = len(document.provenance)
+    snapshot = _snapshot_site_mutation_state(document)
     try:
         site, record, canonical_charge, ts_meta = _create_transition_state_site_core(
             document,
@@ -4579,10 +4613,23 @@ def create_transition_state_site(
         )
         return record
     except Exception:
-        document.sites = sites_snapshot
-        document.stopping_sites = stopping_sites_snapshot
-        del document.provenance[provenance_len:]
+        _restore_site_mutation_state(document, snapshot)
         raise
+
+
+def _charge_state_from_barrier_source(
+    document: ProjectDocument, source: Mapping[str, object]
+) -> str | None:
+    parsed = canonical_charge_state(str(source.get("charge_state") or ""))
+    if parsed in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        return parsed
+    for job_field in ("reactant_job_id", "product_job_id"):
+        endpoint_job_id = uuid_or_none(source.get(job_field))
+        if endpoint_job_id is not None:
+            endpoint_charge = charge_state_for_job(document.jobs.get(endpoint_job_id))
+            if endpoint_charge in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+                return endpoint_charge
+    return None
 
 
 def _neb_result_charge_state(document: ProjectDocument, result: Result) -> str:
@@ -4590,29 +4637,45 @@ def _neb_result_charge_state(document: ProjectDocument, result: Result) -> str:
         raw = result.data.get("charge_state")
         if isinstance(raw, str):
             parsed = canonical_charge_state(raw)
-            if parsed is not None:
+            if parsed in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
                 return parsed
-    run = (
-        document.runs.get(result.calculation_run_id)
-        if result.calculation_run_id is not None
-        else None
-    )
+    run = run_for_result(document, result)
     job_id = run.job_id if run is not None else None
     if job_id is not None:
+        job_charge = charge_state_for_job(document.jobs.get(job_id))
+        if job_charge is not None:
+            return job_charge
+        matched_keys: list[str] = []
         for definition in document.calculations.values():
             if definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS:
                 continue
             mapping = definition.parameters.get("job_ids_by_label")
             if not isinstance(mapping, Mapping):
                 continue
-            for key, raw_id in mapping.items():
-                if uuid_or_none(raw_id) != job_id:
-                    continue
-                for source in energy_barrier_generated_sources(document):
-                    if str(source.get("key", "")).strip() == str(key).strip():
-                        parsed = canonical_charge_state(str(source.get("charge_state") or ""))
-                        if parsed is not None:
-                            return parsed
+            def_keys = [
+                str(key).strip()
+                for key, raw_id in mapping.items()
+                if uuid_or_none(raw_id) == job_id
+            ]
+            if not def_keys:
+                continue
+            matched_keys.extend(def_keys)
+            config = definition.parameters.get("configuration")
+            raw_sources = config.get("sources") if isinstance(config, Mapping) else None
+            if isinstance(raw_sources, list):
+                key_set = set(def_keys)
+                for entry in raw_sources:
+                    if isinstance(entry, Mapping) and str(entry.get("key", "")).strip() in key_set:
+                        resolved = _charge_state_from_barrier_source(document, entry)
+                        if resolved is not None:
+                            return resolved
+        if matched_keys:
+            key_set = set(matched_keys)
+            for source in energy_barrier_generated_sources(document):
+                if str(source.get("key", "")).strip() in key_set:
+                    resolved = _charge_state_from_barrier_source(document, source)
+                    if resolved is not None:
+                        return resolved
     return POSITIVE_MUON_CHARGE_STATE
 
 
@@ -4703,10 +4766,7 @@ def promote_neb_peak_to_transition_state(
     if resolved_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
         raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
 
-    structures_snapshot = copy.deepcopy(document.structures)
-    sites_snapshot = copy.deepcopy(document.sites)
-    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
-    provenance_len = len(document.provenance)
+    snapshot = _snapshot_site_mutation_state(document)
     try:
         document.structures[peak_structure.id] = peak_structure
         _site, record, _charge, _ts_meta = _create_transition_state_site_core(
@@ -4745,10 +4805,7 @@ def promote_neb_peak_to_transition_state(
         )
         return record
     except Exception:
-        document.structures = structures_snapshot
-        document.sites = sites_snapshot
-        document.stopping_sites = stopping_sites_snapshot
-        del document.provenance[provenance_len:]
+        _restore_site_mutation_state(document, snapshot)
         raise
 
 
@@ -4830,11 +4887,7 @@ def nudge_transition_state_off_ridge(
         or site_key_charge_state(document, muon_site)
         or POSITIVE_MUON_CHARGE_STATE
     )
-    structures_snapshot = copy.deepcopy(document.structures)
-    sites_snapshot = copy.deepcopy(document.sites)
-    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
-    calculations_snapshot = copy.deepcopy(document.calculations)
-    provenance_len = len(document.provenance)
+    snapshot = _snapshot_site_mutation_state(document)
 
     try:
         document.structures[nudged_structure.id] = nudged_structure
@@ -4975,11 +5028,7 @@ def nudge_transition_state_off_ridge(
         )
         return updated
     except Exception:
-        document.structures = structures_snapshot
-        document.sites = sites_snapshot
-        document.stopping_sites = stopping_sites_snapshot
-        document.calculations = calculations_snapshot
-        del document.provenance[provenance_len:]
+        _restore_site_mutation_state(document, snapshot)
         raise
 
 
