@@ -2,14 +2,18 @@
 
 :class:`MuonSitesDialog` lists the active host's
 :class:`~mufinder.domain.models.StoppingSite` records in a sortable table, with
-filters above it (a search box, ``Charge``, ``Analysis`` and ``Pinned only``),
-a count line and ``Clear filters``. Beside the table the selected site is
-shown in the host cell, with a facts panel: where the site came from, how its
-relaxations were found, what its representative relaxation ran with, its
-position, the downstream rows that use it (each a link that closes the dialog
-and opens that page at the row) and its notes. ``Rename…``, or editing the
-``Site`` cell, renames a site. A stale site is greyed, with the reason in the
-facts panel. With no sites the dialog says so and offers ``Go to Muon Sites →``.
+filters above it (a search box, ``Kind``, ``Charge``, ``Analysis`` and
+``Pinned only``), a count line and ``Clear filters``. Beside the table the
+selected site is shown in the host cell (with spheres for stopping sites and
+diamonds for transition states), with a facts panel: its kind, where it came
+from (and for transition states its symmetry locus, relaxation stage,
+pre-constraint ``|F_μ|``, Hessian verdict and ZPE), how its relaxations were
+found, what its representative relaxation ran with, its position, the downstream
+rows that use it (each a link that closes the dialog and opens that page at the
+row) and its notes. ``Rename…``, or editing the ``Site`` cell, renames a site,
+and ``Mark as transition state`` / ``Mark as stopping site`` reclassifies
+eligible sites after confirmation. A stale site is greyed, with the reason in
+the facts panel. With no sites the dialog says so and offers ``Go to Muon Sites →``.
 
 The rows, the filter predicate and the stored filters come from
 :mod:`mufinder.services.stopping_sites`; this module lays them out. The dialog
@@ -36,13 +40,15 @@ opens the page a link names.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+import math
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+import numpy as np
 from PySide6.QtCore import QEvent, QObject, QSignalBlocker, Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QAction, QKeySequence, QStandardItemModel
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -63,6 +69,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app import workflow_table_utils
 from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.cell_survey_widget import CellSurveyWidget
 from mufinder.app.eliding_label import ElidingComboBox
@@ -80,19 +87,59 @@ from mufinder.app.theme import (
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
-from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN
-from mufinder.domain.text import format_whole_mev
+from mufinder.domain.charge_states import canonical_charge_state
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import (
+    SITE_KIND_STOPPING_SITE,
+    SITE_KIND_TRANSITION_STATE,
+    STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
+    CalculationRun,
+    MuonSite,
+    SiteKind,
+    StoppingSite,
+)
+from mufinder.domain.text import format_whole_mev, plural
+from mufinder.persistence.codec import float_or_none, uuid_or_none
+from mufinder.science.lattice import minimum_image_distance_matrix
+from mufinder.science.spglib_compat import (
+    SYMMETRY_TOLERANCE_ANG,
+    operation_images,
+    spglib_cell,
+    symmetry_operations,
+)
+from mufinder.science.wyckoff_analysis import project_to_symmetry_locus, wyckoff_label_for_position
 from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
-from mufinder.services.project_document import ProjectDocument, active_host_structure
+from mufinder.services.project_document import (
+    ProjectDocument,
+    active_definition,
+    active_host_structure,
+)
+from mufinder.services.project_summary import latest_run_for_job
+from mufinder.services.quantum_results import evaluate_hessian_saddle_verdict
+from mufinder.services.source_candidates import (
+    PhononZpeSource,
+    UnrelaxedTransitionStateSource,
+    muon_relaxation_rows_by_job,
+    newest_results_for_calc_type,
+    phonon_result_source_state,
+    phonon_source_candidate_by_key,
+)
 from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
+    STOPPING_SITE_NOT_ACCEPTED_REASON,
+    TRANSITION_STATE_NOT_ACCEPTED_REASON,
     SiteBrowserRow,
     SiteCatalogueFilter,
+    SiteCatalogueKind,
+    SiteKindChangePreview,
     SiteSelectionRequest,
     chosen_source_keys,
     preselected_sites,
+    preview_stopping_site_kind_change,
     rename_stopping_site,
     set_site_notes,
+    set_stopping_site_kind,
     site_browser_rows,
     site_catalogue_choices,
     site_catalogue_count_text,
@@ -104,7 +151,10 @@ from mufinder.services.stopping_sites import (
     site_use_link_text,
     stopping_sites_state,
     store_site_catalogue_filter,
+    transition_state_metadata_for_charge,
 )
+from mufinder.services.zpe_ranking import phonon_job_for_row
+from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 
 if TYPE_CHECKING:
     from mufinder.app.page_registry import PageRegistry
@@ -127,10 +177,30 @@ PINNED_ONLY_TEXT = "Pinned only"
 #: The select-mode filter that hides the sites the calling page cannot use.
 CAN_BE_USED_HERE_TEXT = "Can be used here"
 NOTHING_PINNED_TIP = "No site is pinned to the Muon Sites summary, so every site is shown."
+TRANSITION_STATE_PINNED_TIP = "Transition states are never pinned to the Muon Sites summary."
+MARK_AS_TRANSITION_STATE_TEXT = "Mark as transition state"
+MARK_AS_STOPPING_SITE_TEXT = "Mark as stopping site"
 #: How often, in milliseconds, the open catalogue looks for sites changed by finishing jobs.
 REFRESH_INTERVAL_MS = 1000
 #: The key that opens the catalogue (Cmd+L on macOS).
 OPEN_SHORTCUT = QKeySequence(Qt.Modifier.CTRL | Qt.Key.Key_L)
+
+_KIND_CHOICES: tuple[tuple[SiteCatalogueKind, str], ...] = (
+    ("all", "All"),
+    ("stopping_sites", "Stopping sites"),
+    ("transition_states", "Transition states"),
+)
+_LOCUS_DIMENSION_LABELS: dict[int, str] = {
+    0: "0D point",
+    1: "1D line",
+    2: "2D mirror",
+    3: "3D general",
+}
+_TS_STAGE_LABELS: dict[str, str] = {
+    "relaxed": "Relaxed",
+    "staged": "Staged",
+    "unrelaxed": "Unrelaxed",
+}
 
 _SITE_COLUMN = 0
 _ANALYSIS_COLUMN = 5
@@ -168,6 +238,419 @@ def _cell_texts(row: SiteBrowserRow) -> tuple[str, ...]:
         row.analysis_name,
         "Yes" if row.pinned else "No",
     )
+
+
+def _record_muon_site(document: ProjectDocument, record: StoppingSite) -> MuonSite | None:
+    if record.representative_site_id is not None:
+        site = document.sites.get(record.representative_site_id)
+        if site is not None:
+            return site
+    if record.source_key:
+        site_id = uuid_or_none(record.source_key.partition(":")[0])
+        if site_id is not None and site_id in document.sites:
+            return document.sites[site_id]
+    if record.representative_job_id is not None:
+        run = latest_run_for_job(document, record.representative_job_id)
+        if run is not None:
+            for site in document.sites.values():
+                if site.relaxation_run_id == run.id:
+                    return site
+    return None
+
+
+def _ts_metadata_for_record(site: MuonSite | None, charge_state: str) -> Mapping[str, object]:
+    if site is None:
+        return {}
+    return transition_state_metadata_for_charge(
+        site, canonical_charge_state(charge_state) or charge_state or None
+    )
+
+
+def _format_locus_dimension(dimension: int, site_symmetry: str | None = None) -> str:
+    base = _LOCUS_DIMENSION_LABELS.get(dimension, "3D general")
+    symbol = str(site_symmetry or "").strip()
+    if dimension < 3 and symbol and symbol != "1":
+        return f"{base} ({symbol})"
+    return base
+
+
+def _transition_state_locus_text(document: ProjectDocument, record: StoppingSite) -> str:
+    site = _record_muon_site(document, record)
+    meta = _ts_metadata_for_record(site, record.charge_state)
+    ts_origin = str(
+        record.grouping.get("ts_origin")
+        or meta.get("origin")
+        or (site.generation_method if site is not None else "")
+        or ""
+    ).strip()
+    if ts_origin == "neb_peak":
+        return "NEB interior peak"
+
+    raw_dim = meta.get("locus_dimension")
+    site_sym = meta.get("site_symmetry") or meta.get("site_symmetry_symbol")
+    if (
+        isinstance(raw_dim, int)
+        and not isinstance(raw_dim, bool)
+        and raw_dim in _LOCUS_DIMENSION_LABELS
+    ):
+        return _format_locus_dimension(
+            raw_dim, str(site_sym) if isinstance(site_sym, str) else None
+        )
+
+    raw_label = meta.get("locus_label")
+    if isinstance(raw_label, str) and raw_label.strip():
+        return raw_label.strip()
+
+    host_id = record.host_structure_id or document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+    if host is None:
+        return "—"
+
+    host_cell = spglib_cell(host)
+    ops = (
+        symmetry_operations(host_cell, symprec=SYMMETRY_TOLERANCE_ANG)
+        if host_cell is not None
+        else None
+    )
+    if host_cell is None or ops is None:
+        return "3D general"
+    lattice = host_cell[0]
+    rotations, translations = ops
+    position = np.asarray(record.fractional_position, dtype=float)
+    images = np.mod(operation_images(position, rotations, translations), 1.0)
+    distances = minimum_image_distance_matrix(images, [position], lattice).reshape(-1)
+    stabiliser = [
+        (rotations[idx], translations[idx])
+        for idx, dist in enumerate(distances)
+        if float(dist) <= SYMMETRY_TOLERANCE_ANG
+    ]
+    locus = project_to_symmetry_locus(position, stabiliser, lattice) if stabiliser else None
+    if locus is None or locus.dimension not in _LOCUS_DIMENSION_LABELS:
+        return "3D general"
+    symbol: str | None = None
+    if locus.dimension < 3:
+        match = wyckoff_label_for_position(host, position)
+        if match.matched and match.site_symmetry_symbol:
+            symbol = match.site_symmetry_symbol
+    return _format_locus_dimension(locus.dimension, symbol)
+
+
+def _transition_state_provenance_facts(
+    document: ProjectDocument, record: StoppingSite
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """Return ``(identity_facts, hessian_facts)`` for a transition-state ``FactCard``."""
+
+    ts_stage = str(record.grouping.get("ts_stage") or "unrelaxed").strip()
+    stage_label = _TS_STAGE_LABELS.get(ts_stage, ts_stage.capitalize() or "Unrelaxed")
+    locus_text = _transition_state_locus_text(document, record)
+
+    relax_force: float | None = None
+    relax_tol: float | None = None
+    muon_constraint = ""
+    if record.representative_job_id is not None:
+        entry = muon_relaxation_rows_by_job(document).get(record.representative_job_id)
+        if isinstance(entry, Mapping):
+            muon_constraint = str(entry.get("muon_constraint") or "").strip().lower()
+        run = latest_run_for_job(document, record.representative_job_id)
+        relax_result = (
+            document.results.get(run.result_id)
+            if run is not None and run.result_id is not None
+            else None
+        )
+        if relax_result is not None and isinstance(relax_result.data, Mapping):
+            raw_force = float_or_none(relax_result.data.get("unconstrained_muon_force_eV_per_A"))
+            if raw_force is not None and math.isfinite(raw_force):
+                relax_force = float(raw_force)
+            raw_tol = float_or_none(relax_result.data.get("geom_force_tol_eV_per_A"))
+            if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0:
+                relax_tol = float(raw_tol)
+
+    current_verdict_force: float | None = None
+    hessian_text = "Not run"
+    zpe_text = "—"
+    if record.source_key:
+        newest_phonons, _standalone = newest_results_for_calc_type(
+            document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
+        )
+        active_quantum = active_definition(
+            document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
+        )
+        quantum_defs = [active_quantum] if active_quantum is not None else []
+        for definition in document.calculations.values():
+            if (
+                definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+                and definition.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+                and definition is not active_quantum
+            ):
+                quantum_defs.append(definition)
+        matched_def = None
+        matched_job = None
+        for definition in quantum_defs:
+            job = phonon_job_for_row(document, definition, record.source_key)
+            if job is not None and job.status == JobStatus.COMPLETED and job.id in newest_phonons:
+                matched_def = definition
+                matched_job = job
+                break
+        if matched_job is not None:
+            phonon_result = newest_phonons[matched_job.id]
+            phonon_data = phonon_result.data if isinstance(phonon_result.data, Mapping) else {}
+            raw_pf = float_or_none(phonon_data.get("unconstrained_muon_force_eV_per_A"))
+            phonon_force = float(raw_pf) if raw_pf is not None and math.isfinite(raw_pf) else None
+            raw_ptol = float_or_none(phonon_data.get("geom_force_tol_eV_per_A"))
+            phonon_tol = (
+                float(raw_ptol)
+                if raw_ptol is not None and math.isfinite(raw_ptol) and raw_ptol > 0.0
+                else None
+            )
+            candidate = phonon_source_candidate_by_key(
+                document, record.source_key, include_unrelaxed_transition_states=True
+            )
+            result_is_unrelaxed = bool(
+                phonon_data.get("source_unrelaxed_transition_state")
+                or phonon_data.get("unrelaxed_estimate")
+                or phonon_data.get("source_unrelaxed")
+            )
+            source_state = (
+                phonon_result_source_state(candidate, matched_def, matched_job, phonon_result)
+                if candidate is not None
+                else PhononZpeSource.CURRENT
+            )
+            # Only combine current relaxation force/tolerance or current unrelaxed status
+            # when the phonon result matches the current geometry; historical results are
+            # classified solely from their own recorded provenance (matching Energy Barriers).
+            geometry_matches = source_state is PhononZpeSource.CURRENT
+            force_override = relax_force if geometry_matches and phonon_force is None else None
+            tol_override = relax_tol if geometry_matches and phonon_tol is None else None
+            if geometry_matches:
+                current_verdict_force = phonon_force if phonon_force is not None else force_override
+                verdict_is_unrelaxed = (
+                    isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
+                )
+            else:
+                verdict_is_unrelaxed = result_is_unrelaxed
+            verdict = evaluate_hessian_saddle_verdict(
+                phonon_data,
+                is_unrelaxed=verdict_is_unrelaxed,
+                unconstrained_muon_force_eV_per_A=force_override,
+                force_tolerance_eV_per_A=tol_override,
+            )
+            zpe_val = float_or_none(phonon_data.get("muon_zpe_total_eV"))
+            zpe_formatted = format_whole_mev(zpe_val, missing="—")
+            if source_state is PhononZpeSource.EARLIER:
+                hessian_text = f"{verdict.label} (earlier geometry)"
+                zpe_text = f"{zpe_formatted} (earlier geometry)" if zpe_val is not None else "—"
+            elif source_state is PhononZpeSource.UNCONFIRMED:
+                hessian_text = f"{verdict.label} (unconfirmed geometry)"
+                zpe_text = f"{zpe_formatted} (unconfirmed geometry)" if zpe_val is not None else "—"
+            else:
+                hessian_text = verdict.label
+                zpe_text = zpe_formatted
+
+    effective_force = current_verdict_force if current_verdict_force is not None else relax_force
+    if effective_force is not None:
+        force_text = f"{effective_force:.3f} eV/Å"
+    elif muon_constraint == "symmetry":
+        force_text = "n/a (symmetry-constrained)"
+    elif muon_constraint == "fixed":
+        force_text = "n/a (fixed muon)"
+    else:
+        force_text = "n/a"
+
+    return (
+        [
+            ("Kind", "Transition state"),
+            ("Symmetry locus", locus_text),
+            ("Relaxation", stage_label),
+            ("Pre-constraint |F_μ|", force_text),
+        ],
+        [
+            ("Hessian", hessian_text),
+            ("ZPE", zpe_text),
+        ],
+    )
+
+
+def _catalogue_live_state(document: ProjectDocument) -> object:
+    """Comparable snapshot covering site records plus TS phonon/relaxation results shown in FactCard."""
+
+    sites_snapshot = stopping_sites_state(document)
+    ts_records = [
+        record
+        for record in document.stopping_sites.values()
+        if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    ]
+    if not ts_records:
+        return (sites_snapshot, (), ())
+
+    ts_source_keys = {record.source_key for record in ts_records if record.source_key}
+    tracked_job_ids: set[UUID] = {
+        record.representative_job_id
+        for record in ts_records
+        if record.representative_job_id is not None
+    }
+    quantum_defs = []
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.QUANTUM_CORRECTIONS
+            or definition.calc_type != QUANTUM_PHONON_SET_CALC_TYPE
+        ):
+            continue
+        raw_mapping = definition.parameters.get("job_ids_by_label")
+        mapping = raw_mapping if isinstance(raw_mapping, Mapping) else {}
+        relevant_pairs: list[tuple[str, str]] = []
+        for key in sorted(ts_source_keys):
+            raw_job_id = mapping.get(key)
+            job_id = uuid_or_none(raw_job_id)
+            if job_id is not None:
+                tracked_job_ids.add(job_id)
+                relevant_pairs.append((key, str(job_id)))
+        quantum_defs.append((str(definition.id), tuple(relevant_pairs)))
+    quantum_defs.sort()
+
+    # Build latest-run lookup once in O(runs) rather than calling latest_run_for_job per job.
+    latest_run_by_job: dict[UUID, CalculationRun] = {}
+    if tracked_job_ids:
+        for run in document.runs.values():
+            if run.job_id not in tracked_job_ids:
+                continue
+            previous = latest_run_by_job.get(run.job_id)
+            if previous is None or run.run_index > previous.run_index:
+                latest_run_by_job[run.job_id] = run
+
+    def _result_sig(result_id: UUID | None) -> tuple[object, ...]:
+        if result_id is None:
+            return ()
+        result = document.results.get(result_id)
+        if result is None or not isinstance(result.data, Mapping):
+            return (str(result_id),)
+        data = result.data
+        raw_modes = data.get("muon_zpe_modes")
+        mode_sig = (
+            tuple(
+                (
+                    float_or_none(mode.get("frequency_cm")),
+                    float_or_none(mode.get("muon_weight")),
+                )
+                for mode in raw_modes
+                if isinstance(mode, Mapping)
+            )
+            if isinstance(raw_modes, list)
+            else ()
+        )
+        return (
+            str(result_id),
+            data.get("phonon_scope"),
+            float_or_none(data.get("muon_zpe_total_eV")),
+            float_or_none(data.get("unconstrained_muon_force_eV_per_A")),
+            float_or_none(data.get("geom_force_tol_eV_per_A")),
+            data.get("source_geometry_fingerprint"),
+            data.get("source_relaxation_run_id"),
+            bool(data.get("source_unrelaxed_transition_state")),
+            bool(data.get("unrelaxed_estimate")),
+            bool(data.get("source_unrelaxed")),
+            mode_sig,
+        )
+
+    job_sigs = []
+    for job_id in sorted(tracked_job_ids, key=str):
+        job = document.jobs.get(job_id)
+        if job is None:
+            continue
+        run = latest_run_by_job.get(job_id)
+        job_sigs.append(
+            (
+                str(job_id),
+                job.status.value,
+                str(run.id) if run is not None else "",
+                _result_sig(run.result_id if run is not None else None),
+            )
+        )
+    return (sites_snapshot, tuple(quantum_defs), tuple(job_sigs))
+
+
+def _reclassification_state(
+    document: ProjectDocument, row: SiteBrowserRow | None
+) -> tuple[SiteKind | None, str, bool, str, SiteKindChangePreview | None]:
+    """Return ``(target_kind, button_label, enabled, tooltip, preview)`` for ``row``."""
+
+    if row is None:
+        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
+    record = document.stopping_sites.get(row.site_id)
+    if record is None:
+        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
+    is_ts = record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    label = MARK_AS_STOPPING_SITE_TEXT if is_ts else MARK_AS_TRANSITION_STATE_TEXT
+    target_kind: SiteKind = SITE_KIND_STOPPING_SITE if is_ts else SITE_KIND_TRANSITION_STATE
+    if record.stale_reason:
+        return None, label, False, "Stale site records cannot be reclassified.", None
+    preview = preview_stopping_site_kind_change(document, record.id, target_kind)
+    if not preview.can_change:
+        if is_ts and record.grouping.get("ts_stage") != "relaxed":
+            reason = "Relax this transition state before marking it as a stopping site."
+        else:
+            reason = preview.reason or "This site cannot be reclassified."
+        return None, label, False, reason, preview
+    tooltip = (
+        "Reclassify this transition state as an equilibrium stopping site."
+        if is_ts
+        else "Reclassify this stopping site as a transition state."
+    )
+    return target_kind, label, True, tooltip, preview
+
+
+def _reclassification_impact_detail(preview: SiteKindChangePreview) -> str:
+    """Format the confirmation detail directly from :class:`SiteKindChangePreview`."""
+
+    parts = ["Its custom name and notes are kept."]
+    if preview.target_kind == SITE_KIND_TRANSITION_STATE:
+        ws_count = len(preview.detached_workspace_ids)
+        grouped_names = preview.cleared_grouped_workspace_names
+        if grouped_names:
+            quoted = ", ".join(f"'{name}'" for name in grouped_names)
+            group_clause = (
+                f"clears the entire grouping (including sibling sites) in {quoted}"
+                if len(grouped_names) == 1
+                else f"clears the entire groupings (including sibling sites) in {quoted}"
+            )
+            if preview.cleared_pin_charges:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}, "
+                    f"{group_clause}, and clears the pinned Muon Sites summary for it."
+                )
+            else:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
+                    f"and {group_clause}."
+                )
+        elif ws_count:
+            if preview.cleared_pin_charges:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
+                    "and clears the pinned Muon Sites summary for it."
+                )
+            else:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}."
+                )
+        affected_count = len(preview.affected_unsubmitted_rows)
+        if affected_count:
+            parts.append(
+                f"{plural(affected_count, 'unsubmitted downstream row')} using this site as an "
+                "equilibrium stopping site will be marked stale; completed results are kept."
+            )
+        else:
+            parts.append("Completed downstream results are kept.")
+        return " ".join(parts)
+
+    affected_saddles = len(preview.affected_unsubmitted_rows)
+    if affected_saddles:
+        parts.append(
+            f"{plural(affected_saddles, 'unsubmitted Energy Barriers saddle link')} to this "
+            "site will be marked stale; completed NEB results are kept."
+        )
+    else:
+        parts.append("It will move to the stopping-site pool as an ungrouped relaxation.")
+    return " ".join(parts)
 
 
 @dataclass(frozen=True)
@@ -215,12 +698,16 @@ class MuonSitesDialog(StructureViewerDialog):
         self._document = document
         self._relaxed_with = relaxed_with or (lambda _row: "—")
         self._relaxed_with_cache: dict[UUID, str] = {}
+        self._ts_provenance_cache: dict[
+            UUID, tuple[list[tuple[str, str]], list[tuple[str, str]]]
+        ] = {}
         self._rows: list[SiteBrowserRow] = []
         self._shown: list[SiteBrowserRow] = []
         self._sort: tuple[int, bool] | None = None
         self._filling = False
         self._notes_site_id: UUID | None = None
         self.changed = False
+        self.reclassified = False
         self.requested_route: tuple[str, str, str] | None = None
 
         layout = QVBoxLayout(self)
@@ -233,6 +720,11 @@ class MuonSitesDialog(StructureViewerDialog):
         self.rename_button = buttons.addButton("Rename…", QDialogButtonBox.ButtonRole.ActionRole)
         self.rename_button.setToolTip("Give the selected site a name of your own.")
         self.rename_button.clicked.connect(self._rename_selected)
+        self.reclassify_button = buttons.addButton(
+            MARK_AS_TRANSITION_STATE_TEXT, QDialogButtonBox.ButtonRole.ActionRole
+        )
+        self.reclassify_button.setAccessibleName(MARK_AS_TRANSITION_STATE_TEXT)
+        self.reclassify_button.clicked.connect(self._reclassify_selected)
         self.accept_button: QPushButton | None = None
         if select is None:
             self.close_button = buttons.addButton(QDialogButtonBox.StandardButton.Close)
@@ -255,16 +747,23 @@ class MuonSitesDialog(StructureViewerDialog):
         )
 
         self._reload_rows()
-        # Select mode starts from the default filters and never stores them, so the
-        # pinned sites it ticks are the ones it shows.
-        self._filter = (
-            site_catalogue_filter(document, self._rows) if select is None else SiteCatalogueFilter()
-        )
+        # Select mode starts from the request's accepted kinds and never stores them, so
+        # the pinned sites it ticks are the ones it shows and browse preferences stay untouched.
+        if select is None:
+            self._filter = site_catalogue_filter(document, self._rows)
+        else:
+            self._filter = SiteCatalogueFilter(
+                pinned_only=select.accepted_kinds != "transition_states",
+                kind=select.accepted_kinds,
+            )
         if select is not None:
             self._choose(preselected_sites(document, self._rows, select))
         # Only a filter the user changes is stored, so a visit that changes nothing saves
         # nothing; an edit is compared with the stored filter, not this visit's opening one.
+        # ``_user_filter`` tracks the user's explicit choice separately from temporary
+        # visibility overrides (opening at a hidden site, or keeping a reclassified site visible).
         self._opening_filter = self._filter
+        self._user_filter = self._filter
         if site_id is not None and not any(
             row.site_id == site_id for row in self._filtered(self._filter)
         ):
@@ -274,9 +773,9 @@ class MuonSitesDialog(StructureViewerDialog):
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
 
-        # A relaxation that completes, resets or is removed while the catalogue is open
-        # changes the sites; the catalogue follows, keeping the filters and selection.
-        self._sites_state = stopping_sites_state(document)
+        # A relaxation or phonon job that completes, resets or is removed while the
+        # catalogue is open changes the sites or their facts; follow while keeping filters.
+        self._sites_state = _catalogue_live_state(document)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(REFRESH_INTERVAL_MS)
         self._refresh_timer.timeout.connect(self.refresh_if_changed)
@@ -303,6 +802,8 @@ class MuonSitesDialog(StructureViewerDialog):
         )
         self.search_edit.textChanged.connect(self._on_filters_changed)
         filters.addWidget(self.search_edit, 1)
+        self.kind_combo = self._labelled_combo(page, filters, "Kind")
+        self._populate_kind_combo()
         self.charge_combo = self._labelled_combo(page, filters, "Charge")
         self.analysis_combo = self._labelled_combo(page, filters, "Analysis")
         left.addLayout(filters)
@@ -444,6 +945,30 @@ class MuonSitesDialog(StructureViewerDialog):
         right.addWidget(self.facts_area, 1)
         row.addLayout(right, 2)
         return page
+
+    def _populate_kind_combo(self) -> None:
+        """Populate ``Kind`` choices and grey out ineligible kinds in select mode."""
+
+        accepted = self._select.accepted_kinds if self._select is not None else "all"
+        with QSignalBlocker(self.kind_combo):
+            self.kind_combo.clear()
+            model = self.kind_combo.model()
+            for value, text in _KIND_CHOICES:
+                self.kind_combo.addItem(text, value)
+                index = self.kind_combo.count() - 1
+                disabled_reason = ""
+                if accepted == "stopping_sites" and value == "transition_states":
+                    disabled_reason = TRANSITION_STATE_NOT_ACCEPTED_REASON
+                elif accepted == "transition_states" and value == "stopping_sites":
+                    disabled_reason = STOPPING_SITE_NOT_ACCEPTED_REASON
+                tooltip = disabled_reason or text
+                self.kind_combo.setItemData(index, tooltip, Qt.ItemDataRole.ToolTipRole)
+                if isinstance(model, QStandardItemModel):
+                    item = model.item(index)
+                    if item is not None:
+                        item.setEnabled(not disabled_reason)
+                        item.setToolTip(tooltip)
+        self.kind_combo.setToolTip(self.kind_combo.currentText())
 
     def _labelled_combo(self, parent: QWidget, layout: QHBoxLayout, caption: str) -> QComboBox:
         label = QLabel(caption, parent)
@@ -605,12 +1130,12 @@ class MuonSitesDialog(StructureViewerDialog):
         super().hideEvent(event)
 
     def refresh_if_changed(self) -> bool:
-        """Reload the rows when a site record changed since they were read; ``True`` if so.
+        """Reload the rows when a site record or shown phonon/force result changed; ``True`` if so.
 
         Nothing reloads while a name is being edited in the table.
         """
 
-        state = stopping_sites_state(self._document)
+        state = _catalogue_live_state(self._document)
         if state == self._sites_state:
             return False
         if self.table.state() == QAbstractItemView.State.EditingState:
@@ -619,6 +1144,7 @@ class MuonSitesDialog(StructureViewerDialog):
         selected = self.selected_row()
         had_rows = bool(self._rows)
         self._relaxed_with_cache.clear()
+        self._ts_provenance_cache.clear()
         if self._select is not None:
             self._select.refresh_reason()
         self._reload_rows()
@@ -629,8 +1155,18 @@ class MuonSitesDialog(StructureViewerDialog):
             # mode keeps its default filters, so a saved search never hides a site there.
             self._filter = site_catalogue_filter(self._document, self._rows)
             self._opening_filter = self._filter
+            self._user_filter = self._filter
         # A charge state or analysis whose last site went shows "All", and filters as it.
-        self._filter = self._filter.fitted_to(self._rows)
+        fitted = self._filter.fitted_to(self._rows)
+        if self._select is not None and self._filter.kind == self._select.accepted_kinds:
+            fitted = SiteCatalogueFilter(
+                search=fitted.search,
+                charge_state=fitted.charge_state,
+                analysis=fitted.analysis,
+                pinned_only=fitted.pinned_only,
+                kind=self._select.accepted_kinds,
+            )
+        self._filter = fitted
         self._show_filter(self._filter)
         self._apply_filters(select=selected.site_id if selected is not None else None)
         return True
@@ -638,7 +1174,9 @@ class MuonSitesDialog(StructureViewerDialog):
     def _reload_rows(self) -> None:
         self._rows = site_browser_rows(self._document)
         self._stack.setCurrentIndex(0 if self._rows else 1)
-        self.rename_button.setVisible(bool(self._rows) and self._select is None)
+        browse_has_rows = bool(self._rows) and self._select is None
+        self.rename_button.setVisible(browse_has_rows)
+        self.reclassify_button.setVisible(browse_has_rows)
         charges, analyses = site_catalogue_choices(self._rows)
         for combo, choices in ((self.charge_combo, charges), (self.analysis_combo, analyses)):
             current = combo.currentData()
@@ -667,32 +1205,40 @@ class MuonSitesDialog(StructureViewerDialog):
 
     # --- filters --------------------------------------------------------------------
 
+    def _sync_pinned_only_box(self, site_filter: SiteCatalogueFilter) -> None:
+        any_pinned = self._any_pinned()
+        is_ts_only = site_filter.kind == "transition_states"
+        enabled = any_pinned and not is_ts_only
+        with QSignalBlocker(self.pinned_only_box):
+            self.pinned_only_box.setChecked(site_filter.pinned_only and enabled)
+        self.pinned_only_box.setEnabled(enabled)
+        if is_ts_only:
+            self.pinned_only_box.setToolTip(TRANSITION_STATE_PINNED_TIP)
+        elif any_pinned:
+            self.pinned_only_box.setToolTip("Show only the sites pinned to the Muon Sites summary.")
+        else:
+            self.pinned_only_box.setToolTip(NOTHING_PINNED_TIP)
+
     def _show_filter(self, site_filter: SiteCatalogueFilter) -> None:
         """Put ``site_filter`` in the controls without announcing it."""
 
-        any_pinned = self._any_pinned()
         with (
             QSignalBlocker(self.search_edit),
+            QSignalBlocker(self.kind_combo),
             QSignalBlocker(self.charge_combo),
             QSignalBlocker(self.analysis_combo),
-            QSignalBlocker(self.pinned_only_box),
         ):
             self.search_edit.setText(site_filter.search)
+            self.kind_combo.setCurrentIndex(max(self.kind_combo.findData(site_filter.kind), 0))
             self.charge_combo.setCurrentIndex(
                 max(self.charge_combo.findData(site_filter.charge_state), 0)
             )
             self.analysis_combo.setCurrentIndex(
                 max(self.analysis_combo.findData(site_filter.analysis), 0)
             )
-            self.pinned_only_box.setChecked(site_filter.pinned_only and any_pinned)
-        for combo in (self.charge_combo, self.analysis_combo):
+        for combo in (self.kind_combo, self.charge_combo, self.analysis_combo):
             combo.setToolTip(combo.currentText())
-        self.pinned_only_box.setEnabled(any_pinned)
-        self.pinned_only_box.setToolTip(
-            "Show only the sites pinned to the Muon Sites summary."
-            if any_pinned
-            else NOTHING_PINNED_TIP
-        )
+        self._sync_pinned_only_box(site_filter)
 
     def _on_filters_changed(self, *_args: object) -> None:
         pinned_only = (
@@ -700,12 +1246,19 @@ class MuonSitesDialog(StructureViewerDialog):
             if self.pinned_only_box.isEnabled()
             else self._filter.pinned_only
         )
+        raw_kind = str(self.kind_combo.currentData() or "all")
+        kind: SiteCatalogueKind = (
+            raw_kind if raw_kind in ("all", "stopping_sites", "transition_states") else "all"
+        )  # type: ignore[assignment]
         self._filter = SiteCatalogueFilter(
             search=self.search_edit.text(),
             charge_state=str(self.charge_combo.currentData() or ""),
             analysis=str(self.analysis_combo.currentData() or ""),
             pinned_only=pinned_only,
+            kind=kind,
         )
+        self._user_filter = self._filter
+        self._sync_pinned_only_box(self._filter)
         self._filter_edited = True
         self._apply_filters()
 
@@ -713,14 +1266,20 @@ class MuonSitesDialog(StructureViewerDialog):
         site_filter = self._filter
         return bool(
             site_filter.search.strip()
+            or site_filter.kind != "all"
             or site_filter.charge_state
             or site_filter.analysis
-            or (site_filter.pinned_only and self._any_pinned())
+            or (
+                site_filter.kind != "transition_states"
+                and site_filter.pinned_only
+                and self._any_pinned()
+            )
             or (self._select is not None and self.can_be_used_box.isChecked())
         )
 
     def _clear_filters(self) -> None:
         self._filter = self._filter.cleared()
+        self._user_filter = self._filter
         self._filter_edited = True
         self._show_filter(self._filter)
         with QSignalBlocker(self.can_be_used_box):
@@ -852,11 +1411,19 @@ class MuonSitesDialog(StructureViewerDialog):
 
     # --- the selected site ----------------------------------------------------------
 
+    def _sync_reclassify_button(self, row: SiteBrowserRow | None) -> None:
+        _target, label, enabled, tooltip, _preview = _reclassification_state(self._document, row)
+        self.reclassify_button.setText(label)
+        self.reclassify_button.setAccessibleName(label)
+        self.reclassify_button.setEnabled(enabled and self._select is None)
+        self.reclassify_button.setToolTip(tooltip)
+
     def _show_selected(self) -> None:
         row = self.selected_row()
         index = self._shown.index(row) if row is not None else None
         self.survey.highlight_marker(index)
         self.rename_button.setEnabled(row is not None)
+        self._sync_reclassify_button(row)
         self.notes_edit.setEnabled(row is not None)
         for button in self.link_buttons:
             # Out of the panel at once: a deferred delete of a button made before a
@@ -886,14 +1453,35 @@ class MuonSitesDialog(StructureViewerDialog):
         self.warning_label.setText(row.warning_text)
         self.warning_label.setVisible(bool(row.warning_text))
         is_uep = row.origin_kind == STOPPING_SITE_UEP_ORIGIN
+        is_ts = row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
         self.estimate_label.setVisible(is_uep)
+        record = self._document.stopping_sites.get(row.site_id)
         groups = [list(group) for group in row.facts]
-        if not is_uep:
-            relaxed_with = self._relaxed_with_cache.get(row.site_id)
-            if relaxed_with is None:
-                relaxed_with = self._relaxed_with(row)
-                self._relaxed_with_cache[row.site_id] = relaxed_with
-            groups.insert(2, [("Relaxed with", relaxed_with)])
+        if is_ts and record is not None:
+            provenance = self._ts_provenance_cache.get(row.site_id)
+            if provenance is None:
+                provenance = _transition_state_provenance_facts(self._document, record)
+                self._ts_provenance_cache[row.site_id] = provenance
+            identity_facts, hessian_facts = provenance
+            groups[0] = list(identity_facts)
+            groups.insert(1, list(hessian_facts))
+            if record.grouping.get("ts_stage") == "relaxed":
+                relaxed_with = self._relaxed_with_cache.get(row.site_id)
+                if relaxed_with is None:
+                    relaxed_with = self._relaxed_with(row)
+                    self._relaxed_with_cache[row.site_id] = relaxed_with
+                groups.insert(3, [("Relaxed with", relaxed_with)])
+        else:
+            if groups:
+                groups[0] = [("Kind", "Stopping site"), *groups[0]]
+            else:
+                groups.append([("Kind", "Stopping site")])
+            if not is_uep:
+                relaxed_with = self._relaxed_with_cache.get(row.site_id)
+                if relaxed_with is None:
+                    relaxed_with = self._relaxed_with(row)
+                    self._relaxed_with_cache[row.site_id] = relaxed_with
+                groups.insert(2, [("Relaxed with", relaxed_with)])
         self.fact_card.set_groups(groups)
         for use in row.uses:
             text = site_use_link_text(use)
@@ -983,9 +1571,70 @@ class MuonSitesDialog(StructureViewerDialog):
         if rename_stopping_site(self._document, site_id, name):
             self.changed = True
         self._relaxed_with_cache.pop(site_id, None)
-        self._sites_state = stopping_sites_state(self._document)
+        self._ts_provenance_cache.pop(site_id, None)
+        self._sites_state = _catalogue_live_state(self._document)
         self._reload_rows()
         self._apply_filters(select=site_id)
+
+    # --- reclassifying --------------------------------------------------------------
+
+    def _reclassify_selected(self) -> None:
+        row = self.selected_row()
+        if row is None or self._select is not None:
+            return
+        target_kind, label, enabled, _tooltip, preview = _reclassification_state(
+            self._document, row
+        )
+        if not enabled or target_kind is None or preview is None:
+            return
+        noun = (
+            "a transition state" if target_kind == SITE_KIND_TRANSITION_STATE else "a stopping site"
+        )
+        detail = _reclassification_impact_detail(preview)
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            label,
+            f"Mark '{row.name}' as {noun}?",
+            detail,
+            accept_label=label,
+        ):
+            return
+        run_guarded_action(
+            f"reclassifying '{row.name}'",
+            self.reclassify,
+            row.site_id,
+            target_kind,
+            parent=self,
+        )
+
+    def reclassify(self, site_id: UUID, target_kind: SiteKind) -> bool:
+        """Reclassify site ``site_id`` to ``target_kind`` and refresh the catalogue and survey."""
+
+        outcome = set_stopping_site_kind(self._document, site_id, target_kind)
+        if outcome.changed:
+            self.changed = True
+            self.reclassified = True
+        self._relaxed_with_cache.clear()
+        self._ts_provenance_cache.clear()
+        self._sites_state = _catalogue_live_state(self._document)
+        self._reload_rows()
+        self._filter = self._filter.fitted_to(self._rows)
+        # Keep the reclassified site visible and selected for this visit if the active
+        # Kind, Pinned only, or Analysis filter now hides it.
+        if not any(row.site_id == site_id for row in self._filtered(self._filter)):
+            relaxed = self._filter
+            if relaxed.kind != "all":
+                relaxed = replace(relaxed, kind="all")
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = replace(relaxed, pinned_only=False)
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = replace(relaxed, analysis="")
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = relaxed.cleared()
+            self._filter = relaxed
+        self._show_filter(self._filter)
+        self._apply_filters(select=site_id)
+        return outcome.changed
 
     def _on_item_changed(self, item: QTableWidgetItem) -> None:
         if self._filling:
@@ -1011,8 +1660,8 @@ class MuonSitesDialog(StructureViewerDialog):
         if (
             self._select is None
             and self._filter_edited
-            and self._filter != self._opening_filter
-            and store_site_catalogue_filter(self._document, self._filter)
+            and self._user_filter != self._opening_filter
+            and store_site_catalogue_filter(self._document, self._user_filter)
         ):
             self.changed = True
         super().done(result)
@@ -1061,6 +1710,7 @@ class SiteCatalogueController(QObject):
         pages: PageRegistry,
         *,
         on_changed: Callable[[], None] | None = None,
+        on_reclassified: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(window)
         self._window = window
@@ -1068,6 +1718,7 @@ class SiteCatalogueController(QObject):
         self._show_page = show_page
         self._pages = pages
         self._on_changed = on_changed
+        self._on_reclassified = on_reclassified
         self.open_action = QAction("&Site catalogue…", window)
         self.open_action.setShortcut(OPEN_SHORTCUT)
         self.open_action.setToolTip("Browse every muon site of the project.")
@@ -1096,14 +1747,20 @@ class SiteCatalogueController(QObject):
         )
         try:
             dialog.exec()
-            changed, requested = dialog.changed, dialog.requested_route
+            changed, reclassified, requested = (
+                dialog.changed,
+                dialog.reclassified,
+                dialog.requested_route,
+            )
         finally:
             dialog.deleteLater()
         if changed:
             self._context.persist_ui_state(
                 failure_message="The Site catalogue's changes were not saved"
             )
-            if self._on_changed is not None:
+            if reclassified and self._on_reclassified is not None:
+                self._on_reclassified()
+            elif self._on_changed is not None:
                 self._on_changed()
         if requested is not None:
             self.open_route(*requested)
@@ -1124,10 +1781,13 @@ __all__ = [
     "CAN_BE_USED_HERE_TEXT",
     "EMPTY_TEXT",
     "GO_TO_MUON_SITES_TEXT",
+    "MARK_AS_STOPPING_SITE_TEXT",
+    "MARK_AS_TRANSITION_STATE_TEXT",
     "MuonSitesDialog",
     "OPEN_SHORTCUT",
     "SITE_CATALOGUE_TITLE",
     "SiteCatalogueController",
     "SiteChoice",
+    "TRANSITION_STATE_PINNED_TIP",
     "choose_sites",
 ]

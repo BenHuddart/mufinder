@@ -9,7 +9,7 @@ from uuid import UUID
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence
+from PySide6.QtGui import QKeySequence, QStandardItemModel
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
@@ -21,11 +21,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app import theme as theme_module
+from mufinder.app import workflow_table_utils
 from mufinder.app.page_registry import PageRegistry
 from mufinder.app.muon_sites_dialog import (
     CAN_BE_USED_HERE_TEXT,
     EMPTY_TEXT,
+    MARK_AS_STOPPING_SITE_TEXT,
+    MARK_AS_TRANSITION_STATE_TEXT,
     NO_SITE_SHOWN_TEXT,
+    TRANSITION_STATE_PINNED_TIP,
     MuonSitesDialog,
     SiteCatalogueController,
     SiteChoice,
@@ -33,26 +38,47 @@ from mufinder.app.muon_sites_dialog import (
 )
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import STOPPING_SITE_UEP_ORIGIN, CalculationDefinition, MuonSite
+from mufinder.domain.models import (
+    STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
+    CalculationDefinition,
+    CalculationRun,
+    Job,
+    MuonSite,
+    Result,
+)
 from mufinder.domain.workflows import HYPERFINE_SET_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
 from mufinder.services.muon_sites_summary import store_muon_sites_summary_snapshot
 from mufinder.services.site_generation_service import UEP_COORDINATE_WARNING
+from mufinder.services.source_candidates import (
+    ENERGY_BARRIERS_FORM_STATE_KEY,
+    phonon_source_candidate_by_key,
+    phonon_source_geometry_fingerprint,
+)
 from mufinder.services.stopping_sites import (
     NEEDS_RELAXED_STRUCTURE_REASON,
     NOT_GROUPED_ANALYSIS,
     SITE_CATALOGUE_COLUMNS,
     SITE_CATALOGUE_STATE_KEY,
     STALE_REPRESENTATIVE_REASON,
+    STOPPING_SITE_NOT_ACCEPTED_REASON,
+    TRANSITION_STATE_NOT_ACCEPTED_REASON,
     ON_PAGE_REASON,
     SiteSelectionRequest,
+    create_transition_state_site,
+    preview_stopping_site_kind_change,
     reconcile_after_relaxation_change,
     reconcile_stopping_sites,
     relaxed_site_selection_reason,
     rename_stopping_site,
+    set_site_notes,
+    set_stopping_site_kind,
     stopping_sites,
 )
 from mufinder.services.uep_results import forget_uep_source_jobs
+from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 from tests.support.controllers import make_context
 from tests.support.muon_sites import host_project, relaxation_job_id, two_site_project
 from tests.support.qt import open_and_take_focus, pump_until
@@ -148,6 +174,7 @@ def test_rows_list_every_site_in_order_with_its_columns(qapp, project) -> None:
     assert dialog.selected_row().name == "8c · site 1"
     assert dialog.site_title.text() == "8c · site 1"
     assert dialog.fact_card.facts()[0] == [
+        ("Kind", "Stopping site"),
         ("Origin", "Analysis, cluster 1"),
         ("Grouped by", "Connected components"),
     ]
@@ -372,7 +399,11 @@ def test_at_its_smallest_the_filter_bar_keeps_every_control_whole(
     controls = [bar.itemAt(index).widget() for index in range(bar.count())]
     controls = [control for control in controls if control is not None and control.isVisible()]
 
-    assert dialog.charge_combo in controls and dialog.analysis_combo in controls
+    assert (
+        dialog.kind_combo in controls
+        and dialog.charge_combo in controls
+        and dialog.analysis_combo in controls
+    )
     for control in controls:
         least = max(control.minimumWidth(), control.minimumSizeHint().width())
         assert control.width() >= least, control.accessibleName() or control.objectName()
@@ -1364,4 +1395,883 @@ def test_select_mode_allows_unrelaxed_and_already_selected_sites(qapp, project) 
     assert dialog.accept_button is not None
     assert dialog.accept_button.text() == "Add 3 sites"
     assert dialog.accept_button.isEnabled()
+    dialog.reject()
+
+
+# --- transition states, Kind filter, diamond survey markers & reclassification ----------
+
+
+def _overlay_specs(dialog: MuonSitesDialog) -> list[tuple[str, str, float]]:
+    """Each overlay drawn by the catalogue's survey viewer: ``(shape, #RRGGBB, radius)``."""
+
+    specs = []
+    for spec in dialog.survey.viewer._point_overlay_specs:
+        colour = "#{:02X}{:02X}{:02X}".format(*(round(value * 255) for value in spec.colors[0]))
+        specs.append((spec.shape, colour, float(spec.radii[0])))
+    return specs
+
+
+def _store_phonon_result_for_record(
+    doc,
+    record,
+    *,
+    modes: list[dict[str, object]],
+    zpe_ev: float,
+    phonon_scope: str = "muon_only",
+    unrelaxed_estimate: bool = False,
+    unconstrained_force: float | None = None,
+) -> Job:
+    candidate = phonon_source_candidate_by_key(
+        doc, record.source_key, include_unrelaxed_transition_states=True
+    )
+    assert candidate is not None
+    fp = phonon_source_geometry_fingerprint(candidate)
+    phonon_job = Job(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        label=f"phonon-{record.name}",
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[phonon_job.id] = phonon_job
+    payload: dict[str, object] = {
+        "phonon_scope": phonon_scope,
+        "muon_zpe_modes": modes,
+        "muon_zpe_total_eV": zpe_ev,
+        "source_geometry_fingerprint": fp,
+    }
+    if unrelaxed_estimate:
+        payload["source_unrelaxed_transition_state"] = True
+        payload["unrelaxed_estimate"] = True
+    else:
+        payload["source_relaxation_run_id"] = str(candidate.run.id)
+    if unconstrained_force is not None:
+        payload["unconstrained_muon_force_eV_per_A"] = unconstrained_force
+    result = Result(result_type=QUANTUM_PHONON_CALC_TYPE, data=payload)
+    doc.results[result.id] = result
+    run = CalculationRun(
+        job_id=phonon_job.id,
+        run_index=1,
+        status=JobStatus.COMPLETED,
+        result_id=result.id,
+    )
+    doc.runs[run.id] = run
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {record.source_key: str(phonon_job.id)},
+            "source_geometry_fingerprints_by_label": {record.source_key: fp},
+            **(
+                {}
+                if unrelaxed_estimate
+                else {
+                    "source_relaxation_run_ids_by_label": {record.source_key: str(candidate.run.id)}
+                }
+            ),
+        },
+    )
+    doc.calculations[definition.id] = definition
+    return phonon_job
+
+
+def test_kind_filter_narrows_rows_and_persists_in_browse_mode_only(qapp, project) -> None:
+    _pin(project)
+    ts = create_transition_state_site(
+        project.doc,
+        (0.5, 0.5, 0.5),
+        name="Saddle A",
+        origin="symmetry_locus",
+        metadata={"locus_dimension": 0, "site_symmetry": "m-3m"},
+    )
+
+    dialog = _dialog(project.doc)
+    assert [dialog.kind_combo.itemText(i) for i in range(dialog.kind_combo.count())] == [
+        "All",
+        "Stopping sites",
+        "Transition states",
+    ]
+    assert dialog.kind_combo.currentData() == "all"
+    assert dialog.pinned_only_box.isChecked()
+    assert _names(dialog) == ["8c · site 1", "4b · site 2"]
+
+    # Switching to Transition states disables Pinned only (TS are never pinned) and shows TS rows.
+    dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("transition_states"))
+    assert _names(dialog) == ["Saddle A"]
+    assert not dialog.pinned_only_box.isEnabled()
+    assert not dialog.pinned_only_box.isChecked()
+    assert dialog.pinned_only_box.toolTip() == TRANSITION_STATE_PINNED_TIP
+    assert dialog.clear_filters_button.isEnabled()
+    dialog.accept()
+
+    assert dialog.changed
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["kind"] == "transition_states"
+
+    # Reopening in browse mode restores the saved Kind filter.
+    reopened = _dialog(project.doc)
+    assert reopened.kind_combo.currentData() == "transition_states"
+    assert [row.site_id for row in reopened.shown_rows()] == [ts.id]
+
+    # Switching back to All and closing omits the default "kind" key from ui_state.
+    reopened.kind_combo.setCurrentIndex(reopened.kind_combo.findData("all"))
+    assert reopened.pinned_only_box.isEnabled() and reopened.pinned_only_box.isChecked()
+    reopened.accept()
+    assert "kind" not in project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]
+
+
+def test_select_mode_presets_kind_greys_ineligible_and_preserves_browse_preference(
+    qapp, project
+) -> None:
+    _pin(project)
+    ts = create_transition_state_site(
+        project.doc,
+        (0.5, 0.5, 0.5),
+        name="Saddle B",
+        origin="symmetry_locus",
+        metadata={"locus_dimension": 2, "site_symmetry": "m"},
+    )
+    project.doc.ui_state[SITE_CATALOGUE_STATE_KEY] = {
+        "search": "",
+        "charge_state": "",
+        "analysis": "",
+        "pinned_only": False,
+        "kind": "transition_states",
+    }
+
+    # Equilibrium-only picker pre-selects Stopping sites and disables Transition states.
+    eq_dialog = _dialog(project.doc, select=_request(project.doc))
+    assert eq_dialog.kind_combo.currentData() == "stopping_sites"
+    eq_model = eq_dialog.kind_combo.model()
+    assert isinstance(eq_model, QStandardItemModel)
+    ts_idx = eq_dialog.kind_combo.findData("transition_states")
+    assert not eq_model.item(ts_idx).isEnabled()
+    assert eq_dialog.kind_combo.itemData(ts_idx, Qt.ItemDataRole.ToolTipRole) == (
+        TRANSITION_STATE_NOT_ACCEPTED_REASON
+    )
+    assert "Saddle B" not in _names(eq_dialog)
+
+    # Clearing filters shows every site, with the transition state greyed and uncheckable.
+    eq_dialog.clear_filters_button.click()
+    assert "Saddle B" in _names(eq_dialog)
+    ts_check = _check(eq_dialog, "Saddle B")
+    assert not (ts_check.flags() & Qt.ItemFlag.ItemIsEnabled)
+    assert ts_check.toolTip() == TRANSITION_STATE_NOT_ACCEPTED_REASON
+    eq_dialog.set_chosen(ts.id, True)
+    assert ts.id not in eq_dialog.chosen_sites()
+    eq_dialog.reject()
+
+    # Browse preference was NOT overwritten by select mode.
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["kind"] == "transition_states"
+
+    # Transition-state-only picker pre-selects Transition states and disables Stopping sites.
+    ts_request = SiteSelectionRequest(
+        prompt="Select transition state",
+        accepted_kinds="transition_states",
+        allow_unrelaxed=True,
+        many=False,
+    )
+    ts_dialog = _dialog(project.doc, select=ts_request)
+    assert ts_dialog.kind_combo.currentData() == "transition_states"
+    ts_model = ts_dialog.kind_combo.model()
+    assert isinstance(ts_model, QStandardItemModel)
+    ss_idx = ts_dialog.kind_combo.findData("stopping_sites")
+    assert not ts_model.item(ss_idx).isEnabled()
+    assert ts_dialog.kind_combo.itemData(ss_idx, Qt.ItemDataRole.ToolTipRole) == (
+        STOPPING_SITE_NOT_ACCEPTED_REASON
+    )
+    assert _names(ts_dialog) == ["Saddle B"]
+    ts_dialog.set_chosen(ts.id, True)
+    assert ts_dialog.chosen_keys() == [ts.source_key]
+
+    ts_dialog.clear_filters_button.click()
+    ss_check = _check(ts_dialog, "8c · site 1")
+    assert not (ss_check.flags() & Qt.ItemFlag.ItemIsEnabled)
+    assert ss_check.toolTip() == STOPPING_SITE_NOT_ACCEPTED_REASON
+    ts_dialog.reject()
+
+    # Picker with accepted_kinds="all" keeps every kind enabled.
+    all_request = SiteSelectionRequest(
+        prompt="Select sites for quantum corrections",
+        accepted_kinds="all",
+        allow_unrelaxed=True,
+    )
+    all_dialog = _dialog(project.doc, select=all_request)
+    assert all_dialog.kind_combo.currentData() == "all"
+    all_model = all_dialog.kind_combo.model()
+    assert isinstance(all_model, QStandardItemModel)
+    assert all(all_model.item(i).isEnabled() for i in range(all_dialog.kind_combo.count()))
+    all_dialog.reject()
+
+    # Saved browse preference remains intact after all select-mode visits.
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["kind"] == "transition_states"
+
+
+def test_cell_survey_renders_diamond_markers_and_updates_on_theme_switch(qapp, project) -> None:
+    ts = create_transition_state_site(
+        project.doc,
+        (0.5, 0.5, 0.5),
+        name="Diamond TS",
+        origin="symmetry_locus",
+        metadata={"locus_dimension": 0},
+    )
+    theme_module.apply_theme(qapp, "light")
+    dialog = _dialog(project.doc, site_id=ts.id)
+    try:
+        dialog.survey.create_viewer()
+        assert dialog.survey.viewer is not None
+
+        light_ts_colour = theme_module.structure_overlay_colours(
+            theme_module.light_palette()
+        ).transition_state_marker
+        muon_colour = theme_module.structure_overlay_colours(theme_module.light_palette()).muon
+        highlight_colour = theme_module.structure_overlay_colours(
+            theme_module.light_palette()
+        ).highlight
+
+        specs = _overlay_specs(dialog)
+        # 3 stopping-site spheres, 1 transition-state diamond, plus 1 diamond halo on the selected TS.
+        assert sum(shape == "sphere" and colour == muon_colour for shape, colour, _ in specs) == 3
+        assert (
+            sum(shape == "diamond" and colour == light_ts_colour for shape, colour, _ in specs) == 1
+        )
+        assert specs[-1][0] == "diamond" and specs[-1][1] == highlight_colour
+
+        # Switching to Dark theme re-renders the transition-state diamond with the Dark token.
+        theme_module.apply_theme(qapp, "dark")
+        qapp.processEvents()
+        dark_ts_colour = theme_module.structure_overlay_colours(
+            theme_module.dark_palette()
+        ).transition_state_marker
+        assert dark_ts_colour != light_ts_colour
+        dark_specs = _overlay_specs(dialog)
+        assert (
+            sum(shape == "diamond" and colour == dark_ts_colour for shape, colour, _ in dark_specs)
+            == 1
+        )
+
+        # Switching back to Light restores the Light token.
+        theme_module.apply_theme(qapp, "light")
+        qapp.processEvents()
+        restored_specs = _overlay_specs(dialog)
+        assert (
+            sum(
+                shape == "diamond" and colour == light_ts_colour
+                for shape, colour, _ in restored_specs
+            )
+            == 1
+        )
+    finally:
+        dialog.reject()
+        theme_module.apply_theme(qapp, "light")
+
+
+def test_transition_state_fact_card_shows_locus_force_hessian_zpe_and_energy_barriers_links(
+    qapp, project
+) -> None:
+    # 1) Unrelaxed NEB interior peak with an unrelaxed pre-screen Hessian & Energy Barriers link.
+    neb_ts = create_transition_state_site(
+        project.doc,
+        (0.25, 0.25, 0.25),
+        name="NEB peak TS",
+        origin="neb_peak",
+    )
+    _store_phonon_result_for_record(
+        project.doc,
+        neb_ts,
+        modes=[
+            {"frequency_cm": -410.0, "muon_weight": 0.99},
+            {"frequency_cm": 1150.0, "muon_weight": 0.99},
+            {"frequency_cm": 1220.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.75,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=True,
+    )
+    project.doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [{"key": "hop-1", "label": "8c · site 1 → 4b · site 2"}],
+        "row_settings": {
+            "hop-1": {
+                "saddle_site_id": str(neb_ts.id),
+                "saddle_source_key": neb_ts.source_key,
+            }
+        },
+    }
+
+    # 2) Relaxed TS (reclassified from low_b) with symmetry locus, physical |F_μ|, and muon Hessian.
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    relaxed_ts = project.doc.stopping_sites[low_b_record.id]
+    project.doc.sites[project.low_b.id].properties["transition_state"] = {
+        "origin": "symmetry_locus",
+        "locus_dimension": 2,
+        "site_symmetry": "m",
+    }
+    relax_job_id = relaxed_ts.representative_job_id
+    assert relax_job_id is not None
+    relax_run = next(run for run in project.doc.runs.values() if run.job_id == relax_job_id)
+    assert relax_run.result_id is not None
+    project.doc.results[relax_run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.012
+    _store_phonon_result_for_record(
+        project.doc,
+        relaxed_ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+    )
+
+    # 3) Symmetry-derived loci without explicit metadata: 0D point, 1D line, and 3D general.
+    point_ts = create_transition_state_site(
+        project.doc,
+        (0.5, 0.5, 0.5),
+        name="Point TS",
+        origin="manual",
+    )
+    line_ts = create_transition_state_site(
+        project.doc,
+        (0.25, 0.0, 0.0),
+        name="Line TS",
+        origin="manual",
+    )
+    general_ts = create_transition_state_site(
+        project.doc,
+        (0.13, 0.27, 0.41),
+        name="General TS",
+        origin="manual",
+    )
+
+    dialog = _dialog(project.doc, site_id=neb_ts.id)
+    neb_facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert neb_facts["Kind"] == "Transition state"
+    assert neb_facts["Symmetry locus"] == "NEB interior peak"
+    assert neb_facts["Relaxation"] == "Unrelaxed"
+    assert neb_facts["Pre-constraint |F_μ|"] == "n/a"
+    assert neb_facts["Hessian"] == "1 imag (unrelaxed estimate)"
+    assert neb_facts["ZPE"] == "750 meV"
+    assert "Relaxed with" not in neb_facts
+    link_texts = [button.accessibleName() for button in dialog.link_buttons]
+    assert "Energy Barriers: 8c · site 1 → 4b · site 2 →" in link_texts
+    assert any(text.startswith("Quantum Corrections:") for text in link_texts)
+
+    # Select relaxed TS and inspect its provenance facts.
+    assert dialog.select_site(relaxed_ts.id)
+    relaxed_facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert relaxed_facts["Kind"] == "Transition state"
+    assert relaxed_facts["Symmetry locus"] == "2D mirror (m)"
+    assert relaxed_facts["Relaxation"] == "Relaxed"
+    assert relaxed_facts["Pre-constraint |F_μ|"] == "0.012 eV/Å"
+    assert relaxed_facts["Hessian"] == "1 imag (muon Hessian)"
+    assert relaxed_facts["ZPE"] == "835 meV"
+    assert "Relaxed with" in relaxed_facts
+
+    # Symmetry-derived loci without explicit metadata resolve 0D point, 1D line, and 3D general.
+    assert dialog.select_site(point_ts.id)
+    point_facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert point_facts["Symmetry locus"].startswith("0D point")
+
+    assert dialog.select_site(line_ts.id)
+    line_facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert line_facts["Symmetry locus"].startswith("1D line")
+
+    assert dialog.select_site(general_ts.id)
+    gen_facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert gen_facts["Symmetry locus"] == "3D general"
+    assert gen_facts["Hessian"] == "Not run"
+    assert gen_facts["ZPE"] == "—"
+
+    # Clicking the Energy Barriers saddle Used in link navigates to energy_barriers at hop-1.
+    assert dialog.select_site(neb_ts.id)
+    eb_link = next(
+        button
+        for button in dialog.link_buttons
+        if button.accessibleName() == "Energy Barriers: 8c · site 1 → 4b · site 2 →"
+    )
+    eb_link.click()
+    assert dialog.result() == QDialog.DialogCode.Accepted
+    assert dialog.requested_route == ("energy_barriers", "hop-1", "8c · site 1 → 4b · site 2")
+
+
+def test_reclassify_button_confirms_reclassifies_roundtrip_and_disables_ineligible(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _pin(project)
+    unrelaxed_ts = create_transition_state_site(
+        project.doc,
+        (0.5, 0.5, 0.5),
+        name="Unrelaxed TS",
+    )
+    store_grouped_uep_search(
+        project.doc, project.host, label="FeO UEP", minima=[((0.25, 0.25, 0.25), -16.0, 2)]
+    )
+    uep_record = next(
+        rec for rec in stopping_sites(project.doc) if rec.origin_kind == STOPPING_SITE_UEP_ORIGIN
+    )
+    pinned_site = _record(project.doc, "8c · site 1")
+    rename_stopping_site(project.doc, pinned_site.id, "Custom site")
+    set_site_notes(project.doc, pinned_site.id, "Keep this note")
+    # Add an unsubmitted Hyperfine Coupling row so confirmation explains downstream impact.
+    hf_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters=_chosen(pinned_site, "Custom site"),
+    )
+    project.doc.calculations[hf_def.id] = hf_def
+
+    dialog = _dialog(project.doc, site_id=pinned_site.id)
+    dialog.pinned_only_box.setChecked(False)
+    dialog.survey.create_viewer()
+
+    # 1) UEP record disables reclassification cleanly.
+    assert dialog.select_site(uep_record.id)
+    assert not dialog.reclassify_button.isEnabled()
+    assert "UEP" in dialog.reclassify_button.toolTip()
+
+    # 2) Unrelaxed TS disables Mark as stopping site with clear explanation.
+    assert dialog.select_site(unrelaxed_ts.id)
+    assert dialog.reclassify_button.text() == MARK_AS_STOPPING_SITE_TEXT
+    assert not dialog.reclassify_button.isEnabled()
+    assert "Relax" in dialog.reclassify_button.toolTip()
+
+    # 3) Stopping site offers Mark as transition state; cancelling changes nothing.
+    assert dialog.select_site(pinned_site.id)
+    assert dialog.reclassify_button.text() == MARK_AS_TRANSITION_STATE_TEXT
+    assert dialog.reclassify_button.isEnabled()
+    prompts: list[tuple[str, str, str, str]] = []
+
+    def _reject_confirm(_parent, title, text, detail="", accept_label="Remove", **_kwargs) -> bool:
+        prompts.append((title, text, detail, accept_label))
+        return False
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _reject_confirm)
+    dialog.reclassify_button.click()
+    assert len(prompts) == 1
+    assert prompts[0][0] == MARK_AS_TRANSITION_STATE_TEXT
+    assert prompts[0][3] == MARK_AS_TRANSITION_STATE_TEXT
+    assert "pinned Muon Sites summary" in prompts[0][2]
+    assert "1 unsubmitted downstream row" in prompts[0][2]
+    assert not dialog.changed
+    assert project.doc.stopping_sites[pinned_site.id].origin_kind != (
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    )
+
+    # 4) Confirming reclassifies Stopping site -> Transition state, updates FactCard & diamond marker.
+    def _accept_confirm(_parent, title, text, detail="", accept_label="Remove", **_kwargs) -> bool:
+        prompts.append((title, text, detail, accept_label))
+        return True
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _accept_confirm)
+    dialog.reclassify_button.click()
+    assert dialog.changed
+    migrated = project.doc.stopping_sites[pinned_site.id]
+    assert migrated.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert migrated.name == "Custom site"
+    assert migrated.notes == "Keep this note"
+    assert dialog.selected_row().site_id == pinned_site.id
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Kind"] == "Transition state"
+    assert dialog.reclassify_button.text() == MARK_AS_STOPPING_SITE_TEXT
+    assert dialog.reclassify_button.isEnabled()
+    # Selected site's highlight halo is now a diamond.
+    assert _overlay_specs(dialog)[-1][0] == "diamond"
+
+    # 5) Confirming Mark as stopping site moves it back to stopping sites and restores sphere marker.
+    dialog.reclassify_button.click()
+    restored = project.doc.stopping_sites[pinned_site.id]
+    assert restored.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    assert restored.name == "Custom site"
+    assert restored.notes == "Keep this note"
+    facts_after = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_after["Kind"] == "Stopping site"
+    assert dialog.reclassify_button.text() == MARK_AS_TRANSITION_STATE_TEXT
+    assert _overlay_specs(dialog)[-1][0] == "sphere"
+    dialog.reject()
+
+
+def test_reclassifying_from_site_catalogue_refreshes_loaded_relaxation_analysis_workspace(
+    qapp, shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, doc, host = host_project(tmp_path, "ReclassifySync")
+    low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    store_muon_sites_summary_snapshot(
+        doc,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": workspace["id"], "host_structure_id": workspace["host_structure_id"]},
+    )
+    pinned_site = _record(doc, "8c · site 1")
+    detached_job_id = str(relaxation_job_id(doc, low_a))
+    service.save_project(doc)
+
+    window = shown_main_window
+    window.open_project(doc.project_root)
+    loaded = window._document
+    assert loaded is not None
+
+    # Visit Relaxation Analysis so it loads the grouped workspace into memory, then leave the page.
+    window.show_page("muon_analysis")
+    qapp.processEvents()
+    assert window._relaxation_analysis_view._workspaces
+    assert detached_job_id in window._relaxation_analysis_view._workspaces[0]["job_ids"]
+    assert window._relaxation_analysis_view._workspaces[0]["clustering"].get("result") is not None
+
+    window.show_page("project_home")
+    qapp.processEvents()
+
+    def _reclassify_on_exec(dialog: MuonSitesDialog) -> int:
+        dialog.reclassify(pinned_site.id, "transition_state")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", _reclassify_on_exec)
+    window._site_catalogue.open()
+    qapp.processEvents()
+
+    # The loaded Relaxation Analysis view must be refreshed immediately so its in-memory copy
+    # cannot write the detached relaxation or cleared grouping back into the document.
+    loaded_ws = window._relaxation_analysis_view._workspaces[0]
+    assert detached_job_id not in loaded_ws["job_ids"]
+    assert loaded_ws["clustering"].get("result") is None
+    assert loaded.project.muon_sites_summary == {}
+
+    window._analysis_workspaces_controller.store_workspaces(
+        window._relaxation_analysis_view._workspaces
+    )
+    doc_ws = loaded.analysis_workspaces[UUID(workspace["id"])]
+    assert UUID(detached_job_id) not in doc_ws.job_ids
+    assert doc_ws.clustering.get("result") is None
+
+
+def test_jobs_controller_persists_unconstrained_muon_force_for_site_catalogue_facts(
+    qapp, shown_main_window, tmp_path: Path
+) -> None:
+    from mufinder.castep_io.cell_parser import parse_cell_text
+    from mufinder.castep_io.output_parser import parse_castep_output
+    from mufinder.services.job_artifacts import ParsedJobArtifacts
+
+    service, doc, host = host_project(tmp_path, "ForceIngest")
+    _low_a, low_b, _high, _workspace = two_site_project(doc, host)
+    low_b_record = _record(doc, "low_b")
+    set_stopping_site_kind(doc, low_b_record.id, "transition_state")
+    job_id = doc.stopping_sites[low_b_record.id].representative_job_id
+    assert job_id is not None
+    service.save_project(doc)
+
+    window = shown_main_window
+    window.open_project(doc.project_root)
+    loaded = window._document
+    assert loaded is not None
+    job = loaded.jobs[job_id]
+    job.status = JobStatus.ACTIVE
+
+    castep_file = tmp_path / "ts.castep"
+    castep_file.write_text(
+        "\n".join(
+            [
+                "Final energy = -100.0000 eV",
+                "******************** Symmetrised Forces ********************",
+                " *  Fe              1       0.00000    0.00000    0.00000  *",
+                " *  H:mu            1       0.00000    0.04200    0.00000  *",
+                "************************************************************",
+                "BFGS: Geometry optimization completed successfully.",
+                "Total time          =       1.00 s",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    parsed = parse_castep_output(castep_file)
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.042)
+
+    relaxed_cell = parse_cell_text(
+        "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "4.0 0.0 0.0",
+                "0.0 4.0 0.0",
+                "0.0 0.0 4.0",
+                "%ENDBLOCK LATTICE_CART",
+                "%BLOCK POSITIONS_FRAC",
+                "Fe 0.0 0.0 0.0",
+                "H:mu 0.5 0.5 0.5",
+                "%ENDBLOCK POSITIONS_FRAC",
+            ]
+        )
+    )
+    artifacts = ParsedJobArtifacts(relaxed_cell=relaxed_cell, lattice_abc=(4.0, 4.0, 4.0))
+    window._jobs._record_finished_job(job, parsed, artifacts)
+    latest_run = max(
+        (run for run in loaded.runs.values() if run.job_id == job.id),
+        key=lambda run: run.run_index,
+    )
+    assert latest_run.result_id is not None
+    stored_data = loaded.results[latest_run.result_id].data
+    assert stored_data["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.042)
+    assert stored_data["unconstrained_muon_force_vector_eV_per_A"] == pytest.approx(
+        [0.0, 0.042, 0.0]
+    )
+
+    dialog = _dialog(loaded, site_id=low_b_record.id)
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Pre-constraint |F_μ|"] == "0.042 eV/Å"
+    dialog.reject()
+
+
+def test_open_catalogue_refreshes_hessian_and_zpe_when_phonon_job_changes(qapp, project) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts_before = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_before["Hessian"] == "Not run"
+    assert facts_before["ZPE"] == "—"
+
+    phonon_job = _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+    )
+    assert dialog.refresh_if_changed()
+    facts_after = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_after["Hessian"] == "1 imag (muon Hessian)"
+    assert facts_after["ZPE"] == "835 meV"
+
+    # Resetting the phonon job reverts the open catalogue's Hessian and ZPE facts immediately.
+    phonon_job.status = JobStatus.DEFINED
+    assert dialog.refresh_if_changed()
+    facts_reset = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_reset["Hessian"] == "Not run"
+    assert facts_reset["ZPE"] == "—"
+    dialog.reject()
+
+
+def test_earlier_geometry_phonon_force_is_not_mixed_with_current_facts_or_verdict(
+    qapp, project
+) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+    relax_job_id = ts.representative_job_id
+    assert relax_job_id is not None
+    relax_run = next(run for run in project.doc.runs.values() if run.job_id == relax_job_id)
+    assert relax_run.result_id is not None
+
+    # Case A: Current relaxation has no force; earlier-geometry phonon carries a stale 0.25 eV/Å force.
+    phonon_job = _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+        unconstrained_force=0.25,
+    )
+    phonon_run = next(run for run in project.doc.runs.values() if run.job_id == phonon_job.id)
+    assert phonon_run.result_id is not None
+    phonon_data = project.doc.results[phonon_run.result_id].data
+    phonon_data["source_geometry_fingerprint"] = "earlier-fingerprint"
+    phonon_data["source_relaxation_run_id"] = "00000000-0000-0000-0000-000000000001"
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts_a = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_a["Pre-constraint |F_μ|"] == "n/a"
+    assert facts_a["Hessian"].endswith("(earlier geometry)")
+    assert facts_a["ZPE"] == "835 meV (earlier geometry)"
+    dialog.reject()
+
+    # Case B: Current relaxation has a large force (0.25 eV/Å); earlier-geometry phonon has no force.
+    # The current relaxation force must NOT be injected into the earlier geometry's Hessian verdict.
+    phonon_data.pop("unconstrained_muon_force_eV_per_A", None)
+    project.doc.results[relax_run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.25
+
+    dialog_b = _dialog(project.doc, site_id=ts.id)
+    facts_b = dict(item for group in dialog_b.fact_card.facts() for item in group)
+    assert facts_b["Pre-constraint |F_μ|"] == "0.250 eV/Å"
+    assert facts_b["Hessian"] == "1 imag (muon Hessian) (earlier geometry)"
+    dialog_b.reject()
+
+
+def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_grouping(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+
+    _pin(project)
+    pinned_site = _record(project.doc, "8c · site 1")
+    source_entry = {
+        "key": "hop-1",
+        "label": "8c · site 1 → 4b · site 2",
+        "reactant_job_id": str(pinned_site.representative_job_id),
+        "reactant_site_id": str(project.low_a.id),
+        "charge_state": POSITIVE_MUON_CHARGE_STATE,
+    }
+    # Same Energy Barriers path appears in both form state and calculation definition (must count once).
+    project.doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [dict(source_entry)]
+    }
+    eb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [dict(source_entry)]}},
+    )
+    project.doc.calculations[eb_def.id] = eb_def
+
+    preview = preview_stopping_site_kind_change(project.doc, pinned_site.id, "transition_state")
+    assert preview.can_change
+    assert preview.cleared_grouped_workspace_names == ("Analysis",)
+    assert preview.cleared_pin_charges == (POSITIVE_MUON_CHARGE_STATE,)
+    assert preview.affected_unsubmitted_rows == ("energy_barriers:hop-1",)
+
+    captured: list[str] = []
+
+    def _capture(_parent, _title, _text, detail="", **_kwargs) -> bool:
+        captured.append(detail)
+        return False
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _capture)
+    dialog = _dialog(project.doc, site_id=pinned_site.id)
+    dialog.reclassify_button.click()
+    assert len(captured) == 1
+    assert "entire grouping (including sibling sites) in 'Analysis'" in captured[0]
+    assert "pinned Muon Sites summary" in captured[0]
+    assert "1 unsubmitted downstream row" in captured[0]
+    dialog.reject()
+
+
+def test_reclassifying_relaxes_blocking_filter_to_keep_site_visible_and_selected(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_transition_state_site(project.doc, (0.5, 0.5, 0.5), name="Other TS")
+    low_b_record = _record(project.doc, "low_b")
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+
+    # Filter to Stopping sites only; reclassify low_b while other stopping sites still exist.
+    dialog = _dialog(project.doc, site_id=low_b_record.id)
+    dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("stopping_sites"))
+    assert dialog.select_site(low_b_record.id)
+    dialog.reclassify_button.click()
+    assert dialog.kind_combo.currentData() == "all"
+    assert dialog.selected_row() is not None
+    assert dialog.selected_row().site_id == low_b_record.id
+    # Closing persists the user's explicit Stopping sites filter, NOT the temporary All override.
+    dialog.accept()
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["kind"] == "stopping_sites"
+
+    # Reopen and filter to Transition states only; reclassify low_b back while Other TS still exists.
+    dialog_2 = _dialog(project.doc, site_id=low_b_record.id)
+    dialog_2.kind_combo.setCurrentIndex(dialog_2.kind_combo.findData("transition_states"))
+    assert dialog_2.select_site(low_b_record.id)
+    dialog_2.reclassify_button.click()
+    assert dialog_2.kind_combo.currentData() == "all"
+    assert dialog_2.selected_row() is not None
+    assert dialog_2.selected_row().site_id == low_b_record.id
+    dialog_2.accept()
+    assert project.doc.ui_state[SITE_CATALOGUE_STATE_KEY]["kind"] == "transition_states"
+
+
+def test_historical_hessian_keeps_its_own_provenance_after_relaxation_reset(qapp, project) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+    relax_job_id = ts.representative_job_id
+    assert relax_job_id is not None
+
+    # Store a relaxed phonon result that failed stationarity (|F_μ| = 0.25 > 0.05 eV/Å).
+    _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+        unconstrained_force=0.25,
+    )
+
+    # Reset the relaxation so the TS becomes unrelaxed; the historical phonon verdict must stay
+    # non-stationary (from its own relaxed provenance), never flipping into an unrelaxed estimate.
+    relax_job = project.doc.jobs[relax_job_id]
+    relax_job.status = JobStatus.DEFINED
+    reconcile_after_relaxation_change(project.doc, [relax_job])
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Relaxation"] == "Unrelaxed"
+    assert facts["Pre-constraint |F_μ|"] == "n/a"
+    assert facts["Hessian"] == "non-stationary (|F_μ| > tol) ⚠ (earlier geometry)"
+    dialog.reject()
+
+
+def test_current_phonon_force_and_tolerance_match_energy_barriers_precedence(qapp, project) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+    relax_job_id = ts.representative_job_id
+    assert relax_job_id is not None
+    relax_run = next(run for run in project.doc.runs.values() if run.job_id == relax_job_id)
+    assert relax_run.result_id is not None
+    project.doc.results[relax_run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.01
+    project.doc.results[relax_run.result_id].data["geom_force_tol_eV_per_A"] = 0.05
+
+    # Current phonon result carries its own force (0.08) and tolerance (0.10 -> stationary),
+    # which must win over the relaxation's 0.01 / 0.05 (matching source_candidates.py).
+    phonon_job = _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+        unconstrained_force=0.08,
+    )
+    phonon_run = next(run for run in project.doc.runs.values() if run.job_id == phonon_job.id)
+    assert phonon_run.result_id is not None
+    project.doc.results[phonon_run.result_id].data["geom_force_tol_eV_per_A"] = 0.10
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Pre-constraint |F_μ|"] == "0.080 eV/Å"
+    assert facts["Hessian"] == "1 imag (muon Hessian)"
+    dialog.reject()
+
+
+def test_charge_specific_by_charge_ts_metadata_is_used_for_symmetry_locus(qapp, project) -> None:
+    ts = create_transition_state_site(
+        project.doc,
+        (0.13, 0.27, 0.41),
+        name="By-charge TS",
+        origin="symmetry_locus",
+        metadata={
+            "locus_dimension": 3,
+            "by_charge": {
+                POSITIVE_MUON_CHARGE_STATE: {
+                    "locus_dimension": 1,
+                    "site_symmetry": "mm2",
+                }
+            },
+        },
+    )
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Symmetry locus"] == "1D line (mm2)"
     dialog.reject()

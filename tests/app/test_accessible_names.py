@@ -254,18 +254,42 @@ def test_nuclear_relaxation_dialog_names_its_fields_and_combos(qapp) -> None:
 
 
 def test_the_site_catalogue_names_every_control(qapp, tmp_path) -> None:
-    from mufinder.app.muon_sites_dialog import MuonSitesDialog
+    from mufinder.app.muon_sites_dialog import (
+        MARK_AS_STOPPING_SITE_TEXT,
+        MARK_AS_TRANSITION_STATE_TEXT,
+        MuonSitesDialog,
+    )
+    from mufinder.services.stopping_sites import SiteSelectionRequest, create_transition_state_site
     from tests.support.muon_sites import host_project, two_site_project
 
     _service, doc, host = host_project(tmp_path, "Catalogue")
     two_site_project(doc, host)
+    ts = create_transition_state_site(doc, (0.5, 0.5, 0.5), name="TS 1")
     dialog = MuonSitesDialog(doc)
     dialog.show()
     qapp.processEvents()
     try:
         assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+        assert dialog.kind_combo.accessibleName() == "Kind"
+        assert dialog.reclassify_button.accessibleName() == MARK_AS_TRANSITION_STATE_TEXT
+        assert dialog.select_site(ts.id)
+        qapp.processEvents()
+        assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+        assert dialog.reclassify_button.accessibleName() == MARK_AS_STOPPING_SITE_TEXT
     finally:
         dialog.close()
+
+    select_dialog = MuonSitesDialog(
+        doc,
+        select=SiteSelectionRequest(prompt="Select transition states", accepted_kinds="all"),
+    )
+    select_dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(select_dialog, buddy_addresses(select_dialog)) == []
+        assert select_dialog.kind_combo.accessibleName() == "Kind"
+    finally:
+        select_dialog.close()
 
 
 def test_magnetic_structure_manager_and_sample_editor_name_every_control(

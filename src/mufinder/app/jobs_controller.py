@@ -2550,6 +2550,14 @@ class JobsController(QObject):
             "warnings": list(parsed.warnings),
             "geom_converged": parsed.geom_converged,
         }
+        if parsed.unconstrained_muon_force_eV_per_A is not None:
+            result_payload["unconstrained_muon_force_eV_per_A"] = float(
+                parsed.unconstrained_muon_force_eV_per_A
+            )
+        if parsed.unconstrained_muon_force_vector_eV_per_A is not None:
+            result_payload["unconstrained_muon_force_vector_eV_per_A"] = [
+                float(component) for component in parsed.unconstrained_muon_force_vector_eV_per_A
+            ]
 
         # The owning workflow controller (if any) contributes payload, file and
         # structure additions before the Result is built: a strict no-op for a
