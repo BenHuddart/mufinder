@@ -102,8 +102,11 @@ The ``.cell`` entries in the starter catalog are:
 - Constraint blocks: ``CELL_CONSTRAINTS``, ``IONIC_CONSTRAINTS`` (each row gives
   a positive integer constraint ID, a species label—element symbol,
   colon-qualified label, or atomic number—a positive 1-based ion index
-  within that species, and three finite Cartesian components; rows sharing an ID
-  define one multi-atom linear constraint).
+  within that species, and three finite Cartesian components; for
+  ``TASK : GEOMETRYOPTIMIZATION``, rows sharing an ID define one multi-atom
+  linear displacement constraint, whereas ``TASK : PHONON`` constrained lattice
+  dynamics freezes all three Cartesian coordinates of an atom with a single
+  uniquely numbered ``1 1 1`` row).
 - Scalars and flags: ``KPOINT_MP_GRID``, ``KPOINT_MP_SPACING``,
   ``PHONON_KPOINT_MP_GRID``, ``SYMMETRY_GENERATE``, ``SYMMETRY_TOL``,
   ``FIX_ALL_CELL``, ``FIX_COM``, and the opaque text-valued ``UNIT_CELL``.

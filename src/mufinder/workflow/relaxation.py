@@ -7,7 +7,10 @@ from typing import Any, Sequence
 
 from mufinder.castep_io.schema import canonical_keyword_name
 from mufinder.castep_io.types import BlockSection, KeywordAssignment
-from mufinder.castep_io.validators import validate_keyword_value
+from mufinder.castep_io.validators import (
+    validate_ionic_constraints_against_positions,
+    validate_keyword_value,
+)
 from mufinder.domain.enums import WorkflowStage
 
 from ._common import (
@@ -97,14 +100,14 @@ def _validate_relaxation_config(
                 "RelaxationJobConfig.ionic_constraints must be an IONIC_CONSTRAINTS block, "
                 f"received {config.ionic_constraints.name!r}."
             )
-        validate_keyword_value(
-            "cell",
+        canonical_constraints = BlockSection(
             "ionic_constraints",
-            BlockSection(
-                "ionic_constraints",
-                config.ionic_constraints.rows,
-                unit=config.ionic_constraints.unit,
-            ),
+            config.ionic_constraints.rows,
+            unit=config.ionic_constraints.unit,
+        )
+        validate_keyword_value("cell", "ionic_constraints", canonical_constraints)
+        validate_ionic_constraints_against_positions(
+            canonical_constraints, config.structure.positions_frac
         )
 
     owner = f"RelaxationJobConfig ({workflow_name})"

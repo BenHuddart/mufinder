@@ -152,6 +152,81 @@ def test_constrained_muon_relaxation_preserves_already_orthonormal_directions(
     assert block.rows[1][3:] == pytest.approx(n2, abs=1e-12)
 
 
+def test_constrained_muon_relaxation_constraints_block_handles_large_normals_and_mixed_species() -> (
+    None
+):
+    mixed = structure_to_spec(
+        Structure(
+            label="mixed_h_mu",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["1", " H ", "H:mu"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.25, 0.25, 0.25]],
+        )
+    )
+    block = constrained_muon_relaxation_constraints_block(
+        mixed,
+        " H:mu ",
+        [(1e200, 0.0, 0.0), (0.0, 3e200, 4e200)],
+        anchor_host_centroid=True,
+    )
+
+    assert block.rows[0][:3] == (1, "H:mu", 1)
+    assert block.rows[0][3:] == pytest.approx((1.0, 0.0, 0.0), abs=1e-12)
+    assert block.rows[1][:3] == (2, "H:mu", 1)
+    assert block.rows[1][3:] == pytest.approx((0.0, 0.6, 0.8), abs=1e-12)
+    # Host centroid anchors both normalized H ions (1 and 2) with equal weight on each axis.
+    assert block.rows[2:] == (
+        (3, "H", 1, 1, 0, 0),
+        (3, "H", 2, 1, 0, 0),
+        (4, "H", 1, 0, 1, 0),
+        (4, "H", 2, 0, 1, 0),
+        (5, "H", 1, 0, 0, 1),
+        (5, "H", 2, 0, 0, 1),
+    )
+
+    (job,) = expand_relaxation_jobs(
+        jobs=(
+            RelaxationJobConfig(
+                label="mixed",
+                structure=mixed,
+                fix_com=False,
+                ionic_constraints=block,
+            ),
+        ),
+        name_prefix="relax",
+    )
+    assert "%BLOCK IONIC_CONSTRAINTS" in write_cell(job.cell_file)
+
+
+def test_expand_relaxation_jobs_eagerly_validates_ionic_constraints_against_structure_positions() -> (
+    None
+):
+    spec = _base_structure_spec()
+    with pytest.raises(CastepValidationError, match="references species 'H:mu', which is not"):
+        expand_relaxation_jobs(
+            jobs=(
+                RelaxationJobConfig(
+                    label="row1",
+                    structure=spec,
+                    ionic_constraints=BlockSection("ionic_constraints", ((1, "H:mu", 1, 1, 0, 0),)),
+                ),
+            ),
+            name_prefix="pristine",
+        )
+
+    with pytest.raises(CastepValidationError, match="references Si ion 3.*only 2 Si atoms"):
+        expand_relaxation_jobs(
+            jobs=(
+                RelaxationJobConfig(
+                    label="row1",
+                    structure=spec,
+                    ionic_constraints=BlockSection("ionic_constraints", ((1, "Si", 3, 1, 0, 0),)),
+                ),
+            ),
+            name_prefix="pristine",
+        )
+
+
 @pytest.mark.parametrize(
     ("normals", "message"),
     [

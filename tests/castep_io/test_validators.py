@@ -787,6 +787,20 @@ def test_ionic_constraints_normalizes_atomic_numbers_and_preserves_colon_species
     )
     assert parsed.species == ("14", "1", "H:mu")
 
+    # Public helpers normalize species and validate IONIC_CONSTRAINTS directly against PositionBlock.
+    assert validators.normalize_position_species(" 1 ") == "H"
+    assert validators.normalize_position_species("14") == "Si"
+    assert validators.normalize_position_species(" H:mu ") == "H:mu"
+    validators.validate_ionic_constraints_against_positions(
+        BlockSection("ionic_constraints", ((1, "H", 2, 1, 0, 0), (2, "H:mu", 1, 0, 1, 0))),
+        mixed_positions,
+    )
+    with pytest.raises(CastepValidationError, match="contains only 1 H:mu atom"):
+        validators.validate_ionic_constraints_against_positions(
+            BlockSection("ionic_constraints", ((1, "H:mu", 2, 1, 0, 0),)),
+            mixed_positions,
+        )
+
 
 @pytest.mark.parametrize(
     ("row", "message"),

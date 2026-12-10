@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING
 
 from mufinder.castep_io.schema import canonical_keyword_name
 from mufinder.castep_io.types import BlockSection
+from mufinder.castep_io.validators import normalize_position_species
 
 if TYPE_CHECKING:
     from .types import CellTemplate, ParamTemplate, StructureSpec
@@ -57,25 +58,28 @@ def frozen_host_phonon_constraints_block(
     structure: StructureSpec,
     muon_species: str = "H:mu",
 ) -> BlockSection:
-    """Build an ``IONIC_CONSTRAINTS`` block freezing every non-muon atom.
+    """Build an ``IONIC_CONSTRAINTS`` block freezing every non-muon atom for ``TASK : PHONON``.
 
-    Emits one uniquely numbered ``(cid, species, species_1based_index, 1, 1, 1)``
-    row per non-muon atom in emitted ``POSITIONS_FRAC`` order, using CASTEP's
-    1-based per-species index.
+    Unlike ``TASK : GEOMETRYOPTIMIZATION`` (which interprets each constraint ID as one
+    linear displacement equation), CASTEP's constrained finite-displacement phonon mode
+    freezes all three Cartesian coordinates of an atom using one uniquely numbered
+    ``(cid, species, species_1based_index, 1, 1, 1)`` row per frozen atom in emitted
+    ``POSITIONS_FRAC`` order, using CASTEP's 1-based per-species index.
     """
 
     if not isinstance(muon_species, str) or not muon_species.strip():
         raise ValueError("muon_species must be a non-empty species label.")
+    normalized_muon = normalize_position_species(muon_species)
 
     species_counts: dict[str, int] = {}
     muon_count = 0
     rows: list[tuple[int, str, int, int, int, int]] = []
 
     for position in structure.positions_frac.positions:
-        species = position.species
+        species = normalize_position_species(position.species)
         species_counts[species] = species_counts.get(species, 0) + 1
         ion_index = species_counts[species]
-        if species == muon_species:
+        if species == normalized_muon:
             muon_count += 1
             continue
         rows.append((len(rows) + 1, species, ion_index, 1, 1, 1))
@@ -117,16 +121,17 @@ def constrained_muon_relaxation_constraints_block(
 
     if not isinstance(muon_species, str) or not muon_species.strip():
         raise ValueError("muon_species must be a non-empty species label.")
+    normalized_muon = normalize_position_species(muon_species)
 
     species_counts: dict[str, int] = {}
     muon_atoms: list[tuple[str, int]] = []
     host_atoms: list[tuple[str, int]] = []
 
     for position in structure.positions_frac.positions:
-        species = position.species
+        species = normalize_position_species(position.species)
         species_counts[species] = species_counts.get(species, 0) + 1
         ion_index = species_counts[species]
-        if species == muon_species:
+        if species == normalized_muon:
             muon_atoms.append((species, ion_index))
         else:
             host_atoms.append((species, ion_index))
@@ -212,7 +217,7 @@ def _orthonormalize_constraint_normals(
             components.append(value)
 
         vx, vy, vz = components
-        norm = math.sqrt((vx * vx) + (vy * vy) + (vz * vz))
+        norm = math.hypot(vx, vy, vz)
         if norm <= _CONSTRAINT_VECTOR_ZERO_TOL:
             raise ValueError(f"Constraint normal vector {index} must be non-zero.")
         normalized_rows.append((vx / norm, vy / norm, vz / norm))

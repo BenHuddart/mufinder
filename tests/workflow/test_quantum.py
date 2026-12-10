@@ -587,6 +587,45 @@ def test_frozen_host_phonon_constraints_block_preserves_positions_frac_order_and
     )
 
 
+def test_frozen_host_phonon_constraints_block_normalizes_mixed_atomic_number_and_symbol_species() -> (
+    None
+):
+    from mufinder.workflow._common import frozen_host_phonon_constraints_block
+
+    mixed = structure_to_spec(
+        Structure(
+            label="mixed_h_mu",
+            origin="muon_relaxation",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["1", " H ", "H:mu"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5], [0.25, 0.25, 0.25]],
+            properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+        )
+    )
+    block = frozen_host_phonon_constraints_block(mixed, " H:mu ")
+    assert block.rows == (
+        (1, "H", 1, 1, 1, 1),
+        (2, "H", 2, 1, 1, 1),
+    )
+
+    (job,) = expand_quantum_phonon_jobs(
+        jobs=(
+            QuantumPhononJobConfig(
+                source=QuantumPhononSource(
+                    label="mixed_h",
+                    structure=mixed,
+                    source_site_id=_SITE_ID,
+                ),
+                scope="muon_only",
+            ),
+        ),
+        name_prefix="quantum_phonon",
+    )
+    cell_text = write_cell(job.cell_file)
+    assert "1 H 1 1 1 1" in cell_text
+    assert "2 H 2 1 1 1" in cell_text
+
+
 def test_frozen_host_phonon_constraints_block_validates_muon_and_host_presence() -> None:
     from mufinder.workflow._common import frozen_host_phonon_constraints_block
 

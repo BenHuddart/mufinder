@@ -1402,3 +1402,104 @@ def test_phonon_run_extracts_final_undisplaced_forces_and_ignores_perturbation_a
     parsed_done = parse_castep_output(completed)
     assert parsed_done.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
     assert parsed_done.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)
+
+
+def test_post_force_scf_filenames_do_not_trigger_step_boundary(tmp_path: Path) -> None:
+    # Real CASTEP writes seednames like si-scf1.check / si.scf2.castep_bin after the final
+    # Forces table; unanchored SCF regexes must not treat those lines as a new SCF step.
+    with_scf_filenames = _write(
+        tmp_path,
+        "scf_filenames.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                "Final energy = -10.0 eV",
+                "******************** Forces ********************",
+                " * H:mu            1      0.03000      0.04000      0.00000 *",
+                "************************************************",
+                "Writing analysis data to si.scf2.castep_bin",
+                "Writing model to si-scf1.check",
+                "Total time = 10.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(with_scf_filenames)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)
+
+    # Genuine anchored SCF rows after a force table still start a new step and return None.
+    for scf_line in (
+        "  SCF iteration 2",
+        "      1    -10.100000   <-- SCF",
+    ):
+        interrupted = _write(
+            tmp_path,
+            "scf_after_forces.castep",
+            "\n".join(
+                [
+                    "Final energy = -10.0 eV",
+                    "******************** Forces ********************",
+                    " * H:mu            1      0.03000      0.04000      0.00000 *",
+                    "************************************************",
+                    scf_line,
+                    "",
+                ]
+            ),
+        )
+        parsed_interrupted = parse_castep_output(interrupted)
+        assert parsed_interrupted.unconstrained_muon_force_vector_eV_per_A is None, scf_line
+        assert parsed_interrupted.unconstrained_muon_force_eV_per_A is None, scf_line
+
+
+@pytest.mark.parametrize(
+    "entry_banner",
+    [
+        "  Parallel strategy changed for perturbation using 4 k-points",
+        "  | Finite displacement phonon requirements              64.1 MB         0.0 MB |",
+    ],
+)
+def test_pre_perturbation_entry_banners_suppress_displaced_perturbation_forces(
+    tmp_path: Path, entry_banner: str
+) -> None:
+    # Verbose IPRINT>=2 run stops during Perturbation 1 after printing displaced forces
+    # and before the Perturbation 1 completion timing line is written.
+    interrupted = _write(
+        tmp_path,
+        "verbose_pert1_stopped.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                entry_banner,
+                "******************** Forces ********************",
+                " * H:mu            1      0.95000      0.00000      0.00000 *",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(interrupted)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+    # Once Vibrational Frequencies finishes the perturbation phase, the final undisplaced
+    # Forces table is still extracted cleanly.
+    completed = _write(
+        tmp_path,
+        "verbose_pert1_completed.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                entry_banner,
+                "******************** Forces ********************",
+                " * H:mu            1      0.95000      0.00000      0.00000 *",
+                " +                           Vibrational Frequencies                          +",
+                "******************** Forces ********************",
+                " * H:mu            1      0.03000      0.04000      0.00000 *",
+                "Total time = 60.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_done = parse_castep_output(completed)
+    assert parsed_done.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
+    assert parsed_done.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)

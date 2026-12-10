@@ -119,7 +119,7 @@ def validate_cell_file(cell_file: CellFile) -> None:
     )
     species_counts = (
         Counter(
-            _normalize_position_species(position.species) for position in active_positions.positions
+            normalize_position_species(position.species) for position in active_positions.positions
         )
         if active_positions is not None
         else Counter()
@@ -127,7 +127,7 @@ def validate_cell_file(cell_file: CellFile) -> None:
     for block in cell_file.blocks:
         _validate_block_section("cell", block)
         if canonical_keyword_name("cell", block.name) == "ionic_constraints":
-            _validate_ionic_constraints_against_positions(block, species_counts)
+            _validate_ionic_constraints_against_counts(block, species_counts)
 
 
 def validate_param_file(param_file: ParamFile) -> None:
@@ -490,7 +490,12 @@ def _normalize_atomic_number_species(raw: str | int) -> str | None:
     return None
 
 
-def _normalize_position_species(species: str) -> str:
+def normalize_position_species(species: str) -> str:
+    """Normalize a ``POSITIONS_*`` species label, mapping pure atomic numbers to element symbols.
+
+    Colon-qualified labels such as ``H:mu`` are preserved distinctly after stripping whitespace.
+    """
+
     stripped = species.strip()
     normalized = _normalize_atomic_number_species(stripped)
     if normalized is not None:
@@ -544,7 +549,18 @@ def _validate_ionic_constraints_row(row: tuple[ScalarPrimitive, ...]) -> None:
             )
 
 
-def _validate_ionic_constraints_against_positions(
+def validate_ionic_constraints_against_positions(
+    block: BlockSection, positions: PositionBlock
+) -> None:
+    """Validate that every ``IONIC_CONSTRAINTS`` row targets an atom present in ``positions``."""
+
+    species_counts = Counter(
+        normalize_position_species(position.species) for position in positions.positions
+    )
+    _validate_ionic_constraints_against_counts(block, species_counts)
+
+
+def _validate_ionic_constraints_against_counts(
     block: BlockSection, species_counts: Counter[str]
 ) -> None:
     for row in block.rows:

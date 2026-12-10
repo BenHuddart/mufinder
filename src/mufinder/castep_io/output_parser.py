@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from math import sqrt
+from math import hypot, sqrt
 from pathlib import Path
 import re
 from typing import Literal
@@ -103,8 +103,11 @@ _CONSTRAINED_TOTAL_FORCE_MODIFIERS = frozenset(
 )
 _TRAILING_HEADER_UNIT_RE = re.compile(r"\s*\(([^)]+)\)\s*$")
 _PERTURBATION_BOUNDARY_RE = re.compile(
-    r"^\s*(?:[*+=|-]+\s*)?"
-    r"(?:(?:Starting|Running|Calculating|Finite[- ]displacement|Phonon)\s+)?Perturbation\b",
+    r"^\s*(?:[*+=|-]+\s*)?(?:"
+    r"(?:(?:Starting|Running|Calculating|Finite[- ]displacement|Phonon)\s+)?Perturbation\b"
+    r"|Parallel\s+strategy\s+changed\s+for\s+perturbation\b"
+    r"|Finite[- ]displacement\s+phonon\s+requirements\b"
+    r")",
     re.IGNORECASE,
 )
 _PHONON_SUMMARY_BOUNDARY_RE = re.compile(
@@ -133,7 +136,11 @@ _GEOM_STEP_START_RE = re.compile(
     re.IGNORECASE,
 )
 _FINAL_CONFIG_RE = re.compile(r"\bFinal\s+Configuration\b", re.IGNORECASE)
-_SCF_TABLE_INITIAL_RE = re.compile(r"^\s*Initial\s+.*<--\s*SCF\s*$", re.IGNORECASE)
+_SCF_STEP_BOUNDARY_RE = re.compile(
+    r"^\s*SCF(?:\s+cycle|\s+iteration)?\s*[:#=]?\s*\d+\b",
+    re.IGNORECASE,
+)
+_SCF_TABLE_ROW_RE = re.compile(r"^\s*(?:Initial|\d+)\s+.*<--\s*SCF\s*$", re.IGNORECASE)
 _FORCE_UNIT_LINE_RE = re.compile(r"\bCartesian\s+components\s*\(([^)]+)\)", re.IGNORECASE)
 _COMPONENTS_UNIT_LINE_RE = re.compile(r"\bcomponents\s*\(([^)]+)\)", re.IGNORECASE)
 _HEADER_UNIT_RE = re.compile(r"\(([^)]+)\)")
@@ -224,7 +231,10 @@ def _force_table_kind(header: str) -> Literal["unconstrained", "constrained", "o
 
 
 def _is_perturbation_boundary(line: str) -> bool:
-    return "perturbation" in line.casefold() and _PERTURBATION_BOUNDARY_RE.search(line) is not None
+    folded = line.casefold()
+    if "perturbation" in folded or "phonon requirements" in folded:
+        return _PERTURBATION_BOUNDARY_RE.search(line) is not None
+    return False
 
 
 def _is_phonon_summary_boundary(line: str) -> bool:
@@ -252,11 +262,11 @@ def _is_step_boundary(line: str) -> bool:
     folded = line.casefold()
     if "run started:" in folded and _RUN_STARTED_RE.search(line) is not None:
         return True
-    if ("iteration" in folded or "scf" in folded) and (
-        _GEOM_STEP_START_RE.search(line) is not None or _SCF_RE.search(line) is not None
-    ):
+    if "iteration" in folded and _GEOM_STEP_START_RE.search(line) is not None:
         return True
-    if "<-- scf" in folded and _SCF_TABLE_INITIAL_RE.search(line) is not None:
+    if "scf" in folded and _SCF_STEP_BOUNDARY_RE.search(line) is not None:
+        return True
+    if "<-- scf" in folded and _SCF_TABLE_ROW_RE.search(line) is not None:
         return True
     if "energy" in folded and any(pattern.search(line) is not None for pattern in _ENERGY_PATTERNS):
         return True
@@ -661,7 +671,7 @@ def _extract_unconstrained_muon_force(
     if vector is None:
         return None, None
     fx, fy, fz = vector
-    return sqrt((fx * fx) + (fy * fy) + (fz * fz)), vector
+    return hypot(fx, fy, fz), vector
 
 
 def _parse_last_stress_block(
