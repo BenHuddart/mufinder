@@ -376,8 +376,14 @@ def test_saved_raw_drifted_site_is_accepted_and_aligned_into_pristine_host_frame
     # Existing saved sites from MuonRelaxationController store the raw folded coordinate
     # (muon_final_fractional_position_host) of the relaxed cell. Under both a small (0.2 A)
     # and a >0.5 A (0.6 A) rigid cell drift, passing that raw saved site must never fail the
-    # 0.5 A check and must recover the exact pristine host-frame reference and displacements.
-    relaxed = relaxed_muon_supercell(_IRON, (3, 3, 3), _SITE, {(1.0, 0.0, 0.0): (0.1, 0.0, 0.0)})
+    # 0.5 A check and must align cleanly into the pristine host frame.
+    # Part 1: symmetric radial displacement around _SITE (zero net host centroid bias).
+    relaxed = relaxed_muon_supercell(
+        _IRON,
+        (3, 3, 3),
+        _SITE,
+        {(1.0, 0.0, 0.0): (0.1, 0.0, 0.0), (0.0, 0.0, 0.0): (-0.1, 0.0, 0.0)},
+    )
     drift_unit = np.array([drift_ang / 3.0, -0.25 * drift_ang / 3.0, 0.15 * drift_ang / 3.0])
     drift_super = drift_unit / 3.0
     drifted = Structure(
@@ -397,15 +403,12 @@ def test_saved_raw_drifted_site_is_accepted_and_aligned_into_pristine_host_frame
     assert distortion.muon_fractional == pytest.approx(_SITE, abs=1e-12)
     assert distortion.muon_offset_ang == pytest.approx(baseline.muon_offset_ang, abs=1e-9)
     assert distortion.raw_muon_fractional == pytest.approx(saved_raw_site, abs=1e-12)
-    # Every pristine vector matches modulo the supercell lattice (atoms on exact ±4.5 A
-    # Wigner-Seitz boundary faces may pick either equivalent ±4.5 A periodic image), and all
-    # displacements match baseline exactly.
     inv_super = np.linalg.inv(distortion.supercell_lattice)
     pristine_diff_super = (distortion.pristine_vectors - baseline.pristine_vectors) @ inv_super
     np.testing.assert_allclose(pristine_diff_super, np.rint(pristine_diff_super), atol=1e-9)
     np.testing.assert_allclose(distortion.displacements, baseline.displacements, atol=1e-9)
     moved = np.flatnonzero(np.linalg.norm(distortion.displacements, axis=1) > 1e-9)
-    assert moved.size == 1
+    assert moved.size == 2
 
     # Symmetry-equivalent expansion using either the pristine image or the drifted raw image
     # (with or without explicit operation) carries the distortion cleanly.
@@ -421,3 +424,69 @@ def test_saved_raw_drifted_site_is_accepted_and_aligned_into_pristine_host_frame
     assert carried_auto.muon_fractional == pytest.approx((0.0, 0.5, 0.0), abs=1e-9)
     np.testing.assert_allclose(carried_op.displacements, expected_equiv.displacements, atol=1e-9)
     np.testing.assert_allclose(carried_auto.displacements, expected_equiv.displacements, atol=1e-9)
+
+    # Part 2: asymmetric single-atom displacement + drift uses one canonical centroid-shift frame
+    # conversion so raw-frame input matches host_frame_muon_fractional bit-for-bit.
+    asym_relaxed = relaxed_muon_supercell(
+        _IRON, (3, 3, 3), _SITE, {(1.0, 0.0, 0.0): (0.1, 0.0, 0.0)}
+    )
+    asym_drifted = Structure(
+        label=f"asym-drifted-{drift_ang}",
+        lattice_vectors=asym_relaxed.lattice_vectors,
+        species=list(asym_relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0))
+            for row in asym_relaxed.fractional_positions
+        ],
+        parent_structure_id=_IRON.id,
+    )
+    via_raw = map_muon_distortion(_IRON, asym_drifted, saved_raw_site, coordinate_frame="raw")
+    via_auto = map_muon_distortion(_IRON, asym_drifted, saved_raw_site, coordinate_frame="auto")
+    host_muon = host_frame_muon_fractional(_IRON, asym_drifted)
+    via_host = map_muon_distortion(_IRON, asym_drifted, host_muon, coordinate_frame="host")
+    assert via_raw.muon_fractional == pytest.approx(via_host.muon_fractional, abs=1e-12)
+    assert via_auto.muon_fractional == pytest.approx(via_host.muon_fractional, abs=1e-12)
+    assert via_raw.muon_offset_ang == pytest.approx(via_host.muon_offset_ang, abs=1e-12)
+    np.testing.assert_allclose(via_raw.pristine_vectors, via_host.pristine_vectors, atol=1e-12)
+    np.testing.assert_allclose(via_raw.distorted_vectors, via_host.distorted_vectors, atol=1e-12)
+    np.testing.assert_allclose(via_raw.displacements, via_host.displacements, atol=1e-12)
+
+
+def test_one_atom_cell_rigid_shift_treats_raw_and_host_frames_identically() -> None:
+    # A 1-atom 3 A Fe cell rigidly translated by 0.15 A (0.05 fractional along x) has zero
+    # internal distortion: passing the raw drifted site (0.55, 0, 0) or the pristine host site
+    # (0.50, 0, 0) under "auto", "raw", or "host" must give the exact same zero-displacement map.
+    shifted_one_atom = Structure(
+        label="one-atom-shifted",
+        lattice_vectors=_IRON.lattice_vectors,
+        species=["Fe", "H:mu"],
+        fractional_positions=[[0.05, 0.0, 0.0], [0.55, 0.0, 0.0]],
+        parent_structure_id=_IRON.id,
+    )
+    from_host = map_muon_distortion(
+        _IRON, shifted_one_atom, (0.50, 0.0, 0.0), coordinate_frame="host"
+    )
+    from_host_auto = map_muon_distortion(
+        _IRON, shifted_one_atom, (0.50, 0.0, 0.0), coordinate_frame="auto"
+    )
+    from_raw = map_muon_distortion(
+        _IRON, shifted_one_atom, (0.55, 0.0, 0.0), coordinate_frame="raw"
+    )
+    from_raw_auto = map_muon_distortion(
+        _IRON, shifted_one_atom, (0.55, 0.0, 0.0), coordinate_frame="auto"
+    )
+
+    for mapped in (from_host, from_host_auto, from_raw, from_raw_auto):
+        assert mapped.muon_fractional == pytest.approx((0.50, 0.0, 0.0), abs=1e-12)
+        assert mapped.raw_muon_fractional == pytest.approx((0.55, 0.0, 0.0), abs=1e-12)
+        assert mapped.host_centroid_shift_fractional == pytest.approx((0.05, 0.0, 0.0), abs=1e-12)
+        assert mapped.muon_offset_ang == pytest.approx(0.0, abs=1e-12)
+        np.testing.assert_allclose(mapped.displacements, 0.0, atol=1e-12)
+
+    with pytest.raises(MuonDistortionError, match="coordinate_frame"):
+        map_muon_distortion(
+            _IRON,
+            shifted_one_atom,
+            (0.50, 0.0, 0.0),
+            coordinate_frame="invalid",  # type: ignore[arg-type]
+        )

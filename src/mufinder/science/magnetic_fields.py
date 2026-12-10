@@ -2748,7 +2748,9 @@ def calculate_commensurate_fields(
     """
 
     opts = options or MagneticFieldOptions()
-    distortions = _site_distortions(structure, muon_sites, distorted_structures, opts)
+    by_site, distortions = _resolve_sites_and_distortions(
+        structure, muon_sites, distorted_structures, opts
+    )
     models = get_muesr_model_data(structure, model, merge_equivalent_k=True)
     if not models:
         raise MagneticFieldError("magnetic structure has no non-zero Fourier components")
@@ -2778,7 +2780,15 @@ def calculate_commensurate_fields(
             "translations, too many to list as separate fields"
         )
     return _translated_field_results(
-        structure, models, rationals, translations, muon_sites, distortions, opts, should_cancel
+        structure,
+        models,
+        rationals,
+        translations,
+        muon_sites,
+        distortions,
+        opts,
+        should_cancel,
+        by_site=by_site,
     )
 
 
@@ -2791,6 +2801,8 @@ def _translated_field_results(
     distortions: Sequence[MuonDistortion | None],
     options: MagneticFieldOptions,
     should_cancel: ShouldCancel | None = None,
+    *,
+    by_site: Sequence[tuple[str, Sequence[tuple[str, np.ndarray]]]] | None = None,
 ) -> tuple[MagneticFieldResult, ...]:
     """Return one result per muon position and translation of a rational-``q`` order.
 
@@ -2805,8 +2817,12 @@ def _translated_field_results(
         for model_data, (numerators, denominators) in zip(models, rationals, strict=True)
     ]
     locfield, _find_largest_sphere, _dipten = _load_muesr_engines()
-    by_site = _expanded_muon_positions_by_site(structure, muon_sites, options)
-    muons = [entry for _base_label, entries in by_site for entry in entries]
+    resolved_by_site = (
+        _expanded_muon_positions_by_site(structure, muon_sites, options)
+        if by_site is None
+        else by_site
+    )
+    muons = [entry for _base_label, entries in resolved_by_site for entry in entries]
     positions = [position for _label, position in muons]
     _stop_if_cancelled(should_cancel)
     radius, cells = _resolve_sphere_and_cells(structure, options)
@@ -2884,7 +2900,7 @@ def _translated_field_results(
         raw_by_position.append(pos_results)
 
     offset = 0
-    for base_label, entries in by_site:
+    for base_label, entries in resolved_by_site:
         site_raw = [
             item
             for pos_results in raw_by_position[offset : offset + len(entries)]
@@ -3233,9 +3249,10 @@ def calculate_incommensurate_field_distributions(
         replace(entry, k_rlu=q_rlu) for entry, q_rlu in zip(models, representatives, strict=True)
     )
 
-    by_site = _expanded_muon_positions_by_site(structure, muon_sites, opts)
+    by_site, distortions = _resolve_sites_and_distortions(
+        structure, muon_sites, distorted_structures, opts
+    )
     muons = [entry for _base_label, entries in by_site for entry in entries]
-    distortions = _site_distortions(structure, muon_sites, distorted_structures, opts)
     _stop_if_cancelled(should_cancel)
     radius, cells = _resolve_sphere_and_cells(structure, opts)
     phase_basis = _active_phase_basis_and_coefficients(
@@ -4348,6 +4365,92 @@ def _expanded_muon_positions(
     ]
 
 
+def _resolve_sites_and_distortions(
+    structure: Structure,
+    muon_sites: Sequence[MuonSite | Sequence[float]],
+    distorted_structures: Sequence[Structure | None] | None,
+    options: MagneticFieldOptions,
+) -> tuple[
+    list[tuple[str, list[tuple[str, np.ndarray]]]],
+    list[MuonDistortion | None],
+]:
+    """Expand muon sites and pair each with its distortion in one consistent pristine host frame.
+
+    When a site carries a distorted structure whose saved coordinates lie in the
+    raw drifted cell frame, :func:`map_muon_distortion` maps the representative
+    into the pristine host frame first; equivalent-site expansion, base pristine
+    lattice sums, contact-shell checks, and distortion transport then all use
+    that same corrected pristine representative.
+    """
+
+    if distorted_structures is None:
+        by_site = _expanded_muon_positions_by_site(structure, muon_sites, options)
+        total = sum(len(entries) for _base_label, entries in by_site)
+        return by_site, [None] * total
+    if len(distorted_structures) != len(muon_sites):
+        raise MagneticFieldError("distorted_structures must have one entry per muon site")
+    if not muon_sites:
+        raise MagneticFieldError("no muon positions provided")
+
+    by_site: list[tuple[str, list[tuple[str, np.ndarray]]]] = []
+    distortions: list[MuonDistortion | None] = []
+    snap_tol = 1e-12 if options.find_equivalent_sites else MUON_FRACTIONAL_SNAP_TOLERANCE
+    for index, (site, distorted) in enumerate(
+        zip(muon_sites, distorted_structures, strict=True), start=1
+    ):
+        label = (site.label or f"site {index}") if isinstance(site, MuonSite) else f"site {index}"
+        if distorted is None:
+            effective_site: MuonSite | Sequence[float] = (
+                site
+                if isinstance(site, MuonSite) and site.label
+                else MuonSite(
+                    label=label,
+                    initial_fractional_position=list(
+                        site.current_fractional_position() if isinstance(site, MuonSite) else site
+                    ),
+                )
+            )
+            site_groups = _expanded_muon_positions_by_site_with_operations(
+                structure, [effective_site], options
+            )
+            for base_label, entries in site_groups:
+                by_site.append(
+                    (base_label, [(entry_label, pos) for entry_label, pos, _ in entries])
+                )
+                distortions.extend([None] * len(entries))
+            continue
+
+        representative = site.current_fractional_position() if isinstance(site, MuonSite) else site
+        distortion = map_muon_distortion(
+            structure,
+            distorted,
+            representative,
+            snap_tolerance=snap_tol,
+            error=MagneticFieldError,
+        )
+        corrected_site = MuonSite(
+            label=label,
+            initial_fractional_position=list(distortion.muon_fractional),
+        )
+        site_groups = _expanded_muon_positions_by_site_with_operations(
+            structure, [corrected_site], options
+        )
+        for base_label, entries in site_groups:
+            by_site.append((base_label, [(entry_label, pos) for entry_label, pos, _ in entries]))
+            distortions.extend(
+                equivalent_site_distortion(
+                    structure,
+                    distortion,
+                    position,
+                    tolerance=float(options.equivalent_tolerance),
+                    operation=operation,
+                    error=MagneticFieldError,
+                )
+                for _entry_label, position, operation in entries
+            )
+    return by_site, distortions
+
+
 def _site_distortions(
     structure: Structure,
     muon_sites: Sequence[MuonSite | Sequence[float]],
@@ -4356,44 +4459,10 @@ def _site_distortions(
 ) -> list[MuonDistortion | None]:
     """Return one distortion pairing (or ``None``) per expanded muon position."""
 
-    if distorted_structures is None:
-        return [None] * len(_expanded_muon_positions(structure, muon_sites, options))
-    if len(distorted_structures) != len(muon_sites):
-        raise MagneticFieldError("distorted_structures must have one entry per muon site")
-    out: list[MuonDistortion | None] = []
-    for site, distorted in zip(muon_sites, distorted_structures, strict=True):
-        expanded = [
-            (position, operation)
-            for _base_label, entries in _expanded_muon_positions_by_site_with_operations(
-                structure, [site], options
-            )
-            for _label, position, operation in entries
-        ]
-        if distorted is None:
-            out.extend([None] * len(expanded))
-            continue
-        representative = site.current_fractional_position() if isinstance(site, MuonSite) else site
-        distortion = map_muon_distortion(
-            structure,
-            distorted,
-            representative,
-            snap_tolerance=1e-12
-            if options.find_equivalent_sites
-            else MUON_FRACTIONAL_SNAP_TOLERANCE,
-            error=MagneticFieldError,
-        )
-        out.extend(
-            equivalent_site_distortion(
-                structure,
-                distortion,
-                position,
-                tolerance=float(options.equivalent_tolerance),
-                operation=operation,
-                error=MagneticFieldError,
-            )
-            for position, operation in expanded
-        )
-    return out
+    _by_site, distortions = _resolve_sites_and_distortions(
+        structure, muon_sites, distorted_structures, options
+    )
+    return distortions
 
 
 def _resolve_magnetic_ion_indices(

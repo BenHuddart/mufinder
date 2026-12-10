@@ -241,11 +241,11 @@ _EXPECTED = {
         (5, "16k", (0.12, 0.27, 0.41), "1", False, 0.0, 0.0),
     ],
     ("fcc", "connected"): [
-        (1, "1b", (0.5, 0.5, 0.5), "m-3m", True, 0.0, 0.0),
-        (2, "2c", (0.25, 0.25, 0.25), "-43m", True, 0.025526554800834385, 0.012763277400417192),
+        (1, "4b", (0.5, 0.5, 0.5), "m-3m", True, 0.0, 0.0),
+        (2, "8c", (0.25, 0.25, 0.25), "-43m", True, 0.025526554800834385, 0.012763277400417192),
         (
             3,
-            "12g",
+            "48g",
             (1.0 / 6.0, 1.0 / 3.0, 1.0 / 6.0),
             "2.mm",
             True,
@@ -254,12 +254,12 @@ _EXPECTED = {
         ),
     ],
     ("fcc", "singles"): [
-        (1, "1b", (0.5, 0.5, 0.5), "m-3m", True, 0.0, 0.0),
-        (2, "2c", (0.25, 0.25, 0.25), "-43m", True, 0.0, 0.0),
-        (3, "2c", (0.25, 0.25, 0.25), "-43m", True, 0.025526554800834385, 0.025526554800834385),
+        (1, "4b", (0.5, 0.5, 0.5), "m-3m", True, 0.0, 0.0),
+        (2, "8c", (0.25, 0.25, 0.25), "-43m", True, 0.0, 0.0),
+        (3, "8c", (0.25, 0.25, 0.25), "-43m", True, 0.025526554800834385, 0.025526554800834385),
         (
             4,
-            "12g",
+            "48g",
             (1.0 / 6.0, 1.0 / 3.0, 1.0 / 6.0),
             "2.mm",
             True,
@@ -903,7 +903,7 @@ def test_wyckoff_label_for_position_keeps_multiplicity_and_letter_from_same_orbi
     # Point overlapping the 2a Ti atom within symprec falls back to the host atom's own 2a orbit
     # (multiplicity 2 and letter "a" both from the same orbit, never "16a").
     on_host_noisy = wyckoff_label_for_position(
-        rutile, (0.0001, 0.0002, 0.0001), symprec=1e-3, occupancy_tolerance_ang=0.05
+        rutile, (0.00005, 0.00005, 0.00005), symprec=1e-3, occupancy_tolerance_ang=0.05
     )
     assert on_host_noisy.matched is True
     assert on_host_noisy.occupied is True
@@ -911,6 +911,58 @@ def test_wyckoff_label_for_position_keeps_multiplicity_and_letter_from_same_orbi
     assert on_host_noisy.multiplicity == 2
     assert on_host_noisy.letter == "a"
     assert on_host_noisy.special is True
+
+    # Fine symprec=1e-6 resolves a point 8e-5 A off (0, 0, 0) as its own 16k general orbit
+    # regardless of occupancy_tolerance_ang (occupied flag stays independent of Wyckoff label).
+    for occ_tol, expected_occupied in ((0.05, True), (0.0, False)):
+        fine_near = wyckoff_label_for_position(
+            rutile,
+            (0.00001, 0.000012, 0.000018),
+            symprec=1e-6,
+            occupancy_tolerance_ang=occ_tol,
+        )
+        assert fine_near.matched is True
+        assert fine_near.occupied is expected_occupied
+        assert fine_near.label == "16k"
+        assert fine_near.multiplicity == 16
+        assert fine_near.letter == "k"
+        assert fine_near.special is False
+
+
+def test_wyckoff_label_for_position_uses_conventional_multiplicity_on_primitive_fcc() -> None:
+    fcc = _fcc_primitive_host()
+
+    cu_4a = wyckoff_label_for_position(fcc, (0.0, 0.0, 0.0))
+    assert cu_4a.matched is True
+    assert cu_4a.occupied is True
+    assert cu_4a.label == "4a"
+    assert cu_4a.multiplicity == 4
+    assert cu_4a.letter == "a"
+    assert cu_4a.special is True
+
+    oct_4b = wyckoff_label_for_position(fcc, (0.5, 0.5, 0.5))
+    assert oct_4b.matched is True
+    assert oct_4b.occupied is False
+    assert oct_4b.label == "4b"
+    assert oct_4b.multiplicity == 4
+    assert oct_4b.letter == "b"
+    assert oct_4b.special is True
+
+    tet_8c = wyckoff_label_for_position(fcc, (0.25, 0.25, 0.25))
+    assert tet_8c.matched is True
+    assert tet_8c.occupied is False
+    assert tet_8c.label == "8c"
+    assert tet_8c.multiplicity == 8
+    assert tet_8c.letter == "c"
+    assert tet_8c.special is True
+
+    gen_192l = wyckoff_label_for_position(fcc, (0.13, 0.27, 0.41))
+    assert gen_192l.matched is True
+    assert gen_192l.occupied is False
+    assert gen_192l.label == "192l"
+    assert gen_192l.multiplicity == 192
+    assert gen_192l.letter == "l"
+    assert gen_192l.special is False
 
 
 def test_filter_spin_preserving_operations_reads_all_collinear_magnetic_metadata() -> None:

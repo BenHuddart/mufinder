@@ -1362,12 +1362,16 @@ frame. Ion vectors start at the relaxed muon and pristine vectors at the
 pristine-frame muon site, so a rigid drift of the relaxed cell cancels while
 both the raw relaxed muon coordinate, the drift-removed host-frame muon
 coordinate, and the unweighted host-ion centroid shift remain available on
-``MuonDistortion``.
+``MuonDistortion``. Both the pristine base lattice sums and any
+``Include equivalent sites`` expansion start from that drift-corrected
+pristine-frame representative, so the reported ``muon_position``, equivalent
+site set, and local fields are consistent with the finite-cell distortion
+correction.
 
 With ``Include equivalent sites``, each symmetry-equivalent site receives the
 correction carried to it by the host symmetry operation that maps the
-representative onto it: the displacement pattern is rotated with the
-operation, and the moments are evaluated at the mapped pristine sites. The
+drift-corrected representative onto it: the displacement pattern is rotated with
+the operation, and the moments are evaluated at the mapped pristine sites. The
 magnetic order is not part of the host symmetry, so equivalent sites can
 receive different corrections.
 

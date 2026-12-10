@@ -18,8 +18,8 @@ from scipy.spatial import Delaunay, cKDTree
 
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.domain.magnetic_properties import (
+    collinear_spins_from_structure,
     has_nonzero_spins,
-    magnetic_moments_are_collinear,
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import Structure
@@ -769,9 +769,12 @@ def _structure_to_atoms(structure: Structure, *, require_muon: bool) -> Atoms:
         record_species_labels=True,
         error=EnergyBarrierError,
     )
+    atoms.info["mufinder_original_fractional"] = [
+        [float(component) for component in row] for row in structure.fractional_positions
+    ]
     labels = atoms.info["mufinder_species_labels"]
-    spins = structure.properties.get("atomic_spins")
-    if isinstance(spins, list) and len(spins) == len(labels):
+    spins = collinear_spins_from_structure(structure)
+    if spins is not None and len(spins) == len(labels):
         atoms.info["mufinder_atomic_spins"] = [float(value) for value in spins]
         atoms.set_initial_magnetic_moments([float(value) for value in spins])
     if require_muon and sum(1 for label in labels if is_muon_label(label)) != 1:
@@ -812,6 +815,15 @@ def _atoms_to_structure(
     return result
 
 
+def _raw_fractional_positions(atoms: Atoms) -> np.ndarray:
+    """Return original fractional positions when preserved, avoiding ASE Cartesian round-trip noise."""
+
+    stored = atoms.info.get("mufinder_original_fractional")
+    if isinstance(stored, list) and len(stored) == len(atoms):
+        return np.asarray(stored, dtype=float).reshape(-1, 3)
+    return np.asarray(atoms.get_scaled_positions(wrap=False), dtype=float).reshape(-1, 3)
+
+
 def _unwrapped_endpoint_pair(
     reactant_atoms: Atoms,
     product_atoms: Atoms,
@@ -828,8 +840,8 @@ def _unwrapped_endpoint_pair(
 
     cell = np.asarray(reactant_atoms.cell.array, dtype=float)
     muon_index = _muon_index(reactant_atoms)
-    r_raw = reactant_atoms.get_scaled_positions(wrap=False)
-    p_raw = product_atoms.get_scaled_positions(wrap=False)
+    r_raw = _raw_fractional_positions(reactant_atoms)
+    p_raw = _raw_fractional_positions(product_atoms)
     r_frac = reactant_atoms.get_scaled_positions(wrap=True)
     p_frac = r_frac + nearest_image_deltas(
         r_frac, product_atoms.get_scaled_positions(wrap=True), cell
@@ -902,11 +914,19 @@ def idpp_intermediate_structure(
     reactant_atoms = _structure_to_atoms(reactant, require_muon=True)
     product_atoms = _structure_to_atoms(product, require_muon=True)
     _validate_transition_state_cells(reactant_atoms, product_atoms)
-    r_frac, p_frac, _muon_index = _unwrapped_endpoint_pair(
+    r_frac, p_frac, muon_idx = _unwrapped_endpoint_pair(
         reactant_atoms,
         product_atoms,
         start_fractional=start_fractional,
         end_fractional=end_fractional,
+    )
+    r_raw_muon = _raw_fractional_positions(reactant_atoms)[muon_idx]
+    p_raw_muon = _raw_fractional_positions(product_atoms)[muon_idx]
+    preserve_unwrapped = (
+        start_fractional is not None
+        or end_fractional is not None
+        or _is_explicit_periodic_image(r_raw_muon)
+        or _is_explicit_periodic_image(p_raw_muon)
     )
     central = _idpp_intermediate_atoms(
         reactant_atoms, product_atoms, label=reactant.label, r_frac=r_frac, p_frac=p_frac
@@ -915,7 +935,7 @@ def idpp_intermediate_structure(
         central,
         template=reactant,
         origin="energy_barriers_neb_intermediate",
-        wrap=(start_fractional is None and end_fractional is None),
+        wrap=not preserve_unwrapped,
     )
 
 
@@ -1043,19 +1063,10 @@ def _path_symmetry_operations(
 
 
 def _collinear_host_spins(structure: Structure) -> list[float] | None:
-    """Return the host's ``atomic_spins`` when they define a collinear magnetic order."""
+    """Return the host's collinear per-atom spins when they define a nonzero magnetic order."""
 
-    raw = structure.properties.get("atomic_spins")
-    if not isinstance(raw, (list, tuple)) or len(raw) != len(structure.species):
-        return None
-    try:
-        spins = [float(value) for value in raw]
-    except (TypeError, ValueError):
-        return None
-    if not has_nonzero_spins(spins):
-        return None
-    magnetic = structure.properties.get("magnetic_structure")
-    if isinstance(magnetic, dict) and not magnetic_moments_are_collinear(magnetic):
+    spins = collinear_spins_from_structure(structure)
+    if spins is None or not has_nonzero_spins(spins):
         return None
     return spins
 
@@ -1254,6 +1265,20 @@ def _wrap_fractional_clean(position: Sequence[float] | np.ndarray) -> tuple[floa
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
+_FACE_IMAGE_TOL = 1e-9
+
+
+def _is_explicit_periodic_image(position: np.ndarray) -> bool:
+    """Return whether ``position`` specifies an explicit periodic image outside ``[0, 1)^3``.
+
+    Allows ``_FACE_IMAGE_TOL`` below ``0.0`` so floating-point roundoff on a cell
+    face (for instance ``-2.9e-17`` from a Cartesian round-trip) is not mistaken
+    for an explicit negative lattice shift.
+    """
+
+    return bool(np.any(position < -_FACE_IMAGE_TOL) or np.any(position >= 1.0))
+
+
 def _unwrapped_hop_endpoints(
     start_fractional: Sequence[float],
     end_fractional: Sequence[float],
@@ -1265,13 +1290,10 @@ def _unwrapped_hop_endpoints(
     f_end_raw = np.asarray(end_fractional, dtype=float).reshape(3)
     if not np.all(np.isfinite(f_start)) or not np.all(np.isfinite(f_end_raw)):
         raise EnergyBarrierError("Hop endpoints must contain finite fractional coordinates.")
-    if (
-        np.any(f_start < 0.0)
-        or np.any(f_start >= 1.0)
-        or np.any(f_end_raw < 0.0)
-        or np.any(f_end_raw >= 1.0)
-    ):
+    if _is_explicit_periodic_image(f_start) or _is_explicit_periodic_image(f_end_raw):
         return f_start, f_end_raw
+    f_start = np.where(f_start < 0.0, 0.0, f_start)
+    f_end_raw = np.where(f_end_raw < 0.0, 0.0, f_end_raw)
     delta = np.asarray(nearest_image_delta(f_end_raw, f_start, lattice), dtype=float)
     raw_len = float(np.linalg.norm((f_end_raw - f_start) @ lattice))
     min_len = float(np.linalg.norm(delta @ lattice))
@@ -1500,16 +1522,14 @@ def _optimize_locus_clearance(
     r_end: np.ndarray | None = None,
     bounds_ang: Sequence[tuple[float, float]] | None = None,
     corridor_radius_ang: float | None = None,
-) -> tuple[np.ndarray, np.ndarray, float]:
-    """Maximise host clearance over free locus coordinates ``u`` inside the allowed region."""
+) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Maximise host clearance over free locus coordinates ``u`` inside the allowed region.
+
+    Returns ``None`` when no point on the locus intersects the requested corridor or region.
+    """
 
     dim = int(basis_cartesian.shape[0])
     inv_lattice = np.linalg.inv(lattice)
-    if dim == 0:
-        f_pt = anchor_cart @ inv_lattice
-        clearance = float(_host_clearances_ang(f_pt.reshape(1, 3), host_fractional, lattice)[0])
-        return np.empty((0,), dtype=float), anchor_cart.copy(), clearance
-
     has_corridor = r_start is not None and r_end is not None and bounds_ang is None
     if has_corridor:
         assert r_start is not None and r_end is not None
@@ -1527,6 +1547,15 @@ def _optimize_locus_clearance(
             if corridor_radius_ang is not None
             else float(min(0.5 * shortest, 2.0))
         )
+
+    if dim == 0:
+        if has_corridor:
+            assert r_start is not None and r_end is not None
+            if not _in_corridor(anchor_cart, r_start, r_end, corridor_radius_ang=radius):
+                return None
+        f_pt = anchor_cart @ inv_lattice
+        clearance = float(_host_clearances_ang(f_pt.reshape(1, 3), host_fractional, lattice)[0])
+        return np.empty((0,), dtype=float), anchor_cart.copy(), clearance
 
     def _inside_region(coords: np.ndarray) -> bool:
         if bounds_ang is not None:
@@ -1559,11 +1588,7 @@ def _optimize_locus_clearance(
                 anchor_cart, basis_cartesian[0], r_start, r_end, corridor_radius_ang=radius
             )
             if interval is None:
-                f_pt = anchor_cart @ inv_lattice
-                clearance = float(
-                    _host_clearances_ang(f_pt.reshape(1, 3), host_fractional, lattice)[0]
-                )
-                return np.zeros((1,), dtype=float), anchor_cart.copy(), clearance
+                return None
             low, high = interval
         else:
             low, high = -radius, radius
@@ -1649,9 +1674,7 @@ def _optimize_locus_clearance(
         coord_candidates = coord_candidates[valid_mask]
 
     if len(coord_candidates) == 0:
-        f_pt = anchor_cart @ inv_lattice
-        clearance = float(_host_clearances_ang(f_pt.reshape(1, 3), host_fractional, lattice)[0])
-        return np.zeros((dim,), dtype=float), anchor_cart.copy(), clearance
+        return None
 
     cart_grid, clearances = _eval_batch(coord_candidates)
     if has_corridor and r_start is not None and r_end is not None:
@@ -2037,12 +2060,12 @@ def enumerate_transition_state_candidates(
     inv_lattice = np.linalg.inv(lattice)
 
     raw_start = (
-        reactant_atoms.get_scaled_positions(wrap=False)[_muon_index(reactant_atoms)]
+        _raw_fractional_positions(reactant_atoms)[_muon_index(reactant_atoms)]
         if start_fractional is None
         else start_fractional
     )
     raw_end = (
-        product_atoms.get_scaled_positions(wrap=False)[_muon_index(product_atoms)]
+        _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)]
         if end_fractional is None
         else end_fractional
     )
@@ -2208,7 +2231,7 @@ def enumerate_transition_state_candidates(
             if cand.clearance_ang > occupancy_tolerance_ang:
                 raw_candidates.append(cand)
         else:
-            _u_opt, r_opt, clearance_opt = _optimize_locus_clearance(
+            opt_result = _optimize_locus_clearance(
                 r_anchor,
                 locus.basis_cartesian,
                 host_fractional,
@@ -2217,6 +2240,9 @@ def enumerate_transition_state_candidates(
                 r_end=r_end,
                 corridor_radius_ang=corridor_radius,
             )
+            if opt_result is None:
+                continue
+            _u_opt, r_opt, clearance_opt = opt_result
             if clearance_opt <= occupancy_tolerance_ang:
                 continue
             if not _in_corridor(r_opt, r_start, r_end, corridor_radius_ang=corridor_radius):
@@ -2503,8 +2529,14 @@ def _sample_hop_pathway(
         total_len = float(np.linalg.norm(r_end - r_start))
         distances = s_grid * total_len
     else:
-        f_mid = 0.5 * (f_start + f_end)
-        f_via = f_mid + np.asarray(nearest_image_delta(via_fractional, f_mid, lattice), dtype=float)
+        via_raw = np.asarray(via_fractional, dtype=float).reshape(3)
+        if not np.all(np.isfinite(via_raw)):
+            raise EnergyBarrierError("via_fractional must contain finite fractional coordinates.")
+        if _is_explicit_periodic_image(via_raw):
+            f_via = via_raw
+        else:
+            f_mid = 0.5 * (f_start + f_end)
+            f_via = f_mid + np.asarray(nearest_image_delta(via_raw, f_mid, lattice), dtype=float)
         r_via = f_via @ lattice
         len_1 = float(np.linalg.norm(r_via - r_start))
         len_2 = float(np.linalg.norm(r_end - r_via))
@@ -2644,11 +2676,18 @@ def snap_locus_to_max_clearance(
         start_fractional=start_fractional,
         end_fractional=end_fractional,
     )
-    if bounds_ang is not None and len(bounds_ang) != locus.dimension:
-        raise EnergyBarrierError(
-            f"Expected {plural(locus.dimension, 'bound pair')} for a {locus.dimension}D locus."
-        )
-    u_opt, _r_opt, _clr = _optimize_locus_clearance(
+    if bounds_ang is not None:
+        if len(bounds_ang) != locus.dimension:
+            raise EnergyBarrierError(
+                f"Expected {plural(locus.dimension, 'bound pair')} for a {locus.dimension}D locus."
+            )
+        for low_val, high_val in bounds_ang:
+            low_f, high_f = float(low_val), float(high_val)
+            if not (np.isfinite(low_f) and np.isfinite(high_f)) or low_f > high_f:
+                raise EnergyBarrierError(
+                    "Each locus bound pair must contain finite (low, high) values with low <= high."
+                )
+    opt_result = _optimize_locus_clearance(
         anchor,
         locus.basis_cartesian,
         host_frac,
@@ -2658,6 +2697,9 @@ def snap_locus_to_max_clearance(
         bounds_ang=bounds_ang,
         corridor_radius_ang=corridor_radius_ang,
     )
+    if opt_result is None:
+        raise EnergyBarrierError("No point on the locus lies within the requested search region.")
+    u_opt, _r_opt, _clr = opt_result
     return evaluate_locus_position(
         locus,
         u_opt,
@@ -2717,6 +2759,16 @@ def snap_locus_to_uep_optimum(
                 raise EnergyBarrierError(
                     "Each locus bound pair must contain finite (low, high) values with low <= high."
                 )
+
+    if mode not in ("auto", "minimum", "maximum", "saddle"):
+        raise EnergyBarrierError(
+            f"Unsupported UEP snapping mode {mode!r}; expected 'auto', 'minimum', 'maximum', or 'saddle'."
+        )
+    if mode == "saddle" and dim < 2:
+        raise EnergyBarrierError(
+            "Saddle UEP snapping requires a 2D or 3D locus with a non-orthogonal hop direction; "
+            "choose mode='minimum' or mode='maximum'."
+        )
 
     if dim == 0:
         evaluation = evaluate_locus_position(
@@ -2789,129 +2841,138 @@ def snap_locus_to_uep_optimum(
         f_pt = (r_pt @ inv_lattice).reshape(1, 3)
         return float(_evaluate_uep_potential(f_pt, lattice, uep_field)[0])
 
-    # Handle minimax saddle for dim >= 2 along hop_hat
-    if resolved_mode == "saddle" and dim >= 2 and hop_hat is not None:
+    # Handle minimax saddle for dim >= 2 along hop_hat; never silently fall through to maximum.
+    if resolved_mode == "saddle":
+        if dim < 2 or hop_hat is None:
+            raise EnergyBarrierError(
+                "Saddle UEP snapping requires a 2D or 3D locus with explicit hop endpoints; "
+                "pass start_fractional and end_fractional or choose mode='minimum' or mode='maximum'."
+            )
         proj = locus.basis_cartesian @ hop_hat
         proj_norm = float(np.linalg.norm(proj))
-        if proj_norm > 1e-9:
-            e_par = (proj @ locus.basis_cartesian) / proj_norm
-            # Orthonormal complement of e_par inside span(basis_cartesian)
-            perp_rows: list[np.ndarray] = []
-            for row in locus.basis_cartesian:
-                cand_v = row - float(np.dot(row, e_par)) * e_par
-                for prev in perp_rows:
-                    cand_v = cand_v - float(np.dot(cand_v, prev)) * prev
-                norm_v = float(np.linalg.norm(cand_v))
-                if norm_v > 1e-8:
-                    perp_rows.append(cand_v / norm_v)
-            perp_basis = np.asarray(perp_rows, dtype=float).reshape(-1, 3)
+        if proj_norm <= 1e-6:
+            raise EnergyBarrierError(
+                "Saddle UEP snapping requires a locus with a non-orthogonal hop direction; "
+                "choose mode='minimum' or mode='maximum' for a transverse locus."
+            )
+        e_par = (proj @ locus.basis_cartesian) / proj_norm
+        # Orthonormal complement of e_par inside span(basis_cartesian)
+        perp_rows: list[np.ndarray] = []
+        for row in locus.basis_cartesian:
+            cand_v = row - float(np.dot(row, e_par)) * e_par
+            for prev in perp_rows:
+                cand_v = cand_v - float(np.dot(cand_v, prev)) * prev
+            norm_v = float(np.linalg.norm(cand_v))
+            if norm_v > 1e-8:
+                perp_rows.append(cand_v / norm_v)
+        perp_basis = np.asarray(perp_rows, dtype=float).reshape(-1, 3)
 
-            if bounds_ang is not None:
-                corner_axes = [[float(low), float(high)] for low, high in bounds_ang]
-                corner_mesh = np.meshgrid(*corner_axes, indexing="ij")
-                corners_u = np.stack([g.ravel() for g in corner_mesh], axis=-1)
-                corners_rel = corners_u @ locus.basis_cartesian
-                par_vals = corners_rel @ e_par
-                perp_vals = corners_rel @ perp_basis.T
-                center_cart = anchor
-                u_par_grid = np.linspace(float(np.min(par_vals)), float(np.max(par_vals)), 21)
-                e_par_u = locus.basis_cartesian @ e_par
-                perp_u = locus.basis_cartesian @ perp_basis.T
-                trans_grid: np.ndarray | None = None
-                if perp_basis.shape[0] > 1:
-                    trans_axes = [
-                        np.linspace(
-                            float(np.min(perp_vals[:, axis])),
-                            float(np.max(perp_vals[:, axis])),
-                            9,
-                        )
-                        for axis in range(perp_basis.shape[0])
-                    ]
-                    trans_mesh = np.meshgrid(*trans_axes, indexing="ij")
-                    trans_grid = np.stack([g.ravel() for g in trans_mesh], axis=-1)
-            else:
-                center_cart = (
-                    anchor
-                    + ((0.5 * (r_start + r_end) - anchor) @ locus.basis_cartesian.T)
-                    @ locus.basis_cartesian
-                    if has_corridor and r_start is not None and r_end is not None
-                    else anchor
-                )
-                s_span = 0.42 * hop_len if has_corridor else radius
-                u_par_grid = np.linspace(-s_span, s_span, 21)
-                e_par_u = None
-                perp_u = None
+        if bounds_ang is not None:
+            corner_axes = [[float(low), float(high)] for low, high in bounds_ang]
+            corner_mesh = np.meshgrid(*corner_axes, indexing="ij")
+            corners_u = np.stack([g.ravel() for g in corner_mesh], axis=-1)
+            corners_rel = corners_u @ locus.basis_cartesian
+            par_vals = corners_rel @ e_par
+            perp_vals = corners_rel @ perp_basis.T
+            center_cart = anchor
+            u_par_grid = np.linspace(float(np.min(par_vals)), float(np.max(par_vals)), 21)
+            e_par_u = locus.basis_cartesian @ e_par
+            perp_u = locus.basis_cartesian @ perp_basis.T
+            trans_grid: np.ndarray | None = None
+            if perp_basis.shape[0] > 1:
                 trans_axes = [
-                    np.linspace(-radius, radius, 15 if perp_basis.shape[0] == 1 else 7)
-                    for _ in range(perp_basis.shape[0])
+                    np.linspace(
+                        float(np.min(perp_vals[:, axis])),
+                        float(np.max(perp_vals[:, axis])),
+                        9,
+                    )
+                    for axis in range(perp_basis.shape[0])
                 ]
                 trans_mesh = np.meshgrid(*trans_axes, indexing="ij")
                 trans_grid = np.stack([g.ravel() for g in trans_mesh], axis=-1)
-
-            best_slice_energy = -float("inf")
-            best_u_saddle: np.ndarray | None = None
-            for u_par in u_par_grid:
-                if bounds_ang is not None and perp_basis.shape[0] == 1:
-                    assert e_par_u is not None and perp_u is not None
-                    t_lo = -float("inf")
-                    t_hi = float("inf")
-                    feasible_slice = True
-                    for axis, (low_val, high_val) in enumerate(bounds_ang):
-                        coeff = float(perp_u[axis, 0])
-                        base = float(u_par) * float(e_par_u[axis])
-                        low_f, high_f = float(low_val), float(high_val)
-                        if abs(coeff) <= 1e-12:
-                            if not (low_f - 1e-9 <= base <= high_f + 1e-9):
-                                feasible_slice = False
-                                break
-                        else:
-                            b1 = (low_f - base) / coeff
-                            b2 = (high_f - base) / coeff
-                            t_lo = max(t_lo, min(b1, b2))
-                            t_hi = min(t_hi, max(b1, b2))
-                    if not feasible_slice or t_lo > t_hi + 1e-9:
-                        continue
-                    slice_trans = np.linspace(t_lo, max(t_lo, t_hi), 15).reshape(-1, 1)
-                else:
-                    assert trans_grid is not None
-                    slice_trans = trans_grid
-
-                r_slice = (
-                    center_cart[None, :] + float(u_par) * e_par[None, :] + slice_trans @ perp_basis
-                )
-                coords_slice = (r_slice - anchor[None, :]) @ locus.basis_cartesian.T
-                valid = np.array([_inside(c) for c in coords_slice], dtype=bool)
-                if not np.any(valid):
-                    continue
-                r_valid = r_slice[valid]
-                c_valid = coords_slice[valid]
-                f_valid = r_valid @ inv_lattice
-                clr = _host_clearances_ang(f_valid, host_frac, lattice)
-                clear_mask = clr >= min_clr
-                if not np.any(clear_mask):
-                    continue
-                f_valid = f_valid[clear_mask]
-                c_valid = c_valid[clear_mask]
-                pots = _evaluate_uep_potential(f_valid, lattice, uep_field)
-                min_idx = int(np.argmin(pots))
-                slice_min_e = float(pots[min_idx])
-                if slice_min_e > best_slice_energy:
-                    best_slice_energy = slice_min_e
-                    best_u_saddle = c_valid[min_idx].copy()
-
-            if best_u_saddle is None:
-                raise EnergyBarrierError(
-                    "No point on the locus satisfies the search region and minimum host clearance constraints."
-                )
-            return evaluate_locus_position(
-                locus,
-                best_u_saddle,
-                structure,
-                anchor_cartesian_ang=anchor,
-                start_fractional=start_fractional,
-                end_fractional=end_fractional,
-                uep_field=uep_field,
+        else:
+            center_cart = (
+                anchor
+                + ((0.5 * (r_start + r_end) - anchor) @ locus.basis_cartesian.T)
+                @ locus.basis_cartesian
+                if has_corridor and r_start is not None and r_end is not None
+                else anchor
             )
+            s_span = 0.42 * hop_len if has_corridor else radius
+            u_par_grid = np.linspace(-s_span, s_span, 21)
+            e_par_u = None
+            perp_u = None
+            trans_axes = [
+                np.linspace(-radius, radius, 15 if perp_basis.shape[0] == 1 else 7)
+                for _ in range(perp_basis.shape[0])
+            ]
+            trans_mesh = np.meshgrid(*trans_axes, indexing="ij")
+            trans_grid = np.stack([g.ravel() for g in trans_mesh], axis=-1)
+
+        best_slice_energy = -float("inf")
+        best_u_saddle: np.ndarray | None = None
+        for u_par in u_par_grid:
+            if bounds_ang is not None and perp_basis.shape[0] == 1:
+                assert e_par_u is not None and perp_u is not None
+                t_lo = -float("inf")
+                t_hi = float("inf")
+                feasible_slice = True
+                for axis, (low_val, high_val) in enumerate(bounds_ang):
+                    coeff = float(perp_u[axis, 0])
+                    base = float(u_par) * float(e_par_u[axis])
+                    low_f, high_f = float(low_val), float(high_val)
+                    if abs(coeff) <= 1e-12:
+                        if not (low_f - 1e-9 <= base <= high_f + 1e-9):
+                            feasible_slice = False
+                            break
+                    else:
+                        b1 = (low_f - base) / coeff
+                        b2 = (high_f - base) / coeff
+                        t_lo = max(t_lo, min(b1, b2))
+                        t_hi = min(t_hi, max(b1, b2))
+                if not feasible_slice or t_lo > t_hi + 1e-9:
+                    continue
+                slice_trans = np.linspace(t_lo, max(t_lo, t_hi), 15).reshape(-1, 1)
+            else:
+                assert trans_grid is not None
+                slice_trans = trans_grid
+
+            r_slice = (
+                center_cart[None, :] + float(u_par) * e_par[None, :] + slice_trans @ perp_basis
+            )
+            coords_slice = (r_slice - anchor[None, :]) @ locus.basis_cartesian.T
+            valid = np.array([_inside(c) for c in coords_slice], dtype=bool)
+            if not np.any(valid):
+                continue
+            r_valid = r_slice[valid]
+            c_valid = coords_slice[valid]
+            f_valid = r_valid @ inv_lattice
+            clr = _host_clearances_ang(f_valid, host_frac, lattice)
+            clear_mask = clr >= min_clr
+            if not np.any(clear_mask):
+                continue
+            f_valid = f_valid[clear_mask]
+            c_valid = c_valid[clear_mask]
+            pots = _evaluate_uep_potential(f_valid, lattice, uep_field)
+            min_idx = int(np.argmin(pots))
+            slice_min_e = float(pots[min_idx])
+            if slice_min_e > best_slice_energy:
+                best_slice_energy = slice_min_e
+                best_u_saddle = c_valid[min_idx].copy()
+
+        if best_u_saddle is None:
+            raise EnergyBarrierError(
+                "No point on the locus satisfies the search region and minimum host clearance constraints."
+            )
+        return evaluate_locus_position(
+            locus,
+            best_u_saddle,
+            structure,
+            anchor_cartesian_ang=anchor,
+            start_fractional=start_fractional,
+            end_fractional=end_fractional,
+            uep_field=uep_field,
+        )
 
     # 1D or general minimum/maximum mode
     sign = 1.0 if resolved_mode == "minimum" else -1.0
@@ -3255,6 +3316,9 @@ def _align_atom_order_like(reference: Atoms, target: Atoms) -> Atoms:
     aligned = target.copy()
     aligned.set_scaled_positions(target.get_scaled_positions(wrap=False)[order])
     aligned.set_atomic_numbers(np.asarray(target.numbers, dtype=int)[order])
+    orig_frac = target.info.get("mufinder_original_fractional")
+    if isinstance(orig_frac, list) and len(orig_frac) == len(order):
+        aligned.info["mufinder_original_fractional"] = [orig_frac[index] for index in order]
     labels = target.info.get("mufinder_species_labels")
     if isinstance(labels, list) and len(labels) == len(order):
         aligned.info["mufinder_species_labels"] = [str(labels[index]) for index in order]
@@ -3364,7 +3428,7 @@ def seeded_intermediate_structure(
         )
         if not np.all(np.isfinite(target_raw)):
             raise EnergyBarrierError("ts_fractional must contain finite coordinates.")
-        if np.any(target_raw < 0.0) or np.any(target_raw >= 1.0):
+        if _is_explicit_periodic_image(target_raw):
             target_unwrapped = target_raw
         else:
             target_unwrapped = mid_frac[muon_index] + np.asarray(
@@ -3399,18 +3463,6 @@ def seeded_intermediate_structure(
             else None
         )
         host_mask = np.arange(len(reactant_atoms)) != muon_index
-        has_magnetic_reactant = (
-            r_spins_arr is not None
-            and host_mask.any()
-            and has_nonzero_spins(r_spins_arr[host_mask].tolist())
-        )
-        spin_atol = (
-            max(
-                1e-6, _SPIN_MATCH_RELATIVE_TOLERANCE * float(np.max(np.abs(r_spins_arr[host_mask])))
-            )
-            if has_magnetic_reactant and r_spins_arr is not None
-            else 1e-6
-        )
 
         best_score: tuple[float, float] | None = None
         best_unwrapped: np.ndarray | None = None
@@ -3446,6 +3498,24 @@ def seeded_intermediate_structure(
             aligned_spins: list[float] | None
             if r_spins_arr is not None and ts_spins_arr is not None:
                 perm_ts_spins = ts_spins_arr[order]
+                r_host_spins = r_spins_arr[host_mask]
+                ts_host_spins = perm_ts_spins[host_mask]
+                has_magnetic_host = host_mask.any() and (
+                    has_nonzero_spins(r_host_spins.tolist())
+                    or has_nonzero_spins(ts_host_spins.tolist())
+                )
+                host_spin_atol = (
+                    max(
+                        1e-6,
+                        _SPIN_MATCH_RELATIVE_TOLERANCE
+                        * max(
+                            float(np.max(np.abs(r_host_spins))),
+                            float(np.max(np.abs(ts_host_spins))),
+                        ),
+                    )
+                    if has_magnetic_host
+                    else 1e-6
+                )
                 r_muon_spin = float(r_spins_arr[muon_index])
                 ts_muon_spin = float(perm_ts_spins[muon_index])
                 has_muon_spin = abs(r_muon_spin) > 1e-12 or abs(ts_muon_spin) > 1e-12
@@ -3457,23 +3527,16 @@ def seeded_intermediate_structure(
                     if has_muon_spin
                     else 1e-6
                 )
-                host_ok_pos = (not has_magnetic_reactant) or bool(
-                    np.allclose(
-                        perm_ts_spins[host_mask], r_spins_arr[host_mask], rtol=0.0, atol=spin_atol
-                    )
+                host_ok_pos = (not has_magnetic_host) or bool(
+                    np.allclose(ts_host_spins, r_host_spins, rtol=0.0, atol=host_spin_atol)
                 )
                 muon_ok_pos = (not has_muon_spin) or (
                     abs(ts_muon_spin - r_muon_spin) <= muon_spin_atol
                 )
                 host_ok_neg = (not preserve_muon_spin) and (
-                    (not has_magnetic_reactant)
+                    (not has_magnetic_host)
                     or bool(
-                        np.allclose(
-                            perm_ts_spins[host_mask],
-                            -r_spins_arr[host_mask],
-                            rtol=0.0,
-                            atol=spin_atol,
-                        )
+                        np.allclose(ts_host_spins, -r_host_spins, rtol=0.0, atol=host_spin_atol)
                     )
                 )
                 muon_ok_neg = (not preserve_muon_spin) and (
@@ -3530,7 +3593,7 @@ def seeded_intermediate_structure(
     ts_raw = np.asarray(ts_fractional, dtype=float).reshape(3)
     if not np.all(np.isfinite(ts_raw)):
         raise EnergyBarrierError("ts_fractional must contain finite coordinates.")
-    if np.any(ts_raw < 0.0) or np.any(ts_raw >= 1.0):
+    if _is_explicit_periodic_image(ts_raw):
         ts_muon_unwrapped = ts_raw
     else:
         ts_muon_unwrapped = mid_frac[muon_index] + np.asarray(

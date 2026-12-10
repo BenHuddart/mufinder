@@ -1086,6 +1086,7 @@ def calculate_nuclear_relaxation_with_distortion(
     *,
     site_label: str = "site 1",
     options: NuclearRelaxationOptions | None = None,
+    coordinate_frame: Literal["host", "raw", "auto"] | None = None,
 ) -> NuclearRelaxationResult:
     """Calculate nuclear relaxation with a local distortion correction."""
 
@@ -1096,6 +1097,7 @@ def calculate_nuclear_relaxation_with_distortion(
         muon_position,
         site_label=site_label,
         options=opts,
+        coordinate_frame=coordinate_frame,
     )
     base = correction.undistorted_result
     corrected_parallel = None
@@ -1138,16 +1140,36 @@ def calculate_distortion_correction(
     *,
     site_label: str = "site 1",
     options: NuclearRelaxationOptions | None = None,
+    coordinate_frame: Literal["host", "raw", "auto"] | None = None,
 ) -> DistortionCorrectionResult:
     """Calculate a finite-supercell correction for muon-induced distortions."""
 
     opts = options or NuclearRelaxationOptions()
-    distortion = map_muon_distortion(
-        pristine_structure,
-        distorted_structure,
-        muon_position,
-        error=NuclearRelaxationError,
-    )
+    if coordinate_frame is None:
+        try:
+            distortion = map_muon_distortion(
+                pristine_structure,
+                distorted_structure,
+                muon_position,
+                coordinate_frame="host",
+                error=NuclearRelaxationError,
+            )
+        except NuclearRelaxationError:
+            distortion = map_muon_distortion(
+                pristine_structure,
+                distorted_structure,
+                muon_position,
+                coordinate_frame="auto",
+                error=NuclearRelaxationError,
+            )
+    else:
+        distortion = map_muon_distortion(
+            pristine_structure,
+            distorted_structure,
+            muon_position,
+            coordinate_frame=coordinate_frame,
+            error=NuclearRelaxationError,
+        )
     muon_unit = distortion.muon_fractional
     distorted_cell = _finite_cell_atoms(distortion, distortion.distorted_vectors)
     pristine_cell = _finite_cell_atoms(distortion, distortion.pristine_vectors)

@@ -9,6 +9,7 @@ import pytest
 from mufinder.domain.magnetic_properties import (
     atomic_spins_from_magnetic_moments,
     atomic_spins_from_structure,
+    collinear_spins_from_structure,
     has_nonzero_spins,
     magnetic_moments_are_collinear,
     propagation_vector_from_structure,
@@ -209,3 +210,87 @@ def test_propagation_vector_lenient_and_strict_readings(
 
     assert propagation_vector_from_structure(structure) == lenient
     assert propagation_vector_from_structure(structure, strict=True) == strict
+
+
+# collinear_spins_from_structure
+
+
+def test_collinear_spins_reads_atomic_spins_initial_moments_and_magnetic_structure() -> None:
+    assert collinear_spins_from_structure(_structure(2, atomic_spins=[2.5, -2.5])) == [2.5, -2.5]
+    assert collinear_spins_from_structure(_structure(2, initial_magnetic_moments=[3.0, -3.0])) == [
+        3.0,
+        -3.0,
+    ]
+
+    # Falls back to initial_magnetic_moments if atomic_spins has wrong length or non-numeric entries.
+    assert collinear_spins_from_structure(
+        _structure(2, atomic_spins=[1.0], initial_magnetic_moments=[2.0, -2.0])
+    ) == [2.0, -2.0]
+    assert collinear_spins_from_structure(
+        _structure(2, atomic_spins=[True, False], initial_magnetic_moments=[2.0, -2.0])
+    ) == [2.0, -2.0]
+
+    # Reads collinear z-axis, in-plane x-axis, and tilted [111] magnetic_structure moments.
+    z_mag = _structure(
+        3,
+        magnetic_structure={
+            "moments": [
+                {"atom_index": 0, "vector": [0.0, 0.0, 3.0]},
+                {"atom_index": 2, "vector": [0.0, 0.0, -3.0]},
+            ]
+        },
+    )
+    assert collinear_spins_from_structure(z_mag) == pytest.approx([3.0, 0.0, -3.0])
+
+    x_mag = _structure(
+        3,
+        magnetic_structure={
+            "moments": [
+                {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                {"atom_index": 2, "vector": [-3.0, 0.0, 0.0]},
+            ]
+        },
+    )
+    assert collinear_spins_from_structure(x_mag) == pytest.approx([3.0, 0.0, -3.0])
+
+    tilted_mag = _structure(
+        2,
+        magnetic_structure={
+            "moments": [
+                {"vector": [1.0, 1.0, 1.0]},
+                {"vector": [-1.0, -1.0, -1.0]},
+            ]
+        },
+    )
+    assert collinear_spins_from_structure(tilted_mag) == pytest.approx([3.0**0.5, -(3.0**0.5)])
+
+    # Zero atomic_spins falls back to nonzero magnetic_structure unless supercell_asset is present.
+    assert collinear_spins_from_structure(
+        _structure(
+            2,
+            atomic_spins=[0.0, 0.0],
+            magnetic_structure={"moments": [{"vector": [0.0, 0.0, 2.0]}]},
+        )
+    ) == pytest.approx([2.0, 0.0])
+    assert collinear_spins_from_structure(
+        _structure(
+            2,
+            atomic_spins=[0.0, 0.0],
+            supercell_asset={"source": "explicit"},
+            magnetic_structure={"moments": [{"vector": [0.0, 0.0, 2.0]}]},
+        )
+    ) == [0.0, 0.0]
+
+    # Non-collinear magnetic_structure returns None even when scalar spins are attached.
+    noncollinear = _structure(
+        2,
+        atomic_spins=[2.0, -2.0],
+        magnetic_structure={
+            "moments": [
+                {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                {"atom_index": 1, "vector": [0.0, 3.0, 0.0]},
+            ]
+        },
+    )
+    assert collinear_spins_from_structure(noncollinear) is None
+    assert collinear_spins_from_structure(_structure(2)) is None

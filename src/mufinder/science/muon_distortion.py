@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import numpy as np
 
@@ -272,21 +273,36 @@ def map_muon_distortion(
     *,
     muon_tolerance_ang: float = DEFAULT_MUON_TOLERANCE_ANG,
     snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
+    coordinate_frame: Literal["auto", "host", "raw"] = "auto",
     error: type[Exception] = MuonDistortionError,
 ) -> MuonDistortion:
     """Pair the host ions of a relaxed muon supercell with their pristine sites.
 
     ``muon_position`` is the selected site in fractional coordinates of the
-    pristine host cell (either in the pristine host frame or as a raw folded
-    coordinate from a drifted relaxation). ``distorted_structure`` is the relaxed
-    supercell with exactly one muon marker. Host atoms are paired first to remove
-    any rigid cell drift before validating the muon offset. When ``muon_position``
-    matches the raw drifted muon coordinate more closely than the drift-removed
-    host-frame muon coordinate, it is shifted into the pristine host frame by
-    subtracting :func:`host_centroid_shift_fractional` so ``pristine_vectors``
-    and ``distorted_vectors`` always share the exact pristine host frame. Every
-    validation failure raises ``error``.
+    pristine host cell. ``coordinate_frame`` controls how ``muon_position`` is
+    interpreted:
+
+    - ``"host"`` treats ``muon_position`` as already expressed in the pristine
+      host frame;
+    - ``"raw"`` treats ``muon_position`` as a raw folded coordinate from
+      ``distorted_structure`` and shifts it into the pristine host frame by
+      subtracting :func:`host_centroid_shift_fractional` (the same conversion
+      used by :func:`host_frame_muon_fractional`);
+    - ``"auto"`` (default) uses ``"raw"`` when ``muon_position`` matches the raw
+      drifted muon more closely than the host-frame muon and either the
+      host-frame offset exceeds ``muon_tolerance_ang`` or the host centroid
+      translation dominates the local host distortion RMS, and ``"host"``
+      otherwise.
+
+    ``distorted_structure`` is the relaxed supercell with exactly one muon
+    marker. Host atoms are paired first to remove any rigid cell drift before
+    validating the muon offset. Every validation failure raises ``error``.
     """
+
+    if coordinate_frame not in ("auto", "host", "raw"):
+        raise error(
+            f"Unsupported coordinate_frame {coordinate_frame!r}; expected 'auto', 'host', or 'raw'."
+        )
 
     # Validate host atoms and single muon marker before supercell detection so
     # callers receive specific diagnostic errors in deterministic order.
@@ -305,8 +321,7 @@ def map_muon_distortion(
     # Pair host atoms first and extract the unweighted rigid host-ion centroid shift.
     host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
     host_unit = context.host_frac_super @ matrix
-    host_disps = ((host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)) + host_shift
-    bulk_shift = np.median(host_disps, axis=0)
+    centered_disps = (host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)
 
     muon_unit_raw = muon_super @ matrix
     raw_muon_wrapped = wrap_fractional(muon_unit_raw, snap_tolerance=float(snap_tolerance))
@@ -327,35 +342,31 @@ def map_muon_distortion(
         dtype=float,
     )
     offset_host_frame = float(np.linalg.norm(delta_host_frame @ unit_lattice))
-    delta_bulk_frame = np.asarray(
-        nearest_image_delta(muon_unit_raw - bulk_shift, site_input, unit_lattice),
-        dtype=float,
-    )
-    offset_bulk_frame = float(np.linalg.norm(delta_bulk_frame @ unit_lattice))
     delta_raw = np.asarray(
         nearest_image_delta(muon_unit_raw, site_input, unit_lattice),
         dtype=float,
     )
     offset_raw = float(np.linalg.norm(delta_raw @ unit_lattice))
 
-    # Existing saved sites store raw folded coordinates from a relaxed cell, whereas
-    # host-frame callers supply pristine-frame coordinates. Convert a raw-frame site
-    # into the pristine host frame whenever host-frame matching exceeds tolerance or a
-    # multi-atom cell exhibits genuine bulk rigid drift (never reinterpreting a single-
-    # host-atom local displacement within tolerance as a rigid cell drift).
-    bulk_shift_ang = float(np.linalg.norm(bulk_shift @ unit_lattice))
-    has_multi_atom_rigid_drift = (len(context.host_symbols) >= 3 and bulk_shift_ang > 1e-12) or (
-        len(context.host_symbols) == 2
-        and bulk_shift_ang > 1e-12
-        and float(np.min(np.linalg.norm(host_disps @ unit_lattice, axis=1))) > 1e-6
-    )
-    use_raw_frame = offset_raw + 1e-12 < offset_host_frame and (
-        offset_host_frame > float(muon_tolerance_ang)
-        or (has_multi_atom_rigid_drift and offset_raw + 1e-12 < offset_bulk_frame)
-    )
+    if coordinate_frame == "raw":
+        use_raw_frame = True
+    elif coordinate_frame == "host":
+        use_raw_frame = False
+    else:
+        host_shift_ang = float(np.linalg.norm(host_shift @ unit_lattice))
+        centered_rms_ang = float(
+            np.sqrt(np.mean(np.sum((centered_disps @ unit_lattice) ** 2, axis=1)))
+        )
+        use_raw_frame = offset_raw + 1e-12 < offset_host_frame and (
+            offset_host_frame > float(muon_tolerance_ang)
+            or host_shift_ang > centered_rms_ang + 1e-12
+        )
+
+    # Use one centroid-shift frame conversion (matching host_frame_muon_fractional)
+    # whenever converting a raw-frame site into the pristine host frame.
     if use_raw_frame:
         site = np.asarray(
-            wrap_fractional(site_input - bulk_shift, snap_tolerance=float(snap_tolerance)),
+            wrap_fractional(site_input - host_shift, snap_tolerance=float(snap_tolerance)),
             dtype=float,
         )
         muon_delta_to_site = np.asarray(

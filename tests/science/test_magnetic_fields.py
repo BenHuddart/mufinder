@@ -5655,3 +5655,96 @@ def test_legacy_payloads_without_multiplicity_or_applied_load_cleanly() -> None:
     restored_dist = MagneticFieldDistributionResult.from_json(internal_dist)
     assert restored_dist.multiplicity == 1
     assert set(restored_dist.terms) == set(module.INTERNAL_DISTRIBUTION_FIELD_TERMS)
+
+
+@pytest.mark.parametrize("drift_ang", [0.2, 0.6], ids=["small-0.2A-drift", "large-0.6A-drift"])
+def test_real_muesr_saved_raw_drifted_site_matches_pristine_representative_in_commensurate_and_incommensurate(
+    real_muesr,
+    drift_ang: float,
+) -> None:
+    # Symmetrically push the two nearest Fe ions outward around _MU_X = (0.5, 0, 0) so the host
+    # centroid is unchanged while the local distortion correction is nonzero, then rigidly translate
+    # the entire relaxed supercell by drift_ang and pass the raw drifted site coordinate.
+    host = _structure()
+    relaxed = relaxed_muon_supercell(
+        host,
+        (3, 3, 3),
+        _MU_X,
+        {
+            (1.0, 0.0, 0.0): (0.1, 0.0, 0.0),
+            (0.0, 0.0, 0.0): (-0.1, 0.0, 0.0),
+        },
+    )
+    drift_unit = np.array([drift_ang / 3.0, -0.35 * drift_ang / 3.0, 0.25 * drift_ang / 3.0])
+    drift_super = drift_unit / 3.0
+    drifted = Structure(
+        label=f"drifted-{drift_ang}",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0)) for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+    saved_raw_site = tuple(float(v) for v in np.mod(np.asarray(_MU_X) + drift_unit, 1.0))
+
+    # 1. Commensurate path with equivalent-site expansion AND contact coupling.
+    comm_model = _single_q_model((0.25, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
+    comm_opts = MagneticFieldOptions(
+        radius=_RADIUS,
+        find_equivalent_sites=True,
+        group_equivalent_sites=False,
+        contact_coupling=0.1,
+        nnn=2,
+        rcont=3.0,
+    )
+    ref_comm = calculate_commensurate_fields(
+        host, comm_model, [_MU_X], options=comm_opts, distorted_structures=[relaxed]
+    )
+    drifted_comm = calculate_commensurate_fields(
+        host, comm_model, [saved_raw_site], options=comm_opts, distorted_structures=[drifted]
+    )
+
+    # 3 octahedral cubic equivalent sites x 4 commensurate translations = 12 entries (NOT 48 x 4).
+    assert len(ref_comm) == 12
+    assert len(drifted_comm) == len(ref_comm)
+    assert any(np.linalg.norm(r.distortion) > 1e-3 for r in drifted_comm)
+    for expected, actual in zip(ref_comm, drifted_comm, strict=True):
+        assert actual.site_label == expected.site_label
+        assert actual.muon_position == pytest.approx(expected.muon_position, abs=1e-12)
+        assert actual.dipolar == pytest.approx(expected.dipolar, rel=1e-9, abs=1e-12)
+        assert actual.lorentz == pytest.approx(expected.lorentz, rel=1e-9, abs=1e-12)
+        assert actual.contact == pytest.approx(expected.contact, rel=1e-9, abs=1e-12)
+        assert actual.distortion == pytest.approx(expected.distortion, rel=1e-9, abs=1e-12)
+        assert actual.total == pytest.approx(expected.total, rel=1e-9, abs=1e-12)
+
+    # 2. Incommensurate distribution path with equivalent-site expansion AND contact coupling.
+    incomm_opts = MagneticFieldOptions(
+        radius=_RADIUS,
+        find_equivalent_sites=True,
+        group_equivalent_sites=False,
+        contact_coupling=0.1,
+        nnn=2,
+        rcont=3.0,
+        include_lorentz=False,
+        commensurate_max_period=2,
+    )
+    ref_incomm = calculate_incommensurate_field_distributions(
+        host, comm_model, [_MU_X], options=incomm_opts, distorted_structures=[relaxed]
+    )
+    drifted_incomm = calculate_incommensurate_field_distributions(
+        host, comm_model, [saved_raw_site], options=incomm_opts, distorted_structures=[drifted]
+    )
+
+    assert len(ref_incomm) == 3
+    assert len(drifted_incomm) == len(ref_incomm)
+    for expected, actual in zip(ref_incomm, drifted_incomm, strict=True):
+        assert actual.site_label == expected.site_label
+        assert actual.muon_position == pytest.approx(expected.muon_position, abs=1e-12)
+        np.testing.assert_allclose(actual.fields_T, expected.fields_T, rtol=1e-9, atol=1e-12)
+        np.testing.assert_allclose(
+            actual.histogram_centres_T, expected.histogram_centres_T, rtol=1e-9, atol=1e-12
+        )
+        np.testing.assert_allclose(
+            actual.histogram_counts, expected.histogram_counts, rtol=1e-9, atol=1e-12
+        )

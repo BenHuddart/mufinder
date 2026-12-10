@@ -13,6 +13,7 @@ the domain layer.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 from typing import Any
 
 from mufinder.domain.models import Structure
@@ -202,10 +203,121 @@ def propagation_vector_from_structure(
     return (vector[0], vector[1], vector[2])
 
 
+def _parse_scalar_spins(raw: object, atom_count: int) -> list[float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != atom_count:
+        return None
+    parsed: list[float] = []
+    for value in raw:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        parsed.append(number)
+    return parsed
+
+
+def _collinear_magnetic_structure_spins(structure: Structure) -> list[float] | None:
+    magnetic = structure.properties.get("magnetic_structure")
+    if not isinstance(magnetic, Mapping):
+        return None
+    if not magnetic_moments_are_collinear(magnetic):
+        return None
+    atom_count = len(structure.species)
+    moments = magnetic.get("moments")
+    if not isinstance(moments, list) or not moments:
+        return None
+    has_atom_index = any(isinstance(entry, Mapping) and "atom_index" in entry for entry in moments)
+
+    vectors: list[tuple[int, tuple[float, float, float]]] = []
+    axis: tuple[float, float, float] | None = None
+    for index, moment in enumerate(moments):
+        if not isinstance(moment, Mapping):
+            continue
+        atom_index = index
+        if has_atom_index and "atom_index" in moment:
+            raw_index = moment["atom_index"]
+            if isinstance(raw_index, bool):
+                continue
+            try:
+                atom_index = int(raw_index)
+            except (TypeError, ValueError):
+                continue
+        if atom_index < 0 or atom_index >= atom_count:
+            continue
+        raw_vec = moment.get("vector")
+        if not isinstance(raw_vec, (list, tuple)) or len(raw_vec) < 3:
+            continue
+        try:
+            vx, vy, vz = (float(raw_vec[0]), float(raw_vec[1]), float(raw_vec[2]))
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(vx) and math.isfinite(vy) and math.isfinite(vz)):
+            continue
+        vectors.append((atom_index, (vx, vy, vz)))
+        norm = math.hypot(vx, vy, vz)
+        if axis is None and norm > 1e-6:
+            ux, uy, uz = (vx / norm, vy / norm, vz / norm)
+            for comp in (ux, uy, uz):
+                if abs(comp) > 1e-9:
+                    if comp < 0.0:
+                        ux, uy, uz = (-ux, -uy, -uz)
+                    break
+            axis = (ux, uy, uz)
+    if not vectors:
+        return None
+    projected = [0.0] * atom_count
+    if axis is None:
+        return projected
+    ax, ay, az = axis
+    for atom_index, (vx, vy, vz) in vectors:
+        projected[atom_index] = vx * ax + vy * ay + vz * az
+    return projected
+
+
+def collinear_spins_from_structure(structure: Structure) -> list[float] | None:
+    """Return collinear per-atom spins from ``structure.properties``, or ``None``.
+
+    Reads ``atomic_spins``, falling back to ``initial_magnetic_moments`` and
+    collinear ``magnetic_structure.moments`` (projecting collinear vectors onto
+    their canonical unit axis and honouring ``atom_index`` when present).
+    Returns ``None`` when ``magnetic_structure`` is non-collinear or when no
+    valid spin sequence is present.
+    """
+
+    magnetic = structure.properties.get("magnetic_structure")
+    if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
+        return None
+    atom_count = len(structure.species)
+    parsed = _parse_scalar_spins(structure.properties.get("atomic_spins"), atom_count)
+    if parsed is None:
+        parsed = _parse_scalar_spins(
+            structure.properties.get("initial_magnetic_moments"), atom_count
+        )
+    fallback = _collinear_magnetic_structure_spins(structure)
+
+    if parsed is not None:
+        if (
+            not isinstance(structure.properties.get("supercell_asset"), dict)
+            and fallback is not None
+            and not has_nonzero_spins(parsed)
+            and has_nonzero_spins(fallback)
+        ):
+            return fallback
+        return parsed
+    if fallback is not None:
+        return fallback
+    return None
+
+
 __all__ = [
     "SPIN_TOLERANCE",
     "atomic_spins_from_magnetic_moments",
     "atomic_spins_from_structure",
+    "collinear_spins_from_structure",
     "has_nonzero_spins",
     "magnetic_moments_are_collinear",
     "propagation_vector_from_structure",

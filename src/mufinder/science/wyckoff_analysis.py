@@ -12,10 +12,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.magnetic_properties import (
-    atomic_spins_from_magnetic_moments,
-    atomic_spins_from_structure,
+    collinear_spins_from_structure,
     has_nonzero_spins,
-    magnetic_moments_are_collinear,
 )
 from mufinder.domain.models import Structure
 from mufinder.science.ase_bridge import is_muon_label
@@ -130,6 +128,23 @@ def _dummy_atomic_number(host_numbers: Sequence[int]) -> int:
     return 0
 
 
+def _conventional_wyckoff_multiplicity(dataset: object, atom_index: int) -> int:
+    """Return the Wyckoff multiplicity of ``atom_index`` in spglib's standardized conventional cell."""
+
+    equiv = np.asarray(dataset.equivalent_atoms, dtype=int)  # type: ignore[attr-defined]
+    target_class = int(equiv[atom_index])
+    std_map = getattr(dataset, "std_mapping_to_primitive", None)
+    map_to_prim = getattr(dataset, "mapping_to_primitive", None)
+    if std_map is not None and map_to_prim is not None:
+        prim_arr = np.asarray(map_to_prim, dtype=int)
+        std_arr = np.asarray(std_map, dtype=int)
+        prim_indices = np.unique(prim_arr[equiv == target_class])
+        count = int(np.count_nonzero(np.isin(std_arr, prim_indices)))
+        if count > 0:
+            return count
+    return int(np.count_nonzero(equiv == target_class))
+
+
 def _label_candidate(
     host_cell: tuple[np.ndarray, np.ndarray, np.ndarray],
     orbit: Sequence[Sequence[float]],
@@ -151,11 +166,12 @@ def _label_candidate(
     if not letters:
         return None
     letter = letters[0]
+    multiplicity = _conventional_wyckoff_multiplicity(dataset, offset)
     site_symbols = [str(value) for value in dataset.site_symmetry_symbols[offset:]]
     site_symbol = site_symbols[0] if site_symbols else None
     return _CandidateLabel(
-        label=f"{len(orbit)}{letter}",
-        multiplicity=len(orbit),
+        label=f"{multiplicity}{letter}",
+        multiplicity=multiplicity,
         letter=letter,
         site_symmetry_symbol=site_symbol,
         space_group_number=int(dataset.number),
@@ -986,10 +1002,9 @@ def wyckoff_label_for_position(
     rotations, translations = operations
     symmetry_count = max(1, len(rotations))
 
+    orbit_tol = max(float(symprec), 1e-12)
     orbit = _as_tuples(
-        symmetry_orbit(
-            position, operations, lattice_vectors=lattice, tolerance=max(float(symprec), 1e-5)
-        )
+        symmetry_orbit(position, operations, lattice_vectors=lattice, tolerance=orbit_tol)
     )
     if not orbit:
         return _unavailable_match("Could not construct a symmetry orbit for the position.")
@@ -1010,46 +1025,54 @@ def wyckoff_label_for_position(
                 [position],
                 lattice,
             )
-            <= max(float(symprec), 1e-5)
+            <= orbit_tol
         )
     )
     special = stabilizer > 1 or len(orbit) < symmetry_count
 
-    # Label the query's own orbit whenever it does not coincide with a host atom within
-    # spglib's overlap tolerance; only fall back to the host atom's own orbit (with its
-    # own multiplicity and letter) when overlapping a host site.
-    overlap_tol = max(float(symprec) * 2.0, 1e-4)
+    host_dataset = get_crystal_symmetry_dataset(host_cell, symprec=float(symprec))
+    # Try labelling the query's own orbit whenever it is outside spglib's overlap tolerance;
+    # occupancy only toggles the ``occupied`` flag and never suppresses a resolvable Wyckoff
+    # label. Reserve the host-atom fallback for an actual overlap with a host site.
     label = (
         _label_candidate(host_cell, orbit, symprec=float(symprec))
-        if min_host_distance > overlap_tol
+        if min_host_distance > orbit_tol
         else None
     )
+    if (
+        label is not None
+        and host_dataset is not None
+        and label.space_group_number != int(host_dataset.number)
+    ):
+        label = None
     if label is not None:
-        special = (label.multiplicity < symmetry_count) or (
+        special = (len(orbit) < symmetry_count) or (
             label.site_symmetry_symbol not in (None, "", "1")
         )
-    if label is None and occupied:
-        dataset = get_crystal_symmetry_dataset(host_cell, symprec=float(symprec))
-        if dataset is not None and len(host_positions):
+    if label is None and host_dataset is not None and len(host_positions):
+        if min_host_distance <= max(orbit_tol * 2.0, float(occupancy_tolerance_ang)):
             nearest_index = int(np.argmin(host_distances))
-            host_multiplicity = int(
+            host_multiplicity = _conventional_wyckoff_multiplicity(host_dataset, nearest_index)
+            host_cell_orbit_size = int(
                 np.count_nonzero(
-                    dataset.equivalent_atoms == dataset.equivalent_atoms[nearest_index]
+                    host_dataset.equivalent_atoms == host_dataset.equivalent_atoms[nearest_index]
                 )
             )
-            letter = str(dataset.wyckoffs[nearest_index])
-            site_symbols = dataset.site_symmetry_symbols
+            letter = str(host_dataset.wyckoffs[nearest_index])
+            site_symbols = host_dataset.site_symmetry_symbols
             site_symbol = (
                 str(site_symbols[nearest_index]) if nearest_index < len(site_symbols) else None
             )
-            special = host_multiplicity < symmetry_count
+            special = (site_symbol not in (None, "", "1")) or (
+                host_cell_orbit_size < symmetry_count
+            )
             label = _CandidateLabel(
                 label=f"{host_multiplicity}{letter}",
                 multiplicity=host_multiplicity,
                 letter=letter,
                 site_symmetry_symbol=site_symbol,
-                space_group_number=int(dataset.number),
-                space_group_symbol=str(dataset.international),
+                space_group_number=int(host_dataset.number),
+                space_group_symbol=str(host_dataset.international),
             )
     if label is None:
         return _unavailable_match("Wyckoff label could not be determined for this position.")
@@ -1109,111 +1132,11 @@ def _pair_atoms_under_operation(
     return permutation
 
 
-def _parse_scalar_spins(raw: object, atom_count: int) -> list[float] | None:
-    if not isinstance(raw, (list, tuple)) or len(raw) != atom_count:
-        return None
-    parsed: list[float] = []
-    for value in raw:
-        if isinstance(value, bool):
-            return None
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(number):
-            return None
-        parsed.append(number)
-    return parsed
-
-
-def _collinear_magnetic_structure_spins(structure: Structure) -> list[float] | None:
-    """Read collinear per-atom spins from ``structure.properties["magnetic_structure"]``."""
-
-    magnetic = structure.properties.get("magnetic_structure")
-    if not isinstance(magnetic, dict):
-        return None
-    if not magnetic_moments_are_collinear(magnetic):
-        return None
-    atom_count = len(structure.species)
-    moments = magnetic.get("moments")
-    has_atom_index = isinstance(moments, list) and any(
-        isinstance(entry, dict) and "atom_index" in entry for entry in moments
-    )
-    fallback = (
-        atomic_spins_from_magnetic_moments(magnetic, atom_count=atom_count, honour_atom_index=True)
-        if has_atom_index
-        else atomic_spins_from_structure(structure, atom_count=atom_count)
-    )
-    if fallback is not None and has_nonzero_spins(fallback):
-        return fallback
-    if not isinstance(moments, list) or not moments:
-        return fallback
-
-    # Handle collinear moment vectors lying in the xy plane (where z components are zero).
-    vectors: list[tuple[int, np.ndarray]] = []
-    axis: np.ndarray | None = None
-    for index, moment in enumerate(moments):
-        if not isinstance(moment, dict):
-            continue
-        atom_index = index
-        if has_atom_index and "atom_index" in moment:
-            try:
-                atom_index = int(moment["atom_index"])
-            except (TypeError, ValueError):
-                continue
-        if atom_index < 0 or atom_index >= atom_count:
-            continue
-        raw_vec = moment.get("vector")
-        if not isinstance(raw_vec, (list, tuple)) or len(raw_vec) < 3:
-            continue
-        try:
-            vec = np.array([float(raw_vec[0]), float(raw_vec[1]), float(raw_vec[2])], dtype=float)
-        except (TypeError, ValueError):
-            continue
-        if not np.all(np.isfinite(vec)):
-            continue
-        vectors.append((atom_index, vec))
-        norm = float(np.linalg.norm(vec))
-        if axis is None and norm > 1e-6:
-            unit = vec / norm
-            significant = np.flatnonzero(np.abs(unit) > 1e-9)
-            pivot = int(significant[0]) if significant.size else int(np.argmax(np.abs(unit)))
-            if unit[pivot] < 0.0:
-                unit = -unit
-            axis = unit
-    if axis is None:
-        return fallback
-    projected = [0.0] * atom_count
-    for atom_index, vec in vectors:
-        projected[atom_index] = float(np.dot(vec, axis))
-    return projected
-
-
 def _collinear_structure_spins(structure: Structure) -> np.ndarray | None:
-    """Return collinear per-atom spins using MuFinder's shared magnetic-property contract."""
+    """Return collinear per-atom spins using MuFinder's shared magnetic-property reader."""
 
-    magnetic = structure.properties.get("magnetic_structure")
-    if isinstance(magnetic, dict) and not magnetic_moments_are_collinear(magnetic):
-        return None
-    atom_count = len(structure.species)
-    raw = structure.properties.get("atomic_spins")
-    if raw is None:
-        raw = structure.properties.get("initial_magnetic_moments")
-    parsed = _parse_scalar_spins(raw, atom_count)
-    fallback = _collinear_magnetic_structure_spins(structure)
-
-    if parsed is not None:
-        if (
-            not isinstance(structure.properties.get("supercell_asset"), dict)
-            and fallback is not None
-            and not has_nonzero_spins(parsed)
-            and has_nonzero_spins(fallback)
-        ):
-            return np.asarray(fallback, dtype=float)
-        return np.asarray(parsed, dtype=float)
-    if fallback is not None:
-        return np.asarray(fallback, dtype=float)
-    return None
+    spins = collinear_spins_from_structure(structure)
+    return None if spins is None else np.asarray(spins, dtype=float)
 
 
 def _operation_spin_discrepancy(
