@@ -2182,8 +2182,12 @@ def test_evaluate_path_barriers_rejects_stale_zpes_and_separates_direct_saddle_f
     )
     document.results[neb_result.id] = neb_result
 
-    site_is = _add_relaxed_source(document, "IS", energy=-100.0)
-    site_fs = _add_relaxed_source(document, "FS", energy=-100.0)
+    site_is = _add_relaxed_source(document, "IS", energy=-100.0, muon=(0.25, 0.25, 0.25))
+    site_fs = _add_relaxed_source(document, "FS", energy=-100.0, muon=(0.75, 0.25, 0.25))
+    for site in (site_is, site_fs):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
     by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
     cand_is, cand_fs = by_key[str(site_is.id)], by_key[str(site_fs.id)]
 
@@ -2250,6 +2254,9 @@ def test_evaluate_path_barriers_rejects_stale_zpes_and_separates_direct_saddle_f
 
     # Relaxed direct saddle at a DIFFERENT geometry keeps direct-saddle & NEB-peak strictly separate.
     site_direct = _add_relaxed_source(document, "DirectTS", energy=-99.60)
+    _attach_relaxation_definition_row(
+        document, site_direct, document.jobs[relaxation_job_id(document, site_direct)]
+    )
     set_site_kind_for_charge(site_direct, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
     cand_direct = next(
         cand
@@ -2349,6 +2356,10 @@ def test_evaluate_path_barriers_rejects_earlier_run_zpe_scalar_only_neb_and_disk
     site_is = _add_relaxed_source(document, "IS", energy=-100.0)
     site_fs = _add_relaxed_source(document, "FS", energy=-100.0)
     site_ts = _add_relaxed_source(document, "TS", energy=-99.6)
+    for site in (site_is, site_fs, site_ts):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
     set_site_kind_for_charge(site_ts, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
     by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
     cand_is, cand_fs, cand_ts = (
@@ -2414,3 +2425,463 @@ def test_evaluate_path_barriers_rejects_earlier_run_zpe_scalar_only_neb_and_disk
     assert any(
         "cut_off_energy" in reason for reason in disk_summary.direct_saddle.incomparability_reasons
     )
+
+
+def test_reclassified_endpoint_excluded_from_neb_submission_but_completed_band_readable(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE
+    from mufinder.services.source_candidates import energy_barrier_source_stale_reason
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, set_stopping_site_kind
+    from mufinder.workflow.energy_barriers import (
+        NUDGED_ELASTIC_BAND_CALC_TYPE,
+        NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    )
+
+    reactant = _add_relaxed_source(document, "A", energy=-100.0, muon=(0.25, 0.25, 0.25))
+    product = _add_relaxed_source(document, "B", energy=-99.9, muon=(0.75, 0.25, 0.25))
+    for site in (reactant, product):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
+    reconcile_stopping_sites(document)
+
+    unsubmitted = _serialized_path(reactant, product, document, key="path_unsub")
+    completed_src = _serialized_path(reactant, product, document, key="path_done")
+    document.ui_state["energy_barriers_form"] = {
+        "generated_sources": [unsubmitted, completed_src],
+    }
+
+    neb_job = Job(
+        label="neb_done",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[neb_job.id] = neb_job
+    neb_run = CalculationRun(job_id=neb_job.id, status=JobStatus.COMPLETED)
+    neb_res = Result(
+        calculation_run_id=neb_run.id,
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.45},
+    )
+    neb_run.result_id = neb_res.id
+    document.runs[neb_run.id] = neb_run
+    document.results[neb_res.id] = neb_res
+    neb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"path_done": str(neb_job.id)},
+            "configuration": {"sources": [dict(completed_src)]},
+        },
+    )
+    document.calculations[neb_def.id] = neb_def
+
+    # Before reclassification, both paths are eligible for NEB submission.
+    assert [c.key for c in energy_barrier_neb_source_candidates(document)] == [
+        "path_done",
+        "path_unsub",
+    ]
+
+    # Reclassify reactant -> transition_state.
+    reactant_record = next(
+        rec for rec in document.stopping_sites.values() if rec.representative_site_id == reactant.id
+    )
+    set_stopping_site_kind(document, reactant_record.id, SITE_KIND_TRANSITION_STATE)
+
+    # Both paths are now excluded from default NEB submission candidates (cannot be submitted).
+    assert energy_barrier_source_stale_reason(document, unsubmitted) != ""
+    assert energy_barrier_source_stale_reason(document, completed_src) != ""
+    assert energy_barrier_neb_source_candidates(document) == []
+    assert [c.key for c in energy_barrier_neb_source_candidates(document, include_stale=True)] == [
+        "path_done",
+        "path_unsub",
+    ]
+
+    # Completed historical NEB band remains readable via completed/by-job lookups.
+    completed_list = completed_energy_barrier_neb_candidates(document)
+    assert [c.job.id for c in completed_list] == [neb_job.id]
+    by_job = energy_barrier_neb_sources_by_job_id(document, [neb_def])
+    assert neb_job.id in by_job
+
+
+def test_evaluate_path_barriers_refuses_mismatched_charge_saddle_on_neb_peak(
+    document: ProjectDocument,
+) -> None:
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.services.source_candidates import (
+        evaluate_path_barriers,
+        phonon_source_candidate_by_key,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    host = _host(document)
+    lat = tuple(tuple(float(v) for v in row) for row in host.lattice_vectors)
+    host_cart = tuple(
+        tuple(float(v) for v in (np.asarray(pos) @ np.asarray(host.lattice_vectors)).tolist())
+        for pos in host.fractional_positions
+    )
+
+    def _img(label: str, rc: float, energy: float, muon_frac: tuple[float, float, float]):
+        mu_cart = tuple(
+            float(v) for v in (np.asarray(muon_frac) @ np.asarray(host.lattice_vectors)).tolist()
+        )
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=lat,
+            species=(*host.species, "H:mu"),
+            cartesian_positions=(*host_cart, mu_cart),
+            forces=tuple((0.0, 0.0, 0.0) for _ in range(len(host.species) + 1)),
+        )
+
+    neb_images = [
+        _img("REA", 0.0, -100.0, (0.25, 0.25, 0.25)),
+        _img("TST", 0.5, -99.55, (0.50, 0.25, 0.25)),
+        _img("PRO", 1.0, -100.0, (0.75, 0.25, 0.25)),
+    ]
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.45, "image_energies_eV": [-100.0, -99.55, -100.0]},
+    )
+    document.results[neb_result.id] = neb_result
+
+    site_is = _add_relaxed_source(document, "IS", energy=-100.0, muon=(0.25, 0.25, 0.25))
+    site_fs = _add_relaxed_source(document, "FS", energy=-100.0, muon=(0.75, 0.25, 0.25))
+    for site in (site_is, site_fs):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
+    by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
+    cand_is, cand_fs = by_key[str(site_is.id)], by_key[str(site_fs.id)]
+
+    _attach_phonon_result_for_candidate(
+        document,
+        cand_is.key,
+        {"muon_zpe_total_eV": 0.90, "phonon_scope": "full_cell"},
+        recorded_run_id=str(cand_is.run.id),
+        recorded_fingerprint=structure_geometry_fingerprint(cand_is.structure),
+    )
+    # Promote NEB peak with MUONIUM charge state (different from positive_muon endpoints!),
+    # even though its geometry fingerprint is byte-for-byte identical to the NEB peak!
+    mu0_record = promote_neb_peak_to_transition_state(
+        document,
+        neb_result,
+        images=neb_images,
+        charge_state=MUONIUM_CHARGE_STATE,
+        label="ts_mu0_same_geom",
+    )
+    mu0_saddle = phonon_source_candidate_by_key(document, mu0_record.source_key)
+    assert mu0_saddle is not None
+    _attach_phonon_result_for_candidate(
+        document,
+        mu0_saddle.key,
+        {
+            "muon_zpe_total_eV": 0.50,
+            "phonon_scope": "muon_only",
+            "source_unrelaxed_transition_state": True,
+            "source_geometry_fingerprint": mu0_saddle.geometry_fingerprint,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -400.0},
+                {"mode_index": 2, "frequency_cm": 1700.0},
+                {"mode_index": 3, "frequency_cm": 1900.0},
+            ],
+        },
+        recorded_fingerprint=mu0_saddle.geometry_fingerprint,
+    )
+
+    summary = evaluate_path_barriers(
+        document,
+        reactant=cand_is,
+        product=cand_fs,
+        saddle=mu0_saddle,
+        neb_result=neb_result,
+        neb_images=neb_images,
+    )
+    assert summary.neb_peak is not None
+    assert summary.neb_peak.comparable is True
+    assert summary.neb_peak.classical_forward_eV == pytest.approx(0.45)
+    assert summary.neb_peak.saddle_zpe_eV is None
+    assert summary.neb_peak.saddle_verdict is None
+    assert summary.neb_peak.quantum_forward_eV is None
+    assert any("charge state" in note for note in summary.neb_peak.provenance_notes)
+    assert summary.direct_saddle is not None
+    assert summary.direct_saddle.comparable is False
+    assert summary.direct_saddle.saddle_zpe_eV is None
+    assert summary.direct_saddle.saddle_verdict is None
+
+
+def test_evaluate_path_barriers_checks_neb_endpoint_revision_per_direction(
+    document: ProjectDocument,
+) -> None:
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.services.source_candidates import (
+        evaluate_path_barriers,
+        phonon_source_candidate_by_key,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import (
+        NUDGED_ELASTIC_BAND_CALC_TYPE,
+        NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    )
+
+    host = _host(document)
+    lat = tuple(tuple(float(v) for v in row) for row in host.lattice_vectors)
+    host_cart = tuple(
+        tuple(float(v) for v in (np.asarray(pos) @ np.asarray(host.lattice_vectors)).tolist())
+        for pos in host.fractional_positions
+    )
+
+    def _img(label: str, rc: float, energy: float, muon_frac: tuple[float, float, float]):
+        mu_cart = tuple(
+            float(v) for v in (np.asarray(muon_frac) @ np.asarray(host.lattice_vectors)).tolist()
+        )
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=lat,
+            species=(*host.species, "H:mu"),
+            cartesian_positions=(*host_cart, mu_cart),
+            forces=tuple((0.0, 0.0, 0.0) for _ in range(len(host.species) + 1)),
+        )
+
+    neb_images = [
+        _img("REA", 0.0, -100.0, (0.25, 0.25, 0.25)),
+        _img("TST", 0.5, -99.55, (0.50, 0.25, 0.25)),
+        _img("PRO", 1.0, -99.90, (0.75, 0.25, 0.25)),
+    ]
+    site_is = _add_relaxed_source(document, "IS", energy=-100.0, muon=(0.25, 0.25, 0.25))
+    site_fs = _add_relaxed_source(document, "FS", energy=-99.90, muon=(0.75, 0.25, 0.25))
+    for site in (site_is, site_fs):
+        _attach_relaxation_definition_row(
+            document, site, document.jobs[relaxation_job_id(document, site)]
+        )
+    by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
+    cand_is, cand_fs = by_key[str(site_is.id)], by_key[str(site_fs.id)]
+
+    # Bind NEB job to a snapshot whose reactant_run_id is an OLDER run (simulating reactant
+    # re-relaxation), while product_run_id still matches cand_fs.run.id!
+    neb_job = Job(
+        label="neb_rev",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[neb_job.id] = neb_job
+    neb_run = CalculationRun(job_id=neb_job.id, status=JobStatus.COMPLETED)
+    neb_result = Result(
+        calculation_run_id=neb_run.id,
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.45, "image_energies_eV": [-100.0, -99.55, -99.90]},
+    )
+    neb_run.result_id = neb_result.id
+    document.runs[neb_run.id] = neb_run
+    document.results[neb_result.id] = neb_result
+    neb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"path_1": str(neb_job.id)},
+            "configuration": {
+                "sources": [
+                    {
+                        "key": "path_1",
+                        "reactant_run_id": str(uuid4()),  # earlier run!
+                        "product_run_id": str(cand_fs.run.id),  # unchanged!
+                    }
+                ]
+            },
+        },
+    )
+    document.calculations[neb_def.id] = neb_def
+
+    for cand, zpe in ((cand_is, 0.90), (cand_fs, 0.85)):
+        _attach_phonon_result_for_candidate(
+            document,
+            cand.key,
+            {"muon_zpe_total_eV": zpe, "phonon_scope": "full_cell"},
+            recorded_run_id=str(cand.run.id),
+            recorded_fingerprint=structure_geometry_fingerprint(cand.structure),
+        )
+    promoted = promote_neb_peak_to_transition_state(
+        document, neb_result, images=neb_images, label="ts_peak_rev"
+    )
+    saddle = phonon_source_candidate_by_key(document, promoted.source_key)
+    assert saddle is not None
+    _attach_phonon_result_for_candidate(
+        document,
+        saddle.key,
+        {
+            "muon_zpe_total_eV": 0.55,
+            "phonon_scope": "muon_only",
+            "source_unrelaxed_transition_state": True,
+            "source_geometry_fingerprint": saddle.geometry_fingerprint,
+        },
+        recorded_fingerprint=saddle.geometry_fingerprint,
+    )
+
+    summary = evaluate_path_barriers(
+        document,
+        reactant=cand_is,
+        product=cand_fs,
+        saddle=saddle,
+        neb_result=neb_result,
+        neb_images=neb_images,
+    )
+    assert summary.neb_peak is not None
+    assert summary.neb_peak.classical_forward_eV == pytest.approx(0.45)
+    assert summary.neb_peak.classical_reverse_eV == pytest.approx(0.35)
+    assert summary.neb_peak.reactant_zpe_eV is None
+    assert summary.neb_peak.quantum_forward_eV is None
+    assert any("re-relaxed" in note for note in summary.neb_peak.provenance_notes)
+    # Unchanged product direction STILL gets its quantum-corrected reverse barrier!
+    assert summary.neb_peak.product_zpe_eV == pytest.approx(0.85)
+    assert summary.neb_peak.quantum_reverse_eV == pytest.approx(0.35 + 0.55 - 0.85)
+
+    # Also test fallback geometry check when no run_id is recorded on the band:
+    # if product geometry no longer matches neb_images[-1], product ZPE is excluded.
+    unlinked_neb = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.45, "image_energies_eV": [-100.0, -99.55, -99.90]},
+    )
+    shifted_images = [
+        neb_images[0],
+        neb_images[1],
+        _img("PRO", 1.0, -99.90, (0.70, 0.25, 0.25)),  # differs from cand_fs (0.75, 0.25, 0.25)
+    ]
+    geom_summary = evaluate_path_barriers(
+        document,
+        reactant=cand_is,
+        product=cand_fs,
+        saddle=saddle,
+        neb_result=unlinked_neb,
+        neb_images=shifted_images,
+    )
+    assert geom_summary.neb_peak is not None
+    assert geom_summary.neb_peak.quantum_forward_eV == pytest.approx(0.45 + 0.55 - 0.90)
+    assert geom_summary.neb_peak.quantum_reverse_eV is None
+    assert any("does not match" in note for note in geom_summary.neb_peak.provenance_notes)
+
+
+def test_phonon_result_source_state_rejects_disagreement_between_row_and_result(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.services.source_candidates import (
+        PHONON_JOB_MAPPING,
+        PHONON_SOURCE_FINGERPRINT_MAPPING,
+        PHONON_SOURCE_RUN_MAPPING,
+        phonon_result_source_state,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    _add_relaxed_source(document, "IS", energy=-100.0)
+    cand = eligible_quantum_source_candidates(document)[0]
+    current_fp = structure_geometry_fingerprint(cand.structure)
+    old_fp = "0" * len(current_fp)
+    old_run = str(uuid4())
+
+    phonon_job = Job(
+        label="phonon_conflict",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[phonon_job.id] = phonon_job
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={
+            PHONON_JOB_MAPPING: {cand.key: str(phonon_job.id)},
+            PHONON_SOURCE_RUN_MAPPING: {cand.key: str(cand.run.id)},
+            PHONON_SOURCE_FINGERPRINT_MAPPING: {cand.key: current_fp},
+        },
+    )
+
+    # Fingerprint conflict: row says current_fp, result.data says old_fp -> EARLIER!
+    fp_conflict = Result(
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.90, "source_geometry_fingerprint": old_fp},
+    )
+    assert (
+        phonon_result_source_state(cand, definition, phonon_job, fp_conflict)
+        is PhononZpeSource.EARLIER
+    )
+
+    # Run-id conflict: row says current run, result.data says old_run -> EARLIER!
+    run_conflict = Result(
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={
+            "muon_zpe_total_eV": 0.90,
+            "source_relaxation_run_id": old_run,
+            "source_geometry_fingerprint": current_fp,
+        },
+    )
+    assert (
+        phonon_result_source_state(cand, definition, phonon_job, run_conflict)
+        is PhononZpeSource.EARLIER
+    )
+
+
+def test_compare_relaxation_comparability_requires_verified_settings_evidence(
+    document: ProjectDocument, tmp_path: Path
+) -> None:
+    from mufinder.services.source_candidates import (
+        compare_relaxation_comparability,
+        evaluate_path_barriers,
+    )
+
+    site_a = _add_relaxed_source(document, "A", energy=-100.0)
+    site_b = _add_relaxed_source(document, "B", energy=-99.5)
+    by_key = {cand.key: cand for cand in eligible_quantum_source_candidates(document)}
+    cand_a, cand_b = by_key[str(site_a.id)], by_key[str(site_b.id)]
+
+    # 1. Missing rows for ALL candidates with no output_directory -> comparable=False!
+    no_evidence = compare_relaxation_comparability(document, (cand_a, cand_b))
+    assert no_evidence.comparable is False
+    assert any("unavailable" in reason for reason in no_evidence.reasons)
+    summary = evaluate_path_barriers(document, reactant=cand_a, product=cand_b)
+    assert summary.endpoints_comparable is False
+
+    # 2. One missing row + output_directory returning None/empty dir -> STILL comparable=False!
+    _attach_relaxation_definition_row(
+        document, site_a, document.jobs[relaxation_job_id(document, site_a)]
+    )
+    empty_dir = tmp_path / "empty"
+    empty_dir.mkdir()
+    missing_disk = compare_relaxation_comparability(
+        document,
+        (cand_a, cand_b),
+        output_directory=lambda _job: empty_dir,
+    )
+    assert missing_disk.comparable is False
+    assert any("unavailable" in reason for reason in missing_disk.reasons)
+
+    # 3. Missing rows on one/all candidates, but readable matching .param files for EVERY site -> True!
+    dirs = {}
+    for cand in (cand_a, cand_b):
+        job_dir = tmp_path / cand.job.label
+        job_dir.mkdir(parents=True, exist_ok=True)
+        (job_dir / f"{cand.job.label}.param").write_text(
+            "cut_off_energy : 600 eV\nxc_functional : PBE\n",
+            encoding="utf-8",
+        )
+        dirs[cand.job.id] = job_dir
+    disk_verified = compare_relaxation_comparability(
+        document,
+        (cand_a, cand_b),
+        output_directory=lambda job: dirs.get(job.id),
+    )
+    assert disk_verified.comparable is True

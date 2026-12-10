@@ -415,6 +415,7 @@ def _entry_from_record(record: ProvenanceRecord) -> JournalEntry | None:
         "reclassify_stopping_site": _reclassify_stopping_site_entry,
         "create_transition_state": _create_transition_state_entry,
         "promote_neb_peak": _promote_neb_peak_entry,
+        "nudge_transition_state": _nudge_transition_state_entry,
         "submit_jobs": _submit_jobs_entry,
         "job_completed": _job_completed_entry,
         "job_failed": _job_failed_entry,
@@ -1486,6 +1487,18 @@ def _promote_neb_peak_entry(record: ProvenanceRecord) -> JournalEntry:
         stamp_kind="success",
         title="NEB peak promoted to transition state",
         body=f"Promoted {source_text} to transition state '{name}'{charge_text}.",
+    )
+
+
+def _nudge_transition_state_entry(record: ProvenanceRecord) -> JournalEntry:
+    name = _text_param(record, "site_name") or "transition state"
+    charge = _charge_state_text(record.parameters.get("charge_state"))
+    charge_text = f" ({charge})" if charge else ""
+    return _entry(
+        record,
+        stamp_kind="milestone",
+        title="Transition state nudged off ridge",
+        body=f"Nudged transition state '{name}'{charge_text} along a transverse imaginary mode.",
     )
 
 

@@ -189,20 +189,29 @@ def _non_acoustic_host_frequencies(
     data: Mapping[str, object],
     modes: list[Mapping[str, object]],
     muon_freqs: tuple[float, ...],
-) -> tuple[float, ...]:
-    """Return full-cell non-muon Gamma frequencies excluding the three acoustic branches."""
+) -> tuple[float, ...] | None:
+    """Return full-cell non-muon Gamma frequencies excluding the three acoustic branches.
+
+    Returns ``None`` when the full Gamma-point spectrum
+    (``phonon_mode_eigenvalues_cm``) is missing, malformed, too short to hold
+    the three acoustic branches plus the selected muon modes, or cannot be
+    matched against the selected muon modes.
+    """
 
     raw_all = data.get("phonon_mode_eigenvalues_cm")
     if not isinstance(raw_all, list) or not raw_all:
-        return ()
+        return None
     all_freqs: list[float] = []
     for item in raw_all:
         parsed = parse_numeric(item)
         if parsed is None or not math.isfinite(parsed):
-            return ()
+            return None
         all_freqs.append(float(parsed))
 
     n_total = len(all_freqs)
+    if n_total < len(muon_freqs) + 3:
+        return None
+
     selected_indices: list[int] = []
     for mode in modes:
         raw_index = mode.get("mode_index")
@@ -213,21 +222,25 @@ def _non_acoustic_host_frequencies(
         ):
             selected_indices.append(raw_index - 1)
 
-    if len(selected_indices) == len(modes) and len(set(selected_indices)) == len(modes):
+    if len(selected_indices) == len(muon_freqs) and len(set(selected_indices)) == len(muon_freqs):
         excluded = set(selected_indices)
         non_muon = [freq for idx, freq in enumerate(all_freqs) if idx not in excluded]
     else:
         remaining = list(all_freqs)
+        matched_count = 0
         for target in muon_freqs:
             if not remaining:
                 break
             best_idx = min(range(len(remaining)), key=lambda idx: abs(remaining[idx] - target))
             if abs(remaining[best_idx] - target) <= 1e-6:
                 remaining.pop(best_idx)
+                matched_count += 1
+        if matched_count != len(muon_freqs):
+            return None
         non_muon = remaining
 
-    if len(non_muon) <= 3:
-        return ()
+    if len(non_muon) < 3:
+        return None
     acoustic_indices = set(sorted(range(len(non_muon)), key=lambda idx: abs(non_muon[idx]))[:3])
     host_optical = [freq for idx, freq in enumerate(non_muon) if idx not in acoustic_indices]
     return tuple(sorted(host_optical))
@@ -294,32 +307,54 @@ def evaluate_hessian_saddle_verdict(
             and math.isfinite(parsed)
         )
     )
-    if not muon_freqs:
+    if len(muon_freqs) < 3:
+        partial_imag = sum(1 for freq in muon_freqs if freq < -near_zero_tol)
+        partial_near_zero = sum(1 for freq in muon_freqs if abs(freq) <= near_zero_tol)
+        if not muon_freqs:
+            label = f"no muon modes {WARNING_MARK}"
+            detail = "No selected muon phonon modes were recorded in this result."
+        else:
+            label = f"incomplete muon modes ({len(muon_freqs)}/3) {WARNING_MARK}"
+            detail = (
+                f"Only {plural(len(muon_freqs), 'finite muon mode was', 'finite muon modes were')} "
+                "recorded; all 3 muon modes are required to classify the Hessian."
+            )
+        base_flags = {"incomplete_muon_modes"}
+        if scope == PHONON_SCOPE_MUON_ONLY:
+            base_flags.add("muon_only_subspace")
+        if unrelaxed:
+            base_flags.add("unrelaxed_estimate")
         return HessianSaddleVerdict(
             kind=HessianVerdictKind.INCOMPLETE,
-            label=f"no muon modes {WARNING_MARK}",
-            detail="No selected muon phonon modes were recorded in this result.",
+            label=label,
+            detail=detail,
             phonon_scope=scope,
             is_unrelaxed_estimate=unrelaxed,
             is_warning=True,
-            muon_morse_index=0,
+            muon_morse_index=partial_imag,
             host_imaginary_count=0,
-            total_morse_index=0,
-            muon_near_zero_count=0,
+            total_morse_index=partial_imag,
+            muon_near_zero_count=partial_near_zero,
             host_near_zero_count=0,
-            muon_frequencies_cm=(),
+            muon_frequencies_cm=muon_freqs,
             unconstrained_muon_force_eV_per_A=force,
             force_tolerance_eV_per_A=force_tol,
-            flags=frozenset({"unrelaxed_estimate"} if unrelaxed else ()),
+            flags=frozenset(base_flags),
         )
 
     muon_imag = sum(1 for freq in muon_freqs if freq < -near_zero_tol)
     muon_near_zero = sum(1 for freq in muon_freqs if abs(freq) <= near_zero_tol)
 
+    full_spectrum_missing = False
     if scope == PHONON_SCOPE_FULL_CELL:
         host_optical = _non_acoustic_host_frequencies(data, modes, muon_freqs)
-        host_imag_freqs = tuple(freq for freq in host_optical if freq < -near_zero_tol)
-        host_near_zero = sum(1 for freq in host_optical if abs(freq) <= near_zero_tol)
+        if host_optical is None:
+            full_spectrum_missing = True
+            host_imag_freqs: tuple[float, ...] = ()
+            host_near_zero = 0
+        else:
+            host_imag_freqs = tuple(freq for freq in host_optical if freq < -near_zero_tol)
+            host_near_zero = sum(1 for freq in host_optical if abs(freq) <= near_zero_tol)
     else:
         host_imag_freqs = ()
         host_near_zero = 0
@@ -330,6 +365,8 @@ def evaluate_hessian_saddle_verdict(
     flags: set[str] = set()
     if scope == PHONON_SCOPE_MUON_ONLY:
         flags.add("muon_only_subspace")
+    if full_spectrum_missing:
+        flags.add("incomplete_full_spectrum")
     if unrelaxed:
         flags.add("unrelaxed_estimate")
     if force is not None and force > force_tol:
@@ -366,6 +403,29 @@ def evaluate_hessian_saddle_verdict(
             host_near_zero_count=host_near_zero,
             muon_frequencies_cm=muon_freqs,
             host_imaginary_frequencies_cm=host_imag_freqs,
+            unconstrained_muon_force_eV_per_A=force,
+            force_tolerance_eV_per_A=force_tol,
+            flags=frozen_flags,
+        )
+
+    if scope == PHONON_SCOPE_FULL_CELL and full_spectrum_missing:
+        return HessianSaddleVerdict(
+            kind=HessianVerdictKind.INCOMPLETE,
+            label=f"incomplete full Hessian {WARNING_MARK}",
+            detail=(
+                "Full-cell Gamma-point phonon spectrum is missing or unreadable; "
+                "non-muon host stability cannot be verified to confirm a full-cell saddle."
+            ),
+            phonon_scope=scope,
+            is_unrelaxed_estimate=False,
+            is_warning=True,
+            muon_morse_index=muon_imag,
+            host_imaginary_count=0,
+            total_morse_index=muon_imag,
+            muon_near_zero_count=muon_near_zero,
+            host_near_zero_count=0,
+            muon_frequencies_cm=muon_freqs,
+            host_imaginary_frequencies_cm=(),
             unconstrained_muon_force_eV_per_A=force,
             force_tolerance_eV_per_A=force_tol,
             flags=frozen_flags,

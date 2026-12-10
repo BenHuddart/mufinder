@@ -2660,6 +2660,16 @@ def test_transition_state_lifecycle_journal_entries_render_cleanly() -> None:
                 "target_kind": "transition_state",
             },
         ),
+        ProvenanceRecord(
+            action="nudge_transition_state",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            parameters={
+                "site_name": "4f · TS 1",
+                "charge_state": "positive_muon",
+                "step_ang": 0.1,
+                "direction_sign": 1,
+            },
+        ),
     ]
     entries = build_journal("Test", records).days[0].entries
 
@@ -2667,9 +2677,11 @@ def test_transition_state_lifecycle_journal_entries_render_cleanly() -> None:
         "Transition state created",
         "NEB peak promoted to transition state",
         "Site reclassified",
+        "Transition state nudged off ridge",
     ]
     assert "4f · TS 1" in entries[0].body
     assert "NEB image 3 of 5" in entries[1].body
     assert (
         "muonium" in entries[2].body and "from stopping site to transition state" in entries[2].body
     )
+    assert "transverse imaginary mode" in entries[3].body

@@ -53,7 +53,7 @@ from mufinder.domain.models import (
     is_transition_state_for_charge,
     site_transition_state_charges,
 )
-from mufinder.persistence.codec import float_triplet_or_none
+from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     MuonPath,
@@ -94,6 +94,7 @@ from mufinder.services.study_findings import input_fingerprint
 from mufinder.services.supercell_assets import supercell_display_label
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
     TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
     is_pair_source,
     merge_serialized_sources,
@@ -722,16 +723,26 @@ def _parsed_int_supercell_matrix(raw: object) -> tuple[tuple[int, int, int], ...
             parsed_row.append(as_int)
         rows.append((parsed_row[0], parsed_row[1], parsed_row[2]))
     matrix = np.asarray(rows, dtype=float)
-    if abs(float(np.linalg.det(matrix))) < 1e-6:
+    if float(np.linalg.det(matrix)) <= 1e-6:
         return None
     return tuple(rows)
 
 
 def _unrelaxed_transition_state_structure(
-    document: ProjectDocument, site: MuonSite
+    document: ProjectDocument,
+    site: MuonSite,
+    charge_state: str | None = None,
 ) -> tuple[Structure | None, UUID | None, tuple[tuple[int, int, int], ...] | None]:
     ts_meta = site.properties.get("transition_state")
-    meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+    base_meta = dict(ts_meta) if isinstance(ts_meta, Mapping) else {}
+    by_charge = base_meta.get("by_charge")
+    if charge_state is not None and isinstance(by_charge, Mapping):
+        per_charge = by_charge.get(charge_state)
+        meta: Mapping[str, object] = (
+            {**base_meta, **per_charge} if isinstance(per_charge, Mapping) else base_meta
+        )
+    else:
+        meta = base_meta
     stored_matrix = _parsed_int_supercell_matrix(meta.get("supercell_matrix"))
     host = (
         document.structures.get(site.source_structure_id)
@@ -743,7 +754,13 @@ def _unrelaxed_transition_state_structure(
     seed_structure = document.structures.get(seed_id) if seed_id is not None else None
     if seed_structure is not None and "H:mu" in seed_structure.species:
         seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
-        current_site_frac = float_triplet_or_none(site.current_fractional_position())
+        # Only compare against site coordinates when no other charge state holds
+        # site.relaxation_run_id; otherwise seed_structure already holds this charge state's geometry.
+        current_site_frac = (
+            float_triplet_or_none(site.initial_fractional_position)
+            if site.relaxation_run_id is None
+            else None
+        )
         if seed_site_frac is not None and current_site_frac is not None:
             delta_host = np.asarray(current_site_frac, dtype=float) - np.asarray(
                 seed_site_frac, dtype=float
@@ -850,7 +867,7 @@ def eligible_phonon_source_candidates(
             if key in relaxed_keys:
                 continue
             structure, seed_structure_id, supercell_matrix = _unrelaxed_transition_state_structure(
-                document, site
+                document, site, charge_state
             )
             if structure is None:
                 continue
@@ -2131,10 +2148,48 @@ def eligible_energy_barrier_source_candidates(
     return candidates
 
 
+def energy_barrier_source_stale_reason(
+    document: ProjectDocument | None,
+    source: Mapping[str, object],
+) -> str:
+    """Return why a generated diffusion path cannot be submitted as an NEB job, else ``""``.
+
+    Checks both an explicit stored ``stale_reason`` and whether either endpoint
+    site has been reclassified as a transition state in the path's charge state.
+    """
+
+    explicit = str(source.get("stale_reason") or "").strip()
+    if explicit:
+        return explicit
+    if document is None:
+        return ""
+    src_charge = canonical_charge_state(str(source.get("charge_state") or ""))
+    for side in ("reactant", "product"):
+        site_id = uuid_from_source(source, f"{side}_site_id")
+        site = document.sites.get(site_id) if site_id is not None else None
+        if site is None:
+            continue
+        job_id = uuid_from_source(source, f"{side}_job_id")
+        job = document.jobs.get(job_id) if job_id is not None else None
+        charge = charge_state_for_job(job) or src_charge or site_key_charge_state(document, site)
+        if charge is not None and is_transition_state_for_charge(site, charge):
+            return "Reclassified as a transition state."
+    return ""
+
+
 def energy_barrier_neb_source_candidates(
     document: ProjectDocument | None,
+    *,
+    include_stale: bool = False,
 ) -> list[EnergyBarrierNebCandidate]:
-    """Return every keyed generated path as an NEB source, sorted by key."""
+    """Return every keyed generated path eligible for NEB submission, sorted by key.
+
+    By default (``include_stale=False``), paths whose endpoint was reclassified
+    as a transition state or that carry a ``stale_reason`` are excluded so they
+    cannot be submitted or treated as ready, while completed NEB bands remain
+    readable via :func:`completed_energy_barrier_neb_candidates` and
+    :func:`energy_barrier_neb_sources_by_job_id`.
+    """
 
     if document is None:
         return []
@@ -2142,6 +2197,8 @@ def energy_barrier_neb_source_candidates(
     for source in energy_barrier_generated_sources(document):
         key = str(source.get("key", "")).strip()
         if not key:
+            continue
+        if not include_stale and energy_barrier_source_stale_reason(document, source):
             continue
         candidates.append(EnergyBarrierNebCandidate(key=key, source=source))
     return sorted(candidates, key=lambda item: item.key)
@@ -2425,6 +2482,17 @@ def _normalized_supercell_key(raw: object) -> object:
     return raw
 
 
+_OBSERVED_ENERGY_EVIDENCE_KEYS = frozenset(
+    {
+        "cut_off_energy",
+        "basis_precision",
+        "xc_functional",
+        "kpoint_mp_grid",
+        "kpoint_mp_spacing",
+    }
+)
+
+
 def _observed_comparability_parameters(
     job: Job,
     output_directory: Callable[[Job], Path | None],
@@ -2433,6 +2501,17 @@ def _observed_comparability_parameters(
     output_dir = output_directory(job)
     if output_dir is not None:
         seed_name = job_seed_name(job, output_directory)
+        cell_path = output_dir / f"{seed_name}.cell"
+        if cell_path.is_file() and "kpoint_mp_grid" not in observed:
+            try:
+                parsed_cell = parse_cell_file(cell_path)
+            except (CellParseError, OSError, ValueError):
+                parsed_cell = None
+            if (
+                parsed_cell is not None
+                and getattr(parsed_cell.cell_file, "kpoint_mp_spacing", None) is not None
+            ):
+                observed["kpoint_mp_spacing"] = parsed_cell.cell_file.kpoint_mp_spacing
         param_path = output_dir / f"{seed_name}.param"
         if param_path.is_file():
             try:
@@ -2456,6 +2535,8 @@ def compare_relaxation_comparability(
     lattice vectors, supercell matrix, and every setting in
     :data:`RELAXATION_ENERGY_PARAMETERS` (via :func:`relaxation_calculation_key`),
     plus observed ``.cell``/``.param`` parameters when ``output_directory`` is supplied.
+    Requires verified relaxation settings evidence (a relaxation definition row
+    or readable input files) for every candidate before declaring comparability.
     """
 
     rows_by_job = muon_relaxation_rows_by_job(document)
@@ -2496,9 +2577,24 @@ def compare_relaxation_comparability(
             reasons.append("Supercell lattice vectors differ between relaxations.")
 
     entries = [rows_by_job.get(candidate.job.id) for candidate in candidates]
+    observed_list = [
+        _observed_comparability_parameters(candidate.job, output_directory)
+        if output_directory is not None
+        else {}
+        for candidate in candidates
+    ]
+    has_row = [entry is not None for entry in entries]
+    has_disk = [bool(set(obs) & _OBSERVED_ENERGY_EVIDENCE_KEYS) for obs in observed_list]
+
+    all_have_rows = all(has_row)
+    all_have_disk = all(has_disk)
+    if not all_have_rows and not all_have_disk:
+        reasons.append(
+            "Relaxation calculation settings are unavailable for one or more sites; "
+            "comparability cannot be verified."
+        )
+
     known_entries = [entry for entry in entries if entry is not None]
-    if known_entries and len(known_entries) != len(entries) and output_directory is None:
-        reasons.append("Relaxation calculation settings are missing for one or more sites.")
     if len(known_entries) >= 2:
         supercells = {
             _normalized_supercell_key(calc_keys[candidate.key][1][1])
@@ -2522,18 +2618,19 @@ def compare_relaxation_comparability(
             reasons.append(f"Relaxation parameters differ: {', '.join(differing_params)}.")
 
     if output_directory is not None:
-        observed_list = [
-            _observed_comparability_parameters(candidate.job, output_directory)
-            for candidate in candidates
-        ]
         observed_nonempty = [obs for obs in observed_list if obs]
         if len(observed_nonempty) >= 2:
             observed_keys = sorted({key for obs in observed_nonempty for key in obs})
-            differing_obs = [
-                key
-                for key in observed_keys
-                if len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1
-            ]
+            if all_have_disk:
+                differing_obs = [
+                    key for key in observed_keys if len({obs.get(key) for obs in observed_list}) > 1
+                ]
+            else:
+                differing_obs = [
+                    key
+                    for key in observed_keys
+                    if len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1
+                ]
             if differing_obs:
                 reasons.append(
                     f"Observed relaxation input parameters differ: {', '.join(differing_obs)}."
@@ -2552,7 +2649,13 @@ def phonon_result_source_state(
     phonon_job: Job,
     result: Result | None,
 ) -> PhononZpeSource:
-    """Return :class:`PhononZpeSource` for ``candidate``'s bound ``phonon_job`` and ``result``."""
+    """Return :class:`PhononZpeSource` for ``candidate``'s bound ``phonon_job`` and ``result``.
+
+    Cross-checks both the mutable definition mappings and any provenance
+    recorded directly on ``result.data`` (``source_geometry_fingerprint`` and
+    ``source_relaxation_run_id``); conflicting provenance between the row and
+    the result is rejected as :attr:`PhononZpeSource.EARLIER`.
+    """
 
     recorded_runs = (
         definition.parameters.get(PHONON_SOURCE_RUN_MAPPING) if definition is not None else None
@@ -2562,21 +2665,32 @@ def phonon_result_source_state(
         if definition is not None
         else None
     )
-    recorded_run_id = (
-        recorded_runs.get(candidate.key) if isinstance(recorded_runs, Mapping) else None
-    )
-    recorded_fp = recorded_fps.get(candidate.key) if isinstance(recorded_fps, Mapping) else None
+    raw_row_run = recorded_runs.get(candidate.key) if isinstance(recorded_runs, Mapping) else None
+    raw_row_fp = recorded_fps.get(candidate.key) if isinstance(recorded_fps, Mapping) else None
+    row_run = raw_row_run.strip() if isinstance(raw_row_run, str) else ""
+    row_fp = raw_row_fp.strip() if isinstance(raw_row_fp, str) else ""
+
     data = result.data if result is not None and isinstance(result.data, Mapping) else {}
-    if not (isinstance(recorded_fp, str) and recorded_fp.strip()):
-        recorded_fp = data.get("source_geometry_fingerprint")
+    raw_result_run = data.get("source_relaxation_run_id")
+    raw_result_fp = data.get("source_geometry_fingerprint")
+    result_run = raw_result_run.strip() if isinstance(raw_result_run, str) else ""
+    result_fp = raw_result_fp.strip() if isinstance(raw_result_fp, str) else ""
+
+    if row_fp and result_fp and row_fp != result_fp:
+        return PhononZpeSource.EARLIER
+    if row_run and result_run and row_run != result_run:
+        return PhononZpeSource.EARLIER
+
+    effective_run = result_run or row_run or None
+    effective_fp = result_fp or row_fp or None
     result_is_unrelaxed = bool(
         data.get("source_unrelaxed_transition_state") or data.get("unrelaxed_estimate")
     )
     return phonon_zpe_source_state(
         candidate,
         phonon_job,
-        recorded_run_id,
-        recorded_geometry_fingerprint=recorded_fp,
+        effective_run,
+        recorded_geometry_fingerprint=effective_fp,
         result_is_unrelaxed=result_is_unrelaxed,
     )
 
@@ -2742,6 +2856,128 @@ def _compose_quantum_barrier(
     )
 
 
+def _neb_path_source_for_result(
+    document: ProjectDocument,
+    neb_result: Result | None,
+) -> Mapping[str, object] | None:
+    """Return the path source snapshot bound to ``neb_result``'s NEB job, if any."""
+
+    if neb_result is None:
+        return None
+    run = run_for_result(document, neb_result)
+    job_id = run.job_id if run is not None else None
+    if job_id is None:
+        return None
+    definitions = [
+        definition
+        for definition in document.calculations.values()
+        if definition.workflow_stage == WorkflowStage.ENERGY_BARRIERS
+        and definition.calc_type
+        in (NUDGED_ELASTIC_BAND_SET_CALC_TYPE, TRANSITION_STATE_SEARCH_SET_CALC_TYPE)
+    ]
+    # Prefer the source snapshot stored directly on the definition that submitted the job.
+    for definition in definitions:
+        mapping = definition.parameters.get("job_ids_by_label")
+        if not isinstance(mapping, Mapping):
+            continue
+        matched_keys = {
+            str(key).strip()
+            for key, raw_job_id in mapping.items()
+            if uuid_or_none(raw_job_id) == job_id
+        }
+        if not matched_keys:
+            continue
+        config = definition.parameters.get("configuration")
+        raw_sources = config.get("sources") if isinstance(config, Mapping) else None
+        if isinstance(raw_sources, list):
+            for entry in raw_sources:
+                if isinstance(entry, Mapping) and str(entry.get("key", "")).strip() in matched_keys:
+                    return entry
+    return energy_barrier_neb_sources_by_job_id(document, definitions).get(job_id)
+
+
+def _neb_endpoint_revision_matches(
+    *,
+    side: Literal["reactant", "product"],
+    role_label: str,
+    candidate: QuantumSourceCandidate,
+    neb_result: Result | None,
+    neb_source: Mapping[str, object] | None,
+    band_image: TransitionStateImage | None,
+) -> tuple[bool, str]:
+    """Check whether ``candidate``'s relaxation revision matches the endpoint used by the NEB band."""
+
+    data = (
+        neb_result.data if neb_result is not None and isinstance(neb_result.data, Mapping) else {}
+    )
+    src = neb_source if isinstance(neb_source, Mapping) else {}
+    cand_run_id = str(candidate.run.id)
+    cand_struct_id = str(candidate.structure.id)
+    cand_fp = structure_geometry_fingerprint(candidate.structure)
+
+    recorded_runs = [
+        str(val).strip()
+        for val in (data.get(f"{side}_run_id"), src.get(f"{side}_run_id"))
+        if isinstance(val, str) and val.strip()
+    ]
+    recorded_structs = [
+        str(val).strip()
+        for val in (data.get(f"{side}_structure_id"), src.get(f"{side}_structure_id"))
+        if isinstance(val, str) and val.strip()
+    ]
+    recorded_fps = [
+        str(val).strip()
+        for val in (
+            data.get(f"{side}_geometry_fingerprint"),
+            src.get(f"{side}_geometry_fingerprint"),
+        )
+        if isinstance(val, str) and val.strip()
+    ]
+
+    if recorded_runs or recorded_structs or recorded_fps:
+        if any(run_id != cand_run_id for run_id in recorded_runs):
+            return (
+                False,
+                f"{role_label} ZPE was excluded from the NEB barrier because the endpoint was "
+                "re-relaxed since the NEB band ran.",
+            )
+        if any(struct_id != cand_struct_id for struct_id in recorded_structs):
+            return (
+                False,
+                f"{role_label} ZPE was excluded from the NEB barrier because the endpoint "
+                "structure changed since the NEB band ran.",
+            )
+        if any(fp != cand_fp for fp in recorded_fps):
+            return (
+                False,
+                f"{role_label} ZPE was excluded from the NEB barrier because the endpoint "
+                "geometry changed since the NEB band ran.",
+            )
+        return True, ""
+
+    if band_image is not None:
+        try:
+            band_struct = structure_from_transition_state_image(
+                band_image,
+                parent_structure_id=candidate.structure.parent_structure_id,
+            )
+            if structure_geometry_fingerprint(band_struct) == cand_fp:
+                return True, ""
+        except ValueError:
+            pass
+        return (
+            False,
+            f"{role_label} ZPE was excluded from the NEB barrier because the band endpoint "
+            "geometry does not match the current endpoint relaxation.",
+        )
+
+    return (
+        False,
+        f"{role_label} ZPE was excluded from the NEB barrier because the band does not record "
+        "which endpoint relaxation it used.",
+    )
+
+
 def evaluate_path_barriers(
     document: ProjectDocument,
     *,
@@ -2802,8 +3038,19 @@ def evaluate_path_barriers(
     direct_eval: BarrierEvaluation | None = None
     if saddle is not None:
         if isinstance(saddle, UnrelaxedTransitionStateSource):
+            saddle_charge = phonon_source_charge_state(saddle)
+            endpoint_charge = charge_state_for_job(reactant.job)
+            charge_mismatch = saddle_charge != endpoint_charge
             direct_notes: list[str] = []
-            if saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
+            direct_reasons = [
+                "Transition state has not been structurally relaxed; direct-saddle "
+                "classical barrier energy is unavailable."
+            ]
+            if charge_mismatch:
+                direct_reasons.append(
+                    "Muon charge states differ between the endpoints and the transition state."
+                )
+            elif saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
                 direct_notes.append(
                     "Unrelaxed transition-state pre-screen ZPE is available, but a direct "
                     "classical barrier requires relaxing the transition state."
@@ -2813,21 +3060,26 @@ def evaluate_path_barriers(
                 comparable=False,
                 reactant_zpe_eV=reactant_zpe.zpe_eV,
                 product_zpe_eV=product_zpe.zpe_eV,
-                saddle_zpe_eV=saddle_zpe.zpe_eV if saddle_zpe is not None else None,
+                saddle_zpe_eV=(
+                    None
+                    if charge_mismatch
+                    else (saddle_zpe.zpe_eV if saddle_zpe is not None else None)
+                ),
                 reactant_zpe_scope=reactant_zpe.scope if reactant_zpe.zpe_eV is not None else None,
                 product_zpe_scope=product_zpe.scope if product_zpe.zpe_eV is not None else None,
                 saddle_zpe_scope=(
-                    saddle_zpe.scope
-                    if saddle_zpe is not None and saddle_zpe.zpe_eV is not None
-                    else None
+                    None
+                    if charge_mismatch
+                    else (
+                        saddle_zpe.scope
+                        if saddle_zpe is not None and saddle_zpe.zpe_eV is not None
+                        else None
+                    )
                 ),
                 saddle_geometry_fingerprint=saddle_fp,
-                saddle_verdict=saddle_verdict,
-                uses_unrelaxed_saddle_zpe=True,
-                incomparability_reasons=(
-                    "Transition state has not been structurally relaxed; direct-saddle "
-                    "classical barrier energy is unavailable.",
-                ),
+                saddle_verdict=None if charge_mismatch else saddle_verdict,
+                uses_unrelaxed_saddle_zpe=not charge_mismatch,
+                incomparability_reasons=tuple(direct_reasons),
                 provenance_notes=tuple(direct_notes),
             )
         else:
@@ -2906,8 +3158,15 @@ def evaluate_path_barriers(
             applicable_saddle_zpe: _ResolvedZpe | None = None
             applicable_verdict: HessianSaddleVerdict | None = None
             neb_uses_unrelaxed = False
+            endpoint_charge = charge_state_for_job(reactant.job)
             if saddle is not None:
-                if neb_peak_fp is None:
+                saddle_charge = phonon_source_charge_state(saddle)
+                if saddle_charge != endpoint_charge:
+                    neb_notes.append(
+                        "Linked transition state has a different muon charge state from the NEB "
+                        "endpoints; its ZPE and Hessian verdict were not applied to the NEB peak."
+                    )
+                elif neb_peak_fp is None:
                     neb_notes.append(
                         "NEB peak geometry is unavailable to verify a match with the linked "
                         "transition state; direct-saddle ZPE was not applied to the NEB barrier."
@@ -2928,13 +3187,43 @@ def evaluate_path_barriers(
                         applicable_saddle_zpe = saddle_zpe
                         applicable_verdict = saddle_verdict
                         neb_uses_unrelaxed = is_unrelaxed_saddle
+
+            neb_source = _neb_path_source_for_result(document, neb_result)
+            reactant_ok, reactant_note = _neb_endpoint_revision_matches(
+                side="reactant",
+                role_label="Initial-site",
+                candidate=reactant,
+                neb_result=neb_result,
+                neb_source=neb_source,
+                band_image=neb_images[0]
+                if neb_images is not None and len(neb_images) >= 2
+                else None,
+            )
+            product_ok, product_note = _neb_endpoint_revision_matches(
+                side="product",
+                role_label="Final-site",
+                candidate=product,
+                neb_result=neb_result,
+                neb_source=neb_source,
+                band_image=neb_images[-1]
+                if neb_images is not None and len(neb_images) >= 2
+                else None,
+            )
+            empty_zpe = _ResolvedZpe(None, None, None, None, False)
+            neb_reactant_zpe = reactant_zpe if reactant_ok else empty_zpe
+            neb_product_zpe = product_zpe if product_ok else empty_zpe
+            if not reactant_ok and reactant_note and reactant_zpe.zpe_eV is not None:
+                neb_notes.append(reactant_note)
+            if not product_ok and product_note and product_zpe.zpe_eV is not None:
+                neb_notes.append(product_note)
+
             neb_eval = _compose_quantum_barrier(
                 source_kind="neb_peak",
                 classical_forward_eV=neb_forward,
                 classical_reverse_eV=neb_reverse,
                 endpoint_delta_eV=neb_delta,
-                reactant_zpe=reactant_zpe,
-                product_zpe=product_zpe,
+                reactant_zpe=neb_reactant_zpe,
+                product_zpe=neb_product_zpe,
                 saddle_zpe=applicable_saddle_zpe,
                 saddle_geometry_fingerprint=neb_peak_fp,
                 saddle_verdict=applicable_verdict,
@@ -2991,10 +3280,15 @@ def completed_muon_relaxation_sources(
         run = run_for_job(job.id)
         if run is None or run.result_id is None or run.convergence_achieved is False:
             continue
+        entry = rows_by_job.get(job.id)
         if not include_transition_states:
             site = (
                 document.sites.get(site_id) if site_id is not None else site_by_run_id.get(run.id)
             )
+            if site is None and isinstance(entry, Mapping):
+                superseded_id = uuid_from_source(entry, "superseded_site_id")
+                if superseded_id is not None:
+                    site = document.sites.get(superseded_id)
             resolved_charge = charge_state_for_job(job) or canonical_charge_state(charge_state)
             if site is not None and is_transition_state_for_charge(site, resolved_charge):
                 continue
@@ -3005,7 +3299,6 @@ def completed_muon_relaxation_sources(
         structure = document.structures.get(structure_id)
         if structure is None:
             continue
-        entry = rows_by_job.get(job.id)
         fractional = None
         if isinstance(result.data, dict):
             fractional = coerce_fractional_triplet(
@@ -3220,6 +3513,7 @@ __all__ = [
     "energy_barrier_path_preview_structure",
     "energy_barrier_path_symmetry_uses_magnetic_order",
     "energy_barrier_source_label",
+    "energy_barrier_source_stale_reason",
     "enumerate_energy_barrier_source_candidates",
     "evaluate_path_barriers",
     "float_from_source",

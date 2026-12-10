@@ -112,6 +112,7 @@ from mufinder.science.spglib_compat import (
     symmetry_operations,
     symmetry_orbit,
 )
+from mufinder.science.supercell import normalize_supercell_matrix
 from mufinder.science.uep_clustering import UEP_GROUPING_METHOD
 from mufinder.science.wyckoff_analysis import (
     assign_cluster_wyckoff_sites,
@@ -139,7 +140,10 @@ from mufinder.services.project_document import (
     append_provenance,
     definitions_for_stage,
 )
-from mufinder.services.project_summary import muon_relaxation_row_jobs
+from mufinder.services.project_summary import (
+    muon_relaxation_job_for_row,
+    muon_relaxation_row_jobs,
+)
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     SITE_KEY_CHARGE_STATE_PROPERTY,
@@ -166,6 +170,7 @@ from mufinder.services.source_candidates import (
     result_row_key,
     site_charge_state_relaxation_jobs,
     site_key_charge_state,
+    site_linked_charge_state,
     site_source_key_for_charge,
     source_relaxation_parameter_values,
     strict_interior_neb_peak,
@@ -187,6 +192,7 @@ from mufinder.services.uep_results import (
 from mufinder.services.zpe_ranking import phonon_job_for_row
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
     TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
 )
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
@@ -792,7 +798,20 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             uses.append(_DownstreamUse(use, key=key))
     barrier_labels_by_key: dict[str, str] = {}
     seen_saddle_links: set[tuple[str, UUID | None, str]] = set()
-    for source in energy_barrier_generated_sources(document):
+    barrier_sources: list[Mapping[str, object]] = list(energy_barrier_generated_sources(document))
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
+            or definition.calc_type != NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+        ):
+            continue
+        config = definition.parameters.get("configuration")
+        raw_sources = config.get("sources") if isinstance(config, Mapping) else None
+        if isinstance(raw_sources, list):
+            for entry in raw_sources:
+                if isinstance(entry, Mapping):
+                    barrier_sources.append(entry)
+    for source in barrier_sources:
         key = str(source.get("key", "")).strip()
         label = str(source.get("label", "")).strip() or key
         if key:
@@ -1151,6 +1170,14 @@ def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[Sit
     return uses
 
 
+_ENERGY_BARRIER_SET_CALC_TYPES = frozenset(
+    {
+        TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    }
+)
+
+
 def _energy_barrier_row_settings_mappings(
     document: ProjectDocument,
 ) -> list[dict[str, Any]]:
@@ -1165,7 +1192,7 @@ def _energy_barrier_row_settings_mappings(
     for definition in document.calculations.values():
         if (
             definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
-            or definition.calc_type != TRANSITION_STATE_SEARCH_SET_CALC_TYPE
+            or definition.calc_type not in _ENERGY_BARRIER_SET_CALC_TYPES
         ):
             continue
         config = definition.parameters.get("configuration")
@@ -2309,12 +2336,27 @@ def _position_wyckoff(host: Structure | None, position: Sequence[float]) -> tupl
     return "", None
 
 
+def _transition_state_metadata_for_charge(
+    site: MuonSite, charge_state: str | None
+) -> Mapping[str, Any]:
+    raw_meta = site.properties.get("transition_state")
+    base_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+    by_charge = base_meta.get("by_charge")
+    if charge_state is not None and isinstance(by_charge, Mapping):
+        per_charge = by_charge.get(charge_state)
+        if isinstance(per_charge, Mapping):
+            return {**base_meta, **per_charge}
+    return base_meta
+
+
 def _transition_state_host_position(
     document: ProjectDocument,
     site: MuonSite,
     host: Structure | None,
     relaxed_cand: QuantumSourceCandidate | None,
     rows_by_job: Mapping[UUID, Mapping[str, object]],
+    *,
+    charge_state: str | None = None,
 ) -> tuple[float, float, float]:
     if relaxed_cand is not None:
         if host is not None:
@@ -2328,13 +2370,16 @@ def _transition_state_host_position(
         if from_supercell is not None:
             return from_supercell
     else:
-        ts_meta = site.properties.get("transition_state")
-        meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+        meta = _transition_state_metadata_for_charge(site, charge_state)
         seed_id = uuid_or_none(meta.get("seed_structure_id"))
         seed_structure = document.structures.get(seed_id) if seed_id is not None else None
         if seed_structure is not None and host is not None and "H:mu" in seed_structure.species:
             seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
-            current_site_frac = float_triplet_or_none(site.current_fractional_position())
+            current_site_frac = (
+                float_triplet_or_none(site.initial_fractional_position)
+                if site.relaxation_run_id is None
+                else None
+            )
             unchanged = True
             if seed_site_frac is not None and current_site_frac is not None:
                 delta = np.asarray(current_site_frac, dtype=float) - np.asarray(
@@ -2347,6 +2392,11 @@ def _transition_state_host_position(
                     return host_frame_muon_fractional(host, seed_structure)
                 except (MuonDistortionError, ValueError):
                     pass
+        if site.relaxation_run_id is not None:
+            seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
+            if seed_site_frac is not None:
+                wrapped = wrap_fractional(seed_site_frac)
+                return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
     wrapped = wrap_fractional(site.current_fractional_position())
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
@@ -2426,12 +2476,16 @@ def _transition_state_records(
                 )
             host = document.structures.get(host_id) if host_id is not None else None
             position = _transition_state_host_position(
-                document, site, host, relaxed_cand, rows_by_job
+                document,
+                site,
+                host,
+                relaxed_cand,
+                rows_by_job,
+                charge_state=charge_state,
             )
             wyckoff_label, multiplicity = _position_wyckoff(host, position)
             rel_energy = _transition_state_relative_energy(document, relaxed_cand, context)
-            ts_meta = site.properties.get("transition_state")
-            meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+            meta = _transition_state_metadata_for_charge(site, charge_state)
             grouping: dict[str, object] = {"ts_stage": ts_stage}
             ts_origin = str(meta.get("origin") or site.generation_method or "").strip()
             if ts_origin:
@@ -3903,11 +3957,8 @@ class SiteKindChangeOutcome:
 
 def _record_site_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
     if document.project_root is not None and (document.project_root / "project.json").is_file():
-        try:
-            append_provenance(document, record)
-            return
-        except OSError:
-            LOGGER.exception("Could not write provenance record %s", record.action)
+        append_provenance(document, record)
+        return
     document.provenance.append(record)
 
 
@@ -3965,7 +4016,7 @@ def _energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list
     for definition in document.calculations.values():
         if (
             definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
-            or definition.calc_type != TRANSITION_STATE_SEARCH_SET_CALC_TYPE
+            or definition.calc_type not in _ENERGY_BARRIER_SET_CALC_TYPES
         ):
             continue
         config = definition.parameters.get("configuration")
@@ -4364,7 +4415,35 @@ def set_stopping_site_kind(
         raise
 
 
-def create_transition_state_site(
+def _validate_integer_supercell_matrix(
+    supercell_matrix: Sequence[Sequence[int]],
+) -> list[list[int]]:
+    """Validate an integer 3x3 supercell matrix with positive determinant."""
+
+    if not isinstance(supercell_matrix, Sequence) or isinstance(supercell_matrix, (str, bytes)):
+        raise ValueError("Supercell matrix must be a 3x3 sequence of integers.")
+    rows: list[list[int]] = []
+    for row in supercell_matrix:
+        if not isinstance(row, Sequence) or isinstance(row, (str, bytes)):
+            raise ValueError("Supercell matrix must be a 3x3 sequence of integers.")
+        parsed_row: list[int] = []
+        for value in row:
+            if isinstance(value, bool):
+                raise ValueError("Supercell matrix entries must be integers, not booleans.")
+            try:
+                as_int = int(value)
+                as_float = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Supercell matrix entries must be finite integers.") from exc
+            if not math.isfinite(as_float) or as_float != float(as_int):
+                raise ValueError("Supercell matrix entries must be exact integers.")
+            parsed_row.append(as_int)
+        rows.append(parsed_row)
+    normalized = normalize_supercell_matrix(rows)
+    return [[int(value) for value in row] for row in normalized.tolist()]
+
+
+def _create_transition_state_site_core(
     document: ProjectDocument,
     fractional_position: Sequence[float],
     *,
@@ -4377,20 +4456,18 @@ def create_transition_state_site(
     seed_structure_id: UUID | None = None,
     supercell_matrix: Sequence[Sequence[int]] | None = None,
     metadata: Mapping[str, Any] | None = None,
-) -> StoppingSite:
-    """Create and reconcile an unrelaxed transition-state site with stable charge-qualified keying.
-
-    Pre-stamps :data:`SITE_KEY_CHARGE_STATE_PROPERTY` and
-    :data:`SITE_KINDS_BY_CHARGE_PROPERTY` so the site's canonical source key
-    stays ``str(site.id)`` before, during, and after its first relaxation.
-    """
-
+) -> tuple[MuonSite, StoppingSite, str, dict[str, Any]]:
     coords = float_triplet_or_none(fractional_position)
     if coords is None or not all(math.isfinite(value) for value in coords):
         raise ValueError("Transition-state fractional position must be three finite numbers.")
     canonical_charge = canonical_charge_state(charge_state)
     if canonical_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
         raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
+    validated_matrix = (
+        _validate_integer_supercell_matrix(supercell_matrix)
+        if supercell_matrix is not None
+        else None
+    )
 
     wrapped = wrap_fractional(coords)
     position_list = [float(wrapped[0]), float(wrapped[1]), float(wrapped[2])]
@@ -4403,8 +4480,8 @@ def create_transition_state_site(
     }
     if seed_structure_id is not None:
         ts_meta["seed_structure_id"] = str(seed_structure_id)
-    if supercell_matrix is not None:
-        ts_meta["supercell_matrix"] = [[int(value) for value in row] for row in supercell_matrix]
+    if validated_matrix is not None:
+        ts_meta["supercell_matrix"] = validated_matrix
     if metadata:
         for meta_key, meta_val in metadata.items():
             if meta_key not in ts_meta:
@@ -4444,22 +4521,68 @@ def create_transition_state_site(
         record.name_is_custom = True
     if notes:
         record.notes = str(notes)
-    _record_site_provenance(
-        document,
-        ProvenanceRecord(
-            action="create_transition_state",
-            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
-            parameters={
-                "stopping_site_id": str(record.id),
-                "site_id": str(site.id),
-                "site_name": record.name,
-                "charge_state": canonical_charge,
-                "origin": ts_meta["origin"],
-                "wyckoff_label": record.wyckoff_label,
-            },
-        ),
-    )
-    return record
+    return site, record, canonical_charge, ts_meta
+
+
+def create_transition_state_site(
+    document: ProjectDocument,
+    fractional_position: Sequence[float],
+    *,
+    charge_state: str = POSITIVE_MUON_CHARGE_STATE,
+    label: str = "",
+    name: str = "",
+    notes: str = "",
+    origin: str = "manual",
+    host_structure_id: UUID | None = None,
+    seed_structure_id: UUID | None = None,
+    supercell_matrix: Sequence[Sequence[int]] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> StoppingSite:
+    """Create and reconcile an unrelaxed transition-state site with stable charge-qualified keying.
+
+    Pre-stamps :data:`SITE_KEY_CHARGE_STATE_PROPERTY` and
+    :data:`SITE_KINDS_BY_CHARGE_PROPERTY` so the site's canonical source key
+    stays ``str(site.id)`` before, during, and after its first relaxation.
+    """
+
+    sites_snapshot = copy.deepcopy(document.sites)
+    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
+    provenance_len = len(document.provenance)
+    try:
+        site, record, canonical_charge, ts_meta = _create_transition_state_site_core(
+            document,
+            fractional_position,
+            charge_state=charge_state,
+            label=label,
+            name=name,
+            notes=notes,
+            origin=origin,
+            host_structure_id=host_structure_id,
+            seed_structure_id=seed_structure_id,
+            supercell_matrix=supercell_matrix,
+            metadata=metadata,
+        )
+        _record_site_provenance(
+            document,
+            ProvenanceRecord(
+                action="create_transition_state",
+                workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+                parameters={
+                    "stopping_site_id": str(record.id),
+                    "site_id": str(site.id),
+                    "site_name": record.name,
+                    "charge_state": canonical_charge,
+                    "origin": ts_meta["origin"],
+                    "wyckoff_label": record.wyckoff_label,
+                },
+            ),
+        )
+        return record
+    except Exception:
+        document.sites = sites_snapshot
+        document.stopping_sites = stopping_sites_snapshot
+        del document.provenance[provenance_len:]
+        raise
 
 
 def _neb_result_charge_state(document: ProjectDocument, result: Result) -> str:
@@ -4531,10 +4654,14 @@ def promote_neb_peak_to_transition_state(
     if parsed_images is None and ts_path is not None:
         parsed_images = parse_transition_state_file(ts_path).images
     if parsed_images is None and isinstance(result.data, Mapping):
-        for key_name in ("ts_file_path", "ts_path"):
+        for key_name in ("transition_state_file", "ts_file_path", "ts_path"):
             raw_path = result.data.get(key_name)
             if isinstance(raw_path, str) and raw_path.strip():
                 candidate_path = Path(raw_path.strip())
+                if not candidate_path.is_file() and (
+                    not candidate_path.is_absolute() and document.project_root is not None
+                ):
+                    candidate_path = document.project_root / candidate_path
                 if candidate_path.is_file():
                     parsed_images = parse_transition_state_file(candidate_path).images
                     break
@@ -4576,42 +4703,53 @@ def promote_neb_peak_to_transition_state(
     if resolved_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
         raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
 
-    document.structures[peak_structure.id] = peak_structure
-    record = create_transition_state_site(
-        document,
-        host_frac,
-        charge_state=resolved_charge,
-        label=label,
-        name=name,
-        notes=notes,
-        origin="neb_peak",
-        host_structure_id=host_id,
-        seed_structure_id=peak_structure.id,
-        supercell_matrix=supercell_matrix,
-        metadata={
-            "source_neb_result_id": str(result.id),
-            "peak_image_index": peak_index,
-            "peak_reaction_coordinate": float(peak_image.reaction_coordinate),
-            "peak_energy_eV": float(peak_image.energy),
-            "image_count": len(parsed_images),
-        },
-    )
-    _record_site_provenance(
-        document,
-        ProvenanceRecord(
-            action="promote_neb_peak",
-            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
-            parameters={
-                "stopping_site_id": str(record.id),
-                "site_name": record.name,
+    structures_snapshot = copy.deepcopy(document.structures)
+    sites_snapshot = copy.deepcopy(document.sites)
+    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
+    provenance_len = len(document.provenance)
+    try:
+        document.structures[peak_structure.id] = peak_structure
+        _site, record, _charge, _ts_meta = _create_transition_state_site_core(
+            document,
+            host_frac,
+            charge_state=resolved_charge,
+            label=label,
+            name=name,
+            notes=notes,
+            origin="neb_peak",
+            host_structure_id=host_id,
+            seed_structure_id=peak_structure.id,
+            supercell_matrix=supercell_matrix,
+            metadata={
                 "source_neb_result_id": str(result.id),
                 "peak_image_index": peak_index,
+                "peak_reaction_coordinate": float(peak_image.reaction_coordinate),
+                "peak_energy_eV": float(peak_image.energy),
                 "image_count": len(parsed_images),
-                "charge_state": resolved_charge,
             },
-        ),
-    )
-    return record
+        )
+        _record_site_provenance(
+            document,
+            ProvenanceRecord(
+                action="promote_neb_peak",
+                workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+                parameters={
+                    "stopping_site_id": str(record.id),
+                    "site_name": record.name,
+                    "source_neb_result_id": str(result.id),
+                    "peak_image_index": peak_index,
+                    "image_count": len(parsed_images),
+                    "charge_state": resolved_charge,
+                },
+            ),
+        )
+        return record
+    except Exception:
+        document.structures = structures_snapshot
+        document.sites = sites_snapshot
+        document.stopping_sites = stopping_sites_snapshot
+        del document.provenance[provenance_len:]
+        raise
 
 
 def nudge_transition_state_off_ridge(
@@ -4687,57 +4825,162 @@ def nudge_transition_state_off_ridge(
         raise ValueError("Could not determine the nudged muon position.")
 
     supercell_matrix = _detect_supercell_matrix(host, nudged_structure)
-    document.structures[nudged_structure.id] = nudged_structure
+    target_charge = (
+        canonical_charge_state(record.charge_state)
+        or site_key_charge_state(document, muon_site)
+        or POSITIVE_MUON_CHARGE_STATE
+    )
+    structures_snapshot = copy.deepcopy(document.structures)
+    sites_snapshot = copy.deepcopy(document.sites)
+    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
+    calculations_snapshot = copy.deepcopy(document.calculations)
+    provenance_len = len(document.provenance)
 
-    if not in_place:
-        return create_transition_state_site(
+    try:
+        document.structures[nudged_structure.id] = nudged_structure
+
+        if not in_place:
+            child_site, child_record, canonical_charge, ts_meta = (
+                _create_transition_state_site_core(
+                    document,
+                    host_frac,
+                    charge_state=target_charge,
+                    label=label,
+                    name=name,
+                    notes=notes,
+                    origin="ridge_nudge",
+                    host_structure_id=host_id,
+                    seed_structure_id=nudged_structure.id,
+                    supercell_matrix=supercell_matrix,
+                    metadata={
+                        "parent_transition_state_id": str(record.id),
+                        "step_ang": float(step_ang),
+                        "direction_sign": int(direction_sign),
+                    },
+                )
+            )
+            _record_site_provenance(
+                document,
+                ProvenanceRecord(
+                    action="create_transition_state",
+                    workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+                    parameters={
+                        "stopping_site_id": str(child_record.id),
+                        "site_id": str(child_site.id),
+                        "site_name": child_record.name,
+                        "charge_state": canonical_charge,
+                        "origin": ts_meta["origin"],
+                        "wyckoff_label": child_record.wyckoff_label,
+                    },
+                ),
+            )
+            return child_record
+
+        # Pin the site's canonical bare-key charge state BEFORE clearing any primary relaxation.
+        key_charge = site_key_charge_state(document, muon_site)
+        if key_charge is not None:
+            muon_site.properties[SITE_KEY_CHARGE_STATE_PROPERTY] = key_charge
+
+        linked_charge = site_linked_charge_state(document, muon_site)
+        if muon_site.relaxation_run_id is not None and linked_charge == target_charge:
+            muon_site.clear_relaxation()
+            muon_site.status = "generated"
+
+        # Unbind muon-relaxation rows for (muon_site, target_charge) so the nudged TS
+        # returns to unrelaxed without deleting historical jobs, runs, results, or
+        # disturbing relaxations in another charge state.
+        for definition in definitions_for_stage(
             document,
-            host_frac,
-            charge_state=record.charge_state or POSITIVE_MUON_CHARGE_STATE,
-            label=label,
-            name=name,
-            notes=notes,
-            origin="ridge_nudge",
-            host_structure_id=host_id,
-            seed_structure_id=nudged_structure.id,
-            supercell_matrix=supercell_matrix,
-            metadata={
-                "parent_transition_state_id": str(record.id),
-                "step_ang": float(step_ang),
-                "direction_sign": int(direction_sign),
-            },
-        )
+            WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        ):
+            config = definition.parameters.get("configuration")
+            rows = config.get("rows") if isinstance(config, dict) else None
+            if not isinstance(rows, list):
+                continue
+            for entry in rows:
+                if not isinstance(entry, dict):
+                    continue
+                if uuid_or_none(entry.get("site_id")) != muon_site.id:
+                    continue
+                row_label = str(entry.get("label", "")).strip()
+                row_charge = (
+                    canonical_charge_state(
+                        str(entry.get("charge_state") or POSITIVE_MUON_CHARGE_STATE)
+                    )
+                    or POSITIVE_MUON_CHARGE_STATE
+                )
+                row_job = (
+                    muon_relaxation_job_for_row(document, definition, row_label, row_charge)
+                    if row_label
+                    else None
+                )
+                effective_charge = charge_state_for_job(row_job) or row_charge
+                if effective_charge != target_charge:
+                    continue
+                entry.pop("site_id", None)
+                entry["superseded_site_id"] = str(muon_site.id)
 
-    wrapped = wrap_fractional(host_frac)
-    pos_list = [float(wrapped[0]), float(wrapped[1]), float(wrapped[2])]
-    muon_site.initial_fractional_position = list(pos_list)
-    if host is not None and host.lattice_vectors:
-        lat = np.asarray(host.lattice_vectors, dtype=float)
-        if lat.shape == (3, 3):
-            muon_site.initial_cartesian_position = [
-                float(value) for value in (np.asarray(pos_list, dtype=float) @ lat).tolist()
-            ]
-    if (
-        muon_site.relaxation_run_id is not None
-        and site_key_charge_state(document, muon_site) == record.charge_state
-    ):
-        muon_site.clear_relaxation()
-        muon_site.status = "generated"
-    raw_meta = muon_site.properties.get("transition_state")
-    updated_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
-    updated_meta["origin"] = "ridge_nudge"
-    updated_meta["seed_structure_id"] = str(nudged_structure.id)
-    updated_meta["seed_site_fractional"] = list(pos_list)
-    updated_meta["step_ang"] = float(step_ang)
-    updated_meta["direction_sign"] = int(direction_sign)
-    if supercell_matrix is not None:
-        updated_meta["supercell_matrix"] = supercell_matrix
-    muon_site.properties["transition_state"] = updated_meta
-    reconcile_stopping_sites(document)
-    updated = document.stopping_sites.get(record.id)
-    if updated is None:
-        raise RuntimeError(f"Transition-state record {record.id} was lost after in-place nudge.")
-    return updated
+        wrapped = wrap_fractional(host_frac)
+        pos_list = [float(wrapped[0]), float(wrapped[1]), float(wrapped[2])]
+        if muon_site.relaxation_run_id is None:
+            muon_site.initial_fractional_position = list(pos_list)
+            if host is not None and host.lattice_vectors:
+                lat = np.asarray(host.lattice_vectors, dtype=float)
+                if lat.shape == (3, 3):
+                    muon_site.initial_cartesian_position = [
+                        float(value) for value in (np.asarray(pos_list, dtype=float) @ lat).tolist()
+                    ]
+
+        charge_update: dict[str, Any] = {
+            "origin": "ridge_nudge",
+            "seed_structure_id": str(nudged_structure.id),
+            "seed_site_fractional": list(pos_list),
+            "step_ang": float(step_ang),
+            "direction_sign": int(direction_sign),
+        }
+        if supercell_matrix is not None:
+            charge_update["supercell_matrix"] = supercell_matrix
+
+        raw_meta = muon_site.properties.get("transition_state")
+        updated_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+        existing_by_charge = updated_meta.get("by_charge")
+        by_charge = dict(existing_by_charge) if isinstance(existing_by_charge, Mapping) else {}
+        by_charge[target_charge] = dict(charge_update)
+        updated_meta["by_charge"] = by_charge
+        if muon_site.relaxation_run_id is None:
+            updated_meta.update(charge_update)
+        muon_site.properties["transition_state"] = updated_meta
+
+        reconcile_stopping_sites(document)
+        updated = document.stopping_sites.get(record.id)
+        if updated is None:
+            raise RuntimeError(
+                f"Transition-state record {record.id} was lost after in-place nudge."
+            )
+        _record_site_provenance(
+            document,
+            ProvenanceRecord(
+                action="nudge_transition_state",
+                workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+                parameters={
+                    "stopping_site_id": str(updated.id),
+                    "site_id": str(muon_site.id),
+                    "site_name": updated.name,
+                    "charge_state": target_charge,
+                    "step_ang": float(step_ang),
+                    "direction_sign": int(direction_sign),
+                },
+            ),
+        )
+        return updated
+    except Exception:
+        document.structures = structures_snapshot
+        document.sites = sites_snapshot
+        document.stopping_sites = stopping_sites_snapshot
+        document.calculations = calculations_snapshot
+        del document.provenance[provenance_len:]
+        raise
 
 
 __all__ = [

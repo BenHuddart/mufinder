@@ -26,10 +26,14 @@ Compatibility ledger
      - Additive schema-11 metadata storing per-charge site classification
        (``"stopping_site"`` or ``"transition_state"``) and transition-state
        provenance (``origin``, ``seed_structure_id``, ``seed_site_fractional``,
-       ``supercell_matrix``) on ``MuonSite.properties``. Unrelaxed transition
-       states pre-stamp ``source_key_charge_state`` so their canonical source
-       key stays stable before and after relaxation. ``reconcile_stopping_sites``
-       reconciles transition-state records under
+       ``supercell_matrix``, and optional per-charge ``by_charge`` overrides)
+       on ``MuonSite.properties``. Unrelaxed transition states pre-stamp
+       ``source_key_charge_state`` so their canonical source key stays stable
+       before and after relaxation. Nudging a relaxed transition state off a
+       ridge in place unbinds its muon-relaxation row's ``site_id`` for that
+       charge state and records ``superseded_site_id`` so historical jobs remain
+       intact and excluded from equilibrium clustering.
+       ``reconcile_stopping_sites`` reconciles transition-state records under
        ``origin_kind="transition_state"`` with ``pinned=False``.
        ``ui_state["muon_sites_dialog"]["kind"]`` persists non-default Site
        catalogue kind filters (``"stopping_sites"`` or ``"transition_states"``)
@@ -37,8 +41,8 @@ Compatibility ledger
        decode every site as a stopping site and every filter as ``"all"``.
      - Current schema-11 optional fields, not deprecated.
    * - ``phonon_source_fingerprints_by_label`` and additive quantum-phonon
-       result keys (``phonon_scope``, ``source_geometry_fingerprint``,
-       ``source_unrelaxed_transition_state``,
+       result keys (``phonon_scope``, ``source_relaxation_run_id``,
+       ``source_geometry_fingerprint``, ``source_unrelaxed_transition_state``,
        ``unconstrained_muon_force_eV_per_A``)
      - Quantum Corrections ``CalculationDefinition.parameters``;
        ``castep_quantum_phonon`` ``Result.data``;

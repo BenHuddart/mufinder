@@ -303,3 +303,92 @@ def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near
     empty = evaluate_hessian_saddle_verdict({})
     assert empty.kind is HessianVerdictKind.INCOMPLETE
     assert empty.is_warning is True
+
+
+def test_evaluate_hessian_saddle_verdict_requires_three_muon_modes_and_full_spectrum() -> None:
+    from mufinder.services.quantum_results import (
+        PHONON_SCOPE_FULL_CELL,
+        PHONON_SCOPE_MUON_ONLY,
+        HessianVerdictKind,
+        evaluate_hessian_saddle_verdict,
+    )
+
+    # 1. Partial muon modes (1 or 2 finite modes) must never confirm a saddle.
+    partial_two = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -420.0},
+                {"mode_index": 2, "frequency_cm": 1520.0},
+            ],
+        }
+    )
+    assert partial_two.kind is HessianVerdictKind.INCOMPLETE
+    assert partial_two.is_warning is True
+    assert not partial_two.is_confirmed_first_order_saddle
+    assert "2/3" in partial_two.label
+
+    partial_one = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -420.0},
+                {"mode_index": 2, "frequency_cm": float("nan")},
+                {"mode_index": 3, "frequency_cm": float("inf")},
+            ],
+        }
+    )
+    assert partial_one.kind is HessianVerdictKind.INCOMPLETE
+    assert partial_one.is_warning is True
+    assert "1/3" in partial_one.label
+
+    saddle_modes = [
+        {"mode_index": 1, "frequency_cm": -420.0},
+        {"mode_index": 2, "frequency_cm": 1520.0},
+        {"mode_index": 3, "frequency_cm": 1910.0},
+    ]
+
+    # 2. Full-cell verdict without full Gamma spectrum must be INCOMPLETE, never confirmed.
+    missing_spectrum = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+        }
+    )
+    assert missing_spectrum.kind is HessianVerdictKind.INCOMPLETE
+    assert missing_spectrum.is_warning is True
+    assert not missing_spectrum.is_confirmed_first_order_saddle
+    assert "incomplete_full_spectrum" in missing_spectrum.flags
+
+    too_short_spectrum = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [-420.0, 0.0, 1520.0, 1910.0],
+        }
+    )
+    assert too_short_spectrum.kind is HessianVerdictKind.INCOMPLETE
+    assert "incomplete_full_spectrum" in too_short_spectrum.flags
+
+    malformed_spectrum = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": ["bad", 0.0, 0.0, 0.0, 1520.0, 1910.0],
+        }
+    )
+    assert malformed_spectrum.kind is HessianVerdictKind.INCOMPLETE
+    assert "incomplete_full_spectrum" in malformed_spectrum.flags
+
+    # 3. Minimal 6-mode full-cell spectrum (3 acoustic + 3 muon, 0 optical host) still confirms.
+    minimal_full = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [-420.0, -0.3, 0.0, 0.2, 1520.0, 1910.0],
+        }
+    )
+    assert minimal_full.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
+    assert minimal_full.is_confirmed_first_order_saddle is True
+    assert minimal_full.host_imaginary_count == 0
+    assert minimal_full.total_morse_index == 1

@@ -308,3 +308,13 @@ def test_unrelaxed_transition_state_prescreen_zpe_invalidates_after_geometry_cha
     updated_ranking = zpe_ranking(document, updated_candidates)
     assert updated_ranking.sources[ts_cand.key] is PhononZpeSource.EARLIER
     assert updated_ranking.mark(ts_cand.key) == "earlier"
+
+    # Rewriting the mutable definition fingerprint map to match the new geometry
+    # must NEVER mask a conflicting immutable result.data provenance fingerprint.
+    new_ts_cand = next(item for item in updated_candidates if item.key == ts_record.source_key)
+    definition.parameters[PHONON_SOURCE_FINGERPRINT_MAPPING][ts_cand.key] = (
+        new_ts_cand.geometry_fingerprint
+    )
+    tampered_ranking = zpe_ranking(document, updated_candidates)
+    assert tampered_ranking.sources[ts_cand.key] is PhononZpeSource.EARLIER
+    assert tampered_ranking.mark(ts_cand.key) == "earlier"
