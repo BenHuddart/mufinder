@@ -2349,3 +2349,97 @@ def test_phonon_animation_controls_use_theme_stylesheet_and_dynamic_property(
         assert 'QLabel#phononAnimationStatusLabel[animationRunning="true"]' in sheet
         assert colours.fill in sheet
         assert colours.text in sheet
+
+
+def test_structure_overlay_colours_expose_symmetry_and_transition_state_tokens_with_contrast() -> (
+    None
+):
+    colours = theme_module.STRUCTURE_OVERLAY_COLOURS
+    tokens = (
+        colours.symmetry_plane,
+        colours.symmetry_axis,
+        colours.transition_state_marker,
+    )
+    assert all(re.fullmatch(r"#[0-9A-Fa-f]{6}", colour) for colour in tokens)
+    assert len(set(tokens)) == 3
+    assert colours.transition_state_marker not in {
+        colours.muon,
+        colours.path_start,
+        colours.path_end,
+    }
+
+    def _shaded_blended(foreground: str, background: str, shade: float, alpha: float = 0.92) -> str:
+        fg = [int(foreground.lstrip("#")[index : index + 2], 16) for index in (0, 2, 4)]
+        bg = [int(background.lstrip("#")[index : index + 2], 16) for index in (0, 2, 4)]
+        channels = [
+            min(255, max(0, round(alpha * shade * f_val + (1.0 - alpha) * b_val)))
+            for f_val, b_val in zip(fg, bg)
+        ]
+        return "#" + "".join(f"{channel:02X}" for channel in channels)
+
+    light_palette = theme_module.light_palette()
+    dark_palette = theme_module.dark_palette()
+    for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+        colour = getattr(colours, role)
+        # Raw tokens stay readable against card/legend surfaces in both themes.
+        assert _contrast_ratio(colour, light_palette.bg_surface) >= 3.0
+        assert _contrast_ratio(colour, dark_palette.bg_surface) >= 3.0
+        # Under the viewer's VTK lighting (ambient 0.72 + diffuse 0.2 * intensity 0.62,
+        # alpha 0.92), even a dimly lit isometric facet on the dark viewer background
+        # (shade 0.76) and a fully lit facet on the light background (shade 0.844)
+        # maintain >= 3:1 contrast.
+        dark_dim = _shaded_blended(colour, dark_palette.bg_primary, shade=0.76, alpha=0.92)
+        dark_dim_ratio = _contrast_ratio(dark_dim, dark_palette.bg_primary)
+        assert dark_dim_ratio >= 3.0, (
+            f"dim-facet shared {role} ({colour} -> {dark_dim}) on dark: {dark_dim_ratio:.2f}"
+        )
+        light_lit = _shaded_blended(colour, light_palette.bg_primary, shade=0.844, alpha=0.92)
+        light_lit_ratio = _contrast_ratio(light_lit, light_palette.bg_primary)
+        assert light_lit_ratio >= 3.0, (
+            f"lit-facet shared {role} ({colour} -> {light_lit}) on light: {light_lit_ratio:.2f}"
+        )
+
+
+def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
+    restore_app_theme,
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    light_colours = theme_module.structure_overlay_colours()
+    assert light_colours == theme_module.structure_overlay_colours(theme_module.light_palette())
+
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    dark_colours = theme_module.structure_overlay_colours()
+    assert dark_colours == theme_module.structure_overlay_colours(theme_module.dark_palette())
+
+    for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+        assert getattr(light_colours, role) != getattr(dark_colours, role)
+    for fixed_role in (
+        "muon",
+        "path_start",
+        "path_end",
+        "path_arrow",
+        "spin_up",
+        "spin_down",
+        "line",
+        "highlight",
+    ):
+        assert getattr(light_colours, fixed_role) == getattr(
+            theme_module.STRUCTURE_OVERLAY_COLOURS, fixed_role
+        )
+        assert getattr(dark_colours, fixed_role) == getattr(
+            theme_module.STRUCTURE_OVERLAY_COLOURS, fixed_role
+        )
+
+    for palette, colours in (
+        (theme_module.light_palette(), light_colours),
+        (theme_module.dark_palette(), dark_colours),
+    ):
+        for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+            colour = getattr(colours, role)
+            assert re.fullmatch(r"#[0-9A-Fa-f]{6}", colour)
+            for background in (palette.bg_primary, palette.bg_surface):
+                ratio = _contrast_ratio(colour, background)
+                assert ratio >= 4.5, (
+                    f"{palette.mode} {role} ({colour}) on {background}: {ratio:.2f}"
+                )
