@@ -42,6 +42,7 @@ from uuid import UUID
 import numpy as np
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
+from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import with_exclusive_partners
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.castep_io.schema import canonical_keyword_name
@@ -79,6 +80,7 @@ from mufinder.science.muon_distortion import (
     map_muon_distortion,
 )
 from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
+from mufinder.science.supercell_matching import detect_supercell_matrix_from_lattices
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
     ensure_job_mapping,
@@ -133,6 +135,7 @@ from mufinder.app.relaxation_adapter import (
     muon_relaxation_calc_type,
     preview_muon_symmetry_locus,
     resolve_muon_row_constraint,
+    spin_polarized_changes_symmetry_locus,
 )
 from mufinder.app.relaxation_types import (
     MUON_CONSTRAINT_LABELS,
@@ -685,6 +688,47 @@ class MuonRelaxationController(RelaxationController):
         finally:
             self._handling_form_state = prev
 
+    def _active_host_for_definition(
+        self, definition: CalculationDefinition | None
+    ) -> Structure | None:
+        document = self._context.document()
+        if document is not None and definition is not None and definition.input_structure_ids:
+            host = document.structures.get(definition.input_structure_ids[0])
+            if host is not None:
+                return host
+        return self.source_structure()
+
+    def update_row_parameters(
+        self,
+        key: object,
+        parameter_values: Mapping[str, object],
+        added_advanced: Sequence[str] | None = None,
+    ) -> bool:
+        """Rewrite one row's CASTEP parameters, refusing edits that alter a locked symmetry locus."""
+
+        definition = self.active_definition()
+        if definition is None:
+            return False
+        row_key = str(key)
+        row = self._active_row_for_key(row_key)
+        if row is None:
+            return False
+        if (
+            row.muon_constraint == "symmetry"
+            and row.workflow_owns_ionic_constraints
+            and row.constraint_anchor_fingerprint is not None
+        ):
+            host = self._active_host_for_definition(definition)
+            if host is not None:
+                stored = self._view.row_values_to_store(row_key, parameter_values)
+                candidate_values = dict(parameter_values) if stored is None else dict(stored)
+                candidate_row = replace(row, parameter_values=candidate_values)
+                try:
+                    resolve_muon_row_constraint(host, candidate_row)
+                except ValueError:
+                    return False
+        return super().update_row_parameters(key, parameter_values, added_advanced)
+
     def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
         seed = super().continue_relaxation_dialog_seed(key)
         if seed is None:
@@ -700,14 +744,36 @@ class MuonRelaxationController(RelaxationController):
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
             locked["fix_com"] = "FALSE (managed by Muon constraint)"
             locked["ionic_constraints"] = "Managed by Muon constraint"
-            enriched["locked_values"] = locked
             raw_params = enriched.get("parameter_values")
-            if isinstance(raw_params, Mapping):
-                cleaned_params = {
+            cleaned_params: dict[str, object] | None = (
+                {
                     name: val
                     for name, val in raw_params.items()
                     if str(name) not in ("fix_com", "ionic_constraints")
                 }
+                if isinstance(raw_params, Mapping)
+                else None
+            )
+            if row.muon_constraint == "symmetry":
+                host = self._active_host_for_definition(self.active_definition())
+                if host is not None and spin_polarized_changes_symmetry_locus(host, row):
+                    spin_val = (
+                        cleaned_params.get("spin_polarized")
+                        if cleaned_params is not None and "spin_polarized" in cleaned_params
+                        else row.parameter_values.get("spin_polarized")
+                    )
+                    spin_label = "FALSE" if spin_val is False else "TRUE"
+                    locked["spin_polarized"] = f"{spin_label} (locked by Muon constraint)"
+                    if (
+                        cleaned_params is not None
+                        and "spin_polarized" not in cleaned_params
+                        and spin_val is False
+                    ):
+                        cleaned_params["spin_polarized"] = False
+                elif str(locked.get("spin_polarized", "")).endswith("(locked by Muon constraint)"):
+                    locked.pop("spin_polarized", None)
+            enriched["locked_values"] = locked
+            if cleaned_params is not None:
                 enriched["parameter_values"] = cleaned_params
         return enriched
 
@@ -1286,6 +1352,8 @@ class MuonRelaxationController(RelaxationController):
                 inferred = ts_charges[0] if ts_charges else POSITIVE_MUON_CHARGE_STATE
             resolved_charge = inferred
 
+        self._sync_active_host_to_view()
+
         resolved_supercell: SupercellMatrix | None
         if supercell_matrix is not None:
             resolved_supercell = coerce_supercell_matrix(supercell_matrix)
@@ -1302,7 +1370,13 @@ class MuonRelaxationController(RelaxationController):
                     raw_matrix = by_charge[resolved_charge].get("supercell_matrix")
                 if raw_matrix is None:
                     raw_matrix = ts_meta.get("supercell_matrix")
-            resolved_supercell = coerce_supercell_matrix(raw_matrix)
+            if raw_matrix is not None:
+                resolved_supercell = coerce_supercell_matrix(raw_matrix)
+            else:
+                default_matrix_fn = getattr(self._view, "default_supercell_matrix", None)
+                resolved_supercell = default_matrix_fn() if callable(default_matrix_fn) else None
+        if is_identity_supercell(resolved_supercell):
+            resolved_supercell = None
 
         host = self.source_structure()
         target_lattice: list[list[float]] | None = None
@@ -1388,8 +1462,6 @@ class MuonRelaxationController(RelaxationController):
 
         if target_site.status in {"generated", "candidate", "staged"}:
             project_service.stage_generated_sites(document, [target_site.id])
-
-        self._sync_active_host_to_view()
 
         payload: dict[str, object] = {
             "id": str(target_site.id),
@@ -1994,14 +2066,31 @@ class MuonRelaxationController(RelaxationController):
                 payload["muon_final_fractional_position_host_frame"] = [
                     float(c) for c in host_frame_position
                 ]
-                if row is not None:
-                    payload["muon_excursion_ang"] = float(
-                        nearest_image_distance(
-                            row.initial_fractional_position,
-                            host_frame_position,
-                            host_lattice,
-                        )
+                detection = detect_supercell_matrix_from_lattices(
+                    host.lattice_vectors, relaxed_structure.lattice_vectors
+                )
+                if detection.is_supercell:
+                    seed_super, seed_shift_frac = self._submitted_supercell_muon_seed(
+                        document, job, host, row, detection.matrix
                     )
+                    if seed_super is not None:
+                        inv_matrix = np.linalg.inv(np.asarray(detection.matrix, dtype=float))
+                        shift_super = np.asarray(shift_frac, dtype=float) @ inv_matrix
+                        seed_shift_super = np.asarray(seed_shift_frac, dtype=float) @ inv_matrix
+                        final_super_corr = (
+                            np.asarray(final_supercell_position, dtype=float) - shift_super
+                        )
+                        seed_super_corr = np.asarray(seed_super, dtype=float) - seed_shift_super
+                        supercell_lattice = np.asarray(
+                            relaxed_structure.lattice_vectors, dtype=float
+                        )
+                        payload["muon_excursion_ang"] = float(
+                            nearest_image_distance(
+                                seed_super_corr,
+                                final_super_corr,
+                                supercell_lattice,
+                            )
+                        )
                 try:
                     distortion = map_muon_distortion(
                         host,
@@ -2039,6 +2128,90 @@ class MuonRelaxationController(RelaxationController):
         return ControllerResult(
             payload=payload,
             derived_structure_ids=[relaxed_structure.id],
+        )
+
+    def _submitted_supercell_muon_seed(
+        self,
+        document: ProjectDocument,
+        job: Job,
+        host: Structure,
+        row: MuonRelaxationRow | None,
+        supercell_matrix: SupercellMatrix,
+    ) -> tuple[tuple[float, float, float] | None, tuple[float, float, float]]:
+        """Return ``(seed_supercell_fractional, seed_host_shift_fractional)`` for ``job``.
+
+        Reads the submitted ``<seed>.cell`` from disk first (when it belongs to
+        ``job``) so any pre-submission symmetry snap or symmetrised host shift
+        is reflected accurately. Falls back to resolving a symmetry-constrained
+        row or mapping ``row.initial_fractional_position`` into the supercell.
+        """
+
+        output_dir = self._context.job_output_directory(job)
+        if output_dir is not None:
+            seed = self._context.job_seed_name(job)
+            cell_path = output_dir / f"{seed}.cell"
+            if cell_path.is_file() and self._disk_inputs_belong_to_job(
+                document, job, output_dir, seed
+            ):
+                try:
+                    parsed_seed = parse_cell_file(cell_path, geometry_only=True)
+                except CellParseError:
+                    parsed_seed = None
+                if parsed_seed is not None:
+                    seed_muon = muon_fractional_position_from_cell(parsed_seed)
+                    if seed_muon is not None:
+                        seed_detection = detect_supercell_matrix_from_lattices(
+                            host.lattice_vectors, parsed_seed.lattice_vectors
+                        )
+                        if (
+                            seed_detection.is_supercell
+                            and seed_detection.matrix == supercell_matrix
+                        ):
+                            seed_shift = (0.0, 0.0, 0.0)
+                            seed_structure = Structure(
+                                label="seed",
+                                origin="input",
+                                lattice_vectors=[list(vec) for vec in parsed_seed.lattice_vectors],
+                                species=list(parsed_seed.species),
+                                fractional_positions=[
+                                    list(pos) for pos in parsed_seed.fractional_positions
+                                ],
+                            )
+                            try:
+                                seed_shift = host_centroid_shift_fractional(host, seed_structure)
+                            except (MuonDistortionError, ValueError):
+                                seed_shift = (0.0, 0.0, 0.0)
+                            return seed_muon, seed_shift
+
+        if row is None:
+            return None, (0.0, 0.0, 0.0)
+        if row.muon_constraint == "symmetry":
+            try:
+                resolved = resolve_muon_row_constraint(host, row)
+            except ValueError:
+                resolved = None
+            if resolved is not None:
+                resolved_detection = detect_supercell_matrix_from_lattices(
+                    host.lattice_vectors, resolved.structure.lattice_vectors
+                )
+                if (
+                    resolved_detection.is_supercell
+                    and resolved_detection.matrix == supercell_matrix
+                ):
+                    seed_shift = (0.0, 0.0, 0.0)
+                    try:
+                        seed_shift = host_centroid_shift_fractional(host, resolved.structure)
+                    except (MuonDistortionError, ValueError):
+                        seed_shift = (0.0, 0.0, 0.0)
+                    return resolved.muon_supercell_fractional, seed_shift
+
+        wrapped = np.mod(np.asarray(row.initial_fractional_position, dtype=float), 1.0)
+        if is_identity_supercell(supercell_matrix):
+            return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2])), (0.0, 0.0, 0.0)
+        super_pos = wrapped @ np.linalg.inv(np.asarray(supercell_matrix, dtype=float))
+        return (
+            (float(super_pos[0] % 1.0), float(super_pos[1] % 1.0), float(super_pos[2] % 1.0)),
+            (0.0, 0.0, 0.0),
         )
 
     def _effective_geom_force_tol_ev_per_a(

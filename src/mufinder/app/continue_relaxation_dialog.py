@@ -70,6 +70,17 @@ _INLINE_BLOCK_LENGTH = 40
 
 _FILE_LABELS = {"cell": ".cell", "param": ".param"}
 _MISSING = object()
+#: Locked keywords always supplied by the workflow expander (never kept in row values).
+_WORKFLOW_INJECTED_LOCKED_KEYS = frozenset(
+    {
+        "task",
+        "charge",
+        "fix_all_cell",
+        "write_cell_structure",
+        "fix_com",
+        "ionic_constraints",
+    }
+)
 
 
 def _run_values(
@@ -203,15 +214,23 @@ class ContinueRelaxationDialog(ParameterDialog):
         constraint_note: str = "",
         parent: QWidget | None = None,
     ) -> None:
-        # Locked keywords (always ``task``, plus workflow-controlled keys like
-        # ``charge``, ``fix_all_cell``, or ``fix_com``/``ionic_constraints`` on
-        # constrained rows) are excluded from the seeded values the same way
-        # collect_values() excludes them in _render_current_inputs.
-        locked_keys = frozenset(str(name) for name in (locked_values or ())) | {"task"}
+        # Workflow-injected locked keywords (always ``task``, plus workflow-owned
+        # keys like ``charge``, ``fix_all_cell``, ``fix_com``, ``ionic_constraints``)
+        # are excluded from seeded values because the expander supplies them.
+        # Non-injected locked keywords (such as ``spin_polarized`` when locked by
+        # a symmetry constraint on a magnetic host) keep their seeded value so
+        # rendering and ``edited_parameters()`` preserve the run's exact setting.
+        locked_set = frozenset(str(name) for name in (locked_values or ()))
+        dropped_locked_keys = (locked_set & _WORKFLOW_INJECTED_LOCKED_KEYS) | {"task"}
+        preserved_locked_values: dict[str, object] = {
+            str(name): value
+            for name, value in parameter_values.items()
+            if str(name) in (locked_set - dropped_locked_keys)
+        }
         row_values: dict[str, object] = {
             str(name): value
             for name, value in parameter_values.items()
-            if str(name) not in locked_keys
+            if str(name) not in dropped_locked_keys
         }
         kept_inputs = kept_inputs if kept_inputs is not None else old_inputs
         initial_values = (
@@ -243,7 +262,8 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._render_inputs = render_inputs
         self._old_inputs = old_inputs
         self._kept_inputs = kept_inputs
-        self._locked_keys = locked_keys
+        self._dropped_locked_keys = dropped_locked_keys
+        self._preserved_locked_values = preserved_locked_values
         self._row_values = row_values
         # What the dialog opened with: an edit is a difference from these, and
         # resetting an editor returns it to its opening value, the run's.
@@ -367,8 +387,10 @@ class ContinueRelaxationDialog(ParameterDialog):
 
     def _current_values(self) -> dict[str, object]:
         values = dict(self.collect_values())
-        for name in self._locked_keys:
+        for name in self._dropped_locked_keys:
             values.pop(name, None)
+        for name, preserved in self._preserved_locked_values.items():
+            values[name] = preserved
         return values
 
     def edited_names(self) -> frozenset[str]:

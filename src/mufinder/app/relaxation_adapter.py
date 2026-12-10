@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import hashlib
@@ -114,6 +115,7 @@ __all__ = [
     "muon_relaxation_calc_type",
     "preview_muon_symmetry_locus",
     "resolve_muon_row_constraint",
+    "spin_polarized_changes_symmetry_locus",
     "suggested_grid_for_row",
 ]
 
@@ -133,6 +135,94 @@ _LOCUS_DIMENSION_LABELS: dict[int, str] = {
 
 _NORMAL_SUBSPACE_TOL = 1e-5
 _STABILISER_TOLERANCE_SCALE = 10.0
+_SUPERCELL_SYMMETRY_CACHE_MAX = 64
+_PREVIEW_LOCUS_CACHE_MAX = 256
+_RESOLVED_SYMMETRY_CACHE_MAX = 128
+
+_SUPERCELL_SYMMETRY_CACHE: OrderedDict[
+    tuple[str, SupercellMatrix | None],
+    tuple[Structure, list[float] | None, SymmetryOperations | None],
+] = OrderedDict()
+_PREVIEW_LOCUS_CACHE: OrderedDict[
+    tuple[str, tuple[float, float, float], SupercellMatrix | None, str, bool],
+    MuonSymmetryLocusPreview,
+] = OrderedDict()
+_RESOLVED_SYMMETRY_CACHE: OrderedDict[
+    tuple[
+        str,
+        tuple[float, float, float],
+        SupercellMatrix | None,
+        str,
+        bool,
+        tuple[tuple[float, float, float], ...],
+    ],
+    tuple[
+        list[list[float]],
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[tuple[float, float, float], ...],
+        str,
+        str,
+        int,
+    ],
+] = OrderedDict()
+
+
+def _cache_put(cache: OrderedDict, key: object, value: object, *, maxsize: int) -> None:
+    cache[key] = value
+    cache.move_to_end(key)
+    while len(cache) > maxsize:
+        cache.popitem(last=False)
+
+
+def _host_symmetry_fingerprint(host_structure: Structure) -> str:
+    """Return a deterministic content fingerprint of ``host_structure`` for symmetry caching."""
+
+    spins = collinear_spins_from_structure(host_structure)
+    prop_vec = propagation_vector_from_structure(host_structure)
+    payload = {
+        "lattice": [[round(float(v), 8) for v in row] for row in host_structure.lattice_vectors],
+        "species": list(host_structure.species),
+        "positions": [
+            [round(float(v), 8) for v in pos] for pos in host_structure.fractional_positions
+        ],
+        "spins": ([round(float(s), 6) for s in spins] if spins is not None else None),
+        "kvec": [round(float(k), 6) for k in prop_vec],
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:20]
+
+
+def _cached_supercell_symmetry(
+    host_structure: Structure,
+    supercell_matrix: SupercellMatrix | None,
+) -> tuple[Structure, list[float] | None, SymmetryOperations | None, str]:
+    """Build (or retrieve cached) base supercell, collinear host spins, and spglib operations."""
+
+    normalized_matrix = None if is_identity_supercell(supercell_matrix) else supercell_matrix
+    host_fp = _host_symmetry_fingerprint(host_structure)
+    cache_key = (host_fp, normalized_matrix)
+    cached = _SUPERCELL_SYMMETRY_CACHE.get(cache_key)
+    if cached is not None:
+        _SUPERCELL_SYMMETRY_CACHE.move_to_end(cache_key)
+        base, host_spins, crystal_ops = cached
+        return base, (list(host_spins) if host_spins is not None else None), crystal_ops, host_fp
+
+    base, host_spins = _base_structure_for_muon_row(host_structure, normalized_matrix)
+    base_cell = spglib_cell(base)
+    crystal_ops = (
+        symmetry_operations(base_cell, symprec=SYMMETRY_TOLERANCE_ANG)
+        if base_cell is not None
+        else None
+    )
+    _cache_put(
+        _SUPERCELL_SYMMETRY_CACHE,
+        cache_key,
+        (base, (list(host_spins) if host_spins is not None else None), crystal_ops),
+        maxsize=_SUPERCELL_SYMMETRY_CACHE_MAX,
+    )
+    return base, (list(host_spins) if host_spins is not None else None), crystal_ops, host_fp
 
 
 @dataclass(frozen=True, slots=True)
@@ -225,18 +315,18 @@ def _base_structure_for_muon_row(
     return base, (list(raw_spins) if isinstance(raw_spins, list) else None)
 
 
-def _build_muon_structure(
-    host_structure: Structure,
+def _build_muon_structure_from_base(
+    base: Structure,
+    host_spins: list[float] | None,
     *,
     label: str,
     site_id: object,
     initial_fractional_position: tuple[float, float, float],
     charge_state: str,
     supercell_matrix: SupercellMatrix | None,
-) -> tuple[Structure, Structure]:
-    """Return ``(base_supercell, muon_structure)`` with ``H:mu`` appended last."""
+) -> Structure:
+    """Assemble a muonated ``Structure`` from an already-built base supercell."""
 
-    base, host_spins = _base_structure_for_muon_row(host_structure, supercell_matrix)
     muon_position = _muon_supercell_fractional_position(
         initial_fractional_position, supercell_matrix
     )
@@ -259,7 +349,7 @@ def _build_muon_structure(
             muon_spin=muon_spin,
         )
 
-    muon_structure = Structure(
+    return Structure(
         label=f"{base.label}_{muon_charge_state_prefix(canonical_charge)}_{label}",
         origin=base.origin,
         lattice_vectors=[list(vector) for vector in base.lattice_vectors],
@@ -277,6 +367,29 @@ def _build_muon_structure(
             ],
             "muon_initial_fractional_position_supercell": [float(value) for value in muon_position],
         },
+    )
+
+
+def _build_muon_structure(
+    host_structure: Structure,
+    *,
+    label: str,
+    site_id: object,
+    initial_fractional_position: tuple[float, float, float],
+    charge_state: str,
+    supercell_matrix: SupercellMatrix | None,
+) -> tuple[Structure, Structure]:
+    """Return ``(base_supercell, muon_structure)`` with ``H:mu`` appended last."""
+
+    base, host_spins = _base_structure_for_muon_row(host_structure, supercell_matrix)
+    muon_structure = _build_muon_structure_from_base(
+        base,
+        host_spins,
+        label=label,
+        site_id=site_id,
+        initial_fractional_position=initial_fractional_position,
+        charge_state=charge_state,
+        supercell_matrix=supercell_matrix,
     )
     return base, muon_structure
 
@@ -430,9 +543,14 @@ def _analyze_muon_symmetry_locus(
     charge_state: str,
     supercell_matrix: SupercellMatrix | None,
     preserve_muon_spin: bool,
+    symmetrize: bool = True,
 ) -> _SymmetryAnalysis:
-    base, muon_structure = _build_muon_structure(
-        host_structure,
+    base, host_spins, crystal_ops, _host_fp = _cached_supercell_symmetry(
+        host_structure, supercell_matrix
+    )
+    muon_structure = _build_muon_structure_from_base(
+        base,
+        host_spins,
         label=label,
         site_id=site_id,
         initial_fractional_position=initial_fractional_position,
@@ -443,7 +561,6 @@ def _analyze_muon_symmetry_locus(
     muon_host_frac = _fold_supercell_fractional_to_host(muon_super_frac, supercell_matrix)
     supercell_lattice = np.asarray(base.lattice_vectors, dtype=float)
 
-    crystal_ops = symmetry_operations(spglib_cell(base), symprec=SYMMETRY_TOLERANCE_ANG)
     if crystal_ops is None:
         return _SymmetryAnalysis(
             symmetrized_structure=muon_structure,
@@ -464,6 +581,7 @@ def _analyze_muon_symmetry_locus(
         max(float(SYMMETRY_TOLERANCE_ANG) * _STABILISER_TOLERANCE_SCALE, 1e-3),
         float(SYMMETRY_TOLERANCE_ANG),
     )
+    has_magnetic_host = has_nonzero_spins(host_spins)
 
     symmetrized = muon_structure
     final_locus: SymmetryLocus | None = None
@@ -477,29 +595,51 @@ def _analyze_muon_symmetry_locus(
             supercell_lattice,
             tolerance_ang=stab_tol,
         )
-        # Keep only operations that possess a fixed-point locus on their own (no glides/screws).
-        point_ops = [
-            op
-            for op in raw_stab_ops
-            if project_to_symmetry_locus(muon_super_frac, [op], supercell_lattice) is not None
-        ]
+        point_ops = raw_stab_ops
         candidate_crystal_locus = project_to_symmetry_locus(
             muon_super_frac, point_ops, supercell_lattice
         )
-        diamagnetic_ops = filter_spin_preserving_operations(
-            muon_structure, point_ops, preserve_muon_spin=False
-        )
-        candidate_diamagnetic_locus = project_to_symmetry_locus(
-            muon_super_frac, diamagnetic_ops, supercell_lattice
-        )
-        effective_ops = filter_spin_preserving_operations(
-            muon_structure, point_ops, preserve_muon_spin=preserve_muon_spin
-        )
-        candidate_effective_locus = project_to_symmetry_locus(
-            muon_super_frac, effective_ops, supercell_lattice
-        )
+        if candidate_crystal_locus is None:
+            point_ops = [
+                op
+                for op in raw_stab_ops
+                if project_to_symmetry_locus(muon_super_frac, [op], supercell_lattice) is not None
+            ]
+            candidate_crystal_locus = project_to_symmetry_locus(
+                muon_super_frac, point_ops, supercell_lattice
+            )
+
+        if has_magnetic_host:
+            diamagnetic_ops = filter_spin_preserving_operations(
+                muon_structure, point_ops, preserve_muon_spin=False
+            )
+            candidate_diamagnetic_locus = project_to_symmetry_locus(
+                muon_super_frac, diamagnetic_ops, supercell_lattice
+            )
+            if preserve_muon_spin:
+                effective_ops = filter_spin_preserving_operations(
+                    muon_structure, diamagnetic_ops, preserve_muon_spin=True
+                )
+                candidate_effective_locus = project_to_symmetry_locus(
+                    muon_super_frac, effective_ops, supercell_lattice
+                )
+            else:
+                effective_ops = diamagnetic_ops
+                candidate_effective_locus = candidate_diamagnetic_locus
+        else:
+            effective_ops = tuple(point_ops)
+            candidate_diamagnetic_locus = candidate_crystal_locus
+            candidate_effective_locus = candidate_crystal_locus
+
         if candidate_effective_locus is None:
             continue
+
+        if not symmetrize or candidate_effective_locus.dimension >= 3:
+            final_locus = candidate_effective_locus
+            crystal_locus = candidate_crystal_locus
+            diamagnetic_locus = candidate_diamagnetic_locus
+            break
+
         try:
             candidate_symmetrized = symmetrize_structure_to_operations(
                 muon_structure,
@@ -509,10 +649,14 @@ def _analyze_muon_symmetry_locus(
         except ValueError:
             continue
         sym_muon_pos = tuple(float(v) for v in candidate_symmetrized.fractional_positions[-1])
-        surviving_ops = filter_spin_preserving_operations(
-            candidate_symmetrized,
-            effective_ops,
-            preserve_muon_spin=preserve_muon_spin,
+        surviving_ops = (
+            filter_spin_preserving_operations(
+                candidate_symmetrized,
+                effective_ops,
+                preserve_muon_spin=preserve_muon_spin,
+            )
+            if has_magnetic_host
+            else effective_ops
         )
         resolved_locus = project_to_symmetry_locus(sym_muon_pos, surviving_ops, supercell_lattice)
         if resolved_locus is None:
@@ -523,21 +667,31 @@ def _analyze_muon_symmetry_locus(
         diamagnetic_locus = candidate_diamagnetic_locus
         break
 
-    sym_muon_super = tuple(float(v) for v in symmetrized.fractional_positions[-1])
-    sym_muon_host = _fold_supercell_fractional_to_host(sym_muon_super, supercell_matrix)
-    updated_props = dict(symmetrized.properties)
-    updated_props["muon_initial_fractional_position_supercell"] = [float(v) for v in sym_muon_super]
-    updated_props["muon_symmetrized_fractional_position_host"] = [float(v) for v in sym_muon_host]
-    symmetrized = Structure(
-        label=symmetrized.label,
-        origin=symmetrized.origin,
-        lattice_vectors=[list(row) for row in symmetrized.lattice_vectors],
-        species=list(symmetrized.species),
-        fractional_positions=[list(pos) for pos in symmetrized.fractional_positions],
-        source_file=symmetrized.source_file,
-        parent_structure_id=symmetrized.parent_structure_id,
-        properties=updated_props,
-    )
+    if symmetrize:
+        sym_muon_super = tuple(float(v) for v in symmetrized.fractional_positions[-1])
+        sym_muon_host = _fold_supercell_fractional_to_host(sym_muon_super, supercell_matrix)
+        updated_props = dict(symmetrized.properties)
+        updated_props["muon_initial_fractional_position_supercell"] = [
+            float(v) for v in sym_muon_super
+        ]
+        updated_props["muon_symmetrized_fractional_position_host"] = [
+            float(v) for v in sym_muon_host
+        ]
+        symmetrized = Structure(
+            label=symmetrized.label,
+            origin=symmetrized.origin,
+            lattice_vectors=[list(row) for row in symmetrized.lattice_vectors],
+            species=list(symmetrized.species),
+            fractional_positions=[list(pos) for pos in symmetrized.fractional_positions],
+            source_file=symmetrized.source_file,
+            parent_structure_id=symmetrized.parent_structure_id,
+            properties=updated_props,
+        )
+    else:
+        sym_muon_super = (
+            final_locus.fractional_position if final_locus is not None else muon_super_frac
+        )
+        sym_muon_host = _fold_supercell_fractional_to_host(sym_muon_super, supercell_matrix)
 
     magnetic_lowered = (
         crystal_locus is not None
@@ -592,25 +746,49 @@ def preview_muon_symmetry_locus(
     spin_polarized: bool | None = None,
     label: str = "site",
 ) -> MuonSymmetryLocusPreview:
-    """Preview the symmetry locus and constraint count for a muon site without raising on 3D."""
+    """Preview the symmetry locus and constraint count for a muon site without raising on 3D.
+
+    Skips expensive full-structure orbit averaging (which runs only during job
+    expansion) and memoizes results by host/site/supercell/spin key so batch
+    dialog previews stay fast and responsive.
+    """
 
     canonical_charge = _charge_state_key(charge_state)
     preserve_muon_spin = canonical_charge == MUONIUM_CHARGE_STATE and spin_polarized is not False
+    normalized_matrix = None if is_identity_supercell(supercell_matrix) else supercell_matrix
+    rounded_pos = (
+        round(float(initial_fractional_position[0]), 8),
+        round(float(initial_fractional_position[1]), 8),
+        round(float(initial_fractional_position[2]), 8),
+    )
+    host_fp = _host_symmetry_fingerprint(host_structure)
+    cache_key = (host_fp, rounded_pos, normalized_matrix, canonical_charge, preserve_muon_spin)
+    cached = _PREVIEW_LOCUS_CACHE.get(cache_key)
+    if cached is not None:
+        _PREVIEW_LOCUS_CACHE.move_to_end(cache_key)
+        if not cached.is_constrainable and cached.reason.startswith("Row '"):
+            return replace(
+                cached,
+                reason=cached.reason.replace("Row 'site'", f"Row '{label}'", 1),
+            )
+        return cached
+
     analysis = _analyze_muon_symmetry_locus(
         host_structure,
-        label=label,
+        label="site",
         site_id="preview",
         initial_fractional_position=initial_fractional_position,
         charge_state=canonical_charge,
-        supercell_matrix=supercell_matrix,
+        supercell_matrix=normalized_matrix,
         preserve_muon_spin=preserve_muon_spin,
+        symmetrize=False,
     )
     if (
         analysis.locus is None
         or analysis.locus.dimension >= 3
         or len(analysis.locus.constraint_normals_cartesian) == 0
     ):
-        return MuonSymmetryLocusPreview(
+        preview = MuonSymmetryLocusPreview(
             dimension=3,
             constraint_count=0,
             locus_summary="General 3D position (0 constraints)",
@@ -618,24 +796,72 @@ def preview_muon_symmetry_locus(
             reason=analysis.failure_reason,
             magnetic_symmetry_lowered=analysis.magnetic_lowered,
         )
+    else:
+        summary, wyckoff_label, site_symbol = _format_symmetry_locus_summary(
+            host_structure,
+            analysis.muon_host_fractional,
+            dimension=analysis.locus.dimension,
+            magnetic_lowered=analysis.magnetic_lowered,
+        )
+        normals = _normals_as_tuples(analysis.locus.constraint_normals_cartesian)
+        preview = MuonSymmetryLocusPreview(
+            dimension=analysis.locus.dimension,
+            constraint_count=len(normals),
+            locus_summary=summary,
+            is_constrainable=True,
+            wyckoff_label=wyckoff_label,
+            site_symmetry_symbol=site_symbol,
+            magnetic_symmetry_lowered=analysis.magnetic_lowered,
+            constraint_normals_cartesian=normals,
+        )
 
-    summary, wyckoff_label, site_symbol = _format_symmetry_locus_summary(
+    _cache_put(_PREVIEW_LOCUS_CACHE, cache_key, preview, maxsize=_PREVIEW_LOCUS_CACHE_MAX)
+    if not preview.is_constrainable and label != "site" and preview.reason.startswith("Row '"):
+        return replace(
+            preview,
+            reason=preview.reason.replace("Row 'site'", f"Row '{label}'", 1),
+        )
+    return preview
+
+
+def spin_polarized_changes_symmetry_locus(
+    host_structure: Structure,
+    row: MuonRelaxationRow,
+) -> bool:
+    """Return whether toggling ``spin_polarized`` alters ``row``'s symmetry constraint subspace."""
+
+    if row.muon_constraint != "symmetry":
+        return False
+    if _charge_state_key(row.charge_state) != MUONIUM_CHARGE_STATE:
+        return False
+    if not has_nonzero_spins(collinear_spins_from_structure(host_structure)):
+        return False
+    pol_preview = preview_muon_symmetry_locus(
         host_structure,
-        analysis.muon_host_fractional,
-        dimension=analysis.locus.dimension,
-        magnetic_lowered=analysis.magnetic_lowered,
+        initial_fractional_position=row.initial_fractional_position,
+        supercell_matrix=row.supercell_matrix,
+        charge_state=row.charge_state,
+        spin_polarized=True,
+        label=row.label,
     )
-    normals = _normals_as_tuples(analysis.locus.constraint_normals_cartesian)
-    return MuonSymmetryLocusPreview(
-        dimension=analysis.locus.dimension,
-        constraint_count=len(normals),
-        locus_summary=summary,
-        is_constrainable=True,
-        wyckoff_label=wyckoff_label,
-        site_symmetry_symbol=site_symbol,
-        magnetic_symmetry_lowered=analysis.magnetic_lowered,
-        constraint_normals_cartesian=normals,
+    unpol_preview = preview_muon_symmetry_locus(
+        host_structure,
+        initial_fractional_position=row.initial_fractional_position,
+        supercell_matrix=row.supercell_matrix,
+        charge_state=row.charge_state,
+        spin_polarized=False,
+        label=row.label,
     )
+    if pol_preview.is_constrainable != unpol_preview.is_constrainable:
+        return True
+    if pol_preview.dimension != unpol_preview.dimension:
+        return True
+    if pol_preview.is_constrainable and not _same_normal_subspace(
+        pol_preview.constraint_normals_cartesian,
+        unpol_preview.constraint_normals_cartesian,
+    ):
+        return True
+    return False
 
 
 def resolve_muon_row_constraint(
@@ -700,37 +926,149 @@ def resolve_muon_row_constraint(
     preserve_muon_spin = canonical_charge == MUONIUM_CHARGE_STATE and not _spin_polarized_disabled(
         row.parameter_values
     )
-    analysis = _analyze_muon_symmetry_locus(
-        host_structure,
-        label=row.label,
-        site_id=row.site_id,
-        initial_fractional_position=row.initial_fractional_position,
-        charge_state=canonical_charge,
-        supercell_matrix=row.supercell_matrix,
-        preserve_muon_spin=preserve_muon_spin,
+    has_locked_anchor = bool(
+        row.workflow_owns_ionic_constraints
+        and row.constraint_normals_cartesian
+        and row.constraint_anchor_fingerprint is not None
     )
-    if (
-        analysis.locus is None
-        or analysis.locus.dimension >= 3
-        or len(analysis.locus.constraint_normals_cartesian) == 0
-    ):
-        raise ValueError(analysis.failure_reason)
-
-    resolved_normals = _normals_as_tuples(analysis.locus.constraint_normals_cartesian)
-    # Preserve stored orthonormal normals verbatim when continuing/re-expanding on
-    # the same symmetry subspace so normal sign/basis conventions never drift.
-    if row.constraint_normals_cartesian and _same_normal_subspace(
-        row.constraint_normals_cartesian, resolved_normals
-    ):
-        normals = tuple(
-            (float(vec[0]), float(vec[1]), float(vec[2]))
-            for vec in row.constraint_normals_cartesian
+    normalized_matrix = (
+        None if is_identity_supercell(row.supercell_matrix) else row.supercell_matrix
+    )
+    rounded_pos = (
+        round(float(row.initial_fractional_position[0]), 8),
+        round(float(row.initial_fractional_position[1]), 8),
+        round(float(row.initial_fractional_position[2]), 8),
+    )
+    stored_normals_key = tuple(
+        (round(float(vec[0]), 8), round(float(vec[1]), 8), round(float(vec[2]), 8))
+        for vec in row.constraint_normals_cartesian
+    )
+    base, host_spins, _crystal_ops, host_fp = _cached_supercell_symmetry(
+        host_structure, normalized_matrix
+    )
+    cache_key = (
+        host_fp,
+        rounded_pos,
+        normalized_matrix,
+        canonical_charge,
+        preserve_muon_spin,
+        stored_normals_key,
+    )
+    cached_sym = _RESOLVED_SYMMETRY_CACHE.get(cache_key)
+    if cached_sym is not None:
+        _RESOLVED_SYMMETRY_CACHE.move_to_end(cache_key)
+        (
+            cached_positions,
+            muon_super,
+            muon_host,
+            normals,
+            summary,
+            fingerprint,
+            dimension,
+        ) = cached_sym
+        muon_template = _build_muon_structure_from_base(
+            base,
+            host_spins,
+            label=row.label,
+            site_id=row.site_id,
+            initial_fractional_position=row.initial_fractional_position,
+            charge_state=canonical_charge,
+            supercell_matrix=normalized_matrix,
+        )
+        updated_props = dict(muon_template.properties)
+        updated_props["muon_initial_fractional_position_supercell"] = [float(v) for v in muon_super]
+        updated_props["muon_symmetrized_fractional_position_host"] = [float(v) for v in muon_host]
+        sym_structure = Structure(
+            label=muon_template.label,
+            origin=muon_template.origin,
+            lattice_vectors=[list(vec) for vec in muon_template.lattice_vectors],
+            species=list(muon_template.species),
+            fractional_positions=[list(pos) for pos in cached_positions],
+            source_file=muon_template.source_file,
+            parent_structure_id=muon_template.parent_structure_id,
+            properties=updated_props,
         )
     else:
-        normals = resolved_normals
+        analysis = _analyze_muon_symmetry_locus(
+            host_structure,
+            label=row.label,
+            site_id=row.site_id,
+            initial_fractional_position=row.initial_fractional_position,
+            charge_state=canonical_charge,
+            supercell_matrix=normalized_matrix,
+            preserve_muon_spin=preserve_muon_spin,
+            symmetrize=True,
+        )
+        if (
+            analysis.locus is None
+            or analysis.locus.dimension >= 3
+            or len(analysis.locus.constraint_normals_cartesian) == 0
+        ):
+            if has_locked_anchor:
+                raise ValueError(
+                    f"Row '{row.label}': cannot alter parameters in a way that breaks the locked "
+                    "symmetry constraint subspace; configure a fresh run instead."
+                )
+            raise ValueError(analysis.failure_reason)
+
+        resolved_normals = _normals_as_tuples(analysis.locus.constraint_normals_cartesian)
+        # Preserve stored orthonormal normals verbatim when continuing/re-expanding on
+        # the same symmetry subspace so normal sign/basis conventions never drift.
+        if row.constraint_normals_cartesian:
+            if _same_normal_subspace(row.constraint_normals_cartesian, resolved_normals):
+                normals = tuple(
+                    (float(vec[0]), float(vec[1]), float(vec[2]))
+                    for vec in row.constraint_normals_cartesian
+                )
+            elif has_locked_anchor:
+                raise ValueError(
+                    f"Row '{row.label}': cannot alter parameters in a way that changes the locked "
+                    "symmetry constraint subspace; configure a fresh run instead."
+                )
+            else:
+                normals = resolved_normals
+        else:
+            normals = resolved_normals
+
+        sym_structure = analysis.symmetrized_structure
+        muon_super = analysis.muon_supercell_fractional
+        muon_host = analysis.muon_host_fractional
+        dimension = analysis.locus.dimension
+        summary, _wyckoff_label, _site_symbol = _format_symmetry_locus_summary(
+            host_structure,
+            muon_host,
+            dimension=dimension,
+            magnetic_lowered=analysis.magnetic_lowered,
+        )
+        fingerprint = _constraint_anchor_fingerprint(
+            sym_structure, mode="symmetry", normals=normals
+        )
+        _cache_put(
+            _RESOLVED_SYMMETRY_CACHE,
+            cache_key,
+            (
+                [list(pos) for pos in sym_structure.fractional_positions],
+                muon_super,
+                muon_host,
+                normals,
+                summary,
+                fingerprint,
+                dimension,
+            ),
+            maxsize=_RESOLVED_SYMMETRY_CACHE_MAX,
+        )
+
+    if has_locked_anchor and (
+        not _same_normal_subspace(row.constraint_normals_cartesian, normals)
+        or fingerprint != row.constraint_anchor_fingerprint
+    ):
+        raise ValueError(
+            f"Row '{row.label}': cannot alter parameters in a way that changes the locked "
+            "symmetry constraint subspace or symmetrised seed geometry; configure a fresh run instead."
+        )
 
     try:
-        structure_spec = structure_to_spec(analysis.symmetrized_structure)
+        structure_spec = structure_to_spec(sym_structure)
     except StructureBridgeError as exc:
         raise ValueError(f"Could not convert row '{row.label}' structure: {exc}") from exc
     ionic_constraints = constrained_muon_relaxation_constraints_block(
@@ -739,25 +1077,16 @@ def resolve_muon_row_constraint(
         normals,
         anchor_host_centroid=True,
     )
-    summary, _wyckoff_label, _site_symbol = _format_symmetry_locus_summary(
-        host_structure,
-        analysis.muon_host_fractional,
-        dimension=analysis.locus.dimension,
-        magnetic_lowered=analysis.magnetic_lowered,
-    )
-    fingerprint = _constraint_anchor_fingerprint(
-        analysis.symmetrized_structure, mode="symmetry", normals=normals
-    )
     return ResolvedMuonConstraint(
         mode="symmetry",
-        structure=analysis.symmetrized_structure,
-        muon_supercell_fractional=analysis.muon_supercell_fractional,
-        muon_host_fractional=analysis.muon_host_fractional,
+        structure=sym_structure,
+        muon_supercell_fractional=muon_super,
+        muon_host_fractional=muon_host,
         constraint_normals_cartesian=normals,
         locus_summary=summary,
         anchor_fingerprint=fingerprint,
         workflow_owns_ionic_constraints=True,
-        locus_dimension=analysis.locus.dimension,
+        locus_dimension=dimension,
         ionic_constraints=ionic_constraints,
         fix_com=False,
     )

@@ -43,7 +43,7 @@ from mufinder.app.relaxation_adapter import (
     muon_charge_for_state,
     muon_charge_state_label,
     preview_muon_symmetry_locus,
-    resolve_muon_row_constraint,
+    spin_polarized_changes_symmetry_locus,
 )
 from mufinder.app.relaxation_types import (
     MUON_CONSTRAINT_LABELS,
@@ -90,6 +90,7 @@ _ANALYSIS_WORKSPACE_DISABLED_TOOLTIP = (
 CONSTRAINT_INDICATOR_ROLE = Qt.ItemDataRole.UserRole + 2
 
 _FIXED_SUMMARY_TEXT = "Fixed muon position (3 constraints; host centroid anchored)"
+_UNSET_SUPERCELL: Any = object()
 
 
 def _constraint_dimension_tag(summary: str, normals: Sequence[Sequence[float]]) -> str:
@@ -481,8 +482,13 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 return validated
         return IDENTITY_SUPERCELL
 
-    def _invalidate_row_constraint_resolution(self, row_id: int) -> None:
-        """Clear stale resolved normals/fingerprint after a draft row's supercell changes."""
+    def _invalidate_row_constraint_resolution(
+        self,
+        row_id: int,
+        *,
+        supercell_matrix: Any = _UNSET_SUPERCELL,
+    ) -> None:
+        """Clear stale resolved normals/fingerprint and recompute preview for the active supercell."""
 
         self._row_constraint_normals.pop(row_id, None)
         self._row_constraint_fingerprints.pop(row_id, None)
@@ -496,18 +502,28 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._row_constraint_summaries[row_id] = _FIXED_SUMMARY_TEXT
             self._row_owns_ionic_constraints[row_id] = True
             return
-        self._row_owns_ionic_constraints[row_id] = False
+        effective_matrix = (
+            self._supercells.matrices.get(row_id)
+            if supercell_matrix is _UNSET_SUPERCELL
+            else supercell_matrix
+        )
         if self._host_structure is not None and row_id in self._row_positions:
             preview = preview_muon_symmetry_locus(
                 self._host_structure,
                 initial_fractional_position=self._row_positions[row_id],
-                supercell_matrix=self._supercells.matrices.get(row_id),
+                supercell_matrix=effective_matrix,
                 charge_state=self._row_charge_states.get(row_id, POSITIVE_MUON_CHARGE_STATE),
                 spin_polarized=self._effective_spin_polarized_for_row(row_id),
             )
             self._row_constraint_summaries[row_id] = preview.locus_summary
+            if preview.is_constrainable:
+                self._row_constraint_normals[row_id] = preview.constraint_normals_cartesian
+                self._row_owns_ionic_constraints[row_id] = True
+            else:
+                self._row_owns_ionic_constraints[row_id] = False
         else:
             self._row_constraint_summaries.pop(row_id, None)
+            self._row_owns_ionic_constraints[row_id] = False
 
     def _effective_spin_polarized_for_row(self, row_id: int) -> bool | None:
         params = self._row_parameter_values.get(row_id, {})
@@ -515,6 +531,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         return raw if isinstance(raw, bool) else None
 
     def _sync_edited_row_supercells(self) -> None:
+        changed_ids: list[int] = []
         for row_id, matrix in self._supercells.matrices.items():
             if (
                 row_id in self._last_seen_row_matrices
@@ -523,8 +540,11 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 owner_key = self._host_key_for_row(row_id)
                 if owner_key is not None:
                     self._record_last_supercell_matrix(matrix, host_key=owner_key)
-                self._invalidate_row_constraint_resolution(row_id)
+                self._invalidate_row_constraint_resolution(row_id, supercell_matrix=matrix)
+                changed_ids.append(row_id)
         self._last_seen_row_matrices = dict(self._supercells.matrices)
+        if changed_ids:
+            self._refresh_all_rows()
 
     def set_row_supercell(
         self,
@@ -539,7 +559,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._record_last_supercell_matrix(matrix, host_key=owner_key)
         self._last_seen_row_matrices[int(row_id)] = matrix
         if previous != matrix:
-            self._invalidate_row_constraint_resolution(int(row_id))
+            self._invalidate_row_constraint_resolution(int(row_id), supercell_matrix=matrix)
         super().set_row_supercell(row_id, matrix, message=message)
 
     def _emit_state(self) -> None:
@@ -564,6 +584,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         ) or self.default_supercell_matrix()
         row_matrix = None if is_identity_supercell(inherited) else inherited
         added_any = False
+        last_staged_matrix: SupercellMatrix | None = None
         for row_data in rows:
             raw_site_id = row_data.get("id")
             try:
@@ -575,16 +596,19 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             )
             if not isinstance(fractional, (list, tuple)) or len(fractional) != 3:
                 continue
-            per_row_raw_matrix = row_data.get("supercell_matrix")
-            per_row_matrix = (
-                _validated_supercell_matrix(per_row_raw_matrix)
-                if per_row_raw_matrix is not None
-                else None
-            )
-            effective_row_matrix = (
-                (None if is_identity_supercell(per_row_matrix) else per_row_matrix)
-                if "supercell_matrix" in row_data and per_row_raw_matrix is not None
-                else row_matrix
+            if "supercell_matrix" in row_data:
+                per_row_raw_matrix = row_data.get("supercell_matrix")
+                if per_row_raw_matrix is None:
+                    effective_row_matrix = None
+                else:
+                    per_row_matrix = _validated_supercell_matrix(per_row_raw_matrix)
+                    effective_row_matrix = (
+                        None if is_identity_supercell(per_row_matrix) else per_row_matrix
+                    )
+            else:
+                effective_row_matrix = row_matrix
+            last_staged_matrix = (
+                IDENTITY_SUPERCELL if effective_row_matrix is None else effective_row_matrix
             )
             row_constraint = coerce_muon_constraint(row_data.get("muon_constraint"))
             row_normals = coerce_constraint_normals(row_data.get("constraint_normals_cartesian"))
@@ -631,7 +655,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 self._insert_row(row_id, self._unique_label(base_label, table=table), table=table)
                 added_any = True
         if added_any:
-            self._record_last_supercell_matrix(inherited)
+            self._record_last_supercell_matrix(
+                last_staged_matrix if last_staged_matrix is not None else inherited
+            )
         self._emit_state()
 
     def focus_charge_state_row(self, charge_state: str, key: str) -> None:
@@ -838,14 +864,41 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
             locked["fix_com"] = "FALSE (managed by Muon constraint)"
             locked["ionic_constraints"] = "Managed by Muon constraint"
-            enriched["locked_values"] = locked
             raw_params = enriched.get("parameter_values")
-            if isinstance(raw_params, Mapping):
-                enriched["parameter_values"] = {
+            cleaned_params = (
+                {
                     name: value
                     for name, value in raw_params.items()
                     if str(name) not in ("fix_com", "ionic_constraints")
                 }
+                if isinstance(raw_params, Mapping)
+                else {}
+            )
+            if (
+                mode == "symmetry"
+                and self._host_structure is not None
+                and row_id in self._row_positions
+            ):
+                probe_row = MuonRelaxationRow(
+                    site_id=self._row_site_ids[row_id],
+                    label=self._label_at_row(row, table=table),
+                    initial_fractional_position=self._row_positions[row_id],
+                    charge_state=self._row_charge_states.get(row_id, POSITIVE_MUON_CHARGE_STATE),
+                    supercell_matrix=(
+                        runtime.ran_supercell_matrix
+                        if runtime is not None and runtime.ran_supercell_matrix is not None
+                        else self._supercells.matrices.get(row_id)
+                    ),
+                    parameter_values=dict(cleaned_params),
+                    muon_constraint="symmetry",
+                )
+                if spin_polarized_changes_symmetry_locus(self._host_structure, probe_row):
+                    spin_val = cleaned_params.get("spin_polarized")
+                    spin_label = "FALSE" if spin_val is False else "TRUE"
+                    locked["spin_polarized"] = f"{spin_label} (locked by Muon constraint)"
+            enriched["locked_values"] = locked
+            if isinstance(raw_params, Mapping):
+                enriched["parameter_values"] = cleaned_params
         return enriched
 
     def _has_parameter_dialog_extras(self, row_ids: tuple[int, ...]) -> bool:
@@ -1041,42 +1094,6 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             if handle == "free":
                 self._store_row_constraint_fields(row_id, mode="free")
                 continue
-            if self._host_structure is not None and row_id in self._row_positions:
-                location = self._row_location_for_id(row_id)
-                label = (
-                    self._label_at_row(location[1], table=location[0])
-                    if location is not None
-                    else "site"
-                )
-                probe_row = MuonRelaxationRow(
-                    site_id=self._row_site_ids[row_id],
-                    label=label,
-                    initial_fractional_position=self._row_positions[row_id],
-                    charge_state=self._row_charge_states.get(row_id, POSITIVE_MUON_CHARGE_STATE),
-                    supercell_matrix=self._supercells.matrices.get(row_id),
-                    parameter_values=dict(self._row_parameter_values.get(row_id, {})),
-                    added_advanced=tuple(sorted(self._row_added_advanced.get(row_id, set()))),
-                    muon_constraint=handle,
-                )
-                try:
-                    resolved = resolve_muon_row_constraint(self._host_structure, probe_row)
-                except ValueError:
-                    self._store_row_constraint_fields(
-                        row_id,
-                        mode=handle,
-                        summary="General 3D position (0 constraints)",
-                        owns=False,
-                    )
-                else:
-                    self._store_row_constraint_fields(
-                        row_id,
-                        mode=resolved.mode,
-                        normals=resolved.constraint_normals_cartesian,
-                        summary=resolved.locus_summary,
-                        fingerprint=resolved.anchor_fingerprint,
-                        owns=resolved.workflow_owns_ionic_constraints,
-                    )
-                continue
             if handle == "fixed":
                 self._store_row_constraint_fields(
                     row_id,
@@ -1085,8 +1102,41 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     summary=_FIXED_SUMMARY_TEXT,
                     owns=True,
                 )
-            else:
-                self._store_row_constraint_fields(row_id, mode="symmetry")
+                continue
+            # Use the fast cached locus preview on the UI thread (full structure
+            # orbit-averaging and anchor fingerprinting run during configure/expand).
+            if self._host_structure is not None and row_id in self._row_positions:
+                location = self._row_location_for_id(row_id)
+                label = (
+                    self._label_at_row(location[1], table=location[0])
+                    if location is not None
+                    else "site"
+                )
+                preview = preview_muon_symmetry_locus(
+                    self._host_structure,
+                    initial_fractional_position=self._row_positions[row_id],
+                    supercell_matrix=self._supercells.matrices.get(row_id),
+                    charge_state=self._row_charge_states.get(row_id, POSITIVE_MUON_CHARGE_STATE),
+                    spin_polarized=self._effective_spin_polarized_for_row(row_id),
+                    label=label,
+                )
+                if preview.is_constrainable:
+                    self._store_row_constraint_fields(
+                        row_id,
+                        mode="symmetry",
+                        normals=preview.constraint_normals_cartesian,
+                        summary=preview.locus_summary,
+                        owns=True,
+                    )
+                else:
+                    self._store_row_constraint_fields(
+                        row_id,
+                        mode="symmetry",
+                        summary=preview.locus_summary,
+                        owns=False,
+                    )
+                continue
+            self._store_row_constraint_fields(row_id, mode="symmetry")
 
     def _configurable_row_ids(self, row_ids: tuple[int, ...]) -> tuple[int, ...]:
         editable = tuple(row_id for row_id in row_ids if row_id not in self._row_imported)

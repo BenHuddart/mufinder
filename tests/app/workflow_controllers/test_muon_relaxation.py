@@ -3344,7 +3344,9 @@ def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows
         assert key_3d == "positivemuon:ts_3d"
         assert len(shown_calls) == 1  # show_page=False respected
 
-        # Explicit override on a 2D site to "fixed" is respected.
+        # Explicit override on a 2D site to "fixed" with explicit unit cell stays unit cell.
+        from mufinder.app.adapter_common import IDENTITY_SUPERCELL
+
         ts_override_record = create_transition_state_site(
             document,
             (0.5, 0.5, 0.5),
@@ -3354,6 +3356,7 @@ def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows
         ts_override_site = document.sites[ts_override_record.representative_site_id]
         key_override = controller.stage_transition_state(
             ts_override_site,
+            supercell_matrix=IDENTITY_SUPERCELL,
             muon_constraint="fixed",
             show_page=False,
         )
@@ -3373,12 +3376,337 @@ def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows
         assert mirror_row.parameter_values["kpoint_mp_grid"] == (2, 2, 2)
         assert mirror_row.parameter_values["geom_force_tol"] == ValueWithUnit(0.02, "eV/ang")
 
+        # Unspecified supercell inherits default_supercell_matrix() (2x2x2) consistently across
+        # k-point rescaling, constraint preview, and the staged row.
         general_row = by_key["positivemuon:ts_3d"]
+        assert general_row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
         assert general_row.muon_constraint == "fixed"
         assert general_row.workflow_owns_ionic_constraints is True
-        assert general_row.parameter_values["kpoint_mp_grid"] == (4, 4, 4)
+        assert general_row.parameter_values["kpoint_mp_grid"] == (2, 2, 2)
 
+        # Explicit identity supercell stays unit cell with unscaled (4, 4, 4) k-points.
         override_row = by_key["positivemuon:ts_override"]
+        assert override_row.supercell_matrix is None
         assert override_row.muon_constraint == "fixed"
+        assert override_row.parameter_values["kpoint_mp_grid"] == (4, 4, 4)
     finally:
         widget.close()
+
+
+def test_muon_controller_continue_locks_spin_polarized_when_symmetry_locus_depends_on_it(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+    from mufinder.domain.models import MuonSite, Structure
+
+    service = ProjectService()
+    document = service.create_project(tmp_path, "afm_continue")
+    host = Structure(
+        label="afm_fe",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 8.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
+        properties={"atomic_spins": [2.0, -2.0]},
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+
+    site = MuonSite(
+        label="AFM Line",
+        status="staged",
+        initial_fractional_position=[0.5, 0.29, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[site.id] = site
+
+    draft_row = MuonRelaxationRow(
+        site_id=site.id,
+        label="AFM Line",
+        initial_fractional_position=(0.5, 0.29, 0.25),
+        charge_state="muonium",
+        parameter_values={"spin_polarized": False},
+        muon_constraint="symmetry",
+    )
+    view = _FakeMuonRelaxationView(
+        form_state={
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": "AFM Line",
+                    "fractional_position": [0.5, 0.29, 0.25],
+                    "charge_state": "muonium",
+                    "supercell_matrix": None,
+                    "parameter_values": {"spin_polarized": False},
+                    "added_advanced": [],
+                    "imported": False,
+                    "import_batch_id": None,
+                    "muon_constraint": "symmetry",
+                }
+            ]
+        }
+    )
+    view.continue_relaxation_dialog_seed = lambda key: {  # type: ignore[attr-defined]
+        "specs": [],
+        "workflow_stage": "muon_relaxation",
+        "parameter_values": {"geom_max_iter": 200, "spin_polarized": False},
+        "added_advanced": (),
+        "locked_values": {"task": "GEOMETRYOPTIMIZATION", "charge": "+0 (muonium)"},
+        "species_options": (),
+    }
+
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        view,
+    )
+    controller.configure(MuonRelaxationConfig(rows=(draft_row,)))
+
+    definition = controller.active_definition()
+    assert definition is not None
+    stored_row = deserialize_muon_relaxation_config(definition.parameters["configuration"]).rows[0]
+    assert len(stored_row.constraint_normals_cartesian) == 2
+
+    # Continue seed locks spin_polarized=FALSE and keeps False in parameter_values.
+    seed = controller.continue_relaxation_dialog_seed("muonium:AFM Line")
+    assert seed is not None
+    assert seed["locked_values"]["spin_polarized"] == "FALSE (locked by Muon constraint)"
+    assert seed["parameter_values"]["spin_polarized"] is False
+
+    # Flipping spin_polarized to True is rejected by both render_row_inputs and update_row_parameters.
+    assert (
+        controller.render_row_inputs(
+            "muonium:AFM Line", {"spin_polarized": True, "geom_max_iter": 400}, ()
+        )
+        is None
+    )
+    assert (
+        controller.update_row_parameters(
+            "muonium:AFM Line", {"spin_polarized": True, "geom_max_iter": 400}, ()
+        )
+        is False
+    )
+    # Active definition remains unchanged after refusal.
+    unchanged = deserialize_muon_relaxation_config(definition.parameters["configuration"]).rows[0]
+    assert unchanged.parameter_values.get("spin_polarized") is False
+    assert unchanged.constraint_normals_cartesian == stored_row.constraint_normals_cartesian
+
+    # Benign edit keeping spin_polarized=False succeeds with exact stored normals.
+    assert (
+        controller.update_row_parameters(
+            "muonium:AFM Line", {"spin_polarized": False, "geom_max_iter": 400}, ()
+        )
+        is True
+    )
+    rendered = controller.render_row_inputs(
+        "muonium:AFM Line", {"spin_polarized": False, "geom_max_iter": 400}, ()
+    )
+    assert rendered is not None
+    assert "SPIN_POLARIZED : FALSE" in rendered.param
+    assert "GEOM_MAX_ITER : 400" in rendered.param
+
+
+def test_muon_controller_build_result_measures_supercell_excursion_and_feeds_drift_corrected_analysis(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+    from mufinder.domain.models import CalculationDefinition, MuonSite, Result
+    from mufinder.services.source_candidates import completed_muon_relaxation_sources
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+
+    # 1. Supercell hop by 1 full host lattice vector (0.25 -> 0.75 in 2x1x1 supercell):
+    # folds to identical host frac (0.5, 0.25, 0.25) yet moved 4.0 Å in the supercell!
+    hop_site = MuonSite(
+        label="Hop",
+        status="staged",
+        initial_fractional_position=[0.5, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    # 2. Pre-submission symmetry snap: row.initial=(0.501, 0.25, 0.25) snapped to 0.25 in
+    # submitted <seed>.cell, then rigidly drifted with zero physical motion -> excursion == 0.0 Å!
+    snapped_site = MuonSite(
+        label="Snapped",
+        status="staged",
+        initial_fractional_position=[0.501, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[hop_site.id] = hop_site
+    document.sites[snapped_site.id] = snapped_site
+
+    hop_row = MuonRelaxationRow(
+        site_id=hop_site.id,
+        label="Hop",
+        initial_fractional_position=(0.5, 0.25, 0.25),
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+    )
+    snapped_row = MuonRelaxationRow(
+        site_id=snapped_site.id,
+        label="Snapped",
+        initial_fractional_position=(0.501, 0.25, 0.25),
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0),),
+        workflow_owns_ionic_constraints=True,
+    )
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muon_relaxation",
+        parameters={},
+        input_structure_ids=[host.id],
+        input_site_ids=[hop_site.id, snapped_site.id],
+    )
+    document.calculations[definition.id] = definition
+    hop_job = _muon_job(service, document, "Hop", "castep_positivemuon_relaxation")
+    snapped_job = _muon_job(service, document, "Snapped", "castep_positivemuon_relaxation")
+    hop_run = CalculationRun(job_id=hop_job.id)
+    snapped_run = CalculationRun(job_id=snapped_job.id)
+    document.runs[hop_run.id] = hop_run
+    document.runs[snapped_run.id] = snapped_run
+    _bind_rows(definition, [(hop_row, hop_job), (snapped_row, snapped_job)])
+
+    out_dir = tmp_path / "excursion_jobs"
+    out_dir.mkdir()
+    # Hop: started at supercell x=0.25, ended at x=0.75 + rigid drift 0.05 = 0.80.
+    (out_dir / "Hop.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.00 0.0 0.0
+Si 0.50 0.0 0.0
+H:mu 0.25 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+    (out_dir / "Hop-out.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.05 0.0 0.0
+Si 0.55 0.0 0.0
+H:mu 0.80 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+    # Snapped: submitted seed snapped to 0.25, relaxed with rigid drift +0.125 (0.5 Å).
+    (out_dir / "Snapped.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.00 0.0 0.0
+Si 0.50 0.0 0.0
+H:mu 0.25 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+    (out_dir / "Snapped-out.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.125 0.0 0.0
+Si 0.625 0.0 0.0
+H:mu 0.375 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            job_output_directory=lambda _job: out_dir,
+        ),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+    parsed = CastepResult(completed=True, total_energy=-15.0, warnings=())
+
+    hop_res = controller.build_result(
+        hop_job, parsed, hop_run, collect_job_artifacts(out_dir, "Hop", want_out_cell=True)
+    )
+    snapped_res = controller.build_result(
+        snapped_job,
+        parsed,
+        snapped_run,
+        collect_job_artifacts(out_dir, "Snapped", want_out_cell=True),
+    )
+
+    assert hop_res.payload["muon_excursion_ang"] == pytest.approx(4.0, abs=1e-5)
+    assert snapped_res.payload["muon_excursion_ang"] == pytest.approx(0.0, abs=1e-6)
+    # Raw folded host positions differ because of different rigid drifts (+0.10 vs +0.25 host frac),
+    # while drift-corrected host-frame positions match identically at (0.5, 0.25, 0.25)!
+    assert hop_res.payload["muon_final_fractional_position_host"] == pytest.approx(
+        [0.6, 0.25, 0.25], abs=1e-6
+    )
+    assert snapped_res.payload["muon_final_fractional_position_host"] == pytest.approx(
+        [0.75, 0.25, 0.25], abs=1e-6
+    )
+
+    # Downstream Relaxation Analysis prefers drift-corrected muon_final_fractional_position_host_frame.
+    for job, run, res in ((hop_job, hop_run, hop_res), (snapped_job, snapped_run, snapped_res)):
+        stored = Result(
+            calculation_run_id=run.id,
+            result_type="muon_relaxation",
+            data=res.payload,
+            derived_structure_ids=list(res.derived_structure_ids),
+        )
+        document.results[stored.id] = stored
+        run.result_id = stored.id
+        set_job_state(job, JobStatus.COMPLETED)
+
+    sources = completed_muon_relaxation_sources(
+        document,
+        [
+            ("Hop", "positive_muon", hop_site.id, hop_job),
+            ("Snapped", "positive_muon", snapped_site.id, snapped_job),
+        ],
+        run_for_job=lambda jid: hop_run if jid == hop_job.id else snapped_run,
+        total_energy_for_job=lambda _jid: -15.0,
+    )
+    assert len(sources) == 2
+    assert sources[0].folded_fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-6)
+    assert sources[1].folded_fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-6)
+
+    # Legacy result without host_frame falls back to muon_final_fractional_position_host.
+    legacy_result = document.results[hop_run.result_id]
+    legacy_result.data.pop("muon_final_fractional_position_host_frame")
+    legacy_sources = completed_muon_relaxation_sources(
+        document,
+        [("Hop", "positive_muon", hop_site.id, hop_job)],
+        run_for_job=lambda _jid: hop_run,
+        total_energy_for_job=lambda _jid: -15.0,
+    )
+    assert legacy_sources[0].folded_fractional_position == pytest.approx(
+        (0.6, 0.25, 0.25), abs=1e-6
+    )

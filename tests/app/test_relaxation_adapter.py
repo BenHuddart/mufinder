@@ -1144,3 +1144,195 @@ def test_resolve_muon_row_constraint_preserves_stored_normals_on_same_subspace()
 
     resolved = resolve_muon_row_constraint(host, row)
     assert resolved.constraint_normals_cartesian == stored
+
+
+def test_unrecognized_species_host_falls_back_cleanly_without_type_error() -> None:
+    from mufinder.app.relaxation_adapter import (
+        preview_muon_symmetry_locus,
+        resolve_muon_row_constraint,
+    )
+
+    host = Structure(
+        label="unknown_species",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Xx"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    preview = preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        supercell_matrix=None,
+        charge_state="positive_muon",
+        label="unknown_site",
+    )
+    assert preview.is_constrainable is False
+    assert preview.dimension == 3
+    assert "Fix muon position" in preview.reason
+
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="unknown_site",
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        muon_constraint="symmetry",
+    )
+    with pytest.raises(ValueError, match="Fix muon position"):
+        resolve_muon_row_constraint(host, row)
+
+
+def test_spin_polarized_changes_symmetry_locus_and_locked_anchor_refuses_subspace_change() -> None:
+    from mufinder.app.relaxation_adapter import (
+        resolve_muon_row_constraint,
+        spin_polarized_changes_symmetry_locus,
+    )
+
+    afm_host = _layered_afm_host(spin_source="atomic_spins")
+    # (0.5, 0.29, 0.25) has x=0.5 (spin-preserving) AND z=0.25 (spin-flipping):
+    # spin_polarized=False -> 1D line (2 constraints); spin_polarized=True -> 2D plane (1 constraint).
+    line_pos = (0.5, 0.29, 0.25)
+    mu_line_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_line",
+        initial_fractional_position=line_pos,
+        charge_state="muonium",
+        parameter_values={"spin_polarized": False},
+        muon_constraint="symmetry",
+    )
+    assert spin_polarized_changes_symmetry_locus(afm_host, mu_line_row) is True
+
+    # Diamagnetic mu+ and non-magnetic hosts are unaffected by spin_polarized.
+    pos_line_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_pos",
+        initial_fractional_position=line_pos,
+        charge_state="positive_muon",
+        muon_constraint="symmetry",
+    )
+    assert spin_polarized_changes_symmetry_locus(afm_host, pos_line_row) is False
+    assert spin_polarized_changes_symmetry_locus(_simple_cubic_host(), mu_line_row) is False
+
+    # Resolve with spin_polarized=False and lock the 1D anchor.
+    resolved_unpol = resolve_muon_row_constraint(afm_host, mu_line_row)
+    assert len(resolved_unpol.constraint_normals_cartesian) == 2
+    assert resolved_unpol.anchor_fingerprint is not None
+    locked_row = MuonRelaxationRow(
+        site_id=mu_line_row.site_id,
+        label=mu_line_row.label,
+        initial_fractional_position=line_pos,
+        charge_state="muonium",
+        parameter_values={"spin_polarized": False, "geom_max_iter": 200},
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=resolved_unpol.constraint_normals_cartesian,
+        constraint_locus_summary=resolved_unpol.locus_summary,
+        constraint_anchor_fingerprint=resolved_unpol.anchor_fingerprint,
+        workflow_owns_ionic_constraints=True,
+    )
+    # Benign edit keeping spin_polarized=False succeeds with identical normals & anchor.
+    resolved_same = resolve_muon_row_constraint(afm_host, locked_row)
+    assert resolved_same.constraint_normals_cartesian == resolved_unpol.constraint_normals_cartesian
+    assert resolved_same.anchor_fingerprint == resolved_unpol.anchor_fingerprint
+
+    # Flipping spin_polarized=True on a locked anchor refuses to silently drop a normal.
+    flipped_row = MuonRelaxationRow(
+        site_id=locked_row.site_id,
+        label=locked_row.label,
+        initial_fractional_position=line_pos,
+        charge_state="muonium",
+        parameter_values={"spin_polarized": True, "geom_max_iter": 200},
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=resolved_unpol.constraint_normals_cartesian,
+        constraint_locus_summary=resolved_unpol.locus_summary,
+        constraint_anchor_fingerprint=resolved_unpol.anchor_fingerprint,
+        workflow_owns_ionic_constraints=True,
+    )
+    with pytest.raises(ValueError, match="locked symmetry constraint subspace"):
+        resolve_muon_row_constraint(afm_host, flipped_row)
+
+    # Same refusal when flipping from 2D (spin_polarized=True) to 1D (spin_polarized=False).
+    resolved_pol = resolve_muon_row_constraint(
+        afm_host,
+        MuonRelaxationRow(
+            site_id=uuid4(),
+            label="afm_plane",
+            initial_fractional_position=line_pos,
+            charge_state="muonium",
+            muon_constraint="symmetry",
+        ),
+    )
+    assert len(resolved_pol.constraint_normals_cartesian) == 1
+    locked_pol_flipped = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_plane",
+        initial_fractional_position=line_pos,
+        charge_state="muonium",
+        parameter_values={"spin_polarized": False},
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=resolved_pol.constraint_normals_cartesian,
+        constraint_locus_summary=resolved_pol.locus_summary,
+        constraint_anchor_fingerprint=resolved_pol.anchor_fingerprint,
+        workflow_owns_ionic_constraints=True,
+    )
+    with pytest.raises(ValueError, match="locked symmetry constraint subspace"):
+        resolve_muon_row_constraint(afm_host, locked_pol_flipped)
+
+
+def test_preview_muon_symmetry_locus_skips_orbit_averaging_and_hits_cache(monkeypatch) -> None:
+    import mufinder.app.relaxation_adapter as adapter_mod
+
+    host = _simple_cubic_host()
+    adapter_mod._PREVIEW_LOCUS_CACHE.clear()
+
+    def _forbid_symmetrize(*_args, **_kwargs):
+        raise AssertionError(
+            "preview_muon_symmetry_locus must not call symmetrize_structure_to_operations"
+        )
+
+    monkeypatch.setattr(adapter_mod, "symmetrize_structure_to_operations", _forbid_symmetrize)
+
+    calls = 0
+    real_analyze = adapter_mod._analyze_muon_symmetry_locus
+
+    def _counting_analyze(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_analyze(*args, **kwargs)
+
+    monkeypatch.setattr(adapter_mod, "_analyze_muon_symmetry_locus", _counting_analyze)
+
+    first = adapter_mod.preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        supercell_matrix=None,
+        charge_state="positive_muon",
+        label="Octa A",
+    )
+    second = adapter_mod.preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        supercell_matrix=None,
+        charge_state="positive_muon",
+        label="Octa B",
+    )
+    assert first.is_constrainable is True
+    assert first.dimension == 0
+    assert first.constraint_count == 3
+    assert second == first
+    assert calls == 1
+
+    # Cached 3D failure reasons still substitute each caller's row label.
+    miss_a = adapter_mod.preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        supercell_matrix=None,
+        label="Site A",
+    )
+    miss_b = adapter_mod.preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        supercell_matrix=None,
+        label="Site B",
+    )
+    assert miss_a.is_constrainable is False
+    assert "Row 'Site A'" in miss_a.reason
+    assert "Row 'Site B'" in miss_b.reason
+    assert calls == 2

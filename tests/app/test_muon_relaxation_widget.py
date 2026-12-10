@@ -2982,3 +2982,157 @@ def test_muon_relaxation_tooltips_show_pre_constraint_force_na_and_excursion(qap
         assert draft_row_id not in widget._row_constraint_fingerprints
     finally:
         widget.close()
+
+
+def test_set_row_supercell_refreshes_symmetry_locus_from_new_matrix(qapp) -> None:
+    from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {
+                "id": str(uuid4()),
+                "label": "Mirror",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "constraint_normals_cartesian": [[1.0, 0.0, 0.0]],
+                "constraint_locus_summary": "2D plane (6f · m, 1 constraint)",
+                "constraint_anchor_fingerprint": "deadbeef01234567",
+                "workflow_owns_ionic_constraints": True,
+            }
+        ]
+    )
+    try:
+        row_id = widget._row_id_at(0)
+        assert row_id is not None
+        assert (
+            widget._table.item(0, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        )
+
+        # Sheared supercell ((2,1,0),(1,2,0),(0,0,1)) breaks the x=0.5 mirror plane.
+        sheared = ((2, 1, 0), (1, 2, 0), (0, 0, 1))
+        widget.set_row_supercell(row_id, sheared)
+        assert row_id not in widget._row_constraint_fingerprints
+        assert "General 3D position" in widget._row_constraint_summaries[row_id]
+        assert widget._row_constraint_normals.get(row_id, ()) == ()
+        assert widget._row_owns_ionic_constraints.get(row_id, False) is False
+
+        # Switching back to unit cell immediately recomputes the 2D mirror plane from None.
+        widget.set_row_supercell(row_id, None)
+        assert "2D plane" in widget._row_constraint_summaries[row_id]
+        assert len(widget._row_constraint_normals[row_id]) == 1
+        assert widget._row_owns_ionic_constraints[row_id] is True
+        assert (
+            widget._table.item(0, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        )
+    finally:
+        widget.close()
+
+
+def test_add_staged_sites_respects_explicit_unit_cell_over_last_supercell(qapp) -> None:
+    from mufinder.app.adapter_common import IDENTITY_SUPERCELL
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    two_by_two = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    try:
+        # First row sets last_supercell_matrix to 2x2x2.
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Super Site",
+                    "fractional_position": [0.5, 0.5, 0.5],
+                    "supercell_matrix": [list(row) for row in two_by_two],
+                }
+            ]
+        )
+        assert widget.default_supercell_matrix() == two_by_two
+
+        # Omitting "supercell_matrix" inherits 2x2x2.
+        widget.add_staged_sites(
+            [{"id": str(uuid4()), "label": "Inherited", "fractional_position": [0.25, 0.25, 0.25]}]
+        )
+        # Explicit None or identity matrix keeps unit cell (None) instead of inheriting 2x2x2.
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Explicit None",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "supercell_matrix": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "label": "Explicit Identity",
+                    "fractional_position": [0.2, 0.3, 0.4],
+                    "supercell_matrix": [list(row) for row in IDENTITY_SUPERCELL],
+                },
+            ]
+        )
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        matrices = {row.label: row.supercell_matrix for row in config.rows}
+        assert matrices["Super Site"] == two_by_two
+        assert matrices["Inherited"] == two_by_two
+        assert matrices["Explicit None"] is None
+        assert matrices["Explicit Identity"] is None
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_uses_shared_runner_and_fast_preview_on_batch_accept(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    import mufinder.app.relaxation_adapter as adapter_mod
+    import mufinder.app.workflow_row_widget as row_widget_mod
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    monkeypatch.setattr(
+        adapter_mod,
+        "symmetrize_structure_to_operations",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("UI Configure accept must not run full-structure orbit averaging")
+        ),
+    )
+
+    seen_requests: list[object] = []
+    real_runner = row_widget_mod.run_row_parameter_dialog
+
+    def _spy_runner(request, **kwargs):
+        seen_requests.append(request)
+        return real_runner(request, **kwargs)
+
+    monkeypatch.setattr(row_widget_mod, "run_row_parameter_dialog", _spy_runner)
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": f"Octa {i}", "fractional_position": [0.5, 0.5, 0.5]}
+            for i in range(4)
+        ]
+    )
+    try:
+        select_table_rows(widget._table, (0, 1, 2, 3))
+
+        def _pick_symmetry(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            assert combo is not None
+            combo.setCurrentIndex(combo.findData("symmetry"))
+
+        answer_parameter_dialogs(monkeypatch, on_open=_pick_symmetry, accept=True)
+        widget._batch_configure_button.click()
+
+        assert len(seen_requests) == 1
+        assert getattr(seen_requests[0], "attach_extras", None) is not None
+        assert getattr(seen_requests[0], "snapshot_extras", None) is not None
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        assert all(row.muon_constraint == "symmetry" for row in config.rows)
+        assert all(len(row.constraint_normals_cartesian) == 3 for row in config.rows)
+        assert all(row.workflow_owns_ionic_constraints is True for row in config.rows)
+    finally:
+        widget.close()
