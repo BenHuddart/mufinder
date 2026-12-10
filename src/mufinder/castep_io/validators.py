@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
-from math import isclose
+from math import isclose, isfinite
+import re
 from typing import Iterable
 
 from .schema import (
@@ -48,6 +49,15 @@ class ConflictingKeywordError(CastepValidationError):
 
 class MissingRequiredKeywordError(CastepValidationError):
     """Raised when a required keyword or block is missing."""
+
+
+_PHONON_SUM_RULE_METHOD_VALUES: tuple[str, ...] = (
+    "NONE",
+    "REALSPACE",
+    "RECIPROCAL",
+    "REAL-RECIP",
+)
+_SPECIES_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.+-]+)?$")
 
 
 def validate_cell_file(cell_file: CellFile) -> None:
@@ -374,6 +384,8 @@ def _validate_block_section(file: FileKind, block: BlockSection) -> None:
         and block.unit.strip().lower() not in {"ev", "ha"}
     ):
         raise CastepValidationError("HUBBARD_U units must be eV or Ha.")
+    if spec.name == "ionic_constraints" and block.unit is not None:
+        raise CastepValidationError("IONIC_CONSTRAINTS does not support a unit line.")
     for row in block.rows:
         if not row:
             raise CastepValidationError(f"{spec.name.upper()} block rows may not be empty.")
@@ -387,6 +399,8 @@ def _validate_block_section(file: FileKind, block: BlockSection) -> None:
                 )
             for value, column in zip(row, schema.columns):
                 _validate_block_cell(value, column, spec.name.upper())
+        if spec.name == "ionic_constraints":
+            _validate_ionic_constraints_row(row)
 
     if spec.name == "kpoints_list":
         total_weight = sum(float(row[-1]) for row in block.rows)
@@ -443,6 +457,33 @@ def _validate_hubbard_u_row(row: tuple[ScalarPrimitive, ...]) -> None:
         raise CastepValidationError("HUBBARD_U rows must define at least one orbital U value.")
 
 
+def _validate_ionic_constraints_row(row: tuple[ScalarPrimitive, ...]) -> None:
+    if len(row) != 6:
+        raise CastepValidationError("IONIC_CONSTRAINTS rows must contain 6 values.")
+    constraint_id, species, ion_index, force_x, force_y, force_z = row
+    if not isinstance(constraint_id, int) or isinstance(constraint_id, bool) or constraint_id <= 0:
+        raise CastepValidationError("IONIC_CONSTRAINTS constraint IDs must be positive integers.")
+    if (
+        not isinstance(species, str)
+        or species != species.strip()
+        or not _SPECIES_LABEL_RE.fullmatch(species)
+    ):
+        raise CastepValidationError(f"IONIC_CONSTRAINTS species label {species!r} is not valid.")
+    if not isinstance(ion_index, int) or isinstance(ion_index, bool) or ion_index <= 0:
+        raise CastepValidationError(
+            "IONIC_CONSTRAINTS ion indices must be positive 1-based integers."
+        )
+    for axis, value in (("x", force_x), ("y", force_y), ("z", force_z)):
+        if (
+            not isinstance(value, (int, float))
+            or isinstance(value, bool)
+            or not isfinite(float(value))
+        ):
+            raise CastepValidationError(
+                f"IONIC_CONSTRAINTS column '{axis}' expects finite numeric values."
+            )
+
+
 def _validate_scalar_value(file: FileKind, assignment: KeywordAssignment) -> None:
     spec = get_keyword_spec(file, assignment.name)
     if spec is None:
@@ -462,6 +503,21 @@ def _validate_scalar_value(file: FileKind, assignment: KeywordAssignment) -> Non
 
     if value is None:
         raise CastepValidationError(f"{spec.name.upper()} requires an explicit value.")
+
+    if spec.name == "phonon_sum_rule_method":
+        allowed_values = spec.allowed_values or _PHONON_SUM_RULE_METHOD_VALUES
+        if not isinstance(value, str):
+            allowed = ", ".join(allowed_values)
+            raise CastepValidationError(
+                f"{spec.name.upper()} expects a string value. Allowed values: {allowed}."
+            )
+        normalized = value.strip().upper()
+        if normalized not in {item.upper() for item in allowed_values}:
+            allowed = ", ".join(allowed_values)
+            raise CastepValidationError(
+                f"{spec.name.upper()}='{value}' is not supported. Allowed values: {allowed}."
+            )
+        return
 
     if spec.value_type == "bool":
         if not isinstance(value, bool):

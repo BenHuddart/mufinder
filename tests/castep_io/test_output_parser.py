@@ -795,3 +795,328 @@ def test_mulliken_blank_line_after_spin_terminates_block(tmp_path: Path) -> None
     spins = parse_castep_mulliken_atomic_spins(output)
 
     assert spins == pytest.approx((2.0,))
+
+
+# --- Pre-constraint muon force parsing -------------------------------------------
+
+
+def test_parse_castep_output_extracts_unconstrained_muon_force_from_real_fixture() -> None:
+    parsed = parse_castep_output(Path("tests/fixtures/alpha_n2/aN2_mu_phonon.castep"))
+
+    assert parsed.forces[-1] == (
+        "H:mu",
+        pytest.approx(-0.00066),
+        pytest.approx(0.00386),
+        pytest.approx(0.00071),
+    )
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx(
+        (-0.00066, 0.00386, 0.00071)
+    )
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(
+        ((-0.00066) ** 2 + 0.00386**2 + 0.00071**2) ** 0.5
+    )
+
+
+def test_colon_qualified_muon_species_is_distinct_from_host_hydrogen(tmp_path: Path) -> None:
+    both = _write(
+        tmp_path,
+        "host_h_and_muon.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                "******************** Symmetrised Forces ********************",
+                " * H               1      0.50000      0.00000      0.00000 *",
+                " * H:mu            1      0.03000      0.04000      0.00000 *",
+                "************************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(both)
+    assert parsed.forces == (("H", 0.5, 0.0, 0.0), ("H:mu", 0.03, 0.04, 0.0))
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)
+
+    host_h_only = _write(
+        tmp_path,
+        "host_h_only.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                "******************** Symmetrised Forces ********************",
+                " * H               1      0.50000      0.00000      0.00000 *",
+                "************************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_host = parse_castep_output(host_h_only)
+    assert parsed_host.forces == (("H", 0.5, 0.0, 0.0),)
+    assert parsed_host.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_host.unconstrained_muon_force_eV_per_A is None
+
+
+def test_paired_unconstrained_and_constrained_tables_extract_pre_constraint_muon_force(
+    tmp_path: Path,
+) -> None:
+    output = _write(
+        tmp_path,
+        "paired_forces.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                "Final energy = -10.0 eV",
+                "**************** Unconstrained Symmetrised Forces ****************",
+                " * Si              1      0.10000      0.00000      0.00000 *",
+                " * H:mu            1      0.90000      0.00000      0.00000 *",
+                "******************************************************************",
+                "**************** Constrained Symmetrised Forces ******************",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "******************************************************************",
+                "LBFGS: starting iteration 1 with trial guess",
+                "Final energy = -11.0 eV",
+                "**************** Unconstrained Symmetrised Forces ****************",
+                " * Si              1      0.00100      0.00000      0.00000 *",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "******************************************************************",
+                "**************** Constrained Symmetrised Forces ******************",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000(cons'd) 0.00000      0.00000 *",
+                "******************************************************************",
+                "LBFGS: finished iteration 1 with enthalpy= -11.0 eV",
+                "LBFGS: Geometry optimization completed successfully.",
+                "LBFGS: Final Configuration:",
+                "**************** Constrained Symmetrised Forces ******************",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000(cons'd) 0.00000      0.00000 *",
+                "******************************************************************",
+                "Total time = 5.0 s",
+                "",
+            ]
+        ),
+    )
+
+    parsed = parse_castep_output(output)
+    # CastepResult.forces preserves backwards-compatible last-block behaviour.
+    assert parsed.forces == (("Si", 0.0, 0.0, 0.0), ("H:mu", 0.0, 0.0, 0.0))
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.3, 0.4, 0.0))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.5)
+
+
+def test_final_configuration_rollback_does_not_reuse_rejected_trial_step_force(
+    tmp_path: Path,
+) -> None:
+    output = _write(
+        tmp_path,
+        "rollback.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                "Final energy = -10.0 eV",
+                "**************** Unconstrained Forces ****************",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "**************** Constrained Forces ******************",
+                " * H:mu            1      0.00000(cons'd) 0.00100      0.00000 *",
+                "BFGS: starting iteration 2 with trial guess",
+                "Final energy = -9.5 eV",
+                "**************** Unconstrained Forces ****************",
+                " * H:mu            1      0.90000      0.80000      0.00000 *",
+                "**************** Constrained Forces ******************",
+                " * H:mu            1      0.00000(cons'd) 0.25000      0.00000 *",
+                "BFGS: Final Configuration:",
+                "**************** Constrained Forces ******************",
+                " * H:mu            1      0.00000(cons'd) 0.00100      0.00000 *",
+                "Total time = 5.0 s",
+                "",
+            ]
+        ),
+    )
+
+    parsed = parse_castep_output(output)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+
+@pytest.mark.parametrize(
+    ("header", "muon_row"),
+    [
+        pytest.param(
+            "**************** Constrained Symmetrised Forces ****************",
+            " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+            id="constrained-header-all-consd",
+        ),
+        pytest.param(
+            "**************** Constrained Symmetrised Forces ****************",
+            " * H:mu            1      0.00000      0.00000      0.00000 *",
+            id="constrained-header-without-suffix",
+        ),
+        pytest.param(
+            "******************** Symmetrised Forces ********************",
+            " * H:mu            1      0.10000(cons'd) 0.00000      0.00000 *",
+            id="plain-header-partial-consd",
+        ),
+        pytest.param(
+            "******************** Forces ********************",
+            " * H:mu            1      0.10000 (cons'd) 0.20000      0.30000 *",
+            id="plain-header-spaced-consd",
+        ),
+    ],
+)
+def test_constrained_only_final_step_returns_none_for_unconstrained_muon_force(
+    tmp_path: Path, header: str, muon_row: str
+) -> None:
+    output = _write(
+        tmp_path,
+        "constrained_only.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                header,
+                " * Si              1      0.00000      0.00000      0.00000 *",
+                muon_row,
+                "************************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+
+    parsed = parse_castep_output(output)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+
+def test_earlier_step_unconstrained_force_does_not_leak_into_constrained_final_step(
+    tmp_path: Path,
+) -> None:
+    # Step 1 has unconstrained H:mu force, Step 2 (final) has only constrained H:mu force.
+    multi_step = _write(
+        tmp_path,
+        "stale_step.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                "******************** Forces ********************",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "************************************************",
+                "Final energy = -11.0 eV",
+                "**************** Constrained Symmetrised Forces ****************",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "****************************************************************",
+                "Total time = 2.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(multi_step)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+    # Same rule even without Final energy lines when two unconstrained-header tables appear.
+    bare_blocks = _write(
+        tmp_path,
+        "bare_two_blocks.castep",
+        "\n".join(
+            [
+                "*** Forces ***",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "",
+                "*** Forces ***",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_bare = parse_castep_output(bare_blocks)
+    assert parsed_bare.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_bare.unconstrained_muon_force_eV_per_A is None
+
+    # Earlier restart before Run started: must not leak into a constrained latest restart.
+    restarted = _write(
+        tmp_path,
+        "restarted_constrained.castep",
+        "\n".join(
+            [
+                "Run started: Mon, 01 Jun 2026 09:00:00 +0100",
+                "*** Forces ***",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "Total time = 1.0 s",
+                "Run started: Tue, 02 Jun 2026 09:00:00 +0100",
+                "*** Constrained Forces ***",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_restarted = parse_castep_output(restarted)
+    assert parsed_restarted.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_restarted.unconstrained_muon_force_eV_per_A is None
+
+
+def test_host_constrained_but_free_muon_still_reports_unconstrained_muon_force(
+    tmp_path: Path,
+) -> None:
+    output = _write(
+        tmp_path,
+        "frozen_host_free_muon.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                "******************** Forces ********************",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000      0.30000     -0.40000 *",
+                "************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+
+    parsed = parse_castep_output(output)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.0, 0.3, -0.4))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.5)
+
+
+def test_plain_force_row_supports_colon_species_and_consd_and_multiple_muons_return_none(
+    tmp_path: Path,
+) -> None:
+    plain = _write(
+        tmp_path,
+        "plain_muon.castep",
+        "\n".join(
+            [
+                "*** Forces ***",
+                "1 Si    0.1  0.0  0.0",
+                "1 H:mu  0.0  0.6  0.8",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(plain)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.0, 0.6, 0.8))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(1.0)
+
+    two_muons = _write(
+        tmp_path,
+        "two_muons.castep",
+        "\n".join(
+            [
+                "*** Forces ***",
+                " * H:mu            1      0.10000      0.00000      0.00000 *",
+                " * H:mu            2      0.20000      0.00000      0.00000 *",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_two = parse_castep_output(two_muons)
+    assert len(parsed_two.forces) == 2
+    assert parsed_two.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_two.unconstrained_muon_force_eV_per_A is None

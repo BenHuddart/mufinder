@@ -565,3 +565,237 @@ def test_expand_quantum_phonon_jobs_bounds_overlong_labels_without_collisions() 
     validate_job_folder_name(second.name)
     assert first.provenance["label"] == first_label
     assert second.provenance["label"] == second_label
+
+
+# --- Frozen-host muon-only phonon scope and nullable relaxation provenance -------
+
+
+def test_frozen_host_phonon_constraints_block_preserves_positions_frac_order_and_species_indices() -> (
+    None
+):
+    from mufinder.workflow._common import frozen_host_phonon_constraints_block
+
+    structure = structure_to_spec(
+        Structure(
+            label="FeOH_mu",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["Fe", "O", "H", "Fe", "H:mu", "O"],
+            fractional_positions=[
+                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.1, 0.1, 0.1],
+                [0.5, 0.5, 0.5],
+                [0.25, 0.25, 0.25],
+                [0.0, 0.5, 0.5],
+            ],
+        )
+    )
+
+    block = frozen_host_phonon_constraints_block(structure, "H:mu")
+
+    assert block.name == "ionic_constraints"
+    assert block.rows == (
+        (1, "Fe", 1, 1, 1, 1),
+        (2, "O", 1, 1, 1, 1),
+        (3, "H", 1, 1, 1, 1),
+        (4, "Fe", 2, 1, 1, 1),
+        (5, "O", 2, 1, 1, 1),
+    )
+
+
+def test_frozen_host_phonon_constraints_block_validates_muon_and_host_presence() -> None:
+    from mufinder.workflow._common import frozen_host_phonon_constraints_block
+
+    no_muon = structure_to_spec(_relaxed_muon_structure(species=("Si", "Si")))
+    with pytest.raises(ValueError, match="no atom matching muon species"):
+        frozen_host_phonon_constraints_block(no_muon, "H:mu")
+
+    muon_only = structure_to_spec(
+        Structure(
+            label="mu_only",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["H:mu"],
+            fractional_positions=[[0.25, 0.25, 0.25]],
+        )
+    )
+    with pytest.raises(ValueError, match="contains no host atoms"):
+        frozen_host_phonon_constraints_block(muon_only, "H:mu")
+
+
+def test_expand_quantum_phonon_jobs_full_cell_records_scope_without_constraints() -> None:
+    (job,) = expand_quantum_phonon_jobs(
+        jobs=(QuantumPhononJobConfig(source=_source()),),
+        name_prefix="quantum_phonon",
+    )
+
+    assert job.provenance["phonon_scope"] == "full_cell"
+    cell_text = write_cell(job.cell_file)
+    param_text = write_param(job.param_file)
+    assert "IONIC_CONSTRAINTS" not in cell_text
+    assert "FIX_COM" not in cell_text
+    assert "PHONON_SUM_RULE_METHOD" not in param_text
+
+
+def test_expand_quantum_phonon_jobs_muon_only_emits_frozen_host_fix_com_and_sum_rule() -> None:
+    import json
+
+    from mufinder.castep_io import parse_cell_text, parse_param_text
+    from mufinder.workflow.types import InputTemplate
+
+    structure = structure_to_spec(
+        Structure(
+            label="FeO_mu",
+            origin="muon_relaxation",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["Fe", "O", "Fe", "H:mu"],
+            fractional_positions=[
+                [0.0, 0.0, 0.0],
+                [0.5, 0.0, 0.0],
+                [0.5, 0.5, 0.5],
+                [0.25, 0.25, 0.25],
+            ],
+            properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+        )
+    )
+    source = QuantumPhononSource(
+        label="site_muon_only",
+        structure=structure,
+        source_site_id=_SITE_ID,
+        source_relaxation_run_id=None,
+        source_relaxation_job_id=None,
+        charge_state="muonium",
+        provenance={"phonon_scope": "full_cell"},
+    )
+    defaults = InputTemplate(
+        cell=CellTemplate(
+            extra_scalars=(KeywordAssignment("fix_com", True),),
+            extra_blocks=(BlockSection("ionic_constraints", ((1, "H:mu", 1, 1, 0, 0),)),),
+        ),
+        param=ParamTemplate(
+            keywords=(KeywordAssignment("phonon_sum_rule_method", "REAL-RECIP"),),
+        ),
+    )
+
+    (job,) = expand_quantum_phonon_jobs(
+        jobs=(QuantumPhononJobConfig(source=source, scope="muon_only"),),
+        name_prefix="quantum_phonon",
+        global_defaults=defaults,
+        workflow_defaults=defaults,
+    )
+
+    assert job.provenance["phonon_scope"] == "muon_only"
+    assert job.provenance["source_relaxation_run_id"] is None
+    assert job.provenance["source_relaxation_job_id"] is None
+    serialized = json.loads(json.dumps(job.provenance))
+    assert serialized["source_relaxation_run_id"] is None
+
+    cell_text = write_cell(job.cell_file)
+    param_text = write_param(job.param_file)
+    assert "FIX_COM : FALSE" in cell_text
+    assert "FIX_COM : TRUE" not in cell_text
+    assert "%BLOCK IONIC_CONSTRAINTS" in cell_text
+    assert "1 Fe 1 1 1 1" in cell_text
+    assert "2 O 1 1 1 1" in cell_text
+    assert "3 Fe 2 1 1 1" in cell_text
+    assert "H:mu 1 1 1 1" not in cell_text
+    assert "PHONON_SUM_RULE_METHOD : NONE" in param_text
+    assert "REAL-RECIP" not in param_text
+    assert "SPIN_POLARIZED : TRUE" in param_text
+    assert "CHARGE : 0" in param_text
+    assert "SPIN=1" in cell_text
+
+    reparsed_cell = parse_cell_text(cell_text)
+    block_map = {block.name: block for block in reparsed_cell.cell_file.blocks}
+    assert block_map["ionic_constraints"].rows == (
+        (1, "Fe", 1, 1, 1, 1),
+        (2, "O", 1, 1, 1, 1),
+        (3, "Fe", 2, 1, 1, 1),
+    )
+    reparsed_param = parse_param_text(param_text)
+    assert reparsed_param.unmapped == ()
+    param_map = {item.name: item.value for item in reparsed_param.param_file.keywords}
+    assert param_map["phonon_sum_rule_method"] == "NONE"
+
+
+@pytest.mark.parametrize(
+    ("cell_override", "param_override"),
+    [
+        pytest.param(
+            CellTemplate(extra_scalars=(KeywordAssignment("fix_com", True),)),
+            None,
+            id="fix-com-true",
+        ),
+        pytest.param(
+            CellTemplate(extra_scalars=(KeywordAssignment("FIX_COM", None),)),
+            None,
+            id="fix-com-clear",
+        ),
+        pytest.param(
+            CellTemplate(
+                extra_blocks=(BlockSection("ionic_constraints", ((1, "Si", 1, 1, 0, 0),)),)
+            ),
+            None,
+            id="ionic-constraints-block",
+        ),
+        pytest.param(
+            CellTemplate(extra_scalars=(KeywordAssignment("ionic_constraints", None),)),
+            None,
+            id="ionic-constraints-clear",
+        ),
+        pytest.param(
+            None,
+            ParamTemplate(keywords=(KeywordAssignment("phonon_sum_rule_method", "REALSPACE"),)),
+            id="sum-rule-realspace",
+        ),
+        pytest.param(
+            None,
+            ParamTemplate(keywords=(KeywordAssignment("PHONON_SUM_RULE_METHOD", "NONE"),)),
+            id="sum-rule-none",
+        ),
+        pytest.param(
+            None,
+            ParamTemplate(cleared_keywords=("phonon_sum_rule_method",)),
+            id="sum-rule-clear",
+        ),
+    ],
+)
+def test_expand_quantum_phonon_jobs_muon_only_rejects_controlled_overrides_and_clears(
+    cell_override: CellTemplate | None,
+    param_override: ParamTemplate | None,
+) -> None:
+    from mufinder.workflow.types import InputTemplate
+
+    with pytest.raises(ValueError, match="cannot be overridden or cleared"):
+        expand_quantum_phonon_jobs(
+            jobs=(
+                QuantumPhononJobConfig(
+                    source=_source(),
+                    scope="muon_only",
+                    cell_overrides=cell_override,
+                    param_overrides=param_override,
+                ),
+            ),
+            name_prefix="quantum_phonon",
+        )
+
+    with pytest.raises(ValueError, match="cannot be overridden or cleared"):
+        expand_quantum_phonon_jobs(
+            jobs=(QuantumPhononJobConfig(source=_source(), scope="muon_only"),),
+            name_prefix="quantum_phonon",
+            user_overrides=InputTemplate(cell=cell_override, param=param_override),
+        )
+
+
+def test_expand_quantum_phonon_jobs_rejects_invalid_scope_and_phonon_method_clear() -> None:
+    with pytest.raises(ValueError, match="Unsupported phonon scope"):
+        expand_quantum_phonon_jobs(
+            jobs=(QuantumPhononJobConfig(source=_source(), scope="invalid"),),  # type: ignore[arg-type]
+            name_prefix="quantum_phonon",
+        )
+
+    cleared = ParamTemplate(cleared_keywords=("phonon_method",))
+    with pytest.raises(ValueError, match="remove the PHONON_METHOD clear"):
+        expand_quantum_phonon_jobs(
+            jobs=(QuantumPhononJobConfig(source=_source(), param_overrides=cleared),),
+            name_prefix="quantum_phonon",
+        )

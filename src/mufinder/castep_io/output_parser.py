@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 from math import sqrt
 from pathlib import Path
 import re
+from typing import Literal
 
 from mufinder.castep_io.stoppable_read import (
     StopCheck,
@@ -70,13 +71,28 @@ _WALL_HMS_RE = re.compile(
     r"(?:Total\s+time|Wall\s+time)[^\n]*?([0-9]{1,2}):([0-9]{2}):([0-9]{2}(?:\.\d+)?)",
     re.IGNORECASE,
 )
+_SPECIES_TOKEN_RE = r"[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.+-]+)?"
+_FORCE_COMPONENT_RE = rf"({_FLOAT_RE})(?:\s*(\(cons'd\)))?"
 _FORCE_BLOCK_HEADER_RE = re.compile(r"\**.*\bForces\b\s*\**", re.IGNORECASE)
+_CONSTRAINED_FORCE_HEADER_RE = re.compile(r"\bconstrained\b", re.IGNORECASE)
+_UNCONSTRAINED_FORCE_HEADER_RE = re.compile(r"\bunconstrained\b", re.IGNORECASE)
 _FORCE_LINE_RE = re.compile(
-    rf"^\s*(?:\d+\s+)?([A-Za-z][A-Za-z0-9]*)\s+({_FLOAT_RE})\s+({_FLOAT_RE})\s+({_FLOAT_RE})\s*$"
+    rf"^\s*(?:(\d+)\s+)?({_SPECIES_TOKEN_RE})\s+"
+    rf"{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s*$",
+    re.IGNORECASE,
 )
 _ASE_FORCE_LINE_RE = re.compile(
-    r"^\s*\*\s*([A-Za-z][A-Za-z0-9]*)\s+\d+\s+([^\s]+)\s+([^\s]+)\s+([^\s]+)\s+\*\s*$"
+    rf"^\s*\*\s*({_SPECIES_TOKEN_RE})\s+(\d+)\s+"
+    rf"{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s*\*\s*$",
+    re.IGNORECASE,
 )
+_GEOM_STEP_START_RE = re.compile(
+    r"^\s*(?:BFGS|LBFGS|TPSD|DI)\s*:\s*(?:starting|improving)\s+iteration\b",
+    re.IGNORECASE,
+)
+_FINAL_CONFIG_RE = re.compile(r"\bFinal\s+Configuration\b", re.IGNORECASE)
+_SCF_TABLE_INITIAL_RE = re.compile(r"^\s*Initial\s+.*<--\s*SCF\s*$", re.IGNORECASE)
+_MUON_SPECIES = "H:mu"
 _STRESS_BLOCK_HEADER_RE = re.compile(r"\**.*\bStress\s+Tensor\b\s*\**", re.IGNORECASE)
 
 
@@ -111,6 +127,67 @@ def _is_stress_header(line: str) -> bool:
     return "stress" in line.casefold() and _STRESS_BLOCK_HEADER_RE.search(line) is not None
 
 
+def _force_table_kind(header: str) -> Literal["unconstrained", "constrained"]:
+    if _UNCONSTRAINED_FORCE_HEADER_RE.search(header):
+        return "unconstrained"
+    if _CONSTRAINED_FORCE_HEADER_RE.search(header):
+        return "constrained"
+    return "unconstrained"
+
+
+def _is_step_boundary(line: str) -> bool:
+    folded = line.casefold()
+    if "run started:" in folded and _RUN_STARTED_RE.search(line) is not None:
+        return True
+    if ("iteration" in folded or "scf" in folded) and (
+        _GEOM_STEP_START_RE.search(line) is not None or _SCF_RE.search(line) is not None
+    ):
+        return True
+    if "<-- scf" in folded and _SCF_TABLE_INITIAL_RE.search(line) is not None:
+        return True
+    if "energy" in folded and any(pattern.search(line) is not None for pattern in _ENERGY_PATTERNS):
+        return True
+    return False
+
+
+def _is_final_config_marker(line: str) -> bool:
+    return "final configuration" in line.casefold() and _FINAL_CONFIG_RE.search(line) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedForceRow:
+    """One parsed atom row from a CASTEP forces table."""
+
+    species: str
+    ion_index: int | None
+    fx: float
+    fy: float
+    fz: float
+    constrained: tuple[bool, bool, bool] = (False, False, False)
+
+    @property
+    def has_constrained_component(self) -> bool:
+        return any(self.constrained)
+
+    @property
+    def vector(self) -> tuple[float, float, float]:
+        return (self.fx, self.fy, self.fz)
+
+    def as_legacy_tuple(self) -> tuple[str, float, float, float]:
+        return (self.species, self.fx, self.fy, self.fz)
+
+
+@dataclass(frozen=True, slots=True)
+class _ParsedForceBlock:
+    """One parsed CASTEP forces table with its header classification and step index."""
+
+    table_kind: Literal["unconstrained", "constrained"]
+    rows: tuple[_ParsedForceRow, ...]
+    step_index: int
+    start_line: int
+    is_final_configuration: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class CastepResult:
     """Subset of parsed values needed for MuFinder runtime status and analysis."""
@@ -129,6 +206,8 @@ class CastepResult:
     geom_converged: bool | None = None
     final_lattice_vectors: tuple[tuple[float, float, float], ...] | None = None
     mulliken_atomic_spins: tuple[float, ...] | None = None
+    unconstrained_muon_force_eV_per_A: float | None = None
+    unconstrained_muon_force_vector_eV_per_A: tuple[float, float, float] | None = None
 
 
 def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> CastepResult:
@@ -184,7 +263,8 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     num_scf_cycles = _max_scf_cycle(lines, should_stop)
     wall_time = _parse_wall_time(text, should_stop)
 
-    forces = _parse_last_force_block(lines, should_stop)
+    force_blocks = _parse_force_blocks(lines, should_stop)
+    forces = tuple(row.as_legacy_tuple() for row in force_blocks[-1].rows) if force_blocks else ()
     stress = _parse_last_stress_block(lines, should_stop)
     max_force = _last_numeric_match(text, _MAX_FORCE_PATTERNS, should_stop)
     if max_force is None:
@@ -200,6 +280,13 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     # (e.g. exhausting geometry-optimization steps before a
     # walltime-triggered continuation) must not shadow a later success.
     final_run_lines = _last_run_segment(lines, should_stop)
+    final_run_start = len(lines) - len(final_run_lines)
+    final_run_force_blocks = [
+        block for block in force_blocks if block.start_line >= final_run_start
+    ]
+    unconstrained_muon_force_eV_per_A, unconstrained_muon_force_vector_eV_per_A = (
+        _extract_unconstrained_muon_force(final_run_force_blocks)
+    )
     final_run_text = "\n".join(final_run_lines)
 
     geom_converged = None
@@ -232,6 +319,8 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
         geom_converged=geom_converged,
         final_lattice_vectors=final_lattice_vectors,
         mulliken_atomic_spins=mulliken_atomic_spins,
+        unconstrained_muon_force_eV_per_A=unconstrained_muon_force_eV_per_A,
+        unconstrained_muon_force_vector_eV_per_A=unconstrained_muon_force_vector_eV_per_A,
     )
 
 
@@ -331,20 +420,106 @@ def _parse_wall_time(text: str, should_stop: StopCheck | None) -> float | None:
     return hms_seconds[-1] if hms_seconds else None
 
 
-def _parse_last_force_block(
+def _parse_force_blocks(
     lines: list[str], should_stop: StopCheck | None = None
-) -> tuple[tuple[str, float, float, float], ...]:
-    blocks: list[list[tuple[str, float, float, float]]] = []
-    index = next_line_index(lines, 0, _is_force_header, should_stop)
-    while index < len(lines):
-        block, next_index = _read_force_block(lines, index + 1, should_stop)
-        if block:
-            blocks.append(block)
-        index = next_line_index(lines, next_index, _is_force_header, should_stop)
+) -> list[_ParsedForceBlock]:
+    blocks: list[_ParsedForceBlock] = []
+    step_index = 0
+    saw_block_in_step = False
+    in_final_configuration = False
+    index = 0
+    total = len(lines)
+    while index < total:
+        ask_every_run(index + 1, should_stop)
+        line = lines[index]
+        if _is_final_config_marker(line):
+            if saw_block_in_step:
+                step_index += 1
+                saw_block_in_step = False
+            in_final_configuration = True
+            index += 1
+            continue
+        if _is_step_boundary(line):
+            if saw_block_in_step:
+                step_index += 1
+                saw_block_in_step = False
+            in_final_configuration = False
+            index += 1
+            continue
+        if _is_force_header(line):
+            table_kind = _force_table_kind(line)
+            rows, next_index = _read_force_block(lines, index + 1, should_stop)
+            if rows:
+                if saw_block_in_step and not (
+                    blocks[-1].table_kind == "unconstrained" and table_kind == "constrained"
+                ):
+                    step_index += 1
+                blocks.append(
+                    _ParsedForceBlock(
+                        table_kind=table_kind,
+                        rows=tuple(rows),
+                        step_index=step_index,
+                        start_line=index,
+                        is_final_configuration=in_final_configuration,
+                    )
+                )
+                saw_block_in_step = True
+            index = next_index
+            continue
+        index += 1
+    return blocks
 
+
+def _unconstrained_muon_force_from_block(
+    block: _ParsedForceBlock, *, muon_species: str = _MUON_SPECIES
+) -> tuple[float, float, float] | None:
+    if block.table_kind != "unconstrained":
+        return None
+    muon_rows = [row for row in block.rows if row.species == muon_species]
+    if len(muon_rows) != 1:
+        return None
+    muon_row = muon_rows[0]
+    if muon_row.has_constrained_component:
+        return None
+    return muon_row.vector
+
+
+def _extract_unconstrained_muon_force(
+    blocks: list[_ParsedForceBlock], *, muon_species: str = _MUON_SPECIES
+) -> tuple[float | None, tuple[float, float, float] | None]:
     if not blocks:
-        return ()
-    return tuple(blocks[-1])
+        return None, None
+    final_step = blocks[-1].step_index
+    final_blocks = [block for block in blocks if block.step_index == final_step]
+
+    vector: tuple[float, float, float] | None = None
+    for block in reversed(final_blocks):
+        vector = _unconstrained_muon_force_from_block(block, muon_species=muon_species)
+        if vector is not None:
+            break
+
+    if (
+        vector is None
+        and final_step > 0
+        and all(block.is_final_configuration for block in final_blocks)
+    ):
+        prev_blocks = [block for block in blocks if block.step_index == final_step - 1]
+        final_constrained = [block for block in final_blocks if block.table_kind == "constrained"]
+        prev_constrained = [block for block in prev_blocks if block.table_kind == "constrained"]
+        if (
+            final_constrained
+            and prev_constrained
+            and final_constrained[-1].rows == prev_constrained[-1].rows
+        ):
+            for block in reversed(prev_blocks):
+                vector = _unconstrained_muon_force_from_block(block, muon_species=muon_species)
+                if vector is not None:
+                    break
+
+    if vector is None:
+        return None, None
+    fx, fy, fz = vector
+    return sqrt((fx * fx) + (fy * fy) + (fz * fz)), vector
 
 
 def _parse_last_stress_block(
@@ -365,13 +540,18 @@ def _parse_last_stress_block(
 
 def _read_force_block(
     lines: list[str], start_index: int, should_stop: StopCheck | None
-) -> tuple[list[tuple[str, float, float, float]], int]:
-    block: list[tuple[str, float, float, float]] = []
+) -> tuple[list[_ParsedForceRow], int]:
+    block: list[_ParsedForceRow] = []
     index = start_index
     while index < len(lines):
         ask_every_run(index - start_index + 1, should_stop)
         line = lines[index]
-        if _is_force_header(line) or _is_stress_header(line):
+        if (
+            _is_force_header(line)
+            or _is_stress_header(line)
+            or _is_step_boundary(line)
+            or _is_final_config_marker(line)
+        ):
             break
         parsed = _parse_force_row(line)
         if parsed is not None:
@@ -383,7 +563,7 @@ def _read_force_block(
         if block and line.strip().startswith("***"):
             break
         index += 1
-    return block, index + 1 if index == start_index else index
+    return block, index
 
 
 def _read_stress_block(
@@ -409,30 +589,38 @@ def _read_stress_block(
     return block, index + 1 if index == start_index else index
 
 
-def _parse_force_row(line: str) -> tuple[str, float, float, float] | None:
+def _parse_force_row(line: str) -> _ParsedForceRow | None:
     match = _FORCE_LINE_RE.match(line)
     if match is not None:
-        return (
-            match.group(1),
-            float(match.group(2)),
-            float(match.group(3)),
-            float(match.group(4)),
+        return _ParsedForceRow(
+            species=match.group(2),
+            ion_index=int(match.group(1)) if match.group(1) is not None else None,
+            fx=float(match.group(3)),
+            fy=float(match.group(5)),
+            fz=float(match.group(7)),
+            constrained=(
+                match.group(4) is not None,
+                match.group(6) is not None,
+                match.group(8) is not None,
+            ),
         )
 
     match = _ASE_FORCE_LINE_RE.match(line)
     if match is None:
         return None
 
-    return (
-        match.group(1),
-        _parse_force_component(match.group(2)),
-        _parse_force_component(match.group(3)),
-        _parse_force_component(match.group(4)),
+    return _ParsedForceRow(
+        species=match.group(1),
+        ion_index=int(match.group(2)),
+        fx=float(match.group(3)),
+        fy=float(match.group(5)),
+        fz=float(match.group(7)),
+        constrained=(
+            match.group(4) is not None,
+            match.group(6) is not None,
+            match.group(8) is not None,
+        ),
     )
-
-
-def _parse_force_component(token: str) -> float:
-    return float(token.replace("(cons'd)", ""))
 
 
 def _parse_stress_row(line: str) -> tuple[float, float, float] | None:

@@ -747,6 +747,7 @@ _HIDDEN_KEYWORDS = (
     ("cell", "unit_cell"),
     ("param", "num_farms"),
     ("param", "magres_task"),
+    ("param", "phonon_sum_rule_method"),
     ("param", "devel_code"),
     ("param", "tssearch_lst_max_iter"),
 )
@@ -793,8 +794,74 @@ def test_full_catalog_applies_the_hidden_flag_without_adding_keywords(
     unit_cell = get_keyword_spec("cell", "unit_cell")
     assert unit_cell is not None and unit_cell.user_visible is False
     assert get_keyword_spec("param", "magres_task") is None
+    assert get_keyword_spec("param", "phonon_sum_rule_method") is None
     assert get_keyword_spec("param", "tssearch_lst_max_iter") is None
     assert get_keyword_spec("param", "tssearch_force_tol") is None
+
+
+def test_starter_catalog_registers_ionic_constraints_and_phonon_sum_rule_method(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    isolate_catalog_sources(monkeypatch)
+
+    ionic = get_keyword_spec("cell", "ionic_constraints")
+    assert ionic is not None
+    assert ionic.kind == "block"
+    assert ionic.category == "constraints"
+    assert ionic.user_visible is True
+    assert ionic.block_schema is not None
+    assert len(ionic.block_schema.columns) == 6
+    assert "ionic_constraints" in SOURCE_KEYWORDS["cell"]
+
+    sum_rule = get_keyword_spec("param", "phonon_sum_rule_method")
+    assert sum_rule is not None
+    assert sum_rule.kind == "scalar"
+    assert sum_rule.value_type == "enum"
+    assert sum_rule.allowed_values == ("NONE", "REALSPACE", "RECIPROCAL", "REAL-RECIP")
+    assert sum_rule.allowed_tasks == ("PHONON", "PHONON+EFIELD", "THERMODYNAMICS")
+    assert sum_rule.category == "phonon"
+    assert sum_rule.user_visible is False
+    assert "phonon_sum_rule_method" in SOURCE_KEYWORDS["param"]
+
+
+def test_full_catalog_hides_phonon_sum_rule_method_when_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={
+            "phonon_sum_rule_method": catalog_entry(
+                "String",
+                "Acoustic sum rule method.\nAllowed values: NONE, REALSPACE, RECIPROCAL, REAL-RECIP",
+            )
+        },
+    )
+
+    spec = _param("phonon_sum_rule_method")
+    assert spec.user_visible is False
+    assert spec.value_type == "enum"
+    assert spec.allowed_values == ("NONE", "REALSPACE", "RECIPROCAL", "REAL-RECIP")
+
+
+def test_full_catalog_validates_phonon_sum_rule_method_even_without_docstring_enum_list(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from mufinder.castep_io.validators import CastepValidationError, validate_keyword_value
+
+    refresh_from_catalog(
+        tmp_path,
+        monkeypatch,
+        cell={},
+        param={"phonon_sum_rule_method": catalog_entry("String", "Method without enum list.")},
+    )
+    assert _param("phonon_sum_rule_method").user_visible is False
+    validate_keyword_value("param", "phonon_sum_rule_method", "NONE")
+    with pytest.raises(CastepValidationError, match="PHONON_SUM_RULE_METHOD"):
+        validate_keyword_value("param", "phonon_sum_rule_method", "BOGUS")
 
 
 def test_hidden_keywords_still_parse_and_write() -> None:
@@ -802,15 +869,16 @@ def test_hidden_keywords_still_parse_and_write() -> None:
     from mufinder.castep_io.param_parser import parse_param_text
 
     parsed = parse_param_text(
-        "NUM_FARMS : 2\nTSSEARCH_LST_MAX_ITER : 20\n"
+        "NUM_FARMS : 2\nPHONON_SUM_RULE_METHOD : real-recip\nTSSEARCH_LST_MAX_ITER : 20\n"
         "%BLOCK DEVEL_CODE\nfoo=1\n%ENDBLOCK DEVEL_CODE\n"
     )
     names = {item.name for item in parsed.param_file.keywords}
-    assert {"num_farms", "tssearch_lst_max_iter"} <= names
+    assert {"num_farms", "phonon_sum_rule_method", "tssearch_lst_max_iter"} <= names
     assert [block.name for block in parsed.param_file.blocks] == ["devel_code"]
     assert parsed.unmapped == ()
     rendered = write_param(ParamFile(keywords=parsed.param_file.keywords))
     assert "NUM_FARMS : 2" in rendered
+    assert "PHONON_SUM_RULE_METHOD : REAL-RECIP" in rendered
 
     cell = parse_cell_text(
         "%BLOCK LATTICE_CART\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n"

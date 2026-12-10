@@ -60,7 +60,8 @@ The ``.param`` entries in the starter catalog are:
   ``TSSEARCH_NEB_SPRING_CONSTANT``, ``TSSEARCH_NEB_METHOD``,
   ``TSSEARCH_NEB_TANGENT_MODE``, ``TSSEARCH_NEB_CLIMBING``,
   ``TSSEARCH_NEB_NORMED``.
-- Phonon settings: ``PHONON_METHOD``.
+- Phonon settings: ``PHONON_METHOD``, ``PHONON_SUM_RULE_METHOD``
+  (``NONE``, ``REALSPACE``, ``RECIPROCAL``, ``REAL-RECIP``).
 - Magnetic-resonance settings: ``MAGRES_TASK`` (``HYPERFINE`` only).
 - Output and property flags: ``WRITE_CELL_STRUCTURE``,
   ``WRITE_FORMATTED_DENSITY``, ``CALCULATE_STRESS``.

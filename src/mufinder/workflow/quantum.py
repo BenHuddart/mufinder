@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Sequence
+from typing import Any, Literal, Sequence
 from uuid import UUID
 
 from mufinder.castep_io.schema import canonical_keyword_name
@@ -18,16 +18,24 @@ from mufinder.domain.workflows import (
     QUANTUM_SINGLEPOINT_CALC_TYPE as QUANTUM_SINGLEPOINT_CALC_TYPE,
 )
 
-from ._common import require_jobs
+from ._common import (
+    frozen_host_phonon_constraints_block,
+    refuse_controlled_cell_overrides,
+    refuse_controlled_param_overrides,
+    require_jobs,
+)
 from .merge import compose_patch, resolve_job
 from .naming import compact_job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
 
+PhononScope = Literal["full_cell", "muon_only"]
+_VALID_PHONON_SCOPES: tuple[PhononScope, ...] = ("full_cell", "muon_only")
 QUANTUM_DEFAULT_NONSCF_EIGENVALUE_TOL = ValueWithUnit(1e-9, "eV")
 #: The only phonon method Quantum Corrections runs. Finite displacement works
 #: with ultrasoft pseudopotentials and with every setting CASTEP's DFPT does not
 #: support, so every phonon job writes it explicitly.
 QUANTUM_PHONON_METHOD = "FINITEDISPLACEMENT"
+QUANTUM_MUON_ONLY_PHONON_SUM_RULE_METHOD = "NONE"
 
 
 def seed_muonium_spin(structure: StructureSpec, muon_species: str) -> StructureSpec:
@@ -59,12 +67,12 @@ def seed_muonium_spin(structure: StructureSpec, muon_species: str) -> StructureS
 
 @dataclass(frozen=True, slots=True)
 class QuantumPhononSource:
-    """One eligible relaxed muon site for a phonon calculation."""
+    """One eligible muon site for a phonon calculation."""
 
     label: str
     structure: StructureSpec
     source_site_id: UUID
-    source_relaxation_run_id: UUID
+    source_relaxation_run_id: UUID | None = None
     source_relaxation_job_id: UUID | None = None
     charge_state: str | None = None
     total_energy_eV: float | None = None
@@ -80,6 +88,7 @@ class QuantumPhononJobConfig:
     num_farms: int = 1
     cell_overrides: CellTemplate | None = None
     param_overrides: ParamTemplate | None = None
+    scope: PhononScope = "full_cell"
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,12 +196,37 @@ def expand_quantum_phonon_jobs(
         label = config.source.label.strip()
         if not label:
             raise ValueError("Quantum phonon source labels must not be empty.")
+        if config.scope not in _VALID_PHONON_SCOPES:
+            raise ValueError(
+                f"Unsupported phonon scope {config.scope!r}; "
+                f"expected one of {', '.join(_VALID_PHONON_SCOPES)}."
+            )
         _refuse_phonon_method_override(config.param_overrides)
+        if config.scope == "muon_only":
+            owner = "Quantum Corrections (muon_only scope)"
+            refuse_controlled_cell_overrides(
+                config.cell_overrides, ("ionic_constraints", "fix_com"), owner=owner
+            )
+            refuse_controlled_cell_overrides(
+                clean_user_overrides.cell if clean_user_overrides is not None else None,
+                ("ionic_constraints", "fix_com"),
+                owner=owner,
+            )
+            refuse_controlled_param_overrides(
+                config.param_overrides, ("phonon_sum_rule_method",), owner=owner
+            )
+            refuse_controlled_param_overrides(
+                clean_user_overrides.param if clean_user_overrides is not None else None,
+                ("phonon_sum_rule_method",),
+                owner=owner,
+            )
 
         structure = config.source.structure
         if is_muonium(config.source.charge_state):
             structure = seed_muonium_spin(structure, config.muon_species)
-        base = InputTemplate(cell=_cell_base_template(config), param=_param_base_template(config))
+        base = InputTemplate(
+            cell=_cell_base_template(config, structure), param=_param_base_template(config)
+        )
         patch_template = compose_patch(
             base,
             InputTemplate(
@@ -212,6 +246,7 @@ def expand_quantum_phonon_jobs(
             "label": label,
             # The provenance spelling older jobs recorded; the .param gets QUANTUM_PHONON_METHOD.
             "phonon_method": "finite_displacement",
+            "phonon_scope": config.scope,
             "phonon_kpoint_mp_grid": (1, 1, 1),
             "muon_species": config.muon_species,
             "muon_mass_amu": MUON_MASS_AMU,
@@ -219,7 +254,11 @@ def expand_quantum_phonon_jobs(
             "num_farms": max(1, int(config.num_farms)),
         }
         provenance["source_site_id"] = str(config.source.source_site_id)
-        provenance["source_relaxation_run_id"] = str(config.source.source_relaxation_run_id)
+        provenance["source_relaxation_run_id"] = (
+            str(config.source.source_relaxation_run_id)
+            if config.source.source_relaxation_run_id is not None
+            else None
+        )
         provenance["source_relaxation_job_id"] = (
             str(config.source.source_relaxation_job_id)
             if config.source.source_relaxation_job_id is not None
@@ -228,6 +267,7 @@ def expand_quantum_phonon_jobs(
         provenance["charge_state"] = config.source.charge_state
         provenance.update(config.source.provenance)
         provenance["num_farms"] = max(1, int(config.num_farms))
+        provenance["phonon_scope"] = config.scope
 
         resolved.append(
             resolve_job(
@@ -262,10 +302,15 @@ def muon_species_blocks(muon_species: str) -> tuple[BlockSection, ...]:
     )
 
 
-def _cell_base_template(config: QuantumPhononJobConfig) -> CellTemplate:
+def _cell_base_template(config: QuantumPhononJobConfig, structure: StructureSpec) -> CellTemplate:
+    extra_scalars = [KeywordAssignment("phonon_kpoint_mp_grid", (1, 1, 1))]
+    extra_blocks = list(muon_species_blocks(config.muon_species))
+    if config.scope == "muon_only":
+        extra_scalars.append(KeywordAssignment("fix_com", False))
+        extra_blocks.append(frozen_host_phonon_constraints_block(structure, config.muon_species))
     return CellTemplate(
-        extra_scalars=(KeywordAssignment("phonon_kpoint_mp_grid", (1, 1, 1)),),
-        extra_blocks=muon_species_blocks(config.muon_species),
+        extra_scalars=tuple(extra_scalars),
+        extra_blocks=tuple(extra_blocks),
     )
 
 
@@ -276,6 +321,10 @@ def _param_base_template(config: QuantumPhononJobConfig) -> ParamTemplate:
         KeywordAssignment("continuation", "DEFAULT"),
         KeywordAssignment("nonscf_eigenvalue_tol", _phonon_nonscf_eigenvalue_tol(config)),
     ]
+    if config.scope == "muon_only":
+        keywords.append(
+            KeywordAssignment("phonon_sum_rule_method", QUANTUM_MUON_ONLY_PHONON_SUM_RULE_METHOD)
+        )
     if int(config.num_farms) > 1:
         keywords.append(KeywordAssignment("num_farms", max(1, int(config.num_farms))))
     if config.source.charge_state:
@@ -307,14 +356,22 @@ def _phonon_nonscf_eigenvalue_tol(config: QuantumPhononJobConfig) -> ValueWithUn
 
 
 def _refuse_phonon_method_override(template: ParamTemplate | None) -> None:
-    """Raise when ``template`` sets ``PHONON_METHOD``, which the workflow writes itself."""
+    """Raise when ``template`` sets or clears ``PHONON_METHOD``, which the workflow writes itself."""
 
+    if template is None:
+        return
     override_method = _param_keyword_value(template, "phonon_method")
     if override_method is not None:
         raise ValueError(
             f"Quantum Corrections writes PHONON_METHOD : {QUANTUM_PHONON_METHOD} itself; "
             f"remove the PHONON_METHOD override ({override_method!r})."
         )
+    for cleared in template.cleared_keywords:
+        if canonical_keyword_name("param", cleared) == "phonon_method":
+            raise ValueError(
+                f"Quantum Corrections writes PHONON_METHOD : {QUANTUM_PHONON_METHOD} itself; "
+                "remove the PHONON_METHOD clear."
+            )
 
 
 def _without_num_farms(template: ParamTemplate | None) -> ParamTemplate | None:

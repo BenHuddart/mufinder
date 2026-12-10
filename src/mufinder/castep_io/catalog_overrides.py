@@ -698,6 +698,8 @@ KEYWORD_OVERRIDES: dict[str, dict[str, dict[str, object]]] = {
         "num_farms": {"user_visible": False},
         # Set by MuFinder: the Hyperfine Coupling workflow writes HYPERFINE.
         "magres_task": {"user_visible": False},
+        # Set by MuFinder: Quantum Corrections writes NONE for muon-only phonon jobs.
+        "phonon_sum_rule_method": {"user_visible": False},
         # Developer control block, passed through verbatim.
         "devel_code": {"user_visible": False},
         # Obsolete in CASTEP; the starter catalog keeps it so older stored

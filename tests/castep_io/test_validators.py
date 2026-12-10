@@ -351,6 +351,39 @@ def test_magres_task_accepts_hyperfine_under_task_magres_only() -> None:
         validate_keyword_value("param", "magres_task", "SHIELDING")
 
 
+@pytest.mark.parametrize(
+    "value", ["NONE", "REALSPACE", "RECIPROCAL", "REAL-RECIP", "none", "real-recip"]
+)
+def test_phonon_sum_rule_method_accepts_documented_values(value: str) -> None:
+    validate_keyword_value("param", "phonon_sum_rule_method", value)
+    validate_param_file(
+        ParamFile(
+            keywords=(
+                KeywordAssignment("task", "PHONON"),
+                KeywordAssignment("phonon_sum_rule_method", value),
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("bad_value", ["INVALID", "", "REAL_RECIP", 123, True])
+def test_phonon_sum_rule_method_rejects_invalid_values(bad_value: object) -> None:
+    with pytest.raises(CastepValidationError, match="PHONON_SUM_RULE_METHOD"):
+        validate_keyword_value("param", "phonon_sum_rule_method", bad_value)
+
+
+def test_phonon_sum_rule_method_enforces_phonon_tasks() -> None:
+    with pytest.raises(CastepValidationError, match="TASK=SINGLEPOINT"):
+        validate_param_file(
+            ParamFile(
+                keywords=(
+                    KeywordAssignment("task", "SINGLEPOINT"),
+                    KeywordAssignment("phonon_sum_rule_method", "NONE"),
+                )
+            )
+        )
+
+
 def test_validate_param_rejects_basis_precision_and_cutoff_combination() -> None:
     param_file = ParamFile(
         keywords=(
@@ -601,6 +634,62 @@ def test_block_columns_check_value_count_and_kind() -> None:
 
     with pytest.raises(CastepValidationError, match="column 'Species' expects text"):
         _block("species_pot", ((1, "Si.recpot"),))
+
+
+def test_ionic_constraints_accepts_unique_and_shared_id_rows() -> None:
+    block = BlockSection(
+        "ionic_constraints",
+        (
+            (1, "H:mu", 1, 0.707106781187, 0.707106781187, 0.0),
+            (2, "Si", 1, 1, 0, 0),
+            (2, "Si", 2, 1, 0, 0),
+            (2, "O", 1, 1, 0, 0),
+            (3, "H", 1, 1, 1, 1),
+        ),
+    )
+    validate_keyword_value("cell", "ionic_constraints", block)
+    validate_cell_file(_cell(blocks=(block,)))
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        pytest.param((0, "Si", 1, 1, 0, 0), "constraint IDs must be positive", id="zero-cid"),
+        pytest.param((-2, "Si", 1, 1, 0, 0), "constraint IDs must be positive", id="neg-cid"),
+        pytest.param((1, "", 1, 1, 0, 0), "species label", id="empty-species"),
+        pytest.param((1, "   ", 1, 1, 0, 0), "species label", id="blank-species"),
+        pytest.param((1, "H mu", 1, 1, 0, 0), "species label", id="whitespace-species"),
+        pytest.param((1, " Si ", 1, 1, 0, 0), "species label", id="padded-species"),
+        pytest.param((1, ":mu", 1, 1, 0, 0), "species label", id="leading-colon"),
+        pytest.param((1, "H:", 1, 1, 0, 0), "species label", id="trailing-colon"),
+        pytest.param((1, "H::mu", 1, 1, 0, 0), "species label", id="double-colon"),
+        pytest.param((1, "123", 1, 1, 0, 0), "species label", id="numeric-species"),
+        pytest.param((1, "Si", 0, 1, 0, 0), "ion indices must be positive", id="zero-ion-index"),
+        pytest.param((1, "Si", -1, 1, 0, 0), "ion indices must be positive", id="neg-ion-index"),
+        pytest.param(
+            (1, "Si", True, 1, 0, 0), "column 'Ion Index' expects integers", id="bool-ion"
+        ),
+        pytest.param(
+            (1, "Si", 1, float("nan"), 0.0, 0.0), "expects finite numeric values", id="nan-x"
+        ),
+        pytest.param(
+            (1, "Si", 1, 0.0, float("inf"), 0.0), "expects finite numeric values", id="inf-y"
+        ),
+        pytest.param(
+            (1, "Si", 1, 0.0, 0.0, float("-inf")), "expects finite numeric values", id="ninf-z"
+        ),
+        pytest.param((1, "Si", 1, 1.0, 0.0), "rows must contain 6 values", id="short-row"),
+        pytest.param((1, "Si", 1, 1.0, 0.0, 0.0, 0.0), "rows must contain 6 values", id="long-row"),
+    ],
+)
+def test_ionic_constraints_rejects_malformed_rows(row: tuple[object, ...], message: str) -> None:
+    with pytest.raises(CastepValidationError, match=message):
+        _block("ionic_constraints", (row,))
+
+
+def test_ionic_constraints_rejects_unit_line() -> None:
+    with pytest.raises(CastepValidationError, match="does not support a unit line"):
+        _block("ionic_constraints", ((1, "Si", 1, 1, 0, 0),), unit="ang")
 
 
 def test_block_cell_bool_and_allowed_value_columns() -> None:
