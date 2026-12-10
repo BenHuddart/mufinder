@@ -1564,9 +1564,9 @@ class StructureOverlayColours:
     spin_down: str = "#D7301F"
     line: str = "#15A3A3"
     highlight: str = "#35C8E8"
-    symmetry_plane: str = "#2E7DD1"
-    symmetry_axis: str = "#AC6C00"
-    transition_state_marker: str = "#8B5CF6"
+    symmetry_plane: str = "#3B8AE6"
+    symmetry_axis: str = "#BF7A00"
+    transition_state_marker: str = "#9E6BFA"
 
 
 STRUCTURE_OVERLAY_COLOURS = StructureOverlayColours()

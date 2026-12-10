@@ -2420,3 +2420,79 @@ def test_point_overlays_skip_non_finite_coordinates_and_keep_state_synced(viewer
     assert np.allclose(
         _block_centres(viewer._pyvista_point_overlay_actors[0].mesh, 1), [[2.0, 2.0, 2.0]]
     )
+
+
+def test_point_overlays_rebuild_on_small_style_step_without_cached_drift(viewer) -> None:
+    viewer.set_structure(_magnetic_host())
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": [[0.5, 0.25, 0.75]],
+                "radii": [0.3],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ]
+    )
+    (first_actor,) = viewer._pyvista_point_overlay_actors
+
+    # A radius change smaller than np.allclose's default tolerance must still rebuild
+    # rather than overwriting the cached style without updating the mesh.
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": [[0.5, 0.25, 0.75]],
+                "radii": [0.3 + 1e-6],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ]
+    )
+    (second_actor,) = viewer._pyvista_point_overlay_actors
+    assert second_actor is not first_actor
+    pts = np.asarray(second_actor.mesh.points, dtype=float)
+    assert np.allclose(np.linalg.norm(pts - [1.0, 1.0, 1.0], axis=1), 0.3 + 1e-6, atol=1e-12)
+
+    # Likewise a tiny colour step rebuilds rather than drifting out of sync.
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": [[0.5 + 1e-6, 0.25, 0.75]],
+                "radii": [0.3 + 1e-6],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ]
+    )
+    (third_actor,) = viewer._pyvista_point_overlay_actors
+    assert third_actor is not second_actor
+
+
+def test_diamond_point_overlays_do_not_coarsen_sphere_overlay_detail(viewer) -> None:
+    viewer.set_structure(cof2_host())
+    atom_sphere = _points_per_sphere(viewer._pyvista_atom_actor.mesh, 6)
+    diamond_grid = np.stack(np.meshgrid(*[np.linspace(0.5, 3.0, 8)] * 3), axis=-1).reshape(-1, 3)
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.2],
+                "shape": "sphere",
+            },
+            {
+                "positions": diamond_grid,
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": np.full(len(diamond_grid), 0.12),
+                "shape": "diamond",
+            },
+        ]
+    )
+
+    sphere_actor, diamond_actor = viewer._pyvista_point_overlay_actors
+    assert sphere_actor.mesh.n_points == atom_sphere
+    assert diamond_actor.mesh.n_points == len(diamond_grid) * 6

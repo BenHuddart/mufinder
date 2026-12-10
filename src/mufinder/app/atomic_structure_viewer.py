@@ -4354,9 +4354,9 @@ class AtomicStructureViewer(QWidget):
                 or new_spec.positions.shape != drawn_spec.positions.shape
                 or new_spec.radii.shape != drawn_spec.radii.shape
                 or new_spec.colors.shape != drawn_spec.colors.shape
-                or not math.isclose(new_spec.alpha, drawn_spec.alpha, rel_tol=1e-9, abs_tol=1e-9)
-                or not np.allclose(new_spec.radii, drawn_spec.radii)
-                or not np.allclose(new_spec.colors, drawn_spec.colors)
+                or new_spec.alpha != drawn_spec.alpha
+                or not np.array_equal(new_spec.radii, drawn_spec.radii)
+                or not np.array_equal(new_spec.colors, drawn_spec.colors)
                 or not np.isfinite(new_spec.positions).all()
                 or not np.isfinite(drawn_spec.positions).all()
             ):

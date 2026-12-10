@@ -79,9 +79,11 @@ their centres, so atoms at the edges are not clipped.
   looks round. The selection highlight has the detail of the atoms it wraps,
   or the detail for the number of selected atoms when slice planes hide some
   of them and more atoms are selected than drawn;
-  point overlays, such as candidate muon sites, have the atoms' detail, or the
-  detail for their number of points, all overlays counted together, when there
-  are more points than atoms.
+  sphere point overlays, such as candidate muon sites, have the atoms' detail,
+  or the detail for their number of points, all sphere overlays counted
+  together, when there are more points than atoms. Diamond point overlays, such
+  as transition-state markers, use fixed eight-face octahedral geometry and do
+  not affect sphere detail.
 - **The cell** is drawn as one outline of the twelve cell edges.
 - **Bonds** join two atoms when their distance is less than the sum of their
   covalent radii, each scaled by 1.15. Each half of a bond takes the colour of

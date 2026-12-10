@@ -2368,6 +2368,15 @@ def test_structure_overlay_colours_expose_symmetry_and_transition_state_tokens_w
         colours.path_end,
     }
 
+    def _shaded_blended(foreground: str, background: str, shade: float, alpha: float = 0.92) -> str:
+        fg = [int(foreground.lstrip("#")[index : index + 2], 16) for index in (0, 2, 4)]
+        bg = [int(background.lstrip("#")[index : index + 2], 16) for index in (0, 2, 4)]
+        channels = [
+            min(255, max(0, round(alpha * shade * f_val + (1.0 - alpha) * b_val)))
+            for f_val, b_val in zip(fg, bg)
+        ]
+        return "#" + "".join(f"{channel:02X}" for channel in channels)
+
     for palette in (theme_module.light_palette(), theme_module.dark_palette()):
         for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
             colour = getattr(colours, role)
@@ -2376,6 +2385,13 @@ def test_structure_overlay_colours_expose_symmetry_and_transition_state_tokens_w
                 assert ratio >= 3.0, (
                     f"shared {role} ({colour}) on {palette.mode} {background}: {ratio:.2f}"
                 )
+            # Mid-lit VTK facet (ambient 0.72 + diffuse 0.10, alpha 0.92) keeps >= 3:1 contrast.
+            rendered = _shaded_blended(colour, palette.bg_primary, shade=0.82, alpha=0.92)
+            rendered_ratio = _contrast_ratio(rendered, palette.bg_primary)
+            assert rendered_ratio >= 3.0, (
+                f"shaded shared {role} ({colour} -> {rendered}) on {palette.mode}: "
+                f"{rendered_ratio:.2f}"
+            )
 
 
 def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
