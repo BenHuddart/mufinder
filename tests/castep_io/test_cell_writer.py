@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from math import sqrt
 from pathlib import Path
+
+import numpy as np
+import pytest
 
 from mufinder.castep_io import (
     AtomicPosition,
@@ -15,8 +19,10 @@ from mufinder.castep_io import (
     PositionBlock,
     SpeciesPotential,
     ValueWithUnit,
+    parse_cell_text,
     write_cell,
 )
+from mufinder.domain.constants import BOHR_RADIUS_ANGSTROM
 
 
 def test_write_cell_serializes_basic_lattice_positions_and_scalars() -> None:
@@ -214,3 +220,109 @@ def test_write_cell_omits_zero_spins_and_matches_golden() -> None:
     rendered = write_cell(cell_file)
     golden = Path("tests/golden/fe_spin.cell").read_text(encoding="utf-8")
     assert rendered == golden
+
+
+def test_write_cell_serializes_ionic_constraints_and_fix_com_roundtrip() -> None:
+    n1 = (1.0 / sqrt(3.0), 1.0 / sqrt(3.0), 1.0 / sqrt(3.0))
+    n2 = (-1.0 / sqrt(2.0), 1.0 / sqrt(2.0), 0.0)
+    constraints = BlockSection(
+        "ionic_constraints",
+        (
+            (1, "H:mu", 1, *n1),
+            (2, "H:mu", 1, *n2),
+            (3, "Si", 1, 1, 0, 0),
+            (3, "Si", 2, 1, 0, 0),
+        ),
+    )
+    cell_file = CellFile(
+        lattice_cart=LatticeCart(
+            vectors=((5.43, 0.0, 0.0), (0.0, 5.43, 0.0), (0.0, 0.0, 5.43)),
+            unit="ang",
+        ),
+        positions_frac=PositionBlock(
+            positions=(
+                AtomicPosition("Si", (0.0, 0.0, 0.0)),
+                AtomicPosition("Si", (0.25, 0.25, 0.25)),
+                AtomicPosition("H:mu", (0.5, 0.5, 0.5)),
+            )
+        ),
+        scalars=(KeywordAssignment("fix_com", False),),
+        blocks=(constraints,),
+    )
+
+    rendered = write_cell(cell_file)
+    assert "%BLOCK IONIC_CONSTRAINTS" in rendered
+    assert "FIX_COM : FALSE" in rendered
+    assert "3 Si 1 1 0 0" in rendered
+    assert "3 Si 2 1 0 0" in rendered
+
+    reparsed = parse_cell_text(rendered)
+    scalar_map = {item.name: item.value for item in reparsed.cell_file.scalars}
+    assert scalar_map["fix_com"] is False
+    block_map = {block.name: block for block in reparsed.cell_file.blocks}
+    parsed_rows = block_map["ionic_constraints"].rows
+    assert len(parsed_rows) == 4
+    v1 = np.array(parsed_rows[0][3:], dtype=float)
+    v2 = np.array(parsed_rows[1][3:], dtype=float)
+    assert np.linalg.norm(v1 - np.array(n1)) < 1e-11
+    assert np.linalg.norm(v2 - np.array(n2)) < 1e-11
+    assert abs(float(np.linalg.norm(v1)) - 1.0) < 1e-11
+    assert abs(float(np.dot(v1, v2))) < 1e-11
+    assert parsed_rows[2] == (3, "Si", 1, 1, 0, 0)
+    assert parsed_rows[3] == (3, "Si", 2, 1, 0, 0)
+
+
+def test_write_cell_roundtrip_preserves_symmetry_precision_below_1e_11_bohr() -> None:
+    """Keeping .12g formatting preserves lattice and fractional symmetry within 1e-11 Bohr."""
+
+    a = 5.43
+    c = 8.76
+    lattice = (
+        (a, 0.0, 0.0),
+        (-0.5 * a, 0.5 * sqrt(3.0) * a, 0.0),
+        (0.0, 0.0, c),
+    )
+    frac_positions = (
+        (1.0 / 3.0, 2.0 / 3.0, 0.25),
+        (2.0 / 3.0, 1.0 / 3.0, 0.75),
+        (1.0 / 6.0, 5.0 / 6.0, 1.0 / 3.0),
+    )
+    cell_file = CellFile(
+        lattice_cart=LatticeCart(vectors=lattice, unit="ang"),
+        positions_frac=PositionBlock(
+            positions=(
+                AtomicPosition("Si", frac_positions[0]),
+                AtomicPosition("Si", frac_positions[1]),
+                AtomicPosition("H:mu", frac_positions[2]),
+            )
+        ),
+    )
+
+    reparsed = parse_cell_text(write_cell(cell_file))
+
+    orig_lattice = np.asarray(lattice, dtype=float)
+    parsed_lattice = np.asarray(reparsed.lattice_vectors, dtype=float)
+    max_lattice_err_bohr = (
+        float(np.max(np.abs(parsed_lattice - orig_lattice))) / BOHR_RADIUS_ANGSTROM
+    )
+    assert max_lattice_err_bohr < 1e-11
+
+    orig_cart = np.asarray(frac_positions, dtype=float) @ orig_lattice
+    parsed_cart = np.asarray(reparsed.fractional_positions, dtype=float) @ parsed_lattice
+    max_pos_err_bohr = (
+        float(np.max(np.linalg.norm(parsed_cart - orig_cart, axis=1))) / BOHR_RADIUS_ANGSTROM
+    )
+    assert max_pos_err_bohr < 1e-11
+
+    # Hexagonal a == b length and inversion-pair symmetry stay below 1e-11 Bohr.
+    length_a = float(np.linalg.norm(parsed_lattice[0]))
+    length_b = float(np.linalg.norm(parsed_lattice[1]))
+    assert abs(length_a - length_b) / BOHR_RADIUS_ANGSTROM < 1e-11
+    inv_residual_frac = (
+        np.asarray(reparsed.fractional_positions[0]) + np.asarray(reparsed.fractional_positions[1])
+    ) - np.array([1.0, 1.0, 1.0])
+    inv_residual_bohr = float(np.linalg.norm(inv_residual_frac @ parsed_lattice)) / (
+        BOHR_RADIUS_ANGSTROM
+    )
+    assert inv_residual_bohr < 1e-11
+    assert parsed_cart[0] == pytest.approx(orig_cart[0], abs=1e-11 * BOHR_RADIUS_ANGSTROM)

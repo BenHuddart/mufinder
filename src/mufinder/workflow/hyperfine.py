@@ -81,6 +81,11 @@ def expand_hyperfine_jobs(
         label = config.source.label.strip()
         if not label:
             raise ValueError("Hyperfine source labels must not be empty.")
+        if config.source.source_relaxation_run_id is None:
+            raise ValueError(
+                f"Hyperfine source {label!r} requires a completed structural relaxation "
+                "(source_relaxation_run_id must not be None)."
+            )
         overrides = InputTemplate(cell=config.cell_overrides, param=config.param_overrides)
         _refuse_controlled_overrides(overrides)
         structure = config.source.structure

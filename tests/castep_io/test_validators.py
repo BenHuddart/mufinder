@@ -351,6 +351,39 @@ def test_magres_task_accepts_hyperfine_under_task_magres_only() -> None:
         validate_keyword_value("param", "magres_task", "SHIELDING")
 
 
+@pytest.mark.parametrize(
+    "value", ["NONE", "REALSPACE", "RECIPROCAL", "REAL-RECIP", "none", "real-recip"]
+)
+def test_phonon_sum_rule_method_accepts_documented_values(value: str) -> None:
+    validate_keyword_value("param", "phonon_sum_rule_method", value)
+    validate_param_file(
+        ParamFile(
+            keywords=(
+                KeywordAssignment("task", "PHONON"),
+                KeywordAssignment("phonon_sum_rule_method", value),
+            )
+        )
+    )
+
+
+@pytest.mark.parametrize("bad_value", ["INVALID", "", "REAL_RECIP", 123, True])
+def test_phonon_sum_rule_method_rejects_invalid_values(bad_value: object) -> None:
+    with pytest.raises(CastepValidationError, match="PHONON_SUM_RULE_METHOD"):
+        validate_keyword_value("param", "phonon_sum_rule_method", bad_value)
+
+
+def test_phonon_sum_rule_method_enforces_phonon_tasks() -> None:
+    with pytest.raises(CastepValidationError, match="TASK=SINGLEPOINT"):
+        validate_param_file(
+            ParamFile(
+                keywords=(
+                    KeywordAssignment("task", "SINGLEPOINT"),
+                    KeywordAssignment("phonon_sum_rule_method", "NONE"),
+                )
+            )
+        )
+
+
 def test_validate_param_rejects_basis_precision_and_cutoff_combination() -> None:
     param_file = ParamFile(
         keywords=(
@@ -601,6 +634,219 @@ def test_block_columns_check_value_count_and_kind() -> None:
 
     with pytest.raises(CastepValidationError, match="column 'Species' expects text"):
         _block("species_pot", ((1, "Si.recpot"),))
+
+
+def test_ionic_constraints_accepts_unique_and_shared_id_rows() -> None:
+    block = BlockSection(
+        "ionic_constraints",
+        (
+            (1, "H:mu", 1, 0.707106781187, 0.707106781187, 0.0),
+            (2, "Si", 1, 1, 0, 0),
+            (2, "Si", 2, 1, 0, 0),
+            (2, "O", 1, 1, 0, 0),
+            (3, "H", 1, 1, 1, 1),
+        ),
+    )
+    positions = PositionBlock(
+        positions=(
+            AtomicPosition("Si", (0.0, 0.0, 0.0)),
+            AtomicPosition("Si", (0.5, 0.5, 0.5)),
+            AtomicPosition("O", (0.25, 0.0, 0.0)),
+            AtomicPosition("H", (0.1, 0.1, 0.1)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
+    validate_keyword_value("cell", "ionic_constraints", block)
+    validate_cell_file(_cell(positions_frac=positions, blocks=(block,)))
+
+
+def test_validate_cell_file_checks_ionic_constraints_against_positions_species_and_counts() -> None:
+    unknown_species = BlockSection("ionic_constraints", ((1, "H:mu", 1, 1, 0, 0),))
+    with pytest.raises(
+        CastepValidationError, match="references species 'H:mu', which is not present"
+    ):
+        validate_cell_file(_cell(blocks=(unknown_species,)))
+
+    out_of_range = BlockSection("ionic_constraints", ((1, "Si", 2, 1, 0, 0),))
+    with pytest.raises(CastepValidationError, match="references Si ion 2.*only 1 Si atom"):
+        validate_cell_file(_cell(blocks=(out_of_range,)))
+
+    # Also checked against POSITIONS_ABS when POSITIONS_FRAC is absent.
+    abs_cell = CellFile(
+        lattice_cart=LatticeCart(vectors=((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))),
+        positions_abs=PositionBlock(
+            positions=(AtomicPosition("Si", (0.0, 0.0, 0.0)),),
+            unit="ang",
+        ),
+        blocks=(out_of_range,),
+    )
+    with pytest.raises(CastepValidationError, match="references Si ion 2.*only 1 Si atom"):
+        validate_cell_file(abs_cell)
+
+
+def test_ionic_constraints_normalizes_atomic_numbers_and_preserves_colon_species() -> None:
+    from mufinder.castep_io.cell_parser import parse_cell_text
+
+    positions = PositionBlock(
+        positions=(
+            AtomicPosition("1", (0.0, 0.0, 0.0)),
+            AtomicPosition("14", (0.5, 0.5, 0.5)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
+    valid_constraints = BlockSection(
+        "ionic_constraints",
+        (
+            (1, "H", 1, 1, 0, 0),
+            (2, "1", 1, 0, 1, 0),
+            (3, 1, 1, 0, 0, 1),
+            (4, "Si", 1, 1, 1, 1),
+            (5, "14", 1, 1, 0, 0),
+            (6, 14, 1, 0, 1, 0),
+            (7, "H:mu", 1, 0.707106781187, 0.707106781187, 0.0),
+        ),
+    )
+    validate_cell_file(_cell(positions_frac=positions, blocks=(valid_constraints,)))
+
+    # POSITIONS_ABS uses the exact same atomic-number normalization.
+    abs_cell = CellFile(
+        lattice_cart=LatticeCart(vectors=((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0))),
+        positions_abs=PositionBlock(
+            positions=(
+                AtomicPosition("1", (0.0, 0.0, 0.0)),
+                AtomicPosition("H:mu", (1.25, 1.25, 1.25)),
+            ),
+            unit="ang",
+        ),
+        blocks=(BlockSection("ionic_constraints", ((1, "H", 1, 1, 1, 1),)),),
+    )
+    validate_cell_file(abs_cell)
+
+    # Colon-qualified H:mu stays distinct from numeric '1' / 'H' (only 1 H and 1 H:mu).
+    for bad_row in (
+        (1, "H", 2, 1, 0, 0),
+        (1, "1", 2, 1, 0, 0),
+        (1, 1, 2, 1, 0, 0),
+        (1, "H:mu", 2, 1, 0, 0),
+    ):
+        with pytest.raises(CastepValidationError, match="contains only 1"):
+            validate_cell_file(
+                _cell(
+                    positions_frac=positions,
+                    blocks=(BlockSection("ionic_constraints", (bad_row,)),),
+                )
+            )
+
+    # Missing species referenced by atomic number reports the normalized symbol.
+    with pytest.raises(CastepValidationError, match="references species 8 \\(O\\)"):
+        validate_cell_file(
+            _cell(
+                positions_frac=positions,
+                blocks=(BlockSection("ionic_constraints", ((1, 8, 1, 1, 0, 0),)),),
+            )
+        )
+
+    # Mixed '1' and 'H' in POSITIONS_FRAC combine as two H atoms while H:mu stays separate.
+    mixed_positions = PositionBlock(
+        positions=(
+            AtomicPosition("1", (0.0, 0.0, 0.0)),
+            AtomicPosition("H", (0.5, 0.0, 0.0)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
+    validate_cell_file(
+        _cell(
+            positions_frac=mixed_positions,
+            blocks=(BlockSection("ionic_constraints", ((1, 1, 2, 1, 1, 1),)),),
+        )
+    )
+
+    # Parsing CASTEP .cell text where atomic numbers appear in POSITIONS_FRAC and
+    # IONIC_CONSTRAINTS (which cell_parser parses as int tokens) succeeds cleanly.
+    parsed = parse_cell_text(
+        "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "5.0 0.0 0.0",
+                "0.0 5.0 0.0",
+                "0.0 0.0 5.0",
+                "%ENDBLOCK LATTICE_CART",
+                "%BLOCK POSITIONS_FRAC",
+                "14 0.0 0.0 0.0",
+                "1 0.5 0.5 0.5",
+                "H:mu 0.25 0.25 0.25",
+                "%ENDBLOCK POSITIONS_FRAC",
+                "%BLOCK IONIC_CONSTRAINTS",
+                "1 14 1 1 1 1",
+                "2 1 1 1 1 1",
+                "3 H:mu 1 1 0 0",
+                "%ENDBLOCK IONIC_CONSTRAINTS",
+                "",
+            ]
+        )
+    )
+    assert parsed.species == ("14", "1", "H:mu")
+
+    # Public helpers normalize species and validate IONIC_CONSTRAINTS directly against PositionBlock.
+    assert validators.normalize_position_species(" 1 ") == "H"
+    assert validators.normalize_position_species("14") == "Si"
+    assert validators.normalize_position_species(" H:mu ") == "H:mu"
+    validators.validate_ionic_constraints_against_positions(
+        BlockSection("ionic_constraints", ((1, "H", 2, 1, 0, 0), (2, "H:mu", 1, 0, 1, 0))),
+        mixed_positions,
+    )
+    with pytest.raises(CastepValidationError, match="contains only 1 H:mu atom"):
+        validators.validate_ionic_constraints_against_positions(
+            BlockSection("ionic_constraints", ((1, "H:mu", 2, 1, 0, 0),)),
+            mixed_positions,
+        )
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        pytest.param((0, "Si", 1, 1, 0, 0), "constraint IDs must be positive", id="zero-cid"),
+        pytest.param((-2, "Si", 1, 1, 0, 0), "constraint IDs must be positive", id="neg-cid"),
+        pytest.param((1, "", 1, 1, 0, 0), "species label", id="empty-species"),
+        pytest.param((1, "   ", 1, 1, 0, 0), "species label", id="blank-species"),
+        pytest.param((1, "H mu", 1, 1, 0, 0), "species label", id="whitespace-species"),
+        pytest.param((1, " Si ", 1, 1, 0, 0), "species label", id="padded-species"),
+        pytest.param((1, ":mu", 1, 1, 0, 0), "species label", id="leading-colon"),
+        pytest.param((1, "H:", 1, 1, 0, 0), "species label", id="trailing-colon"),
+        pytest.param((1, "H::mu", 1, 1, 0, 0), "species label", id="double-colon"),
+        pytest.param((1, "0", 1, 1, 0, 0), "not a valid atomic number", id="zero-z-str"),
+        pytest.param((1, 0, 1, 1, 0, 0), "not a valid atomic number", id="zero-z-int"),
+        pytest.param((1, -1, 1, 1, 0, 0), "not a valid atomic number", id="neg-z-int"),
+        pytest.param((1, "123", 1, 1, 0, 0), "species label", id="out-of-range-z-str"),
+        pytest.param((1, 119, 1, 1, 0, 0), "not a valid atomic number", id="out-of-range-z-int"),
+        pytest.param((1, True, 1, 1, 0, 0), "species label", id="bool-species"),
+        pytest.param((1, 1.5, 1, 1, 0, 0), "species label", id="float-species"),
+        pytest.param((1, "Si", 0, 1, 0, 0), "ion indices must be positive", id="zero-ion-index"),
+        pytest.param((1, "Si", -1, 1, 0, 0), "ion indices must be positive", id="neg-ion-index"),
+        pytest.param(
+            (1, "Si", True, 1, 0, 0), "column 'Ion Index' expects integers", id="bool-ion"
+        ),
+        pytest.param(
+            (1, "Si", 1, float("nan"), 0.0, 0.0), "expects finite numeric values", id="nan-x"
+        ),
+        pytest.param(
+            (1, "Si", 1, 0.0, float("inf"), 0.0), "expects finite numeric values", id="inf-y"
+        ),
+        pytest.param(
+            (1, "Si", 1, 0.0, 0.0, float("-inf")), "expects finite numeric values", id="ninf-z"
+        ),
+        pytest.param((1, "Si", 1, 1.0, 0.0), "rows must contain 6 values", id="short-row"),
+        pytest.param((1, "Si", 1, 1.0, 0.0, 0.0, 0.0), "rows must contain 6 values", id="long-row"),
+    ],
+)
+def test_ionic_constraints_rejects_malformed_rows(row: tuple[object, ...], message: str) -> None:
+    with pytest.raises(CastepValidationError, match=message):
+        _block("ionic_constraints", (row,))
+
+
+def test_ionic_constraints_rejects_unit_line() -> None:
+    with pytest.raises(CastepValidationError, match="does not support a unit line"):
+        _block("ionic_constraints", ((1, "Si", 1, 1, 0, 0),), unit="ang")
 
 
 def test_block_cell_bool_and_allowed_value_columns() -> None:
