@@ -4146,3 +4146,152 @@ def test_provenance_failure_rolls_back_reconciliation_side_effects(
         )
     assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
     assert doc.project.muon_sites_summary == bogus_pin
+
+
+def test_promote_and_nudge_supercell_fallback_maps_to_host_fractional_frame(project) -> None:
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.domain.models import Result, Structure
+    from mufinder.services.stopping_sites import (
+        nudge_transition_state_off_ridge,
+        promote_neb_peak_to_transition_state,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    _service, doc, _old_host = project
+    # Cubic host with a = 3.6 Å and a 2x1x1 supercell (a_super = 7.2 Å) with a mismatched host
+    # atom count so host_frame_muon_fractional raises MuonDistortionError and hits the fallback.
+    host = Structure(
+        label="Cu_host",
+        lattice_vectors=[[3.6, 0.0, 0.0], [0.0, 3.6, 0.0], [0.0, 0.0, 3.6]],
+        species=["Cu"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    doc.structures[host.id] = host
+    doc.project.host_structure_id = host.id
+
+    sc_lat = ((7.2, 0.0, 0.0), (0.0, 3.6, 0.0), (0.0, 0.0, 3.6))
+
+    def _sc_img(label: str, rc: float, energy: float, x_ang: float) -> TransitionStateImage:
+        # Deliberately include only 1 Cu atom (instead of 2) so host_frame_muon_fractional falls back.
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=sc_lat,
+            species=("Cu", "H:mu"),
+            cartesian_positions=((0.0, 0.0, 0.0), (x_ang, 0.0, 0.0)),
+            forces=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        )
+
+    # Muon at x = 1.8 Å -> x_super = 0.25, x_host = 0.50!
+    neb_images = [
+        _sc_img("REA", 0.0, -100.0, 0.9),
+        _sc_img("TST", 0.5, -99.5, 1.8),
+        _sc_img("PRO", 1.0, -100.0, 2.7),
+    ]
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.5, "image_energies_eV": [-100.0, -99.5, -100.0]},
+    )
+    doc.results[neb_result.id] = neb_result
+
+    promoted = promote_neb_peak_to_transition_state(
+        doc, neb_result, images=neb_images, label="ts_sc_fallback"
+    )
+    assert promoted.fractional_position == pytest.approx([0.5, 0.0, 0.0], abs=1e-5)
+    site = doc.sites[promoted.representative_site_id]
+    assert site.initial_fractional_position == pytest.approx([0.5, 0.0, 0.0], abs=1e-5)
+    assert site.properties["transition_state"]["seed_site_fractional"] == pytest.approx(
+        [0.5, 0.0, 0.0], abs=1e-5
+    )
+
+    # Nudge by +0.36 Å along y -> y_host = 0.10, while x stays at x_host = 0.50 (NOT x_super = 0.25)!
+    nudged = nudge_transition_state_off_ridge(
+        doc,
+        promoted.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.36,
+        direction_sign=1,
+        preferred_direction_cartesian=[0.0, 1.0, 0.0],
+        in_place=False,
+        label="ts_sc_nudged",
+    )
+    assert nudged.fractional_position == pytest.approx([0.5, 0.1, 0.0], abs=1e-5)
+    assert np.allclose(
+        doc.sites[nudged.representative_site_id].initial_fractional_position,
+        [0.5, 0.1, 0.0],
+        atol=1e-5,
+    )
+
+
+def test_dual_charge_ts_stage_does_not_cross_contaminate(project) -> None:
+    from mufinder.domain.models import (
+        SITE_KIND_TRANSITION_STATE,
+        CalculationDefinition,
+        set_site_kind_for_charge,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+    from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    _service, doc, host = project
+    ts_pos = create_transition_state_site(
+        doc, (0.5, 0.25, 0.25), charge_state=POSITIVE_MUON_CHARGE_STATE, label="dual_stage"
+    )
+    site = doc.sites[ts_pos.representative_site_id]
+    set_site_kind_for_charge(site, MUONIUM_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    reconcile_stopping_sites(doc)
+
+    # 1. Staging positive_muon via site.status="staged" + an unsubmitted relaxation row (job=None)
+    #    must mark positive_muon "staged" while keeping muonium "unrelaxed"!
+    site.status = "staged"
+    relax_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        input_structure_ids=[host.id],
+        parameters={
+            "configuration": {
+                "rows": [
+                    {
+                        "label": "dual_stage_pos",
+                        "charge_state": POSITIVE_MUON_CHARGE_STATE,
+                        "site_id": str(site.id),
+                    }
+                ]
+            }
+        },
+    )
+    doc.calculations[relax_def.id] = relax_def
+    reconcile_stopping_sites(doc)
+
+    records_by_charge = {
+        rec.charge_state: rec
+        for rec in doc.stopping_sites.values()
+        if rec.representative_site_id == site.id
+    }
+    assert records_by_charge[POSITIVE_MUON_CHARGE_STATE].grouping["ts_stage"] == "staged"
+    assert records_by_charge[MUONIUM_CHARGE_STATE].grouping["ts_stage"] == "unrelaxed"
+
+    # 2. Once positive_muon relaxes (site.status="relaxed") and muonium gains an unsubmitted
+    #    relaxation row (job=None), positive_muon is "relaxed" and muonium is "staged"!
+    _complete_relaxation_for_site(
+        doc, host, site, charge_state=POSITIVE_MUON_CHARGE_STATE, energy=-99.5
+    )
+    relax_def.parameters["configuration"]["rows"].append(
+        {
+            "label": "dual_stage_mu0",
+            "charge_state": MUONIUM_CHARGE_STATE,
+            "site_id": str(site.id),
+        }
+    )
+    reconcile_stopping_sites(doc)
+    records_by_charge = {
+        rec.charge_state: rec
+        for rec in doc.stopping_sites.values()
+        if rec.representative_site_id == site.id
+    }
+    assert records_by_charge[POSITIVE_MUON_CHARGE_STATE].grouping["ts_stage"] == "relaxed"
+    assert records_by_charge[MUONIUM_CHARGE_STATE].grouping["ts_stage"] == "staged"

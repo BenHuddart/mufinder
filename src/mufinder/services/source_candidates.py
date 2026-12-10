@@ -26,6 +26,7 @@ from typing import Literal, Protocol
 from uuid import UUID
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
 from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin_polarized
@@ -61,11 +62,21 @@ from mufinder.science.energy_barriers import (
     equivalent_path_indexes,
     path_symmetry_uses_magnetic_order,
 )
-from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
+from mufinder.science.lattice import (
+    lattice_frac_to_cart,
+    nearest_image_distance_matrix,
+    wrap_fractional,
+)
+from mufinder.science.quantum_phonons import NON_POSITIVE_MUON_MODES_WARNING
 from mufinder.science.relaxation_analysis import (
     RelaxedMuonSite,
     grouped_relative_energies,
     muon_fractional_position_from_cell,
+)
+from mufinder.science.spglib_compat import (
+    SYMMETRY_TOLERANCE_ANG,
+    spglib_cell,
+    symmetry_operations,
 )
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
@@ -83,12 +94,16 @@ from mufinder.services.project_summary import (
     muon_relaxation_row_jobs,
 )
 from mufinder.services.quantum_results import (
-    HessianSaddleVerdict,
+    DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
     PHONON_SCOPE_FULL_CELL,
     PHONON_SCOPE_MUON_ONLY,
+    HessianSaddleVerdict,
+    HessianVerdictKind,
     PhononScopeName,
     evaluate_hessian_saddle_verdict,
+    has_non_positive_muon_mode,
     phonon_scope_from_result_data,
+    phonon_warnings_from_result_data,
 )
 from mufinder.services.study_findings import input_fingerprint
 from mufinder.services.supercell_assets import supercell_display_label
@@ -473,6 +488,14 @@ def _clean_float(value: float, digits: int = 7) -> float:
     return 0.0 if abs(rounded) == 0.0 else rounded
 
 
+def _wrap_and_round_fractional(value: float, digits: int = 7) -> float:
+    wrapped = float(value) % 1.0
+    rounded = round(wrapped, digits)
+    if rounded >= 1.0 or abs(rounded) == 0.0:
+        return 0.0
+    return rounded
+
+
 def structure_geometry_fingerprint(structure: Structure) -> str:
     """Return a deterministic geometry digest of ``structure`` (lattice, species, wrapped coordinates)."""
 
@@ -483,9 +506,139 @@ def structure_geometry_fingerprint(structure: Structure) -> str:
     species = [str(symbol) for symbol in structure.species]
     positions: list[list[float]] = []
     for coords in structure.fractional_positions:
-        wrapped = wrap_fractional(coords, snap_tolerance=1e-9)
-        positions.append([_clean_float(float(component), 7) for component in wrapped])
+        positions.append([_wrap_and_round_fractional(float(component), 7) for component in coords])
     return input_fingerprint("structure_geometry_v1", lattice, species, positions)
+
+
+def _structures_match_geometry(
+    struct_a: Structure,
+    struct_b: Structure,
+    *,
+    lattice_tol_ang: float = 1e-3,
+    position_tol_ang: float = 1e-4,
+) -> bool:
+    """Return whether two structures represent the same periodic geometry (permutation-invariant)."""
+
+    if (
+        len(struct_a.species) != len(struct_b.species)
+        or len(struct_a.fractional_positions) != len(struct_a.species)
+        or len(struct_b.fractional_positions) != len(struct_b.species)
+        or not struct_a.species
+    ):
+        return False
+    if Counter(struct_a.species) != Counter(struct_b.species):
+        return False
+    lat_a = np.asarray(struct_a.lattice_vectors, dtype=float)
+    lat_b = np.asarray(struct_b.lattice_vectors, dtype=float)
+    if (
+        lat_a.shape != (3, 3)
+        or lat_b.shape != (3, 3)
+        or not np.all(np.isfinite(lat_a))
+        or not np.all(np.isfinite(lat_b))
+        or not np.allclose(lat_a, lat_b, atol=lattice_tol_ang)
+    ):
+        return False
+    pos_a = np.asarray(struct_a.fractional_positions, dtype=float)
+    pos_b = np.asarray(struct_b.fractional_positions, dtype=float)
+    if not np.all(np.isfinite(pos_a)) or not np.all(np.isfinite(pos_b)):
+        return False
+
+    by_species_a: dict[str, list[int]] = {}
+    by_species_b: dict[str, list[int]] = {}
+    for idx, symbol in enumerate(struct_a.species):
+        by_species_a.setdefault(str(symbol), []).append(idx)
+    for idx, symbol in enumerate(struct_b.species):
+        by_species_b.setdefault(str(symbol), []).append(idx)
+    if set(by_species_a) != set(by_species_b):
+        return False
+
+    for symbol, idx_a in by_species_a.items():
+        idx_b = by_species_b[symbol]
+        if len(idx_a) != len(idx_b):
+            return False
+        dist = nearest_image_distance_matrix(pos_a[idx_a], pos_b[idx_b], lat_a)
+        row_ind, col_ind = linear_sum_assignment(dist)
+        if float(np.max(dist[row_ind, col_ind])) > position_tol_ang:
+            return False
+    return True
+
+
+def _structures_match_by_host_symmetry(
+    host: Structure | None,
+    candidate_struct: Structure,
+    band_struct: Structure,
+    *,
+    lattice_tol_ang: float = 1e-3,
+    position_tol_ang: float = 1e-3,
+) -> bool:
+    """Return whether a host-supercell space-group operation maps ``candidate_struct`` onto ``band_struct``."""
+
+    if host is None or not host.lattice_vectors or not host.species:
+        return False
+    if Counter(candidate_struct.species) != Counter(band_struct.species):
+        return False
+    host_lat = np.asarray(host.lattice_vectors, dtype=float)
+    cand_lat = np.asarray(candidate_struct.lattice_vectors, dtype=float)
+    band_lat = np.asarray(band_struct.lattice_vectors, dtype=float)
+    if (
+        host_lat.shape != (3, 3)
+        or cand_lat.shape != (3, 3)
+        or band_lat.shape != (3, 3)
+        or abs(float(np.linalg.det(host_lat))) < 1e-12
+        or not np.allclose(cand_lat, band_lat, atol=lattice_tol_ang)
+    ):
+        return False
+    matrix = np.rint(cand_lat @ np.linalg.inv(host_lat)).astype(int)
+    if float(np.linalg.det(matrix.astype(float))) <= 1e-6:
+        return False
+    if not np.allclose(matrix @ host_lat, cand_lat, atol=lattice_tol_ang):
+        return False
+
+    try:
+        pristine_sc, _spins = build_supercell_structure(host, matrix.tolist())
+        cell = spglib_cell(pristine_sc)
+        if cell is None:
+            return False
+        ops = symmetry_operations(cell, symprec=SYMMETRY_TOLERANCE_ANG)
+    except Exception:  # noqa: BLE001
+        return False
+    if ops is None:
+        return False
+    rotations, translations = ops
+    if len(rotations) == 0:
+        return False
+
+    cand_muon_idx = [i for i, sp in enumerate(candidate_struct.species) if sp == "H:mu"]
+    band_muon_idx = [i for i, sp in enumerate(band_struct.species) if sp == "H:mu"]
+    if len(cand_muon_idx) != 1 or len(band_muon_idx) != 1:
+        return False
+
+    cand_frac = np.asarray(candidate_struct.fractional_positions, dtype=float)
+    band_frac = np.asarray(band_struct.fractional_positions, dtype=float)
+    mu_cand = cand_frac[cand_muon_idx[0]]
+    mu_band = band_frac[band_muon_idx[0]].reshape(1, 3)
+
+    rot_arr = np.asarray(rotations, dtype=float)
+    trans_arr = np.asarray(translations, dtype=float)
+    mu_images = np.einsum("nij,j->ni", rot_arr, mu_cand) + trans_arr
+    mu_dists = nearest_image_distance_matrix(mu_images, mu_band, cand_lat)[:, 0]
+    matching_ops = np.flatnonzero(mu_dists <= position_tol_ang)
+    for op_idx in matching_ops:
+        rot = rot_arr[op_idx]
+        trans = trans_arr[op_idx]
+        transformed_frac = (cand_frac @ rot.T + trans) % 1.0
+        transformed_struct = replace(
+            candidate_struct,
+            fractional_positions=[[float(c) for c in row] for row in transformed_frac.tolist()],
+        )
+        if _structures_match_geometry(
+            transformed_struct,
+            band_struct,
+            lattice_tol_ang=lattice_tol_ang,
+            position_tol_ang=position_tol_ang,
+        ):
+            return True
+    return False
 
 
 def structure_from_transition_state_image(
@@ -2551,53 +2704,121 @@ def _normalized_supercell_key(raw: object) -> object:
     return raw
 
 
-_OBSERVED_ENERGY_EVIDENCE_KEYS = frozenset(
+_OBSERVED_PARAM_ENERGY_EVIDENCE_KEYS = frozenset(
     {
         "cut_off_energy",
         "basis_precision",
         "xc_functional",
-        "kpoint_mp_grid",
-        "kpoint_mp_spacing",
-        "kpoints_list",
     }
 )
-_OBSERVED_KPOINT_KEYS = frozenset({"kpoint_mp_grid", "kpoint_mp_spacing", "kpoints_list"})
+
+
+@dataclass(frozen=True, slots=True)
+class _ObservedInputParameters:
+    parsed_param: bool
+    parsed_cell: bool
+    param_values: dict[str, object]
+    cell_values: dict[str, object]
+
+
+def _normalize_cell_block_token(token: object) -> object:
+    if isinstance(token, str):
+        stripped = token.strip()
+        try:
+            numeric = float(stripped)
+        except ValueError:
+            return stripped.casefold()
+        if math.isfinite(numeric):
+            return _comparable_value(numeric)
+        return stripped.casefold()
+    return _comparable_value(token)
 
 
 def _observed_comparability_parameters(
     job: Job,
     output_directory: Callable[[Job], Path | None],
-) -> dict[str, object]:
-    observed = source_relaxation_parameter_values(job, output_directory, observed_only=True)
+) -> _ObservedInputParameters:
     output_dir = output_directory(job)
-    if output_dir is not None:
-        seed_name = job_seed_name(job, output_directory)
-        cell_path = output_dir / f"{seed_name}.cell"
-        if cell_path.is_file():
-            try:
-                parsed_cell = parse_cell_file(cell_path)
-            except (CellParseError, OSError, ValueError):
-                parsed_cell = None
-            if parsed_cell is not None:
-                cell_file = parsed_cell.cell_file
-                if "kpoint_mp_grid" not in observed and cell_file.kpoint_mp_grid is not None:
-                    observed["kpoint_mp_grid"] = cell_file.kpoint_mp_grid
-                if cell_file.kpoint_mp_spacing is not None:
-                    observed["kpoint_mp_spacing"] = cell_file.kpoint_mp_spacing
-                if cell_file.kpoints_list:
-                    observed["kpoints_list"] = tuple(
+    if output_dir is None:
+        return _ObservedInputParameters(False, False, {}, {})
+
+    seed_name = job_seed_name(job, output_directory)
+    cell_path = output_dir / f"{seed_name}.cell"
+    parsed_cell: ParsedCell | None = None
+    cell_values: dict[str, object] = {}
+    if cell_path.is_file():
+        try:
+            parsed_cell = parse_cell_file(cell_path)
+        except (CellParseError, OSError, ValueError):
+            parsed_cell = None
+        if parsed_cell is not None:
+            cell_file = parsed_cell.cell_file
+            if cell_file.kpoint_mp_grid is not None:
+                cell_values["kpoint_mp_grid"] = _comparable_value(
+                    tuple(int(component) for component in cell_file.kpoint_mp_grid)
+                )
+            if cell_file.kpoint_mp_spacing is not None:
+                cell_values["kpoint_mp_spacing"] = _comparable_value(cell_file.kpoint_mp_spacing)
+            if cell_file.kpoints_list:
+                cell_values["kpoints_list"] = _comparable_value(
+                    tuple(
                         (tuple(float(c) for c in kp.coordinates), float(kp.weight))
                         for kp in cell_file.kpoints_list
                     )
-        param_path = output_dir / f"{seed_name}.param"
-        if param_path.is_file():
-            try:
-                assignments = parse_param_assignments(param_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                assignments = None
-            if assignments is not None and "basis_precision" in assignments:
-                observed["basis_precision"] = assignments["basis_precision"]
-    return {name: _comparable_value(value) for name, value in observed.items()}
+                )
+            if cell_file.species_pot:
+                cell_values["species_pot"] = tuple(
+                    sorted(
+                        (sp.species.strip().casefold(), sp.potential.strip())
+                        for sp in cell_file.species_pot
+                    )
+                )
+            for block in cell_file.blocks:
+                if block.name.strip().casefold() == "hubbard_u":
+                    normalized_rows = tuple(
+                        sorted(
+                            tuple(_normalize_cell_block_token(tok) for tok in row)
+                            for row in block.rows
+                        )
+                    )
+                    cell_values["hubbard_u"] = (
+                        block.unit.strip().casefold() if block.unit else "",
+                        normalized_rows,
+                    )
+                    break
+            for scalar in cell_file.scalars:
+                if scalar.name.strip().casefold() == "kpoint_mp_offset":
+                    cell_values["kpoint_mp_offset"] = _comparable_value(scalar.value)
+                    break
+
+    param_path = output_dir / f"{seed_name}.param"
+    assignments: dict[str, object] | None = None
+    param_values: dict[str, object] = {}
+    if param_path.is_file():
+        try:
+            assignments = parse_param_assignments(param_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            assignments = None
+        if assignments is not None:
+            if assignments.get("cut_off_energy") is not None:
+                param_values["cut_off_energy"] = _comparable_value(assignments["cut_off_energy"])
+            if assignments.get("basis_precision") is not None:
+                param_values["basis_precision"] = _comparable_value(assignments["basis_precision"])
+            if assignments.get("xc_functional") is not None:
+                param_values["xc_functional"] = _comparable_value(assignments["xc_functional"])
+            param_values["spin_polarized"] = _comparable_value(
+                run_is_spin_polarized(
+                    assignments,
+                    parsed_cell.atomic_spins if parsed_cell is not None else None,
+                )
+            )
+
+    return _ObservedInputParameters(
+        parsed_param=assignments is not None,
+        parsed_cell=parsed_cell is not None,
+        param_values=param_values,
+        cell_values=cell_values,
+    )
 
 
 def compare_relaxation_comparability(
@@ -2657,11 +2878,14 @@ def compare_relaxation_comparability(
     observed_list = [
         _observed_comparability_parameters(candidate.job, output_directory)
         if output_directory is not None
-        else {}
+        else _ObservedInputParameters(False, False, {}, {})
         for candidate in candidates
     ]
     has_row = [entry is not None for entry in entries]
-    has_disk = [bool(set(obs) & _OBSERVED_ENERGY_EVIDENCE_KEYS) for obs in observed_list]
+    has_disk = [
+        obs.parsed_param and bool(set(obs.param_values) & _OBSERVED_PARAM_ENERGY_EVIDENCE_KEYS)
+        for obs in observed_list
+    ]
 
     all_have_rows = all(has_row)
     all_have_disk = all(has_disk)
@@ -2695,28 +2919,24 @@ def compare_relaxation_comparability(
             reasons.append(f"Relaxation parameters differ: {', '.join(differing_params)}.")
 
     if output_directory is not None:
-        observed_nonempty = [obs for obs in observed_list if obs]
-        if len(observed_nonempty) >= 2:
-            observed_keys = sorted({key for obs in observed_nonempty for key in obs})
-            if all_have_disk:
-                differing_obs = [
-                    key for key in observed_keys if len({obs.get(key) for obs in observed_list}) > 1
-                ]
-            else:
-                with_kpoints = [
-                    obs for obs in observed_nonempty if set(obs) & _OBSERVED_KPOINT_KEYS
-                ]
-                differing_obs = []
-                for key in observed_keys:
-                    if key in _OBSERVED_KPOINT_KEYS and len(with_kpoints) >= 2:
-                        if len({obs.get(key) for obs in with_kpoints}) > 1:
-                            differing_obs.append(key)
-                    elif len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1:
-                        differing_obs.append(key)
-            if differing_obs:
-                reasons.append(
-                    f"Observed relaxation input parameters differ: {', '.join(differing_obs)}."
-                )
+        differing_obs: list[str] = []
+        with_param = [obs.param_values for obs in observed_list if obs.parsed_param]
+        if len(with_param) >= 2:
+            param_keys = sorted({key for values in with_param for key in values})
+            for key in param_keys:
+                if len({values.get(key) for values in with_param}) > 1:
+                    differing_obs.append(key)
+        with_cell = [obs.cell_values for obs in observed_list if obs.parsed_cell]
+        if len(with_cell) >= 2:
+            cell_keys = sorted({key for values in with_cell for key in values})
+            for key in cell_keys:
+                if len({values.get(key) for values in with_cell}) > 1:
+                    differing_obs.append(key)
+        if differing_obs:
+            unique_diff = list(dict.fromkeys(differing_obs))
+            reasons.append(
+                f"Observed relaxation input parameters differ: {', '.join(unique_diff)}."
+            )
 
     return RelaxationComparability(
         comparable=not reasons,
@@ -2829,6 +3049,231 @@ def _stale_zpe_note(role_label: str, resolved: _ResolvedZpe) -> str | None:
     return None
 
 
+def _disqualifying_phonon_warnings(data: Mapping[str, object]) -> tuple[str, ...]:
+    return tuple(
+        warning
+        for warning in phonon_warnings_from_result_data(data)
+        if warning != NON_POSITIVE_MUON_MODES_WARNING
+    )
+
+
+def _relaxation_force_fallback(
+    document: ProjectDocument,
+    candidate: PhononSourceCandidate,
+    phonon_data: Mapping[str, object],
+) -> tuple[float | None, float | None]:
+    """Return ``(force, force_tol)`` overrides from ``candidate``'s relaxation result when absent on ``phonon_data``."""
+
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        return None, None
+    relax_result = (
+        document.results.get(candidate.run.result_id)
+        if candidate.run.result_id is not None
+        else None
+    )
+    relax_data = (
+        relax_result.data
+        if relax_result is not None and isinstance(relax_result.data, Mapping)
+        else {}
+    )
+    phonon_force = parse_numeric(phonon_data.get("unconstrained_muon_force_eV_per_A"))
+    force_override: float | None = None
+    if phonon_force is None or not math.isfinite(phonon_force):
+        relax_force = parse_numeric(relax_data.get("unconstrained_muon_force_eV_per_A"))
+        if relax_force is not None and math.isfinite(relax_force):
+            force_override = float(relax_force)
+
+    phonon_tol = parse_numeric(phonon_data.get("geom_force_tol_eV_per_A"))
+    tol_override: float | None = None
+    if phonon_tol is None or not math.isfinite(phonon_tol) or phonon_tol <= 0.0:
+        relax_tol = parse_numeric(relax_data.get("geom_force_tol_eV_per_A"))
+        if relax_tol is not None and math.isfinite(relax_tol) and relax_tol > 0.0:
+            tol_override = float(relax_tol)
+    return force_override, tol_override
+
+
+def _validate_endpoint_zpe(
+    role_label: str,
+    resolved: _ResolvedZpe,
+    *,
+    force_override: float | None = None,
+    tol_override: float | None = None,
+) -> tuple[_ResolvedZpe, str | None]:
+    """Validate that an endpoint ZPE comes from a valid 3-positive-mode equilibrium minimum."""
+
+    if resolved.zpe_eV is None or resolved.result is None:
+        return resolved, None
+    data = resolved.result.data if isinstance(resolved.result.data, Mapping) else {}
+    rejected = _ResolvedZpe(
+        None,
+        resolved.scope,
+        resolved.result,
+        resolved.source_state,
+        resolved.result_is_unrelaxed,
+    )
+
+    bad_warnings = _disqualifying_phonon_warnings(data)
+    if bad_warnings:
+        return (
+            rejected,
+            f"{role_label} ZPE was excluded due to a phonon calculation warning: "
+            f"{'; '.join(bad_warnings)}",
+        )
+
+    if has_non_positive_muon_mode(data):
+        return (
+            rejected,
+            f"{role_label} ZPE was excluded because its muon phonon modes include a non-positive "
+            "frequency (an equilibrium minimum requires 3 positive muon modes).",
+        )
+
+    raw_modes = data.get("muon_zpe_modes")
+    if isinstance(raw_modes, list) and raw_modes:
+        verdict = evaluate_hessian_saddle_verdict(
+            data,
+            is_unrelaxed=False,
+            unconstrained_muon_force_eV_per_A=force_override,
+            force_tolerance_eV_per_A=tol_override,
+        )
+        if len(verdict.muon_frequencies_cm) < 3:
+            return (
+                rejected,
+                f"{role_label} ZPE was excluded because only {len(verdict.muon_frequencies_cm)} "
+                "of 3 finite muon modes were recorded.",
+            )
+        if verdict.kind in (
+            HessianVerdictKind.NEAR_ZERO_MODE,
+            HessianVerdictKind.HOST_INSTABILITY,
+            HessianVerdictKind.NON_STATIONARY_FORCE,
+        ):
+            return (
+                rejected,
+                f"{role_label} ZPE was excluded because its phonon spectrum is invalid for an "
+                f"equilibrium minimum ({verdict.label}).",
+            )
+    else:
+        force = (
+            force_override
+            if force_override is not None
+            else parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
+        )
+        stored_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
+        tol = (
+            tol_override
+            if tol_override is not None
+            else (
+                float(stored_tol)
+                if stored_tol is not None and math.isfinite(stored_tol) and stored_tol > 0.0
+                else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+            )
+        )
+        if force is not None and math.isfinite(force) and force > tol:
+            return (
+                rejected,
+                f"{role_label} ZPE was excluded because its unconstrained muon force "
+                f"|F_μ| = {force:.4f} eV/Å exceeds {tol:g} eV/Å.",
+            )
+    return resolved, None
+
+
+def _validate_saddle_zpe(
+    resolved: _ResolvedZpe | None,
+    verdict: HessianSaddleVerdict | None,
+    *,
+    force_override: float | None = None,
+    tol_override: float | None = None,
+) -> tuple[_ResolvedZpe | None, str | None]:
+    """Validate that a transition-state ZPE belongs to a physically valid 1st-order saddle."""
+
+    if resolved is None or resolved.zpe_eV is None or resolved.result is None:
+        return resolved, None
+    data = resolved.result.data if isinstance(resolved.result.data, Mapping) else {}
+    rejected = _ResolvedZpe(
+        None,
+        resolved.scope,
+        resolved.result,
+        resolved.source_state,
+        resolved.result_is_unrelaxed,
+    )
+
+    bad_warnings = _disqualifying_phonon_warnings(data)
+    if bad_warnings:
+        return (
+            rejected,
+            "Transition-state ZPE was excluded due to a phonon calculation warning: "
+            f"{'; '.join(bad_warnings)}",
+        )
+
+    if verdict is not None:
+        if verdict.kind in (
+            HessianVerdictKind.LOCAL_MINIMUM,
+            HessianVerdictKind.HIGHER_ORDER_SADDLE,
+            HessianVerdictKind.NON_STATIONARY_FORCE,
+            HessianVerdictKind.NEAR_ZERO_MODE,
+            HessianVerdictKind.HOST_INSTABILITY,
+        ):
+            return (
+                rejected,
+                "Transition-state ZPE was excluded from the quantum barrier because the Hessian "
+                f"verdict is {verdict.label} (a stationary first-order saddle requires 1 imaginary "
+                "and 2 positive muon modes).",
+            )
+        if verdict.kind is HessianVerdictKind.INCOMPLETE:
+            if (
+                1 <= len(verdict.muon_frequencies_cm) < 3
+                or "incomplete_full_spectrum" in verdict.flags
+                or "acoustic_modes_unverified" in verdict.flags
+            ):
+                return (
+                    rejected,
+                    "Transition-state ZPE was excluded from the quantum barrier because the "
+                    f"Hessian spectrum is incomplete ({verdict.label}).",
+                )
+        elif verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
+            if 1 <= len(verdict.muon_frequencies_cm) < 3:
+                return (
+                    rejected,
+                    "Unrelaxed transition-state ZPE was excluded because only "
+                    f"{len(verdict.muon_frequencies_cm)} of 3 finite muon modes were recorded.",
+                )
+            if len(verdict.muon_frequencies_cm) == 3 and (
+                verdict.muon_morse_index != 1
+                or verdict.muon_near_zero_count > 0
+                or verdict.host_imaginary_count > 0
+            ):
+                return (
+                    rejected,
+                    "Unrelaxed transition-state ZPE was excluded because its 3-mode Hessian "
+                    f"({verdict.label}) does not show 1 imaginary and 2 positive muon modes.",
+                )
+
+    raw_modes = data.get("muon_zpe_modes")
+    if not (isinstance(raw_modes, list) and raw_modes):
+        force = (
+            force_override
+            if force_override is not None
+            else parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
+        )
+        stored_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
+        tol = (
+            tol_override
+            if tol_override is not None
+            else (
+                float(stored_tol)
+                if stored_tol is not None and math.isfinite(stored_tol) and stored_tol > 0.0
+                else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+            )
+        )
+        if force is not None and math.isfinite(force) and force > tol:
+            return (
+                rejected,
+                "Transition-state ZPE was excluded because its unconstrained muon force "
+                f"|F_μ| = {force:.4f} eV/Å exceeds {tol:g} eV/Å.",
+            )
+
+    return resolved, None
+
+
 def _compose_quantum_barrier(
     *,
     source_kind: Literal["direct_saddle", "neb_peak"],
@@ -2862,6 +3307,7 @@ def _compose_quantum_barrier(
     r_scope = reactant_zpe.scope if r_zpe is not None else None
     p_zpe = product_zpe.zpe_eV
     p_scope = product_zpe.scope if p_zpe is not None else None
+    effective_unrelaxed_saddle_zpe = bool(uses_unrelaxed_saddle_zpe and s_zpe is not None)
 
     quantum_forward: float | None = None
     quantum_reverse: float | None = None
@@ -2907,7 +3353,9 @@ def _compose_quantum_barrier(
         notes.append(
             "ZPE values use frozen-host Muon only phonons (host lattice coupling neglected)."
         )
-    if uses_unrelaxed_saddle_zpe and (quantum_forward is not None or quantum_reverse is not None):
+    if effective_unrelaxed_saddle_zpe and (
+        quantum_forward is not None or quantum_reverse is not None
+    ):
         notes.append(
             "Transition-state ZPE comes from an unrelaxed pre-screen geometry; "
             "confirm with a relaxed transition-state Hessian."
@@ -2930,7 +3378,7 @@ def _compose_quantum_barrier(
         saddle_geometry_fingerprint=saddle_geometry_fingerprint,
         saddle_verdict=saddle_verdict,
         mixed_zpe_scopes=mixed_scopes,
-        uses_unrelaxed_saddle_zpe=uses_unrelaxed_saddle_zpe,
+        uses_unrelaxed_saddle_zpe=effective_unrelaxed_saddle_zpe,
         zpe_exceeds_classical_forward=zpe_exceeds_forward,
         zpe_exceeds_classical_reverse=zpe_exceeds_reverse,
         incomparability_reasons=(),
@@ -2986,6 +3434,7 @@ def _neb_endpoint_revision_matches(
     neb_result: Result | None,
     neb_source: Mapping[str, object] | None,
     band_image: TransitionStateImage | None,
+    host: Structure | None = None,
 ) -> tuple[bool, str]:
     """Check whether ``candidate``'s relaxation revision matches the endpoint used by the NEB band."""
 
@@ -3047,7 +3496,9 @@ def _neb_endpoint_revision_matches(
                 band_image,
                 parent_structure_id=candidate.structure.parent_structure_id,
             )
-            if structure_geometry_fingerprint(band_struct) == cand_fp:
+            if _structures_match_geometry(
+                band_struct, candidate.structure
+            ) or _structures_match_by_host_symmetry(host, candidate.structure, band_struct):
                 return True, ""
         except ValueError:
             pass
@@ -3100,25 +3551,65 @@ def evaluate_path_barriers(
         document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
     )
     newest_phonons = newest_phonon_results(document)
-    reactant_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, reactant)
-    product_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, product)
-    saddle_zpe = (
+    raw_reactant_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, reactant)
+    raw_product_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, product)
+    raw_saddle_zpe = (
         _resolve_candidate_zpe(document, definition, newest_phonons, saddle)
         if saddle is not None
         else None
     )
+
+    r_force, r_tol = _relaxation_force_fallback(
+        document,
+        reactant,
+        raw_reactant_zpe.result.data
+        if raw_reactant_zpe.result is not None and isinstance(raw_reactant_zpe.result.data, Mapping)
+        else {},
+    )
+    p_force, p_tol = _relaxation_force_fallback(
+        document,
+        product,
+        raw_product_zpe.result.data
+        if raw_product_zpe.result is not None and isinstance(raw_product_zpe.result.data, Mapping)
+        else {},
+    )
+    reactant_zpe, reactant_zpe_note = _validate_endpoint_zpe(
+        "Initial-site",
+        raw_reactant_zpe,
+        force_override=r_force,
+        tol_override=r_tol,
+    )
+    product_zpe, product_zpe_note = _validate_endpoint_zpe(
+        "Final-site",
+        raw_product_zpe,
+        force_override=p_force,
+        tol_override=p_tol,
+    )
+
     saddle_fp = phonon_source_geometry_fingerprint(saddle) if saddle is not None else None
-    saddle_verdict = (
-        evaluate_hessian_saddle_verdict(
-            saddle_zpe.result.data,
+    s_force: float | None = None
+    s_tol: float | None = None
+    saddle_verdict: HessianSaddleVerdict | None = None
+    if (
+        saddle is not None
+        and raw_saddle_zpe is not None
+        and raw_saddle_zpe.result is not None
+        and isinstance(raw_saddle_zpe.result.data, Mapping)
+        and raw_saddle_zpe.source_state is PhononZpeSource.CURRENT
+    ):
+        s_force, s_tol = _relaxation_force_fallback(document, saddle, raw_saddle_zpe.result.data)
+        saddle_verdict = evaluate_hessian_saddle_verdict(
+            raw_saddle_zpe.result.data,
             is_unrelaxed=isinstance(saddle, UnrelaxedTransitionStateSource)
-            or saddle_zpe.result_is_unrelaxed,
+            or raw_saddle_zpe.result_is_unrelaxed,
+            unconstrained_muon_force_eV_per_A=s_force,
+            force_tolerance_eV_per_A=s_tol,
         )
-        if saddle_zpe is not None
-        and saddle_zpe.result is not None
-        and isinstance(saddle_zpe.result.data, Mapping)
-        and saddle_zpe.source_state is PhononZpeSource.CURRENT
-        else None
+    saddle_zpe, saddle_zpe_note = _validate_saddle_zpe(
+        raw_saddle_zpe,
+        saddle_verdict,
+        force_override=s_force,
+        tol_override=s_tol,
     )
 
     direct_eval: BarrierEvaluation | None = None
@@ -3128,45 +3619,48 @@ def evaluate_path_barriers(
             endpoint_charge = charge_state_for_job(reactant.job)
             charge_mismatch = saddle_charge != endpoint_charge
             direct_notes: list[str] = []
+            for note in (reactant_zpe_note, product_zpe_note):
+                if note:
+                    direct_notes.append(note)
             direct_reasons = [
                 "Transition state has not been structurally relaxed; direct-saddle "
                 "classical barrier energy is unavailable."
             ]
+            direct_s_zpe: float | None = None
+            direct_s_scope: PhononScopeName | None = None
             if charge_mismatch:
                 direct_reasons.append(
                     "Muon charge states differ between the endpoints and the transition state."
                 )
-            elif saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
-                direct_notes.append(
-                    "Unrelaxed transition-state pre-screen ZPE is available, but a direct "
-                    "classical barrier requires relaxing the transition state."
-                )
+            elif not allow_unrelaxed_saddle_zpe:
+                if raw_saddle_zpe is not None and raw_saddle_zpe.zpe_eV is not None:
+                    direct_notes.append(
+                        "Unrelaxed transition-state ZPE was excluded by caller option."
+                    )
+            else:
+                if saddle_zpe_note:
+                    direct_notes.append(saddle_zpe_note)
+                elif saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
+                    direct_s_zpe = saddle_zpe.zpe_eV
+                    direct_s_scope = saddle_zpe.scope
+                    direct_notes.append(
+                        "Unrelaxed transition-state pre-screen ZPE is available, but a direct "
+                        "classical barrier requires relaxing the transition state."
+                    )
             direct_eval = BarrierEvaluation(
                 source_kind="direct_saddle",
                 comparable=False,
                 reactant_zpe_eV=reactant_zpe.zpe_eV,
                 product_zpe_eV=product_zpe.zpe_eV,
-                saddle_zpe_eV=(
-                    None
-                    if charge_mismatch
-                    else (saddle_zpe.zpe_eV if saddle_zpe is not None else None)
-                ),
+                saddle_zpe_eV=direct_s_zpe,
                 reactant_zpe_scope=reactant_zpe.scope if reactant_zpe.zpe_eV is not None else None,
                 product_zpe_scope=product_zpe.scope if product_zpe.zpe_eV is not None else None,
-                saddle_zpe_scope=(
-                    None
-                    if charge_mismatch
-                    else (
-                        saddle_zpe.scope
-                        if saddle_zpe is not None and saddle_zpe.zpe_eV is not None
-                        else None
-                    )
-                ),
+                saddle_zpe_scope=direct_s_scope,
                 saddle_geometry_fingerprint=saddle_fp,
                 saddle_verdict=None if charge_mismatch else saddle_verdict,
-                uses_unrelaxed_saddle_zpe=not charge_mismatch,
+                uses_unrelaxed_saddle_zpe=direct_s_zpe is not None,
                 incomparability_reasons=tuple(direct_reasons),
-                provenance_notes=tuple(direct_notes),
+                provenance_notes=tuple(dict.fromkeys(direct_notes)),
             )
         else:
             saddle_comp = compare_relaxation_comparability(
@@ -3193,6 +3687,9 @@ def evaluate_path_barriers(
                 e_is = float(reactant.total_energy_eV)  # type: ignore[arg-type]
                 e_fs = float(product.total_energy_eV)  # type: ignore[arg-type]
                 e_ts = float(saddle.total_energy_eV)  # type: ignore[arg-type]
+                direct_extra = [
+                    note for note in (reactant_zpe_note, product_zpe_note, saddle_zpe_note) if note
+                ]
                 direct_eval = _compose_quantum_barrier(
                     source_kind="direct_saddle",
                     classical_forward_eV=e_ts - e_is,
@@ -3204,10 +3701,12 @@ def evaluate_path_barriers(
                     saddle_geometry_fingerprint=saddle_fp,
                     saddle_verdict=saddle_verdict,
                     uses_unrelaxed_saddle_zpe=False,
+                    extra_notes=direct_extra,
                 )
 
     neb_eval: BarrierEvaluation | None = None
     neb_peak_fp: str | None = None
+    peak_structure: Structure | None = None
     geometries_differ = False
     if neb_result is not None or neb_images is not None:
         neb_forward: float | None = None
@@ -3228,6 +3727,7 @@ def evaluate_path_barriers(
                 )
                 neb_peak_fp = structure_geometry_fingerprint(peak_structure)
             except ValueError:
+                peak_structure = None
                 neb_peak_fp = None
         elif neb_result is not None and isinstance(neb_result.data, Mapping):
             neb_forward, neb_reverse, neb_delta = neb_barrier_energies(neb_result.data)
@@ -3252,12 +3752,12 @@ def evaluate_path_barriers(
                         "Linked transition state has a different muon charge state from the NEB "
                         "endpoints; its ZPE and Hessian verdict were not applied to the NEB peak."
                     )
-                elif neb_peak_fp is None:
+                elif peak_structure is None or neb_peak_fp is None:
                     neb_notes.append(
                         "NEB peak geometry is unavailable to verify a match with the linked "
                         "transition state; direct-saddle ZPE was not applied to the NEB barrier."
                     )
-                elif saddle_fp != neb_peak_fp:
+                elif not _structures_match_geometry(peak_structure, saddle.structure):
                     geometries_differ = True
                     neb_notes.append(
                         "Direct-saddle ZPE was not applied to the NEB peak because their "
@@ -3273,8 +3773,16 @@ def evaluate_path_barriers(
                         applicable_saddle_zpe = saddle_zpe
                         applicable_verdict = saddle_verdict
                         neb_uses_unrelaxed = is_unrelaxed_saddle
+                        if saddle_zpe_note:
+                            neb_notes.append(saddle_zpe_note)
 
             neb_source = _neb_path_source_for_result(document, neb_result)
+            host_id = (
+                reactant.structure.parent_structure_id
+                or reactant.site.source_structure_id
+                or document.project.host_structure_id
+            )
+            host = document.structures.get(host_id) if host_id is not None else None
             reactant_ok, reactant_note = _neb_endpoint_revision_matches(
                 side="reactant",
                 role_label="Initial-site",
@@ -3284,6 +3792,7 @@ def evaluate_path_barriers(
                 band_image=neb_images[0]
                 if neb_images is not None and len(neb_images) >= 2
                 else None,
+                host=host,
             )
             product_ok, product_note = _neb_endpoint_revision_matches(
                 side="product",
@@ -3294,13 +3803,18 @@ def evaluate_path_barriers(
                 band_image=neb_images[-1]
                 if neb_images is not None and len(neb_images) >= 2
                 else None,
+                host=host,
             )
             empty_zpe = _ResolvedZpe(None, None, None, None, False)
             neb_reactant_zpe = reactant_zpe if reactant_ok else empty_zpe
             neb_product_zpe = product_zpe if product_ok else empty_zpe
-            if not reactant_ok and reactant_note and reactant_zpe.zpe_eV is not None:
+            if reactant_ok and reactant_zpe_note:
+                neb_notes.append(reactant_zpe_note)
+            elif not reactant_ok and reactant_note and raw_reactant_zpe.zpe_eV is not None:
                 neb_notes.append(reactant_note)
-            if not product_ok and product_note and product_zpe.zpe_eV is not None:
+            if product_ok and product_zpe_note:
+                neb_notes.append(product_zpe_note)
+            elif not product_ok and product_note and raw_product_zpe.zpe_eV is not None:
                 neb_notes.append(product_note)
 
             neb_eval = _compose_quantum_barrier(

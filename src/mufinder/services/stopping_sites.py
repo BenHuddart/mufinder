@@ -1217,6 +1217,8 @@ class _Context:
     ts_candidates: list[QuantumSourceCandidate]
     ts_candidates_by_site_charge: dict[tuple[UUID, str], QuantumSourceCandidate]
     ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job]
+    ts_staged_site_charges: set[tuple[UUID, str]]
+    sites_with_relaxation_rows: set[UUID]
     all_candidates_by_job: dict[UUID, QuantumSourceCandidate]
     completed: list[CompletedRelaxationAnalysisSource]
     completed_by_job: dict[UUID, CompletedRelaxationAnalysisSource]
@@ -1249,6 +1251,8 @@ def _context(document: ProjectDocument) -> _Context:
     rows: list[tuple[str, str, UUID | None, Job | None]] = []
     host_by_job: dict[UUID, UUID] = {}
     ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job] = {}
+    ts_staged_site_charges: set[tuple[UUID, str]] = set()
+    sites_with_relaxation_rows: set[UUID] = set()
     for definition in definitions_for_stage(
         document,
         WorkflowStage.MUON_RELAXATION,
@@ -1258,14 +1262,14 @@ def _context(document: ProjectDocument) -> _Context:
         rows.extend(definition_rows)
         host_id = definition.input_structure_ids[0] if definition.input_structure_ids else None
         for _label, row_charge, site_id, job in definition_rows:
-            if job is not None:
-                if host_id is not None:
-                    host_by_job.setdefault(job.id, host_id)
-                if site_id is not None:
-                    resolved_charge = charge_state_for_job(job) or canonical_charge_state(
-                        row_charge
-                    )
-                    if resolved_charge is not None:
+            if job is not None and host_id is not None:
+                host_by_job.setdefault(job.id, host_id)
+            if site_id is not None:
+                sites_with_relaxation_rows.add(site_id)
+                resolved_charge = charge_state_for_job(job) or canonical_charge_state(row_charge)
+                if resolved_charge in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+                    ts_staged_site_charges.add((site_id, resolved_charge))
+                    if job is not None:
                         ts_row_jobs_by_site_charge.setdefault((site_id, resolved_charge), job)
     completed = completed_muon_relaxation_sources(
         document, rows, run_for_job=latest.get, total_energy_for_job=total_energy
@@ -1290,6 +1294,8 @@ def _context(document: ProjectDocument) -> _Context:
         ts_candidates=ts_candidates,
         ts_candidates_by_site_charge=ts_by_site_charge,
         ts_row_jobs_by_site_charge=ts_row_jobs_by_site_charge,
+        ts_staged_site_charges=ts_staged_site_charges,
+        sites_with_relaxation_rows=sites_with_relaxation_rows,
         all_candidates_by_job={candidate.job.id: candidate for candidate in all_candidates},
         completed=completed,
         completed_by_job={source.job_id: source for source in completed},
@@ -2469,9 +2475,13 @@ def _transition_state_records(
                     or document.project.host_structure_id
                 )
             else:
-                ts_stage = (
-                    "staged" if site.status == "staged" or staged_job is not None else "unrelaxed"
+                has_staged_row = (site.id, charge_state) in context.ts_staged_site_charges
+                status_staged = (
+                    site.status == "staged"
+                    and site.id not in context.sites_with_relaxation_rows
+                    and charge_state == site_key_charge_state(document, site)
                 )
+                ts_stage = "staged" if has_staged_row or status_staged else "unrelaxed"
                 source_key = site_source_key_for_charge(document, site, charge_state)
                 rep_job_id = staged_job.id if staged_job is not None else None
                 member_jobs = ()
@@ -4679,6 +4689,30 @@ def _neb_result_charge_state(document: ProjectDocument, result: Result) -> str:
     return POSITIVE_MUON_CHARGE_STATE
 
 
+def _host_frame_or_mapped_muon_fractional(
+    host: Structure | None,
+    structure: Structure,
+    supercell_matrix: Sequence[Sequence[int]] | None,
+) -> tuple[float, float, float] | None:
+    """Return the muon's host-cell fractional position, mapping supercell coordinates on fallback."""
+
+    if host is not None:
+        try:
+            return host_frame_muon_fractional(host, structure)
+        except (MuonDistortionError, ValueError):
+            pass
+    muon_super = muon_fractional_position_from_cell(structure)
+    if muon_super is None:
+        return None
+    if supercell_matrix is not None:
+        mapped = wrap_fractional(
+            np.asarray(muon_super, dtype=float) @ np.asarray(supercell_matrix, dtype=float)
+        )
+        return (float(mapped[0]), float(mapped[1]), float(mapped[2]))
+    wrapped = wrap_fractional(muon_super)
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+
+
 def promote_neb_peak_to_transition_state(
     document: ProjectDocument,
     result_or_id: Result | UUID | str,
@@ -4747,14 +4781,7 @@ def promote_neb_peak_to_transition_state(
         raise ValueError("NEB peak image does not contain an H:mu atom.")
 
     supercell_matrix = _detect_supercell_matrix(host, peak_structure)
-    host_frac: tuple[float, float, float] | None = None
-    if host is not None:
-        try:
-            host_frac = host_frame_muon_fractional(host, peak_structure)
-        except (MuonDistortionError, ValueError):
-            host_frac = None
-    if host_frac is None:
-        host_frac = muon_fractional_position_from_cell(peak_structure)
+    host_frac = _host_frame_or_mapped_muon_fractional(host, peak_structure, supercell_matrix)
     if host_frac is None:
         raise ValueError("Could not determine the muon position from the NEB peak structure.")
 
@@ -4870,18 +4897,10 @@ def nudge_transition_state_off_ridge(
         parent_structure_id=host_id,
     )
 
-    host_frac: tuple[float, float, float] | None = None
-    if host is not None:
-        try:
-            host_frac = host_frame_muon_fractional(host, nudged_structure)
-        except (MuonDistortionError, ValueError):
-            host_frac = None
-    if host_frac is None:
-        host_frac = muon_fractional_position_from_cell(nudged_structure)
+    supercell_matrix = _detect_supercell_matrix(host, nudged_structure)
+    host_frac = _host_frame_or_mapped_muon_fractional(host, nudged_structure, supercell_matrix)
     if host_frac is None:
         raise ValueError("Could not determine the nudged muon position.")
-
-    supercell_matrix = _detect_supercell_matrix(host, nudged_structure)
     target_charge = (
         canonical_charge_state(record.charge_state)
         or site_key_charge_state(document, muon_site)
