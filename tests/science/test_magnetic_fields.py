@@ -3881,6 +3881,45 @@ def test_cof2_distortion_correction_from_the_mufinder_paper_displacements(real_m
     assert result.distortion[2] == pytest.approx(0.0660, abs=5e-4)
     assert result.magnitude == pytest.approx(0.1996, abs=5e-4)
 
+    # A moderate rigid cell drift (0.0787 A) smaller than the local ligand distortion RMS
+    # (~0.114 A) with the saved raw folded site must still preserve the 4c orbit (4 sites,
+    # not 8 or 16) and recover the same distortion-corrected local field.
+    drift_cart = np.array([0.07, 0.03, 0.02], dtype=float)
+    drift_unit = drift_cart @ np.linalg.inv(lattice)
+    drift_super = drift_unit / 2.0
+    drifted = Structure(
+        label="cof2-sub-rms-drift",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row, dtype=float) + drift_super, 1.0))
+            for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=_cof2().id,
+    )
+    saved_raw_site = tuple(float(v) for v in np.mod(np.asarray(_COF2_4C) + drift_unit, 1.0))
+
+    (drifted_grouped,) = calculate_commensurate_fields(
+        _cof2(), _cof2_antiferromagnet(), [saved_raw_site], distorted_structures=[drifted]
+    )
+    drifted_ungrouped = calculate_commensurate_fields(
+        _cof2(),
+        _cof2_antiferromagnet(),
+        [saved_raw_site],
+        options=MagneticFieldOptions(find_equivalent_sites=True, group_equivalent_sites=False),
+        distorted_structures=[drifted],
+    )
+    assert len(drifted_ungrouped) == 4
+    assert drifted_grouped.multiplicity == 4
+    assert drifted_grouped.distortion is not None
+    assert abs(drifted_grouped.distortion[2]) == pytest.approx(abs(result.distortion[2]), abs=5e-4)
+    assert drifted_grouped.magnitude == pytest.approx(result.magnitude, abs=5e-4)
+    np.testing.assert_allclose(
+        sorted(m.distortion[2] for m in drifted_grouped.members if m.distortion is not None),
+        sorted(m.distortion[2] for m in result.members if m.distortion is not None),
+        atol=5e-4,
+    )
+
 
 # --- The contact shell: ties across its edge and one shell for every component ------
 #

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from mufinder.domain.models import Structure
+from mufinder.science.lattice import nearest_image_distance
 from mufinder.science.muon_distortion import (
     MuonDistortionError,
     equivalent_site_distortion,
@@ -14,7 +15,7 @@ from mufinder.science.muon_distortion import (
     map_muon_distortion,
 )
 from tests.support.structures import host_structure, relaxed_muon_supercell
-from tests.support.symmetry_hosts import rutile_host
+from tests.support.symmetry_hosts import cof2_host, rutile_host
 
 _IRON = host_structure(label="Fe", lattice=3.0, species=("Fe",), positions=((0.0, 0.0, 0.0),))
 _SITE = (0.5, 0.0, 0.0)
@@ -490,3 +491,47 @@ def test_one_atom_cell_rigid_shift_treats_raw_and_host_frames_identically() -> N
             (0.50, 0.0, 0.0),
             coordinate_frame="invalid",  # type: ignore[arg-type]
         )
+
+
+def test_auto_frame_removes_sub_rms_rigid_drift_when_local_ligand_relaxation_is_large() -> None:
+    # CoF2 2x2x2 with large near-muon ligand relaxations (centered RMS ~0.114 A) rigidly
+    # translated by (0.07, 0.03, 0.02) A (0.0787 A < 0.114 A): passing the saved raw folded
+    # muon site under default coordinate_frame="auto" must still detect bulk drift via the
+    # median displacement test and avoid injecting a 0.0787 A shift onto every bulk host ion.
+    host = cof2_host()
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    site_4c = (0.0, 0.5, 0.0)
+    muon_cart = np.asarray(site_4c, dtype=float) @ lattice
+    fx = float(host.fractional_positions[2][0])
+
+    def _radial(pos: tuple[float, float, float], change: float) -> tuple[float, float, float]:
+        vec = np.asarray(pos, dtype=float) @ lattice - muon_cart
+        delta = change * vec / np.linalg.norm(vec)
+        return (float(delta[0]), float(delta[1]), float(delta[2]))
+
+    moves = {
+        (fx, fx, 0.0): _radial((fx, fx, 0.0), -0.50),
+        (-fx, 1.0 - fx, 0.0): _radial((-fx, 1.0 - fx, 0.0), -0.57),
+        (0.0, 0.0, 0.0): _radial((0.0, 0.0, 0.0), 0.14),
+        (0.0, 1.0, 0.0): _radial((0.0, 1.0, 0.0), 0.17),
+    }
+    relaxed = relaxed_muon_supercell(host, (2, 2, 2), site_4c, moves)
+    drift_cart = np.array([0.07, 0.03, 0.02], dtype=float)
+    drift_unit = drift_cart @ np.linalg.inv(lattice)
+    drift_super = drift_unit / 2.0
+    drifted = Structure(
+        label="cof2-sub-rms-drifted",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row, dtype=float) + drift_super, 1.0))
+            for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+    saved_raw_site = tuple(float(v) for v in np.mod(np.asarray(site_4c) + drift_unit, 1.0))
+
+    mapped = map_muon_distortion(host, drifted, saved_raw_site)
+    # Bulk ions retain near-zero displacement (median << 0.0787 A) and muon aligns to 4c.
+    assert np.median(np.linalg.norm(mapped.displacements, axis=1)) < 0.005
+    assert nearest_image_distance(mapped.muon_fractional, site_4c, lattice) < 0.015

@@ -1146,15 +1146,27 @@ def calculate_distortion_correction(
 
     opts = options or NuclearRelaxationOptions()
     if coordinate_frame is None:
-        try:
-            distortion = map_muon_distortion(
-                pristine_structure,
-                distorted_structure,
-                muon_position,
-                coordinate_frame="host",
-                error=NuclearRelaxationError,
-            )
-        except NuclearRelaxationError:
+        host_atom_count = sum(
+            1 for label in distorted_structure.species if not is_muon_label(label)
+        )
+        if host_atom_count <= 1:
+            try:
+                distortion = map_muon_distortion(
+                    pristine_structure,
+                    distorted_structure,
+                    muon_position,
+                    coordinate_frame="host",
+                    error=NuclearRelaxationError,
+                )
+            except NuclearRelaxationError:
+                distortion = map_muon_distortion(
+                    pristine_structure,
+                    distorted_structure,
+                    muon_position,
+                    coordinate_frame="auto",
+                    error=NuclearRelaxationError,
+                )
+        else:
             distortion = map_muon_distortion(
                 pristine_structure,
                 distorted_structure,

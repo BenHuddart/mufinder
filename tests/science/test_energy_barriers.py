@@ -40,7 +40,11 @@ from mufinder.science.energy_barriers import (
 )
 from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
 from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
-from mufinder.science.spglib_compat import species_to_atomic_numbers, symmetry_operations
+from mufinder.science.spglib_compat import (
+    spglib_cell,
+    species_to_atomic_numbers,
+    symmetry_operations,
+)
 from mufinder.science.uep import (
     classify_hessian_eigenvalues,
     classify_stationary_point,
@@ -2174,3 +2178,315 @@ def test_snap_locus_to_uep_optimum_rejects_invalid_saddle_configurations() -> No
             field,
             mode="invalid",  # type: ignore[arg-type]
         )
+
+
+def test_seeded_intermediate_removes_rigid_host_drift_from_relaxed_ts_without_shifting_undrifted_ts() -> (
+    None
+):
+    host = host_structure(label="Cu", lattice=3.6, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (2, 2, 2), (0.75, 0.5, 0.5))
+    # Supercell fractional target corresponding to unit-cell (0.5, 0.5, 0.5) in a 2x2x2 cell.
+    ts_frac_target = (0.25, 0.25, 0.25)
+    super_lattice = np.asarray(reactant.lattice_vectors, dtype=float)
+
+    # 1. Symmetrically displaced TS (zero net centroid bias) rigidly drifted by 0.06 A
+    # (sub-tolerance) and 0.25 A (> 0.10 A match tolerance): both with and without
+    # pristine_structure must recover exact undrifted host + muon coordinates.
+    undrifted_sym_ts = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.5, 0.5, 0.5),
+        {(0.0, 0.0, 0.0): (0.10, 0.0, 0.0), (1.0, 0.0, 0.0): (-0.10, 0.0, 0.0)},
+    )
+    ref_seeded = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=ts_frac_target,
+        relaxed_ts_structure=undrifted_sym_ts,
+        pristine_structure=host,
+    )
+    for drift_ang in (0.06, 0.25):
+        drift_super = np.array([drift_ang, 0.3 * drift_ang, -0.2 * drift_ang]) @ np.linalg.inv(
+            super_lattice
+        )
+        drifted_ts = Structure(
+            label=f"drifted-ts-{drift_ang}",
+            lattice_vectors=undrifted_sym_ts.lattice_vectors,
+            species=list(undrifted_sym_ts.species),
+            fractional_positions=[
+                list(np.mod(np.asarray(row, dtype=float) + drift_super, 1.0))
+                for row in undrifted_sym_ts.fractional_positions
+            ],
+            parent_structure_id=host.id,
+        )
+        for pristine_arg in (host, None):
+            seeded = seeded_intermediate_structure(
+                reactant,
+                product,
+                ts_fractional=ts_frac_target,
+                relaxed_ts_structure=drifted_ts,
+                pristine_structure=pristine_arg,
+            )
+            np.testing.assert_allclose(
+                seeded.fractional_positions, ref_seeded.fractional_positions, atol=1e-11
+            )
+        # Also works when ts_fractional is omitted (uses drift-removed muon coordinate).
+        seeded_no_target = seeded_intermediate_structure(
+            reactant,
+            product,
+            relaxed_ts_structure=drifted_ts,
+            pristine_structure=None,
+        )
+        np.testing.assert_allclose(
+            seeded_no_target.fractional_positions, ref_seeded.fractional_positions, atol=1e-11
+        )
+
+    # 1b. Symmetry-equivalent (90-deg rotated) TS that is also rigidly drifted by 0.25 A:
+    # host drift is removed in the TS's own frame before applying (R, t) onto ts_fractional.
+    r_oct = relaxed_muon_supercell(host, (2, 2, 2), (0.5, 0.25, 0.0))
+    p_oct = relaxed_muon_supercell(host, (2, 2, 2), (0.5, -0.25, 0.0))
+    ts_y_equiv = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.0, 0.5, 0.0),
+        {(0.0, 0.0, 0.0): (0.0, -0.08, 0.0), (0.0, 1.0, 0.0): (0.0, 0.08, 0.0)},
+    )
+    drift_rot = np.array([0.25, -0.10, 0.05]) @ np.linalg.inv(super_lattice)
+    ts_y_drifted = Structure(
+        label="drifted-rotated-ts",
+        lattice_vectors=ts_y_equiv.lattice_vectors,
+        species=list(ts_y_equiv.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row, dtype=float) + drift_rot, 1.0))
+            for row in ts_y_equiv.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+    ref_rot = seeded_intermediate_structure(
+        r_oct,
+        p_oct,
+        ts_fractional=(0.25, 0.0, 0.0),
+        relaxed_ts_structure=ts_y_equiv,
+        pristine_structure=host,
+    )
+    drifted_rot = seeded_intermediate_structure(
+        r_oct,
+        p_oct,
+        ts_fractional=(0.25, 0.0, 0.0),
+        relaxed_ts_structure=ts_y_drifted,
+        pristine_structure=host,
+    )
+    np.testing.assert_allclose(
+        drifted_rot.fractional_positions, ref_rot.fractional_positions, atol=1e-11
+    )
+
+    # 2. Undrifted TS with a single locally displaced ligand keeps exact 0.0000 A shift on all
+    # unperturbed bulk host atoms (median bulk-drift gate leaves undrifted structures untouched).
+    asym_ts = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.5, 0.5, 0.5),
+        {(0.0, 0.0, 0.0): (0.12, 0.0, 0.0)},
+    )
+    seeded_asym = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=ts_frac_target,
+        relaxed_ts_structure=asym_ts,
+        pristine_structure=host,
+    )
+    r_host = np.asarray(reactant.fractional_positions[:-1], dtype=float)
+    s_host = np.asarray(seeded_asym.fractional_positions[:-1], dtype=float)
+    host_disp_ang = np.linalg.norm((s_host - r_host) @ super_lattice, axis=1)
+    assert int(np.count_nonzero(host_disp_ang > 1e-12)) == 1
+    assert np.max(host_disp_ang) == pytest.approx(0.12, abs=1e-12)
+
+
+def test_cell_face_one_coordinates_unwrap_to_shortest_hop_and_muon_paths_stay_in_unit_interval() -> (
+    None
+):
+    lattice = [[3.8, 0.2, 0.0], [1.0, 4.0, 0.2], [0.3, 1.0, 4.0]]
+    lat_arr = np.asarray(lattice, dtype=float)
+    host = host_structure(
+        label="ObliqueFace",
+        lattice=lattice,
+        species=("Si",),
+        positions=((0.5, 0.5, 0.5),),
+    )
+    short_len = float(np.linalg.norm(np.array([0.0, 0.1, 0.0]) @ lat_arr))
+
+    for start_pos, end_pos in (
+        ([1.0, 0.1, 0.3], [0.0, 0.2, 0.3]),
+        ([1.0 + 1e-16, 0.1, 0.3], [-1e-16, 0.2, 0.3]),
+    ):
+        reactant = Structure(
+            label="Face1-R",
+            lattice_vectors=lattice,
+            species=["Si", "H:mu"],
+            fractional_positions=[[0.5, 0.5, 0.5], start_pos],
+        )
+        product = Structure(
+            label="Face0-P",
+            lattice_vectors=lattice,
+            species=["Si", "H:mu"],
+            fractional_positions=[[0.5, 0.5, 0.5], end_pos],
+        )
+        mid = idpp_intermediate_structure(reactant, product)
+        assert nearest_image_distance(mid.fractional_positions[-1], [0.0, 0.15, 0.3], lat_arr) < 0.2
+        candidates = enumerate_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+        )
+        assert candidates
+        assert candidates[0].path_length_ang == pytest.approx(short_len, abs=0.05)
+
+    # Explicit short hop 0.8 -> 1.0 and half-cell tie 0.5 -> 1.0 still preserve x = 1.0.
+    cubic = np.diag([4.0, 4.0, 4.0])
+    s_short, e_short = eb._unwrapped_hop_endpoints((0.8, 0.5, 0.5), (1.0, 0.5, 0.5), cubic)
+    assert e_short[0] == pytest.approx(1.0, abs=1e-12)
+    assert s_short[0] == pytest.approx(0.8, abs=1e-12)
+    s_half, e_half = eb._unwrapped_hop_endpoints((0.5, 0.5, 0.5), (1.0, 0.5, 0.5), cubic)
+    assert e_half[0] == pytest.approx(1.0, abs=1e-12)
+    assert s_half[0] == pytest.approx(0.5, abs=1e-12)
+
+    # enumerate_distinct_muon_paths wraps tiny negative roundoff to 0.0 (never 1.0).
+    cu = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    r_tiny = Structure(
+        label="TinyNeg-R",
+        lattice_vectors=cu.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [-1e-17, 0.5, 0.5]],
+    )
+    p_tiny = Structure(
+        label="TinyNeg-P",
+        lattice_vectors=cu.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    paths = enumerate_distinct_muon_paths(
+        pristine_structure=cu, reactant_structure=r_tiny, product_structure=p_tiny
+    )
+    assert paths
+    for path in paths:
+        assert all(0.0 <= coord < 1.0 for coord in path.start_fractional)
+        assert all(0.0 <= coord < 1.0 for coord in path.end_fractional)
+
+
+def test_snap_locus_to_uep_optimum_saddle_refines_2d_and_3d_saddles_below_coarse_grid_error() -> (
+    None
+):
+    host = host_structure(
+        label="BigCube", lattice=10.0, species=("Si",), positions=((0.0, 0.0, 0.0),)
+    )
+
+    # 2D off-grid quadratic saddle at (5.0, 5.137, 4.623) over a +-2.0 A search window
+    # (coarse transverse step 0.286 A -> zoomed refinement error < 0.04 A).
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        operation_count=1,
+    )
+    field_2d: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[1] - 5.137) ** 2) + (r[2] - 4.623) ** 2,
+    )
+    snapped_2d = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        field_2d,
+        start_fractional=(0.5, 0.25, 0.5),
+        end_fractional=(0.5, 0.75, 0.5),
+        bounds_ang=((-2.0, 2.0), (-2.0, 2.0)),
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert (
+        np.linalg.norm(
+            np.asarray(snapped_2d.cartesian_position_ang) - np.array([5.0, 5.137, 4.623])
+        )
+        < 0.04
+    )
+
+    # 3D off-grid quadratic saddle at (5.11, 4.63, 5.29) over +-2.0 A corridor
+    # (coarse transverse step 0.667 A -> zoomed refinement error < 0.08 A).
+    locus_3d = SymmetryLocus(
+        dimension=3,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.eye(3, dtype=float),
+        constraint_normals_cartesian=np.zeros((0, 3), dtype=float),
+        operation_count=0,
+    )
+    field_3d: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[0] - 5.11) ** 2) + (r[1] - 4.63) ** 2 + (r[2] - 5.29) ** 2,
+    )
+    snapped_3d = snap_locus_to_uep_optimum(
+        locus_3d,
+        host,
+        field_3d,
+        start_fractional=(0.25, 0.5, 0.5),
+        end_fractional=(0.75, 0.5, 0.5),
+        corridor_radius_ang=2.0,
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert (
+        np.linalg.norm(np.asarray(snapped_3d.cartesian_position_ang) - np.array([5.11, 4.63, 5.29]))
+        < 0.08
+    )
+
+
+def test_corridor_wyckoff_discovery_finds_primitive_cm_mirror_for_midcell_seeds() -> None:
+    # Primitive monoclinic Cm (#8) lattice where the sole mirror has proportional 2:1 rows
+    # in (R - I): R = [[1, 1, 0], [0, -1, 0], [0, 0, 1]]. Legacy single-branch rounding drops
+    # seeds with 0.25 < f2 < 0.75, whereas project_to_symmetry_locus discovers the 2a mirror.
+    a_c, b_c, c_c, beta = 6.0, 6.0, 5.0, np.deg2rad(105.0)
+    prim_lattice = [
+        [a_c, 0.0, 0.0],
+        [0.5 * a_c, 0.5 * b_c, 0.0],
+        [c_c * float(np.cos(beta)), 0.0, c_c * float(np.sin(beta))],
+    ]
+    cm_host = host_structure(
+        label="PrimitiveCm",
+        lattice=prim_lattice,
+        species=("Si", "O"),
+        positions=((0.0, 0.0, 0.0), (0.35, 0.0, 0.40)),
+    )
+    ops = symmetry_operations(spglib_cell(cm_host), symprec=1e-3)
+    assert ops is not None and len(ops[0]) == 2
+    mirror_rot, mirror_trans = next(
+        (r, t) for r, t in zip(*ops, strict=True) if not np.allclose(r, np.eye(3), atol=1e-6)
+    )
+    np.testing.assert_allclose(
+        mirror_rot, [[1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], atol=1e-9
+    )
+
+    # Hop whose midpoint sits at f = (0.30, 0.40, 0.50): 0.25 < f2 < 0.75 (where legacy
+    # single-branch rounding fails and returns []), yet within 1.5 A of the 2a mirror f2 = 0.
+    lat_arr = np.asarray(prim_lattice, dtype=float)
+    f_start = np.array([0.28, 0.38, 0.30])
+    f_end = np.array([0.32, 0.42, 0.70])
+    pts = eb._corridor_special_wyckoff_points(
+        cm_host,
+        np.eye(3, dtype=float),
+        lat_arr,
+        f_start,
+        f_end,
+        f_start @ lat_arr,
+        f_end @ lat_arr,
+        corridor_radius_ang=2.0,
+        occupancy_tolerance_ang=0.05,
+        symprec=1e-3,
+    )
+    assert pts, "Expected primitive Cm mirror 2a points inside the corridor"
+    for pt in pts:
+        img = mirror_rot @ np.asarray(pt, dtype=float) + mirror_trans
+        assert nearest_image_distance(img, pt, lat_arr) < 1e-6

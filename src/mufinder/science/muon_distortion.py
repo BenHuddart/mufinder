@@ -226,6 +226,43 @@ def _pair_host_only(
     return best[2], best[3], best[4]
 
 
+def _host_has_bulk_drift(
+    centered_disps_unit: np.ndarray,
+    host_shift_unit: np.ndarray,
+    unit_lattice: np.ndarray,
+) -> bool:
+    """Return whether subtracting ``host_shift_unit`` reduces the median host displacement."""
+
+    raw_norms_ang = np.linalg.norm((centered_disps_unit + host_shift_unit) @ unit_lattice, axis=1)
+    centered_norms_ang = np.linalg.norm(centered_disps_unit @ unit_lattice, axis=1)
+    return float(np.median(raw_norms_ang)) > float(np.median(centered_norms_ang)) + 1e-12
+
+
+def rigid_host_drift_supercell_fractional(
+    reference_structure: Structure,
+    target_structure: Structure,
+    *,
+    error: type[Exception] = MuonDistortionError,
+) -> tuple[float, float, float]:
+    """Return rigid host-lattice drift in ``target_structure``'s fractional coordinates.
+
+    Pairs host ions of ``target_structure`` against ``reference_structure`` and
+    returns the host centroid shift converted into ``target_structure``'s
+    supercell fractional coordinates when removing it strictly reduces the
+    median per-atom host displacement magnitude; returns ``(0.0, 0.0, 0.0)``
+    when the host sublattice exhibits no bulk drift.
+    """
+
+    context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
+    host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ context.matrix
+    centered_disps = (host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)
+    if not _host_has_bulk_drift(centered_disps, host_shift, context.unit_lattice):
+        return (0.0, 0.0, 0.0)
+    drift_super = host_shift @ np.linalg.inv(context.matrix)
+    return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
 def host_centroid_shift_fractional(
     pristine_structure: Structure,
     distorted_structure: Structure,
@@ -290,9 +327,9 @@ def map_muon_distortion(
       used by :func:`host_frame_muon_fractional`);
     - ``"auto"`` (default) uses ``"raw"`` when ``muon_position`` matches the raw
       drifted muon more closely than the host-frame muon and either the
-      host-frame offset exceeds ``muon_tolerance_ang`` or the host centroid
-      translation dominates the local host distortion RMS, and ``"host"``
-      otherwise.
+      host-frame offset exceeds ``muon_tolerance_ang`` or removing the host
+      centroid shift strictly reduces the median per-atom host displacement
+      magnitude, and ``"host"`` otherwise.
 
     ``distorted_structure`` is the relaxed supercell with exactly one muon
     marker. Host atoms are paired first to remove any rigid cell drift before
@@ -353,13 +390,9 @@ def map_muon_distortion(
     elif coordinate_frame == "host":
         use_raw_frame = False
     else:
-        host_shift_ang = float(np.linalg.norm(host_shift @ unit_lattice))
-        centered_rms_ang = float(
-            np.sqrt(np.mean(np.sum((centered_disps @ unit_lattice) ** 2, axis=1)))
-        )
+        bulk_drifted = _host_has_bulk_drift(centered_disps, host_shift, unit_lattice)
         use_raw_frame = offset_raw + 1e-12 < offset_host_frame and (
-            offset_host_frame > float(muon_tolerance_ang)
-            or host_shift_ang > centered_rms_ang + 1e-12
+            offset_host_frame > float(muon_tolerance_ang) or bulk_drifted
         )
 
     # Use one centroid-shift frame conversion (matching host_frame_muon_fractional)

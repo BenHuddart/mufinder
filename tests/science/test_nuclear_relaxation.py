@@ -38,7 +38,12 @@ from mufinder.science.nuclear_relaxation import (
     weighted_spin_factor,
 )
 from mufinder.science.polarisation import fibonacci_sphere
-from tests.support.structures import fcc_cu_host, host_structure, hydrogen_host
+from tests.support.structures import (
+    fcc_cu_host,
+    host_structure,
+    hydrogen_host,
+    relaxed_muon_supercell,
+)
 
 
 def _single_nucleus_structure(symbol: str = "H") -> Structure:
@@ -1656,3 +1661,42 @@ def test_cached_tensors_defer_symmetry_on_single_site_and_reduce_large_supercell
         np.testing.assert_allclose(got.quadratic, direct.quadratic, atol=1e-12, rtol=1e-12)
         np.testing.assert_allclose(got.quartic, direct.quartic, atol=1e-12, rtol=1e-12)
     assert single[0].isotropic == pytest.approx(multi[0].isotropic, abs=1e-12, rel=1e-12)
+
+
+def test_distortion_correction_removes_sub_half_angstrom_rigid_drift_on_multi_atom_supercell() -> (
+    None
+):
+    # Pure 0.20 A rigid translation of a 2x2x2 Cu supercell (zero internal distortion) with
+    # the saved raw folded site must yield pristine muon_position and zero distortion correction
+    # under default coordinate_frame=None (for both entry points).
+    host = fcc_cu_host()
+    site = (0.5, 0.5, 0.5)
+    relaxed = relaxed_muon_supercell(host, (2, 2, 2), site)
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    drift_unit = np.array([0.20, 0.0, 0.0], dtype=float) @ np.linalg.inv(lattice)
+    drift_super = drift_unit / 2.0
+    drifted = Structure(
+        label="cu-2x2x2-drifted-0.20A",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row, dtype=float) + drift_super, 1.0))
+            for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+    saved_raw_site = tuple(float(v) for v in np.mod(np.asarray(site) + drift_unit, 1.0))
+    opts = NuclearRelaxationOptions(mode="zf_polycrystal", use_distortion_correction=True)
+
+    correction = calculate_distortion_correction(host, drifted, saved_raw_site, options=opts)
+    with_dist = calculate_nuclear_relaxation_with_distortion(
+        host, drifted, saved_raw_site, options=opts
+    )
+    baseline = calculate_nuclear_relaxation(
+        host, site, options=NuclearRelaxationOptions(mode="zf_polycrystal")
+    )
+
+    assert correction.undistorted_result.muon_position == pytest.approx(site, abs=1e-12)
+    assert correction.distortion_correction_sigma_squared == pytest.approx(0.0, abs=1e-12)
+    assert with_dist.muon_position == pytest.approx(site, abs=1e-12)
+    assert with_dist.sigma_squared == pytest.approx(baseline.sigma_squared, rel=1e-12, abs=1e-12)
