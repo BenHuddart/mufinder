@@ -16,64 +16,29 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, Job, Result
+from mufinder.domain.models import Result
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition,
-    job_for_mapping_key,
 )
 from mufinder.services.quantum_results import (
     has_non_positive_muon_mode,
     phonon_warnings_from_result_data,
 )
 from mufinder.services.source_candidates import (
+    PHONON_JOB_MAPPING,
+    PHONON_SOURCE_FINGERPRINT_MAPPING,
+    PHONON_SOURCE_RUN_MAPPING,
     CorrectedEnergies,
+    PhononSourceCandidate,
     PhononZpeSource,
-    QuantumSourceCandidate,
-    newest_results_for_calc_type,
-    phonon_zpe_source_state,
+    newest_phonon_results,
+    phonon_job_for_row,
+    phonon_result_source_state,
     quantum_source_corrected_relative_energies,
 )
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
-
-#: The definition mapping that binds each row to its phonon job.
-PHONON_JOB_MAPPING = "phonon_job_ids_by_label"
-#: The relaxation run each row's phonon inputs were last written from.
-PHONON_SOURCE_RUN_MAPPING = "phonon_source_run_ids_by_label"
-
-
-def phonon_job_for_row(
-    document: ProjectDocument, definition: CalculationDefinition | None, key: str
-) -> Job | None:
-    """Return the row's phonon job, falling back to the ``job_ids_by_label`` alias."""
-
-    job = job_for_mapping_key(
-        document,
-        definition,
-        key,
-        mapping_name=PHONON_JOB_MAPPING,
-        calc_type=QUANTUM_PHONON_CALC_TYPE,
-    )
-    if job is not None:
-        return job
-    return job_for_mapping_key(document, definition, key, calc_type=QUANTUM_PHONON_CALC_TYPE)
-
-
-def newest_phonon_results(document: ProjectDocument) -> dict[UUID, Result]:
-    """Return the newest phonon result of each job, or a result with no job under its own id.
-
-    Uses the shared bidirectional :func:`newest_results_for_calc_type` lookup
-    (matching both ``result.calculation_run_id`` and ``run.result_id``) so
-    ranking and orphan-result routing always agree. A result with no mapping
-    payload has nothing to show. A naive ``created_at`` from an older project
-    is read as UTC.
-    """
-
-    by_job, standalone = newest_results_for_calc_type(
-        document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
-    )
-    return {**by_job, **{result.id: result for result in standalone}}
+from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
 
 
 @dataclass(frozen=True, slots=True)
@@ -144,18 +109,19 @@ class ZpeRanking:
 
 
 def zpe_ranking(
-    document: ProjectDocument, candidates: Sequence[QuantumSourceCandidate]
+    document: ProjectDocument, candidates: Sequence[PhononSourceCandidate]
 ) -> ZpeRanking:
     """Return where each of ``candidates`` stands, from the current definition's phonon jobs.
 
     A job that is running again or has been reset no longer stands behind the numbers
-    of an earlier run, so its site has no result.
+    of an earlier run, so its site has no result. Transition-state candidates keep their
+    phonon results and ZPE values readable via :meth:`ZpeRanking.zpe_eV`, but are
+    excluded from equilibrium ground-state zeroing.
     """
 
     definition = active_definition(
         document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
     )
-    recorded = definition.parameters.get(PHONON_SOURCE_RUN_MAPPING) if definition else None
     newest = newest_phonon_results(document)
     results: dict[str, Result] = {}
     sources: dict[str, PhononZpeSource] = {}
@@ -163,12 +129,9 @@ def zpe_ranking(
         job = phonon_job_for_row(document, definition, candidate.key)
         if job is None or job.status != JobStatus.COMPLETED or job.id not in newest:
             continue
-        results[candidate.key] = newest[job.id]
-        sources[candidate.key] = phonon_zpe_source_state(
-            candidate,
-            job,
-            recorded.get(candidate.key) if isinstance(recorded, dict) else None,
-        )
+        result = newest[job.id]
+        results[candidate.key] = result
+        sources[candidate.key] = phonon_result_source_state(candidate, definition, job, result)
     flagged = frozenset(
         key for key, result in results.items() if has_non_positive_muon_mode(result.data)
     )
@@ -186,6 +149,7 @@ def zpe_ranking(
 
 __all__ = [
     "PHONON_JOB_MAPPING",
+    "PHONON_SOURCE_FINGERPRINT_MAPPING",
     "PHONON_SOURCE_RUN_MAPPING",
     "ZpeRanking",
     "newest_phonon_results",

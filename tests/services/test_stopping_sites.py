@@ -2876,3 +2876,1422 @@ def test_reconcile_failure_in_later_workspace_does_not_clear_earlier_preserved_a
     )
     assert doc.analysis_workspaces[ws1_uuid].preserved_site_annotations == []
     assert reconcile_stopping_sites(doc) == set()
+
+
+def _complete_relaxation_for_site(
+    doc,
+    host,
+    site: MuonSite,
+    *,
+    charge_state: str = POSITIVE_MUON_CHARGE_STATE,
+    energy: float = -99.5,
+    muon_frac: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    host_drift: tuple[float, float, float] = (0.0, 0.0, 0.0),
+) -> Job:
+    from mufinder.domain.charge_states import MUON_RELAXATION_CALC_TYPES
+    from mufinder.domain.models import CalculationRun, Result, Structure
+    from mufinder.services.site_relaxations import record_site_relaxation
+
+    calc_type = MUON_RELAXATION_CALC_TYPES[charge_state]
+    drifted_host_positions = [
+        [(pos[i] + host_drift[i]) % 1.0 for i in range(3)] for pos in host.fractional_positions
+    ]
+    drifted_muon = [(muon_frac[i] + host_drift[i]) % 1.0 for i in range(3)]
+    relaxed_structure = Structure(
+        label=f"{site.label}_{charge_state}_relaxed",
+        lattice_vectors=[list(row) for row in host.lattice_vectors],
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*drifted_host_positions, drifted_muon],
+        origin="muon_relaxation",
+        parent_structure_id=host.id,
+        properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+    )
+    doc.structures[relaxed_structure.id] = relaxed_structure
+    job = Job(
+        label=f"relax_{site.label}_{charge_state}",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=calc_type,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[job.id] = job
+    run = CalculationRun(
+        job_id=job.id,
+        status=JobStatus.COMPLETED,
+        convergence_achieved=True,
+    )
+    result = Result(
+        calculation_run_id=run.id,
+        result_type=calc_type,
+        derived_structure_ids=[relaxed_structure.id],
+        data={
+            "total_energy_eV": energy,
+            "muon_final_fractional_position_host": list(drifted_muon),
+        },
+    )
+    run.result_id = result.id
+    doc.runs[run.id] = run
+    doc.results[result.id] = result
+    bind_muon_relaxation_row(doc, site, job, charge_state)
+    record_site_relaxation(
+        doc,
+        site,
+        run,
+        job,
+        total_energy_eV=energy,
+        fractional_position=drifted_muon,
+    )
+    return job
+
+
+def test_transition_state_reconciliation_unrelaxed_staged_relaxed_drift_removed_and_delta_e(
+    project,
+) -> None:
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        default_transition_state_name,
+    )
+
+    service, doc, host = project
+    # Add one equilibrium stopping site as ground-state reference at -100.0 eV.
+    eq_site = add_relaxed_muon_site(doc, label="eq_ground", total_energy=-100.0)
+    reconcile_stopping_sites(doc)
+
+    # 1. Unrelaxed TS pre-stamps source_key_charge_state and reconciles with pinned=False.
+    ts_record = create_transition_state_site(
+        doc,
+        (0.5, 0.25, 0.25),
+        label="ts_bridge",
+        notes="Initial guess",
+    )
+    original_id = ts_record.id
+    original_key = ts_record.source_key
+    assert ts_record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert ts_record.pinned is False
+    assert ts_record.relative_energy_ev is None
+    assert ts_record.grouping.get("ts_stage") == "unrelaxed"
+    assert ts_record.name == default_transition_state_name(ts_record.wyckoff_label, 1)
+    assert original_key == str(ts_record.representative_site_id)
+    assert reconcile_stopping_sites(doc) == set()
+
+    # 2. Staged TS keeps the exact same UUID, source_key, and notes.
+    ts_site = doc.sites[ts_record.representative_site_id]
+    ts_site.status = "staged"
+    reconcile_stopping_sites(doc)
+    staged = doc.stopping_sites[original_id]
+    assert staged.source_key == original_key
+    assert staged.grouping.get("ts_stage") == "staged"
+    assert staged.notes == "Initial guess"
+    assert staged.pinned is False
+
+    # 3. Relaxed TS with rigid host drift (+0.08, -0.05, +0.03) removes drift via
+    # host_frame_muon_fractional and computes ΔE against comparable equilibrium ground state.
+    # Use a matching equilibrium site with relaxation definition row for comparability.
+    doc.sites.pop(eq_site.id)
+    reconcile_stopping_sites(doc)
+    eq_clean = MuonSite(
+        label="eq_clean",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+    )
+    doc.sites[eq_clean.id] = eq_clean
+    _complete_relaxation_for_site(doc, host, eq_clean, energy=-100.0, muon_frac=(0.25, 0.25, 0.25))
+    _complete_relaxation_for_site(
+        doc,
+        host,
+        ts_site,
+        energy=-99.55,
+        muon_frac=(0.5, 0.25, 0.25),
+        host_drift=(0.08, 0.95, 0.03),
+    )
+    reconcile_stopping_sites(doc)
+    relaxed = doc.stopping_sites[original_id]
+    assert relaxed.source_key == original_key  # canonical source key never shifted!
+    assert relaxed.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert relaxed.grouping.get("ts_stage") == "relaxed"
+    assert relaxed.pinned is False
+    assert relaxed.notes == "Initial guess"
+    assert relaxed.fractional_position == pytest.approx([0.5, 0.25, 0.25], abs=1e-5)
+    assert relaxed.relative_energy_ev == pytest.approx(0.45)
+    assert reconcile_stopping_sites(doc) == set()
+
+    # Save/load/reconcile round-trip is idempotent.
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+    assert original_id in reloaded.stopping_sites
+    assert reloaded.stopping_sites[original_id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert reloaded.stopping_sites[original_id].source_key == original_key
+    assert reconcile_stopping_sites(reloaded) == set()
+
+
+@pytest.mark.parametrize(
+    "completion_order",
+    [
+        (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE),
+        (MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE),
+    ],
+    ids=["mu_plus_first", "muonium_first"],
+)
+def test_charge_qualified_dual_state_site_stopping_and_ts_across_both_completion_orders(
+    project, completion_order: tuple[str, str]
+) -> None:
+    from mufinder.domain.models import (
+        SITE_KIND_TRANSITION_STATE,
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    )
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        set_stopping_site_kind,
+    )
+
+    service, doc, host = project
+    dual_site = MuonSite(
+        label="dual_1",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.5, 0.25, 0.25],
+    )
+    doc.sites[dual_site.id] = dual_site
+    for charge in completion_order:
+        _complete_relaxation_for_site(
+            doc,
+            host,
+            dual_site,
+            charge_state=charge,
+            energy=-100.0 if charge == POSITIVE_MUON_CHARGE_STATE else -98.0,
+        )
+    reconcile_stopping_sites(doc)
+
+    records_for_site = [
+        rec for rec in doc.stopping_sites.values() if rec.representative_site_id == dual_site.id
+    ]
+    assert len(records_for_site) == 2
+    mu0_record = next(rec for rec in records_for_site if rec.charge_state == MUONIUM_CHARGE_STATE)
+    mu_plus_record = next(
+        rec for rec in records_for_site if rec.charge_state == POSITIVE_MUON_CHARGE_STATE
+    )
+    assert rename_stopping_site(doc, mu0_record.id, "Neutral Saddle")
+
+    outcome = set_stopping_site_kind(doc, mu0_record.id, SITE_KIND_TRANSITION_STATE)
+    assert outcome.changed is True
+    assert doc.stopping_sites[mu0_record.id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert doc.stopping_sites[mu0_record.id].name == "Neutral Saddle"
+    assert doc.stopping_sites[mu0_record.id].pinned is False
+    assert (
+        doc.stopping_sites[mu_plus_record.id].origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    )
+    assert reconcile_stopping_sites(doc) == set()
+
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+    assert (
+        reloaded.stopping_sites[mu0_record.id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    )
+    assert (
+        reloaded.stopping_sites[mu_plus_record.id].origin_kind
+        == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    )
+    assert reconcile_stopping_sites(reloaded) == set()
+
+    # Also verify unrelaxed positive_muon TS keeps bare key even if muonium finishes relaxing first!
+    ts_unrel = create_transition_state_site(
+        doc, (0.25, 0.5, 0.25), charge_state=POSITIVE_MUON_CHARGE_STATE, label="pre_stamped_ts"
+    )
+    pre_site = doc.sites[ts_unrel.representative_site_id]
+    _complete_relaxation_for_site(
+        doc, host, pre_site, charge_state=MUONIUM_CHARGE_STATE, energy=-97.5
+    )
+    reconcile_stopping_sites(doc)
+    assert doc.stopping_sites[ts_unrel.id].source_key == str(pre_site.id)
+    assert doc.stopping_sites[ts_unrel.id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    mu0_eq = stopping_site_by_key(doc, f"{pre_site.id}:muonium")
+    assert mu0_eq is not None
+    assert mu0_eq.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+
+
+def test_usage_index_tracks_energy_barriers_saddle_links_and_retains_orphan_ts(project) -> None:
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from mufinder.services.stopping_sites import (
+        STALE_TRANSITION_STATE_REMOVED_REASON,
+        create_transition_state_site,
+    )
+
+    _service, doc, _host = project
+    ts_record = create_transition_state_site(doc, (0.5, 0.25, 0.25), label="ts_linked")
+
+    doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [
+            {
+                "key": "path_1",
+                "label": "A_to_B_path1",
+                "saddle_site_id": str(ts_record.id),
+                "saddle_source_key": ts_record.source_key,
+            }
+        ],
+        "row_settings": {
+            "path_1": {
+                "saddle_site_id": str(ts_record.id),
+                "saddle_source_key": ts_record.source_key,
+            }
+        },
+    }
+
+    uses = site_usage(doc, ts_record)
+    assert len(uses) == 1
+    assert uses[0].kind is SiteUseKind.ENERGY_BARRIERS
+    assert uses[0].row_key == "path_1"
+
+    # Removing the underlying MuonSite retains the TS record as a stale orphan while linked.
+    doc.sites.pop(ts_record.representative_site_id)
+    reconcile_stopping_sites(doc)
+    assert ts_record.id in doc.stopping_sites
+    assert doc.stopping_sites[ts_record.id].stale_reason == STALE_TRANSITION_STATE_REMOVED_REASON
+
+    # Clearing the saddle link allows reconciliation to prune the orphan cleanly.
+    doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {"generated_sources": [], "row_settings": {}}
+    reconcile_stopping_sites(doc)
+    assert ts_record.id not in doc.stopping_sites
+
+
+def test_site_catalogue_filter_kind_selection_accepted_kinds_and_diamond_survey_layer(
+    project,
+) -> None:
+    from mufinder.services.project_survey import SurveyMarkerKind
+    from mufinder.services.stopping_sites import (
+        NEEDS_RELAXED_STRUCTURE_REASON,
+        STOPPING_SITE_NOT_ACCEPTED_REASON,
+        TRANSITION_STATE_NOT_ACCEPTED_REASON,
+        create_transition_state_site,
+        relaxed_site_selection_reason,
+    )
+
+    _service, doc, host = project
+    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
+    ts_unrel = create_transition_state_site(doc, (0.5, 0.25, 0.25), label="ts_unrel")
+    ts_rel = create_transition_state_site(doc, (0.25, 0.5, 0.25), label="ts_rel")
+    _complete_relaxation_for_site(
+        doc,
+        host,
+        doc.sites[ts_rel.representative_site_id],
+        energy=-99.4,
+        muon_frac=(0.25, 0.5, 0.25),
+    )
+    reconcile_stopping_sites(doc)
+
+    rows = site_browser_rows(doc)
+    any_pinned = any(row.pinned for row in rows)
+    assert any_pinned is True
+
+    # Filter kind="transition_states" ignores pinned_only so transition states are never hidden.
+    ts_filter = SiteCatalogueFilter(pinned_only=True, kind="transition_states")
+    shown_ts = [row for row in rows if ts_filter.matches(row, any_pinned=any_pinned)]
+    assert {row.site_id for row in shown_ts} == {ts_unrel.id, ts_rel.id}
+
+    eq_filter = SiteCatalogueFilter(pinned_only=False, kind="stopping_sites")
+    shown_eq = [row for row in rows if eq_filter.matches(row, any_pinned=any_pinned)]
+    assert ts_unrel.id not in {row.site_id for row in shown_eq}
+    assert ts_rel.id not in {row.site_id for row in shown_eq}
+
+    assert store_site_catalogue_filter(doc, ts_filter) is True
+    assert site_catalogue_filter(doc, rows).kind == "transition_states"
+    assert ts_filter.cleared().kind == "all"
+
+    # Survey layer uses diamond shape and transition_state_marker color_role for transition states.
+    layer = site_catalogue_survey_layer(rows)
+    assert layer is not None
+    ts_markers = [m for m in layer.markers if m.kind is SurveyMarkerKind.TRANSITION_STATE]
+    eq_markers = [m for m in layer.markers if m.kind is SurveyMarkerKind.SITE]
+    assert len(ts_markers) == 2
+    assert all(
+        m.shape == "diamond" and m.color_role == "transition_state_marker" for m in ts_markers
+    )
+    assert all(m.shape == "sphere" for m in eq_markers)
+
+    # SiteSelectionRequest.accepted_kinds gates stopping sites vs transition states cleanly.
+    row_by_id = {row.site_id: row for row in rows}
+    eq_row = next(row for row in rows if row.site_id not in (ts_unrel.id, ts_rel.id))
+    ts_unrel_row = row_by_id[ts_unrel.id]
+    ts_rel_row = row_by_id[ts_rel.id]
+
+    eq_only_req = SiteSelectionRequest("Select stopping sites")
+    assert site_selection_reason(doc, eq_row, eq_only_req) == ""
+    assert (
+        site_selection_reason(doc, ts_rel_row, eq_only_req) == TRANSITION_STATE_NOT_ACCEPTED_REASON
+    )
+
+    ts_relaxed_req = SiteSelectionRequest(
+        "Select relaxed transition state",
+        accepted_kinds="transition_states",
+        allow_unrelaxed=False,
+    )
+    assert site_selection_reason(doc, eq_row, ts_relaxed_req) == STOPPING_SITE_NOT_ACCEPTED_REASON
+    assert (
+        site_selection_reason(doc, ts_unrel_row, ts_relaxed_req) == NEEDS_RELAXED_STRUCTURE_REASON
+    )
+    assert site_selection_reason(doc, ts_rel_row, ts_relaxed_req) == ""
+
+    phonon_all_req = SiteSelectionRequest(
+        "Select phonon sources",
+        reason=relaxed_site_selection_reason(doc, include_unrelaxed_transition_states=True),
+        accepted_kinds="all",
+        allow_unrelaxed=True,
+    )
+    assert site_selection_reason(doc, eq_row, phonon_all_req) == ""
+    assert site_selection_reason(doc, ts_rel_row, phonon_all_req) == ""
+    assert site_selection_reason(doc, ts_unrel_row, phonon_all_req) == ""
+
+
+def test_transactional_set_stopping_site_kind_bidirectional_detaches_workspaces_and_marks_stale(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.models import (
+        MagneticFieldRow,
+        Result,
+        SITE_KIND_STOPPING_SITE,
+        SITE_KIND_TRANSITION_STATE,
+        STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+        magnetic_field_row_owner,
+    )
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from mufinder.services.stopping_sites import (
+        STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON,
+        STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON,
+        create_transition_state_site,
+        set_stopping_site_kind,
+    )
+    from mufinder.workflow.energy_barriers import (
+        NUDGED_ELASTIC_BAND_CALC_TYPE,
+        TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+    )
+    from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
+
+    service, doc, host = project
+    low_a, _low_b, high, workspace = two_site_project(doc, host)
+    _pin(doc, workspace)
+    cluster_a, cluster_b = _clusters(doc)
+    assert rename_stopping_site(doc, cluster_a.id, "Ground Site")
+    assert set_site_notes(doc, cluster_a.id, "Sibling note must survive")
+    assert rename_stopping_site(doc, cluster_b.id, "Bridge Site")
+    assert set_site_notes(doc, cluster_b.id, "Suspect saddle")
+
+    # Downstream rows referencing cluster_b:
+    # 1. Hyperfine: unsubmitted row on active def + completed historical job on another def.
+    hf_unsubmitted = _use_in_hyperfine(doc, cluster_b.source_key)
+    hf_done_job = Job(
+        label="hf_done",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[hf_done_job.id] = hf_done_job
+    hf_done_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={
+            "configuration": {"selected_sources": [cluster_b.source_key]},
+            "job_ids_by_label": {cluster_b.source_key: str(hf_done_job.id)},
+        },
+    )
+    doc.calculations[hf_done_def.id] = hf_done_def
+
+    # 2. Magnetic Fields: one unsubmitted row + one row with completed Result.
+    mf_unsubmitted = MagneticFieldRow(label="MF unsubmitted", stopping_site_id=cluster_b.id)
+    mf_completed = MagneticFieldRow(label="MF completed", stopping_site_id=cluster_b.id)
+    doc.magnetic_field_rows[mf_unsubmitted.id] = mf_unsubmitted
+    doc.magnetic_field_rows[mf_completed.id] = mf_completed
+    mf_res = Result(
+        result_type="magnetic_field",
+        data={"owner": magnetic_field_row_owner(mf_completed.id), "magnitude_T": 0.42},
+    )
+    doc.results[mf_res.id] = mf_res
+
+    # 3. Energy Barriers: one unsubmitted path + one completed NEB path.
+    neb_done_job = Job(
+        label="neb_done",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[neb_done_job.id] = neb_done_job
+    eb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"job_ids_by_label": {"path_done": str(neb_done_job.id)}},
+    )
+    doc.calculations[eb_def.id] = eb_def
+    doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [
+            {
+                "key": "path_unsubmitted",
+                "label": "A_to_B_path1",
+                "reactant_site_id": str(low_a.id),
+                "product_site_id": str(high.id),
+                "reactant_job_id": str(relaxation_job_id(doc, low_a)),
+                "product_job_id": str(relaxation_job_id(doc, high)),
+                "charge_state": POSITIVE_MUON_CHARGE_STATE,
+            },
+            {
+                "key": "path_done",
+                "label": "A_to_B_done",
+                "reactant_site_id": str(low_a.id),
+                "product_site_id": str(high.id),
+                "reactant_job_id": str(relaxation_job_id(doc, low_a)),
+                "product_job_id": str(relaxation_job_id(doc, high)),
+                "charge_state": POSITIVE_MUON_CHARGE_STATE,
+            },
+        ],
+        "row_settings": {},
+    }
+
+    # Test transactional rollback on unexpected error first.
+    with monkeypatch.context() as mp:
+        mp.setattr(
+            stopping_sites_mod,
+            "reconcile_stopping_sites",
+            lambda _doc: (_ for _ in ()).throw(RuntimeError("boom")),
+        )
+        with pytest.raises(RuntimeError, match="boom"):
+            set_stopping_site_kind(doc, cluster_b.id, SITE_KIND_TRANSITION_STATE)
+    assert doc.stopping_sites[cluster_b.id].origin_kind == STOPPING_SITE_CLUSTER_ORIGIN
+    assert doc.stopping_sites[cluster_b.id].pinned is True
+    assert doc.magnetic_field_rows[mf_unsubmitted.id].last_error == ""
+
+    # Perform real reclassification: stopping_site -> transition_state.
+    to_ts = set_stopping_site_kind(doc, cluster_b.id, SITE_KIND_TRANSITION_STATE)
+    assert to_ts.changed is True
+    assert to_ts.detached_workspace_ids
+    assert to_ts.cleared_pin_charges == (POSITIVE_MUON_CHARGE_STATE,)
+
+    reclassified = doc.stopping_sites[cluster_b.id]
+    assert reclassified.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert (reclassified.name, reclassified.name_is_custom, reclassified.notes) == (
+        "Bridge Site",
+        True,
+        "Suspect saddle",
+    )
+    assert reclassified.pinned is False
+    assert reclassified.workspace_id is None
+
+    # Sibling Cluster A custom annotation was preserved on the cleared workspace!
+    ws_entity = next(iter(doc.analysis_workspaces.values()))
+    assert relaxation_job_id(doc, high) not in ws_entity.job_ids
+    assert any(
+        entry.get("name") == "Ground Site" and entry.get("notes") == "Sibling note must survive"
+        for entry in ws_entity.preserved_site_annotations
+    )
+
+    # Unsubmitted downstream rows marked stale; completed historical rows preserved!
+    hf_rows_unsub = relaxed_site_rows(doc, hf_unsubmitted)
+    assert hf_rows_unsub[0].stale_reason == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+    hf_rows_done = relaxed_site_rows(doc, hf_done_def)
+    assert hf_rows_done[0].has_job is True and hf_rows_done[0].stale_reason == ""
+    assert (
+        doc.magnetic_field_rows[mf_unsubmitted.id].last_error
+        == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+    )
+    assert doc.magnetic_field_rows[mf_completed.id].last_error == ""
+    eb_sources = doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"]
+    assert eb_sources[0]["stale_reason"] == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+    assert "stale_reason" not in eb_sources[1]
+
+    # 2-pass reconcile & save/load idempotence.
+    assert reconcile_stopping_sites(doc) == set()
+    service.save_project(doc)
+    reloaded = service.load_project(doc.project_root)
+    assert reconcile_stopping_sites(reloaded) == set()
+    assert reloaded.stopping_sites[cluster_b.id].name == "Bridge Site"
+    assert (
+        reloaded.stopping_sites[cluster_b.id].origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    )
+
+    # Link reclassified TS as a saddle on an unsubmitted path, then reclassify BACK -> stopping_site.
+    eb_sources[0]["saddle_site_id"] = str(cluster_b.id)
+    eb_sources[0]["saddle_source_key"] = reclassified.source_key
+    to_eq = set_stopping_site_kind(doc, cluster_b.id, SITE_KIND_STOPPING_SITE)
+    assert to_eq.changed is True
+    back = doc.stopping_sites[cluster_b.id]
+    assert back.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    assert (back.name, back.name_is_custom, back.notes) == ("Bridge Site", True, "Suspect saddle")
+    assert eb_sources[0]["saddle_stale_reason"] == STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON
+    assert "stale_reason" not in eb_sources[0]
+    assert doc.magnetic_field_rows[mf_unsubmitted.id].last_error == ""
+    assert reconcile_stopping_sites(doc) == set()
+
+    # Unrelaxed TS cannot be reclassified to stopping_site.
+    unrel_ts = create_transition_state_site(doc, (0.5, 0.5, 0.0), label="unrel_ts")
+    with pytest.raises(ValueError, match="structurally relaxed"):
+        set_stopping_site_kind(doc, unrel_ts.id, SITE_KIND_STOPPING_SITE)
+
+
+def test_promote_neb_peak_to_transition_state_commits_distorted_supercell_and_rejects_invalid(
+    project,
+) -> None:
+    from uuid import UUID
+
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.domain.models import Result
+    from mufinder.services.source_candidates import phonon_source_candidate_by_key
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    _service, doc, host = project
+    lat = tuple(tuple(float(v) for v in row) for row in host.lattice_vectors)
+    base_host_frac = np.asarray(host.fractional_positions, dtype=float)
+    # Distort first host atom slightly at the peak image to prove distorted supercell is committed.
+    peak_host_frac = base_host_frac.copy()
+    peak_host_frac[0] = (peak_host_frac[0] + np.array([0.02, -0.01, 0.0])) % 1.0
+
+    def _make_img(
+        label: str, rc: float, energy: float, host_f: np.ndarray, mu_f: tuple[float, float, float]
+    ):
+        cart_host = tuple(
+            tuple(float(v) for v in row)
+            for row in (host_f @ np.asarray(host.lattice_vectors)).tolist()
+        )
+        cart_mu = tuple(
+            float(v) for v in (np.asarray(mu_f) @ np.asarray(host.lattice_vectors)).tolist()
+        )
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=lat,
+            species=(*host.species, "H:mu"),
+            cartesian_positions=(*cart_host, cart_mu),
+            forces=tuple((0.0, 0.0, 0.0) for _ in range(len(host.species) + 1)),
+        )
+
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42},
+    )
+    doc.results[neb_result.id] = neb_result
+
+    # 1. Scalar-only legacy NEB result (no images, no .ts path) is rejected cleanly.
+    structures_before = set(doc.structures)
+    sites_before = set(doc.sites)
+    with pytest.raises(ValueError, match="scalar-only"):
+        promote_neb_peak_to_transition_state(doc, neb_result)
+    assert set(doc.structures) == structures_before
+    assert set(doc.sites) == sites_before
+
+    # 2. Fewer than 3 images is rejected.
+    two_images = [
+        _make_img("REA", 0.0, -100.0, base_host_frac, (0.25, 0.25, 0.25)),
+        _make_img("PRO", 1.0, -99.8, base_host_frac, (0.75, 0.25, 0.25)),
+    ]
+    with pytest.raises(ValueError, match="at least 3"):
+        promote_neb_peak_to_transition_state(doc, neb_result, images=two_images)
+
+    # 3. Endpoint maximum (or tie with endpoint) is rejected.
+    endpoint_max_images = [
+        _make_img("REA", 0.0, -99.0, base_host_frac, (0.25, 0.25, 0.25)),
+        _make_img("TST", 0.5, -99.5, peak_host_frac, (0.50, 0.25, 0.25)),
+        _make_img("PRO", 1.0, -100.0, base_host_frac, (0.75, 0.25, 0.25)),
+    ]
+    with pytest.raises(ValueError, match="strict interior"):
+        promote_neb_peak_to_transition_state(doc, neb_result, images=endpoint_max_images)
+    assert set(doc.structures) == structures_before
+
+    # 4. Valid 5-image path with strict interior peak at index 2 commits distorted supercell.
+    valid_images = [
+        _make_img("REA", 0.0, -100.0, base_host_frac, (0.25, 0.25, 0.25)),
+        _make_img("TST", 0.25, -99.7, base_host_frac, (0.37, 0.25, 0.25)),
+        _make_img("TST", 0.50, -99.58, peak_host_frac, (0.50, 0.25, 0.25)),
+        _make_img("TST", 0.75, -99.75, base_host_frac, (0.63, 0.25, 0.25)),
+        _make_img("PRO", 1.0, -100.0, base_host_frac, (0.75, 0.25, 0.25)),
+    ]
+    promoted = promote_neb_peak_to_transition_state(
+        doc, neb_result, images=valid_images, name="Promoted Peak"
+    )
+    assert promoted.name == "Promoted Peak"
+    assert promoted.pinned is False
+    seed_id = UUID(str(promoted.grouping["seed_structure_id"]))
+    committed = doc.structures[seed_id]
+    assert committed.fractional_positions[0] == pytest.approx(peak_host_frac[0].tolist(), abs=1e-6)
+    phonon_cand = phonon_source_candidate_by_key(doc, promoted.source_key)
+    assert phonon_cand is not None
+    assert phonon_cand.structure.id == seed_id
+    assert reconcile_stopping_sites(doc) == set()
+
+    # 5. Also verify direct ts_path parsing from the repository's synthetic neb_path.ts fixture.
+    from pathlib import Path
+
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+    promoted_from_file = promote_neb_peak_to_transition_state(
+        doc, neb_result, ts_path=fixture_ts, label="ts_from_file"
+    )
+    assert promoted_from_file.pinned is False
+    assert promoted_from_file.grouping.get("ts_origin") == "neb_peak"
+    assert UUID(str(promoted_from_file.grouping["seed_structure_id"])) in doc.structures
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_nudge_transition_state_off_ridge_creates_child_and_invalidates_in_place(project) -> None:
+    from mufinder.services.source_candidates import phonon_source_candidate_by_key
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        nudge_transition_state_off_ridge,
+    )
+
+    _service, doc, host = project
+    ridge = create_transition_state_site(doc, (0.5, 0.5, 0.5), label="ridge_ts")
+    ridge_fp = phonon_source_candidate_by_key(doc, ridge.source_key).geometry_fingerprint
+
+    # Child nudge preserves original ridge site and displaces muon along transverse imaginary mode.
+    child = nudge_transition_state_off_ridge(
+        doc,
+        ridge.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.1,
+        direction_sign=1,
+        name="Off-ridge TS",
+    )
+    assert child.id != ridge.id
+    assert child.name == "Off-ridge TS"
+    assert child.pinned is False
+    child_fp = phonon_source_candidate_by_key(doc, child.source_key).geometry_fingerprint
+    assert child_fp != ridge_fp
+    assert doc.stopping_sites[ridge.id].fractional_position == pytest.approx([0.5, 0.5, 0.5])
+
+    # In-place nudge updates the record's coordinates and geometry fingerprint directly.
+    updated = nudge_transition_state_off_ridge(
+        doc,
+        ridge.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.15,
+        direction_sign=-1,
+        in_place=True,
+    )
+    assert updated.id == ridge.id
+    assert phonon_source_candidate_by_key(doc, updated.source_key).geometry_fingerprint != ridge_fp
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_nudge_in_place_unbinds_only_target_charge_and_keeps_history_and_other_charge(
+    project,
+) -> None:
+    from mufinder.domain.models import (
+        SITE_KIND_TRANSITION_STATE,
+        STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+        set_site_kind_for_charge,
+    )
+    from mufinder.services.project_summary import latest_run_for_job, muon_relaxation_row_jobs
+    from mufinder.services.source_candidates import (
+        UnrelaxedTransitionStateSource,
+        completed_muon_relaxation_sources,
+        eligible_phonon_source_candidates,
+        eligible_quantum_source_candidates,
+        phonon_source_candidate_by_key,
+    )
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        nudge_transition_state_off_ridge,
+    )
+    from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    _service, doc, host = project
+    # Equilibrium ground state so relaxed TS gets a finite ΔE.
+    eq_site = MuonSite(
+        label="eq_ref",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+    )
+    doc.sites[eq_site.id] = eq_site
+    _complete_relaxation_for_site(doc, host, eq_site, energy=-100.0, muon_frac=(0.25, 0.25, 0.25))
+
+    # Create a TS relaxed in BOTH positive_muon (primary) and muonium (secondary row).
+    ts_pos = create_transition_state_site(
+        doc, (0.5, 0.5, 0.5), charge_state=POSITIVE_MUON_CHARGE_STATE, label="dual_ridge"
+    )
+    muon_site = doc.sites[ts_pos.representative_site_id]
+    set_site_kind_for_charge(muon_site, MUONIUM_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    pos_job = _complete_relaxation_for_site(
+        doc,
+        host,
+        muon_site,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        energy=-99.5,
+        muon_frac=(0.5, 0.5, 0.5),
+    )
+    mu0_job = _complete_relaxation_for_site(
+        doc,
+        host,
+        muon_site,
+        charge_state=MUONIUM_CHARGE_STATE,
+        energy=-98.5,
+        muon_frac=(0.5, 0.5, 0.5),
+    )
+    reconcile_stopping_sites(doc)
+    ts_pos_relaxed = doc.stopping_sites[ts_pos.id]
+    ts_mu0_relaxed = next(
+        rec
+        for rec in doc.stopping_sites.values()
+        if rec.representative_site_id == muon_site.id and rec.charge_state == MUONIUM_CHARGE_STATE
+    )
+    assert ts_pos_relaxed.grouping.get("ts_stage") == "relaxed"
+    assert ts_pos_relaxed.relative_energy_ev == pytest.approx(0.5)
+    assert ts_mu0_relaxed.grouping.get("ts_stage") == "relaxed"
+
+    # Case 1: Nudge positive_muon (primary) in-place!
+    nudged_pos = nudge_transition_state_off_ridge(
+        doc,
+        ts_pos.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.12,
+        direction_sign=1,
+        in_place=True,
+    )
+    assert nudged_pos.id == ts_pos.id
+    assert nudged_pos.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert nudged_pos.grouping.get("ts_stage") == "unrelaxed"
+    assert nudged_pos.representative_job_id is None
+    assert nudged_pos.relative_energy_ev is None
+    # Positive muon TS disappears from relaxed-only candidates and becomes an UnrelaxedTransitionStateSource.
+    relaxed_keys = {cand.key for cand in eligible_quantum_source_candidates(doc)}
+    assert nudged_pos.source_key not in relaxed_keys
+    assert ts_mu0_relaxed.source_key in relaxed_keys  # muonium relaxation stays intact!
+    pos_phonon_cand = phonon_source_candidate_by_key(doc, nudged_pos.source_key)
+    assert isinstance(pos_phonon_cand, UnrelaxedTransitionStateSource)
+    # Historical Job / CalculationRun / Result stay in document and never leak into eq clustering!
+    assert pos_job.id in doc.jobs
+    assert latest_run_for_job(doc, pos_job.id) is not None
+    relax_rows = [
+        row
+        for defn in doc.calculations.values()
+        if defn.calc_type == MUON_RELAXATION_DEFINITION_CALC_TYPE
+        for row in muon_relaxation_row_jobs(doc, defn)
+    ]
+    eq_clustering_jobs = {
+        src.job_id
+        for src in completed_muon_relaxation_sources(
+            doc,
+            relax_rows,
+            run_for_job=lambda jid: latest_run_for_job(doc, jid),
+            total_energy_for_job=lambda _jid: -99.5,
+        )
+    }
+    assert pos_job.id not in eq_clustering_jobs
+    assert mu0_job.id not in eq_clustering_jobs
+
+    # Even if the underlying MuonSite is later deleted or reclassified to stopping_site,
+    # the superseded saddle relaxation row MUST stay excluded from equilibrium clustering!
+    from mufinder.domain.models import SITE_KIND_STOPPING_SITE
+
+    set_site_kind_for_charge(muon_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_STOPPING_SITE)
+    eq_after_reclass = {
+        src.job_id
+        for src in completed_muon_relaxation_sources(
+            doc,
+            relax_rows,
+            run_for_job=lambda jid: latest_run_for_job(doc, jid),
+            total_energy_for_job=lambda _jid: -99.5,
+        )
+    }
+    assert pos_job.id not in eq_after_reclass
+    set_site_kind_for_charge(muon_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+
+    # Also verify deletion of the site still keeps superseded rows out of equilibrium clustering.
+    saved_site = doc.sites.pop(muon_site.id)
+    try:
+        eq_after_delete = {
+            src.job_id
+            for src in completed_muon_relaxation_sources(
+                doc,
+                relax_rows,
+                run_for_job=lambda jid: latest_run_for_job(doc, jid),
+                total_energy_for_job=lambda _jid: -99.5,
+            )
+        }
+        assert pos_job.id not in eq_after_delete
+    finally:
+        doc.sites[saved_site.id] = saved_site
+
+    # Case 2: Also nudge the secondary muonium TS in-place while another site is relaxed!
+    # Re-relax positive_muon so it holds site.relaxation_run_id again, then nudge muonium.
+    _complete_relaxation_for_site(
+        doc,
+        host,
+        muon_site,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        energy=-99.4,
+        muon_frac=(0.5, 0.52, 0.5),
+    )
+    reconcile_stopping_sites(doc)
+    nudged_mu0 = nudge_transition_state_off_ridge(
+        doc,
+        ts_mu0_relaxed.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.12,
+        direction_sign=-1,
+        in_place=True,
+    )
+    assert nudged_mu0.id == ts_mu0_relaxed.id
+    assert nudged_mu0.grouping.get("ts_stage") == "unrelaxed"
+    assert nudged_mu0.representative_job_id is None
+    assert nudged_mu0.relative_energy_ev is None
+    relaxed_keys_after = {cand.key for cand in eligible_quantum_source_candidates(doc)}
+    assert ts_pos.source_key in relaxed_keys_after  # positive_muon stayed relaxed!
+    assert nudged_mu0.source_key not in relaxed_keys_after
+    assert isinstance(
+        phonon_source_candidate_by_key(doc, nudged_mu0.source_key),
+        UnrelaxedTransitionStateSource,
+    )
+    assert mu0_job.id in doc.jobs
+    assert any(
+        isinstance(cand, UnrelaxedTransitionStateSource) and cand.key == nudged_mu0.source_key
+        for cand in eligible_phonon_source_candidates(doc, include_unrelaxed_transition_states=True)
+    )
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_promote_neb_peak_reads_transition_state_file_from_result_data(project) -> None:
+    from pathlib import Path
+    import shutil
+    from uuid import UUID
+
+    from mufinder.domain.models import Result
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    _service, doc, _host = project
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+
+    # 1. Absolute path under Result.data["transition_state_file"] (EnergyBarriersController key).
+    abs_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    doc.results[abs_result.id] = abs_result
+    promoted_abs = promote_neb_peak_to_transition_state(doc, abs_result.id, label="ts_abs")
+    assert promoted_abs.grouping.get("ts_origin") == "neb_peak"
+    assert UUID(str(promoted_abs.grouping["seed_structure_id"])) in doc.structures
+
+    # 2. Project-relative path under Result.data["transition_state_file"].
+    rel_dir = doc.project_root / "files" / "energy_barriers_neb" / "neb_run"
+    rel_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(fixture_ts, rel_dir / "neb_path.ts")
+    rel_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={
+            "barrier_height_eV": 0.42,
+            "transition_state_file": "files/energy_barriers_neb/neb_run/neb_path.ts",
+        },
+    )
+    doc.results[rel_result.id] = rel_result
+    promoted_rel = promote_neb_peak_to_transition_state(doc, rel_result.id, label="ts_rel")
+    assert promoted_rel.grouping.get("ts_origin") == "neb_peak"
+    assert UUID(str(promoted_rel.grouping["seed_structure_id"])) in doc.structures
+    assert reconcile_stopping_sites(doc) == set()
+
+
+def test_neb_set_definition_saddle_links_tracked_by_usage_retention_and_reclassification(
+    project,
+) -> None:
+    from mufinder.domain.models import (
+        SITE_KIND_STOPPING_SITE,
+        CalculationDefinition,
+    )
+    from mufinder.services.stopping_sites import (
+        STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON,
+        create_transition_state_site,
+        set_stopping_site_kind,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+
+    _service, doc, host = project
+    ts_rec = create_transition_state_site(doc, (0.5, 0.25, 0.25), label="ts_neb_link")
+    ts_site = doc.sites[ts_rec.representative_site_id]
+    _complete_relaxation_for_site(doc, host, ts_site, energy=-99.5, muon_frac=(0.5, 0.25, 0.25))
+    reconcile_stopping_sites(doc)
+
+    # Store saddle link in a current NUDGED_ELASTIC_BAND_SET_CALC_TYPE definition (both row_settings and sources).
+    neb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "configuration": {
+                "sources": [
+                    {
+                        "key": "path_src",
+                        "label": "A → B (src)",
+                        "saddle_site_id": str(ts_rec.id),
+                        "saddle_source_key": ts_rec.source_key,
+                    }
+                ],
+                "row_settings": {
+                    "path_rs": {
+                        "saddle_site_id": str(ts_rec.id),
+                        "saddle_source_key": ts_rec.source_key,
+                    }
+                },
+            }
+        },
+    )
+    doc.calculations[neb_def.id] = neb_def
+
+    # 1. site_usage finds both NEB-set saddle references.
+    uses = site_usage(doc, doc.stopping_sites[ts_rec.id])
+    assert {use.row_key for use in uses if use.kind is SiteUseKind.ENERGY_BARRIERS} == {
+        "path_src",
+        "path_rs",
+    }
+
+    # 2. Reclassifying TS -> stopping_site marks saddle_stale_reason on NEB-set row_settings & sources.
+    outcome = set_stopping_site_kind(doc, ts_rec.id, SITE_KIND_STOPPING_SITE)
+    assert outcome.changed is True
+    config = neb_def.parameters["configuration"]
+    assert config["sources"][0]["saddle_stale_reason"] == STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON
+    assert (
+        config["row_settings"]["path_rs"]["saddle_stale_reason"]
+        == STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON
+    )
+
+    # 3. Orphan retention keeps the TS record alive if its MuonSite is deleted while NEB-set references it.
+    ts_orphan = create_transition_state_site(doc, (0.5, 0.5, 0.0), label="ts_orphan_keep")
+    config["row_settings"]["path_orphan"] = {
+        "saddle_site_id": str(ts_orphan.id),
+        "saddle_source_key": ts_orphan.source_key,
+    }
+    doc.sites.pop(ts_orphan.representative_site_id)
+    reconcile_stopping_sites(doc)
+    assert ts_orphan.id in doc.stopping_sites
+    assert doc.stopping_sites[ts_orphan.id].stale_reason != ""
+
+
+@pytest.mark.parametrize(
+    "bad_matrix",
+    [
+        [[1, 0, 0], [0, 1, 0], [0, 0, 0]],  # singular (det == 0)
+        [[-1, 0, 0], [0, 1, 0], [0, 0, 1]],  # negative determinant (det == -1)
+        [[2, 0], [0, 2]],  # wrong shape (2x2)
+        [[1.5, 0, 0], [0, 1, 0], [0, 0, 1]],  # non-integer float
+        [[True, 0, 0], [0, 1, 0], [0, 0, 1]],  # boolean entry
+    ],
+    ids=["singular", "negative_det", "wrong_shape", "non_integer", "boolean"],
+)
+def test_create_transition_state_site_rejects_invalid_supercell_matrix(project, bad_matrix) -> None:
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    _service, doc, _host = project
+    sites_before = dict(doc.sites)
+    stopping_before = dict(doc.stopping_sites)
+    prov_before = len(doc.provenance)
+
+    with pytest.raises(ValueError):
+        create_transition_state_site(
+            doc,
+            (0.5, 0.25, 0.25),
+            label="bad_sc_ts",
+            supercell_matrix=bad_matrix,
+        )
+
+    assert doc.sites == sites_before
+    assert doc.stopping_sites == stopping_before
+    assert len(doc.provenance) == prov_before
+
+
+def test_transition_state_mutations_propagate_provenance_oserror_and_roll_back(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, Result
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        nudge_transition_state_off_ridge,
+        promote_neb_peak_to_transition_state,
+        set_stopping_site_kind,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    service, doc, host = project
+    eq_site = MuonSite(
+        label="eq_rollback",
+        source_structure_id=host.id,
+        initial_fractional_position=[0.25, 0.25, 0.25],
+    )
+    doc.sites[eq_site.id] = eq_site
+    _complete_relaxation_for_site(doc, host, eq_site, energy=-100.0, muon_frac=(0.25, 0.25, 0.25))
+    ts_existing = create_transition_state_site(doc, (0.5, 0.5, 0.5), label="ts_existing")
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    doc.results[neb_result.id] = neb_result
+    reconcile_stopping_sites(doc)
+    service.save_project(doc)
+    assert (doc.project_root / "project.json").is_file()
+
+    eq_record = next(
+        rec for rec in doc.stopping_sites.values() if rec.representative_site_id == eq_site.id
+    )
+
+    def _boom(_document, _record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stopping_sites_mod, "append_provenance", _boom)
+
+    sites_before = set(doc.sites)
+    structs_before = set(doc.structures)
+    stopping_before = set(doc.stopping_sites)
+    prov_before = len(doc.provenance)
+
+    # 1. create_transition_state_site rolls back on OSError.
+    with pytest.raises(OSError, match="disk full"):
+        create_transition_state_site(doc, (0.5, 0.25, 0.25), label="should_rollback")
+    assert set(doc.sites) == sites_before
+    assert set(doc.stopping_sites) == stopping_before
+    assert len(doc.provenance) == prov_before
+
+    # 2. promote_neb_peak_to_transition_state rolls back structure + site + stopping_site.
+    with pytest.raises(OSError, match="disk full"):
+        promote_neb_peak_to_transition_state(doc, neb_result.id, label="should_rollback_neb")
+    assert set(doc.structures) == structs_before
+    assert set(doc.sites) == sites_before
+    assert set(doc.stopping_sites) == stopping_before
+    assert len(doc.provenance) == prov_before
+
+    # 3. nudge_transition_state_off_ridge (child & in-place) rolls back on OSError.
+    orig_pos = list(doc.stopping_sites[ts_existing.id].fractional_position)
+    with pytest.raises(OSError, match="disk full"):
+        nudge_transition_state_off_ridge(
+            doc,
+            ts_existing.id,
+            mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            hop_tangent_cartesian=[1.0, 0.0, 0.0],
+            in_place=False,
+        )
+    assert set(doc.structures) == structs_before
+    assert set(doc.sites) == sites_before
+
+    with pytest.raises(OSError, match="disk full"):
+        nudge_transition_state_off_ridge(
+            doc,
+            ts_existing.id,
+            mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            hop_tangent_cartesian=[1.0, 0.0, 0.0],
+            in_place=True,
+        )
+    assert set(doc.structures) == structs_before
+    assert doc.stopping_sites[ts_existing.id].fractional_position == orig_pos
+
+    # 4. set_stopping_site_kind rolls back on OSError.
+    with pytest.raises(OSError, match="disk full"):
+        set_stopping_site_kind(doc, eq_record.id, SITE_KIND_TRANSITION_STATE)
+    assert doc.stopping_sites[eq_record.id].origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+    assert len(doc.provenance) == prov_before
+
+
+def test_promote_neb_peak_resolves_muonium_charge_from_bound_neb_definition(project) -> None:
+    from pathlib import Path
+
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import (
+        NUDGED_ELASTIC_BAND_CALC_TYPE,
+        NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+    )
+
+    _service, doc, _host = project
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+
+    # Case 1: NEB result has NO charge_state in Result.data, form state is empty,
+    # link goes ONLY via run.result_id (result.calculation_run_id=None), and the
+    # source snapshot lives ONLY on the NUDGED_ELASTIC_BAND_SET_CALC_TYPE definition!
+    neb_job = Job(
+        label="neb_mu0",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[neb_job.id] = neb_job
+    neb_result = Result(
+        calculation_run_id=None,  # reverse-only link via run.result_id!
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    neb_run = CalculationRun(
+        job_id=neb_job.id,
+        status=JobStatus.COMPLETED,
+        result_id=neb_result.id,
+    )
+    doc.runs[neb_run.id] = neb_run
+    doc.results[neb_result.id] = neb_result
+    neb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"path_mu0": str(neb_job.id)},
+            "configuration": {
+                "sources": [
+                    {
+                        "key": "path_mu0",
+                        "charge_state": MUONIUM_CHARGE_STATE,
+                    }
+                ]
+            },
+        },
+    )
+    doc.calculations[neb_def.id] = neb_def
+    doc.ui_state.clear()
+
+    promoted = promote_neb_peak_to_transition_state(doc, neb_result.id, label="ts_mu0_promoted")
+    assert promoted.charge_state == MUONIUM_CHARGE_STATE
+
+    # Case 2: Source snapshot omits charge_state, but reactant_job_id names a muonium relaxation job.
+    reactant_mu0_job = Job(
+        label="relax_mu0",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(MUONIUM_CHARGE_STATE),
+        status=JobStatus.COMPLETED,
+    )
+    doc.jobs[reactant_mu0_job.id] = reactant_mu0_job
+    neb_def.parameters["configuration"]["sources"][0] = {
+        "key": "path_mu0",
+        "reactant_job_id": str(reactant_mu0_job.id),
+    }
+    promoted_from_job = promote_neb_peak_to_transition_state(
+        doc, neb_result.id, label="ts_mu0_from_job"
+    )
+    assert promoted_from_job.charge_state == MUONIUM_CHARGE_STATE
+
+
+def test_provenance_failure_rolls_back_reconciliation_side_effects(
+    project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from mufinder.domain.models import Result
+    from mufinder.services import stopping_sites as stopping_sites_mod
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        nudge_transition_state_off_ridge,
+        promote_neb_peak_to_transition_state,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    service, doc, host = project
+    low_a, _low_b, _high, ws_dict = two_site_project(doc, host)
+    store_workspaces(doc, ws_dict)
+    ws_id = next(iter(doc.analysis_workspaces))
+    workspace = doc.analysis_workspaces[ws_id]
+    # Put a remembered annotation on a grouped workspace (reconcile_stopping_sites clears it)
+    # and a bogus summary pin pointing at a non-existent workspace (reconcile_stopping_sites drops it)!
+    fake_annotation = [
+        {
+            "site_id": str(uuid4()),
+            "name": "Pending Annotation",
+            "name_is_custom": True,
+            "notes": "Must survive rollback",
+            "representative_job_id": str(relaxation_job_id(doc, low_a)),
+            "member_job_ids": [str(relaxation_job_id(doc, low_a))],
+            "fractional_position": [0.25, 0.25, 0.25],
+        }
+    ]
+    bogus_pin = {
+        POSITIVE_MUON_CHARGE_STATE: {
+            "workspace_id": str(uuid4()),
+            "workspace_name": "Stale Pin",
+        }
+    }
+    ts_existing = create_transition_state_site(doc, (0.5, 0.5, 0.5), label="ts_reconcile_rb")
+    fixture_ts = Path(__file__).resolve().parents[1] / "fixtures" / "neb_path.ts"
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.42, "transition_state_file": str(fixture_ts)},
+    )
+    doc.results[neb_result.id] = neb_result
+    service.save_project(doc)
+
+    # Inject reconciliation-owned state AFTER save (not yet reconciled).
+    workspace.preserved_site_annotations = list(fake_annotation)
+    doc.project.muon_sites_summary = dict(bogus_pin)
+
+    def _boom(_document, _record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(stopping_sites_mod, "append_provenance", _boom)
+
+    with pytest.raises(OSError, match="disk full"):
+        create_transition_state_site(doc, (0.5, 0.25, 0.25), label="rb_create")
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin
+
+    with pytest.raises(OSError, match="disk full"):
+        promote_neb_peak_to_transition_state(doc, neb_result.id, label="rb_promote")
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin
+
+    with pytest.raises(OSError, match="disk full"):
+        nudge_transition_state_off_ridge(
+            doc,
+            ts_existing.id,
+            mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            hop_tangent_cartesian=[1.0, 0.0, 0.0],
+            in_place=True,
+        )
+    assert doc.analysis_workspaces[ws_id].preserved_site_annotations == fake_annotation
+    assert doc.project.muon_sites_summary == bogus_pin
+
+
+def test_promote_and_nudge_supercell_fallback_maps_to_host_fractional_frame(project) -> None:
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.domain.models import Result, Structure
+    from mufinder.services.stopping_sites import (
+        nudge_transition_state_off_ridge,
+        promote_neb_peak_to_transition_state,
+    )
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    _service, doc, _old_host = project
+    # Cubic host with a = 3.6 Å and a 2x1x1 supercell (a_super = 7.2 Å) with a mismatched host
+    # atom count so host_frame_muon_fractional raises MuonDistortionError and hits the fallback.
+    host = Structure(
+        label="Cu_host",
+        lattice_vectors=[[3.6, 0.0, 0.0], [0.0, 3.6, 0.0], [0.0, 0.0, 3.6]],
+        species=["Cu"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    doc.structures[host.id] = host
+    doc.project.host_structure_id = host.id
+
+    sc_lat = ((7.2, 0.0, 0.0), (0.0, 3.6, 0.0), (0.0, 0.0, 3.6))
+
+    def _sc_img(label: str, rc: float, energy: float, x_ang: float) -> TransitionStateImage:
+        # Deliberately include only 1 Cu atom (instead of 2) so host_frame_muon_fractional falls back.
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=sc_lat,
+            species=("Cu", "H:mu"),
+            cartesian_positions=((0.0, 0.0, 0.0), (x_ang, 0.0, 0.0)),
+            forces=((0.0, 0.0, 0.0), (0.0, 0.0, 0.0)),
+        )
+
+    # Muon at x = 1.8 Å -> x_super = 0.25, x_host = 0.50!
+    neb_images = [
+        _sc_img("REA", 0.0, -100.0, 0.9),
+        _sc_img("TST", 0.5, -99.5, 1.8),
+        _sc_img("PRO", 1.0, -100.0, 2.7),
+    ]
+    neb_result = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.5, "image_energies_eV": [-100.0, -99.5, -100.0]},
+    )
+    doc.results[neb_result.id] = neb_result
+
+    promoted = promote_neb_peak_to_transition_state(
+        doc, neb_result, images=neb_images, label="ts_sc_fallback"
+    )
+    assert promoted.fractional_position == pytest.approx([0.5, 0.0, 0.0], abs=1e-5)
+    site = doc.sites[promoted.representative_site_id]
+    assert site.initial_fractional_position == pytest.approx([0.5, 0.0, 0.0], abs=1e-5)
+    assert site.properties["transition_state"]["seed_site_fractional"] == pytest.approx(
+        [0.5, 0.0, 0.0], abs=1e-5
+    )
+
+    # Nudge by +0.36 Å along y -> y_host = 0.10, while x stays at x_host = 0.50 (NOT x_super = 0.25)!
+    nudged = nudge_transition_state_off_ridge(
+        doc,
+        promoted.id,
+        mode_vectors_cartesian=[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        hop_tangent_cartesian=[1.0, 0.0, 0.0],
+        step_ang=0.36,
+        direction_sign=1,
+        preferred_direction_cartesian=[0.0, 1.0, 0.0],
+        in_place=False,
+        label="ts_sc_nudged",
+    )
+    assert nudged.fractional_position == pytest.approx([0.5, 0.1, 0.0], abs=1e-5)
+    assert np.allclose(
+        doc.sites[nudged.representative_site_id].initial_fractional_position,
+        [0.5, 0.1, 0.0],
+        atol=1e-5,
+    )
+
+
+def test_dual_charge_ts_stage_does_not_cross_contaminate(project) -> None:
+    from mufinder.domain.models import (
+        SITE_KIND_TRANSITION_STATE,
+        CalculationDefinition,
+        set_site_kind_for_charge,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+    from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    _service, doc, host = project
+    ts_pos = create_transition_state_site(
+        doc, (0.5, 0.25, 0.25), charge_state=POSITIVE_MUON_CHARGE_STATE, label="dual_stage"
+    )
+    site = doc.sites[ts_pos.representative_site_id]
+    set_site_kind_for_charge(site, MUONIUM_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    reconcile_stopping_sites(doc)
+
+    # 1. Staging positive_muon via site.status="staged" + an unsubmitted relaxation row (job=None)
+    #    must mark positive_muon "staged" while keeping muonium "unrelaxed"!
+    site.status = "staged"
+    relax_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        input_structure_ids=[host.id],
+        parameters={
+            "configuration": {
+                "rows": [
+                    {
+                        "label": "dual_stage_pos",
+                        "charge_state": POSITIVE_MUON_CHARGE_STATE,
+                        "site_id": str(site.id),
+                    }
+                ]
+            }
+        },
+    )
+    doc.calculations[relax_def.id] = relax_def
+    reconcile_stopping_sites(doc)
+
+    records_by_charge = {
+        rec.charge_state: rec
+        for rec in doc.stopping_sites.values()
+        if rec.representative_site_id == site.id
+    }
+    assert records_by_charge[POSITIVE_MUON_CHARGE_STATE].grouping["ts_stage"] == "staged"
+    assert records_by_charge[MUONIUM_CHARGE_STATE].grouping["ts_stage"] == "unrelaxed"
+
+    # 2. Once positive_muon relaxes (site.status="relaxed") and muonium gains an unsubmitted
+    #    relaxation row (job=None), positive_muon is "relaxed" and muonium is "staged"!
+    _complete_relaxation_for_site(
+        doc, host, site, charge_state=POSITIVE_MUON_CHARGE_STATE, energy=-99.5
+    )
+    relax_def.parameters["configuration"]["rows"].append(
+        {
+            "label": "dual_stage_mu0",
+            "charge_state": MUONIUM_CHARGE_STATE,
+            "site_id": str(site.id),
+        }
+    )
+    reconcile_stopping_sites(doc)
+    records_by_charge = {
+        rec.charge_state: rec
+        for rec in doc.stopping_sites.values()
+        if rec.representative_site_id == site.id
+    }
+    assert records_by_charge[POSITIVE_MUON_CHARGE_STATE].grouping["ts_stage"] == "relaxed"
+    assert records_by_charge[MUONIUM_CHARGE_STATE].grouping["ts_stage"] == "staged"

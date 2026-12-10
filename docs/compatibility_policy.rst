@@ -17,6 +17,57 @@ Compatibility ledger
      - Location
      - Purpose
      - Expiry policy
+   * - ``site_kinds_by_charge`` and ``transition_state`` on
+       ``MuonSite.properties``, ``StoppingSite.origin_kind == "transition_state"``,
+       and ``ui_state["muon_sites_dialog"]["kind"]``
+     - ``entities/sites/<id>.json``; ``entities/stopping_sites/<id>.json``;
+       project ``ui_state``; ``mufinder.domain.models``;
+       ``mufinder.services.stopping_sites``; ``mufinder.services.source_candidates``
+     - Additive schema-11 metadata storing per-charge site classification
+       (``"stopping_site"`` or ``"transition_state"``) and transition-state
+       provenance (``origin``, ``seed_structure_id``, ``seed_site_fractional``,
+       ``supercell_matrix``, and optional per-charge ``by_charge`` overrides)
+       on ``MuonSite.properties``. Unrelaxed transition states pre-stamp
+       ``source_key_charge_state`` so their canonical source key stays stable
+       before and after relaxation. Nudging a relaxed transition state off a
+       ridge in place unbinds its muon-relaxation row's ``site_id`` for that
+       charge state and records ``superseded_site_id`` so historical jobs remain
+       intact and excluded from equilibrium clustering.
+       ``reconcile_stopping_sites`` reconciles transition-state records under
+       ``origin_kind="transition_state"`` with ``pinned=False``.
+       ``ui_state["muon_sites_dialog"]["kind"]`` persists non-default Site
+       catalogue kind filters (``"stopping_sites"`` or ``"transition_states"``)
+       and defaults to ``"all"`` when omitted. Projects saved without these keys
+       decode every site as a stopping site and every filter as ``"all"``.
+     - Current schema-11 optional fields, not deprecated.
+   * - ``phonon_source_fingerprints_by_label`` and additive quantum-phonon
+       result keys (``phonon_scope``, ``source_relaxation_run_id``,
+       ``source_geometry_fingerprint``, ``source_unrelaxed_transition_state``,
+       ``unconstrained_muon_force_eV_per_A``)
+     - Quantum Corrections ``CalculationDefinition.parameters``;
+       ``castep_quantum_phonon`` ``Result.data``;
+       ``mufinder.services.source_candidates``;
+       ``mufinder.services.quantum_results``; ``mufinder.services.zpe_ranking``
+     - Additive schema-11 keys binding quantum-phonon ZPEs and Hessian saddle
+       verdicts strictly to the geometry revision and phonon scope
+       (``"full_cell"`` or ``"muon_only"``) they ran on. ``phonon_scope``
+       defaults to ``"full_cell"`` when absent; ``w1_from_result_data`` returns
+       ``None`` for ``"muon_only"`` payloads; ``phonon_zpe_source_state``
+       rejects unrelaxed pre-screen results and mismatched geometry fingerprints
+       once a transition state is relaxed or nudged.
+     - Current schema-11 optional fields, not deprecated.
+   * - Per-path Energy Barriers saddle-link and reclassification keys
+       (``saddle_site_id``, ``saddle_source_key``, ``saddle_stale_reason``,
+       ``stale_reason``)
+     - ``ui_state["energy_barriers_form"]`` (``generated_sources`` and
+       ``row_settings``); Energy Barriers ``CalculationDefinition``
+       ``configuration``; ``mufinder.services.stopping_sites``
+     - Additive schema-11 fields recording a diffusion path's linked
+       transition-state site and flagging unsubmitted rows when an endpoint or
+       linked saddle is reclassified between stopping-site and transition-state
+       pools, while leaving completed NEB results untouched. Omitting these keys
+       reads as no linked saddle and no stale flag.
+     - Current schema-11 optional fields, not deprecated.
    * - ``PolarisationWidget`` (``mufinder.app.polarisation_widget``),
        standalone ``"polarisation"`` navigator stage, and
        ``ui_state["polarisation_form"]``
