@@ -12,6 +12,7 @@ from mufinder.domain.enums import WorkflowStage
 
 from ._common import (
     refuse_controlled_cell_overrides,
+    refuse_effective_fix_all_ions,
     refuse_position_block_overrides,
     require_jobs,
 )
@@ -120,16 +121,15 @@ def _validate_relaxation_config(
             owner=owner,
         )
     if config.ionic_constraints is not None:
-        refuse_position_block_overrides(
-            (
-                global_defaults.cell if global_defaults is not None else None,
-                workflow_defaults.cell if workflow_defaults is not None else None,
-                structure_defaults.cell if structure_defaults is not None else None,
-                config.cell_overrides,
-                user_overrides.cell if user_overrides is not None else None,
-            ),
-            owner=owner,
+        cell_layers = (
+            global_defaults.cell if global_defaults is not None else None,
+            workflow_defaults.cell if workflow_defaults is not None else None,
+            structure_defaults.cell if structure_defaults is not None else None,
+            config.cell_overrides,
+            user_overrides.cell if user_overrides is not None else None,
         )
+        refuse_position_block_overrides(cell_layers, owner=owner)
+        refuse_effective_fix_all_ions(cell_layers, owner=owner)
     return suffix, workflow_name
 
 

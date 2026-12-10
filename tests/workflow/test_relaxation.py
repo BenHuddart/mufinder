@@ -438,3 +438,87 @@ def test_expand_relaxation_jobs_validates_new_config_fields_and_allows_uncontrol
             ),
             name_prefix="pristine",
         )
+
+
+@pytest.mark.parametrize(
+    "layer_name",
+    [
+        "global_defaults",
+        "workflow_defaults",
+        "structure_defaults",
+        "cell_overrides",
+        "user_overrides",
+    ],
+)
+@pytest.mark.parametrize("raw_value", [True, None, "TRUE"], ids=["bool-true", "bare-flag", "str"])
+def test_expand_relaxation_jobs_rejects_effective_fix_all_ions_across_all_template_layers(
+    interleaved_muon_structure_spec,
+    layer_name: str,
+    raw_value: object,
+) -> None:
+    spec = interleaved_muon_structure_spec
+    constraints = constrained_muon_relaxation_constraints_block(
+        spec, "H:mu", [(1.0, 0.0, 0.0)], anchor_host_centroid=True
+    )
+    fix_all_cell = CellTemplate(extra_scalars=(KeywordAssignment("FIX_ALL_IONS", raw_value),))
+    kwargs: dict[str, object] = {}
+    cell_overrides = None
+    if layer_name == "cell_overrides":
+        cell_overrides = fix_all_cell
+    else:
+        kwargs[layer_name] = InputTemplate(cell=fix_all_cell)
+
+    with pytest.raises(ValueError, match="FIX_ALL_IONS : TRUE cannot be used"):
+        expand_relaxation_jobs(
+            jobs=(
+                RelaxationJobConfig(
+                    label="row1",
+                    structure=spec,
+                    ionic_constraints=constraints,
+                    cell_overrides=cell_overrides,
+                ),
+            ),
+            name_prefix="relax",
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+def test_expand_relaxation_jobs_allows_fix_all_ions_false_overriding_lower_true(
+    interleaved_muon_structure_spec,
+) -> None:
+    spec = interleaved_muon_structure_spec
+    constraints = constrained_muon_relaxation_constraints_block(
+        spec, "H:mu", [(1.0, 0.0, 0.0)], anchor_host_centroid=True
+    )
+
+    (job,) = expand_relaxation_jobs(
+        jobs=(
+            RelaxationJobConfig(
+                label="row1",
+                structure=spec,
+                ionic_constraints=constraints,
+                cell_overrides=CellTemplate(
+                    extra_scalars=(KeywordAssignment("fix_all_ions", False),)
+                ),
+            ),
+        ),
+        name_prefix="relax",
+        global_defaults=InputTemplate(
+            cell=CellTemplate(extra_scalars=(KeywordAssignment("fix_all_ions", True),))
+        ),
+    )
+    scalars = {item.name.lower(): item.value for item in job.cell_file.scalars}
+    assert scalars["fix_all_ions"] is False
+
+    # Without ionic_constraints, FIX_ALL_IONS : TRUE is not blocked by this guard.
+    (unconstrained_job,) = expand_relaxation_jobs(
+        jobs=(RelaxationJobConfig(label="row1", structure=spec),),
+        name_prefix="relax",
+        global_defaults=InputTemplate(
+            cell=CellTemplate(extra_scalars=(KeywordAssignment("fix_all_ions", True),))
+        ),
+    )
+    unconstrained_scalars = {
+        item.name.lower(): item.value for item in unconstrained_job.cell_file.scalars
+    }
+    assert unconstrained_scalars["fix_all_ions"] is True

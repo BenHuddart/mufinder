@@ -1203,3 +1203,202 @@ def test_plain_force_row_supports_colon_species_and_consd_and_multiple_muons_ret
     assert len(parsed_two.forces) == 2
     assert parsed_two.unconstrained_muon_force_vector_eV_per_A is None
     assert parsed_two.unconstrained_muon_force_eV_per_A is None
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "**************** DM correction to forces ****************",
+        "**************** Ewald Forces ****************",
+        "**************** Local Forces ****************",
+        "**************** Non-local Forces ****************",
+        "**************** Dispersion Forces ****************",
+        "**************** Symmetrised Ewald Forces ****************",
+        "**************** Unconstrained Dispersion Forces ****************",
+        "**************** Forces (Ewald) ****************",
+    ],
+)
+def test_partial_and_component_force_tables_do_not_qualify_as_unconstrained_muon_force(
+    tmp_path: Path, header: str
+) -> None:
+    only_component = _write(
+        tmp_path,
+        "component_only.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                header,
+                " *                Cartesian components (eV/A)                    *",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "******************************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(only_component)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+    # A component table in the same step before, between, or after total tables must
+    # neither masquerade as a total force nor discard the step's total force table.
+    same_step = _write(
+        tmp_path,
+        "component_with_total.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                header,
+                " * H:mu            1      9.00000      0.00000      0.00000 *",
+                "******************** Unsymmetrised Forces ********************",
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                header,
+                " * H:mu            1      8.00000      0.00000      0.00000 *",
+                "**************** Constrained Symmetrised Forces ****************",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_same = parse_castep_output(same_step)
+    assert parsed_same.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.3, 0.4, 0.0))
+    assert parsed_same.unconstrained_muon_force_eV_per_A == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "******************** Forces ********************",
+        "******************** Symmetrised Forces ********************",
+        "******************** Unsymmetrised Forces ********************",
+        "******************** Total Forces ********************",
+        "**************** Unconstrained Forces ****************",
+        "**************** Unconstrained Symmetrised Forces ****************",
+        "******************** Forces (eV/A) ********************",
+    ],
+)
+def test_total_force_headers_qualify_for_unconstrained_muon_force(
+    tmp_path: Path, header: str
+) -> None:
+    output = _write(
+        tmp_path,
+        "total_forces.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                header,
+                " * H:mu            1      0.30000      0.40000      0.00000 *",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(output)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.3, 0.4, 0.0))
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize(
+    "section_boundary",
+    [
+        " +                           Vibrational Frequencies                          +",
+        " ****************** Dynamical Matrix ******************",
+        " ****************** Phonon Frequencies ******************",
+        " ****************** Force Constants ******************",
+    ],
+)
+def test_phonon_perturbation_forces_do_not_pair_with_final_constrained_summary(
+    tmp_path: Path, section_boundary: str
+) -> None:
+    # Case 1: Perturbation header precedes displaced forces, then summary header, then constrained only.
+    after_pert = _write(
+        tmp_path,
+        "phonon_pert_after.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                " Perturbation    1 (of    3): H:mu  1 X at q=( 0.000, 0.000, 0.000):    12.34s",
+                "******************** Forces ********************",
+                " * H:mu            1      0.90000      0.00000      0.00000 *",
+                section_boundary,
+                "**************** Constrained Symmetrised Forces ****************",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "Total time = 50.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(after_pert)
+    assert parsed.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed.unconstrained_muon_force_eV_per_A is None
+
+    # Case 2: Displaced forces precede the Perturbation timing line, followed by constrained summary.
+    before_pert = _write(
+        tmp_path,
+        "phonon_pert_before.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                "******************** Forces ********************",
+                " * H:mu            1      0.90000      0.00000      0.00000 *",
+                " Perturbation    1 (of    3): H:mu  1 X at q=( 0.000, 0.000, 0.000):    12.34s",
+                section_boundary,
+                "**************** Constrained Symmetrised Forces ****************",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                "Total time = 50.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_before = parse_castep_output(before_pert)
+    assert parsed_before.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_before.unconstrained_muon_force_eV_per_A is None
+
+
+def test_phonon_run_extracts_final_undisplaced_forces_and_ignores_perturbation_and_output_filenames(
+    tmp_path: Path,
+) -> None:
+    # A run stopped inside a perturbation must not expose displaced perturbation forces.
+    mid_pert = _write(
+        tmp_path,
+        "mid_perturbation.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                " Perturbation    1 (of    3): H:mu  1 X at q=( 0.000, 0.000, 0.000):    12.34s",
+                "******************** Forces ********************",
+                " * H:mu            1      0.90000      0.00000      0.00000 *",
+                "",
+            ]
+        ),
+    )
+    parsed_mid = parse_castep_output(mid_pert)
+    assert parsed_mid.unconstrained_muon_force_vector_eV_per_A is None
+    assert parsed_mid.unconstrained_muon_force_eV_per_A is None
+
+    # After Vibrational Frequencies, the undisplaced final Forces table IS extracted, and
+    # trailing filenames containing 'phonon' do not act as a step boundary.
+    completed = _write(
+        tmp_path,
+        "phonon_complete.castep",
+        "\n".join(
+            [
+                "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                " Perturbation    1 (of    3): H:mu  1 X at q=( 0.000, 0.000, 0.000):    12.34s",
+                "******************** Forces ********************",
+                " * H:mu            1      0.90000      0.00000      0.00000 *",
+                " +                           Vibrational Frequencies                          +",
+                "******************** Forces ********************",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.03000      0.04000      0.00000 *",
+                "Writing phonon data to si_muon_phonon.phonon",
+                "Writing model to si_muon_phonon.check",
+                "Total time = 60.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed_done = parse_castep_output(completed)
+    assert parsed_done.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
+    assert parsed_done.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)

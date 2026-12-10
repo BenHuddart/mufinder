@@ -22,6 +22,7 @@ from ._common import (
     frozen_host_phonon_constraints_block,
     refuse_controlled_cell_overrides,
     refuse_controlled_param_overrides,
+    refuse_effective_fix_all_ions,
     refuse_position_block_overrides,
     require_jobs,
 )
@@ -213,16 +214,15 @@ def expand_quantum_phonon_jobs(
                 ("ionic_constraints", "fix_com"),
                 owner=owner,
             )
-            refuse_position_block_overrides(
-                (
-                    clean_global_defaults.cell if clean_global_defaults is not None else None,
-                    clean_workflow_defaults.cell if clean_workflow_defaults is not None else None,
-                    clean_structure_defaults.cell if clean_structure_defaults is not None else None,
-                    config.cell_overrides,
-                    clean_user_overrides.cell if clean_user_overrides is not None else None,
-                ),
-                owner=owner,
+            cell_layers = (
+                clean_global_defaults.cell if clean_global_defaults is not None else None,
+                clean_workflow_defaults.cell if clean_workflow_defaults is not None else None,
+                clean_structure_defaults.cell if clean_structure_defaults is not None else None,
+                config.cell_overrides,
+                clean_user_overrides.cell if clean_user_overrides is not None else None,
             )
+            refuse_position_block_overrides(cell_layers, owner=owner)
+            refuse_effective_fix_all_ions(cell_layers, owner=owner)
             refuse_controlled_param_overrides(
                 config.param_overrides, ("phonon_sum_rule_method",), owner=owner
             )

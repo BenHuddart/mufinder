@@ -7,6 +7,8 @@ from math import isclose, isfinite
 import re
 from typing import Iterable
 
+from ase.data import chemical_symbols
+
 from .schema import (
     keyword_catalog_status,
     BlockColumnSpec,
@@ -58,6 +60,7 @@ _PHONON_SUM_RULE_METHOD_VALUES: tuple[str, ...] = (
     "REAL-RECIP",
 )
 _SPECIES_LABEL_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.+-]+)?$")
+_ATOMIC_NUMBER_RE = re.compile(r"^[0-9]+$")
 
 
 def validate_cell_file(cell_file: CellFile) -> None:
@@ -115,7 +118,9 @@ def validate_cell_file(cell_file: CellFile) -> None:
         else cell_file.positions_abs
     )
     species_counts = (
-        Counter(position.species for position in active_positions.positions)
+        Counter(
+            _normalize_position_species(position.species) for position in active_positions.positions
+        )
         if active_positions is not None
         else Counter()
     )
@@ -409,7 +414,9 @@ def _validate_block_section(file: FileKind, block: BlockSection) -> None:
                 raise CastepValidationError(
                     f"{spec.name.upper()} rows must contain {len(schema.columns)} values."
                 )
-            for value, column in zip(row, schema.columns):
+            for column_index, (value, column) in enumerate(zip(row, schema.columns)):
+                if spec.name == "ionic_constraints" and column_index == 1:
+                    continue
                 _validate_block_cell(value, column, spec.name.upper())
         if spec.name == "ionic_constraints":
             _validate_ionic_constraints_row(row)
@@ -469,18 +476,59 @@ def _validate_hubbard_u_row(row: tuple[ScalarPrimitive, ...]) -> None:
         raise CastepValidationError("HUBBARD_U rows must define at least one orbital U value.")
 
 
+def _normalize_atomic_number_species(raw: str | int) -> str | None:
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        atomic_number = raw
+    elif isinstance(raw, str) and _ATOMIC_NUMBER_RE.fullmatch(raw):
+        atomic_number = int(raw)
+    else:
+        return None
+    if 1 <= atomic_number < len(chemical_symbols):
+        return chemical_symbols[atomic_number]
+    return None
+
+
+def _normalize_position_species(species: str) -> str:
+    stripped = species.strip()
+    normalized = _normalize_atomic_number_species(stripped)
+    if normalized is not None:
+        return normalized
+    return stripped
+
+
+def _normalize_ionic_constraints_species(species: object) -> str:
+    if isinstance(species, int) and not isinstance(species, bool):
+        normalized = _normalize_atomic_number_species(species)
+        if normalized is None:
+            raise CastepValidationError(
+                f"IONIC_CONSTRAINTS species label {species!r} is not a valid atomic number "
+                f"(expected 1 to {len(chemical_symbols) - 1})."
+            )
+        return normalized
+    if not isinstance(species, str) or species != species.strip():
+        raise CastepValidationError(f"IONIC_CONSTRAINTS species label {species!r} is not valid.")
+    if _ATOMIC_NUMBER_RE.fullmatch(species):
+        normalized = _normalize_atomic_number_species(species)
+        if normalized is None:
+            raise CastepValidationError(
+                f"IONIC_CONSTRAINTS species label {species!r} is not a valid atomic number "
+                f"(expected 1 to {len(chemical_symbols) - 1})."
+            )
+        return normalized
+    if not _SPECIES_LABEL_RE.fullmatch(species):
+        raise CastepValidationError(f"IONIC_CONSTRAINTS species label {species!r} is not valid.")
+    return species
+
+
 def _validate_ionic_constraints_row(row: tuple[ScalarPrimitive, ...]) -> None:
     if len(row) != 6:
         raise CastepValidationError("IONIC_CONSTRAINTS rows must contain 6 values.")
     constraint_id, species, ion_index, force_x, force_y, force_z = row
     if not isinstance(constraint_id, int) or isinstance(constraint_id, bool) or constraint_id <= 0:
         raise CastepValidationError("IONIC_CONSTRAINTS constraint IDs must be positive integers.")
-    if (
-        not isinstance(species, str)
-        or species != species.strip()
-        or not _SPECIES_LABEL_RE.fullmatch(species)
-    ):
-        raise CastepValidationError(f"IONIC_CONSTRAINTS species label {species!r} is not valid.")
+    _normalize_ionic_constraints_species(species)
     if not isinstance(ion_index, int) or isinstance(ion_index, bool) or ion_index <= 0:
         raise CastepValidationError(
             "IONIC_CONSTRAINTS ion indices must be positive 1-based integers."
@@ -500,12 +548,16 @@ def _validate_ionic_constraints_against_positions(
     block: BlockSection, species_counts: Counter[str]
 ) -> None:
     for row in block.rows:
-        species = str(row[1])
+        raw_species = row[1]
+        species = _normalize_ionic_constraints_species(raw_species)
         ion_index = int(row[2])
         count = species_counts.get(species, 0)
         if count == 0:
+            species_desc = (
+                repr(species) if raw_species == species else f"{raw_species!r} ({species})"
+            )
             raise CastepValidationError(
-                f"IONIC_CONSTRAINTS references species {species!r}, which is not present in the "
+                f"IONIC_CONSTRAINTS references species {species_desc}, which is not present in the "
                 f"cell positions block (present species: {sorted(species_counts)})."
             )
         if ion_index > count:

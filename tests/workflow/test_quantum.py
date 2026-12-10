@@ -851,3 +851,77 @@ def test_expand_quantum_phonon_jobs_muon_only_rejects_position_block_overrides()
                 name_prefix="quantum_phonon",
                 user_overrides=InputTemplate(cell=cell_template),
             )
+
+
+@pytest.mark.parametrize(
+    "layer_name",
+    [
+        "global_defaults",
+        "workflow_defaults",
+        "structure_defaults",
+        "cell_overrides",
+        "user_overrides",
+    ],
+)
+@pytest.mark.parametrize("raw_value", [True, None, "TRUE"], ids=["bool-true", "bare-flag", "str"])
+def test_expand_quantum_phonon_jobs_muon_only_rejects_effective_fix_all_ions_across_all_layers(
+    layer_name: str,
+    raw_value: object,
+) -> None:
+    from mufinder.workflow.types import InputTemplate
+
+    fix_all_cell = CellTemplate(extra_scalars=(KeywordAssignment("FIX_ALL_IONS", raw_value),))
+    kwargs: dict[str, object] = {}
+    cell_overrides = None
+    if layer_name == "cell_overrides":
+        cell_overrides = fix_all_cell
+    else:
+        kwargs[layer_name] = InputTemplate(cell=fix_all_cell)
+
+    with pytest.raises(ValueError, match="FIX_ALL_IONS : TRUE cannot be used"):
+        expand_quantum_phonon_jobs(
+            jobs=(
+                QuantumPhononJobConfig(
+                    source=_source(),
+                    scope="muon_only",
+                    cell_overrides=cell_overrides,
+                ),
+            ),
+            name_prefix="quantum_phonon",
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+
+def test_expand_quantum_phonon_jobs_muon_only_allows_fix_all_ions_false_overriding_lower_true() -> (
+    None
+):
+    from mufinder.workflow.types import InputTemplate
+
+    (job,) = expand_quantum_phonon_jobs(
+        jobs=(
+            QuantumPhononJobConfig(
+                source=_source(),
+                scope="muon_only",
+                cell_overrides=CellTemplate(
+                    extra_scalars=(KeywordAssignment("fix_all_ions", False),)
+                ),
+            ),
+        ),
+        name_prefix="quantum_phonon",
+        global_defaults=InputTemplate(
+            cell=CellTemplate(extra_scalars=(KeywordAssignment("fix_all_ions", True),))
+        ),
+    )
+    scalars = {item.name.lower(): item.value for item in job.cell_file.scalars}
+    assert scalars["fix_all_ions"] is False
+
+    # full_cell scope is unaffected by the muon_only FIX_ALL_IONS guard.
+    (full_job,) = expand_quantum_phonon_jobs(
+        jobs=(QuantumPhononJobConfig(source=_source(), scope="full_cell"),),
+        name_prefix="quantum_phonon",
+        global_defaults=InputTemplate(
+            cell=CellTemplate(extra_scalars=(KeywordAssignment("fix_all_ions", True),))
+        ),
+    )
+    full_scalars = {item.name.lower(): item.value for item in full_job.cell_file.scalars}
+    assert full_scalars["fix_all_ions"] is True

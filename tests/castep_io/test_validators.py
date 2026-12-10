@@ -684,6 +684,110 @@ def test_validate_cell_file_checks_ionic_constraints_against_positions_species_a
         validate_cell_file(abs_cell)
 
 
+def test_ionic_constraints_normalizes_atomic_numbers_and_preserves_colon_species() -> None:
+    from mufinder.castep_io.cell_parser import parse_cell_text
+
+    positions = PositionBlock(
+        positions=(
+            AtomicPosition("1", (0.0, 0.0, 0.0)),
+            AtomicPosition("14", (0.5, 0.5, 0.5)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
+    valid_constraints = BlockSection(
+        "ionic_constraints",
+        (
+            (1, "H", 1, 1, 0, 0),
+            (2, "1", 1, 0, 1, 0),
+            (3, 1, 1, 0, 0, 1),
+            (4, "Si", 1, 1, 1, 1),
+            (5, "14", 1, 1, 0, 0),
+            (6, 14, 1, 0, 1, 0),
+            (7, "H:mu", 1, 0.707106781187, 0.707106781187, 0.0),
+        ),
+    )
+    validate_cell_file(_cell(positions_frac=positions, blocks=(valid_constraints,)))
+
+    # POSITIONS_ABS uses the exact same atomic-number normalization.
+    abs_cell = CellFile(
+        lattice_cart=LatticeCart(vectors=((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0))),
+        positions_abs=PositionBlock(
+            positions=(
+                AtomicPosition("1", (0.0, 0.0, 0.0)),
+                AtomicPosition("H:mu", (1.25, 1.25, 1.25)),
+            ),
+            unit="ang",
+        ),
+        blocks=(BlockSection("ionic_constraints", ((1, "H", 1, 1, 1, 1),)),),
+    )
+    validate_cell_file(abs_cell)
+
+    # Colon-qualified H:mu stays distinct from numeric '1' / 'H' (only 1 H and 1 H:mu).
+    for bad_row in (
+        (1, "H", 2, 1, 0, 0),
+        (1, "1", 2, 1, 0, 0),
+        (1, 1, 2, 1, 0, 0),
+        (1, "H:mu", 2, 1, 0, 0),
+    ):
+        with pytest.raises(CastepValidationError, match="contains only 1"):
+            validate_cell_file(
+                _cell(
+                    positions_frac=positions,
+                    blocks=(BlockSection("ionic_constraints", (bad_row,)),),
+                )
+            )
+
+    # Missing species referenced by atomic number reports the normalized symbol.
+    with pytest.raises(CastepValidationError, match="references species 8 \\(O\\)"):
+        validate_cell_file(
+            _cell(
+                positions_frac=positions,
+                blocks=(BlockSection("ionic_constraints", ((1, 8, 1, 1, 0, 0),)),),
+            )
+        )
+
+    # Mixed '1' and 'H' in POSITIONS_FRAC combine as two H atoms while H:mu stays separate.
+    mixed_positions = PositionBlock(
+        positions=(
+            AtomicPosition("1", (0.0, 0.0, 0.0)),
+            AtomicPosition("H", (0.5, 0.0, 0.0)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
+    validate_cell_file(
+        _cell(
+            positions_frac=mixed_positions,
+            blocks=(BlockSection("ionic_constraints", ((1, 1, 2, 1, 1, 1),)),),
+        )
+    )
+
+    # Parsing CASTEP .cell text where atomic numbers appear in POSITIONS_FRAC and
+    # IONIC_CONSTRAINTS (which cell_parser parses as int tokens) succeeds cleanly.
+    parsed = parse_cell_text(
+        "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "5.0 0.0 0.0",
+                "0.0 5.0 0.0",
+                "0.0 0.0 5.0",
+                "%ENDBLOCK LATTICE_CART",
+                "%BLOCK POSITIONS_FRAC",
+                "14 0.0 0.0 0.0",
+                "1 0.5 0.5 0.5",
+                "H:mu 0.25 0.25 0.25",
+                "%ENDBLOCK POSITIONS_FRAC",
+                "%BLOCK IONIC_CONSTRAINTS",
+                "1 14 1 1 1 1",
+                "2 1 1 1 1 1",
+                "3 H:mu 1 1 0 0",
+                "%ENDBLOCK IONIC_CONSTRAINTS",
+                "",
+            ]
+        )
+    )
+    assert parsed.species == ("14", "1", "H:mu")
+
+
 @pytest.mark.parametrize(
     ("row", "message"),
     [
@@ -696,7 +800,13 @@ def test_validate_cell_file_checks_ionic_constraints_against_positions_species_a
         pytest.param((1, ":mu", 1, 1, 0, 0), "species label", id="leading-colon"),
         pytest.param((1, "H:", 1, 1, 0, 0), "species label", id="trailing-colon"),
         pytest.param((1, "H::mu", 1, 1, 0, 0), "species label", id="double-colon"),
-        pytest.param((1, "123", 1, 1, 0, 0), "species label", id="numeric-species"),
+        pytest.param((1, "0", 1, 1, 0, 0), "not a valid atomic number", id="zero-z-str"),
+        pytest.param((1, 0, 1, 1, 0, 0), "not a valid atomic number", id="zero-z-int"),
+        pytest.param((1, -1, 1, 1, 0, 0), "not a valid atomic number", id="neg-z-int"),
+        pytest.param((1, "123", 1, 1, 0, 0), "species label", id="out-of-range-z-str"),
+        pytest.param((1, 119, 1, 1, 0, 0), "not a valid atomic number", id="out-of-range-z-int"),
+        pytest.param((1, True, 1, 1, 0, 0), "species label", id="bool-species"),
+        pytest.param((1, 1.5, 1, 1, 0, 0), "species label", id="float-species"),
         pytest.param((1, "Si", 0, 1, 0, 0), "ion indices must be positive", id="zero-ion-index"),
         pytest.param((1, "Si", -1, 1, 0, 0), "ion indices must be positive", id="neg-ion-index"),
         pytest.param(

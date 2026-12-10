@@ -239,6 +239,49 @@ def _orthonormalize_constraint_normals(
     return tuple(tuple(0.0 if float(item) == 0.0 else float(item) for item in row) for row in basis)
 
 
+def _is_truthy_castep_bool(value: object) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        token = value.strip().lower()
+        if token in {"", "true", "t", ".true.", "yes", "1"}:
+            return True
+        if token in {"false", "f", ".false.", "no", "0"}:
+            return False
+        return True
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return True
+
+
+def refuse_effective_fix_all_ions(
+    templates: Sequence[CellTemplate | None],
+    *,
+    owner: str,
+) -> None:
+    """Raise ``ValueError`` when the effective ``FIX_ALL_IONS`` value across ``templates`` is true."""
+
+    effective: object | None = None
+    has_value = False
+    for template in templates:
+        if template is None:
+            continue
+        for cleared in getattr(template, "cleared_keywords", ()):
+            if canonical_keyword_name("cell", str(cleared)) == "fix_all_ions":
+                effective = None
+                has_value = False
+        for assignment in template.extra_scalars:
+            if canonical_keyword_name("cell", assignment.name) == "fix_all_ions":
+                effective = assignment.value
+                has_value = True
+    if has_value and _is_truthy_castep_bool(effective):
+        raise ValueError(
+            f"FIX_ALL_IONS : TRUE cannot be used when {owner} controls IONIC_CONSTRAINTS."
+        )
+
+
 def refuse_position_block_overrides(
     templates: Sequence[CellTemplate | None],
     *,

@@ -100,7 +100,8 @@ The ``.cell`` entries in the starter catalog are:
 - Species and k-point blocks: ``SPECIES_POT``, ``SPECIES_MASS``,
   ``SPECIES_GAMMA``, ``KPOINTS_LIST``, ``HUBBARD_U``.
 - Constraint blocks: ``CELL_CONSTRAINTS``, ``IONIC_CONSTRAINTS`` (each row gives
-  a positive integer constraint ID, a species label, a positive 1-based ion index
+  a positive integer constraint ID, a species label—element symbol,
+  colon-qualified label, or atomic number—a positive 1-based ion index
   within that species, and three finite Cartesian components; rows sharing an ID
   define one multi-atom linear constraint).
 - Scalars and flags: ``KPOINT_MP_GRID``, ``KPOINT_MP_SPACING``,

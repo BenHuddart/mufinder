@@ -81,8 +81,42 @@ _WALL_HMS_RE = re.compile(
 _SPECIES_TOKEN_RE = r"[A-Za-z][A-Za-z0-9_]*(?::[A-Za-z0-9_.+-]+)?"
 _FORCE_COMPONENT_RE = rf"({_FLOAT_RE})(?:\s*(\(cons'd\)))?"
 _FORCE_BLOCK_HEADER_RE = re.compile(r"\**.*\bForces\b\s*\**", re.IGNORECASE)
-_CONSTRAINED_FORCE_HEADER_RE = re.compile(r"\bconstrained\b", re.IGNORECASE)
-_UNCONSTRAINED_FORCE_HEADER_RE = re.compile(r"\bunconstrained\b", re.IGNORECASE)
+_UNCONSTRAINED_TOTAL_FORCE_MODIFIERS = frozenset(
+    {
+        "unconstrained",
+        "total",
+        "symmetrised",
+        "symmetrized",
+        "unsymmetrised",
+        "unsymmetrized",
+    }
+)
+_CONSTRAINED_TOTAL_FORCE_MODIFIERS = frozenset(
+    {
+        "constrained",
+        "total",
+        "symmetrised",
+        "symmetrized",
+        "unsymmetrised",
+        "unsymmetrized",
+    }
+)
+_TRAILING_HEADER_UNIT_RE = re.compile(r"\s*\(([^)]+)\)\s*$")
+_PERTURBATION_BOUNDARY_RE = re.compile(
+    r"^\s*(?:[*+=|-]+\s*)?"
+    r"(?:(?:Starting|Running|Calculating|Finite[- ]displacement|Phonon)\s+)?Perturbation\b",
+    re.IGNORECASE,
+)
+_PHONON_SUMMARY_BOUNDARY_RE = re.compile(
+    r"^\s*(?:[*+=|-]+\s*)?(?:"
+    r"Vibrational\s+Frequencies\b"
+    r"|(?:(?:Calculating|Computing|Building|Constructing|Diagonalising|Diagonalizing)\s+)?Dynamical\s+Matrix\b"
+    r"|Force\s+Constants(?:\s+Matrix)?\b"
+    r"|(?:(?:Starting|Running|Calculating|Computing|Finite[- ]displacement)\s+)?Phonon"
+    r"(?:\s+(?:Calculation|Parameters|Frequencies|Dispersion|Eigenvectors|Supercell|DOS|Summary)\b|s\b)"
+    r")",
+    re.IGNORECASE,
+)
 _FORCE_LINE_RE = re.compile(
     rf"^\s*(?:(\d+)\s+)?({_SPECIES_TOKEN_RE})\s+"
     rf"{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s+{_FORCE_COMPONENT_RE}\s*$",
@@ -171,12 +205,47 @@ def _is_stress_header(line: str) -> bool:
     return "stress" in line.casefold() and _STRESS_BLOCK_HEADER_RE.search(line) is not None
 
 
-def _force_table_kind(header: str) -> Literal["unconstrained", "constrained"]:
-    if _UNCONSTRAINED_FORCE_HEADER_RE.search(header):
+def _force_table_kind(header: str) -> Literal["unconstrained", "constrained", "other"]:
+    title = header.strip().strip("*").strip()
+    unit_match = _TRAILING_HEADER_UNIT_RE.search(title)
+    if unit_match is not None and _force_unit_to_ev_per_a(unit_match.group(1)) is not None:
+        title = title[: unit_match.start()].strip()
+    words = title.casefold().split()
+    if not words or words[-1] != "forces":
+        return "other"
+    modifiers = words[:-1]
+    if "constrained" in modifiers:
+        if all(word in _CONSTRAINED_TOTAL_FORCE_MODIFIERS for word in modifiers):
+            return "constrained"
+        return "other"
+    if all(word in _UNCONSTRAINED_TOTAL_FORCE_MODIFIERS for word in modifiers):
         return "unconstrained"
-    if _CONSTRAINED_FORCE_HEADER_RE.search(header):
-        return "constrained"
-    return "unconstrained"
+    return "other"
+
+
+def _is_perturbation_boundary(line: str) -> bool:
+    return "perturbation" in line.casefold() and _PERTURBATION_BOUNDARY_RE.search(line) is not None
+
+
+def _is_phonon_summary_boundary(line: str) -> bool:
+    folded = line.casefold()
+    if (
+        "vibrational" in folded
+        or "dynamical" in folded
+        or "phonon" in folded
+        or "force constants" in folded
+    ):
+        return _PHONON_SUMMARY_BOUNDARY_RE.search(line) is not None
+    return False
+
+
+def _is_geometry_or_run_boundary(line: str) -> bool:
+    folded = line.casefold()
+    if "run started:" in folded and _RUN_STARTED_RE.search(line) is not None:
+        return True
+    if "iteration" in folded and _GEOM_STEP_START_RE.search(line) is not None:
+        return True
+    return False
 
 
 def _is_step_boundary(line: str) -> bool:
@@ -190,6 +259,8 @@ def _is_step_boundary(line: str) -> bool:
     if "<-- scf" in folded and _SCF_TABLE_INITIAL_RE.search(line) is not None:
         return True
     if "energy" in folded and any(pattern.search(line) is not None for pattern in _ENERGY_PATTERNS):
+        return True
+    if _is_perturbation_boundary(line) or _is_phonon_summary_boundary(line):
         return True
     return False
 
@@ -230,7 +301,7 @@ class _ParsedForceRow:
 class _ParsedForceBlock:
     """One parsed CASTEP forces table with its header classification and step index."""
 
-    table_kind: Literal["unconstrained", "constrained"]
+    table_kind: Literal["unconstrained", "constrained", "other"]
     rows: tuple[_ParsedForceRow, ...]
     step_index: int
     start_line: int
@@ -480,6 +551,8 @@ def _parse_force_blocks(
     blocks: list[_ParsedForceBlock] = []
     step_index = 0
     saw_block_in_step = False
+    saw_total_kind_in_step: Literal["unconstrained", "constrained"] | None = None
+    in_phonon_perturbation = False
     index = 0
     total = len(lines)
     while index < total:
@@ -487,15 +560,35 @@ def _parse_force_blocks(
         if index == final_run_start and final_run_start > 0:
             step_index = 0
             saw_block_in_step = False
+            saw_total_kind_in_step = None
+            in_phonon_perturbation = False
         line = lines[index]
-        if _is_final_config_marker(line) or _is_step_boundary(line):
+        if _is_perturbation_boundary(line):
+            in_phonon_perturbation = True
             if saw_block_in_step:
                 step_index += 1
                 saw_block_in_step = False
+                saw_total_kind_in_step = None
+            index += 1
+            continue
+        if _is_final_config_marker(line) or _is_step_boundary(line):
+            if (
+                _is_final_config_marker(line)
+                or _is_phonon_summary_boundary(line)
+                or _is_geometry_or_run_boundary(line)
+            ):
+                in_phonon_perturbation = False
+            if saw_block_in_step:
+                step_index += 1
+                saw_block_in_step = False
+                saw_total_kind_in_step = None
             index += 1
             continue
         if _is_force_header(line):
-            table_kind = _force_table_kind(line)
+            raw_table_kind = _force_table_kind(line)
+            table_kind: Literal["unconstrained", "constrained", "other"] = (
+                "other" if in_phonon_perturbation else raw_table_kind
+            )
             header_unit_match = _HEADER_UNIT_RE.search(line)
             default_unit_scale = (
                 _force_unit_to_ev_per_a(header_unit_match.group(1))
@@ -509,10 +602,12 @@ def _parse_force_blocks(
                 default_unit_scale=default_unit_scale,
             )
             if rows:
-                if saw_block_in_step and not (
-                    blocks[-1].table_kind == "unconstrained" and table_kind == "constrained"
-                ):
-                    step_index += 1
+                if table_kind != "other":
+                    if saw_total_kind_in_step is not None and not (
+                        saw_total_kind_in_step == "unconstrained" and table_kind == "constrained"
+                    ):
+                        step_index += 1
+                    saw_total_kind_in_step = table_kind
                 blocks.append(
                     _ParsedForceBlock(
                         table_kind=table_kind,
