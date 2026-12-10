@@ -811,7 +811,7 @@ def test_starter_catalog_registers_ionic_constraints_and_phonon_sum_rule_method(
     assert ionic.user_visible is True
     assert ionic.block_schema is not None
     assert len(ionic.block_schema.columns) == 6
-    assert "ionic_constraints" in SOURCE_KEYWORDS["cell"]
+    assert "ionic_constraints" in schema_module.SOURCE_KEYWORDS["cell"]
 
     sum_rule = get_keyword_spec("param", "phonon_sum_rule_method")
     assert sum_rule is not None
@@ -821,7 +821,7 @@ def test_starter_catalog_registers_ionic_constraints_and_phonon_sum_rule_method(
     assert sum_rule.allowed_tasks == ("PHONON", "PHONON+EFIELD", "THERMODYNAMICS")
     assert sum_rule.category == "phonon"
     assert sum_rule.user_visible is False
-    assert "phonon_sum_rule_method" in SOURCE_KEYWORDS["param"]
+    assert "phonon_sum_rule_method" in schema_module.SOURCE_KEYWORDS["param"]
 
 
 def test_full_catalog_hides_phonon_sum_rule_method_when_present(
@@ -850,15 +850,32 @@ def test_full_catalog_validates_phonon_sum_rule_method_even_without_docstring_en
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from mufinder.castep_io.param_parser import parse_param_text
     from mufinder.castep_io.validators import CastepValidationError, validate_keyword_value
 
     refresh_from_catalog(
         tmp_path,
         monkeypatch,
         cell={},
-        param={"phonon_sum_rule_method": catalog_entry("String", "Method without enum list.")},
+        param={
+            "phonon_sum_rule_method": catalog_entry(
+                "String", "Method without enum list.\nDefault value: real-recip"
+            )
+        },
     )
-    assert _param("phonon_sum_rule_method").user_visible is False
+    spec = _param("phonon_sum_rule_method")
+    assert spec.user_visible is False
+    assert spec.value_type == "enum"
+    assert spec.allowed_values == ("NONE", "REALSPACE", "RECIPROCAL", "REAL-RECIP")
+    assert spec.default_value == "REAL-RECIP"
+
+    parsed = parse_param_text("PHONON_SUM_RULE_METHOD : real-recip\n")
+    assert parsed.unmapped == ()
+    assert parsed.param_file.keywords == (
+        KeywordAssignment("phonon_sum_rule_method", "REAL-RECIP"),
+    )
+    assert "PHONON_SUM_RULE_METHOD : REAL-RECIP" in write_param(parsed.param_file)
+
     validate_keyword_value("param", "phonon_sum_rule_method", "NONE")
     with pytest.raises(CastepValidationError, match="PHONON_SUM_RULE_METHOD"):
         validate_keyword_value("param", "phonon_sum_rule_method", "BOGUS")

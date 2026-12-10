@@ -6,9 +6,11 @@ import numpy as np
 import pytest
 
 from mufinder.castep_io import (
+    AtomicPosition,
     BlockSection,
     CastepValidationError,
     KeywordAssignment,
+    PositionBlock,
     parse_cell_text,
     write_cell,
     write_param,
@@ -27,23 +29,6 @@ def _base_structure_spec():
         lattice_vectors=[[5.43, 0.0, 0.0], [0.0, 5.43, 0.0], [0.0, 0.0, 5.43]],
         species=["Si", "Si"],
         fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25]],
-    )
-    return structure_to_spec(structure)
-
-
-def _muon_interleaved_structure_spec():
-    structure = Structure(
-        label="FeOH_mu",
-        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-        species=["Fe", "O", "H", "Fe", "H:mu", "O"],
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.5, 0.0, 0.0],
-            [0.1, 0.1, 0.1],
-            [0.5, 0.5, 0.5],
-            [0.25, 0.25, 0.25],
-            [0.0, 0.5, 0.5],
-        ],
     )
     return structure_to_spec(structure)
 
@@ -106,11 +91,11 @@ def test_expand_relaxation_jobs_rejects_blank_labels() -> None:
     ids=["1-normal", "2-normals", "3-normals-numpy"],
 )
 def test_constrained_muon_relaxation_constraints_block_emits_orthonormal_muon_and_host_centroid(
+    interleaved_muon_structure_spec,
     normals,
 ) -> None:
-    spec = _muon_interleaved_structure_spec()
     block = constrained_muon_relaxation_constraints_block(
-        spec,
+        interleaved_muon_structure_spec,
         "H:mu",
         normals,
         anchor_host_centroid=True,
@@ -138,16 +123,33 @@ def test_constrained_muon_relaxation_constraints_block_emits_orthonormal_muon_an
         ]
 
 
-def test_constrained_muon_relaxation_constraints_block_without_host_centroid() -> None:
-    spec = _muon_interleaved_structure_spec()
+def test_constrained_muon_relaxation_constraints_block_without_host_centroid(
+    interleaved_muon_structure_spec,
+) -> None:
     block = constrained_muon_relaxation_constraints_block(
-        spec,
+        interleaved_muon_structure_spec,
         "H:mu",
         [(0.0, 0.0, 2.0)],
         anchor_host_centroid=False,
     )
 
     assert block.rows == ((1, "H:mu", 1, 0.0, 0.0, 1.0),)
+
+
+def test_constrained_muon_relaxation_preserves_already_orthonormal_directions(
+    interleaved_muon_structure_spec,
+) -> None:
+    n1 = (0.6, 0.8, 0.0)
+    n2 = (-0.8, 0.6, 0.0)
+    block = constrained_muon_relaxation_constraints_block(
+        interleaved_muon_structure_spec,
+        "H:mu",
+        [n1, n2],
+        anchor_host_centroid=False,
+    )
+
+    assert block.rows[0][3:] == pytest.approx(n1, abs=1e-12)
+    assert block.rows[1][3:] == pytest.approx(n2, abs=1e-12)
 
 
 @pytest.mark.parametrize(
@@ -163,14 +165,16 @@ def test_constrained_muon_relaxation_constraints_block_without_host_centroid() -
         ("xyz", "sequence of 3-component vectors"),
         ([(1.0, 0.0, 0.0), (2.0, 0.0, 0.0)], "linearly independent"),
         ([(1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 1.0, 0.0)], "linearly independent"),
+        ([(1.0, 1.0, 1.0), (1.0 + 1e-8, 1.0, 1.0), (1.0, 0.0, 0.0)], "linearly independent"),
     ],
 )
 def test_constrained_muon_relaxation_constraints_block_validates_normals(
-    normals, message: str
+    interleaved_muon_structure_spec, normals, message: str
 ) -> None:
-    spec = _muon_interleaved_structure_spec()
     with pytest.raises(ValueError, match=message):
-        constrained_muon_relaxation_constraints_block(spec, "H:mu", normals)
+        constrained_muon_relaxation_constraints_block(
+            interleaved_muon_structure_spec, "H:mu", normals
+        )
 
 
 def test_constrained_muon_relaxation_constraints_block_validates_structure_species() -> None:
@@ -210,8 +214,10 @@ def test_constrained_muon_relaxation_constraints_block_validates_structure_speci
     assert unanchored.rows == ((1, "H:mu", 1, 1.0, 0.0, 0.0),)
 
 
-def test_expand_relaxation_jobs_supports_constrained_muon_stage_fix_com_and_constraints() -> None:
-    spec = _muon_interleaved_structure_spec()
+def test_expand_relaxation_jobs_supports_constrained_muon_stage_fix_com_and_constraints(
+    interleaved_muon_structure_spec,
+) -> None:
+    spec = interleaved_muon_structure_spec
     constraints = constrained_muon_relaxation_constraints_block(
         spec, "H:mu", [(1.0, 1.0, 0.0)], anchor_host_centroid=True
     )
@@ -286,9 +292,10 @@ def test_expand_relaxation_jobs_supports_constrained_muon_stage_fix_com_and_cons
     ],
 )
 def test_expand_relaxation_jobs_rejects_conflicting_fix_com_and_ionic_constraints_overrides(
+    interleaved_muon_structure_spec,
     override_cell: CellTemplate,
 ) -> None:
-    spec = _muon_interleaved_structure_spec()
+    spec = interleaved_muon_structure_spec
     constraints = constrained_muon_relaxation_constraints_block(
         spec, "H:mu", [(1.0, 0.0, 0.0)], anchor_host_centroid=True
     )
@@ -320,6 +327,65 @@ def test_expand_relaxation_jobs_rejects_conflicting_fix_com_and_ionic_constraint
             name_prefix="relax",
             user_overrides=InputTemplate(cell=override_cell),
         )
+
+
+def test_expand_relaxation_jobs_rejects_position_block_overrides_when_ionic_constraints_active(
+    interleaved_muon_structure_spec,
+) -> None:
+    spec = interleaved_muon_structure_spec
+    constraints = constrained_muon_relaxation_constraints_block(
+        spec, "H:mu", [(1.0, 0.0, 0.0)], anchor_host_centroid=True
+    )
+    replacement_frac = CellTemplate(
+        positions_frac=PositionBlock(positions=(AtomicPosition("Si", (0.0, 0.0, 0.0)),))
+    )
+    replacement_abs = CellTemplate(
+        positions_abs=PositionBlock(positions=(AtomicPosition("Si", (0.0, 0.0, 0.0)),), unit="ang")
+    )
+
+    for cell_template in (replacement_frac, replacement_abs):
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_relaxation_jobs(
+                jobs=(
+                    RelaxationJobConfig(
+                        label="row1",
+                        structure=spec,
+                        ionic_constraints=constraints,
+                        cell_overrides=cell_template,
+                    ),
+                ),
+                name_prefix="relax",
+            )
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_relaxation_jobs(
+                jobs=(
+                    RelaxationJobConfig(
+                        label="row1",
+                        structure=spec,
+                        ionic_constraints=constraints,
+                    ),
+                ),
+                name_prefix="relax",
+                global_defaults=InputTemplate(cell=cell_template),
+            )
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_relaxation_jobs(
+                jobs=(
+                    RelaxationJobConfig(
+                        label="row1",
+                        structure=spec,
+                        ionic_constraints=constraints,
+                    ),
+                ),
+                name_prefix="relax",
+                user_overrides=InputTemplate(cell=cell_template),
+            )
 
 
 def test_expand_relaxation_jobs_validates_new_config_fields_and_allows_uncontrolled_overrides() -> (

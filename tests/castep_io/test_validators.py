@@ -647,8 +647,41 @@ def test_ionic_constraints_accepts_unique_and_shared_id_rows() -> None:
             (3, "H", 1, 1, 1, 1),
         ),
     )
+    positions = PositionBlock(
+        positions=(
+            AtomicPosition("Si", (0.0, 0.0, 0.0)),
+            AtomicPosition("Si", (0.5, 0.5, 0.5)),
+            AtomicPosition("O", (0.25, 0.0, 0.0)),
+            AtomicPosition("H", (0.1, 0.1, 0.1)),
+            AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+        )
+    )
     validate_keyword_value("cell", "ionic_constraints", block)
-    validate_cell_file(_cell(blocks=(block,)))
+    validate_cell_file(_cell(positions_frac=positions, blocks=(block,)))
+
+
+def test_validate_cell_file_checks_ionic_constraints_against_positions_species_and_counts() -> None:
+    unknown_species = BlockSection("ionic_constraints", ((1, "H:mu", 1, 1, 0, 0),))
+    with pytest.raises(
+        CastepValidationError, match="references species 'H:mu', which is not present"
+    ):
+        validate_cell_file(_cell(blocks=(unknown_species,)))
+
+    out_of_range = BlockSection("ionic_constraints", ((1, "Si", 2, 1, 0, 0),))
+    with pytest.raises(CastepValidationError, match="references Si ion 2.*only 1 Si atom"):
+        validate_cell_file(_cell(blocks=(out_of_range,)))
+
+    # Also checked against POSITIONS_ABS when POSITIONS_FRAC is absent.
+    abs_cell = CellFile(
+        lattice_cart=LatticeCart(vectors=((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))),
+        positions_abs=PositionBlock(
+            positions=(AtomicPosition("Si", (0.0, 0.0, 0.0)),),
+            unit="ang",
+        ),
+        blocks=(out_of_range,),
+    )
+    with pytest.raises(CastepValidationError, match="references Si ion 2.*only 1 Si atom"):
+        validate_cell_file(abs_cell)
 
 
 @pytest.mark.parametrize(

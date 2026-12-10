@@ -109,8 +109,20 @@ def validate_cell_file(cell_file: CellFile) -> None:
 
     for assignment in cell_file.scalars:
         _validate_scalar_value("cell", assignment)
+    active_positions = (
+        cell_file.positions_frac
+        if cell_file.positions_frac is not None
+        else cell_file.positions_abs
+    )
+    species_counts = (
+        Counter(position.species for position in active_positions.positions)
+        if active_positions is not None
+        else Counter()
+    )
     for block in cell_file.blocks:
         _validate_block_section("cell", block)
+        if canonical_keyword_name("cell", block.name) == "ionic_constraints":
+            _validate_ionic_constraints_against_positions(block, species_counts)
 
 
 def validate_param_file(param_file: ParamFile) -> None:
@@ -481,6 +493,26 @@ def _validate_ionic_constraints_row(row: tuple[ScalarPrimitive, ...]) -> None:
         ):
             raise CastepValidationError(
                 f"IONIC_CONSTRAINTS column '{axis}' expects finite numeric values."
+            )
+
+
+def _validate_ionic_constraints_against_positions(
+    block: BlockSection, species_counts: Counter[str]
+) -> None:
+    for row in block.rows:
+        species = str(row[1])
+        ion_index = int(row[2])
+        count = species_counts.get(species, 0)
+        if count == 0:
+            raise CastepValidationError(
+                f"IONIC_CONSTRAINTS references species {species!r}, which is not present in the "
+                f"cell positions block (present species: {sorted(species_counts)})."
+            )
+        if ion_index > count:
+            noun = "atom" if count == 1 else "atoms"
+            raise CastepValidationError(
+                f"IONIC_CONSTRAINTS references {species} ion {ion_index}, but the cell positions "
+                f"block contains only {count} {species} {noun}."
             )
 
 

@@ -484,7 +484,11 @@ def _base_spec(
     docstring = str(entry.get("docstring", ""))
     allowed_values = _parse_allowed_values(docstring)
     override = KEYWORD_OVERRIDES.get(file, {}).get(name, {})
+    if "allowed_values" in override:
+        allowed_values = tuple(str(item) for item in override["allowed_values"])
     kind, value_type = _infer_value_type(name, option_type, allowed_values)
+    if "value_type" in override and override["value_type"] is not None:
+        value_type = str(override["value_type"])
     if override.get("widget_hint") in _VECTOR_WIDGET_HINTS and "value_type" not in override:
         # CASTEP types a vector as a string when it also takes a word (the
         # Monkhorst-Pack offsets take INCLUDE_GAMMA); the override's vector
@@ -640,6 +644,9 @@ def _override_kind_details(
 
 
 _PRESENTATION_ONLY_OVERRIDE_KEYS = frozenset({"label", "user_visible"})
+_CATALOG_ADJUSTMENT_ONLY_OVERRIDE_KEYS = frozenset(
+    {"label", "user_visible", "value_type", "allowed_values"}
+)
 
 
 def _override_canonical_names(file: FileKind) -> tuple[str, ...]:
@@ -649,9 +656,9 @@ def _override_canonical_names(file: FileKind) -> tuple[str, ...]:
             if name not in names:
                 names.append(name)
     for name, override in KEYWORD_OVERRIDES.get(file, {}).items():
-        # An override that only sets ``label`` or ``user_visible`` adjusts a
-        # keyword the catalog provides; it never adds one the catalog lacks.
-        if set(override) <= _PRESENTATION_ONLY_OVERRIDE_KEYS:
+        # An override that only adjusts presentation or enum typing metadata
+        # refines a keyword the catalog provides; it never adds one the catalog lacks.
+        if set(override) <= _CATALOG_ADJUSTMENT_ONLY_OVERRIDE_KEYS:
             continue
         if name not in names:
             names.append(name)

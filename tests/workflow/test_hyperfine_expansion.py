@@ -134,6 +134,27 @@ def test_requires_jobs_and_labels() -> None:
         )
 
 
+def test_rejects_source_without_relaxation_run_id() -> None:
+    structure = host_structure(
+        label="unrelaxed site",
+        origin="uep",
+        species=("Si", "H:mu"),
+        positions=QUARTER_DIAGONAL,
+    )
+    unrelaxed_source = QuantumPhononSource(
+        label="uep_site",
+        structure=structure_to_spec(structure),
+        source_site_id=_SITE_ID,
+        source_relaxation_run_id=None,
+    )
+
+    with pytest.raises(ValueError, match="source_relaxation_run_id must not be None"):
+        expand_hyperfine_jobs(
+            jobs=[HyperfineJobConfig(source=unrelaxed_source)],
+            name_prefix="hyperfine",
+        )
+
+
 def test_expand_hyperfine_jobs_bounds_overlong_labels_deterministically_without_collisions() -> (
     None
 ):

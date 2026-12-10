@@ -869,30 +869,29 @@ def test_paired_unconstrained_and_constrained_tables_extract_pre_constraint_muon
                 "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
                 "Final energy = -10.0 eV",
                 "**************** Unconstrained Symmetrised Forces ****************",
+                " *                Cartesian components (eV/A)                    *",
                 " * Si              1      0.10000      0.00000      0.00000 *",
                 " * H:mu            1      0.90000      0.00000      0.00000 *",
                 "******************************************************************",
                 "**************** Constrained Symmetrised Forces ******************",
+                " *                Cartesian components (eV/A)                    *",
                 " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
                 " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
                 "******************************************************************",
                 "LBFGS: starting iteration 1 with trial guess",
                 "Final energy = -11.0 eV",
                 "**************** Unconstrained Symmetrised Forces ****************",
+                " *                Cartesian components (eV/A)                    *",
                 " * Si              1      0.00100      0.00000      0.00000 *",
                 " * H:mu            1      0.30000      0.40000      0.00000 *",
                 "******************************************************************",
                 "**************** Constrained Symmetrised Forces ******************",
+                " *                Cartesian components (eV/A)                    *",
                 " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
                 " * H:mu            1      0.00000(cons'd) 0.00000      0.00000 *",
                 "******************************************************************",
                 "LBFGS: finished iteration 1 with enthalpy= -11.0 eV",
                 "LBFGS: Geometry optimization completed successfully.",
-                "LBFGS: Final Configuration:",
-                "**************** Constrained Symmetrised Forces ******************",
-                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
-                " * H:mu            1      0.00000(cons'd) 0.00000      0.00000 *",
-                "******************************************************************",
                 "Total time = 5.0 s",
                 "",
             ]
@@ -906,29 +905,29 @@ def test_paired_unconstrained_and_constrained_tables_extract_pre_constraint_muon
     assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.5)
 
 
-def test_final_configuration_rollback_does_not_reuse_rejected_trial_step_force(
+def test_final_configuration_without_its_own_unconstrained_table_returns_none(
     tmp_path: Path,
 ) -> None:
+    # Even when the constrained rows are identical (e.g. all 0.00000(cons'd) for a
+    # fully constrained muon on both accepted and rejected trials), Final Configuration
+    # must not reach back to a prior step's unconstrained table.
     output = _write(
         tmp_path,
-        "rollback.castep",
+        "final_config_constrained_only.castep",
         "\n".join(
             [
                 "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
                 "Final energy = -10.0 eV",
                 "**************** Unconstrained Forces ****************",
+                " * Si              1      0.00100      0.00000      0.00000 *",
                 " * H:mu            1      0.30000      0.40000      0.00000 *",
                 "**************** Constrained Forces ******************",
-                " * H:mu            1      0.00000(cons'd) 0.00100      0.00000 *",
-                "BFGS: starting iteration 2 with trial guess",
-                "Final energy = -9.5 eV",
-                "**************** Unconstrained Forces ****************",
-                " * H:mu            1      0.90000      0.80000      0.00000 *",
-                "**************** Constrained Forces ******************",
-                " * H:mu            1      0.00000(cons'd) 0.25000      0.00000 *",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
                 "BFGS: Final Configuration:",
                 "**************** Constrained Forces ******************",
-                " * H:mu            1      0.00000(cons'd) 0.00100      0.00000 *",
+                " * Si              1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
+                " * H:mu            1      0.00000(cons'd) 0.00000(cons'd) 0.00000(cons'd) *",
                 "Total time = 5.0 s",
                 "",
             ]
@@ -938,6 +937,90 @@ def test_final_configuration_rollback_does_not_reuse_rejected_trial_step_force(
     parsed = parse_castep_output(output)
     assert parsed.unconstrained_muon_force_vector_eV_per_A is None
     assert parsed.unconstrained_muon_force_eV_per_A is None
+
+
+def test_aborted_final_geometry_step_without_force_table_returns_none(tmp_path: Path) -> None:
+    for boundary in (
+        "Starting BFGS iteration          2 ...",
+        "LBFGS: starting iteration         2 with trial guess (lambda=  1.000000)",
+        "Final energy, E             =  -11.0     eV",
+        "BFGS: Final Configuration:",
+    ):
+        output = _write(
+            tmp_path,
+            "aborted_step.castep",
+            "\n".join(
+                [
+                    "Run started: Wed, 01 Apr 2026 10:00:00 +0100",
+                    "Final energy, E             =  -10.0     eV",
+                    "******************** Forces ********************",
+                    " *           Cartesian components (eV/A)        *",
+                    " * H:mu            1      0.30000      0.40000      0.00000 *",
+                    "************************************************",
+                    boundary,
+                    "",
+                ]
+            ),
+        )
+        parsed = parse_castep_output(output)
+        assert parsed.unconstrained_muon_force_vector_eV_per_A is None, boundary
+        assert parsed.unconstrained_muon_force_eV_per_A is None, boundary
+
+
+def test_force_table_unit_conversion_for_unconstrained_muon_force_preserves_legacy_forces(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.constants import BOHR_RADIUS_ANGSTROM, HARTREE_EV
+
+    ha_bohr = _write(
+        tmp_path,
+        "ha_bohr_forces.castep",
+        "\n".join(
+            [
+                "Final energy = -10.0 eV",
+                "******************** Forces ********************",
+                " *       Cartesian components (Hartree/Bohr)    *",
+                " * H:mu            1      0.03000      0.04000      0.00000 *",
+                "************************************************",
+                "Total time = 1.0 s",
+                "",
+            ]
+        ),
+    )
+    parsed = parse_castep_output(ha_bohr)
+    # Legacy CastepResult.forces remains unaltered (raw table values).
+    assert parsed.forces == (
+        ("H:mu", pytest.approx(0.03), pytest.approx(0.04), pytest.approx(0.0)),
+    )
+    factor = HARTREE_EV / BOHR_RADIUS_ANGSTROM
+    assert parsed.unconstrained_muon_force_vector_eV_per_A == pytest.approx(
+        (0.03 * factor, 0.04 * factor, 0.0)
+    )
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.05 * factor)
+
+    # Unsupported or non-Cartesian units return None rather than misinterpreting values as eV/A.
+    for unit_header in (
+        " *       Cartesian components (kcal/mol/A)      *",
+        " *       Fractional components (eV/A)           *",
+    ):
+        unknown = _write(
+            tmp_path,
+            "unknown_unit.castep",
+            "\n".join(
+                [
+                    "Final energy = -10.0 eV",
+                    "******************** Forces ********************",
+                    unit_header,
+                    " * H:mu            1      0.03000      0.04000      0.00000 *",
+                    "************************************************",
+                    "Total time = 1.0 s",
+                    "",
+                ]
+            ),
+        )
+        parsed_unknown = parse_castep_output(unknown)
+        assert parsed_unknown.unconstrained_muon_force_vector_eV_per_A is None, unit_header
+        assert parsed_unknown.unconstrained_muon_force_eV_per_A is None, unit_header
 
 
 @pytest.mark.parametrize(

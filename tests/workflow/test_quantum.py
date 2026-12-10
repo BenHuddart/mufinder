@@ -570,28 +570,12 @@ def test_expand_quantum_phonon_jobs_bounds_overlong_labels_without_collisions() 
 # --- Frozen-host muon-only phonon scope and nullable relaxation provenance -------
 
 
-def test_frozen_host_phonon_constraints_block_preserves_positions_frac_order_and_species_indices() -> (
-    None
-):
+def test_frozen_host_phonon_constraints_block_preserves_positions_frac_order_and_species_indices(
+    interleaved_muon_structure_spec,
+) -> None:
     from mufinder.workflow._common import frozen_host_phonon_constraints_block
 
-    structure = structure_to_spec(
-        Structure(
-            label="FeOH_mu",
-            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
-            species=["Fe", "O", "H", "Fe", "H:mu", "O"],
-            fractional_positions=[
-                [0.0, 0.0, 0.0],
-                [0.5, 0.0, 0.0],
-                [0.1, 0.1, 0.1],
-                [0.5, 0.5, 0.5],
-                [0.25, 0.25, 0.25],
-                [0.0, 0.5, 0.5],
-            ],
-        )
-    )
-
-    block = frozen_host_phonon_constraints_block(structure, "H:mu")
+    block = frozen_host_phonon_constraints_block(interleaved_muon_structure_spec, "H:mu")
 
     assert block.name == "ionic_constraints"
     assert block.rows == (
@@ -609,6 +593,17 @@ def test_frozen_host_phonon_constraints_block_validates_muon_and_host_presence()
     no_muon = structure_to_spec(_relaxed_muon_structure(species=("Si", "Si")))
     with pytest.raises(ValueError, match="no atom matching muon species"):
         frozen_host_phonon_constraints_block(no_muon, "H:mu")
+
+    two_muons = structure_to_spec(
+        Structure(
+            label="two_mu",
+            lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+            species=["Si", "H:mu", "H:mu"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.25, 0.25], [0.75, 0.75, 0.75]],
+        )
+    )
+    with pytest.raises(ValueError, match="Expected exactly one"):
+        frozen_host_phonon_constraints_block(two_muons, "H:mu")
 
     muon_only = structure_to_spec(
         Structure(
@@ -664,7 +659,11 @@ def test_expand_quantum_phonon_jobs_muon_only_emits_frozen_host_fix_com_and_sum_
         source_relaxation_run_id=None,
         source_relaxation_job_id=None,
         charge_state="muonium",
-        provenance={"phonon_scope": "full_cell"},
+        provenance={
+            "phonon_scope": "full_cell",
+            "source_relaxation_run_id": "stale-run-id",
+            "source_relaxation_job_id": "stale-job-id",
+        },
     )
     defaults = InputTemplate(
         cell=CellTemplate(
@@ -799,3 +798,56 @@ def test_expand_quantum_phonon_jobs_rejects_invalid_scope_and_phonon_method_clea
             jobs=(QuantumPhononJobConfig(source=_source(), param_overrides=cleared),),
             name_prefix="quantum_phonon",
         )
+
+
+def test_expand_quantum_phonon_jobs_muon_only_rejects_position_block_overrides() -> None:
+    from mufinder.castep_io import AtomicPosition, PositionBlock
+    from mufinder.workflow.types import InputTemplate
+
+    replacement_frac = CellTemplate(
+        positions_frac=PositionBlock(
+            positions=(
+                AtomicPosition("Si", (0.0, 0.0, 0.0)),
+                AtomicPosition("Si", (0.5, 0.5, 0.5)),
+                AtomicPosition("H:mu", (0.25, 0.25, 0.25)),
+            )
+        )
+    )
+    replacement_abs = CellTemplate(
+        positions_abs=PositionBlock(
+            positions=(
+                AtomicPosition("Si", (0.0, 0.0, 0.0)),
+                AtomicPosition("H:mu", (1.0, 1.0, 1.0)),
+            ),
+            unit="ang",
+        )
+    )
+
+    for cell_template in (replacement_frac, replacement_abs):
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_quantum_phonon_jobs(
+                jobs=(
+                    QuantumPhononJobConfig(
+                        source=_source(), scope="muon_only", cell_overrides=cell_template
+                    ),
+                ),
+                name_prefix="quantum_phonon",
+            )
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_quantum_phonon_jobs(
+                jobs=(QuantumPhononJobConfig(source=_source(), scope="muon_only"),),
+                name_prefix="quantum_phonon",
+                global_defaults=InputTemplate(cell=cell_template),
+            )
+        with pytest.raises(
+            ValueError, match="cannot be overridden when.*controls IONIC_CONSTRAINTS"
+        ):
+            expand_quantum_phonon_jobs(
+                jobs=(QuantumPhononJobConfig(source=_source(), scope="muon_only"),),
+                name_prefix="quantum_phonon",
+                user_overrides=InputTemplate(cell=cell_template),
+            )

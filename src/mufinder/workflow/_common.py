@@ -23,7 +23,8 @@ if TYPE_CHECKING:
     from .types import CellTemplate, ParamTemplate, StructureSpec
 
 _CONSTRAINT_VECTOR_ZERO_TOL = 1e-12
-_CONSTRAINT_INDEPENDENCE_TOL = 1e-10
+_CONSTRAINT_RANK_RTOL = 1e-6
+_CONSTRAINT_ORTHO_TOL = 1e-12
 
 
 def format_value_token(value: float) -> str:
@@ -84,6 +85,11 @@ def frozen_host_phonon_constraints_block(
             f"Structure has no atom matching muon species {muon_species!r}; "
             f"cannot build frozen-host IONIC_CONSTRAINTS. Present species: "
             f"{sorted(species_counts)}."
+        )
+    if muon_count != 1:
+        raise ValueError(
+            f"Expected exactly one {muon_species!r} atom for frozen-host phonon constraints, "
+            f"found {muon_count}."
         )
     if not rows:
         raise ValueError(
@@ -173,7 +179,9 @@ def _orthonormalize_constraint_normals(
             f"Expected between 1 and 3 constraint normal vectors, received {len(normal_items)}."
         )
 
-    orthonormal: list[tuple[float, float, float]] = []
+    import numpy as np
+
+    normalized_rows: list[tuple[float, float, float]] = []
     for index, raw_vector in enumerate(normal_items, start=1):
         if isinstance(raw_vector, (str, bytes)):
             raise ValueError(
@@ -207,22 +215,55 @@ def _orthonormalize_constraint_normals(
         norm = math.sqrt((vx * vx) + (vy * vy) + (vz * vz))
         if norm <= _CONSTRAINT_VECTOR_ZERO_TOL:
             raise ValueError(f"Constraint normal vector {index} must be non-zero.")
+        normalized_rows.append((vx / norm, vy / norm, vz / norm))
 
-        ux, uy, uz = vx / norm, vy / norm, vz / norm
-        for qx, qy, qz in orthonormal:
-            projection = (ux * qx) + (uy * qy) + (uz * qz)
-            ux -= projection * qx
-            uy -= projection * qy
-            uz -= projection * qz
+    matrix = np.asarray(normalized_rows, dtype=float)
+    u_mat, singular_values, vt_mat = np.linalg.svd(matrix, full_matrices=False)
+    if (
+        singular_values[0] <= _CONSTRAINT_VECTOR_ZERO_TOL
+        or singular_values[-1] <= _CONSTRAINT_RANK_RTOL * singular_values[0]
+    ):
+        raise ValueError(
+            "Constraint normal vectors must be linearly independent and well-conditioned."
+        )
 
-        residual_norm = math.sqrt((ux * ux) + (uy * uy) + (uz * uz))
-        if residual_norm <= _CONSTRAINT_INDEPENDENCE_TOL:
-            raise ValueError("Constraint normal vectors must be linearly independent.")
+    # Polar factor Q = U @ Vt is the nearest orthonormal basis to the normalized
+    # inputs: it spans the exact same subspace while preserving already-orthonormal
+    # input directions and signs.
+    basis = u_mat @ vt_mat
+    orthogonality_error = float(np.max(np.abs((basis @ basis.T) - np.eye(len(normalized_rows)))))
+    subspace_residual = float(np.max(np.abs(matrix - ((matrix @ basis.T) @ basis))))
+    if orthogonality_error > _CONSTRAINT_ORTHO_TOL or subspace_residual > _CONSTRAINT_ORTHO_TOL:
+        raise ValueError("Constraint normal vectors could not be orthonormalized within tolerance.")
 
-        unit = (ux / residual_norm, uy / residual_norm, uz / residual_norm)
-        orthonormal.append(tuple(0.0 if item == 0.0 else item for item in unit))
+    return tuple(tuple(0.0 if float(item) == 0.0 else float(item) for item in row) for row in basis)
 
-    return tuple(orthonormal)
+
+def refuse_position_block_overrides(
+    templates: Sequence[CellTemplate | None],
+    *,
+    owner: str,
+) -> None:
+    """Raise ``ValueError`` when any cell template replaces ``POSITIONS_FRAC`` or ``POSITIONS_ABS``."""
+
+    for template in templates:
+        if template is None:
+            continue
+        if template.positions_frac is not None:
+            raise ValueError(
+                f"POSITIONS_FRAC cannot be overridden when {owner} controls IONIC_CONSTRAINTS."
+            )
+        if template.positions_abs is not None:
+            raise ValueError(
+                f"POSITIONS_ABS cannot be overridden when {owner} controls IONIC_CONSTRAINTS."
+            )
+        for block in template.extra_blocks:
+            canonical = canonical_keyword_name("cell", block.name)
+            if canonical in {"positions_frac", "positions_abs"}:
+                raise ValueError(
+                    f"{canonical.upper()} cannot be overridden when {owner} controls "
+                    "IONIC_CONSTRAINTS."
+                )
 
 
 def refuse_controlled_cell_overrides(

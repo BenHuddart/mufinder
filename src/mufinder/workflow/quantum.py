@@ -22,6 +22,7 @@ from ._common import (
     frozen_host_phonon_constraints_block,
     refuse_controlled_cell_overrides,
     refuse_controlled_param_overrides,
+    refuse_position_block_overrides,
     require_jobs,
 )
 from .merge import compose_patch, resolve_job
@@ -212,6 +213,16 @@ def expand_quantum_phonon_jobs(
                 ("ionic_constraints", "fix_com"),
                 owner=owner,
             )
+            refuse_position_block_overrides(
+                (
+                    clean_global_defaults.cell if clean_global_defaults is not None else None,
+                    clean_workflow_defaults.cell if clean_workflow_defaults is not None else None,
+                    clean_structure_defaults.cell if clean_structure_defaults is not None else None,
+                    config.cell_overrides,
+                    clean_user_overrides.cell if clean_user_overrides is not None else None,
+                ),
+                owner=owner,
+            )
             refuse_controlled_param_overrides(
                 config.param_overrides, ("phonon_sum_rule_method",), owner=owner
             )
@@ -253,6 +264,7 @@ def expand_quantum_phonon_jobs(
             "muon_gamma_rad_s_T": MUON_GAMMA_RAD_S_T,
             "num_farms": max(1, int(config.num_farms)),
         }
+        provenance.update(config.source.provenance)
         provenance["source_site_id"] = str(config.source.source_site_id)
         provenance["source_relaxation_run_id"] = (
             str(config.source.source_relaxation_run_id)
@@ -265,7 +277,6 @@ def expand_quantum_phonon_jobs(
             else None
         )
         provenance["charge_state"] = config.source.charge_state
-        provenance.update(config.source.provenance)
         provenance["num_farms"] = max(1, int(config.num_farms))
         provenance["phonon_scope"] = config.scope
 

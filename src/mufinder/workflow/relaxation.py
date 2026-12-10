@@ -10,7 +10,11 @@ from mufinder.castep_io.types import BlockSection, KeywordAssignment
 from mufinder.castep_io.validators import validate_keyword_value
 from mufinder.domain.enums import WorkflowStage
 
-from ._common import refuse_controlled_cell_overrides, require_jobs
+from ._common import (
+    refuse_controlled_cell_overrides,
+    refuse_position_block_overrides,
+    require_jobs,
+)
 from .merge import compose_patch, resolve_job
 from .naming import job_name
 from .types import CellTemplate, InputTemplate, JobPatch, JobSpec, ParamTemplate, StructureSpec
@@ -68,6 +72,10 @@ def _cell_base_template(config: RelaxationJobConfig) -> CellTemplate:
 
 def _validate_relaxation_config(
     config: RelaxationJobConfig,
+    *,
+    global_defaults: InputTemplate | None,
+    workflow_defaults: InputTemplate | None,
+    structure_defaults: InputTemplate | None,
     user_overrides: InputTemplate | None,
 ) -> tuple[str, str]:
     suffix = config.label.strip()
@@ -98,17 +106,28 @@ def _validate_relaxation_config(
             ),
         )
 
+    owner = f"RelaxationJobConfig ({workflow_name})"
     controlled_cell: list[str] = []
     if config.fix_com is not None:
         controlled_cell.append("fix_com")
     if config.ionic_constraints is not None:
         controlled_cell.append("ionic_constraints")
     if controlled_cell:
-        owner = f"RelaxationJobConfig ({workflow_name})"
         refuse_controlled_cell_overrides(config.cell_overrides, controlled_cell, owner=owner)
         refuse_controlled_cell_overrides(
             user_overrides.cell if user_overrides is not None else None,
             controlled_cell,
+            owner=owner,
+        )
+    if config.ionic_constraints is not None:
+        refuse_position_block_overrides(
+            (
+                global_defaults.cell if global_defaults is not None else None,
+                workflow_defaults.cell if workflow_defaults is not None else None,
+                structure_defaults.cell if structure_defaults is not None else None,
+                config.cell_overrides,
+                user_overrides.cell if user_overrides is not None else None,
+            ),
             owner=owner,
         )
     return suffix, workflow_name
@@ -130,7 +149,13 @@ def expand_relaxation_jobs(
 
     resolved: list[JobSpec] = []
     for config in jobs:
-        suffix, workflow_name = _validate_relaxation_config(config, user_overrides)
+        suffix, workflow_name = _validate_relaxation_config(
+            config,
+            global_defaults=global_defaults,
+            workflow_defaults=workflow_defaults,
+            structure_defaults=structure_defaults,
+            user_overrides=user_overrides,
+        )
 
         patch_template = compose_patch(
             InputTemplate(cell=_cell_base_template(config), param=_task_param_template()),

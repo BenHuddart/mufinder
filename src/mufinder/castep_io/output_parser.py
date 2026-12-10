@@ -19,6 +19,13 @@ from mufinder.castep_io.stoppable_read import (
     search,
     split_lines,
 )
+from mufinder.domain.constants import (
+    BOHR_RADIUS_ANGSTROM,
+    ELEMENTARY_CHARGE_C,
+    HARTREE_EV,
+    METRES_PER_ANGSTROM,
+    MEV_PER_EV,
+)
 
 
 #: Resolution of the force and stress tables CASTEP writes to ``.castep``, in
@@ -87,12 +94,49 @@ _ASE_FORCE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 _GEOM_STEP_START_RE = re.compile(
-    r"^\s*(?:BFGS|LBFGS|TPSD|DI)\s*:\s*(?:starting|improving)\s+iteration\b",
+    r"^\s*(?:(?:BFGS|LBFGS|TPSD|DI)\s*:\s*(?:starting|improving)\s+iteration\b"
+    r"|Starting\s+(?:BFGS|LBFGS|TPSD|DI)\s+iteration\b)",
     re.IGNORECASE,
 )
 _FINAL_CONFIG_RE = re.compile(r"\bFinal\s+Configuration\b", re.IGNORECASE)
 _SCF_TABLE_INITIAL_RE = re.compile(r"^\s*Initial\s+.*<--\s*SCF\s*$", re.IGNORECASE)
+_FORCE_UNIT_LINE_RE = re.compile(r"\bCartesian\s+components\s*\(([^)]+)\)", re.IGNORECASE)
+_COMPONENTS_UNIT_LINE_RE = re.compile(r"\bcomponents\s*\(([^)]+)\)", re.IGNORECASE)
+_HEADER_UNIT_RE = re.compile(r"\(([^)]+)\)")
 _MUON_SPECIES = "H:mu"
+
+_FORCE_UNIT_TO_EV_PER_A: dict[str, float] = {
+    "ev/a": 1.0,
+    "ev/ang": 1.0,
+    "ev/angstrom": 1.0,
+    "ev/å": 1.0,
+    "mev/a": 1.0 / MEV_PER_EV,
+    "mev/ang": 1.0 / MEV_PER_EV,
+    "mev/angstrom": 1.0 / MEV_PER_EV,
+    "ev/bohr": 1.0 / BOHR_RADIUS_ANGSTROM,
+    "ev/a0": 1.0 / BOHR_RADIUS_ANGSTROM,
+    "mev/bohr": 1.0 / (MEV_PER_EV * BOHR_RADIUS_ANGSTROM),
+    "ha/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "hartree/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "eh/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "ha/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "hartree/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "eh/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "ha/a": HARTREE_EV,
+    "ha/ang": HARTREE_EV,
+    "hartree/a": HARTREE_EV,
+    "hartree/ang": HARTREE_EV,
+    "eh/a": HARTREE_EV,
+    "eh/ang": HARTREE_EV,
+    "ry/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
+    "rydberg/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
+    "ry/a": 0.5 * HARTREE_EV,
+    "ry/ang": 0.5 * HARTREE_EV,
+    "rydberg/a": 0.5 * HARTREE_EV,
+    "rydberg/ang": 0.5 * HARTREE_EV,
+    "n": METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
+    "nn": 1e-9 * METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
+}
 _STRESS_BLOCK_HEADER_RE = re.compile(r"\**.*\bStress\s+Tensor\b\s*\**", re.IGNORECASE)
 
 
@@ -154,6 +198,11 @@ def _is_final_config_marker(line: str) -> bool:
     return "final configuration" in line.casefold() and _FINAL_CONFIG_RE.search(line) is not None
 
 
+def _force_unit_to_ev_per_a(raw_unit: str) -> float | None:
+    normalized = "".join(raw_unit.strip().lower().split())
+    return _FORCE_UNIT_TO_EV_PER_A.get(normalized)
+
+
 @dataclass(frozen=True, slots=True)
 class _ParsedForceRow:
     """One parsed atom row from a CASTEP forces table."""
@@ -185,7 +234,7 @@ class _ParsedForceBlock:
     rows: tuple[_ParsedForceRow, ...]
     step_index: int
     start_line: int
-    is_final_configuration: bool = False
+    unit_to_eV_per_A: float | None = 1.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -263,7 +312,17 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     num_scf_cycles = _max_scf_cycle(lines, should_stop)
     wall_time = _parse_wall_time(text, should_stop)
 
-    force_blocks = _parse_force_blocks(lines, should_stop)
+    # A continued/resubmitted calculation appends its output to the same
+    # ``.castep`` file, so the file can contain several restarts each
+    # starting with a "Run started:" banner. Completion/failure and the final
+    # geometry step's unconstrained muon force must reflect only the most
+    # recent restart.
+    final_run_lines = _last_run_segment(lines, should_stop)
+    final_run_start = len(lines) - len(final_run_lines)
+
+    force_blocks, final_step_index = _parse_force_blocks(
+        lines, should_stop, final_run_start=final_run_start
+    )
     forces = tuple(row.as_legacy_tuple() for row in force_blocks[-1].rows) if force_blocks else ()
     stress = _parse_last_stress_block(lines, should_stop)
     max_force = _last_numeric_match(text, _MAX_FORCE_PATTERNS, should_stop)
@@ -273,19 +332,11 @@ def parse_castep_output(path: Path, *, should_stop: StopCheck | None = None) -> 
     final_lattice_vectors = _parse_final_lattice_vectors(lines, should_stop)
     mulliken_atomic_spins = _mulliken_atomic_spins(lines, should_stop)
 
-    # A continued/resubmitted calculation appends its output to the same
-    # ``.castep`` file, so the file can contain several restarts each
-    # starting with a "Run started:" banner. Completion/failure must reflect
-    # only the most recent restart: an earlier restart's transient failure
-    # (e.g. exhausting geometry-optimization steps before a
-    # walltime-triggered continuation) must not shadow a later success.
-    final_run_lines = _last_run_segment(lines, should_stop)
-    final_run_start = len(lines) - len(final_run_lines)
     final_run_force_blocks = [
         block for block in force_blocks if block.start_line >= final_run_start
     ]
     unconstrained_muon_force_eV_per_A, unconstrained_muon_force_vector_eV_per_A = (
-        _extract_unconstrained_muon_force(final_run_force_blocks)
+        _extract_unconstrained_muon_force(final_run_force_blocks, final_step_index)
     )
     final_run_text = "\n".join(final_run_lines)
 
@@ -421,34 +472,42 @@ def _parse_wall_time(text: str, should_stop: StopCheck | None) -> float | None:
 
 
 def _parse_force_blocks(
-    lines: list[str], should_stop: StopCheck | None = None
-) -> list[_ParsedForceBlock]:
+    lines: list[str],
+    should_stop: StopCheck | None = None,
+    *,
+    final_run_start: int = 0,
+) -> tuple[list[_ParsedForceBlock], int]:
     blocks: list[_ParsedForceBlock] = []
     step_index = 0
     saw_block_in_step = False
-    in_final_configuration = False
     index = 0
     total = len(lines)
     while index < total:
         ask_every_run(index + 1, should_stop)
+        if index == final_run_start and final_run_start > 0:
+            step_index = 0
+            saw_block_in_step = False
         line = lines[index]
-        if _is_final_config_marker(line):
+        if _is_final_config_marker(line) or _is_step_boundary(line):
             if saw_block_in_step:
                 step_index += 1
                 saw_block_in_step = False
-            in_final_configuration = True
-            index += 1
-            continue
-        if _is_step_boundary(line):
-            if saw_block_in_step:
-                step_index += 1
-                saw_block_in_step = False
-            in_final_configuration = False
             index += 1
             continue
         if _is_force_header(line):
             table_kind = _force_table_kind(line)
-            rows, next_index = _read_force_block(lines, index + 1, should_stop)
+            header_unit_match = _HEADER_UNIT_RE.search(line)
+            default_unit_scale = (
+                _force_unit_to_ev_per_a(header_unit_match.group(1))
+                if header_unit_match is not None
+                else 1.0
+            )
+            rows, unit_to_eV_per_A, next_index = _read_force_block(
+                lines,
+                index + 1,
+                should_stop,
+                default_unit_scale=default_unit_scale,
+            )
             if rows:
                 if saw_block_in_step and not (
                     blocks[-1].table_kind == "unconstrained" and table_kind == "constrained"
@@ -460,20 +519,20 @@ def _parse_force_blocks(
                         rows=tuple(rows),
                         step_index=step_index,
                         start_line=index,
-                        is_final_configuration=in_final_configuration,
+                        unit_to_eV_per_A=unit_to_eV_per_A,
                     )
                 )
                 saw_block_in_step = True
             index = next_index
             continue
         index += 1
-    return blocks
+    return blocks, step_index
 
 
 def _unconstrained_muon_force_from_block(
     block: _ParsedForceBlock, *, muon_species: str = _MUON_SPECIES
 ) -> tuple[float, float, float] | None:
-    if block.table_kind != "unconstrained":
+    if block.table_kind != "unconstrained" or block.unit_to_eV_per_A is None:
         return None
     muon_rows = [row for row in block.rows if row.species == muon_species]
     if len(muon_rows) != 1:
@@ -481,40 +540,28 @@ def _unconstrained_muon_force_from_block(
     muon_row = muon_rows[0]
     if muon_row.has_constrained_component:
         return None
-    return muon_row.vector
+    scale = block.unit_to_eV_per_A
+    fx, fy, fz = muon_row.vector
+    return (fx * scale, fy * scale, fz * scale)
 
 
 def _extract_unconstrained_muon_force(
-    blocks: list[_ParsedForceBlock], *, muon_species: str = _MUON_SPECIES
+    blocks: list[_ParsedForceBlock],
+    final_step_index: int,
+    *,
+    muon_species: str = _MUON_SPECIES,
 ) -> tuple[float | None, tuple[float, float, float] | None]:
     if not blocks:
         return None, None
-    final_step = blocks[-1].step_index
-    final_blocks = [block for block in blocks if block.step_index == final_step]
+    final_blocks = [block for block in blocks if block.step_index == final_step_index]
+    if not final_blocks:
+        return None, None
 
     vector: tuple[float, float, float] | None = None
     for block in reversed(final_blocks):
         vector = _unconstrained_muon_force_from_block(block, muon_species=muon_species)
         if vector is not None:
             break
-
-    if (
-        vector is None
-        and final_step > 0
-        and all(block.is_final_configuration for block in final_blocks)
-    ):
-        prev_blocks = [block for block in blocks if block.step_index == final_step - 1]
-        final_constrained = [block for block in final_blocks if block.table_kind == "constrained"]
-        prev_constrained = [block for block in prev_blocks if block.table_kind == "constrained"]
-        if (
-            final_constrained
-            and prev_constrained
-            and final_constrained[-1].rows == prev_constrained[-1].rows
-        ):
-            for block in reversed(prev_blocks):
-                vector = _unconstrained_muon_force_from_block(block, muon_species=muon_species)
-                if vector is not None:
-                    break
 
     if vector is None:
         return None, None
@@ -539,9 +586,14 @@ def _parse_last_stress_block(
 
 
 def _read_force_block(
-    lines: list[str], start_index: int, should_stop: StopCheck | None
-) -> tuple[list[_ParsedForceRow], int]:
+    lines: list[str],
+    start_index: int,
+    should_stop: StopCheck | None,
+    *,
+    default_unit_scale: float | None = 1.0,
+) -> tuple[list[_ParsedForceRow], float | None, int]:
     block: list[_ParsedForceRow] = []
+    unit_to_eV_per_A = default_unit_scale
     index = start_index
     while index < len(lines):
         ask_every_run(index - start_index + 1, should_stop)
@@ -553,6 +605,12 @@ def _read_force_block(
             or _is_final_config_marker(line)
         ):
             break
+        if not block and "components" in line.casefold():
+            cartesian_match = _FORCE_UNIT_LINE_RE.search(line)
+            if cartesian_match is not None:
+                unit_to_eV_per_A = _force_unit_to_ev_per_a(cartesian_match.group(1))
+            elif _COMPONENTS_UNIT_LINE_RE.search(line) is not None:
+                unit_to_eV_per_A = None
         parsed = _parse_force_row(line)
         if parsed is not None:
             block.append(parsed)
@@ -563,7 +621,7 @@ def _read_force_block(
         if block and line.strip().startswith("***"):
             break
         index += 1
-    return block, index
+    return block, unit_to_eV_per_A, index
 
 
 def _read_stress_block(
