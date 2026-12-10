@@ -1,0 +1,2177 @@
+"""Interactive 3D symmetry-element and transition-state explorer widget.
+
+Purely view-model driven and signal-only: callers push the host/supercell
+structure, candidate hops, optional UEP potential field, and saved transition
+state rows into :class:`TransitionStateExplorerWidget`, and react to its
+signals without the widget mutating project or service state directly.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+import math
+from typing import Any
+
+from matplotlib.axes import Axes
+import numpy as np
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QSizePolicy,
+    QSlider,
+    QSplitter,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mufinder.app import workflow_table_utils
+from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.eliding_label import ElidingComboBox, ElidingLabel
+from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
+from mufinder.app.table_keyboard import set_screen_tab_order
+from mufinder.app.theme import (
+    SPACING,
+    card_margins,
+    current_palette,
+    form_spacing,
+    is_theme_change_event,
+    make_empty_state_label,
+    plot_series_colours,
+    status_brush,
+    structure_overlay_colours,
+    style_hint_text,
+    style_inline_group,
+    style_plot_axes,
+    style_plot_legend,
+)
+from mufinder.app.workflow_table_utils import (
+    NO_VALUE_TEXT,
+    bind_delete_shortcuts,
+    create_workflow_table,
+    distribute_spare_column_width,
+    fit_table_height_to_rows,
+    set_header_tooltips,
+    set_workflow_table_item,
+)
+from mufinder.app.wrapping_layout import WrappingRowLayout
+from mufinder.domain.constants import MEV_PER_EV
+from mufinder.domain.models import Structure
+from mufinder.science.energy_barriers import (
+    EnergyBarrierError,
+    HopProfile,
+    LocusEvaluation,
+    TransitionStateCandidate,
+    clip_plane_to_cell_mesh,
+    evaluate_locus_position,
+    hop_clearance_profile,
+    hop_uep_profile,
+    snap_locus_to_max_clearance,
+    snap_locus_to_uep_optimum,
+)
+from mufinder.science.lattice import (
+    lattice_matrix,
+    nearest_image_delta,
+    shortest_translation_length,
+)
+from mufinder.science.uep import UepField
+from mufinder.services.quantum_results import HessianVerdictKind, WARNING_MARK
+
+_SLIDER_RESOLUTION = 1000
+_PROFILE_SAMPLE_POINTS = 51
+_HOP_COMBO_MIN_CHARACTERS = 18
+_ENDPOINT_OVERLAY_RADIUS = 0.28
+_SADDLE_OVERLAY_RADIUS = 0.32
+_HOP_ARROW_WIDTH = 6.0
+_AXIS_LINE_WIDTH = 4.0
+_PLANE_BORDER_WIDTH = 2.0
+_PLANE_SURFACE_ALPHA = 0.24
+_PLANE_BORDER_ALPHA = 0.55
+_MIN_SAVED_ROWS = 2
+_MAX_SAVED_ROWS = 4
+_FACE_IMAGE_TOL = 1e-9
+
+_CANDIDATE_HEADERS = ("Candidate", "Locus", "Clearance (Å)", "Angle")
+_CANDIDATE_HEADER_TOOLTIPS = {
+    "Candidate": "Symmetry label or geometric source of the candidate transition state.",
+    "Locus": "Symmetry-invariant subspace dimension and site-symmetry symbol.",
+    "Clearance (Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
+    "Angle": "Bend angle A–TS–B along the piecewise hop pathway (180° is collinear).",
+}
+
+_SAVED_HEADERS = (
+    "Transition state",
+    "Locus",
+    "Relaxation",
+    "ΔE (meV)",
+    "|F_μ| (eV/Å)",
+    "Hessian",
+    "ZPE (meV)",
+)
+_SAVED_HEADER_TOOLTIPS = {
+    "Transition state": "Saved transition-state record name from the Site catalogue.",
+    "Locus": "Symmetry subspace recorded when the transition state was saved.",
+    "Relaxation": "Constrained relaxation status and supercell size.",
+    "ΔE (meV)": "Energy difference relative to the reference endpoint in meV.",
+    "|F_μ| (eV/Å)": "Pre-constraint residual force magnitude on the muon in eV/Å.",
+    "Hessian": "Gamma-point Hessian saddle-point verdict and mode count.",
+    "ZPE (meV)": "Harmonic zero-point energy of the positive muon modes in meV.",
+}
+
+_EMPTY_HOPS_MESSAGE = "Generate paths between two relaxed stopping sites to explore symmetry-guided transition states."
+_EMPTY_CANDIDATES_MESSAGE = "No candidate transition-state loci are available for this hop."
+_EMPTY_SAVED_MESSAGE = (
+    "No transition states saved yet. Select a candidate locus above and click "
+    "'Save transition state'."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ExplorerHopOption:
+    """One hop selectable in the Transition State Explorer."""
+
+    key: str
+    label: str
+    start_fractional: tuple[float, float, float]
+    end_fractional: tuple[float, float, float]
+    length_ang: float | None = None
+    structure: Structure | None = None
+    candidates: tuple[TransitionStateCandidate, ...] = ()
+    uep_field: UepField | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ExplorerCandidateState:
+    """Current evaluated state of the active transition-state candidate."""
+
+    hop_key: str
+    candidate_index: int
+    candidate: TransitionStateCandidate
+    locus_coordinates_ang: tuple[float, ...]
+    fractional_position: tuple[float, float, float]
+    unwrapped_fractional_position: tuple[float, float, float]
+    cartesian_position_ang: tuple[float, float, float]
+    clearance_ang: float
+    uep_potential_ev: float | None
+    hop_angle_deg: float | None
+    path_length_ang: float | None
+    reaction_coordinate: float | None
+    lateral_offset_ang: float | None
+
+
+@dataclass(frozen=True, slots=True)
+class TransitionStateSavePayload:
+    """Immutable payload emitted when the user saves a transition state."""
+
+    hop_key: str
+    fractional_position: tuple[float, float, float]
+    unwrapped_fractional_position: tuple[float, float, float]
+    cartesian_position_ang: tuple[float, float, float]
+    start_fractional: tuple[float, float, float]
+    end_fractional: tuple[float, float, float]
+    locus_dimension: int
+    symmetry_constraint_count: int
+    constraint_normals_cartesian: tuple[tuple[float, float, float], ...]
+    wyckoff_label: str
+    site_symmetry_symbol: str | None
+    source: str
+    clearance_ang: float
+    uep_potential_ev: float | None
+    hop_angle_deg: float | None
+    exchanges_endpoints: bool
+    stabilizer_order: int
+    locus_coordinates_ang: tuple[float, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class SavedTransitionStateRow:
+    """One row in the compact ``Saved transition states`` handoff table."""
+
+    site_id: str
+    label: str
+    locus: str
+    relaxation: str = "unrelaxed"
+    delta_energy_mev: str = NO_VALUE_TEXT
+    muon_force_ev_per_a: str = NO_VALUE_TEXT
+    hessian: str = NO_VALUE_TEXT
+    zpe_mev: str = NO_VALUE_TEXT
+    is_relaxed: bool = False
+    can_stage_relaxation: bool | None = None
+    has_completed_hessian: bool = False
+    hessian_verdict_kind: str = ""
+    can_mark_as_stopping_site: bool | None = None
+    can_nudge_off_ridge: bool | None = None
+    hessian_is_warning: bool | None = None
+    tooltip: str = ""
+
+    @property
+    def effective_can_stage_relaxation(self) -> bool:
+        if self.can_stage_relaxation is not None:
+            return bool(self.can_stage_relaxation)
+        return not self.is_relaxed
+
+    @property
+    def effective_can_mark_as_stopping_site(self) -> bool:
+        if self.can_mark_as_stopping_site is not None:
+            return bool(self.can_mark_as_stopping_site)
+        return bool(self.is_relaxed)
+
+    @property
+    def effective_can_nudge_off_ridge(self) -> bool:
+        if self.can_nudge_off_ridge is not None:
+            return bool(self.can_nudge_off_ridge)
+        return self.hessian_verdict_kind == HessianVerdictKind.HIGHER_ORDER_SADDLE.value
+
+    @property
+    def effective_hessian_is_warning(self) -> bool:
+        if self.hessian_is_warning is not None:
+            return bool(self.hessian_is_warning)
+        return WARNING_MARK in self.hessian
+
+
+def _format_frac_component(value: float) -> str:
+    snapped = 0.0 if abs(value) < 1e-6 else float(value)
+    common_fractions = (
+        (0.0, "0"),
+        (0.25, "¼"),
+        (1.0 / 3.0, "⅓"),
+        (0.5, "½"),
+        (2.0 / 3.0, "⅔"),
+        (0.75, "¾"),
+    )
+    for target, glyph in common_fractions:
+        if abs(snapped - target) <= 5e-4:
+            return glyph
+    return f"{snapped:.3f}".rstrip("0").rstrip(".")
+
+
+def _format_frac_tuple(position: Sequence[float]) -> str:
+    return "(" + ", ".join(_format_frac_component(float(v)) for v in position) + ")"
+
+
+def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
+    wyckoff = candidate.wyckoff_label.strip()
+    sym = (candidate.site_symmetry_symbol or "").strip()
+    dim = int(candidate.locus_dimension)
+    if dim == 0:
+        coords = _format_frac_tuple(candidate.fractional_position)
+        return f"{wyckoff} · {coords}" if wyckoff else coords
+    if dim == 1:
+        axis_label = f"axis ({sym})" if sym and sym != "1" else "1D line"
+        return f"{wyckoff} · {axis_label}" if wyckoff else axis_label.capitalize()
+    if dim == 2:
+        plane_label = f"mirror ({sym})" if sym and sym != "1" else "2D plane"
+        return f"{wyckoff} · {plane_label}" if wyckoff else plane_label.capitalize()
+    if candidate.source == "idpp_midpoint":
+        return "IDPP midpoint"
+    if candidate.source == "voronoi_aperture":
+        return "Voronoi aperture"
+    coords = _format_frac_tuple(candidate.fractional_position)
+    return f"{wyckoff} · {coords}" if wyckoff else f"General · {coords}"
+
+
+def _candidate_locus_label(candidate: TransitionStateCandidate) -> str:
+    dim = int(candidate.locus_dimension)
+    sym = (candidate.site_symmetry_symbol or "").strip()
+    sym_suffix = f" ({sym})" if sym and sym != "1" else ""
+    if dim == 0:
+        return f"0D point{sym_suffix}"
+    if dim == 1:
+        return f"1D line{sym_suffix}"
+    if dim == 2:
+        return f"2D plane{sym_suffix}"
+    return "3D general"
+
+
+def _hop_bend_angle_deg(
+    point_cartesian: Sequence[float],
+    start_cartesian: Sequence[float],
+    end_cartesian: Sequence[float],
+) -> float | None:
+    point = np.asarray(point_cartesian, dtype=float).reshape(3)
+    v_start = np.asarray(start_cartesian, dtype=float).reshape(3) - point
+    v_end = np.asarray(end_cartesian, dtype=float).reshape(3) - point
+    norm_start = float(np.linalg.norm(v_start))
+    norm_end = float(np.linalg.norm(v_end))
+    if norm_start <= 1e-12 or norm_end <= 1e-12:
+        return None
+    cos_angle = float(np.clip(np.dot(v_start, v_end) / (norm_start * norm_end), -1.0, 1.0))
+    return float(math.degrees(math.acos(cos_angle)))
+
+
+def _unwrapped_endpoints(
+    start_fractional: Sequence[float],
+    end_fractional: Sequence[float],
+    lattice: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    f_start = np.asarray(start_fractional, dtype=float).reshape(3)
+    f_end = np.asarray(end_fractional, dtype=float).reshape(3)
+    explicit = bool(
+        np.any(f_start < -_FACE_IMAGE_TOL)
+        or np.any(f_start > 1.0 + _FACE_IMAGE_TOL)
+        or np.any(f_end < -_FACE_IMAGE_TOL)
+        or np.any(f_end > 1.0 + _FACE_IMAGE_TOL)
+    )
+    if explicit:
+        return f_start, f_end
+    delta = np.asarray(nearest_image_delta(f_end, f_start, lattice), dtype=float)
+    raw_len = float(np.linalg.norm((f_end - f_start) @ lattice))
+    min_len = float(np.linalg.norm(delta @ lattice))
+    if raw_len <= min_len + 1e-12:
+        return f_start, f_end
+    shift = np.rint(f_start + delta - f_end)
+    return f_start, f_end + shift
+
+
+def _clip_line_to_box(
+    anchor_cartesian: np.ndarray,
+    direction_cartesian: np.ndarray,
+    lattice: np.ndarray,
+    *,
+    cell_origin_fractional: Sequence[float] = (0.0, 0.0, 0.0),
+    fallback_half_span_ang: float = 1.5,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Clip a 1D Cartesian line ``anchor + t * direction`` against the shifted unit cell."""
+
+    inv_lattice = np.linalg.inv(lattice)
+    origin = np.asarray(cell_origin_fractional, dtype=float).reshape(3)
+    f0 = anchor_cartesian @ inv_lattice - origin
+    df = direction_cartesian @ inv_lattice
+
+    t_low = -float("inf")
+    t_high = float("inf")
+    for axis in range(3):
+        slope = float(df[axis])
+        pos = float(f0[axis])
+        if abs(slope) <= 1e-12:
+            if pos < -1e-6 or pos > 1.0 + 1e-6:
+                return (
+                    anchor_cartesian - fallback_half_span_ang * direction_cartesian,
+                    anchor_cartesian + fallback_half_span_ang * direction_cartesian,
+                )
+            continue
+        t1 = (0.0 - pos) / slope
+        t2 = (1.0 - pos) / slope
+        t_low = max(t_low, min(t1, t2))
+        t_high = min(t_high, max(t1, t2))
+
+    if not (math.isfinite(t_low) and math.isfinite(t_high)) or t_low >= t_high - 1e-6:
+        return (
+            anchor_cartesian - fallback_half_span_ang * direction_cartesian,
+            anchor_cartesian + fallback_half_span_ang * direction_cartesian,
+        )
+    return (
+        anchor_cartesian + t_low * direction_cartesian,
+        anchor_cartesian + t_high * direction_cartesian,
+    )
+
+
+def _plane_cell_origin(unwrapped_fractional: Sequence[float]) -> tuple[float, float, float]:
+    coords = [float(value) for value in unwrapped_fractional]
+    if all(-1e-6 <= value <= 1.0 + 1e-6 for value in coords):
+        return (0.0, 0.0, 0.0)
+    return (
+        float(math.floor(coords[0])),
+        float(math.floor(coords[1])),
+        float(math.floor(coords[2])),
+    )
+
+
+def _structure_signature(structure: Structure | None) -> tuple[Any, ...] | None:
+    if structure is None:
+        return None
+    return (
+        tuple(tuple(round(float(c), 9) for c in row) for row in structure.lattice_vectors),
+        tuple(str(s) for s in structure.species),
+        tuple(tuple(round(float(c), 9) for c in row) for row in structure.fractional_positions),
+    )
+
+
+class _ExplorerSplitter(QSplitter):
+    """Splitter that yields its minimum height so sibling panels keep their natural height."""
+
+    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
+        return QSize(super().sizeHint().width(), self.minimumSizeHint().height())
+
+
+class _HopProfilePlot(QWidget):
+    """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
+
+    _MINIMUM_CANVAS_SIZE = (240, 140)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._clearance_profile: HopProfile | None = None
+        self._uep_profile: HopProfile | None = None
+        self._ts_reaction_coord: float | None = None
+        self._ts_clearance_ang: float | None = None
+        self._ts_uep_mev: float | None = None
+        self._drawn_palette = current_palette()
+        self._axes: Axes | None = None
+        self._uep_axes: Axes | None = None
+
+        self._figure, self._canvas = create_plot_canvas(
+            figsize=(4.4, 2.0),
+            facecolor=self._drawn_palette.bg_primary,
+            minimum_size=self._MINIMUM_CANVAS_SIZE,
+        )
+        self._canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self._canvas.setAccessibleName("Hop clearance and UEP profile")
+        self._frame = PlotFrame(self._canvas, title="Hop clearance and UEP profile", parent=self)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        layout.addWidget(self._frame)
+        self._redraw()
+
+    @property
+    def frame(self) -> PlotFrame:
+        return self._frame
+
+    @property
+    def figure(self):
+        return self._figure
+
+    @property
+    def canvas(self):
+        return self._canvas
+
+    @property
+    def primary_axes(self) -> Axes | None:
+        return self._axes
+
+    @property
+    def uep_axes(self) -> Axes | None:
+        return self._uep_axes
+
+    def clear_profile(self) -> None:
+        self._clearance_profile = None
+        self._uep_profile = None
+        self._ts_reaction_coord = None
+        self._ts_clearance_ang = None
+        self._ts_uep_mev = None
+        self._redraw()
+
+    def set_profiles(
+        self,
+        clearance_profile: HopProfile | None,
+        *,
+        uep_profile: HopProfile | None = None,
+        ts_reaction_coord: float | None = None,
+        ts_clearance_ang: float | None = None,
+        ts_uep_mev: float | None = None,
+    ) -> None:
+        self._clearance_profile = clearance_profile
+        self._uep_profile = uep_profile
+        self._ts_reaction_coord = ts_reaction_coord
+        self._ts_clearance_ang = ts_clearance_ang
+        self._ts_uep_mev = ts_uep_mev
+        self._redraw()
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if (
+            is_theme_change_event(event)
+            and hasattr(self, "_drawn_palette")
+            and current_palette() != self._drawn_palette
+        ):
+            self._redraw()
+
+    def _redraw(self) -> None:
+        palette = current_palette()
+        series = plot_series_colours()
+        overlays = structure_overlay_colours(palette)
+        self._drawn_palette = palette
+        self._figure.set_facecolor(palette.bg_primary)
+        self._figure.clear()
+        self._axes = None
+        self._uep_axes = None
+
+        axes = self._figure.add_subplot()
+        self._axes = axes
+        style_plot_axes(axes, facecolor=palette.bg_primary)
+
+        if self._clearance_profile is None or not self._clearance_profile.reaction_coordinates:
+            axes.set_xticks([])
+            axes.set_yticks([])
+            axes.text(
+                0.5,
+                0.5,
+                "Select a hop and candidate locus to view clearance and UEP profiles.",
+                transform=axes.transAxes,
+                ha="center",
+                va="center",
+                color=palette.text_muted,
+                wrap=True,
+            )
+            self._canvas.draw_idle()
+            return
+
+        s_vals = np.asarray(self._clearance_profile.reaction_coordinates, dtype=float)
+        clearance_vals = np.asarray(self._clearance_profile.values, dtype=float)
+        handles = []
+        labels = []
+        (clearance_line,) = axes.plot(
+            s_vals,
+            clearance_vals,
+            color=series.energy,
+            linewidth=1.8,
+            label="Host clearance (Å)",
+        )
+        handles.append(clearance_line)
+        labels.append("Clearance (Å)")
+        axes.set_xlabel("Reaction coordinate s")
+        axes.set_ylabel("Clearance (Å)", color=series.energy)
+        axes.tick_params(axis="y", colors=series.energy)
+        axes.set_xlim(0.0, 1.0)
+
+        if self._ts_reaction_coord is not None and math.isfinite(self._ts_reaction_coord):
+            axes.axvline(
+                self._ts_reaction_coord,
+                color=overlays.transition_state_marker,
+                linestyle="--",
+                linewidth=1.2,
+                alpha=0.85,
+            )
+            if self._ts_clearance_ang is not None and math.isfinite(self._ts_clearance_ang):
+                axes.plot(
+                    [self._ts_reaction_coord],
+                    [self._ts_clearance_ang],
+                    linestyle="none",
+                    marker="D",
+                    markersize=7.0,
+                    markerfacecolor=overlays.transition_state_marker,
+                    markeredgecolor=palette.bg_primary,
+                    zorder=5,
+                )
+
+        if self._uep_profile is not None and self._uep_profile.reaction_coordinates:
+            uep_s = np.asarray(self._uep_profile.reaction_coordinates, dtype=float)
+            uep_mev = np.asarray(self._uep_profile.values, dtype=float) * MEV_PER_EV
+            uep_axes = axes.twinx()
+            self._uep_axes = uep_axes
+            uep_axes.set_facecolor("none")
+            uep_axes.grid(False)
+            for spine_name, spine in uep_axes.spines.items():
+                spine.set_visible(spine_name == "right")
+                spine.set_color(palette.border)
+            (uep_line,) = uep_axes.plot(
+                uep_s,
+                uep_mev,
+                color=series.stress,
+                linewidth=1.6,
+                linestyle="-",
+                label="ΔUEP (meV)",
+            )
+            handles.append(uep_line)
+            labels.append("ΔUEP (meV)")
+            uep_axes.set_ylabel("ΔUEP (meV)", color=series.stress)
+            uep_axes.tick_params(axis="y", colors=series.stress)
+            if (
+                self._ts_reaction_coord is not None
+                and self._ts_uep_mev is not None
+                and math.isfinite(self._ts_reaction_coord)
+                and math.isfinite(self._ts_uep_mev)
+            ):
+                uep_axes.plot(
+                    [self._ts_reaction_coord],
+                    [self._ts_uep_mev],
+                    linestyle="none",
+                    marker="D",
+                    markersize=6.5,
+                    markerfacecolor=series.stress,
+                    markeredgecolor=palette.bg_primary,
+                    zorder=5,
+                )
+
+        if len(handles) > 1:
+            legend = axes.legend(handles, labels, loc="upper left", fontsize="small")
+            style_plot_legend(legend, frame_alpha=0.88)
+
+        self._canvas.draw_idle()
+
+
+class TransitionStateExplorerWidget(QWidget):
+    """Interactive 3D symmetry-element explorer and Saved transition states handoff panel.
+
+    The widget never mutates project or service records directly; every user
+    command is surfaced as a clean Qt signal carrying immutable payloads or IDs.
+    """
+
+    hop_changed = Signal(str)
+    candidate_state_changed = Signal(object)
+    save_transition_state_requested = Signal(object)
+    stage_relaxation_requested = Signal(str)
+    run_muon_hessian_requested = Signal(str)
+    open_modes_requested = Signal(str)
+    mark_as_stopping_site_requested = Signal(str)
+    nudge_off_ridge_requested = Signal(str)
+    open_site_catalogue_requested = Signal()
+    remove_transition_state_requested = Signal(str)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAccessibleName("Transition state explorer")
+
+        self._structure: Structure | None = None
+        self._viewer_structure_sig: tuple[Any, ...] | None = None
+        self._uep_field: UepField | None = None
+        self._hops: list[ExplorerHopOption] = []
+        self._candidates: list[TransitionStateCandidate] = []
+        self._saved_rows: list[SavedTransitionStateRow] = []
+
+        self._active_hop_key: str = ""
+        self._active_start_frac: np.ndarray | None = None
+        self._active_end_frac: np.ndarray | None = None
+        self._active_candidate_index: int = -1
+        self._active_anchor_cart: np.ndarray | None = None
+        self._active_coords_ang: tuple[float, ...] = ()
+        self._active_state: ExplorerCandidateState | None = None
+        self._slider_bounds: list[tuple[float, float]] = [(-1.5, 1.5), (-1.5, 1.5)]
+        self._cached_symmetry_lines: list[dict[str, Any]] = []
+        self._locus_ui_mode: int | None = None
+        self._tab_order_dirty = True
+        self._drawn_palette = current_palette()
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(card_margins())
+        root.setSpacing(form_spacing())
+
+        root.addWidget(self._build_explorer_group(), 1)
+        root.addWidget(self._build_saved_group(), 0)
+
+        self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
+            self._saved_table,
+            self._on_remove_selected_transition_state,
+            action="removing the selected transition state",
+        )
+
+        self._sync_locus_controls_for_mode(None)
+        self._update_saved_action_states()
+        self._refresh_empty_states()
+
+    # ------------------------------------------------------------------
+    # Layout builders
+    # ------------------------------------------------------------------
+
+    def _build_explorer_group(self) -> QGroupBox:
+        self._explorer_group = QGroupBox("Symmetry and saddle explorer", self)
+        layout = QVBoxLayout(self._explorer_group)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(form_spacing())
+
+        # Hop selector row
+        hop_row = QHBoxLayout()
+        hop_row.setContentsMargins(0, 0, 0, 0)
+        hop_row.setSpacing(form_spacing())
+
+        hop_label = QLabel("Hop", self._explorer_group)
+        self._hop_combo = ElidingComboBox(self._explorer_group)
+        self._hop_combo.setAccessibleName("Hop")
+        self._hop_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self._hop_combo.setMinimumContentsLength(_HOP_COMBO_MIN_CHARACTERS)
+        self._hop_combo.setToolTip(
+            "Select a symmetry-distinct muon hop to explore its transition-state loci."
+        )
+        self._hop_combo.currentIndexChanged.connect(self._on_hop_combo_changed)
+        hop_label.setBuddy(self._hop_combo)
+
+        self._hop_summary_label = ElidingLabel("", self._explorer_group)
+        style_hint_text(self._hop_summary_label)
+
+        hop_row.addWidget(hop_label)
+        hop_row.addWidget(self._hop_combo, 1)
+        hop_row.addWidget(self._hop_summary_label, 1)
+        layout.addLayout(hop_row)
+
+        # Main horizontal splitter: Candidate Loci table (left) | 3D viewer + PlotFrame (right)
+        self._main_splitter = _ExplorerSplitter(Qt.Orientation.Horizontal, self._explorer_group)
+        self._main_splitter.setChildrenCollapsible(False)
+
+        left_pane = QWidget(self._main_splitter)
+        left_layout = QVBoxLayout(left_pane)
+        left_layout.setContentsMargins(0, 0, 0, 0)
+        left_layout.setSpacing(SPACING.xs)
+
+        self._candidates_heading = QLabel("Candidate loci", left_pane)
+        style_hint_text(self._candidates_heading)
+        left_layout.addWidget(self._candidates_heading)
+
+        self._candidates_table = create_workflow_table(
+            _CANDIDATE_HEADERS,
+            selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
+            resize_to_contents_columns=(2, 3),
+            stretch_last_section=False,
+            accessible_name="Candidate loci",
+            parent=left_pane,
+        )
+        set_header_tooltips(self._candidates_table, _CANDIDATE_HEADER_TOOLTIPS)
+        distribute_spare_column_width(self._candidates_table, {0: 3, 1: 2})
+        self._candidates_table.setToolTip(
+            "Select a candidate symmetry locus or geometric midpoint to inspect it in 3D."
+        )
+        self._candidates_table.itemSelectionChanged.connect(self._on_candidate_selection_changed)
+        left_layout.addWidget(self._candidates_table, 1)
+
+        self._candidates_empty_label = make_empty_state_label(_EMPTY_HOPS_MESSAGE, parent=left_pane)
+        left_layout.addWidget(self._candidates_empty_label, 1)
+
+        self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
+        self._right_splitter.setChildrenCollapsible(False)
+
+        self._viewer = AtomicStructureViewer(self._right_splitter)
+        self._viewer.setAccessibleName("3D hop and symmetry viewer")
+        self._viewer.set_empty_message("Select a hop to inspect its 3D corridor and symmetry loci.")
+        self._profile_plot = _HopProfilePlot(self._right_splitter)
+
+        self._right_splitter.addWidget(self._viewer)
+        self._right_splitter.addWidget(self._profile_plot)
+        self._right_splitter.setStretchFactor(0, 3)
+        self._right_splitter.setStretchFactor(1, 2)
+        self._right_splitter.setSizes([250, 155])
+
+        self._main_splitter.addWidget(left_pane)
+        self._main_splitter.addWidget(self._right_splitter)
+        self._main_splitter.setStretchFactor(0, 2)
+        self._main_splitter.setStretchFactor(1, 3)
+        self._main_splitter.setSizes([380, 720])
+        layout.addWidget(self._main_splitter, 1)
+
+        # Interactive locus controls + action buttons
+        layout.addWidget(self._build_locus_controls_bar())
+        return self._explorer_group
+
+    def _build_locus_controls_bar(self) -> QWidget:
+        container = QWidget(self._explorer_group)
+        style_inline_group(container)
+        outer = QVBoxLayout(container)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(SPACING.xs)
+
+        # Parameter controls row (adapts to 0D / 1D / 2D / 3D)
+        self._locus_inputs_row = QWidget(container)
+        style_inline_group(self._locus_inputs_row)
+        inputs_layout = WrappingRowLayout(self._locus_inputs_row, spacing=SPACING.sm)
+        inputs_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._fixed_readout_label = QLabel("", self._locus_inputs_row)
+        self._fixed_readout_label.setAccessibleName("Fixed locus coordinates")
+        self._fixed_readout_label.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        inputs_layout.addWidget(self._fixed_readout_label)
+
+        # 1D / 2D slider u
+        self._u_group = QWidget(self._locus_inputs_row)
+        style_inline_group(self._u_group)
+        u_layout = QHBoxLayout(self._u_group)
+        u_layout.setContentsMargins(0, 0, 0, 0)
+        u_layout.setSpacing(SPACING.xs)
+        self._u_label = QLabel("u (Å)", self._u_group)
+        self._u_slider = QSlider(Qt.Orientation.Horizontal, self._u_group)
+        self._u_slider.setAccessibleName("Locus position u")
+        self._u_slider.setToolTip("Slide along the first symmetry-locus tangent direction in Å.")
+        self._u_slider.setRange(-_SLIDER_RESOLUTION, _SLIDER_RESOLUTION)
+        self._u_slider.setMinimumWidth(110)
+        self._u_slider.valueChanged.connect(self._on_slider_changed)
+        self._u_edit = DecimalLineEdit(
+            self._u_group,
+            minimum=-50.0,
+            maximum=50.0,
+            decimals=4,
+            standard_notation=True,
+        )
+        self._u_edit.setAccessibleName("Locus offset u in Å")
+        self._u_edit.setToolTip("Offset along the first symmetry-locus tangent direction in Å.")
+        self._u_edit.set_width_for_values("-0.000", "-10.0000")
+        self._u_edit.valueChanged.connect(self._on_locus_offset_edit_changed)
+        self._u_edit.editingFinished.connect(self._on_locus_offset_editing_finished)
+        self._u_label.setBuddy(self._u_slider)
+        u_layout.addWidget(self._u_label)
+        u_layout.addWidget(self._u_slider, 1)
+        u_layout.addWidget(self._u_edit)
+        inputs_layout.addWidget(self._u_group)
+
+        # 2D slider v
+        self._v_group = QWidget(self._locus_inputs_row)
+        style_inline_group(self._v_group)
+        v_layout = QHBoxLayout(self._v_group)
+        v_layout.setContentsMargins(0, 0, 0, 0)
+        v_layout.setSpacing(SPACING.xs)
+        self._v_label = QLabel("v (Å)", self._v_group)
+        self._v_slider = QSlider(Qt.Orientation.Horizontal, self._v_group)
+        self._v_slider.setAccessibleName("Locus position v")
+        self._v_slider.setToolTip("Slide along the second symmetry-locus tangent direction in Å.")
+        self._v_slider.setRange(-_SLIDER_RESOLUTION, _SLIDER_RESOLUTION)
+        self._v_slider.setMinimumWidth(110)
+        self._v_slider.valueChanged.connect(self._on_slider_changed)
+        self._v_edit = DecimalLineEdit(
+            self._v_group,
+            minimum=-50.0,
+            maximum=50.0,
+            decimals=4,
+            standard_notation=True,
+        )
+        self._v_edit.setAccessibleName("Locus offset v in Å")
+        self._v_edit.setToolTip("Offset along the second symmetry-locus tangent direction in Å.")
+        self._v_edit.set_width_for_values("-0.000", "-10.0000")
+        self._v_edit.valueChanged.connect(self._on_locus_offset_edit_changed)
+        self._v_edit.editingFinished.connect(self._on_locus_offset_editing_finished)
+        self._v_label.setBuddy(self._v_slider)
+        v_layout.addWidget(self._v_label)
+        v_layout.addWidget(self._v_slider, 1)
+        v_layout.addWidget(self._v_edit)
+        inputs_layout.addWidget(self._v_group)
+
+        # Fractional coordinate edits (x, y, z) for 1D / 2D / 3D
+        self._frac_group = QWidget(self._locus_inputs_row)
+        style_inline_group(self._frac_group)
+        frac_layout = QHBoxLayout(self._frac_group)
+        frac_layout.setContentsMargins(0, 0, 0, 0)
+        frac_layout.setSpacing(SPACING.xs)
+        frac_label = QLabel("Fractional", self._frac_group)
+        frac_layout.addWidget(frac_label)
+
+        self._frac_edits: list[DecimalLineEdit] = []
+        for axis in ("x", "y", "z"):
+            edit = DecimalLineEdit(
+                self._frac_group,
+                minimum=-5.0,
+                maximum=6.0,
+                decimals=5,
+                standard_notation=True,
+                caption=axis,
+            )
+            edit.setAccessibleName(f"Fractional coordinate {axis}")
+            edit.setToolTip(
+                f"Fractional coordinate {axis} of the active transition-state position."
+            )
+            edit.set_width_for_values("0.0000", "-1.00000")
+            edit.valueChanged.connect(self._on_fractional_edit_changed)
+            edit.editingFinished.connect(self._on_fractional_editing_finished)
+            frac_layout.addWidget(edit)
+            self._frac_edits.append(edit)
+        inputs_layout.addWidget(self._frac_group)
+        outer.addWidget(self._locus_inputs_row)
+
+        # Metrics readout + Snap / Save actions row
+        action_bar = QWidget(container)
+        style_inline_group(action_bar)
+        action_layout = WrappingRowLayout(action_bar, spacing=SPACING.sm)
+        action_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._snap_clearance_button = QPushButton("Snap to max clearance", action_bar)
+        self._snap_clearance_button.setAccessibleName("Snap to max clearance")
+        self._snap_clearance_button.clicked.connect(self._on_snap_max_clearance)
+
+        self._snap_uep_button = QPushButton("Snap to UEP", action_bar)
+        self._snap_uep_button.setAccessibleName("Snap to UEP")
+        self._snap_uep_button.clicked.connect(self._on_snap_uep)
+
+        self._save_ts_button = QPushButton("Save transition state", action_bar)
+        self._save_ts_button.setAccessibleName("Save transition state")
+        self._save_ts_button.clicked.connect(self._on_save_transition_state)
+
+        self._metrics_label = ElidingLabel("", action_bar)
+        self._metrics_label.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
+        )
+        style_hint_text(self._metrics_label)
+
+        action_layout.addWidget(self._snap_clearance_button)
+        action_layout.addWidget(self._snap_uep_button)
+        action_layout.addWidget(self._save_ts_button)
+        action_layout.addWidget(self._metrics_label)
+        outer.addWidget(action_bar)
+        return container
+
+    def _build_saved_group(self) -> QGroupBox:
+        self._saved_group = QGroupBox("Saved transition states", self)
+        layout = QVBoxLayout(self._saved_group)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(SPACING.xs)
+
+        self._saved_table = create_workflow_table(
+            _SAVED_HEADERS,
+            selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
+            resize_to_contents_columns=(3, 4, 6),
+            stretch_last_section=False,
+            accessible_name="Saved transition states",
+            prefer_maximum_height=True,
+            parent=self._saved_group,
+        )
+        set_header_tooltips(self._saved_table, _SAVED_HEADER_TOOLTIPS)
+        distribute_spare_column_width(self._saved_table, {0: 2, 1: 2, 2: 2, 5: 2})
+        self._saved_table.setToolTip(
+            "Select a saved transition state to relax, check its Hessian, reclassify, or remove it."
+        )
+        self._saved_table.itemSelectionChanged.connect(self._update_saved_action_states)
+        layout.addWidget(self._saved_table)
+
+        self._saved_empty_label = QLabel(_EMPTY_SAVED_MESSAGE, self._saved_group)
+        self._saved_empty_label.setWordWrap(True)
+        style_hint_text(self._saved_empty_label)
+        layout.addWidget(self._saved_empty_label)
+
+        buttons_bar = QWidget(self._saved_group)
+        style_inline_group(buttons_bar)
+        buttons_layout = WrappingRowLayout(buttons_bar, spacing=SPACING.sm)
+        buttons_layout.setContentsMargins(0, 0, 0, 0)
+
+        self._stage_relaxation_button = QPushButton("Stage relaxation…", buttons_bar)
+        self._stage_relaxation_button.setAccessibleName("Stage relaxation")
+        self._stage_relaxation_button.clicked.connect(self._emit_stage_relaxation)
+
+        self._hessian_button = QPushButton("Run muon Hessian…", buttons_bar)
+        self._hessian_button.setAccessibleName("Run muon Hessian")
+        self._hessian_button.clicked.connect(self._emit_run_hessian)
+
+        self._open_modes_button = QPushButton("Open modes", buttons_bar)
+        self._open_modes_button.setAccessibleName("Open modes")
+        self._open_modes_button.clicked.connect(self._emit_open_modes)
+
+        self._mark_stopping_site_button = QPushButton("Mark as stopping site", buttons_bar)
+        self._mark_stopping_site_button.setAccessibleName("Mark as stopping site")
+        self._mark_stopping_site_button.clicked.connect(self._emit_mark_as_stopping_site)
+
+        self._nudge_off_ridge_button = QPushButton("Nudge off ridge…", buttons_bar)
+        self._nudge_off_ridge_button.setAccessibleName("Nudge off ridge")
+        self._nudge_off_ridge_button.clicked.connect(self._emit_nudge_off_ridge)
+
+        self._open_site_catalogue_button = QPushButton("Site catalogue…", buttons_bar)
+        self._open_site_catalogue_button.setAccessibleName("Site catalogue")
+        self._open_site_catalogue_button.setToolTip(
+            "Open the Site catalogue to browse, rename, or reclassify stopping sites and "
+            "transition states."
+        )
+        self._open_site_catalogue_button.clicked.connect(self.open_site_catalogue_requested)
+
+        self._remove_ts_button = QPushButton("Remove", buttons_bar)
+        self._remove_ts_button.setAccessibleName("Remove transition state")
+        self._remove_ts_button.clicked.connect(self._on_remove_selected_transition_state)
+
+        for button in (
+            self._stage_relaxation_button,
+            self._hessian_button,
+            self._open_modes_button,
+            self._mark_stopping_site_button,
+            self._nudge_off_ridge_button,
+            self._open_site_catalogue_button,
+            self._remove_ts_button,
+        ):
+            buttons_layout.addWidget(button)
+        layout.addWidget(buttons_bar)
+
+        fit_table_height_to_rows(
+            self._saved_table,
+            minimum_rows=_MIN_SAVED_ROWS,
+            maximum_rows=_MAX_SAVED_ROWS,
+        )
+        return self._saved_group
+
+    # ------------------------------------------------------------------
+    # Public view-model API
+    # ------------------------------------------------------------------
+
+    @property
+    def viewer(self) -> AtomicStructureViewer:
+        """The embedded 3D structure and symmetry-element viewer."""
+
+        return self._viewer
+
+    @property
+    def profile_plot(self) -> _HopProfilePlot:
+        """The embedded live clearance and UEP profile plot."""
+
+        return self._profile_plot
+
+    def selected_hop_key(self) -> str:
+        """Return the currently selected hop key, or ``""`` when none is selected."""
+
+        data = self._hop_combo.currentData()
+        return str(data) if isinstance(data, str) else ""
+
+    def active_candidate_state(self) -> ExplorerCandidateState | None:
+        """Return the current evaluated candidate position, or ``None``."""
+
+        return self._active_state
+
+    def selected_saved_site_id(self) -> str:
+        """Return the selected saved transition-state ID, or ``""``."""
+
+        row = self._selected_saved_row()
+        return row.site_id if row is not None else ""
+
+    def set_structure(self, structure: Structure | None) -> None:
+        """Set the host or supercell structure displayed in the 3D explorer."""
+
+        self._structure = structure
+        self._sync_viewer_structure()
+        if self._active_candidate_index >= 0 and self._active_candidate_index < len(
+            self._candidates
+        ):
+            self._select_candidate_index(self._active_candidate_index, preserve_coords=True)
+        else:
+            self._render_hop_without_candidate()
+
+    def set_uep_field(self, uep_field: UepField | None) -> None:
+        """Attach or clear the optional UEP field used for live profiles and UEP snapping."""
+
+        self._uep_field = uep_field
+        if self._active_state is not None and self._structure is not None:
+            self._evaluate_and_apply(self._active_coords_ang, force_edits=False, in_place=True)
+        self._update_locus_action_states()
+
+    def set_hops(
+        self,
+        hops: Sequence[ExplorerHopOption],
+        *,
+        selected_key: str = "",
+        structure: Structure | None = None,
+        uep_field: UepField | None = None,
+        update_uep_field: bool = False,
+    ) -> None:
+        """Populate the hop selector and optionally select ``selected_key``."""
+
+        self._hops = list(hops)
+        if structure is not None:
+            self._structure = structure
+        if update_uep_field or uep_field is not None:
+            self._uep_field = uep_field
+
+        target_key = selected_key.strip() or self._active_hop_key
+        with QSignalBlocker(self._hop_combo):
+            self._hop_combo.clear()
+            for hop in self._hops:
+                self._hop_combo.addItem(hop.label, hop.key)
+            chosen_index = -1
+            if self._hops:
+                chosen_index = 0
+                if target_key:
+                    for index, hop in enumerate(self._hops):
+                        if hop.key == target_key:
+                            chosen_index = index
+                            break
+                self._hop_combo.setCurrentIndex(chosen_index)
+
+        if 0 <= self._hop_combo.currentIndex() < len(self._hops):
+            hop = self._hops[self._hop_combo.currentIndex()]
+            self._apply_selected_hop(hop, emit_signal=False)
+        else:
+            self._active_hop_key = ""
+            self._active_start_frac = None
+            self._active_end_frac = None
+            self._hop_combo.setToolTip(
+                "Select a symmetry-distinct muon hop to explore its transition-state loci."
+            )
+            self._hop_summary_label.setText("")
+            self.set_candidates(())
+
+    def set_candidates(
+        self,
+        candidates: Sequence[TransitionStateCandidate],
+        *,
+        structure: Structure | None = None,
+        start_fractional: Sequence[float] | None = None,
+        end_fractional: Sequence[float] | None = None,
+        uep_field: UepField | None = None,
+        update_uep_field: bool = False,
+        selected_index: int = 0,
+    ) -> None:
+        """Populate the candidate loci table for the active hop and select ``selected_index``."""
+
+        if structure is not None:
+            self._structure = structure
+        if update_uep_field or uep_field is not None:
+            self._uep_field = uep_field
+        if start_fractional is not None and end_fractional is not None:
+            self._set_active_endpoints(start_fractional, end_fractional)
+
+        self._candidates = list(candidates)
+        self._candidates_heading.setText(
+            f"Candidate loci ({len(self._candidates)})" if self._candidates else "Candidate loci"
+        )
+        self._populate_candidates_table()
+        self._refresh_empty_states()
+
+        if self._candidates:
+            clamped = max(0, min(int(selected_index), len(self._candidates) - 1))
+            with QSignalBlocker(self._candidates_table):
+                self._candidates_table.selectRow(clamped)
+            self._select_candidate_index(clamped, preserve_coords=False)
+        else:
+            self._active_candidate_index = -1
+            self._active_anchor_cart = None
+            self._active_coords_ang = ()
+            self._active_state = None
+            self._cached_symmetry_lines = []
+            self._sync_locus_controls_for_mode(None)
+            self._render_hop_without_candidate()
+
+    def set_saved_transition_states(
+        self,
+        rows: Sequence[SavedTransitionStateRow],
+        *,
+        selected_site_id: str = "",
+    ) -> None:
+        """Populate the ``Saved transition states`` table while preserving selection."""
+
+        previous_id = selected_site_id.strip() or self.selected_saved_site_id()
+        self._saved_rows = list(rows)
+        self._saved_group.setTitle(
+            f"Saved transition states ({len(self._saved_rows)})"
+            if self._saved_rows
+            else "Saved transition states"
+        )
+
+        with QSignalBlocker(self._saved_table):
+            self._saved_table.setRowCount(len(self._saved_rows))
+            for row_index, row in enumerate(self._saved_rows):
+                values = (
+                    row.label,
+                    row.locus,
+                    row.relaxation,
+                    row.delta_energy_mev,
+                    row.muon_force_ev_per_a,
+                    row.hessian,
+                    row.zpe_mev,
+                )
+                for col, text in enumerate(values):
+                    set_workflow_table_item(self._saved_table, row_index, col, text)
+                    item = self._saved_table.item(row_index, col)
+                    if item is not None and row.tooltip:
+                        item.setToolTip(row.tooltip)
+                self._apply_saved_row_styling(row_index, row)
+            self._saved_table.resizeRowsToContents()
+
+            selected_row_index = -1
+            if previous_id:
+                for row_index, row in enumerate(self._saved_rows):
+                    if row.site_id == previous_id:
+                        selected_row_index = row_index
+                        break
+            if selected_row_index >= 0:
+                self._saved_table.selectRow(selected_row_index)
+            else:
+                self._saved_table.clearSelection()
+
+        fit_table_height_to_rows(
+            self._saved_table,
+            minimum_rows=_MIN_SAVED_ROWS,
+            maximum_rows=_MAX_SAVED_ROWS,
+        )
+        self._saved_empty_label.setVisible(not self._saved_rows)
+        self._update_saved_action_states()
+
+    def clear(self) -> None:
+        """Reset hops, candidates, structure, overlays, and plot."""
+
+        self._structure = None
+        self._viewer_structure_sig = None
+        self._uep_field = None
+        self.set_hops(())
+        self.set_saved_transition_states(())
+
+    # ------------------------------------------------------------------
+    # Qt lifecycle & theme events
+    # ------------------------------------------------------------------
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if (
+            is_theme_change_event(event)
+            and hasattr(self, "_drawn_palette")
+            and current_palette() != self._drawn_palette
+        ):
+            self._drawn_palette = current_palette()
+            self._refresh_theme_visuals()
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        if self._tab_order_dirty:
+            self._tab_order_dirty = False
+            set_screen_tab_order(self)
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        self._shutdown_viewer()
+        super().closeEvent(event)
+
+    def _shutdown_viewer(self) -> None:
+        viewer = getattr(self, "_viewer", None)
+        if viewer is None:
+            return
+        try:
+            viewer.shutdown()
+        except RuntimeError:
+            pass
+
+    def _refresh_theme_visuals(self) -> None:
+        # Refresh saved table status/warning brushes
+        with QSignalBlocker(self._saved_table):
+            for row_index, row in enumerate(self._saved_rows):
+                self._apply_saved_row_styling(row_index, row)
+        # Refresh 3D overlay colours (isosurface plane, axis lines, diamond marker)
+        if self._active_state is not None:
+            self._render_full_overlays_for_active_candidate()
+        elif self._active_start_frac is not None and self._active_end_frac is not None:
+            self._render_hop_without_candidate()
+
+    # ------------------------------------------------------------------
+    # Hop & candidate selection
+    # ------------------------------------------------------------------
+
+    def _on_hop_combo_changed(self, index: int) -> None:
+        if 0 <= index < len(self._hops):
+            self._apply_selected_hop(self._hops[index], emit_signal=True)
+
+    def _apply_selected_hop(self, hop: ExplorerHopOption, *, emit_signal: bool) -> None:
+        changed = hop.key != self._active_hop_key
+        self._active_hop_key = hop.key
+        self._hop_combo.setToolTip(hop.label)
+
+        if hop.structure is not None:
+            self._structure = hop.structure
+        if hop.uep_field is not None:
+            self._uep_field = hop.uep_field
+
+        self._set_active_endpoints(hop.start_fractional, hop.end_fractional)
+        length_ang = hop.length_ang
+        if (
+            length_ang is None
+            and self._structure is not None
+            and self._active_start_frac is not None
+        ):
+            lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+            length_ang = float(
+                np.linalg.norm((self._active_end_frac - self._active_start_frac) @ lattice)
+            )
+        self._hop_summary_label.setText(
+            f"Chord {length_ang:.2f} Å" if length_ang is not None else ""
+        )
+
+        self.set_candidates(hop.candidates)
+        if emit_signal and changed:
+            self.hop_changed.emit(hop.key)
+
+    def _set_active_endpoints(
+        self,
+        start_fractional: Sequence[float],
+        end_fractional: Sequence[float],
+    ) -> None:
+        if self._structure is not None:
+            lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+            self._active_start_frac, self._active_end_frac = _unwrapped_endpoints(
+                start_fractional, end_fractional, lattice
+            )
+        else:
+            self._active_start_frac = np.asarray(start_fractional, dtype=float).reshape(3)
+            self._active_end_frac = np.asarray(end_fractional, dtype=float).reshape(3)
+
+    def _populate_candidates_table(self) -> None:
+        lattice = (
+            lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+            if self._structure is not None
+            else None
+        )
+        with QSignalBlocker(self._candidates_table):
+            self._candidates_table.setRowCount(len(self._candidates))
+            for row_index, cand in enumerate(self._candidates):
+                clearance_text = (
+                    f"{cand.clearance_ang:.2f}"
+                    if math.isfinite(cand.clearance_ang)
+                    else NO_VALUE_TEXT
+                )
+                angle_text = NO_VALUE_TEXT
+                if lattice is not None:
+                    r_start = np.asarray(cand.start_fractional, dtype=float) @ lattice
+                    r_end = np.asarray(cand.end_fractional, dtype=float) @ lattice
+                    angle = _hop_bend_angle_deg(cand.cartesian_position_ang, r_start, r_end)
+                    if angle is not None:
+                        angle_text = f"{round(angle):.0f}°"
+                values = (
+                    _candidate_display_name(cand),
+                    _candidate_locus_label(cand),
+                    clearance_text,
+                    angle_text,
+                )
+                for col, text in enumerate(values):
+                    set_workflow_table_item(self._candidates_table, row_index, col, text)
+            self._candidates_table.resizeRowsToContents()
+
+    def _refresh_empty_states(self) -> None:
+        has_hops = bool(self._hops) or bool(self._candidates)
+        has_candidates = bool(self._candidates)
+        self._candidates_table.setVisible(has_candidates)
+        self._candidates_empty_label.setVisible(not has_candidates)
+        self._candidates_empty_label.setText(
+            _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
+        )
+
+    def _on_candidate_selection_changed(self) -> None:
+        selected_rows = sorted({index.row() for index in self._candidates_table.selectedIndexes()})
+        if not selected_rows:
+            return
+        row_index = selected_rows[0]
+        if 0 <= row_index < len(self._candidates) and row_index != self._active_candidate_index:
+            self._select_candidate_index(row_index, preserve_coords=False)
+
+    def _select_candidate_index(self, index: int, *, preserve_coords: bool) -> None:
+        candidate = self._candidates[index]
+        self._active_candidate_index = index
+        self._active_anchor_cart = np.asarray(candidate.cartesian_position_ang, dtype=float).copy()
+        self._set_active_endpoints(candidate.start_fractional, candidate.end_fractional)
+
+        dim = int(candidate.locus_dimension)
+        if not preserve_coords or len(self._active_coords_ang) != dim:
+            self._active_coords_ang = (0.0,) * dim
+
+        self._configure_slider_bounds(candidate)
+        self._sync_locus_controls_for_mode(dim)
+        self._sync_viewer_structure()
+
+        if self._structure is not None:
+            self._evaluate_and_apply(self._active_coords_ang, force_edits=True, in_place=False)
+        else:
+            self._active_state = None
+            self._profile_plot.clear_profile()
+            self._update_locus_action_states()
+
+    def _configure_slider_bounds(self, candidate: TransitionStateCandidate) -> None:
+        dim = int(candidate.locus_dimension)
+        half_span = 1.5
+        if self._structure is not None:
+            lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+            r_start = np.asarray(candidate.start_fractional, dtype=float) @ lattice
+            r_end = np.asarray(candidate.end_fractional, dtype=float) @ lattice
+            hop_len = float(np.linalg.norm(r_end - r_start))
+            shortest = shortest_translation_length(lattice, error=EnergyBarrierError)
+            half_span = float(max(0.55 * hop_len, min(0.45 * shortest, 2.25), 0.75))
+
+        bounds = [(-half_span, half_span) for _ in range(max(dim, 2))]
+        self._slider_bounds = bounds
+        for axis, (slider, edit) in enumerate(
+            ((self._u_slider, self._u_edit), (self._v_slider, self._v_edit))
+        ):
+            low, high = bounds[axis]
+            with QSignalBlocker(slider), QSignalBlocker(edit):
+                slider.setRange(
+                    int(round(low * _SLIDER_RESOLUTION)),
+                    int(round(high * _SLIDER_RESOLUTION)),
+                )
+
+    def _sync_locus_controls_for_mode(self, dimension: int | None) -> None:
+        changed = dimension != self._locus_ui_mode
+        self._locus_ui_mode = dimension
+
+        self._locus_inputs_row.setVisible(dimension is not None)
+        self._fixed_readout_label.setVisible(dimension == 0)
+        self._u_group.setVisible(dimension in (1, 2))
+        self._v_group.setVisible(dimension == 2)
+        self._frac_group.setVisible(dimension in (1, 2, 3))
+        if dimension is None:
+            self._metrics_label.setText("")
+
+        self._update_locus_action_states()
+        if changed:
+            if self.isVisible():
+                self._tab_order_dirty = False
+                set_screen_tab_order(self)
+            else:
+                self._tab_order_dirty = True
+
+    def _update_locus_action_states(self) -> None:
+        has_active = self._active_state is not None and self._structure is not None
+        dim = self._active_state.candidate.locus_dimension if has_active else None
+        is_movable = has_active and dim is not None and dim > 0
+
+        self._snap_clearance_button.setEnabled(is_movable)
+        if not has_active:
+            self._snap_clearance_button.setToolTip(
+                "Select a candidate locus to snap to maximum host-atom clearance."
+            )
+        elif dim == 0:
+            self._snap_clearance_button.setToolTip("This candidate is a fixed 0D symmetry point.")
+        else:
+            self._snap_clearance_button.setToolTip(
+                "Move along the active locus to maximise distance from host atoms."
+            )
+
+        has_uep = self._uep_field is not None
+        self._snap_uep_button.setEnabled(is_movable and has_uep)
+        if not has_uep:
+            self._snap_uep_button.setToolTip(
+                "Load a UEP potential on the UEP page to snap to the UEP optimum."
+            )
+        elif not has_active:
+            self._snap_uep_button.setToolTip("Select a candidate locus to snap to the UEP optimum.")
+        elif dim == 0:
+            self._snap_uep_button.setToolTip("This candidate is a fixed 0D symmetry point.")
+        else:
+            self._snap_uep_button.setToolTip(
+                "Move along the active locus to the UEP saddle or minimum."
+            )
+
+        self._save_ts_button.setEnabled(has_active)
+        if has_active:
+            self._save_ts_button.setToolTip(
+                "Save this candidate position as a transition state in the Site catalogue."
+            )
+        else:
+            self._save_ts_button.setToolTip(
+                "Select a candidate locus to save it as a transition state."
+            )
+
+    # ------------------------------------------------------------------
+    # Interactive locus updates & snapping
+    # ------------------------------------------------------------------
+
+    def _on_slider_changed(self, _value: int) -> None:
+        if self._active_state is None or self._structure is None:
+            return
+        dim = int(self._active_state.candidate.locus_dimension)
+        if dim == 1:
+            coords: tuple[float, ...] = (self._u_slider.value() / _SLIDER_RESOLUTION,)
+        elif dim == 2:
+            coords = (
+                self._u_slider.value() / _SLIDER_RESOLUTION,
+                self._v_slider.value() / _SLIDER_RESOLUTION,
+            )
+        else:
+            return
+        self._evaluate_and_apply(coords, force_edits=True, in_place=True)
+
+    def _on_locus_offset_edit_changed(self, _value: float) -> None:
+        self._apply_locus_offset_edits(force_edits=False)
+
+    def _on_locus_offset_editing_finished(self) -> None:
+        self._apply_locus_offset_edits(force_edits=True)
+
+    def _apply_locus_offset_edits(self, *, force_edits: bool) -> None:
+        if self._active_state is None or self._structure is None:
+            return
+        dim = int(self._active_state.candidate.locus_dimension)
+        if dim == 1:
+            coords: tuple[float, ...] = (self._u_edit.value(),)
+        elif dim == 2:
+            coords = (self._u_edit.value(), self._v_edit.value())
+        else:
+            return
+        self._evaluate_and_apply(coords, force_edits=force_edits, in_place=True)
+
+    def _on_fractional_edit_changed(self, _value: float) -> None:
+        self._apply_fractional_edits(force_edits=False)
+
+    def _on_fractional_editing_finished(self) -> None:
+        self._apply_fractional_edits(force_edits=True)
+
+    def _apply_fractional_edits(self, *, force_edits: bool) -> None:
+        if (
+            self._active_state is None
+            or self._structure is None
+            or self._active_anchor_cart is None
+        ):
+            return
+        candidate = self._active_state.candidate
+        dim = int(candidate.locus_dimension)
+        if dim <= 0:
+            return
+
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        f_input = np.array([edit.value() for edit in self._frac_edits], dtype=float)
+        if not np.all(np.isfinite(f_input)):
+            return
+
+        # Keep edits in the unwrapped periodic branch of the hop corridor when wrapped inputs
+        # are typed for a boundary-crossing hop.
+        if (
+            self._active_start_frac is not None
+            and self._active_end_frac is not None
+            and not bool(
+                np.any(f_input < -_FACE_IMAGE_TOL) or np.any(f_input > 1.0 + _FACE_IMAGE_TOL)
+            )
+        ):
+            f_mid = 0.5 * (self._active_start_frac + self._active_end_frac)
+            f_target = f_mid + np.asarray(nearest_image_delta(f_input, f_mid, lattice), dtype=float)
+        else:
+            f_target = f_input
+
+        r_target = f_target @ lattice
+        # Project orthogonally onto the locus tangent basis so 1D/2D candidates never leave
+        # their symmetry element, while 3D (orthonormal 3x3 basis) reproduces r_target exactly.
+        coords_arr = (r_target - self._active_anchor_cart) @ candidate.locus.basis_cartesian.T
+        coords = tuple(float(v) for v in coords_arr.reshape(-1))
+        self._evaluate_and_apply(coords, force_edits=force_edits, in_place=True)
+
+    def _on_snap_max_clearance(self) -> None:
+        if (
+            self._active_state is None
+            or self._structure is None
+            or self._active_anchor_cart is None
+        ):
+            return
+        candidate = self._active_state.candidate
+        try:
+            evaluation = snap_locus_to_max_clearance(
+                candidate.locus,
+                self._structure,
+                start_fractional=candidate.start_fractional,
+                end_fractional=candidate.end_fractional,
+                anchor_cartesian_ang=self._active_anchor_cart,
+                uep_field=self._uep_field,
+            )
+        except EnergyBarrierError:
+            return
+        self._apply_evaluation(evaluation, force_edits=True, in_place=True)
+
+    def _on_snap_uep(self) -> None:
+        if (
+            self._active_state is None
+            or self._structure is None
+            or self._active_anchor_cart is None
+            or self._uep_field is None
+        ):
+            return
+        candidate = self._active_state.candidate
+        try:
+            evaluation = snap_locus_to_uep_optimum(
+                candidate.locus,
+                self._structure,
+                self._uep_field,
+                start_fractional=candidate.start_fractional,
+                end_fractional=candidate.end_fractional,
+                anchor_cartesian_ang=self._active_anchor_cart,
+            )
+        except EnergyBarrierError:
+            return
+        self._apply_evaluation(evaluation, force_edits=True, in_place=True)
+
+    def _on_save_transition_state(self) -> None:
+        state = self._active_state
+        if state is None:
+            return
+        cand = state.candidate
+        normals = tuple(
+            (float(row[0]), float(row[1]), float(row[2]))
+            for row in np.asarray(cand.locus.constraint_normals_cartesian, dtype=float).reshape(
+                -1, 3
+            )
+        )
+        payload = TransitionStateSavePayload(
+            hop_key=state.hop_key,
+            fractional_position=state.fractional_position,
+            unwrapped_fractional_position=state.unwrapped_fractional_position,
+            cartesian_position_ang=state.cartesian_position_ang,
+            start_fractional=cand.start_fractional,
+            end_fractional=cand.end_fractional,
+            locus_dimension=int(cand.locus_dimension),
+            symmetry_constraint_count=int(cand.symmetry_constraint_count),
+            constraint_normals_cartesian=normals,
+            wyckoff_label=cand.wyckoff_label,
+            site_symmetry_symbol=cand.site_symmetry_symbol,
+            source=cand.source,
+            clearance_ang=float(state.clearance_ang),
+            uep_potential_ev=state.uep_potential_ev,
+            hop_angle_deg=state.hop_angle_deg,
+            exchanges_endpoints=bool(cand.exchanges_endpoints),
+            stabilizer_order=int(cand.stabilizer_order),
+            locus_coordinates_ang=state.locus_coordinates_ang,
+        )
+        self.save_transition_state_requested.emit(payload)
+
+    def _evaluate_and_apply(
+        self,
+        coordinates_ang: Sequence[float],
+        *,
+        force_edits: bool,
+        in_place: bool,
+    ) -> None:
+        if (
+            self._structure is None
+            or self._active_anchor_cart is None
+            or not (0 <= self._active_candidate_index < len(self._candidates))
+        ):
+            return
+        candidate = self._candidates[self._active_candidate_index]
+        evaluation = evaluate_locus_position(
+            candidate.locus,
+            coordinates_ang,
+            self._structure,
+            anchor_cartesian_ang=self._active_anchor_cart,
+            start_fractional=candidate.start_fractional,
+            end_fractional=candidate.end_fractional,
+            uep_field=self._uep_field,
+        )
+        self._apply_evaluation(evaluation, force_edits=force_edits, in_place=in_place)
+
+    def _apply_evaluation(
+        self,
+        evaluation: LocusEvaluation,
+        *,
+        force_edits: bool,
+        in_place: bool,
+    ) -> None:
+        if self._structure is None or not (
+            0 <= self._active_candidate_index < len(self._candidates)
+        ):
+            return
+        candidate = self._candidates[self._active_candidate_index]
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        r_start = np.asarray(candidate.start_fractional, dtype=float) @ lattice
+        r_end = np.asarray(candidate.end_fractional, dtype=float) @ lattice
+        angle = _hop_bend_angle_deg(evaluation.cartesian_position_ang, r_start, r_end)
+
+        self._active_coords_ang = tuple(float(v) for v in evaluation.coordinates_ang)
+        state = ExplorerCandidateState(
+            hop_key=self._active_hop_key,
+            candidate_index=self._active_candidate_index,
+            candidate=candidate,
+            locus_coordinates_ang=self._active_coords_ang,
+            fractional_position=evaluation.fractional_position,
+            unwrapped_fractional_position=evaluation.unwrapped_fractional_position,
+            cartesian_position_ang=evaluation.cartesian_position_ang,
+            clearance_ang=float(evaluation.clearance_ang),
+            uep_potential_ev=evaluation.uep_potential_ev,
+            hop_angle_deg=angle,
+            path_length_ang=evaluation.path_length_ang,
+            reaction_coordinate=evaluation.reaction_coordinate,
+            lateral_offset_ang=evaluation.lateral_offset_ang,
+        )
+        self._active_state = state
+
+        # Sync numeric controls without re-triggering signal loops.
+        dim = int(candidate.locus_dimension)
+        if dim == 0:
+            fx, fy, fz = state.fractional_position
+            self._fixed_readout_label.setText(f"Fixed point: ({fx:.4f}, {fy:.4f}, {fz:.4f})")
+        if dim >= 1 and dim <= 2:
+            self._sync_slider_and_edit(
+                axis=0,
+                value=self._active_coords_ang[0],
+                slider=self._u_slider,
+                edit=self._u_edit,
+                force_edit=force_edits,
+            )
+        if dim == 2:
+            self._sync_slider_and_edit(
+                axis=1,
+                value=self._active_coords_ang[1],
+                slider=self._v_slider,
+                edit=self._v_edit,
+                force_edit=force_edits,
+            )
+        if dim in (1, 2, 3):
+            for edit, coord in zip(self._frac_edits, state.fractional_position, strict=True):
+                with QSignalBlocker(edit):
+                    edit.refresh_value(coord, force=force_edits)
+
+        # Update active candidate table row metrics & summary label.
+        clearance_text = (
+            f"{state.clearance_ang:.2f}" if math.isfinite(state.clearance_ang) else NO_VALUE_TEXT
+        )
+        angle_text = f"{round(angle):.0f}°" if angle is not None else NO_VALUE_TEXT
+        with QSignalBlocker(self._candidates_table):
+            set_workflow_table_item(
+                self._candidates_table, self._active_candidate_index, 2, clearance_text
+            )
+            set_workflow_table_item(
+                self._candidates_table, self._active_candidate_index, 3, angle_text
+            )
+
+        summary_parts = [f"Clearance {clearance_text} Å", f"Angle {angle_text}"]
+        if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
+            summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
+        self._metrics_label.setText("  ·  ".join(summary_parts))
+        self._update_locus_action_states()
+
+        if in_place:
+            self._update_viewer_marker_in_place()
+        else:
+            self._render_full_overlays_for_active_candidate()
+
+        self._refresh_profile_plot()
+        self.candidate_state_changed.emit(state)
+
+    def _sync_slider_and_edit(
+        self,
+        *,
+        axis: int,
+        value: float,
+        slider: QSlider,
+        edit: DecimalLineEdit,
+        force_edit: bool,
+    ) -> None:
+        low, high = self._slider_bounds[axis]
+        if value < low or value > high:
+            margin = max(0.25, 0.1 * abs(value))
+            low = min(low, value - margin)
+            high = max(high, value + margin)
+            self._slider_bounds[axis] = (low, high)
+            with QSignalBlocker(slider):
+                slider.setRange(
+                    int(round(low * _SLIDER_RESOLUTION)),
+                    int(round(high * _SLIDER_RESOLUTION)),
+                )
+        with QSignalBlocker(slider):
+            slider.setValue(int(round(value * _SLIDER_RESOLUTION)))
+        with QSignalBlocker(edit):
+            edit.refresh_value(value, force=force_edit)
+
+    # ------------------------------------------------------------------
+    # 3D viewer rendering & in-place updates
+    # ------------------------------------------------------------------
+
+    def _sync_viewer_structure(self) -> None:
+        sig = _structure_signature(self._structure)
+        if sig == self._viewer_structure_sig:
+            return
+        self._viewer_structure_sig = sig
+        if self._structure is None:
+            with self._viewer.batch_update():
+                self._viewer.set_isosurfaces(None)
+                self._viewer.set_point_overlays(None)
+                self._viewer.set_line_overlays(None)
+                self._viewer.set_structure(None)
+            return
+        with self._viewer.batch_update():
+            self._viewer.set_structure(self._structure)
+            self._viewer.select_atoms([])
+
+    def _render_hop_without_candidate(self) -> None:
+        self._profile_plot.clear_profile()
+        if self._structure is None:
+            return
+        if self._active_start_frac is None or self._active_end_frac is None:
+            with self._viewer.batch_update():
+                self._viewer.set_isosurfaces(None)
+                self._viewer.set_point_overlays(None)
+                self._viewer.set_line_overlays(None)
+            return
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        r_start = self._active_start_frac @ lattice
+        r_end = self._active_end_frac @ lattice
+        colours = structure_overlay_colours()
+        with self._viewer.batch_update():
+            self._viewer.set_isosurfaces(None)
+            self._viewer.set_point_overlays(
+                [
+                    {
+                        "positions": [r_start.tolist(), r_end.tolist()],
+                        "colors": [colours.path_start, colours.path_end],
+                        "radii": [_ENDPOINT_OVERLAY_RADIUS, _ENDPOINT_OVERLAY_RADIUS],
+                        "shape": "sphere",
+                        "alpha": 0.94,
+                    }
+                ]
+            )
+            self._viewer.set_line_overlays(
+                [
+                    {
+                        "start": r_start.tolist(),
+                        "end": r_end.tolist(),
+                        "color": colours.path_arrow,
+                        "width": _HOP_ARROW_WIDTH,
+                        "alpha": 0.92,
+                        "arrow": True,
+                    }
+                ]
+            )
+        # Still render the direct clearance / UEP profile for the hop.
+        clearance = hop_clearance_profile(
+            self._structure,
+            self._active_start_frac,
+            self._active_end_frac,
+            n_points=_PROFILE_SAMPLE_POINTS,
+        )
+        uep = (
+            hop_uep_profile(
+                self._uep_field,
+                self._active_start_frac,
+                self._active_end_frac,
+                lattice_vectors=self._structure.lattice_vectors,
+                n_points=_PROFILE_SAMPLE_POINTS,
+                relative_to_start=True,
+            )
+            if self._uep_field is not None
+            else None
+        )
+        self._profile_plot.set_profiles(clearance, uep_profile=uep)
+
+    def _build_active_point_overlays(self) -> list[dict[str, Any]]:
+        assert self._structure is not None and self._active_state is not None
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        cand = self._active_state.candidate
+        r_start = np.asarray(cand.start_fractional, dtype=float) @ lattice
+        r_end = np.asarray(cand.end_fractional, dtype=float) @ lattice
+        r_ts = list(self._active_state.cartesian_position_ang)
+        colours = structure_overlay_colours()
+        return [
+            {
+                "positions": [r_start.tolist(), r_end.tolist()],
+                "colors": [colours.path_start, colours.path_end],
+                "radii": [_ENDPOINT_OVERLAY_RADIUS, _ENDPOINT_OVERLAY_RADIUS],
+                "shape": "sphere",
+                "alpha": 0.94,
+            },
+            {
+                "positions": [r_ts],
+                "colors": [colours.transition_state_marker],
+                "radii": [_SADDLE_OVERLAY_RADIUS],
+                "shape": "diamond",
+                "alpha": 0.96,
+            },
+        ]
+
+    def _build_piecewise_hop_arrows(self) -> list[dict[str, Any]]:
+        assert self._structure is not None and self._active_state is not None
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        cand = self._active_state.candidate
+        r_start = np.asarray(cand.start_fractional, dtype=float) @ lattice
+        r_end = np.asarray(cand.end_fractional, dtype=float) @ lattice
+        r_ts = np.asarray(self._active_state.cartesian_position_ang, dtype=float)
+        colours = structure_overlay_colours()
+        arrows: list[dict[str, Any]] = []
+        if float(np.linalg.norm(r_ts - r_start)) > 1e-6:
+            arrows.append(
+                {
+                    "start": r_start.tolist(),
+                    "end": r_ts.tolist(),
+                    "color": colours.path_arrow,
+                    "width": _HOP_ARROW_WIDTH,
+                    "alpha": 0.92,
+                    "arrow": True,
+                }
+            )
+        if float(np.linalg.norm(r_end - r_ts)) > 1e-6:
+            arrows.append(
+                {
+                    "start": r_ts.tolist(),
+                    "end": r_end.tolist(),
+                    "color": colours.path_arrow,
+                    "width": _HOP_ARROW_WIDTH,
+                    "alpha": 0.92,
+                    "arrow": True,
+                }
+            )
+        return arrows
+
+    def _render_full_overlays_for_active_candidate(self) -> None:
+        if self._structure is None or self._active_state is None:
+            return
+        cand = self._active_state.candidate
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        colours = structure_overlay_colours()
+
+        isosurfaces: list[dict[str, Any]] = []
+        symmetry_lines: list[dict[str, Any]] = []
+        dim = int(cand.locus_dimension)
+        anchor = (
+            self._active_anchor_cart
+            if self._active_anchor_cart is not None
+            else np.asarray(cand.cartesian_position_ang, dtype=float)
+        )
+
+        if dim == 2 and cand.locus.constraint_normals_cartesian.shape == (1, 3):
+            origin = _plane_cell_origin(cand.unwrapped_fractional_position)
+            verts, faces, borders = clip_plane_to_cell_mesh(
+                self._structure.lattice_vectors,
+                anchor_cartesian_ang=anchor,
+                normal_cartesian=cand.locus.constraint_normals_cartesian[0],
+                cell_origin_fractional=origin,
+            )
+            if len(verts) == 0 and origin != (0.0, 0.0, 0.0):
+                verts, faces, borders = clip_plane_to_cell_mesh(
+                    self._structure.lattice_vectors,
+                    anchor_fractional=cand.fractional_position,
+                    normal_cartesian=cand.locus.constraint_normals_cartesian[0],
+                    cell_origin_fractional=(0.0, 0.0, 0.0),
+                )
+            if len(verts) > 0 and len(faces) > 0:
+                isosurfaces.append(
+                    {
+                        "vertices": verts,
+                        "faces": faces,
+                        "color": colours.symmetry_plane,
+                        "alpha": _PLANE_SURFACE_ALPHA,
+                    }
+                )
+                for seg_start, seg_end in borders:
+                    symmetry_lines.append(
+                        {
+                            "start": list(seg_start),
+                            "end": list(seg_end),
+                            "color": colours.symmetry_plane,
+                            "width": _PLANE_BORDER_WIDTH,
+                            "alpha": _PLANE_BORDER_ALPHA,
+                            "arrow": False,
+                        }
+                    )
+        elif dim == 1 and cand.locus.basis_cartesian.shape == (1, 3):
+            direction = np.asarray(cand.locus.basis_cartesian[0], dtype=float)
+            origin = _plane_cell_origin(cand.unwrapped_fractional_position)
+            seg_start, seg_end = _clip_line_to_box(
+                anchor,
+                direction,
+                lattice,
+                cell_origin_fractional=origin,
+            )
+            symmetry_lines.append(
+                {
+                    "start": seg_start.tolist(),
+                    "end": seg_end.tolist(),
+                    "color": colours.symmetry_axis,
+                    "width": _AXIS_LINE_WIDTH,
+                    "alpha": 0.9,
+                    "arrow": False,
+                }
+            )
+
+        self._cached_symmetry_lines = symmetry_lines
+        point_overlays = self._build_active_point_overlays()
+        line_overlays = [*self._build_piecewise_hop_arrows(), *symmetry_lines]
+
+        with self._viewer.batch_update():
+            self._viewer.set_isosurfaces(isosurfaces or None)
+            self._viewer.set_point_overlays(point_overlays)
+            self._viewer.set_line_overlays(line_overlays)
+
+    def _update_viewer_marker_in_place(self) -> None:
+        """Translate the diamond marker in place and refresh hop arrows without rebuilding atoms."""
+
+        if self._structure is None or self._active_state is None:
+            return
+        point_overlays = self._build_active_point_overlays()
+        line_overlays = [*self._build_piecewise_hop_arrows(), *self._cached_symmetry_lines]
+        with self._viewer.batch_update():
+            self._viewer.set_point_overlays(point_overlays)
+            self._viewer.set_line_overlays(line_overlays)
+
+    def _refresh_profile_plot(self) -> None:
+        if self._structure is None or self._active_state is None:
+            self._profile_plot.clear_profile()
+            return
+        state = self._active_state
+        cand = state.candidate
+        lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
+        r_start = np.asarray(cand.start_fractional, dtype=float) @ lattice
+        r_end = np.asarray(cand.end_fractional, dtype=float) @ lattice
+        r_ts = np.asarray(state.cartesian_position_ang, dtype=float)
+        len_1 = float(np.linalg.norm(r_ts - r_start))
+        len_2 = float(np.linalg.norm(r_end - r_ts))
+        total_len = len_1 + len_2
+        s_ts = (len_1 / total_len) if total_len > 1e-12 else 0.5
+
+        clearance = hop_clearance_profile(
+            self._structure,
+            cand.start_fractional,
+            cand.end_fractional,
+            via_fractional=state.unwrapped_fractional_position,
+            n_points=_PROFILE_SAMPLE_POINTS,
+        )
+        uep_profile: HopProfile | None = None
+        ts_uep_mev: float | None = None
+        if self._uep_field is not None:
+            abs_profile = hop_uep_profile(
+                self._uep_field,
+                cand.start_fractional,
+                cand.end_fractional,
+                lattice_vectors=self._structure.lattice_vectors,
+                via_fractional=state.unwrapped_fractional_position,
+                n_points=_PROFILE_SAMPLE_POINTS,
+                relative_to_start=False,
+            )
+            if abs_profile.values:
+                start_uep_ev = abs_profile.values[0]
+                uep_profile = HopProfile(
+                    reaction_coordinates=abs_profile.reaction_coordinates,
+                    distances_ang=abs_profile.distances_ang,
+                    fractional_positions=abs_profile.fractional_positions,
+                    cartesian_positions_ang=abs_profile.cartesian_positions_ang,
+                    values=tuple(v - start_uep_ev for v in abs_profile.values),
+                    unit=abs_profile.unit,
+                )
+                if state.uep_potential_ev is not None:
+                    ts_uep_mev = (state.uep_potential_ev - start_uep_ev) * MEV_PER_EV
+
+        self._profile_plot.set_profiles(
+            clearance,
+            uep_profile=uep_profile,
+            ts_reaction_coord=s_ts,
+            ts_clearance_ang=state.clearance_ang,
+            ts_uep_mev=ts_uep_mev,
+        )
+
+    # ------------------------------------------------------------------
+    # Saved transition states panel & actions
+    # ------------------------------------------------------------------
+
+    def _apply_saved_row_styling(self, row_index: int, row: SavedTransitionStateRow) -> None:
+        relax_item = self._saved_table.item(row_index, 2)
+        if relax_item is not None:
+            lowered = row.relaxation.strip().lower()
+            if lowered.startswith("relaxed"):
+                relax_item.setForeground(status_brush("completed"))
+            elif lowered in ("running", "queued", "submitting", "failed", "stopped", "cancelled"):
+                relax_item.setForeground(status_brush(lowered))
+            else:
+                relax_item.setForeground(QBrush(QColor(current_palette().text_muted)))
+
+        hessian_item = self._saved_table.item(row_index, 5)
+        if hessian_item is not None:
+            palette = current_palette()
+            if row.effective_hessian_is_warning:
+                hessian_item.setForeground(QBrush(QColor(palette.warning)))
+            elif row.hessian_verdict_kind == HessianVerdictKind.FIRST_ORDER_SADDLE.value:
+                hessian_item.setForeground(QBrush(QColor(palette.success)))
+            else:
+                hessian_item.setForeground(QBrush(QColor(palette.text_primary)))
+
+    def _selected_saved_row(self) -> SavedTransitionStateRow | None:
+        rows = sorted({index.row() for index in self._saved_table.selectedIndexes()})
+        if not rows:
+            return None
+        row_index = rows[0]
+        if 0 <= row_index < len(self._saved_rows):
+            return self._saved_rows[row_index]
+        return None
+
+    def _update_saved_action_states(self) -> None:
+        row = self._selected_saved_row()
+        if row is None:
+            self._stage_relaxation_button.setEnabled(False)
+            self._stage_relaxation_button.setToolTip(
+                "Select a saved transition state to stage a constrained relaxation."
+            )
+            self._hessian_button.setEnabled(False)
+            self._hessian_button.setToolTip(
+                "Select a saved transition state to run a muon-only Hessian."
+            )
+            self._open_modes_button.setEnabled(False)
+            self._open_modes_button.setToolTip(
+                "Select a saved transition state with a completed Hessian to open its modes."
+            )
+            self._mark_stopping_site_button.setEnabled(False)
+            self._mark_stopping_site_button.setToolTip(
+                "Select a relaxed transition state to mark it as a stopping site."
+            )
+            self._nudge_off_ridge_button.setEnabled(False)
+            self._nudge_off_ridge_button.setToolTip(
+                "Select a transition state with 2 or more imaginary modes to nudge off the ridge."
+            )
+            self._remove_ts_button.setEnabled(False)
+            self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
+            return
+
+        # Stage relaxation…
+        can_stage = row.effective_can_stage_relaxation
+        self._stage_relaxation_button.setEnabled(can_stage)
+        self._stage_relaxation_button.setToolTip(
+            "Stage this transition state in Muon Sites > Relaxations."
+            if can_stage
+            else "This transition state already has a completed relaxation."
+        )
+
+        # Run muon Hessian…
+        self._hessian_button.setEnabled(True)
+        self._hessian_button.setToolTip(
+            "Run a muon-only Hessian on this relaxed transition state to classify its modes."
+            if row.is_relaxed
+            else "Run a muon-only Hessian pre-screen on this unrelaxed transition state."
+        )
+
+        # Open modes
+        self._open_modes_button.setEnabled(row.has_completed_hessian)
+        self._open_modes_button.setToolTip(
+            "Open the phonon mode analysis for this transition state."
+            if row.has_completed_hessian
+            else "Run a muon-only or full-cell Hessian before opening modes."
+        )
+
+        # Mark as stopping site
+        can_mark = row.effective_can_mark_as_stopping_site
+        self._mark_stopping_site_button.setEnabled(can_mark)
+        if not can_mark:
+            self._mark_stopping_site_button.setToolTip(
+                "Relax this transition state before marking it as a stopping site."
+            )
+        elif row.hessian_verdict_kind == HessianVerdictKind.LOCAL_MINIMUM.value:
+            self._mark_stopping_site_button.setToolTip(
+                "Hessian found 0 imaginary modes; reclassify this local minimum as a stopping site."
+            )
+        else:
+            self._mark_stopping_site_button.setToolTip(
+                "Reclassify this relaxed transition state as a stopping site."
+            )
+
+        # Nudge off ridge…
+        can_nudge = row.effective_can_nudge_off_ridge
+        self._nudge_off_ridge_button.setEnabled(can_nudge)
+        self._nudge_off_ridge_button.setToolTip(
+            "Displace this transition state along a transverse imaginary mode to step off the "
+            "ridge."
+            if can_nudge
+            else "Available when a Hessian finds 2 or more imaginary modes (a higher-order saddle)."
+        )
+
+        # Remove
+        self._remove_ts_button.setEnabled(True)
+        self._remove_ts_button.setToolTip(
+            f"Remove saved transition state '{row.label}' from the project."
+        )
+
+    def _emit_stage_relaxation(self) -> None:
+        row = self._selected_saved_row()
+        if row is not None and row.effective_can_stage_relaxation:
+            self.stage_relaxation_requested.emit(row.site_id)
+
+    def _emit_run_hessian(self) -> None:
+        row = self._selected_saved_row()
+        if row is not None:
+            self.run_muon_hessian_requested.emit(row.site_id)
+
+    def _emit_open_modes(self) -> None:
+        row = self._selected_saved_row()
+        if row is not None and row.has_completed_hessian:
+            self.open_modes_requested.emit(row.site_id)
+
+    def _emit_mark_as_stopping_site(self) -> None:
+        row = self._selected_saved_row()
+        if row is not None and row.effective_can_mark_as_stopping_site:
+            self.mark_as_stopping_site_requested.emit(row.site_id)
+
+    def _emit_nudge_off_ridge(self) -> None:
+        row = self._selected_saved_row()
+        if row is not None and row.effective_can_nudge_off_ridge:
+            self.nudge_off_ridge_requested.emit(row.site_id)
+
+    def _on_remove_selected_transition_state(self) -> None:
+        row = self._selected_saved_row()
+        if row is None:
+            return
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Remove transition state",
+            f"Remove transition state '{row.label}'?",
+            "This removes the saved transition state from the project.",
+            accept_label="Remove",
+            reject_label="Cancel",
+        ):
+            return
+        self.remove_transition_state_requested.emit(row.site_id)
+
+
+__all__ = [
+    "ExplorerCandidateState",
+    "ExplorerHopOption",
+    "SavedTransitionStateRow",
+    "TransitionStateExplorerWidget",
+    "TransitionStateSavePayload",
+]

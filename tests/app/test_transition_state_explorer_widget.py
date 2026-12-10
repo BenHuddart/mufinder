@@ -1,0 +1,805 @@
+"""Behaviour and layout tests for :class:`TransitionStateExplorerWidget`."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from matplotlib.colors import to_hex
+import numpy as np
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QComboBox, QPushButton, QSlider, QWidget
+
+from mufinder.app import workflow_table_utils
+from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.table_keyboard import screen_tab_order
+from mufinder.app.theme import (
+    THEME_DARK,
+    THEME_LIGHT,
+    apply_theme,
+    current_palette,
+    plot_series_colours,
+    structure_overlay_colours,
+)
+from mufinder.app.transition_state_explorer_widget import (
+    ExplorerCandidateState,
+    ExplorerHopOption,
+    SavedTransitionStateRow,
+    TransitionStateExplorerWidget,
+    TransitionStateSavePayload,
+)
+from mufinder.domain.models import Structure
+from mufinder.science.energy_barriers import (
+    TransitionStateCandidate,
+    enumerate_transition_state_candidates,
+)
+from mufinder.science.wyckoff_analysis import SymmetryLocus
+from mufinder.services.quantum_results import HessianVerdictKind
+from tests.support.accessible_names import buddy_addresses, unnamed_controls
+from tests.support.qt import open_and_take_focus
+from tests.support.symmetry_hosts import bcc_host
+
+
+class _AnalyticUepField:
+    """Minimal UepField-compatible analytic potential for deterministic widget tests."""
+
+    def __init__(self, lattice: np.ndarray, func: Any) -> None:
+        self._lattice = np.asarray(lattice, dtype=float)
+        self._func = func
+
+    @property
+    def lattice_vectors(self) -> tuple[tuple[float, float, float], ...]:
+        return tuple(tuple(float(v) for v in row) for row in self._lattice)
+
+    def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        pts = np.asarray(points, dtype=float).reshape(-1, 3)
+        vals = np.asarray([float(self._func(row)) for row in pts], dtype=float)
+        zeros = np.zeros_like(vals)
+        return vals, vals, zeros
+
+
+def _cubic_host(a: float = 5.0) -> Structure:
+    return Structure(
+        label="Cubic",
+        lattice_vectors=[[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+
+
+def _bcc_with_muon(position: tuple[float, float, float]) -> Structure:
+    host = bcc_host()
+    return Structure(
+        label="BCC+mu",
+        lattice_vectors=host.lattice_vectors,
+        species=[*host.species, "H:mu"],
+        fractional_positions=[*host.fractional_positions, list(position)],
+    )
+
+
+def _make_candidate(
+    *,
+    dim: int,
+    frac: tuple[float, float, float] = (0.5, 0.5, 0.25),
+    start: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    end: tuple[float, float, float] = (0.5, 0.75, 0.25),
+    a: float = 5.0,
+    wyckoff: str = "4c",
+    sym: str | None = "2/m",
+    source: str = "symmetry_locus",
+) -> TransitionStateCandidate:
+    cart = (frac[0] * a, frac[1] * a, frac[2] * a)
+    if dim == 0:
+        basis = np.empty((0, 3), dtype=float)
+        normals = np.eye(3, dtype=float)
+    elif dim == 1:
+        # 1D line along z passing through cart
+        basis = np.array([[0.0, 0.0, 1.0]], dtype=float)
+        normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float)
+    elif dim == 2:
+        # 2D mirror plane y = frac[1] * a (transverse to hop along y)
+        basis = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+        normals = np.array([[0.0, 1.0, 0.0]], dtype=float)
+    else:
+        basis = np.eye(3, dtype=float)
+        normals = np.empty((0, 3), dtype=float)
+
+    locus = SymmetryLocus(
+        dimension=dim,
+        fractional_position=frac,
+        cartesian_position_ang=cart,
+        distance_ang=0.0,
+        basis_cartesian=basis,
+        constraint_normals_cartesian=normals,
+        operation_count=max(1, 4 - dim),
+    )
+    return TransitionStateCandidate(
+        start_fractional=start,
+        end_fractional=end,
+        fractional_position=frac,
+        unwrapped_fractional_position=frac,
+        cartesian_position_ang=cart,
+        locus=locus,
+        locus_dimension=dim,
+        symmetry_constraint_count=3 - dim,
+        stabilizer_order=max(1, 4 - dim),
+        exchanges_endpoints=dim in (0, 2),
+        wyckoff_label=wyckoff,
+        site_symmetry_symbol=sym,
+        clearance_ang=1.25,
+        path_length_ang=2.5,
+        reaction_coordinate=0.5,
+        lateral_offset_ang=0.0,
+        source=source,
+        uep_potential_ev=None,
+    )
+
+
+def _all_dimension_candidates() -> tuple[TransitionStateCandidate, ...]:
+    return (
+        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25), wyckoff="4c", sym="2/m"),
+        _make_candidate(dim=1, frac=(0.5, 0.5, 0.25), wyckoff="8g", sym="2"),
+        _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"),
+        _make_candidate(
+            dim=3,
+            frac=(0.45, 0.50, 0.30),
+            wyckoff="",
+            sym=None,
+            source="idpp_midpoint",
+        ),
+    )
+
+
+def _sample_saved_rows() -> list[SavedTransitionStateRow]:
+    return [
+        SavedTransitionStateRow(
+            site_id="ts-unrelaxed",
+            label="8j · TS 1",
+            locus="2D plane (m)",
+            relaxation="unrelaxed",
+            is_relaxed=False,
+            has_completed_hessian=False,
+        ),
+        SavedTransitionStateRow(
+            site_id="ts-saddle",
+            label="4c · TS 2",
+            locus="0D point (2/m)",
+            relaxation="relaxed (2×2×2)",
+            delta_energy_mev="+245",
+            muon_force_ev_per_a="0.000",
+            hessian="1 imag (muon)",
+            zpe_mev="530",
+            is_relaxed=True,
+            has_completed_hessian=True,
+            hessian_verdict_kind=HessianVerdictKind.FIRST_ORDER_SADDLE.value,
+        ),
+        SavedTransitionStateRow(
+            site_id="ts-min",
+            label="4e · TS 3",
+            locus="1D line (mm2)",
+            relaxation="relaxed (2×2×2)",
+            delta_energy_mev="+120",
+            muon_force_ev_per_a="n/a (sym)",
+            hessian="0 imag ⚠",
+            zpe_mev="815",
+            is_relaxed=True,
+            has_completed_hessian=True,
+            hessian_verdict_kind=HessianVerdictKind.LOCAL_MINIMUM.value,
+        ),
+        SavedTransitionStateRow(
+            site_id="ts-ridge",
+            label="2a · TS 4",
+            locus="0D point (m-3m)",
+            relaxation="relaxed (2×2×2)",
+            delta_energy_mev="+640",
+            muon_force_ev_per_a="0.000",
+            hessian="≥ 2 imag ⚠",
+            zpe_mev="410",
+            is_relaxed=True,
+            has_completed_hessian=True,
+            hessian_verdict_kind=HessianVerdictKind.HIGHER_ORDER_SADDLE.value,
+        ),
+    ]
+
+
+@pytest.fixture
+def explorer(qapp):
+    apply_theme(qapp, THEME_LIGHT)
+    widget = TransitionStateExplorerWidget()
+    widget.resize(1160, 776)
+    widget.show()
+    qapp.processEvents()
+    yield widget
+    widget.close()
+    apply_theme(qapp, THEME_LIGHT)
+
+
+def test_empty_states_and_hop_selection_with_real_science_candidates(explorer, qapp) -> None:
+    assert explorer._candidates_empty_label.isVisible()
+    assert not explorer._candidates_table.isVisible()
+    assert not explorer._snap_clearance_button.isEnabled()
+    assert not explorer._snap_uep_button.isEnabled()
+    assert not explorer._save_ts_button.isEnabled()
+    assert explorer._open_site_catalogue_button.isEnabled()
+    assert not explorer._stage_relaxation_button.isEnabled()
+
+    host = bcc_host()
+    reactant = _bcc_with_muon((0.5, 0.25, 0.0))
+    product = _bcc_with_muon((0.5, 0.0, 0.25))
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+    assert candidates
+
+    hops = [
+        ExplorerHopOption(
+            key="hop-1",
+            label="12d · site 1 → 12d · site 1 · along [0 -1 1] (1.77 Å)",
+            start_fractional=(0.5, 0.25, 0.0),
+            end_fractional=(0.5, 0.0, 0.25),
+            structure=host,
+            candidates=candidates,
+        ),
+        ExplorerHopOption(
+            key="hop-2",
+            label="12d · site 1 → 12d · site 1 · along [1 0 0] (2.50 Å)",
+            start_fractional=(0.5, 0.25, 0.0),
+            end_fractional=(1.0, 0.25, 0.0),
+            structure=host,
+            candidates=(),
+        ),
+    ]
+    seen_hops: list[str] = []
+    explorer.hop_changed.connect(seen_hops.append)
+
+    explorer.set_hops(hops, selected_key="hop-1")
+    qapp.processEvents()
+
+    assert explorer.selected_hop_key() == "hop-1"
+    assert explorer._candidates_table.isVisible()
+    assert explorer._candidates_table.rowCount() == len(candidates)
+    assert explorer.active_candidate_state() is not None
+    assert explorer._save_ts_button.isEnabled()
+    assert seen_hops == []
+
+    # Switching to hop-2 (no candidates) emits hop_changed and shows clean empty-candidates state.
+    explorer._hop_combo.setCurrentIndex(1)
+    qapp.processEvents()
+    assert seen_hops == ["hop-2"]
+    assert explorer.selected_hop_key() == "hop-2"
+    assert explorer._candidates_empty_label.isVisible()
+    assert not explorer._candidates_table.isVisible()
+    assert explorer.active_candidate_state() is None
+    assert len(explorer.viewer._point_overlay_specs) == 1
+    assert len(explorer.viewer._line_overlay_specs) == 1
+
+
+def test_dimension_switching_controls_overlays_and_tab_order(explorer, qapp) -> None:
+    host = _cubic_host()
+    candidates = _all_dimension_candidates()
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-all",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=candidates,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Row 0: 0D fixed point
+    assert explorer._fixed_readout_label.isVisible()
+    assert not explorer._u_group.isVisible()
+    assert not explorer._v_group.isVisible()
+    assert not explorer._frac_group.isVisible()
+    assert not explorer._snap_clearance_button.isEnabled()
+    assert "0D" in explorer._snap_clearance_button.toolTip()
+    assert explorer._save_ts_button.isEnabled()
+    assert explorer.viewer._isosurface_specs == []
+    assert [spec.shape for spec in explorer.viewer._point_overlay_specs] == ["sphere", "diamond"]
+
+    # Row 1: 1D line/axis
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    assert not explorer._fixed_readout_label.isVisible()
+    assert explorer._u_group.isVisible()
+    assert not explorer._v_group.isVisible()
+    assert explorer._frac_group.isVisible()
+    assert explorer._snap_clearance_button.isEnabled()
+    assert explorer.viewer._isosurface_specs == []
+    # Two piecewise hop arrows + 1D symmetry axis line
+    assert len(explorer.viewer._line_overlay_specs) == 3
+    assert any(not spec.arrow for spec in explorer.viewer._line_overlay_specs)
+
+    # Row 2: 2D mirror plane
+    explorer._candidates_table.selectRow(2)
+    qapp.processEvents()
+    assert not explorer._fixed_readout_label.isVisible()
+    assert explorer._u_group.isVisible()
+    assert explorer._v_group.isVisible()
+    assert explorer._frac_group.isVisible()
+    assert len(explorer.viewer._isosurface_specs) == 1
+    assert explorer.viewer._isosurface_specs[0].color == structure_overlay_colours().symmetry_plane
+    assert len(explorer.viewer._line_overlay_specs) >= 4  # 2 hop arrows + plane border polygon
+
+    # Row 3: 3D general position
+    explorer._candidates_table.selectRow(3)
+    qapp.processEvents()
+    assert not explorer._fixed_readout_label.isVisible()
+    assert not explorer._u_group.isVisible()
+    assert not explorer._v_group.isVisible()
+    assert explorer._frac_group.isVisible()
+    assert explorer.viewer._isosurface_specs == []
+    assert len(explorer.viewer._line_overlay_specs) == 2
+
+    # Tab order was refreshed cleanly and every visible control is reachable.
+    stops = screen_tab_order(explorer)
+    assert explorer._hop_combo in stops
+    assert explorer._frac_edits[0] in stops
+    assert explorer._save_ts_button in stops
+
+
+def test_slider_and_decimal_edits_preserve_pyvista_point_overlay_actors(explorer, qapp) -> None:
+    host = _cubic_host()
+    candidates = _all_dimension_candidates()
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-move",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=candidates,
+            )
+        ]
+    )
+    # Select 2D mirror plane candidate (y = 0.5 fixed, x and z free).
+    explorer._candidates_table.selectRow(2)
+    qapp.processEvents()
+
+    initial_point_actors = list(explorer.viewer._pyvista_point_overlay_actors)
+    initial_iso_actors = list(explorer.viewer._pyvista_isosurface_actors)
+    assert len(initial_point_actors) == 2
+    assert len(initial_iso_actors) == 1
+
+    # Move u and v sliders: diamond translates in place without rebuilding point or plane actors!
+    explorer._u_slider.setValue(400)  # +0.4 Å along x
+    explorer._v_slider.setValue(-300)  # -0.3 Å along z
+    qapp.processEvents()
+
+    assert explorer.viewer._pyvista_point_overlay_actors == initial_point_actors
+    assert explorer.viewer._pyvista_point_overlay_actors[0] is initial_point_actors[0]
+    assert explorer.viewer._pyvista_point_overlay_actors[1] is initial_point_actors[1]
+    assert explorer.viewer._pyvista_isosurface_actors == initial_iso_actors
+
+    state = explorer.active_candidate_state()
+    assert isinstance(state, ExplorerCandidateState)
+    assert state.cartesian_position_ang == pytest.approx((2.9, 2.5, 1.2), abs=1e-4)
+    assert state.fractional_position[1] == pytest.approx(0.5, abs=1e-6)
+
+    # Editing DecimalLineEdit on 2D plane projects back onto y = 0.5 and preserves actor identity.
+    explorer._frac_edits[0].setValue(0.35)
+    explorer._frac_edits[1].setValue(0.80)  # off-plane edit must project back to y = 0.5
+    explorer._frac_edits[1].editingFinished.emit()
+    qapp.processEvents()
+
+    assert explorer.viewer._pyvista_point_overlay_actors[1] is initial_point_actors[1]
+    projected = explorer.active_candidate_state()
+    assert projected is not None
+    assert projected.fractional_position[0] == pytest.approx(0.35, abs=1e-4)
+    assert projected.fractional_position[1] == pytest.approx(0.5, abs=1e-6)
+
+    # Switch to 3D general candidate and edit all three DecimalLineEdits in place.
+    explorer._candidates_table.selectRow(3)
+    qapp.processEvents()
+    actors_3d = list(explorer.viewer._pyvista_point_overlay_actors)
+    assert len(actors_3d) == 2
+
+    explorer._frac_edits[0].setValue(0.42)
+    explorer._frac_edits[1].setValue(0.53)
+    explorer._frac_edits[2].setValue(0.38)
+    qapp.processEvents()
+
+    assert explorer.viewer._pyvista_point_overlay_actors[0] is actors_3d[0]
+    assert explorer.viewer._pyvista_point_overlay_actors[1] is actors_3d[1]
+    state_3d = explorer.active_candidate_state()
+    assert state_3d is not None
+    assert state_3d.fractional_position == pytest.approx((0.42, 0.53, 0.38), abs=1e-4)
+
+
+def test_snap_clearance_snap_uep_plot_and_save_payload(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    # Place 2D mirror plane y = 0.5 starting right near the Si atom at (0.5, 0.5, 0.5)
+    # so clearance snapping clearly moves away from the atom!
+    plane_cand = _make_candidate(
+        dim=2,
+        frac=(0.5, 0.5, 0.49),
+        start=(0.5, 0.25, 0.25),
+        end=(0.5, 0.75, 0.25),
+        wyckoff="8j",
+        sym="m",
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-snap",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(plane_cand,),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Without UEP field: Snap to UEP is disabled with explanatory tooltip, no twin axis.
+    assert explorer._snap_clearance_button.isEnabled()
+    assert not explorer._snap_uep_button.isEnabled()
+    assert "UEP" in explorer._snap_uep_button.toolTip()
+    assert explorer.profile_plot.primary_axes is not None
+    assert explorer.profile_plot.uep_axes is None
+
+    initial_clearance = explorer.active_candidate_state().clearance_ang
+    initial_actors = list(explorer.viewer._pyvista_point_overlay_actors)
+
+    explorer._snap_clearance_button.click()
+    qapp.processEvents()
+
+    snapped = explorer.active_candidate_state()
+    assert snapped is not None
+    assert snapped.clearance_ang > initial_clearance + 0.5
+    assert snapped.fractional_position[1] == pytest.approx(0.5, abs=1e-6)
+    assert explorer.viewer._pyvista_point_overlay_actors == initial_actors
+
+    # Attach analytic UEP with transverse minimum at (2.5, 2.5, 1.5) -> fractional (0.5, 0.5, 0.3).
+    uep_field: Any = _AnalyticUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+    explorer.set_uep_field(uep_field)
+    qapp.processEvents()
+
+    assert explorer._snap_uep_button.isEnabled()
+    assert explorer.profile_plot.uep_axes is not None
+
+    explorer._snap_uep_button.click()
+    qapp.processEvents()
+
+    uep_state = explorer.active_candidate_state()
+    assert uep_state is not None
+    assert uep_state.cartesian_position_ang == pytest.approx((2.5, 2.5, 1.5), abs=0.05)
+    assert uep_state.uep_potential_ev is not None
+    assert "UEP" in explorer._metrics_label.text()
+
+    # Save transition state emits an immutable payload with exact coordinates & metadata.
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+
+    assert len(payloads) == 1
+    payload = payloads[0]
+    assert isinstance(payload, TransitionStateSavePayload)
+    assert payload.hop_key == "hop-snap"
+    assert payload.locus_dimension == 2
+    assert payload.symmetry_constraint_count == 1
+    assert payload.constraint_normals_cartesian == ((0.0, 1.0, 0.0),)
+    assert payload.wyckoff_label == "8j"
+    assert payload.site_symmetry_symbol == "m"
+    assert payload.fractional_position == pytest.approx(uep_state.fractional_position)
+    assert payload.clearance_ang == pytest.approx(uep_state.clearance_ang)
+    assert payload.uep_potential_ev == pytest.approx(uep_state.uep_potential_ev)
+
+
+def test_plot_constrained_layout_and_light_dark_theme_refresh(explorer, qapp) -> None:
+    host = _cubic_host()
+    uep_field: Any = _AnalyticUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-theme",
+                label="site 1 → site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(_all_dimension_candidates()[2],),
+                uep_field=uep_field,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Built via create_plot_canvas -> constrained layout engine active.
+    assert explorer.profile_plot.figure.get_layout_engine() is not None
+    assert to_hex(explorer.profile_plot.figure.get_facecolor()) == (
+        current_palette().bg_primary.lower()
+    )
+    light_plane_colour = explorer.viewer._isosurface_specs[0].color
+    assert light_plane_colour == structure_overlay_colours().symmetry_plane
+
+    # Switch to Dark theme -> plot palette, series colours, and 3D overlay colours update.
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+
+    assert to_hex(explorer.profile_plot.figure.get_facecolor()) == (
+        current_palette().bg_primary.lower()
+    )
+    assert explorer.profile_plot.primary_axes is not None
+    primary_line_colour = to_hex(explorer.profile_plot.primary_axes.get_lines()[0].get_color())
+    assert primary_line_colour == plot_series_colours().energy.lower()
+    dark_plane_colour = explorer.viewer._isosurface_specs[0].color
+    assert dark_plane_colour == structure_overlay_colours().symmetry_plane
+    assert dark_plane_colour != light_plane_colour
+
+
+def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> None:
+    rows = _sample_saved_rows()
+    explorer.set_saved_transition_states(rows)
+    qapp.processEvents()
+
+    assert explorer._saved_group.title() == "Saved transition states (4)"
+    assert not explorer._saved_empty_label.isVisible()
+    assert [
+        explorer._saved_table.horizontalHeaderItem(c).text()
+        for c in range(explorer._saved_table.columnCount())
+    ] == [
+        "Transition state",
+        "Locus",
+        "Relaxation",
+        "ΔE (meV)",
+        "|F_μ| (eV/Å)",
+        "Hessian",
+        "ZPE (meV)",
+    ]
+
+    # Row 0: unrelaxed TS
+    explorer._saved_table.selectRow(0)
+    qapp.processEvents()
+    assert explorer._stage_relaxation_button.isEnabled()
+    assert explorer._hessian_button.isEnabled()
+    assert not explorer._open_modes_button.isEnabled()
+    assert not explorer._mark_stopping_site_button.isEnabled()
+    assert "Relax" in explorer._mark_stopping_site_button.toolTip()
+    assert not explorer._nudge_off_ridge_button.isEnabled()
+    assert explorer._open_site_catalogue_button.isEnabled()
+    assert explorer._remove_ts_button.isEnabled()
+
+    staged: list[str] = []
+    hessians: list[str] = []
+    modes: list[str] = []
+    marked: list[str] = []
+    nudged: list[str] = []
+    catalogues: list[bool] = []
+    explorer.stage_relaxation_requested.connect(staged.append)
+    explorer.run_muon_hessian_requested.connect(hessians.append)
+    explorer.open_modes_requested.connect(modes.append)
+    explorer.mark_as_stopping_site_requested.connect(marked.append)
+    explorer.nudge_off_ridge_requested.connect(nudged.append)
+    explorer.open_site_catalogue_requested.connect(lambda: catalogues.append(True))
+
+    explorer._stage_relaxation_button.click()
+    explorer._hessian_button.click()
+    explorer._open_site_catalogue_button.click()
+    assert staged == ["ts-unrelaxed"]
+    assert hessians == ["ts-unrelaxed"]
+    assert catalogues == [True]
+
+    # Row 1: relaxed 1 imag saddle
+    explorer._saved_table.selectRow(1)
+    qapp.processEvents()
+    assert not explorer._stage_relaxation_button.isEnabled()
+    assert explorer._hessian_button.isEnabled()
+    assert explorer._open_modes_button.isEnabled()
+    assert explorer._mark_stopping_site_button.isEnabled()
+    assert not explorer._nudge_off_ridge_button.isEnabled()
+    explorer._open_modes_button.click()
+    assert modes == ["ts-saddle"]
+
+    # Row 2: relaxed 0 imag local minimum
+    explorer._saved_table.selectRow(2)
+    qapp.processEvents()
+    assert explorer._mark_stopping_site_button.isEnabled()
+    assert "0 imaginary" in explorer._mark_stopping_site_button.toolTip()
+    assert not explorer._nudge_off_ridge_button.isEnabled()
+    explorer._mark_stopping_site_button.click()
+    assert marked == ["ts-min"]
+
+    # Row 3: relaxed >= 2 imag higher-order saddle (ridge)
+    explorer._saved_table.selectRow(3)
+    qapp.processEvents()
+    assert explorer._nudge_off_ridge_button.isEnabled()
+    assert explorer._open_modes_button.isEnabled()
+    assert explorer._mark_stopping_site_button.isEnabled()
+    explorer._nudge_off_ridge_button.click()
+    assert nudged == ["ts-ridge"]
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_saved_table_delete_and_backspace_require_confirmation(
+    explorer, qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+) -> None:
+    explorer.set_saved_transition_states(_sample_saved_rows())
+    explorer._saved_table.selectRow(1)
+    open_and_take_focus(explorer)
+    explorer._saved_table.setFocus()
+    qapp.processEvents()
+
+    removed: list[str] = []
+    explorer.remove_transition_state_requested.connect(removed.append)
+
+    prompts: list[tuple[Any, ...]] = []
+    answer = False
+
+    def fake_confirm(*args, **kwargs) -> bool:
+        prompts.append((args, kwargs))
+        return answer
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", fake_confirm)
+
+    # Declining confirmation emits nothing.
+    QTest.keyClick(explorer._saved_table, key)
+    qapp.processEvents()
+    assert len(prompts) == 1
+    assert removed == []
+
+    # Accepting confirmation emits remove_transition_state_requested with site_id.
+    answer = True
+    QTest.keyClick(explorer._saved_table, key)
+    qapp.processEvents()
+    assert len(prompts) == 2
+    assert removed == ["ts-saddle"]
+
+
+def test_remove_button_confirms_and_backspace_in_line_edit_does_not_remove(
+    explorer, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _cubic_host()
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-1",
+                label="site 1 → site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(_all_dimension_candidates()[3],),
+            )
+        ]
+    )
+    explorer.set_saved_transition_states(_sample_saved_rows())
+    explorer._saved_table.selectRow(0)
+    qapp.processEvents()
+
+    removed: list[str] = []
+    explorer.remove_transition_state_requested.connect(removed.append)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_args, **_kwargs: True)
+
+    # Pressing Backspace inside a fractional DecimalLineEdit must NOT trigger saved-TS removal!
+    open_and_take_focus(explorer)
+    explorer._frac_edits[0].setFocus()
+    qapp.processEvents()
+    QTest.keyClick(explorer._frac_edits[0], Qt.Key.Key_Backspace)
+    qapp.processEvents()
+    assert removed == []
+
+    # Clicking Remove button DOES confirm and emit removal.
+    explorer._remove_ts_button.click()
+    assert removed == ["ts-unrelaxed"]
+
+
+def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    cand_1d = _make_candidate(
+        dim=1,
+        frac=(0.0, 0.5, 0.25),
+        start=(-0.15, 0.5, 0.25),
+        end=(0.15, 0.5, 0.25),
+        wyckoff="4e",
+        sym="mm2",
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-pbc",
+                label="site 1 → site 1 · across boundary",
+                start_fractional=(0.85, 0.5, 0.25),
+                end_fractional=(0.15, 0.5, 0.25),
+                structure=host,
+                candidates=(cand_1d,),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    initial_actors = list(explorer.viewer._pyvista_point_overlay_actors)
+    assert len(initial_actors) == 2
+
+    # Edit offset u directly via DecimalLineEdit (moves along z axis in place).
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    assert explorer.viewer._pyvista_point_overlay_actors == initial_actors
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.cartesian_position_ang == pytest.approx((0.0, 2.5, 1.75), abs=1e-4)
+    assert state.locus_coordinates_ang == pytest.approx((0.5,), abs=1e-4)
+
+    # Refreshing saved transition states preserves selected site_id.
+    rows = _sample_saved_rows()
+    explorer.set_saved_transition_states(rows, selected_site_id="ts-min")
+    assert explorer.selected_saved_site_id() == "ts-min"
+    explorer.set_saved_transition_states(rows)
+    assert explorer.selected_saved_site_id() == "ts-min"
+
+    # clear() resets everything cleanly.
+    explorer.clear()
+    qapp.processEvents()
+    assert explorer.selected_hop_key() == ""
+    assert explorer.active_candidate_state() is None
+    assert explorer.selected_saved_site_id() == ""
+    assert explorer._candidates_empty_label.isVisible()
+    assert explorer._saved_empty_label.isVisible()
+
+
+@pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
+@pytest.mark.parametrize("size", [(1160, 776), (1280, 960)])
+def test_accessible_names_and_clean_layout_fit(
+    qapp, theme_mode: str, size: tuple[int, int]
+) -> None:
+    apply_theme(qapp, theme_mode)
+    widget = TransitionStateExplorerWidget()
+    try:
+        host = _cubic_host()
+        widget.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-fit",
+                    label="8g · site 1 → 8g · site 1 · along [1 1 0] (1.77 Å)",
+                    start_fractional=(0.5, 0.25, 0.25),
+                    end_fractional=(0.5, 0.75, 0.25),
+                    structure=host,
+                    candidates=_all_dimension_candidates(),
+                )
+            ]
+        )
+        widget.set_saved_transition_states(_sample_saved_rows())
+        widget.resize(*size)
+        widget.show()
+        qapp.processEvents()
+
+        # Check every locus dimension (0D, 1D, 2D, 3D) for unnamed controls and clean layout.
+        for row_idx in range(4):
+            widget._candidates_table.selectRow(row_idx)
+            qapp.processEvents()
+            assert unnamed_controls(widget, buddy_addresses(widget)) == []
+
+            assert widget._candidates_table.horizontalScrollBar().maximum() == 0
+            assert widget._saved_table.horizontalScrollBar().maximum() == 0
+
+            widget_rect = widget.rect()
+            for control in widget.findChildren(QWidget):
+                if not control.isVisible():
+                    continue
+                if isinstance(control, (QPushButton, QComboBox, DecimalLineEdit, QSlider)):
+                    assert control.width() > 0 and control.height() > 0
+                    top_left = control.mapTo(widget, control.rect().topLeft())
+                    bottom_right = control.mapTo(widget, control.rect().bottomRight())
+                    assert top_left.x() >= widget_rect.left()
+                    assert top_left.y() >= widget_rect.top()
+                    assert bottom_right.x() <= widget_rect.right() + 1
+                    assert bottom_right.y() <= widget_rect.bottom() + 1
+    finally:
+        widget.close()
+        apply_theme(qapp, THEME_LIGHT)
