@@ -2952,3 +2952,433 @@ def test_folder_sharers_includes_historical_jobs_bound_under_colon_bearing_bare_
 
     assert controller.binding_fits("Site:2", str(earlier.id))
     assert controller.folder_sharers(later) == {earlier.id, later.id}
+
+
+def test_drop_recorded_cell_blocks_preserves_user_ionic_constraints_on_free_and_drops_owned(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+    from mufinder.castep_io.types import BlockSection
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+
+    cell_dir = tmp_path / "run_inputs"
+    cell_dir.mkdir()
+    cell_text = """\
+%BLOCK LATTICE_CART
+ang
+4.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.0 0.0 0.0
+H:mu 0.5 0.23 0.17
+%ENDBLOCK POSITIONS_FRAC
+
+FIX_ALL_CELL : TRUE
+FIX_COM : FALSE
+
+%BLOCK SPECIES_MASS
+AMU
+H:mu 0.1134289257
+%ENDBLOCK SPECIES_MASS
+
+%BLOCK IONIC_CONSTRAINTS
+1 H:mu 1 1.0 0.0 0.0
+%ENDBLOCK IONIC_CONSTRAINTS
+"""
+    (cell_dir / "positivemuon_site.cell").write_text(cell_text, encoding="utf-8")
+    (cell_dir / "positivemuon_site.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nCHARGE : 1\n", encoding="utf-8"
+    )
+
+    job = _muon_job(service, document, "site", "castep_positivemuon_relaxation")
+    set_job_state(job, JobStatus.COMPLETED)
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            job_output_directory=lambda _job: cell_dir,
+            job_seed_name=lambda _job: "positivemuon_site",
+        ),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    # Free row (workflow_owns_ionic_constraints=False): preserves user IONIC_CONSTRAINTS & FIX_COM.
+    free_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="site",
+        initial_fractional_position=(0.5, 0.23, 0.17),
+        muon_constraint="free",
+        workflow_owns_ionic_constraints=False,
+    )
+    free_recorded = controller._recorded_row_parameters(document, free_row, job)
+    assert "ionic_constraints" in free_recorded
+    assert free_recorded["fix_com"] is False
+    assert "species_mass" not in free_recorded
+
+    # Constrained row (workflow_owns_ionic_constraints=True): drops workflow-owned constraints & FIX_COM.
+    owned_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="site",
+        initial_fractional_position=(0.5, 0.23, 0.17),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0),),
+        workflow_owns_ionic_constraints=True,
+    )
+    owned_recorded = controller._recorded_row_parameters(document, owned_row, job)
+    assert "ionic_constraints" not in owned_recorded
+    assert "fix_com" not in owned_recorded
+    assert "species_mass" not in owned_recorded
+
+    # Imported row preserves its stored user IONIC_CONSTRAINTS untouched.
+    custom_ic = BlockSection("ionic_constraints", ((1, "Si", 1, 1, 0, 0),))
+    imported_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="site",
+        initial_fractional_position=(0.5, 0.23, 0.17),
+        parameter_values={"ionic_constraints": custom_ic},
+        imported=True,
+        workflow_owns_ionic_constraints=False,
+    )
+    assert controller._recorded_row_parameters(document, imported_row, job) == {
+        "ionic_constraints": custom_ic
+    }
+
+
+def test_muon_controller_configure_resolves_constraints_and_continue_locks_them(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationConfig, MuonRelaxationRow
+    from mufinder.domain.models import MuonSite
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = MuonSite(
+        label="Mirror",
+        status="staged",
+        initial_fractional_position=[0.5, 0.23, 0.17],
+        source_structure_id=host.id,
+    )
+    document.sites[site.id] = site
+
+    draft_row = MuonRelaxationRow(
+        site_id=site.id,
+        label="Mirror",
+        initial_fractional_position=(0.5, 0.23, 0.17),
+        charge_state="positive_muon",
+        muon_constraint="symmetry",
+    )
+    view = _FakeMuonRelaxationView(
+        form_state={
+            "rows": [
+                {
+                    "site_id": str(site.id),
+                    "label": "Mirror",
+                    "fractional_position": [0.5, 0.23, 0.17],
+                    "charge_state": "positive_muon",
+                    "supercell_matrix": None,
+                    "parameter_values": {},
+                    "added_advanced": [],
+                    "imported": False,
+                    "import_batch_id": None,
+                    "muon_constraint": "symmetry",
+                }
+            ]
+        }
+    )
+    view.continue_relaxation_dialog_seed = lambda key: {  # type: ignore[attr-defined]
+        "specs": [],
+        "workflow_stage": "muon_relaxation",
+        "parameter_values": {"geom_max_iter": 300, "fix_com": False},
+        "added_advanced": (),
+        "locked_values": {"task": "GEOMETRYOPTIMIZATION", "charge": "+1 (positive muon)"},
+        "species_options": (),
+    }
+
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        view,
+    )
+    controller.configure(MuonRelaxationConfig(rows=(draft_row,)))
+
+    definition = controller.active_definition()
+    assert definition is not None
+    stored_config = deserialize_muon_relaxation_config(definition.parameters["configuration"])
+    assert stored_config is not None
+    stored_row = stored_config.rows[0]
+    assert stored_row.muon_constraint == "symmetry"
+    assert stored_row.workflow_owns_ionic_constraints is True
+    assert stored_row.constraint_normals_cartesian == ((1.0, 0.0, 0.0),)
+    assert "2D plane" in stored_row.constraint_locus_summary
+    assert stored_row.constraint_anchor_fingerprint is not None
+
+    # Resolved constraint metadata is mirrored back into form state so signatures match.
+    form_config = controller.form_config()
+    assert form_config is not None
+    assert controller.row_signature(form_config.rows[0]) == controller.row_signature(stored_row)
+
+    # Continue seed locks Muon constraint, fix_com, and ionic_constraints.
+    seed = controller.continue_relaxation_dialog_seed("positivemuon:Mirror")
+    assert seed is not None
+    assert "Constrain to symmetry element" in str(seed["constraint_note"])
+    assert "configure a fresh run" in str(seed["constraint_note"])
+    assert "fix_com" in seed["locked_values"]
+    assert "ionic_constraints" in seed["locked_values"]
+    assert "fix_com" not in seed["parameter_values"]
+
+    # Updating parameters in place for Continue keeps stored normals and fingerprint intact.
+    assert controller.update_row_parameters("positivemuon:Mirror", {"geom_max_iter": 500}, ())
+    updated_config = deserialize_muon_relaxation_config(definition.parameters["configuration"])
+    assert updated_config is not None
+    assert (
+        updated_config.rows[0].constraint_normals_cartesian
+        == stored_row.constraint_normals_cartesian
+    )
+    assert (
+        updated_config.rows[0].constraint_anchor_fingerprint
+        == stored_row.constraint_anchor_fingerprint
+    )
+    assert updated_config.rows[0].workflow_owns_ionic_constraints is True
+
+    rendered = controller.render_row_inputs("positivemuon:Mirror", {"geom_max_iter": 500}, ())
+    assert rendered is not None
+    assert "FIX_COM : FALSE" in rendered.cell
+    assert "%BLOCK IONIC_CONSTRAINTS" in rendered.cell
+    assert "GEOM_MAX_ITER : 500" in rendered.param
+
+
+def test_muon_controller_build_result_records_pre_constraint_force_and_host_frame_excursion(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+    from mufinder.domain.models import CalculationDefinition, MuonSite, Result
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    # 4x4x4 cubic cell with 1 Si at (0,0,0). In a 2x1x1 supercell (8x4x4), host atoms sit at
+    # supercell frac (0.0, 0, 0) and (0.5, 0, 0).
+    site = MuonSite(
+        label="Drifted",
+        status="staged",
+        initial_fractional_position=[0.5, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[site.id] = site
+
+    row = MuonRelaxationRow(
+        site_id=site.id,
+        label="Drifted",
+        initial_fractional_position=(0.5, 0.25, 0.25),
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0),),
+        constraint_locus_summary="2D plane (6f · m, 1 constraint)",
+        workflow_owns_ionic_constraints=True,
+    )
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muon_relaxation",
+        parameters={},
+        input_structure_ids=[host.id],
+        input_site_ids=[site.id],
+    )
+    document.calculations[definition.id] = definition
+    job = _muon_job(service, document, "Drifted", "castep_positivemuon_relaxation")
+    run = CalculationRun(job_id=job.id)
+    document.runs[run.id] = run
+    _bind_rows(definition, [(row, job)])
+
+    # Rigid cell drift of +0.10 host frac along a (+0.40 Å; = +0.05 supercell frac along a),
+    # plus physical muon motion of +0.0375 host frac along b (+0.15 Å),
+    # plus balanced host relaxation of +-0.015 along c (+-0.06 Å, zero mean shift).
+    output_dir = tmp_path / "drifted_out"
+    output_dir.mkdir()
+    (output_dir / f"{job.label}.param").write_text(
+        "TASK : GEOMETRYOPTIMIZATION\nGEOM_FORCE_TOL : 0.02 eV/ang\n",
+        encoding="utf-8",
+    )
+    (output_dir / f"{job.label}-out.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.05 0.0 0.015
+Si 0.55 0.0 0.985
+H:mu 0.30 0.2875 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            job_output_directory=lambda _job: output_dir,
+        ),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+
+    parsed = CastepResult(
+        completed=True,
+        total_energy=-15.0,
+        unconstrained_muon_force_eV_per_A=0.032,
+        unconstrained_muon_force_vector_eV_per_A=(0.032, 0.0, 0.0),
+        warnings=(),
+    )
+    artifacts = collect_job_artifacts(output_dir, job.label, want_out_cell=True)
+    result = controller.build_result(job, parsed, run, artifacts)
+
+    assert result.payload["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.032)
+    assert result.payload["unconstrained_muon_force_vector_eV_per_A"] == [0.032, 0.0, 0.0]
+    assert result.payload["geom_force_tol_eV_per_A"] == pytest.approx(0.02)
+    assert result.payload["host_centroid_shift_ang"] == pytest.approx(0.40, abs=1e-4)
+    assert result.payload["muon_excursion_ang"] == pytest.approx(0.15, abs=1e-4)
+    assert result.payload["max_host_displacement_ang"] == pytest.approx(0.06, abs=1e-4)
+    assert result.payload["muon_final_fractional_position_host_frame"] == pytest.approx(
+        [0.5, 0.2875, 0.25], abs=1e-6
+    )
+    assert site.relaxed_fractional_position == pytest.approx([0.5, 0.2875, 0.25], abs=1e-6)
+
+    # When CASTEP prints only (cons'd) forces, unconstrained_muon_force_eV_per_A stays None (never 0.0).
+    parsed_consd = CastepResult(
+        completed=True,
+        total_energy=-15.0,
+        unconstrained_muon_force_eV_per_A=None,
+        warnings=(),
+    )
+    res_consd = controller.build_result(job, parsed_consd, run, artifacts)
+    assert res_consd.payload["unconstrained_muon_force_eV_per_A"] is None
+
+    # build_states exposes pre-constraint force, excursion, and ran constraint on RelaxationRunState.
+    stored_result = Result(
+        calculation_run_id=run.id,
+        result_type="muon_relaxation",
+        data=dict(res_consd.payload),
+    )
+    document.results[stored_result.id] = stored_result
+    run.result_id = stored_result.id
+    set_job_state(job, JobStatus.COMPLETED)
+    document.ui_state[controller.active_key] = str(definition.id)
+    controller._context = make_context(
+        document=document,
+        project_service=service,
+        job_output_directory=lambda _job: output_dir,
+        run_for_job=lambda jid: run if jid == job.id else None,
+    )
+    states = controller.build_states()
+    state = states["positivemuon:Drifted"]
+    assert state.unconstrained_muon_force_eV_per_A is None
+    assert state.geom_force_tol_eV_per_A == pytest.approx(0.02)
+    assert state.muon_excursion_ang == pytest.approx(0.15, abs=1e-4)
+    assert state.host_centroid_shift_ang == pytest.approx(0.40, abs=1e-4)
+    assert state.ran_muon_constraint == "symmetry"
+
+
+def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows(
+    qapp, tmp_path: Path
+) -> None:
+    from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+    from mufinder.castep_io.types import ValueWithUnit
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    document.project.recommended_xc_functional = "PBE"
+    document.project.recommended_cutoff_energy = 500.0
+    document.project.recommended_kpoint_grid = [4, 4, 4]
+    document.project.recommended_kpoint_lattice = [list(vec) for vec in host.lattice_vectors]
+
+    # 1. 2D mirror-plane transition state in Muonium with 2x2x2 supercell -> auto "symmetry".
+    ts_mirror_record = create_transition_state_site(
+        document,
+        (0.5, 0.23, 0.17),
+        charge_state="muonium",
+        label="ts_mirror",
+        origin="symmetry_locus",
+        supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+    )
+    ts_mirror_site = document.sites[ts_mirror_record.representative_site_id]
+
+    # 2. General 3D transition state in Positive muon -> auto "fixed".
+    ts_3d_record = create_transition_state_site(
+        document,
+        (0.13, 0.29, 0.41),
+        charge_state="positive_muon",
+        label="ts_3d",
+        origin="neb_peak",
+    )
+    ts_3d_site = document.sites[ts_3d_record.representative_site_id]
+
+    widget = MuonRelaxationWidget()
+    shown_calls: list[bool] = []
+    deps = _stub_muon_deps(show_staged_sites=lambda: shown_calls.append(True))
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        deps,
+        widget,
+    )
+    try:
+        key_mirror = controller.stage_transition_state(
+            ts_mirror_site,
+            parameter_values={"geom_force_tol": ValueWithUnit(0.02, "eV/ang")},
+        )
+        assert key_mirror == "muonium:ts_mirror"
+        assert len(shown_calls) == 1
+        assert widget._charge_tabs.currentWidget() is widget._tables_by_charge_state["muonium"]
+
+        key_3d = controller.stage_transition_state(ts_3d_site, show_page=False)
+        assert key_3d == "positivemuon:ts_3d"
+        assert len(shown_calls) == 1  # show_page=False respected
+
+        # Explicit override on a 2D site to "fixed" is respected.
+        ts_override_record = create_transition_state_site(
+            document,
+            (0.5, 0.5, 0.5),
+            charge_state="positive_muon",
+            label="ts_override",
+        )
+        ts_override_site = document.sites[ts_override_record.representative_site_id]
+        key_override = controller.stage_transition_state(
+            ts_override_site,
+            muon_constraint="fixed",
+            show_page=False,
+        )
+        assert key_override == "positivemuon:ts_override"
+
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        by_key = {muon_relaxation_row_key(row): row for row in config.rows}
+
+        mirror_row = by_key["muonium:ts_mirror"]
+        assert mirror_row.charge_state == "muonium"
+        assert mirror_row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+        assert mirror_row.muon_constraint == "symmetry"
+        assert mirror_row.workflow_owns_ionic_constraints is True
+        assert mirror_row.constraint_normals_cartesian == ((1.0, 0.0, 0.0),)
+        assert mirror_row.parameter_values["xc_functional"] == "PBE"
+        assert mirror_row.parameter_values["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+        assert mirror_row.parameter_values["kpoint_mp_grid"] == (2, 2, 2)
+        assert mirror_row.parameter_values["geom_force_tol"] == ValueWithUnit(0.02, "eV/ang")
+
+        general_row = by_key["positivemuon:ts_3d"]
+        assert general_row.muon_constraint == "fixed"
+        assert general_row.workflow_owns_ionic_constraints is True
+        assert general_row.parameter_values["kpoint_mp_grid"] == (4, 4, 4)
+
+        override_row = by_key["positivemuon:ts_override"]
+        assert override_row.muon_constraint == "fixed"
+    finally:
+        widget.close()

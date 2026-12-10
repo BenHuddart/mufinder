@@ -22,6 +22,7 @@ and the parameter restorer do. It imports no Qt.
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping
+import math
 from uuid import UUID
 
 from mufinder.domain.charge_states import muon_charge_state_prefix
@@ -31,6 +32,8 @@ from mufinder.persistence.codec import to_jsonable
 from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.convergence_types import ConvergenceConfig, SweepValue
 from mufinder.app.relaxation_types import (
+    VALID_MUON_CONSTRAINTS,
+    MuonConstraintMode,
     MuonRelaxationConfig,
     MuonRelaxationRow,
     PristineRelaxationConfig,
@@ -87,6 +90,59 @@ def _deserialize_added_advanced(payload: object) -> tuple[str, ...]:
 
 def _row_label(entry: Mapping[str, object]) -> str:
     return str(entry.get("label", "")).strip()
+
+
+def coerce_muon_constraint(value: object) -> MuonConstraintMode:
+    """Return a valid muon constraint mode, defaulting to ``"free"``."""
+
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in VALID_MUON_CONSTRAINTS:
+            return normalized  # type: ignore[return-value]
+    return "free"
+
+
+def coerce_constraint_normals(payload: object) -> tuple[tuple[float, float, float], ...]:
+    """Return finite 3-component Cartesian constraint normal vectors from ``payload``."""
+
+    if not isinstance(payload, (list, tuple)):
+        return ()
+    normals: list[tuple[float, float, float]] = []
+    for item in payload:
+        if not isinstance(item, (list, tuple)) or len(item) != 3:
+            return ()
+        components: list[float] = []
+        for component in item:
+            if isinstance(component, bool):
+                return ()
+            try:
+                value = float(component)
+            except (TypeError, ValueError):
+                return ()
+            if not math.isfinite(value):
+                return ()
+            components.append(value)
+        normals.append((components[0], components[1], components[2]))
+    return tuple(normals)
+
+
+def coerce_constraint_anchor_fingerprint(payload: object) -> str | None:
+    """Return a non-empty anchor fingerprint string, or ``None``."""
+
+    if isinstance(payload, str):
+        text = payload.strip()
+        return text or None
+    return None
+
+
+def _row_has_constraint_payload(row: MuonRelaxationRow) -> bool:
+    return (
+        row.muon_constraint != "free"
+        or bool(row.constraint_normals_cartesian)
+        or bool(row.constraint_locus_summary)
+        or row.constraint_anchor_fingerprint is not None
+        or bool(row.workflow_owns_ionic_constraints)
+    )
 
 
 def serialize_uep_config(config: UepConfig) -> dict[str, object]:
@@ -255,30 +311,44 @@ def muon_relaxation_row_signature(row: MuonRelaxationRow) -> tuple[object, ...]:
         # row rendering correctly while silently becoming editable.
         bool(row.imported),
         str(row.import_batch_id) if row.import_batch_id is not None else None,
+        str(row.muon_constraint),
+        tuple(
+            tuple(round(float(component), 8) for component in normal)
+            for normal in row.constraint_normals_cartesian
+        ),
+        row.constraint_anchor_fingerprint,
+        bool(row.workflow_owns_ionic_constraints),
     )
+
+
+def _serialize_muon_relaxation_row(row: MuonRelaxationRow) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "site_id": str(row.site_id),
+        "label": row.label,
+        "initial_fractional_position": list(row.initial_fractional_position),
+        "charge_state": row.charge_state,
+        "supercell_matrix": _serialize_supercell_matrix(row.supercell_matrix),
+        "parameter_values": dict(row.parameter_values),
+        "added_advanced": list(row.added_advanced),
+        "imported": bool(row.imported),
+        "import_batch_id": (str(row.import_batch_id) if row.import_batch_id is not None else None),
+    }
+    if _row_has_constraint_payload(row):
+        payload["muon_constraint"] = row.muon_constraint
+        payload["constraint_normals_cartesian"] = [
+            [float(component) for component in normal]
+            for normal in row.constraint_normals_cartesian
+        ]
+        payload["constraint_locus_summary"] = str(row.constraint_locus_summary)
+        payload["constraint_anchor_fingerprint"] = row.constraint_anchor_fingerprint
+        payload["workflow_owns_ionic_constraints"] = bool(row.workflow_owns_ionic_constraints)
+    return payload
 
 
 def serialize_muon_relaxation_config(config: MuonRelaxationConfig) -> dict[str, object]:
     """Return the stored mapping for a muon-relaxation configuration."""
 
-    return {
-        "rows": [
-            {
-                "site_id": str(row.site_id),
-                "label": row.label,
-                "initial_fractional_position": list(row.initial_fractional_position),
-                "charge_state": row.charge_state,
-                "supercell_matrix": _serialize_supercell_matrix(row.supercell_matrix),
-                "parameter_values": dict(row.parameter_values),
-                "added_advanced": list(row.added_advanced),
-                "imported": bool(row.imported),
-                "import_batch_id": (
-                    str(row.import_batch_id) if row.import_batch_id is not None else None
-                ),
-            }
-            for row in config.rows
-        ]
-    }
+    return {"rows": [_serialize_muon_relaxation_row(row) for row in config.rows]}
 
 
 def deserialize_muon_relaxation_config(payload: object) -> MuonRelaxationConfig | None:
@@ -333,6 +403,17 @@ def deserialize_muon_relaxation_config(payload: object) -> MuonRelaxationConfig 
                 added_advanced=_deserialize_added_advanced(entry.get("added_advanced", [])),
                 imported=bool(entry.get("imported", False)),
                 import_batch_id=import_batch_id,
+                muon_constraint=coerce_muon_constraint(entry.get("muon_constraint")),
+                constraint_normals_cartesian=coerce_constraint_normals(
+                    entry.get("constraint_normals_cartesian")
+                ),
+                constraint_locus_summary=str(entry.get("constraint_locus_summary", "") or ""),
+                constraint_anchor_fingerprint=coerce_constraint_anchor_fingerprint(
+                    entry.get("constraint_anchor_fingerprint")
+                ),
+                workflow_owns_ionic_constraints=bool(
+                    entry.get("workflow_owns_ionic_constraints", False)
+                ),
             )
         )
     return MuonRelaxationConfig(rows=tuple(rows))

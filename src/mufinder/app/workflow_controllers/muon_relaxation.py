@@ -35,24 +35,49 @@ from __future__ import annotations
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+import math
 from pathlib import Path
 from uuid import UUID
 
+import numpy as np
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
+from mufinder.castep_io.input_diff import with_exclusive_partners
 from mufinder.castep_io.output_parser import CastepResult
+from mufinder.castep_io.schema import canonical_keyword_name
+from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES, canonical_charge_state
+from mufinder.domain.constants import (
+    BOHR_RADIUS_ANGSTROM,
+    ELEMENTARY_CHARGE_C,
+    HARTREE_EV,
+    METRES_PER_ANGSTROM,
+    MEV_PER_EV,
+)
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
     Job,
+    MuonSite,
     Result,
     Structure,
+    site_transition_state_charges,
 )
 from mufinder.domain.text import plural
-from mufinder.persistence.codec import uuid_list, uuid_or_none
-from mufinder.science.lattice import lattice_frac_to_cart, wrap_fractional
+from mufinder.persistence.codec import float_or_none, uuid_list, uuid_or_none
+from mufinder.science.kpoint_grids import supercell_lattice_vectors
+from mufinder.science.lattice import (
+    lattice_frac_to_cart,
+    nearest_image_distance,
+    wrap_fractional,
+)
+from mufinder.science.muon_distortion import (
+    MuonDistortionError,
+    host_centroid_shift_fractional,
+    host_frame_muon_fractional,
+    map_muon_distortion,
+)
 from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
 from mufinder.services.definition_mappings import (
     LABEL_MAPPING,
@@ -69,6 +94,7 @@ from mufinder.services.project_service import (
     SiteHostMismatch,
     muon_relaxation_input_site_ids,
 )
+from mufinder.services.quantum_results import DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
 from mufinder.services.relaxation_import import seed_is_usable
 from mufinder.services.site_generation_service import unstage_sites
 from mufinder.services.site_relaxations import record_site_relaxation
@@ -76,6 +102,7 @@ from mufinder.services.source_candidates import (
     MuonRelaxationRowJob,
     coerce_fractional_triplet,
     completed_muon_relaxation_sources,
+    site_key_charge_state,
 )
 from mufinder.workflow import StructureBridgeError
 from mufinder.workflow.muon_site import (
@@ -86,7 +113,13 @@ from mufinder.workflow.naming import JobNameTooLongError
 from mufinder.workflow.types import JobSpec
 
 from mufinder.app import workflow_table_utils
-from mufinder.app.adapter_common import AdapterExpansion
+from mufinder.app.adapter_common import (
+    AdapterExpansion,
+    coerce_supercell_matrix,
+    find_keyword_spec,
+    is_identity_supercell,
+    project_convergence_parameter_values,
+)
 from mufinder.app.muon_generation_support import MuonChargeStateDialog
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.relaxation_adapter import (
@@ -98,14 +131,23 @@ from mufinder.app.relaxation_adapter import (
     muon_charge_state_label,
     muon_charge_state_prefix,
     muon_relaxation_calc_type,
+    preview_muon_symmetry_locus,
+    resolve_muon_row_constraint,
 )
 from mufinder.app.relaxation_types import (
+    MUON_CONSTRAINT_LABELS,
+    VALID_MUON_CONSTRAINTS,
+    MuonConstraintMode,
     MuonRelaxationConfig,
     MuonRelaxationRow,
     RelaxationRunState,
     SupercellMatrix,
+    constraint_continue_note,
 )
 from mufinder.app.workflow_config_codecs import (
+    coerce_constraint_anchor_fingerprint,
+    coerce_constraint_normals,
+    coerce_muon_constraint,
     deserialize_muon_relaxation_config,
     muon_relaxation_row_key,
     muon_relaxation_row_signature,
@@ -131,6 +173,82 @@ SEED_NAME_MAPPING = "job_seed_names_by_label"
 
 #: Recognised charge-state prefixes in ``"{prefix}:{label}"`` row keys.
 _MUON_KEY_PREFIXES = frozenset(MUON_RELAXATION_JOB_PREFIXES.values())
+
+_FORCE_UNIT_TO_EV_PER_A: dict[str, float] = {
+    "ev/a": 1.0,
+    "ev/ang": 1.0,
+    "ev/angstrom": 1.0,
+    "ev/\u00e5": 1.0,
+    "mev/a": 1.0 / MEV_PER_EV,
+    "mev/ang": 1.0 / MEV_PER_EV,
+    "mev/angstrom": 1.0 / MEV_PER_EV,
+    "ev/bohr": 1.0 / BOHR_RADIUS_ANGSTROM,
+    "ev/a0": 1.0 / BOHR_RADIUS_ANGSTROM,
+    "mev/bohr": 1.0 / (MEV_PER_EV * BOHR_RADIUS_ANGSTROM),
+    "h/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "ha/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "hartree/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "eh/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "ha/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "hartree/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "eh/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
+    "ha/a": HARTREE_EV,
+    "ha/ang": HARTREE_EV,
+    "hartree/a": HARTREE_EV,
+    "hartree/ang": HARTREE_EV,
+    "eh/a": HARTREE_EV,
+    "eh/ang": HARTREE_EV,
+    "ry/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
+    "rydberg/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
+    "ry/a": 0.5 * HARTREE_EV,
+    "ry/ang": 0.5 * HARTREE_EV,
+    "rydberg/a": 0.5 * HARTREE_EV,
+    "rydberg/ang": 0.5 * HARTREE_EV,
+    "n": METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
+    "nn": 1e-9 * METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
+}
+
+#: Workflow-owned parameters stripped from inherited reference dicts when staging a TS.
+_STAGING_CONTROLLED_KEYWORDS = frozenset(
+    {
+        "task",
+        "write_cell_structure",
+        "charge",
+        "fix_all_cell",
+        "fix_com",
+        "ionic_constraints",
+    }
+)
+
+
+def _force_tol_to_ev_per_a(raw: object) -> float | None:
+    """Convert a ``geom_force_tol`` scalar or ``ValueWithUnit`` into eV/Å."""
+
+    unit: str | None = None
+    numeric: float | None = None
+    if isinstance(raw, ValueWithUnit):
+        numeric = float_or_none(raw.value)
+        unit = raw.unit
+    elif isinstance(raw, Mapping):
+        numeric = float_or_none(raw.get("value"))
+        raw_unit = raw.get("unit")
+        unit = str(raw_unit) if raw_unit is not None else None
+    elif isinstance(raw, str):
+        parts = raw.strip().split()
+        if parts:
+            numeric = float_or_none(parts[0])
+            unit = parts[1] if len(parts) > 1 else None
+    else:
+        numeric = float_or_none(raw)
+    if numeric is None or not math.isfinite(numeric) or numeric <= 0.0:
+        return None
+    if unit is None or not unit.strip():
+        return numeric
+    normalized_unit = "".join(unit.strip().lower().split())
+    scale = _FORCE_UNIT_TO_EV_PER_A.get(normalized_unit)
+    if scale is None:
+        return None
+    return numeric * scale
 
 
 def _split_muon_key(key: str) -> tuple[str | None, str]:
@@ -302,14 +420,36 @@ class MuonRelaxationController(RelaxationController):
         row: MuonRelaxationRow,
         result: Result | None,
     ) -> RelaxationRunState:
-        del document, row
-        if result is None or not isinstance(result.data, dict):
-            return state
-        return replace(
+        del document
+        base_constraint = replace(
             state,
-            final_fractional_position=coerce_fractional_triplet(
-                result.data.get("muon_final_fractional_position_host")
+            ran_muon_constraint=row.muon_constraint,
+            ran_constraint_locus_summary=row.constraint_locus_summary,
+        )
+        if result is None or not isinstance(result.data, dict):
+            return base_constraint
+        host_frame_pos = coerce_fractional_triplet(
+            result.data.get("muon_final_fractional_position_host_frame")
+        )
+        raw_host_pos = coerce_fractional_triplet(
+            result.data.get("muon_final_fractional_position_host")
+        )
+        return replace(
+            base_constraint,
+            final_fractional_position=(
+                host_frame_pos if host_frame_pos is not None else raw_host_pos
             ),
+            unconstrained_muon_force_eV_per_A=float_or_none(
+                result.data.get("unconstrained_muon_force_eV_per_A")
+            ),
+            geom_force_tol_eV_per_A=float_or_none(result.data.get("geom_force_tol_eV_per_A")),
+            host_frame_muon_fractional=host_frame_pos,
+            host_centroid_shift_fractional=coerce_fractional_triplet(
+                result.data.get("host_centroid_shift_fractional")
+            ),
+            host_centroid_shift_ang=float_or_none(result.data.get("host_centroid_shift_ang")),
+            muon_excursion_ang=float_or_none(result.data.get("muon_excursion_ang")),
+            max_host_displacement_ang=float_or_none(result.data.get("max_host_displacement_ang")),
         )
 
     def _form_row_matches_key(self, row: Mapping[str, object], row_key: str) -> bool:
@@ -333,10 +473,13 @@ class MuonRelaxationController(RelaxationController):
         self._deps.refresh_relaxation_analysis()
 
     def _sync_active_host_to_view(self) -> None:
+        document = self._context.document()
+        host_setter = getattr(self._view, "set_host_structure", None)
+        if callable(host_setter):
+            host_setter(self.source_structure())
         setter = getattr(self._view, "set_active_host_id", None)
         if not callable(setter):
             return
-        document = self._context.document()
         host_id = document.project.host_structure_id if document is not None else None
         host_site_ids = (
             frozenset(
@@ -404,9 +547,181 @@ class MuonRelaxationController(RelaxationController):
         super().store_form_state(state)
 
     def _drop_recorded_cell_blocks(self, row: MuonRelaxationRow) -> tuple[str, ...]:
-        if "species_mass" in row.parameter_values or "species_mass" in row.added_advanced:
-            return ()
-        return ("species_mass",)
+        blocks: list[str] = []
+        if "species_mass" not in row.parameter_values and "species_mass" not in row.added_advanced:
+            blocks.append("species_mass")
+        # Drop IONIC_CONSTRAINTS only when the workflow itself generated it;
+        # preserve user-authored IONIC_CONSTRAINTS on "free" and imported rows.
+        if row.workflow_owns_ionic_constraints:
+            blocks.append("ionic_constraints")
+        return tuple(blocks)
+
+    def _drop_recorded_cell_scalars(self, row: MuonRelaxationRow) -> tuple[str, ...]:
+        if row.workflow_owns_ionic_constraints:
+            return ("fix_com",)
+        return ()
+
+    def _finalize_configured_config(
+        self,
+        document: ProjectDocument,
+        host: Structure,
+        config: MuonRelaxationConfig,
+        expansion: AdapterExpansion,
+    ) -> MuonRelaxationConfig:
+        del host
+        spec_by_key = {self._spec_key(spec): spec for spec in expansion.jobs}
+        updated_rows: list[MuonRelaxationRow] = []
+        resolved_by_key: dict[str, MuonRelaxationRow] = {}
+        changed = False
+        for row in config.rows:
+            if row.imported:
+                updated_rows.append(row)
+                continue
+            key = muon_relaxation_row_key(row)
+            spec = spec_by_key.get(key)
+            if spec is None:
+                updated_rows.append(row)
+                continue
+            prov = spec.provenance
+            if bool(prov.get("workflow_owns_ionic_constraints")):
+                enriched = replace(
+                    row,
+                    muon_constraint=coerce_muon_constraint(
+                        prov.get("muon_constraint", row.muon_constraint)
+                    ),
+                    constraint_normals_cartesian=coerce_constraint_normals(
+                        prov.get("constraint_normals_cartesian")
+                    ),
+                    constraint_locus_summary=str(prov.get("constraint_locus_summary", "") or ""),
+                    constraint_anchor_fingerprint=coerce_constraint_anchor_fingerprint(
+                        prov.get("constraint_anchor_fingerprint")
+                    ),
+                    workflow_owns_ionic_constraints=True,
+                )
+            elif row.muon_constraint == "free" and (
+                row.constraint_normals_cartesian
+                or row.constraint_locus_summary
+                or row.constraint_anchor_fingerprint is not None
+                or row.workflow_owns_ionic_constraints
+            ):
+                enriched = replace(
+                    row,
+                    constraint_normals_cartesian=(),
+                    constraint_locus_summary="",
+                    constraint_anchor_fingerprint=None,
+                    workflow_owns_ionic_constraints=False,
+                )
+            else:
+                enriched = row
+            if enriched != row:
+                changed = True
+                resolved_by_key[key] = enriched
+            updated_rows.append(enriched)
+
+        if not changed:
+            return config
+        final_config = replace(config, rows=tuple(updated_rows))
+        self._mirror_resolved_constraints_into_form(document, resolved_by_key)
+        return final_config
+
+    def _mirror_resolved_constraints_into_form(
+        self,
+        document: ProjectDocument,
+        resolved_by_key: Mapping[str, MuonRelaxationRow],
+    ) -> None:
+        if not resolved_by_key:
+            return
+        state = self._view.collect_state()
+        if not isinstance(state, dict):
+            return
+        raw_rows = state.get("rows")
+        if not isinstance(raw_rows, list):
+            return
+        updated_rows: list[object] = []
+        any_changed = False
+        for raw_row in raw_rows:
+            if not isinstance(raw_row, dict):
+                updated_rows.append(raw_row)
+                continue
+            label = str(raw_row.get("label", "")).strip()
+            charge = str(raw_row.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
+            key = f"{muon_charge_state_prefix(charge)}:{label}"
+            resolved = resolved_by_key.get(key)
+            if resolved is None:
+                updated_rows.append(raw_row)
+                continue
+            entry = dict(raw_row)
+            if resolved.workflow_owns_ionic_constraints or resolved.muon_constraint != "free":
+                entry["muon_constraint"] = resolved.muon_constraint
+                entry["constraint_normals_cartesian"] = [
+                    [float(c) for c in vec] for vec in resolved.constraint_normals_cartesian
+                ]
+                entry["constraint_locus_summary"] = resolved.constraint_locus_summary
+                entry["constraint_anchor_fingerprint"] = resolved.constraint_anchor_fingerprint
+                entry["workflow_owns_ionic_constraints"] = bool(
+                    resolved.workflow_owns_ionic_constraints
+                )
+            else:
+                for field_name in (
+                    "muon_constraint",
+                    "constraint_normals_cartesian",
+                    "constraint_locus_summary",
+                    "constraint_anchor_fingerprint",
+                    "workflow_owns_ionic_constraints",
+                ):
+                    entry.pop(field_name, None)
+            updated_rows.append(entry)
+            any_changed = True
+        if not any_changed:
+            return
+        updated_state = {**state, "rows": updated_rows}
+        prev = self._handling_form_state
+        self._handling_form_state = True
+        try:
+            self._view.set_form_state(updated_state)
+            normalized = self._view.collect_state()
+            if isinstance(normalized, dict):
+                document.ui_state[self.form_state_key] = normalized
+        finally:
+            self._handling_form_state = prev
+
+    def continue_relaxation_dialog_seed(self, key: object) -> dict[str, object] | None:
+        seed = super().continue_relaxation_dialog_seed(key)
+        if seed is None:
+            return None
+        row = self._active_row_for_key(str(key))
+        if row is None:
+            return seed
+        enriched = dict(seed)
+        enriched["constraint_note"] = constraint_continue_note(
+            row.muon_constraint, row.constraint_locus_summary
+        )
+        if row.muon_constraint != "free" or row.workflow_owns_ionic_constraints:
+            locked = dict(enriched.get("locked_values") or {})  # type: ignore[arg-type]
+            locked["fix_com"] = "FALSE (managed by Muon constraint)"
+            locked["ionic_constraints"] = "Managed by Muon constraint"
+            enriched["locked_values"] = locked
+            raw_params = enriched.get("parameter_values")
+            if isinstance(raw_params, Mapping):
+                cleaned_params = {
+                    name: val
+                    for name, val in raw_params.items()
+                    if str(name) not in ("fix_com", "ionic_constraints")
+                }
+                enriched["parameter_values"] = cleaned_params
+        return enriched
+
+    def _active_row_for_key(self, row_key: str) -> MuonRelaxationRow | None:
+        definition = self.active_definition()
+        if definition is None:
+            return None
+        config = deserialize_muon_relaxation_config(definition.parameters.get("configuration", {}))
+        if config is None:
+            return None
+        return next(
+            (row for row in config.rows if muon_relaxation_row_key(row) == row_key),
+            None,
+        )
 
     def job_for_label(
         self,
@@ -912,6 +1227,232 @@ class MuonRelaxationController(RelaxationController):
                 f"for {charge_label}"
             )
 
+    def stage_transition_state(
+        self,
+        site: MuonSite | UUID | str,
+        *,
+        charge_state: str | None = None,
+        supercell_matrix: SupercellMatrix | None = None,
+        parameter_values: Mapping[str, object] | None = None,
+        added_advanced: Sequence[str] = (),
+        muon_constraint: MuonConstraintMode | None = None,
+        show_page: bool = True,
+    ) -> str | None:
+        """Stage a transition-state site in ``Muon Sites > Relaxations``.
+
+        Pre-fills the row in the matching charge-state tab with the reference
+        ``supercell_matrix``, inherited convergence parameters (overlaid with
+        any explicit ``parameter_values``), and the appropriate
+        ``muon_constraint`` (``"symmetry"`` for 0D/1D/2D loci, ``"fixed"`` for
+        general 3D positions or spin-broken symmetry, unless explicitly
+        overridden). Returns the staged row key ``"{prefix}:{label}"``, or
+        ``None`` if aborted.
+        """
+
+        parent = self._deps.dialog_parent()
+        document = self._context.document()
+        if document is None:
+            QMessageBox.information(parent, "No project", "Create or open a project first.")
+            return None
+
+        target_site: MuonSite | None
+        if isinstance(site, MuonSite):
+            target_site = document.sites.get(site.id, site)
+        else:
+            site_uuid = uuid_or_none(site)
+            target_site = document.sites.get(site_uuid) if site_uuid is not None else None
+        if target_site is None:
+            return None
+
+        project_service = self._context.project_service
+        mismatch = project_service.validate_sites_match_active_host(document, [target_site.id])
+        if mismatch is not None:
+            if not self._deps.handle_site_host_mismatch(mismatch):
+                return None
+            mismatch = project_service.validate_sites_match_active_host(document, [target_site.id])
+            if mismatch is not None:
+                return None
+
+        resolved_charge: str
+        if charge_state is not None:
+            canonical = canonical_charge_state(charge_state)
+            if canonical is None:
+                raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
+            resolved_charge = canonical
+        else:
+            inferred = site_key_charge_state(document, target_site)
+            if inferred is None:
+                ts_charges = site_transition_state_charges(target_site)
+                inferred = ts_charges[0] if ts_charges else POSITIVE_MUON_CHARGE_STATE
+            resolved_charge = inferred
+
+        resolved_supercell: SupercellMatrix | None
+        if supercell_matrix is not None:
+            resolved_supercell = coerce_supercell_matrix(supercell_matrix)
+            if resolved_supercell is None:
+                raise ValueError(f"Invalid supercell matrix: {supercell_matrix!r}")
+        else:
+            ts_meta = target_site.properties.get("transition_state")
+            raw_matrix: object = None
+            if isinstance(ts_meta, Mapping):
+                by_charge = ts_meta.get("by_charge")
+                if isinstance(by_charge, Mapping) and isinstance(
+                    by_charge.get(resolved_charge), Mapping
+                ):
+                    raw_matrix = by_charge[resolved_charge].get("supercell_matrix")
+                if raw_matrix is None:
+                    raw_matrix = ts_meta.get("supercell_matrix")
+            resolved_supercell = coerce_supercell_matrix(raw_matrix)
+
+        host = self.source_structure()
+        target_lattice: list[list[float]] | None = None
+        if host is not None and host.lattice_vectors:
+            if is_identity_supercell(resolved_supercell):
+                target_lattice = [list(vec) for vec in host.lattice_vectors]
+            else:
+                assert resolved_supercell is not None
+                target_lattice = [
+                    [float(v) for v in vec]
+                    for vec in supercell_lattice_vectors(host.lattice_vectors, resolved_supercell)
+                ]
+
+        merged_params: dict[str, object] = project_convergence_parameter_values(
+            document.project, target_lattice=target_lattice
+        )
+        if parameter_values is not None:
+            for raw_name, raw_val in parameter_values.items():
+                spec = find_keyword_spec(str(raw_name))
+                canonical_name = (
+                    canonical_keyword_name(spec.file, spec.name)
+                    if spec is not None
+                    else str(raw_name).strip().lower()
+                )
+                if canonical_name in _STAGING_CONTROLLED_KEYWORDS:
+                    continue
+                for partner in with_exclusive_partners({canonical_name}) - {canonical_name}:
+                    merged_params.pop(partner, None)
+                merged_params[canonical_name] = raw_val
+
+        cleaned_advanced = [
+            str(name) for name in added_advanced if str(name) not in _STAGING_CONTROLLED_KEYWORDS
+        ]
+
+        initial_pos = (
+            float(target_site.initial_fractional_position[0]),
+            float(target_site.initial_fractional_position[1]),
+            float(target_site.initial_fractional_position[2]),
+        )
+        spin_pol_val = merged_params.get("spin_polarized")
+        spin_pol_arg = spin_pol_val if isinstance(spin_pol_val, bool) else None
+
+        resolved_mode: MuonConstraintMode
+        if muon_constraint is not None:
+            if muon_constraint not in VALID_MUON_CONSTRAINTS:
+                raise ValueError(f"Unsupported muon constraint mode {muon_constraint!r}.")
+            resolved_mode = muon_constraint
+        elif host is not None:
+            preview = preview_muon_symmetry_locus(
+                host,
+                initial_fractional_position=initial_pos,
+                supercell_matrix=resolved_supercell,
+                charge_state=resolved_charge,
+                spin_polarized=spin_pol_arg,
+                label=target_site.label,
+            )
+            resolved_mode = "symmetry" if preview.is_constrainable else "fixed"
+        else:
+            resolved_mode = "fixed"
+
+        constraint_normals: list[list[float]] = []
+        constraint_summary = ""
+        constraint_fingerprint: str | None = None
+        owns_constraints = False
+        if host is not None and resolved_mode != "free":
+            probe_row = MuonRelaxationRow(
+                site_id=target_site.id,
+                label=target_site.label,
+                initial_fractional_position=initial_pos,
+                charge_state=resolved_charge,
+                supercell_matrix=resolved_supercell,
+                parameter_values=dict(merged_params),
+                added_advanced=tuple(cleaned_advanced),
+                muon_constraint=resolved_mode,
+            )
+            resolved_constraint = resolve_muon_row_constraint(host, probe_row)
+            constraint_normals = [
+                [float(c) for c in vec] for vec in resolved_constraint.constraint_normals_cartesian
+            ]
+            constraint_summary = resolved_constraint.locus_summary
+            constraint_fingerprint = resolved_constraint.anchor_fingerprint
+            owns_constraints = resolved_constraint.workflow_owns_ionic_constraints
+
+        if target_site.status in {"generated", "candidate", "staged"}:
+            project_service.stage_generated_sites(document, [target_site.id])
+
+        self._sync_active_host_to_view()
+
+        payload: dict[str, object] = {
+            "id": str(target_site.id),
+            "label": target_site.label,
+            "fractional_position": list(initial_pos),
+            "method": target_site.generation_method or "transition_state",
+            "supercell_matrix": (
+                [list(line) for line in resolved_supercell]
+                if resolved_supercell is not None
+                else None
+            ),
+            "parameter_values": merged_params,
+            "added_advanced": cleaned_advanced,
+            "muon_constraint": resolved_mode,
+            "constraint_normals_cartesian": constraint_normals,
+            "constraint_locus_summary": constraint_summary,
+            "constraint_anchor_fingerprint": constraint_fingerprint,
+            "workflow_owns_ionic_constraints": owns_constraints,
+        }
+        before_keys = self._form_row_keys()
+        self._view.add_staged_sites([payload], charge_states=(resolved_charge,))
+        after_keys = self._form_row_keys()
+        new_keys = [key for key in after_keys if key not in before_keys]
+        staged_key = (
+            new_keys[-1]
+            if new_keys
+            else f"{muon_charge_state_prefix(resolved_charge)}:{target_site.label}"
+        )
+        focus_row = getattr(self._view, "focus_charge_state_row", None)
+        if callable(focus_row):
+            focus_row(resolved_charge, staged_key)
+
+        updated_state = self._view.collect_state()
+        if isinstance(updated_state, dict):
+            document.ui_state[self.form_state_key] = updated_state
+        self._context.persist_ui_state(
+            failure_message="Transition-state site was staged, but autosave failed."
+        )
+        self._deps.refresh_generation_table()
+        self._deps.refresh_journal_view()
+        if show_page:
+            self._deps.show_staged_sites()
+        self._context.status_message(
+            f"Staged transition state '{target_site.label}' for "
+            f"{muon_charge_state_label(resolved_charge)} "
+            f"({MUON_CONSTRAINT_LABELS[resolved_mode].lower()})"
+        )
+        return staged_key
+
+    def _form_row_keys(self) -> list[str]:
+        state = self._view.collect_state()
+        raw_rows = state.get("rows", []) if isinstance(state, Mapping) else []
+        keys: list[str] = []
+        if isinstance(raw_rows, list):
+            for entry in raw_rows:
+                if not isinstance(entry, Mapping):
+                    continue
+                label = str(entry.get("label", "")).strip()
+                charge = str(entry.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
+                if label:
+                    keys.append(f"{muon_charge_state_prefix(charge)}:{label}")
+        return keys
+
     def site_ids_for_removed_rows(
         self, definitions: Sequence[CalculationDefinition], labels: Collection[str]
     ) -> set[UUID]:
@@ -1398,6 +1939,22 @@ class MuonRelaxationController(RelaxationController):
         )
         payload["muon_final_fractional_position_supercell"] = list(final_supercell_position)
         payload["muon_final_fractional_position_host"] = list(final_host_position)
+        payload["unconstrained_muon_force_eV_per_A"] = (
+            float(parsed.unconstrained_muon_force_eV_per_A)
+            if parsed.unconstrained_muon_force_eV_per_A is not None
+            else None
+        )
+        if parsed.unconstrained_muon_force_vector_eV_per_A is not None:
+            payload["unconstrained_muon_force_vector_eV_per_A"] = [
+                float(component) for component in parsed.unconstrained_muon_force_vector_eV_per_A
+            ]
+        payload["geom_force_tol_eV_per_A"] = self._effective_geom_force_tol_ev_per_a(job, row)
+        if row is not None and (
+            row.muon_constraint != "free" or row.workflow_owns_ionic_constraints
+        ):
+            payload["muon_constraint"] = row.muon_constraint
+            payload["constraint_locus_summary"] = row.constraint_locus_summary
+            payload["workflow_owns_ionic_constraints"] = bool(row.workflow_owns_ionic_constraints)
 
         parent_structure_id = (
             definition.input_structure_ids[0]
@@ -1414,6 +1971,52 @@ class MuonRelaxationController(RelaxationController):
             parent_structure_id=parent_structure_id,
         )
 
+        host_frame_position: tuple[float, float, float] | None = None
+        host = (
+            document.structures.get(parent_structure_id)
+            if parent_structure_id is not None
+            else None
+        )
+        if host is not None:
+            try:
+                shift_frac = host_centroid_shift_fractional(host, relaxed_structure)
+                host_frame_position = host_frame_muon_fractional(host, relaxed_structure)
+            except (MuonDistortionError, ValueError):
+                shift_frac = None
+                host_frame_position = None
+            if shift_frac is not None and host_frame_position is not None:
+                host_lattice = np.asarray(host.lattice_vectors, dtype=float)
+                shift_ang = float(
+                    np.linalg.norm(np.asarray(shift_frac, dtype=float) @ host_lattice)
+                )
+                payload["host_centroid_shift_fractional"] = [float(c) for c in shift_frac]
+                payload["host_centroid_shift_ang"] = shift_ang
+                payload["muon_final_fractional_position_host_frame"] = [
+                    float(c) for c in host_frame_position
+                ]
+                if row is not None:
+                    payload["muon_excursion_ang"] = float(
+                        nearest_image_distance(
+                            row.initial_fractional_position,
+                            host_frame_position,
+                            host_lattice,
+                        )
+                    )
+                try:
+                    distortion = map_muon_distortion(
+                        host,
+                        relaxed_structure,
+                        host_frame_position,
+                        coordinate_frame="host",
+                        muon_tolerance_ang=float("inf"),
+                    )
+                    if distortion.displacements.size:
+                        payload["max_host_displacement_ang"] = float(
+                            np.max(np.linalg.norm(distortion.displacements, axis=1))
+                        )
+                except (MuonDistortionError, ValueError):
+                    pass
+
         # ``run`` is the run this completion belongs to — every submission mints
         # a fresh CalculationRun (``JobExecutionController._create_active_run``),
         # so a continued job's re-completion advances the site's link to the new
@@ -1428,13 +2031,44 @@ class MuonRelaxationController(RelaxationController):
                 run,
                 job,
                 total_energy_eV=parsed.total_energy,
-                fractional_position=final_host_position,
+                fractional_position=(
+                    host_frame_position if host_frame_position is not None else final_host_position
+                ),
             )
 
         return ControllerResult(
             payload=payload,
             derived_structure_ids=[relaxed_structure.id],
         )
+
+    def _effective_geom_force_tol_ev_per_a(
+        self,
+        job: Job,
+        row: MuonRelaxationRow | None,
+    ) -> float:
+        """Return the effective ``GEOM_FORCE_TOL`` in eV/Å for ``job``/``row``."""
+
+        raw_tol: object = None
+        output_dir = self._context.job_output_directory(job)
+        if output_dir is not None:
+            seed = self._context.job_seed_name(job)
+            parsed_param = self._read_cached_param_inputs(output_dir / f"{seed}.param")
+            if parsed_param is not None:
+                param_values, _errors = parsed_param
+                raw_tol = param_values.get("geom_force_tol")
+        if raw_tol is None and row is not None:
+            for name, value in row.parameter_values.items():
+                spec = find_keyword_spec(str(name))
+                canonical = (
+                    canonical_keyword_name(spec.file, spec.name)
+                    if spec is not None
+                    else str(name).strip().lower()
+                )
+                if canonical == "geom_force_tol":
+                    raw_tol = value
+                    break
+        converted = _force_tol_to_ev_per_a(raw_tol)
+        return converted if converted is not None else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
 
 
 __all__ = ["MuonRelaxationController", "MuonRelaxationDeps"]

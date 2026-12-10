@@ -18,6 +18,7 @@ from mufinder.app.relaxation_types import (
     PristineRelaxationRow,
 )
 from mufinder.castep_io import write_cell
+from mufinder.domain.models import Structure
 from tests.support.structures import si_pair_host
 
 
@@ -725,3 +726,421 @@ def test_expand_muon_relaxation_jobs_defaults_basis_precision_and_honors_row_bas
     assert "CUT_OFF_ENERGY" not in by_label_cutoff["own_fine"]
     assert "CUT_OFF_ENERGY : 450 eV" in by_label_cutoff["own_cutoff"]
     assert "BASIS_PRECISION" not in by_label_cutoff["own_cutoff"]
+
+
+def _simple_cubic_host(*, a: float = 4.0) -> Structure:
+    return Structure(
+        label="sc_fe",
+        origin="test",
+        lattice_vectors=[[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, a]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+
+
+def _layered_afm_host(*, spin_source: str = "atomic_spins") -> Structure:
+    """Tetragonal AFM cell where the mirror ``z -> 0.5 - z`` swaps +2 and -2 spins."""
+
+    props: dict[str, object] = {}
+    if spin_source == "atomic_spins":
+        props["atomic_spins"] = [2.0, -2.0]
+    elif spin_source == "initial_magnetic_moments":
+        props["initial_magnetic_moments"] = [2.0, -2.0]
+    elif spin_source == "magnetic_structure":
+        props["magnetic_structure"] = {
+            "propagation_vector": [0.0, 0.0, 0.0],
+            "moments": [
+                {"atom_index": 0, "vector": [0.0, 0.0, 2.0]},
+                {"atom_index": 1, "vector": [0.0, 0.0, -2.0]},
+            ],
+        }
+    return Structure(
+        label="afm_fe",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 6.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
+        properties=props,
+    )
+
+
+def test_muon_constraint_codec_round_trip_and_legacy_defaults() -> None:
+    import json
+
+    from mufinder.app.workflow_config_codecs import (
+        deserialize_muon_relaxation_config,
+        muon_relaxation_row_signature,
+        serialize_muon_relaxation_config,
+    )
+
+    site_id = uuid4()
+    free_row = MuonRelaxationRow(
+        site_id=site_id,
+        label="free_site",
+        initial_fractional_position=(0.1, 0.2, 0.3),
+    )
+    sym_row = MuonRelaxationRow(
+        site_id=site_id,
+        label="sym_site",
+        initial_fractional_position=(0.5, 0.2, 0.3),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0),),
+        constraint_locus_summary="2D plane (6f · m, 1 constraint)",
+        constraint_anchor_fingerprint="0123456789abcdef",
+        workflow_owns_ionic_constraints=True,
+    )
+    fixed_row = MuonRelaxationRow(
+        site_id=site_id,
+        label="fixed_site",
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        muon_constraint="fixed",
+        constraint_normals_cartesian=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        constraint_locus_summary="Fixed muon position (3 constraints; host centroid anchored)",
+        constraint_anchor_fingerprint="fedcba9876543210",
+        workflow_owns_ionic_constraints=True,
+    )
+    config = MuonRelaxationConfig(rows=(free_row, sym_row, fixed_row))
+
+    payload = serialize_muon_relaxation_config(config)
+    # Default "free" rows omit constraint keys to keep legacy serialized shape identical.
+    assert "muon_constraint" not in payload["rows"][0]
+    assert "workflow_owns_ionic_constraints" not in payload["rows"][0]
+    assert payload["rows"][1]["muon_constraint"] == "symmetry"
+    assert payload["rows"][1]["workflow_owns_ionic_constraints"] is True
+    assert payload["rows"][2]["muon_constraint"] == "fixed"
+
+    restored = deserialize_muon_relaxation_config(json.loads(json.dumps(payload)))
+    assert restored == config
+
+    # Legacy payloads lacking constraint keys default cleanly to free / unowned.
+    legacy = {
+        "rows": [
+            {
+                "site_id": str(site_id),
+                "label": "legacy_site",
+                "initial_fractional_position": [0.2, 0.3, 0.4],
+                "charge_state": "positive_muon",
+            }
+        ]
+    }
+    legacy_config = deserialize_muon_relaxation_config(legacy)
+    assert legacy_config is not None
+    assert legacy_config.rows[0].muon_constraint == "free"
+    assert legacy_config.rows[0].constraint_normals_cartesian == ()
+    assert legacy_config.rows[0].constraint_locus_summary == ""
+    assert legacy_config.rows[0].constraint_anchor_fingerprint is None
+    assert legacy_config.rows[0].workflow_owns_ionic_constraints is False
+
+    # Signatures distinguish constraint mode, normals, fingerprint, and ownership.
+    assert muon_relaxation_row_signature(free_row) != muon_relaxation_row_signature(
+        MuonRelaxationRow(
+            site_id=site_id,
+            label="free_site",
+            initial_fractional_position=(0.1, 0.2, 0.3),
+            muon_constraint="fixed",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("position", "expected_dim", "expected_muon_constraints"),
+    [
+        ((0.5, 0.5, 0.5), 0, 3),
+        ((0.5, 0.5, 0.25), 1, 2),
+        ((0.5, 0.23, 0.17), 2, 1),
+    ],
+    ids=["0D-point", "1D-line", "2D-plane"],
+)
+def test_expand_muon_relaxation_symmetry_constraints_0d_1d_2d(
+    position: tuple[float, float, float],
+    expected_dim: int,
+    expected_muon_constraints: int,
+) -> None:
+    import numpy as np
+
+    host = _simple_cubic_host()
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="sym_row",
+        initial_fractional_position=position,
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        muon_constraint="symmetry",
+    )
+
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(row,)),
+        project_cutoff_energy=400.0,
+        project_kpoint_grid=(4, 4, 4),
+        project_kpoint_reference_lattice=None,
+    )
+
+    assert len(expansion.jobs) == 1
+    spec = expansion.jobs[0]
+    scalars = {s.name: s.value for s in spec.cell_file.scalars}
+    assert scalars["fix_com"] is False
+    blocks = {b.name: b for b in spec.cell_file.blocks}
+    assert "ionic_constraints" in blocks
+    ic_rows = blocks["ionic_constraints"].rows
+
+    muon_ic = [r for r in ic_rows if str(r[1]).lower() == "h:mu"]
+    host_ic = [r for r in ic_rows if str(r[1]).lower() != "h:mu"]
+    assert len(muon_ic) == expected_muon_constraints
+    # 8 host Si atoms in 2x2x2 supercell x 3 Cartesian centroid-anchor equations = 24 rows.
+    assert len(host_ic) == 24
+    normals = np.asarray([r[3:6] for r in muon_ic], dtype=float)
+    assert np.allclose(normals @ normals.T, np.eye(expected_muon_constraints), atol=1e-10)
+
+    assert spec.provenance["muon_constraint"] == "symmetry"
+    assert spec.provenance["workflow_owns_ionic_constraints"] is True
+    assert f"{expected_dim}D" in str(spec.provenance["constraint_locus_summary"])
+    assert isinstance(spec.provenance["constraint_anchor_fingerprint"], str)
+    assert len(spec.provenance["constraint_anchor_fingerprint"]) == 16
+
+
+def test_expand_muon_relaxation_symmetry_orbit_averages_slightly_perturbed_seed() -> None:
+    import numpy as np
+
+    # Slightly perturb the muon off the x=0.5 mirror plane by 0.002 Å (0.0005 frac in 4 Å cell).
+    host = _simple_cubic_host(a=4.0)
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="mirror_perturbed",
+        initial_fractional_position=(0.5005, 0.23, 0.17),
+        charge_state="positive_muon",
+        muon_constraint="symmetry",
+    )
+
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(row,)),
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+
+    spec = expansion.jobs[0]
+    muon_pos = next(
+        pos.coordinates
+        for pos in spec.cell_file.positions_frac.positions
+        if pos.species.lower() == "h:mu"
+    )
+    assert np.isclose(muon_pos[0], 0.5, atol=1e-12)
+    assert spec.provenance["constraint_normals_cartesian"] == [[1.0, 0.0, 0.0]]
+
+
+def test_expand_muon_relaxation_symmetry_rejects_general_3d_position() -> None:
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="general_3d",
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        charge_state="positive_muon",
+        muon_constraint="symmetry",
+    )
+
+    with pytest.raises(ValueError, match="general 3D position.*0 symmetry constraints"):
+        expand_muon_relaxation_jobs(
+            host_structure=_simple_cubic_host(),
+            config=MuonRelaxationConfig(rows=(row,)),
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+
+
+@pytest.mark.parametrize(
+    "spin_source",
+    ["atomic_spins", "initial_magnetic_moments", "magnetic_structure"],
+)
+def test_expand_muon_relaxation_symmetry_respects_host_spins_and_refuses_muonium_spin_flip(
+    spin_source: str,
+) -> None:
+    from mufinder.app.relaxation_adapter import preview_muon_symmetry_locus
+
+    host = _layered_afm_host(spin_source=spin_source)
+    # (0.13, 0.29, 0.25) lies ONLY on the mirror plane z -> 0.5 - z, which swaps
+    # Fe(0,0,0) (+2) and Fe(0,0,0.5) (-2) — a global spin flip!
+    pos = (0.13, 0.29, 0.25)
+    supercell = ((2, 0, 0), (0, 1, 0), (0, 0, 1))
+
+    # Diamagnetic positive muon allows global spin-flipping mirror -> 2D plane (1 constraint).
+    pos_preview = preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=pos,
+        supercell_matrix=supercell,
+        charge_state="positive_muon",
+    )
+    assert pos_preview.is_constrainable is True
+    assert pos_preview.dimension == 2
+    assert pos_preview.constraint_count == 1
+
+    pos_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_pos",
+        initial_fractional_position=pos,
+        charge_state="positive_muon",
+        supercell_matrix=supercell,
+        muon_constraint="symmetry",
+    )
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(pos_row,)),
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    assert expansion.jobs[0].provenance["constraint_normals_cartesian"] == [[0.0, 0.0, 1.0]]
+
+    # Open-shell muonium (spin_polarized=True by default) MUST refuse spin-flipping mirror!
+    mu_preview = preview_muon_symmetry_locus(
+        host,
+        initial_fractional_position=pos,
+        supercell_matrix=supercell,
+        charge_state="muonium",
+    )
+    assert mu_preview.is_constrainable is False
+    assert mu_preview.dimension == 3
+    assert "spin-flipping" in mu_preview.reason
+
+    mu_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_mu",
+        initial_fractional_position=pos,
+        charge_state="muonium",
+        supercell_matrix=supercell,
+        muon_constraint="symmetry",
+    )
+    with pytest.raises(ValueError, match="spin-flipping.*open-shell muonium"):
+        expand_muon_relaxation_jobs(
+            host_structure=host,
+            config=MuonRelaxationConfig(rows=(mu_row,)),
+            project_cutoff_energy=None,
+            project_kpoint_grid=None,
+            project_kpoint_reference_lattice=None,
+        )
+
+    # Explicitly turning off spin_polarized allows the mirror on muonium.
+    mu_unpol_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_mu_unpol",
+        initial_fractional_position=pos,
+        charge_state="muonium",
+        supercell_matrix=supercell,
+        parameter_values={"spin_polarized": False},
+        muon_constraint="symmetry",
+    )
+    unpol_exp = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(mu_unpol_row,)),
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    assert unpol_exp.jobs[0].provenance["constraint_normals_cartesian"] == [[0.0, 0.0, 1.0]]
+
+
+def test_expand_muon_relaxation_fixed_mode_emits_three_cartesian_normals_and_host_anchor() -> None:
+    from mufinder.app.relaxation_adapter import FIXED_MUON_CONSTRAINT_NORMALS
+
+    host = si_pair_host()
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="ts_fixed",
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        charge_state="positive_muon",
+        muon_constraint="fixed",
+    )
+
+    expansion = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(row,)),
+        project_cutoff_energy=400.0,
+        project_kpoint_grid=(2, 2, 2),
+        project_kpoint_reference_lattice=None,
+    )
+
+    spec = expansion.jobs[0]
+    scalars = {s.name: s.value for s in spec.cell_file.scalars}
+    assert scalars["fix_com"] is False
+    ic_block = next(b for b in spec.cell_file.blocks if b.name == "ionic_constraints")
+    muon_rows = [r for r in ic_block.rows if str(r[1]).lower() == "h:mu"]
+    host_rows = [r for r in ic_block.rows if str(r[1]).lower() != "h:mu"]
+    assert [(r[0], tuple(float(v) for v in r[3:6])) for r in muon_rows] == [
+        (1, FIXED_MUON_CONSTRAINT_NORMALS[0]),
+        (2, FIXED_MUON_CONSTRAINT_NORMALS[1]),
+        (3, FIXED_MUON_CONSTRAINT_NORMALS[2]),
+    ]
+    # 2 Si atoms x 3 unweighted centroid-anchor constraint IDs (4, 5, 6) = 6 rows.
+    assert len(host_rows) == 6
+    assert {r[0] for r in host_rows} == {4, 5, 6}
+    assert spec.provenance["muon_constraint"] == "fixed"
+    assert spec.provenance["workflow_owns_ionic_constraints"] is True
+
+
+def test_expand_muon_relaxation_rejects_conflicting_user_constraints_but_keeps_free_custom_block() -> (
+    None
+):
+    from mufinder.castep_io.types import BlockSection
+
+    custom_ic = BlockSection("ionic_constraints", ((1, "Si", 1, 1, 0, 0),))
+    host = si_pair_host()
+
+    # "free" row keeps user-authored IONIC_CONSTRAINTS and FIX_COM untouched.
+    free_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="free_custom",
+        initial_fractional_position=(0.13, 0.29, 0.41),
+        parameter_values={"ionic_constraints": custom_ic, "fix_com": False},
+        muon_constraint="free",
+    )
+    free_exp = expand_muon_relaxation_jobs(
+        host_structure=host,
+        config=MuonRelaxationConfig(rows=(free_row,)),
+        project_cutoff_energy=None,
+        project_kpoint_grid=None,
+        project_kpoint_reference_lattice=None,
+    )
+    assert "workflow_owns_ionic_constraints" not in free_exp.jobs[0].provenance
+    assert any(b.name == "ionic_constraints" for b in free_exp.jobs[0].cell_file.blocks)
+
+    # Constrained rows refuse conflicting user IONIC_CONSTRAINTS, FIX_COM, or FIX_ALL_IONS.
+    for bad_params in (
+        {"ionic_constraints": custom_ic},
+        {"fix_com": True},
+        {"fix_all_ions": True},
+    ):
+        bad_row = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="conflict",
+            initial_fractional_position=(0.13, 0.29, 0.41),
+            parameter_values=bad_params,
+            muon_constraint="fixed",
+        )
+        with pytest.raises(ValueError):
+            expand_muon_relaxation_jobs(
+                host_structure=host,
+                config=MuonRelaxationConfig(rows=(bad_row,)),
+                project_cutoff_energy=None,
+                project_kpoint_grid=None,
+                project_kpoint_reference_lattice=None,
+            )
+
+
+def test_resolve_muon_row_constraint_preserves_stored_normals_on_same_subspace() -> None:
+    from mufinder.app.relaxation_adapter import resolve_muon_row_constraint
+
+    host = _simple_cubic_host()
+    # Stored normal has flipped sign (-1, 0, 0) spanning the exact same x=0.5 mirror normal.
+    stored = ((-1.0, 0.0, 0.0),)
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="continued_mirror",
+        initial_fractional_position=(0.5, 0.23, 0.17),
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=stored,
+        workflow_owns_ionic_constraints=True,
+    )
+
+    resolved = resolve_muon_row_constraint(host, row)
+    assert resolved.constraint_normals_cartesian == stored

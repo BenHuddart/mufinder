@@ -200,13 +200,18 @@ class ContinueRelaxationDialog(ParameterDialog):
         execution_target: str,
         reused_directory: str,
         analysis_note: str = "",
+        constraint_note: str = "",
         parent: QWidget | None = None,
     ) -> None:
-        # Task is always fixed by locked_values for these workflows; drop it
-        # from the seeded values so it is excluded from the live render the
-        # same way collect_values() excludes it in _render_current_inputs.
+        # Locked keywords (always ``task``, plus workflow-controlled keys like
+        # ``charge``, ``fix_all_cell``, or ``fix_com``/``ionic_constraints`` on
+        # constrained rows) are excluded from the seeded values the same way
+        # collect_values() excludes them in _render_current_inputs.
+        locked_keys = frozenset(str(name) for name in (locked_values or ())) | {"task"}
         row_values: dict[str, object] = {
-            str(name): value for name, value in parameter_values.items() if str(name) != "task"
+            str(name): value
+            for name, value in parameter_values.items()
+            if str(name) not in locked_keys
         }
         kept_inputs = kept_inputs if kept_inputs is not None else old_inputs
         initial_values = (
@@ -238,6 +243,7 @@ class ContinueRelaxationDialog(ParameterDialog):
         self._render_inputs = render_inputs
         self._old_inputs = old_inputs
         self._kept_inputs = kept_inputs
+        self._locked_keys = locked_keys
         self._row_values = row_values
         # What the dialog opened with: an edit is a difference from these, and
         # resetting an editor returns it to its opening value, the run's.
@@ -248,6 +254,13 @@ class ContinueRelaxationDialog(ParameterDialog):
         }
         self._row_default_values.update(self._opening_editor_values)
         self._opening_render = render_inputs(dict(self._opening_values), self.advanced_names())
+
+        cleaned_constraint_note = str(constraint_note).strip()
+        self._constraint_note_label: QLabel | None = None
+        if cleaned_constraint_note:
+            self._constraint_note_label = self._make_wrapped_label(cleaned_constraint_note)
+            self._constraint_note_label.setAccessibleName("Muon constraint")
+            style_hint_text(self._constraint_note_label)
 
         self._checkpoint_label = self._make_wrapped_label(_checkpoint_status_text(checkpoint_probe))
         if checkpoint_probe.status == CheckpointProbeStatus.UNAVAILABLE:
@@ -303,6 +316,9 @@ class ContinueRelaxationDialog(ParameterDialog):
                     cancel_button.setAutoDefault(True)
 
         insert_index = root.count() - 1
+        if self._constraint_note_label is not None:
+            root.insertWidget(insert_index, self._constraint_note_label)
+            insert_index += 1
         root.insertWidget(insert_index, self._checkpoint_label)
         insert_index += 1
         root.insertWidget(insert_index, self._summary_label)
@@ -351,7 +367,8 @@ class ContinueRelaxationDialog(ParameterDialog):
 
     def _current_values(self) -> dict[str, object]:
         values = dict(self.collect_values())
-        values.pop("task", None)
+        for name in self._locked_keys:
+            values.pop(name, None)
         return values
 
     def edited_names(self) -> frozenset[str]:

@@ -51,6 +51,7 @@ from PySide6.QtGui import QBrush
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QDialog,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -69,8 +70,10 @@ from PySide6.QtWidgets import (
 from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
+from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
+from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.selection_snapshot import (
     focus_table_after_removal,
     focus_table_cell,
@@ -94,6 +97,7 @@ from mufinder.app.theme import (
 )
 from mufinder.app.workflow_dialogs import (
     RowParameterRequest,
+    RowParameterResult,
     included_rows_text,
     run_row_parameter_dialog,
 )
@@ -101,6 +105,10 @@ from mufinder.app.workflow_parameters import (
     drop_default_conflicts,
     drop_explicit_conflicts,
     geometry_relaxation_parameter_specs,
+    kpoint_exclusive_hint,
+    merge_batch_advanced,
+    merge_batch_values,
+    mixed_parameter_names,
     sanitize_parameter_mapping,
     seed_cutoff_energy_default,
     seed_xc_functional_default,
@@ -164,6 +172,10 @@ _ACCEPTED_LABEL_ROLE = Qt.ItemDataRole.UserRole + 1
 
 #: Sentinel meaning a caller did not pass a row's already-fetched runtime state.
 _UNSET_RUNTIME: Any = object()
+
+#: Reference to the unpatched row-parameter dialog runner so tests monkeypatching
+#: ``workflow_row_widget.run_row_parameter_dialog`` intercept dialogs cleanly.
+_DEFAULT_RUN_ROW_PARAMETER_DIALOG = run_row_parameter_dialog
 
 
 class RowRemover(Protocol):
@@ -1196,6 +1208,21 @@ class RowTableWidget(QWidget):
         super().changeEvent(event)
         if is_theme_change_event(event):
             self._reapply_row_status_colors()
+            self._on_theme_reapplied()
+
+    def _on_theme_reapplied(self) -> None:
+        """Hook called after a palette/theme change refreshes status colours."""
+
+    def _row_is_configured(self, row_id: int) -> bool:
+        """Return whether ``row_id`` carries non-default row configuration."""
+
+        return bool(self._row_parameter_values.get(row_id, {}))
+
+    def _row_configure_tooltip_suffix(self, row_id: int, *, runtime: Any, status: str) -> str:
+        """Return extra tooltip lines appended to a row's Configure button, or ``""``."""
+
+        del row_id, runtime, status
+        return ""
 
     def _reapply_row_status_colors(self) -> None:
         """Colour every Status cell across all tables with the current palette."""
@@ -1314,11 +1341,15 @@ class RowTableWidget(QWidget):
             style_workflow_configure_button(
                 configure_button,
                 workflow_label="CASTEP",
-                configured=bool(self._row_parameter_values.get(row_id, {})),
+                configured=self._row_is_configured(row_id),
                 locked=locked,
                 noun=self._CONFIGURE_NOUN,
                 used=True,
             )
+            extra_tip = self._row_configure_tooltip_suffix(row_id, runtime=runtime, status=status)
+            if extra_tip:
+                base_tip = configure_button.toolTip().strip()
+                configure_button.setToolTip(f"{base_tip}\n{extra_tip}" if base_tip else extra_tip)
 
     def _kpoint_tooltip(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> str:
         """Name the grid the project's k-point default gives a row, when it is rescaled."""
@@ -1919,33 +1950,146 @@ class RowTableWidget(QWidget):
 
         return shared_parameter_values(self._row_default_overrides(row_id) for row_id in row_ids)
 
-    def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
-        names = self._dialog_row_names(row_ids)
-        result = run_row_parameter_dialog(
-            RowParameterRequest(
-                specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
-                workflow_stage=self._WORKFLOW_STAGE,
-                subject=self._DIALOG_SUBJECT,
-                values=self._common_params_for_rows(row_ids),
-                row_values={row_id: self._effective_params_for_row(row_id) for row_id in row_ids},
-                row_advanced={row_id: self._added_advanced_for_row(row_id) for row_id in row_ids},
-                sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
-                locked_values=self._dialog_locked_values(row_ids),
-                read_only=self._row_parameters_locked(row_ids),
-                intro_text=self._dialog_intro_text(names),
-                intro_full_text=self._dialog_intro_text(names, every=True),
-                species_options=self._parameter_species_options,
-                row_default_overrides={
-                    row_id: self._row_default_overrides(row_id) for row_id in row_ids
-                },
-            ),
+    def _has_parameter_dialog_extras(self, row_ids: tuple[int, ...]) -> bool:
+        """Return whether this workflow attaches extra controls to the row ParameterDialog."""
+
+        del row_ids
+        return False
+
+    def _attach_parameter_dialog_extras(
+        self,
+        dialog: ParameterDialog,
+        row_ids: tuple[int, ...],
+        *,
+        read_only: bool,
+    ) -> Any:
+        """Attach workflow-specific controls to ``dialog`` and return an opaque handle."""
+
+        del dialog, row_ids, read_only
+        return None
+
+    def _apply_parameter_dialog_extras(self, handle: Any, row_ids: tuple[int, ...]) -> None:
+        """Apply workflow-specific controls from ``handle`` after ``dialog`` is accepted."""
+
+        del handle, row_ids
+
+    def _run_parameter_dialog_with_extras(
+        self,
+        request: RowParameterRequest[int],
+        row_ids: tuple[int, ...],
+    ) -> tuple[RowParameterResult[int], Any] | None:
+        """Open ``ParameterDialog`` with workflow-specific controls attached."""
+
+        if not request.row_values:
+            return None
+        seed_advanced: set[str] = set()
+        for names in request.row_advanced.values():
+            seed_advanced.update(names)
+        dialog = ParameterDialog(
+            specs=list(request.specs),
+            workflow_stage=request.workflow_stage,
+            locked_values=dict(request.locked_values),
+            intro_text=request.intro_text,
+            read_only=request.read_only,
+            species_options=request.species_options,
+            values=dict(request.values),
+            preferred_exclusive=kpoint_exclusive_hint(request.row_values.values()),
+            advanced_names=seed_advanced,
+            mixed_names=mixed_parameter_names(request.row_values.values()),
             parent=self,
         )
-        if result is None:
-            return
+        try:
+            dialog.setWindowTitle(
+                f"{'Inspect' if request.read_only else 'Configure'} {request.subject}"
+            )
+            if request.intro_full_text not in (None, request.intro_text):
+                dialog.set_intro_full_text(request.intro_full_text)
+            handle = self._attach_parameter_dialog_extras(
+                dialog, row_ids, read_only=request.read_only
+            )
+            set_screen_tab_order(dialog)
+            if dialog.exec() != QDialog.DialogCode.Accepted or request.read_only:
+                return None
+            values = request.sanitize(dialog.collect_values())
+            advanced = frozenset(dialog.advanced_names())
+            untouched = dialog.untouched_mixed_names()
+            reset_fn = getattr(dialog, "reset_names", None)
+            reset = frozenset(reset_fn()) if callable(reset_fn) else frozenset()
+            # Read any widget state from ``handle`` before the dialog is scheduled for deletion.
+            extra_snapshot = self._snapshot_parameter_dialog_extras(handle)
+        finally:
+            dialog.deleteLater()
+
+        overridden_default_names = (
+            {name for overrides in request.row_default_overrides.values() for name in overrides}
+            if reset
+            else set()
+        )
+        resolved_row_values: dict[int, dict[str, object]] = {}
+        for key, row_values in request.row_values.items():
+            merged = merge_batch_values(values, row_values, untouched)
+            if reset & overridden_default_names:
+                row_defaults = request.row_default_overrides.get(key, {})
+                for name in reset & overridden_default_names:
+                    if name in row_defaults and row_defaults[name] is not None:
+                        merged[name] = row_defaults[name]
+                    else:
+                        merged.pop(name, None)
+            resolved_row_values[key] = merged
+
+        result = RowParameterResult(
+            values=values,
+            advanced_names=advanced,
+            row_values=resolved_row_values,
+            row_advanced={
+                key: merge_batch_advanced(advanced, request.row_advanced.get(key, ()), untouched)
+                for key in request.row_values
+            },
+        )
+        return result, extra_snapshot
+
+    def _snapshot_parameter_dialog_extras(self, handle: Any) -> Any:
+        """Read widget values out of ``handle`` before ``dialog.deleteLater()``."""
+
+        return handle
+
+    def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
+        names = self._dialog_row_names(row_ids)
+        request = RowParameterRequest(
+            specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
+            workflow_stage=self._WORKFLOW_STAGE,
+            subject=self._DIALOG_SUBJECT,
+            values=self._common_params_for_rows(row_ids),
+            row_values={row_id: self._effective_params_for_row(row_id) for row_id in row_ids},
+            row_advanced={row_id: self._added_advanced_for_row(row_id) for row_id in row_ids},
+            sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
+            locked_values=self._dialog_locked_values(row_ids),
+            read_only=self._row_parameters_locked(row_ids),
+            intro_text=self._dialog_intro_text(names),
+            intro_full_text=self._dialog_intro_text(names, every=True),
+            species_options=self._parameter_species_options,
+            row_default_overrides={
+                row_id: self._row_default_overrides(row_id) for row_id in row_ids
+            },
+        )
+        extra_snapshot: Any = None
+        if (
+            self._has_parameter_dialog_extras(row_ids)
+            and run_row_parameter_dialog is _DEFAULT_RUN_ROW_PARAMETER_DIALOG
+        ):
+            outcome = self._run_parameter_dialog_with_extras(request, row_ids)
+            if outcome is None:
+                return
+            result, extra_snapshot = outcome
+        else:
+            result = run_row_parameter_dialog(request, parent=self)
+            if result is None:
+                return
         for row_id, values in result.row_values.items():
             self._row_parameter_values[row_id] = self._stored_row_values(row_id, values)
             self._row_added_advanced[row_id] = result.row_advanced[row_id]
+        if extra_snapshot is not None:
+            self._apply_parameter_dialog_extras(extra_snapshot, row_ids)
         self._refresh_all_rows()
         self._emit_state()
 
