@@ -7,6 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import hashlib
 import json
+from uuid import UUID
 
 import numpy as np
 
@@ -64,6 +65,7 @@ from mufinder.domain.magnetic_properties import (
 )
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
+from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.kpoint_grids import (
     equivalent_grid_for_supercell,
     supercell_lattice_vectors,
@@ -75,8 +77,10 @@ from mufinder.science.lattice import (
 )
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
+    SpglibCell,
     SymmetryOperations,
-    spglib_cell,
+    species_element_symbol,
+    species_to_atomic_numbers,
     symmetry_operations,
 )
 from mufinder.science.supercell import build_supercell_structure
@@ -150,6 +154,7 @@ _PREVIEW_LOCUS_CACHE: OrderedDict[
 _RESOLVED_SYMMETRY_CACHE: OrderedDict[
     tuple[
         str,
+        str,
         tuple[float, float, float],
         SupercellMatrix | None,
         str,
@@ -194,6 +199,67 @@ def _host_symmetry_fingerprint(host_structure: Structure) -> str:
     ).hexdigest()[:20]
 
 
+def _canonical_castep_species_key(label: str) -> str:
+    """Return a case-insensitive key preserving distinct CASTEP species labels (e.g. ``Fe:A``)."""
+
+    text = str(label).strip()
+    if ":" in text:
+        head, tail = text.split(":", 1)
+        element = species_element_symbol(head)
+        prefix = element.casefold() if element is not None else head.strip().casefold()
+        return f"{prefix}:{tail.strip().casefold()}"
+    element = species_element_symbol(text)
+    if element is not None and text.casefold() == element.casefold():
+        return element.casefold()
+    return text.casefold()
+
+
+def _has_split_castep_species(species: Sequence[str]) -> bool:
+    """Return whether two distinct CASTEP species labels in ``species`` share an element."""
+
+    seen_by_element: dict[str, str] = {}
+    for label in species:
+        if is_muon_label(label):
+            continue
+        element = species_element_symbol(label)
+        if element is None:
+            continue
+        key = _canonical_castep_species_key(label)
+        previous = seen_by_element.get(element)
+        if previous is not None and previous != key:
+            return True
+        seen_by_element[element] = key
+    return False
+
+
+def _species_distinct_spglib_cell(structure: Structure) -> SpglibCell | None:
+    """Build an spglib cell with unique integer type IDs per full CASTEP species label.
+
+    Validates that every species label names a chemical element (returning
+    ``None`` for unrecognised labels) while keeping distinct CASTEP species
+    such as ``Fe:A`` and ``Fe:B`` inequivalent in symmetry detection.
+    """
+
+    if len(structure.species) != len(structure.fractional_positions):
+        return None
+    if species_to_atomic_numbers(structure.species) is None:
+        return None
+    type_ids: dict[str, int] = {}
+    numbers: list[int] = []
+    for label in structure.species:
+        key = _canonical_castep_species_key(label)
+        type_id = type_ids.get(key)
+        if type_id is None:
+            type_id = len(type_ids) + 1
+            type_ids[key] = type_id
+        numbers.append(type_id)
+    return (
+        np.asarray(structure.lattice_vectors, dtype=float),
+        np.asarray(structure.fractional_positions, dtype=float).reshape(-1, 3),
+        np.asarray(numbers, dtype=int),
+    )
+
+
 def _cached_supercell_symmetry(
     host_structure: Structure,
     supercell_matrix: SupercellMatrix | None,
@@ -210,7 +276,7 @@ def _cached_supercell_symmetry(
         return base, (list(host_spins) if host_spins is not None else None), crystal_ops, host_fp
 
     base, host_spins = _base_structure_for_muon_row(host_structure, normalized_matrix)
-    base_cell = spglib_cell(base)
+    base_cell = _species_distinct_spglib_cell(base)
     crystal_ops = (
         symmetry_operations(base_cell, symprec=SYMMETRY_TOLERANCE_ANG)
         if base_cell is not None
@@ -394,16 +460,111 @@ def _build_muon_structure(
     return base, muon_structure
 
 
-def _structure_for_muon_row(host_structure: Structure, row: MuonRelaxationRow) -> Structure:
-    _base, muon_structure = _build_muon_structure(
-        host_structure,
+def _muon_structure_from_seed(
+    seed_structure: Structure,
+    base: Structure,
+    host_spins: list[float] | None,
+    *,
+    label: str,
+    site_id: object,
+    initial_fractional_position: tuple[float, float, float],
+    charge_state: str,
+) -> Structure | None:
+    """Normalise a pre-built muonated seed supercell for ``row``, or ``None`` if incompatible."""
+
+    if len(seed_structure.species) != len(seed_structure.fractional_positions):
+        return None
+    seed_lat = np.asarray(seed_structure.lattice_vectors, dtype=float)
+    base_lat = np.asarray(base.lattice_vectors, dtype=float)
+    if seed_lat.shape != (3, 3) or base_lat.shape != (3, 3):
+        return None
+    if not np.allclose(seed_lat, base_lat, atol=1e-3):
+        return None
+    muon_indices = [idx for idx, sp in enumerate(seed_structure.species) if is_muon_label(sp)]
+    if len(muon_indices) != 1:
+        return None
+    muon_idx = muon_indices[0]
+    host_indices = [idx for idx in range(len(seed_structure.species)) if idx != muon_idx]
+    if len(host_indices) != len(base.fractional_positions):
+        return None
+
+    ordered_species = [str(seed_structure.species[idx]) for idx in host_indices] + ["H:mu"]
+    ordered_positions = [
+        [float(v) for v in seed_structure.fractional_positions[idx]] for idx in host_indices
+    ] + [[float(v) for v in seed_structure.fractional_positions[muon_idx]]]
+    muon_position = tuple(ordered_positions[-1])
+
+    canonical_charge = _charge_state_key(charge_state)
+    is_muonium = canonical_charge == MUONIUM_CHARGE_STATE
+    muon_spin = MUONIUM_MUON_SPIN if is_muonium else 0.0
+
+    properties = dict(base.properties)
+    seed_spins = collinear_spins_from_structure(seed_structure)
+    effective_host_spins: list[float] | None = None
+    if seed_spins is not None and len(seed_spins) == len(seed_structure.species):
+        seed_host_spins = [float(seed_spins[idx]) for idx in host_indices]
+        if has_nonzero_spins(seed_host_spins):
+            effective_host_spins = seed_host_spins
+    if effective_host_spins is None and host_spins and has_nonzero_spins(host_spins):
+        effective_host_spins = list(host_spins)
+    if effective_host_spins or is_muonium:
+        atom_count = len(ordered_positions)
+        properties["atomic_spins"] = seed_muon_spins(
+            effective_host_spins or None,
+            atom_count=atom_count,
+            muon_indices=(atom_count - 1,),
+            muon_spin=muon_spin,
+        )
+
+    return Structure(
+        label=f"{base.label}_{muon_charge_state_prefix(canonical_charge)}_{label}",
+        origin=seed_structure.origin,
+        lattice_vectors=[list(vector) for vector in seed_structure.lattice_vectors],
+        species=ordered_species,
+        fractional_positions=ordered_positions,
+        source_file=seed_structure.source_file or base.source_file,
+        parent_structure_id=seed_structure.parent_structure_id or base.parent_structure_id,
+        properties={
+            **properties,
+            "muon_site_id": str(site_id),
+            "muon_charge_state": canonical_charge,
+            "muon_seed_structure_id": str(seed_structure.id),
+            "muon_initial_fractional_position_host": [
+                float(value) for value in initial_fractional_position
+            ],
+            "muon_initial_fractional_position_supercell": [float(value) for value in muon_position],
+        },
+    )
+
+
+def _structure_for_muon_row(
+    host_structure: Structure,
+    row: MuonRelaxationRow,
+    *,
+    seed_structure: Structure | None = None,
+) -> Structure:
+    base, host_spins = _base_structure_for_muon_row(host_structure, row.supercell_matrix)
+    if seed_structure is not None:
+        from_seed = _muon_structure_from_seed(
+            seed_structure,
+            base,
+            host_spins,
+            label=row.label,
+            site_id=row.site_id,
+            initial_fractional_position=row.initial_fractional_position,
+            charge_state=row.charge_state,
+        )
+        if from_seed is not None:
+            return from_seed
+    return _build_muon_structure_from_base(
+        base,
+        host_spins,
         label=row.label,
         site_id=row.site_id,
         initial_fractional_position=row.initial_fractional_position,
         charge_state=row.charge_state,
         supercell_matrix=row.supercell_matrix,
     )
-    return muon_structure
 
 
 def _spin_polarized_disabled(parameter_values: Mapping[str, object]) -> bool:
@@ -494,6 +655,7 @@ def _format_symmetry_locus_summary(
     *,
     dimension: int,
     magnetic_lowered: bool,
+    species_split: bool = False,
 ) -> tuple[str, str | None, str | None]:
     dim_label = _LOCUS_DIMENSION_LABELS.get(dimension, f"{dimension}D locus")
     constraint_count = max(0, 3 - dimension)
@@ -502,7 +664,7 @@ def _format_symmetry_locus_summary(
 
     wyckoff_label: str | None = None
     site_symbol: str | None = None
-    if not magnetic_lowered:
+    if not magnetic_lowered and not species_split:
         match = wyckoff_label_for_position(
             host_structure,
             muon_host_fractional,
@@ -544,19 +706,32 @@ def _analyze_muon_symmetry_locus(
     supercell_matrix: SupercellMatrix | None,
     preserve_muon_spin: bool,
     symmetrize: bool = True,
+    seed_structure: Structure | None = None,
 ) -> _SymmetryAnalysis:
     base, host_spins, crystal_ops, _host_fp = _cached_supercell_symmetry(
         host_structure, supercell_matrix
     )
-    muon_structure = _build_muon_structure_from_base(
-        base,
-        host_spins,
-        label=label,
-        site_id=site_id,
-        initial_fractional_position=initial_fractional_position,
-        charge_state=charge_state,
-        supercell_matrix=supercell_matrix,
-    )
+    muon_structure: Structure | None = None
+    if seed_structure is not None:
+        muon_structure = _muon_structure_from_seed(
+            seed_structure,
+            base,
+            host_spins,
+            label=label,
+            site_id=site_id,
+            initial_fractional_position=initial_fractional_position,
+            charge_state=charge_state,
+        )
+    if muon_structure is None:
+        muon_structure = _build_muon_structure_from_base(
+            base,
+            host_spins,
+            label=label,
+            site_id=site_id,
+            initial_fractional_position=initial_fractional_position,
+            charge_state=charge_state,
+            supercell_matrix=supercell_matrix,
+        )
     muon_super_frac = tuple(float(v) for v in muon_structure.fractional_positions[-1])
     muon_host_frac = _fold_supercell_fractional_to_host(muon_super_frac, supercell_matrix)
     supercell_lattice = np.asarray(base.lattice_vectors, dtype=float)
@@ -802,6 +977,7 @@ def preview_muon_symmetry_locus(
             analysis.muon_host_fractional,
             dimension=analysis.locus.dimension,
             magnetic_lowered=analysis.magnetic_lowered,
+            species_split=_has_split_castep_species(host_structure.species),
         )
         normals = _normals_as_tuples(analysis.locus.constraint_normals_cartesian)
         preview = MuonSymmetryLocusPreview(
@@ -867,6 +1043,8 @@ def spin_polarized_changes_symmetry_locus(
 def resolve_muon_row_constraint(
     host_structure: Structure,
     row: MuonRelaxationRow,
+    *,
+    seed_structures: Mapping[UUID, Structure] | None = None,
 ) -> ResolvedMuonConstraint:
     """Resolve the effective structure, normals, and ``IONIC_CONSTRAINTS`` for one muon row."""
 
@@ -877,8 +1055,14 @@ def resolve_muon_row_constraint(
             f"expected one of {', '.join(VALID_MUON_CONSTRAINTS)}."
         )
 
+    seed_structure = (
+        seed_structures.get(row.seed_structure_id)
+        if row.seed_structure_id is not None and seed_structures is not None
+        else None
+    )
+
     if mode == "free":
-        muon_structure = _structure_for_muon_row(host_structure, row)
+        muon_structure = _structure_for_muon_row(host_structure, row, seed_structure=seed_structure)
         muon_super = tuple(float(v) for v in muon_structure.fractional_positions[-1])
         return ResolvedMuonConstraint(
             mode="free",
@@ -892,7 +1076,7 @@ def resolve_muon_row_constraint(
         )
 
     if mode == "fixed":
-        muon_structure = _structure_for_muon_row(host_structure, row)
+        muon_structure = _structure_for_muon_row(host_structure, row, seed_structure=seed_structure)
         muon_super = tuple(float(v) for v in muon_structure.fractional_positions[-1])
         muon_host = _fold_supercell_fractional_to_host(muon_super, row.supercell_matrix)
         normals = FIXED_MUON_CONSTRAINT_NORMALS
@@ -946,8 +1130,23 @@ def resolve_muon_row_constraint(
     base, host_spins, _crystal_ops, host_fp = _cached_supercell_symmetry(
         host_structure, normalized_matrix
     )
+    active_seed = (
+        _muon_structure_from_seed(
+            seed_structure,
+            base,
+            host_spins,
+            label=row.label,
+            site_id=row.site_id,
+            initial_fractional_position=row.initial_fractional_position,
+            charge_state=canonical_charge,
+        )
+        if seed_structure is not None
+        else None
+    )
+    seed_fp = _host_symmetry_fingerprint(active_seed) if active_seed is not None else ""
     cache_key = (
         host_fp,
+        seed_fp,
         rounded_pos,
         normalized_matrix,
         canonical_charge,
@@ -966,14 +1165,18 @@ def resolve_muon_row_constraint(
             fingerprint,
             dimension,
         ) = cached_sym
-        muon_template = _build_muon_structure_from_base(
-            base,
-            host_spins,
-            label=row.label,
-            site_id=row.site_id,
-            initial_fractional_position=row.initial_fractional_position,
-            charge_state=canonical_charge,
-            supercell_matrix=normalized_matrix,
+        muon_template = (
+            active_seed
+            if active_seed is not None
+            else _build_muon_structure_from_base(
+                base,
+                host_spins,
+                label=row.label,
+                site_id=row.site_id,
+                initial_fractional_position=row.initial_fractional_position,
+                charge_state=canonical_charge,
+                supercell_matrix=normalized_matrix,
+            )
         )
         updated_props = dict(muon_template.properties)
         updated_props["muon_initial_fractional_position_supercell"] = [float(v) for v in muon_super]
@@ -998,6 +1201,7 @@ def resolve_muon_row_constraint(
             supercell_matrix=normalized_matrix,
             preserve_muon_spin=preserve_muon_spin,
             symmetrize=True,
+            seed_structure=seed_structure,
         )
         if (
             analysis.locus is None
@@ -1039,6 +1243,7 @@ def resolve_muon_row_constraint(
             muon_host,
             dimension=dimension,
             magnetic_lowered=analysis.magnetic_lowered,
+            species_split=_has_split_castep_species(host_structure.species),
         )
         fingerprint = _constraint_anchor_fingerprint(
             sym_structure, mode="symmetry", normals=normals
@@ -1257,6 +1462,7 @@ def expand_muon_relaxation_jobs(
     project_kpoint_grid: tuple[int, int, int] | None,
     project_kpoint_reference_lattice: list[list[float]] | None,
     project_xc_functional: str | None = None,
+    seed_structures: Mapping[UUID, Structure] | None = None,
 ) -> AdapterExpansion:
     """Expand staged muon sites to fixed-cell CASTEP geometry-optimization jobs."""
 
@@ -1302,7 +1508,9 @@ def expand_muon_relaxation_jobs(
             defaults_without_basis=defaults_without_basis,
         )
 
-        resolved_constraint = resolve_muon_row_constraint(host_structure, row)
+        resolved_constraint = resolve_muon_row_constraint(
+            host_structure, row, seed_structures=seed_structures
+        )
 
         prepared = prepare_row(
             label=label,
@@ -1349,6 +1557,11 @@ def expand_muon_relaxation_jobs(
                 resolved_constraint.muon_supercell_fractional
             ),
         }
+        if row.seed_structure_id is not None and (
+            resolved_constraint.structure.properties.get("muon_seed_structure_id")
+            == str(row.seed_structure_id)
+        ):
+            provenance["seed_structure_id"] = str(row.seed_structure_id)
         if resolved_constraint.workflow_owns_ionic_constraints:
             provenance["muon_constraint"] = resolved_constraint.mode
             provenance["constraint_normals_cartesian"] = [

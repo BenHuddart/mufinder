@@ -51,6 +51,18 @@ class MuonDistortionError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class HostFrameMuonGeometry:
+    """Single-pass host-frame geometry diagnostics for a relaxed muon supercell."""
+
+    supercell_matrix: SupercellMatrix
+    host_centroid_shift_fractional: tuple[float, float, float]
+    host_centroid_shift_ang: float
+    host_frame_muon_fractional: tuple[float, float, float]
+    host_displacements_ang: np.ndarray
+    max_host_displacement_ang: float
+
+
+@dataclass(frozen=True, slots=True)
 class MuonDistortion:
     """Displaced host ions around one muon site, paired with their pristine sites.
 
@@ -261,6 +273,54 @@ def rigid_host_drift_supercell_fractional(
         return (0.0, 0.0, 0.0)
     drift_super = host_shift @ np.linalg.inv(context.matrix)
     return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+def analyze_host_frame_muon_geometry(
+    pristine_structure: Structure,
+    distorted_structure: Structure,
+    *,
+    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
+    error: type[Exception] = MuonDistortionError,
+) -> HostFrameMuonGeometry:
+    """Compute host drift, host-frame muon position, and host displacements in one pairing pass.
+
+    Pairs host ions of ``distorted_structure`` against ``pristine_structure``
+    once via :func:`_pair_host_only` and derives the unweighted host centroid
+    shift (fractional and Cartesian Å), the drift-removed host-frame muon
+    fractional coordinate, and the per-atom host displacements in the pristine
+    host frame.
+    """
+
+    _muon_index, muon_super = _single_muon_supercell_position(distorted_structure, error=error)
+    context = _prepare_host_pairing_context(pristine_structure, distorted_structure, error=error)
+    host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ context.matrix
+    centered_disps_unit = (host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)
+    host_displacements_ang = centered_disps_unit @ context.unit_lattice
+    max_host_displacement_ang = (
+        float(np.max(np.linalg.norm(host_displacements_ang, axis=1)))
+        if host_displacements_ang.size
+        else 0.0
+    )
+    shift_ang = float(np.linalg.norm(host_shift @ context.unit_lattice))
+    muon_unit = muon_super @ context.matrix
+    wrapped_muon = wrap_fractional(muon_unit - host_shift, snap_tolerance=float(snap_tolerance))
+    return HostFrameMuonGeometry(
+        supercell_matrix=context.supercell_matrix,
+        host_centroid_shift_fractional=(
+            float(host_shift[0]),
+            float(host_shift[1]),
+            float(host_shift[2]),
+        ),
+        host_centroid_shift_ang=shift_ang,
+        host_frame_muon_fractional=(
+            float(wrapped_muon[0]),
+            float(wrapped_muon[1]),
+            float(wrapped_muon[2]),
+        ),
+        host_displacements_ang=host_displacements_ang,
+        max_host_displacement_ang=max_host_displacement_ang,
+    )
 
 
 def host_centroid_shift_fractional(

@@ -3136,3 +3136,198 @@ def test_muon_constraint_dialog_uses_shared_runner_and_fast_preview_on_batch_acc
         assert all(row.workflow_owns_ionic_constraints is True for row in config.rows)
     finally:
         widget.close()
+
+
+def test_muon_constraint_dialog_disables_ok_on_invalid_symmetry_and_blocks_run(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox, QDialogButtonBox
+
+    import mufinder.app.muon_relaxation_widget as widget_mod
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        widget_mod.QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_args: warnings.append((str(title), str(text))),
+    )
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "General", "fractional_position": [0.13, 0.29, 0.41]},
+            {
+                "id": str(uuid4()),
+                "label": "Mirror",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "workflow_owns_ionic_constraints": True,
+            },
+        ]
+    )
+    try:
+        # 1. Selecting "Constrain to symmetry element" on a 3D site disables OK until fixed.
+        ok_states: list[bool] = []
+
+        def _check_ok_toggle(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            ok_states.append(ok_btn.isEnabled())
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            ok_states.append(ok_btn.isEnabled())
+            combo.setCurrentIndex(combo.findData("fixed"))
+            ok_states.append(ok_btn.isEnabled())
+
+        answer_parameter_dialogs(monkeypatch, on_open=_check_ok_toggle, accept=False)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+        assert ok_states == [True, False, True]
+
+        # 2. If a previously valid symmetry row becomes 3D via a sheared supercell, Run warns
+        # and emits neither configure_requested nor submit_local_requested.
+        row_id = widget._row_id_at(1)
+        assert row_id is not None
+        widget.set_row_supercell(row_id, ((2, 1, 0), (1, 2, 0), (0, 0, 1)))
+
+        configured: list[object] = []
+        submitted: list[object] = []
+        widget.configure_requested.connect(configured.append)
+        widget.submit_local_requested.connect(submitted.append)
+
+        widget._table.selectRow(1)
+        widget._run_local_button.click()
+
+        assert len(warnings) == 1
+        assert warnings[0][0] == "Muon relaxation setup invalid"
+        assert "general 3D position" in warnings[0][1]
+        assert configured == []
+        assert submitted == []
+
+        # 3. Even when configure_requested IS emitted and fails synchronously via
+        # note_configure_failed(), submit_local_requested is NOT emitted.
+        widget.set_row_supercell(row_id, None)
+        warnings.clear()
+        widget.configure_requested.disconnect(configured.append)
+        widget.configure_requested.connect(
+            lambda cfg: (configured.append(cfg), widget.note_configure_failed())
+        )
+        widget._run_local_button.click()
+        assert len(configured) == 1
+        assert submitted == []
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_refreshes_locus_preview_when_spin_polarized_changes(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLabel
+
+    from mufinder.domain.models import Structure
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    afm_host = Structure(
+        label="afm_fe",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 8.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
+        properties={"atomic_spins": [2.0, -2.0]},
+    )
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(afm_host)
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "AFM A", "fractional_position": [0.13, 0.29, 0.25]},
+            {
+                "id": str(uuid4()),
+                "label": "AFM B",
+                "fractional_position": [0.13, 0.29, 0.25],
+                "parameter_values": {"spin_polarized": False},
+            },
+        ],
+        charge_states=(MUONIUM_CHARGE_STATE,),
+    )
+    mu_table = widget._tables_by_charge_state[MUONIUM_CHARGE_STATE]
+    widget._charge_tabs.setCurrentWidget(mu_table)
+    try:
+        # 1. Single row: muonium defaults spin_polarized=True -> spin-flipping mirror rejected,
+        # then toggling spin_polarized=False live updates summary and re-enables OK!
+        single_seen: dict[str, object] = {}
+
+        def _toggle_single_spin(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and isinstance(summary, QLabel) and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            spin_editor = dialog._rows["spin_polarized"].editor
+            assert spin_editor is not None
+
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            single_seen["before_text"] = summary.text()
+            single_seen["before_style"] = summary.objectName()
+            single_seen["before_ok"] = ok_btn.isEnabled()
+
+            spin_editor.set_value(False)
+            single_seen["after_text"] = summary.text()
+            single_seen["after_style"] = summary.objectName()
+            single_seen["after_ok"] = ok_btn.isEnabled()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_toggle_single_spin, accept=True)
+        click_button(mu_table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+        assert "spin-flipping" in str(single_seen["before_text"])
+        assert single_seen["before_style"] == "warningText"
+        assert single_seen["before_ok"] is False
+        assert "2D plane" in str(single_seen["after_text"])
+        assert single_seen["after_style"] == "hintText"
+        assert single_seen["after_ok"] is True
+
+        # 2. Mixed selection: row 0 (now spin_polarized=False) + row 1 -> set row 0 back to True
+        # so selection is mixed on spin_polarized, verify batch summary updates live!
+        row0_id = widget._row_id_at(0, table=mu_table)
+        assert row0_id is not None
+        widget._row_parameter_values[row0_id] = {"spin_polarized": True}
+        select_table_rows(mu_table, (0, 1))
+        batch_seen: dict[str, object] = {}
+
+        def _toggle_mixed_spin(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and isinstance(summary, QLabel) and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            spin_editor = dialog._rows["spin_polarized"].editor
+            assert spin_editor is not None
+
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            batch_seen["mixed_text"] = summary.text()
+            batch_seen["mixed_style"] = summary.objectName()
+            batch_seen["mixed_ok"] = ok_btn.isEnabled()
+
+            spin_editor.set_value(False)
+            batch_seen["resolved_text"] = summary.text()
+            batch_seen["resolved_style"] = summary.objectName()
+            batch_seen["resolved_ok"] = ok_btn.isEnabled()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_toggle_mixed_spin, accept=False)
+        widget._batch_configure_button.click()
+
+        assert "1 selected row lies" in str(batch_seen["mixed_text"])
+        assert batch_seen["mixed_style"] == "warningText"
+        assert batch_seen["mixed_ok"] is False
+        assert "All 2 selected rows" in str(batch_seen["resolved_text"])
+        assert batch_seen["resolved_style"] == "hintText"
+        assert batch_seen["resolved_ok"] is True
+    finally:
+        widget.close()

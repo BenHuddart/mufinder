@@ -25,6 +25,7 @@ from PySide6.QtCore import QRect, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QComboBox,
+    QDialogButtonBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -59,6 +60,7 @@ from mufinder.app.workflow_config_codecs import (
     coerce_constraint_anchor_fingerprint,
     coerce_constraint_normals,
     coerce_muon_constraint,
+    muon_relaxation_row_key,
 )
 from mufinder.app.workflow_parameters import sanitize_parameter_mapping
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
@@ -91,6 +93,7 @@ CONSTRAINT_INDICATOR_ROLE = Qt.ItemDataRole.UserRole + 2
 
 _FIXED_SUMMARY_TEXT = "Fixed muon position (3 constraints; host centroid anchored)"
 _UNSET_SUPERCELL: Any = object()
+_USE_ROW_SPIN_POLARIZED: Any = object()
 
 
 def _constraint_dimension_tag(summary: str, normals: Sequence[Sequence[float]]) -> str:
@@ -311,6 +314,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_constraint_summaries: dict[int, str] = {}
         self._row_constraint_fingerprints: dict[int, str | None] = {}
         self._row_owns_ionic_constraints: dict[int, bool] = {}
+        self._row_seed_structure_ids: dict[int, UUID] = {}
         self._host_structure: Structure | None = None
         self._constraint_icon_cache: dict[tuple[str, str, str, int], QIcon] = {}
         self._active_host_structure_id: str | None = None
@@ -540,6 +544,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 owner_key = self._host_key_for_row(row_id)
                 if owner_key is not None:
                     self._record_last_supercell_matrix(matrix, host_key=owner_key)
+                self._row_seed_structure_ids.pop(row_id, None)
                 self._invalidate_row_constraint_resolution(row_id, supercell_matrix=matrix)
                 changed_ids.append(row_id)
         self._last_seen_row_matrices = dict(self._supercells.matrices)
@@ -559,6 +564,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._record_last_supercell_matrix(matrix, host_key=owner_key)
         self._last_seen_row_matrices[int(row_id)] = matrix
         if previous != matrix:
+            self._row_seed_structure_ids.pop(int(row_id), None)
             self._invalidate_row_constraint_resolution(int(row_id), supercell_matrix=matrix)
         super().set_row_supercell(row_id, matrix, message=message)
 
@@ -617,6 +623,13 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 row_data.get("constraint_anchor_fingerprint")
             )
             row_owns = bool(row_data.get("workflow_owns_ionic_constraints", False))
+            row_seed_id: UUID | None = None
+            raw_seed_id = row_data.get("seed_structure_id")
+            if raw_seed_id is not None:
+                try:
+                    row_seed_id = UUID(str(raw_seed_id))
+                except (TypeError, ValueError):
+                    row_seed_id = None
             raw_params = row_data.get("parameter_values")
             raw_advanced = row_data.get("added_advanced")
             for charge_state in normalized_charge_states:
@@ -631,6 +644,8 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 )
                 self._supercells.matrices[row_id] = effective_row_matrix
                 self._last_seen_row_matrices[row_id] = effective_row_matrix
+                if row_seed_id is not None:
+                    self._row_seed_structure_ids[row_id] = row_seed_id
                 if isinstance(raw_params, Mapping) and raw_params:
                     self._row_parameter_values[row_id] = sanitize_parameter_mapping(
                         dict(raw_params), self._specs_by_name
@@ -754,6 +769,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_constraint_summaries.pop(row_id, None)
         self._row_constraint_fingerprints.pop(row_id, None)
         self._row_owns_ionic_constraints.pop(row_id, None)
+        self._row_seed_structure_ids.pop(row_id, None)
         self._last_seen_row_matrices.pop(row_id, None)
 
     def _charge_state_at_row(self, row: int, *, table: QTableWidget | None = None) -> str:
@@ -910,6 +926,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         row_ids: tuple[int, ...],
         *,
         read_only: bool,
+        spin_polarized_override: Any = _USE_ROW_SPIN_POLARIZED,
     ) -> tuple[str, bool]:
         """Return ``(summary_text, is_warning)`` for the live constraint locus label."""
 
@@ -960,6 +977,11 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     if location is not None
                     else "site"
                 )
+                effective_spin = (
+                    self._effective_spin_polarized_for_row(row_id)
+                    if spin_polarized_override is _USE_ROW_SPIN_POLARIZED
+                    else spin_polarized_override
+                )
                 previews.append(
                     preview_muon_symmetry_locus(
                         self._host_structure,
@@ -968,7 +990,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                         charge_state=self._row_charge_states.get(
                             row_id, POSITIVE_MUON_CHARGE_STATE
                         ),
-                        spin_polarized=self._effective_spin_polarized_for_row(row_id),
+                        spin_polarized=effective_spin,
                         label=label,
                     )
                 )
@@ -1062,10 +1084,31 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         root.insertLayout(insert_at, constraint_row)
         root.insertWidget(insert_at + 1, summary_label)
 
+        def _pending_spin_polarized() -> Any:
+            if read_only:
+                return _USE_ROW_SPIN_POLARIZED
+            spin_row = dialog._rows.get("spin_polarized")
+            if spin_row is None or spin_row.editor is None:
+                return _USE_ROW_SPIN_POLARIZED
+            if dialog._is_untouched_mixed("spin_polarized"):
+                return _USE_ROW_SPIN_POLARIZED
+            raw_spin = spin_row.editor.value()
+            return raw_spin if isinstance(raw_spin, bool) else None
+
+        button_box = dialog.findChild(QDialogButtonBox)
+        ok_button = (
+            button_box.button(QDialogButtonBox.StandardButton.Ok)
+            if (button_box is not None and not read_only)
+            else None
+        )
+
         def _update_summary() -> None:
             selected = combo.currentData()
             text, is_warning = self._describe_constraint_selection(
-                selected, row_ids, read_only=read_only
+                selected,
+                row_ids,
+                read_only=read_only,
+                spin_polarized_override=_pending_spin_polarized(),
             )
             summary_label.setText(text)
             if is_warning:
@@ -1073,8 +1116,45 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             else:
                 style_hint_text(summary_label)
             summary_label.updateGeometry()
+            if ok_button is not None:
+                block_accept = selected == "symmetry" and is_warning
+                ok_button.setEnabled(not block_accept)
+                ok_button.setToolTip(text if block_accept else "")
+
+        connected_spin_editor_ids: set[int] = set()
+
+        def _connect_spin_editor() -> None:
+            spin_row = dialog._rows.get("spin_polarized")
+            if spin_row is None or spin_row.editor is None:
+                return
+            editor_id = id(spin_row.editor)
+            if editor_id in connected_spin_editor_ids:
+                return
+            connected_spin_editor_ids.add(editor_id)
+            spin_row.editor.value_changed.connect(lambda *_: _update_summary())
+
+        orig_rebuild_rows = dialog._rebuild_rows
+
+        def _rebuild_and_reconnect(*args: Any, **kwargs: Any) -> Any:
+            result = orig_rebuild_rows(*args, **kwargs)
+            _connect_spin_editor()
+            _update_summary()
+            return result
+
+        dialog._rebuild_rows = _rebuild_and_reconnect  # type: ignore[method-assign]
+
+        orig_reset_parameter = dialog._reset_parameter
+
+        def _reset_and_refresh(name: str, *args: Any, **kwargs: Any) -> Any:
+            result = orig_reset_parameter(name, *args, **kwargs)
+            if name == "spin_polarized":
+                _update_summary()
+            return result
+
+        dialog._reset_parameter = _reset_and_refresh  # type: ignore[method-assign]
 
         combo.currentIndexChanged.connect(lambda *_: _update_summary())
+        _connect_spin_editor()
         _update_summary()
         return combo
 
@@ -1325,6 +1405,35 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             return
         self.analysis_workspace_requested.emit(keys)
 
+    def _build_config_or_warn(
+        self, *, target_keys: Sequence[object] | None = None
+    ) -> MuonRelaxationConfig | None:
+        config = super()._build_config_or_warn(target_keys=target_keys)
+        if config is None or self._host_structure is None:
+            return config
+        for row in config.rows:
+            if row.imported or row.muon_constraint != "symmetry":
+                continue
+            location = self._row_location_for_key(muon_relaxation_row_key(row))
+            if location is not None:
+                row_id = self._row_id_at(location[1], table=location[0])
+                if row_id is not None and not self._row_is_editable(row_id):
+                    continue
+            raw_spin = row.parameter_values.get("spin_polarized")
+            spin_arg = raw_spin if isinstance(raw_spin, bool) else None
+            preview = preview_muon_symmetry_locus(
+                self._host_structure,
+                initial_fractional_position=row.initial_fractional_position,
+                supercell_matrix=row.supercell_matrix,
+                charge_state=row.charge_state,
+                spin_polarized=spin_arg,
+                label=row.label,
+            )
+            if not preview.is_constrainable:
+                QMessageBox.warning(self, "Muon relaxation setup invalid", preview.reason)
+                return None
+        return config
+
     def build_config_for_rows(
         self, rows: Sequence[RowEntry], *, use_recorded: bool
     ) -> MuonRelaxationConfig:
@@ -1353,6 +1462,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     workflow_owns_ionic_constraints=bool(
                         self._row_owns_ionic_constraints.get(entry.row_id, False)
                     ),
+                    seed_structure_id=self._row_seed_structure_ids.get(entry.row_id),
                 )
             )
         return MuonRelaxationConfig(rows=tuple(config_rows))
@@ -1389,6 +1499,8 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 row_payload["constraint_locus_summary"] = summary
                 row_payload["constraint_anchor_fingerprint"] = fingerprint
                 row_payload["workflow_owns_ionic_constraints"] = owns
+            if row_id in self._row_seed_structure_ids:
+                row_payload["seed_structure_id"] = str(self._row_seed_structure_ids[row_id])
             rows.append(row_payload)
         state: dict[str, Any] = {"rows": rows}
         if self._last_supercell_matrices:
@@ -1405,6 +1517,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             self._row_constraint_summaries.clear()
             self._row_constraint_fingerprints.clear()
             self._row_owns_ionic_constraints.clear()
+            self._row_seed_structure_ids.clear()
             self._last_supercell_matrices = {}
             raw_last_matrices = (
                 state.get("last_supercell_matrix", {}) if isinstance(state, dict) else {}
@@ -1462,6 +1575,12 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                     ),
                     owns=bool(entry.get("workflow_owns_ionic_constraints", False)),
                 )
+                raw_seed_id = entry.get("seed_structure_id")
+                if raw_seed_id is not None:
+                    try:
+                        self._row_seed_structure_ids[row_id] = UUID(str(raw_seed_id))
+                    except (TypeError, ValueError):
+                        pass
                 self._insert_row(row_id, label, table=table)
             self._last_seen_row_matrices = dict(self._supercells.matrices)
         self._fit_read_only_labels()

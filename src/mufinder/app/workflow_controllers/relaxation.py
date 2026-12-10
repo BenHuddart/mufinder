@@ -238,6 +238,7 @@ class RelaxationController(LabelledRowController):
         self._deps = deps
         self._view = view
         self._handling_form_state = False
+        self._last_configure_ok = True
         # Stat- and catalog-keyed caches for rendered .param/.cell inputs so
         # repeated build_states() calls during dashboard syncs avoid re-parsing
         # disk files while invalidating immediately on rewrite or catalog reload.
@@ -540,29 +541,48 @@ class RelaxationController(LabelledRowController):
             return None
         return self._expand_for_host(document, host, config)
 
-    def configure(self, config: Any) -> None:
+    def _mark_configure_failed(self) -> bool:
+        self._last_configure_ok = False
+        note_failed = getattr(self._view, "note_configure_failed", None)
+        if callable(note_failed):
+            note_failed()
+        return False
+
+    def pre_submit_check(self, keys: list[object]) -> bool:
+        """Refuse submission immediately after a failed :meth:`configure` call."""
+
+        del keys
+        if not self._last_configure_ok:
+            self._last_configure_ok = True
+            return False
+        return True
+
+    def configure(self, config: Any) -> bool:
         """Validate ``config`` against the workflow's source structure and store it as active.
 
         A ``config`` the active definition already stores for the same host
         registers nothing (:meth:`store_configuration`). Any row whose stored
         job on ``host`` is ``ACTIVE`` keeps its stored definition row so
-        diverged draft edits never drop its binding across a rebuild.
+        diverged draft edits never drop its binding across a rebuild. Returns
+        ``True`` when configuration succeeded and ``False`` if validation or
+        prerequisites failed.
         """
 
+        self._last_configure_ok = False
         document = self._context.document()
         if document is None:
             self._context.show_info("No project", "Create or open a project first.")
-            return
+            return self._mark_configure_failed()
         host = self.source_structure()
         if host is None:
             self._context.show_warning("No host structure", self.no_host_message)
-            return
+            return self._mark_configure_failed()
         config = self._preserve_active_rows_for_configure(host, config)
         try:
             expansion = self._expand_for_host(document, host, config)
         except (ValueError, StructureBridgeError) as exc:
             self._context.show_warning(self.setup_invalid_title, str(exc))
-            return
+            return self._mark_configure_failed()
         config = self._finalize_configured_config(document, host, config, expansion)
         self._deps.note_kpoint_adjustments(expansion)
 
@@ -573,6 +593,7 @@ class RelaxationController(LabelledRowController):
             output_directory=output_root,
             register=self._register_definition_callable(),
         )
+        self._last_configure_ok = True
         self.refresh_view()
         self._after_rows_changed()
         self._deps.refresh_journal_view()
@@ -580,6 +601,7 @@ class RelaxationController(LabelledRowController):
             f"Configured {plural(len(config.rows), self.configured_job_noun)}; "
             "input files will be generated on submission"
         )
+        return True
 
     def store_form_state(self, state: dict) -> None:
         """Persist ``state`` in ``document.ui_state`` and refresh the page's row states."""

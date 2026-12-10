@@ -318,6 +318,7 @@ def muon_relaxation_row_signature(row: MuonRelaxationRow) -> tuple[object, ...]:
         ),
         row.constraint_anchor_fingerprint,
         bool(row.workflow_owns_ionic_constraints),
+        str(row.seed_structure_id) if row.seed_structure_id is not None else None,
     )
 
 
@@ -342,6 +343,8 @@ def _serialize_muon_relaxation_row(row: MuonRelaxationRow) -> dict[str, object]:
         payload["constraint_locus_summary"] = str(row.constraint_locus_summary)
         payload["constraint_anchor_fingerprint"] = row.constraint_anchor_fingerprint
         payload["workflow_owns_ionic_constraints"] = bool(row.workflow_owns_ionic_constraints)
+    if row.seed_structure_id is not None:
+        payload["seed_structure_id"] = str(row.seed_structure_id)
     return payload
 
 
@@ -388,6 +391,13 @@ def deserialize_muon_relaxation_config(payload: object) -> MuonRelaxationConfig 
                 import_batch_id = UUID(str(raw_batch_id))
             except (TypeError, ValueError):
                 import_batch_id = None
+        seed_structure_id: UUID | None = None
+        raw_seed_id = entry.get("seed_structure_id")
+        if raw_seed_id is not None:
+            try:
+                seed_structure_id = UUID(str(raw_seed_id))
+            except (TypeError, ValueError):
+                seed_structure_id = None
         rows.append(
             MuonRelaxationRow(
                 site_id=site_id,
@@ -414,6 +424,7 @@ def deserialize_muon_relaxation_config(payload: object) -> MuonRelaxationConfig 
                 workflow_owns_ionic_constraints=bool(
                     entry.get("workflow_owns_ionic_constraints", False)
                 ),
+                seed_structure_id=seed_structure_id,
             )
         )
     return MuonRelaxationConfig(rows=tuple(rows))

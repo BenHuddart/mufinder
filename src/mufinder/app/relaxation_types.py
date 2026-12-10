@@ -113,6 +113,10 @@ class MuonRelaxationRow:
     #: ``FIX_COM : FALSE``) for this row; ``False`` on ``"free"`` or imported
     #: rows so user-authored ``IONIC_CONSTRAINTS`` are never dropped on readback.
     workflow_owns_ionic_constraints: bool = False
+    #: Optional pre-built muonated supercell ``Structure`` id (for example an
+    #: NEB peak or off-ridge nudged transition-state seed) that overrides
+    #: assembling from pristine host atoms + ``initial_fractional_position``.
+    seed_structure_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)

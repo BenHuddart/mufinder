@@ -1336,3 +1336,62 @@ def test_preview_muon_symmetry_locus_skips_orbit_averaging_and_hits_cache(monkey
     assert "Row 'Site A'" in miss_a.reason
     assert "Row 'Site B'" in miss_b.reason
     assert calls == 2
+
+
+def test_symmetry_detection_preserves_distinct_castep_species_labels() -> None:
+    from mufinder.app.relaxation_adapter import (
+        preview_muon_symmetry_locus,
+        resolve_muon_row_constraint,
+    )
+
+    # Fe:A at (0.1, 0.2, 0.3) and Fe:B at (0.9, 0.8, 0.7) are related by inversion ONLY if
+    # distinct CASTEP species labels are erroneously collapsed to bare Fe!
+    split_host = Structure(
+        label="fe_ab_split",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe:A", "Fe:B"],
+        fractional_positions=[[0.1, 0.2, 0.3], [0.9, 0.8, 0.7]],
+    )
+    for pos in ((0.5, 0.5, 0.5), (0.0, 0.0, 0.0)):
+        preview = preview_muon_symmetry_locus(
+            split_host,
+            initial_fractional_position=pos,
+            supercell_matrix=None,
+            charge_state="positive_muon",
+            label="inv_center",
+        )
+        assert preview.is_constrainable is False
+        assert preview.dimension == 3
+        assert preview.constraint_count == 0
+
+        row = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="inv_center",
+            initial_fractional_position=pos,
+            muon_constraint="symmetry",
+        )
+        with pytest.raises(ValueError, match="general 3D position"):
+            resolve_muon_row_constraint(split_host, row)
+
+    # Positive control: layered Fe:A (0,0,0) + Fe:B (0,0,0.5) keeps the x=0.5 mirror (which maps
+    # Fe:A -> Fe:A and Fe:B -> Fe:B) while rejecting the z=0.25 mirror (which swaps Fe:A <-> Fe:B).
+    layered_split = Structure(
+        label="fe_ab_layered",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 8.0]],
+        species=["Fe:A", "Fe:B"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
+    )
+    layered_preview = preview_muon_symmetry_locus(
+        layered_split,
+        initial_fractional_position=(0.5, 0.29, 0.25),
+        supercell_matrix=None,
+        charge_state="positive_muon",
+        label="mirror_only",
+    )
+    assert layered_preview.is_constrainable is True
+    assert layered_preview.dimension == 2
+    assert layered_preview.constraint_count == 1
+    assert layered_preview.wyckoff_label is None
+    assert layered_preview.constraint_normals_cartesian == ((1.0, 0.0, 0.0),)

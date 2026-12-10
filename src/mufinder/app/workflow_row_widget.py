@@ -380,6 +380,7 @@ class RowTableWidget(QWidget):
         self._rows_by_label_cache: dict[int, dict[str, list[int]]] | None = None
         self._parameter_species_options: tuple[str, ...] = ()
         self._selection_feedbacks: list[SelectionFeedback] = []
+        self._configure_failed: bool = False
 
         self.project_defaults_strip = ProjectDefaultsStrip()
         self._kpoint_message = QLabel("")
@@ -2130,6 +2131,11 @@ class RowTableWidget(QWidget):
     def _run_cluster_selected_rows(self) -> None:
         self._submit_selected_rows(self.submit_cluster_requested)
 
+    def note_configure_failed(self) -> None:
+        """Record that the synchronous ``configure_requested`` handler rejected the config."""
+
+        self._configure_failed = True
+
     def _submit_selected_rows(self, signal: Any) -> None:
         keys = self._selected_or_all_keys()
         config = self._build_config_or_warn(target_keys=keys)
@@ -2138,7 +2144,10 @@ class RowTableWidget(QWidget):
         if not keys:
             QMessageBox.information(self, "No jobs selected", "Select one or more rows first.")
             return
+        self._configure_failed = False
         self.configure_requested.emit(config)
+        if self._configure_failed:
+            return
         signal.emit(keys)
         self._emit_state()
 

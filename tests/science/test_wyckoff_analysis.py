@@ -1088,3 +1088,27 @@ def test_symmetrize_structure_prunes_non_closed_spin_tolerance_matches_to_closed
         assert sym.fractional_positions[index][2] == pytest.approx(0.5, abs=1e-13)
     assert sym.fractional_positions[0][:2] == pytest.approx([0.70, 0.50], abs=1e-12)
     assert sym.fractional_positions[2][:2] == pytest.approx([0.30, 0.50], abs=1e-12)
+
+
+def test_filter_and_symmetrize_refuse_operations_swapping_distinct_castep_species() -> None:
+    structure = Structure(
+        label="fe_ab",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe:A", "Fe:B", "H:mu"],
+        fractional_positions=[
+            [0.1, 0.2, 0.3],
+            [0.9, 0.8, 0.7],
+            [0.5, 0.5, 0.5],
+        ],
+    )
+    identity = (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    inversion = (-np.eye(3, dtype=float), np.zeros(3, dtype=float))
+
+    kept = filter_spin_preserving_operations(structure, [identity, inversion])
+    assert len(kept) == 1
+    assert np.allclose(kept[0][0], np.eye(3))
+
+    sym = symmetrize_structure_to_operations(structure, [identity, inversion])
+    assert sym.fractional_positions[0] == pytest.approx([0.1, 0.2, 0.3], abs=1e-12)
+    assert sym.fractional_positions[1] == pytest.approx([0.9, 0.8, 0.7], abs=1e-12)
+    assert sym.fractional_positions[2] == pytest.approx([0.5, 0.5, 0.5], abs=1e-12)

@@ -1096,14 +1096,61 @@ def wyckoff_label_for_position(
 
 
 def _species_match_keys(species: Sequence[str]) -> list[str]:
+    """Return canonical full CASTEP species keys preserving sub-species labels (e.g. ``Fe:A``)."""
+
     keys: list[str] = []
     for label in species:
         if is_muon_label(label):
             keys.append("__muon__")
         else:
-            element = species_element_symbol(label)
-            keys.append(element if element is not None else str(label).strip())
+            text = str(label).strip()
+            if ":" in text:
+                head, tail = text.split(":", 1)
+                element = species_element_symbol(head)
+                prefix = element.casefold() if element is not None else head.strip().casefold()
+                keys.append(f"{prefix}:{tail.strip().casefold()}")
+            else:
+                element = species_element_symbol(text)
+                keys.append(
+                    element.casefold()
+                    if element is not None and text.casefold() == element.casefold()
+                    else text.casefold()
+                )
     return keys
+
+
+def _operation_preserves_species_pairing(
+    positions: np.ndarray,
+    species_keys: Sequence[str],
+    host_indices: Sequence[int],
+    permutation: Sequence[int],
+    rotation: np.ndarray,
+    translation: np.ndarray,
+    lattice: np.ndarray,
+    *,
+    tol_ang: float = 1e-6,
+) -> bool:
+    """Return whether no host atom maps strictly closer to a different species than its partner."""
+
+    if len(host_indices) <= 1:
+        return True
+    host_idx = np.asarray(host_indices, dtype=int)
+    if len({species_keys[int(index)] for index in host_idx}) <= 1:
+        return True
+    host_positions = positions[host_idx]
+    mapped_host = host_positions @ rotation.T + translation
+    dist_matrix = nearest_image_distance_matrix(mapped_host, host_positions, lattice)
+    pos_in_host = {int(atom_idx): local_idx for local_idx, atom_idx in enumerate(host_idx)}
+    for local_i, atom_i in enumerate(host_idx):
+        partner = permutation[int(atom_i)]
+        local_partner = pos_in_host.get(partner)
+        if local_partner is None:
+            return False
+        assigned_dist = float(dist_matrix[local_i, local_partner])
+        min_any_dist = float(np.min(dist_matrix[local_i]))
+        if assigned_dist > min_any_dist + tol_ang:
+            return False
+    return True
 
 
 def _pair_atoms_under_operation(
@@ -1350,6 +1397,16 @@ def filter_spin_preserving_operations(
         permutation = _pair_atoms_under_operation(
             positions, species_keys, rotation, translation, lattice
         )
+        if not _operation_preserves_species_pairing(
+            positions,
+            species_keys,
+            host_indices,
+            permutation,
+            rotation,
+            translation,
+            lattice,
+        ):
+            continue
         if not _operation_matches_host_spins(
             permutation,
             host_indices,
@@ -1404,6 +1461,16 @@ def symmetrize_structure_to_operations(
         permutation = _pair_atoms_under_operation(
             positions, species_keys, rotation, translation, lattice
         )
+        if not _operation_preserves_species_pairing(
+            positions,
+            species_keys,
+            host_indices,
+            permutation,
+            rotation,
+            translation,
+            lattice,
+        ):
+            continue
         spin_error = _operation_spin_discrepancy(
             permutation,
             host_indices,
