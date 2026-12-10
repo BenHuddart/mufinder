@@ -15,13 +15,20 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import numpy as np
 
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
 from mufinder.science.ase_bridge import is_muon_label, structure_to_ase_atoms
-from mufinder.science.lattice import MUON_FRACTIONAL_SNAP_TOLERANCE, wrap_fractional
+from mufinder.science.lattice import (
+    MUON_FRACTIONAL_SNAP_TOLERANCE,
+    nearest_image_delta,
+    nearest_image_delta_matrix,
+    nearest_image_deltas,
+    wrap_fractional,
+)
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     operation_images,
@@ -36,6 +43,7 @@ DEFAULT_MUON_TOLERANCE_ANG = 0.5
 """Largest distance between the selected site and the relaxed muon, after lattice translations."""
 
 _SYMMETRY_ATOM_TOLERANCE_ANG = 0.05
+_TRIAL_RMS_TIE_TOLERANCE_ANG = 1e-3
 
 
 class MuonDistortionError(ValueError):
@@ -65,6 +73,9 @@ class MuonDistortion:
     pristine_vectors: np.ndarray
     distorted_vectors: np.ndarray
     n_atoms_unwrapped: int
+    raw_muon_fractional: tuple[float, float, float] | None = None
+    host_frame_muon_fractional: tuple[float, float, float] | None = None
+    host_centroid_shift_fractional: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
     @property
     def displacements(self) -> np.ndarray:
@@ -73,39 +84,30 @@ class MuonDistortion:
         return self.distorted_vectors - self.pristine_vectors
 
 
-def map_muon_distortion(
+@dataclass(frozen=True, slots=True)
+class _HostPairingContext:
+    supercell_matrix: SupercellMatrix
+    matrix: np.ndarray
+    unit_lattice: np.ndarray
+    supercell_lattice: np.ndarray
+    unit_symbols: list[str]
+    unit_frac: np.ndarray
+    unit_rows: np.ndarray
+    host_symbols: list[str]
+    host_frac_super: np.ndarray
+
+
+def _prepare_host_pairing_context(
     pristine_structure: Structure,
     distorted_structure: Structure,
-    muon_position: Sequence[float],
     *,
-    muon_tolerance_ang: float = DEFAULT_MUON_TOLERANCE_ANG,
-    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
-    error: type[Exception] = MuonDistortionError,
-) -> MuonDistortion:
-    """Pair the host ions of a relaxed muon supercell with their pristine sites.
-
-    ``muon_position`` is the selected site in fractional coordinates of the
-    pristine host cell. ``distorted_structure`` is the relaxed supercell with
-    exactly one muon marker. Every validation failure raises ``error``.
-    """
-
+    error: type[Exception],
+) -> _HostPairingContext:
     unit_symbols, unit_frac, unit_rows = _host_sites(pristine_structure, error=error)
     if not unit_symbols:
         raise error("Pristine structure does not contain any host atoms.")
-    all_symbols = list(
-        structure_to_ase_atoms(
-            distorted_structure, sanitize_symbols=True, error=error
-        ).get_chemical_symbols()
-    )
-    labels = [str(label) for label in distorted_structure.species]
-    muon_indices = [index for index, label in enumerate(labels) if is_muon_label(label)]
-    if not muon_indices:
-        raise error("Distorted structure does not contain a muon marker.")
-    if len(muon_indices) > 1:
-        raise error("Distorted structure contains more than one muon marker.")
-    muon_index = muon_indices[0]
-    host_rows = [index for index in range(len(labels)) if index != muon_index]
-    if not host_rows:
+    host_symbols, host_frac_super, _host_rows = _host_sites(distorted_structure, error=error)
+    if not host_symbols:
         raise error("Distorted structure does not contain any host atoms.")
 
     detection = detect_supercell_matrix_from_lattices(
@@ -119,53 +121,355 @@ def map_muon_distortion(
     unit_lattice = np.asarray(pristine_structure.lattice_vectors, dtype=float)
     supercell_lattice = matrix @ unit_lattice
 
-    host_symbols = [all_symbols[index] for index in host_rows]
     _check_composition(unit_symbols, host_symbols, detection.determinant, error=error)
+    return _HostPairingContext(
+        supercell_matrix=detection.matrix,
+        matrix=matrix,
+        unit_lattice=unit_lattice,
+        supercell_lattice=supercell_lattice,
+        unit_symbols=unit_symbols,
+        unit_frac=unit_frac,
+        unit_rows=unit_rows,
+        host_symbols=host_symbols,
+        host_frac_super=host_frac_super,
+    )
 
-    # Express the relaxed supercell in the pristine host frame and recentre it on its muon.
-    frac_super = np.asarray(distorted_structure.fractional_positions, dtype=float)
-    muon_super = frac_super[muon_index]
-    relative_super = frac_super[host_rows] - muon_super
-    relative_super -= np.round(relative_super)
-    muon_unit = muon_super @ matrix
-    site = np.asarray(
+
+def _single_muon_supercell_position(
+    distorted_structure: Structure,
+    *,
+    error: type[Exception],
+) -> tuple[int, np.ndarray]:
+    labels = [str(label) for label in distorted_structure.species]
+    muon_indices = [index for index, label in enumerate(labels) if is_muon_label(label)]
+    if not muon_indices:
+        raise error("Distorted structure does not contain a muon marker.")
+    if len(muon_indices) > 1:
+        raise error("Distorted structure contains more than one muon marker.")
+    muon_index = muon_indices[0]
+    frac_super = np.asarray(distorted_structure.fractional_positions, dtype=float).reshape(-1, 3)
+    return muon_index, frac_super[muon_index]
+
+
+def _pair_host_only(
+    context: _HostPairingContext,
+    *,
+    error: type[Exception],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Pair distorted host ions to pristine sites and return ``(shift, indices, offsets)``.
+
+    ``shift`` is the unweighted host-ion centroid displacement in pristine host
+    fractional coordinates, folded to its shortest periodic image relative to
+    the origin. Pairing searches ``{-1, 0, +1}^3`` lattice shifts in Cartesian
+    distance and evaluates candidate sublattice origin alignments so rigid host
+    drifts of any magnitude are removed before evaluating the muon position.
+    """
+
+    host_unit = context.host_frac_super @ context.matrix
+    unit_frac = context.unit_frac
+    unit_symbols = context.unit_symbols
+    host_symbols = context.host_symbols
+    unit_lattice = context.unit_lattice
+    matrix = context.matrix
+
+    trial_shifts: list[np.ndarray] = [np.zeros(3, dtype=float)]
+    counts: dict[str, int] = {}
+    for symbol in unit_symbols:
+        counts[symbol] = counts.get(symbol, 0) + 1
+    rare_symbol = min(counts, key=lambda sym: counts[sym])
+    ref_host_row = next(index for index, symbol in enumerate(host_symbols) if symbol == rare_symbol)
+    for unit_index, symbol in enumerate(unit_symbols):
+        if symbol != rare_symbol:
+            continue
+        candidate = np.asarray(
+            nearest_image_delta(host_unit[ref_host_row], unit_frac[unit_index], unit_lattice),
+            dtype=float,
+        )
+        if not any(np.allclose(candidate, existing, atol=1e-9) for existing in trial_shifts):
+            trial_shifts.append(candidate)
+
+    zero = np.zeros(3, dtype=float)
+    valid_trials: list[tuple[float, float, np.ndarray, np.ndarray, np.ndarray]] = []
+    fallback_pair: tuple[np.ndarray, np.ndarray] | None = None
+
+    for tau in trial_shifts:
+        shift = tau.copy()
+        idx, off = _nearest_pristine_sites(
+            host_unit - shift, host_symbols, unit_frac, unit_symbols, unit_lattice
+        )
+        if fallback_pair is None:
+            fallback_pair = (idx, off)
+        for _ in range(2):
+            residual = (host_unit - shift) - (unit_frac[idx] + off)
+            shift = np.asarray(
+                nearest_image_delta(shift + np.mean(residual, axis=0), zero, unit_lattice),
+                dtype=float,
+            )
+            idx, off = _nearest_pristine_sites(
+                host_unit - shift, host_symbols, unit_frac, unit_symbols, unit_lattice
+            )
+        if not _is_one_to_one(idx, off, matrix):
+            continue
+        cart_residuals = ((host_unit - shift) - (unit_frac[idx] + off)) @ unit_lattice
+        rms_ang = float(np.sqrt(np.mean(np.sum(cart_residuals**2, axis=1))))
+        shift_norm_ang = float(np.linalg.norm(shift @ unit_lattice))
+        valid_trials.append((rms_ang, shift_norm_ang, shift, idx, off))
+
+    if not valid_trials:
+        assert fallback_pair is not None
+        _check_one_to_one(fallback_pair[0], fallback_pair[1], matrix, error=error)
+        raise error("The distorted-to-pristine atom mapping is not one-to-one.")  # pragma: no cover
+
+    min_rms = min(item[0] for item in valid_trials)
+    tied = [item for item in valid_trials if item[0] <= min_rms + _TRIAL_RMS_TIE_TOLERANCE_ANG]
+    best = min(tied, key=lambda item: (item[1], item[0]))
+    return best[2], best[3], best[4]
+
+
+def _host_has_bulk_drift(
+    centered_disps_unit: np.ndarray,
+    host_shift_unit: np.ndarray,
+    unit_lattice: np.ndarray,
+) -> bool:
+    """Return whether subtracting ``host_shift_unit`` reduces the median host displacement."""
+
+    raw_norms_ang = np.linalg.norm((centered_disps_unit + host_shift_unit) @ unit_lattice, axis=1)
+    centered_norms_ang = np.linalg.norm(centered_disps_unit @ unit_lattice, axis=1)
+    return float(np.median(raw_norms_ang)) > float(np.median(centered_norms_ang)) + 1e-12
+
+
+def rigid_host_drift_supercell_fractional(
+    reference_structure: Structure,
+    target_structure: Structure,
+    *,
+    error: type[Exception] = MuonDistortionError,
+) -> tuple[float, float, float]:
+    """Return rigid host-lattice drift in ``target_structure``'s fractional coordinates.
+
+    Pairs host ions of ``target_structure`` against ``reference_structure`` and
+    returns the host centroid shift converted into ``target_structure``'s
+    supercell fractional coordinates when removing it strictly reduces the
+    median per-atom host displacement magnitude; returns ``(0.0, 0.0, 0.0)``
+    when the host sublattice exhibits no bulk drift.
+    """
+
+    context = _prepare_host_pairing_context(reference_structure, target_structure, error=error)
+    host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ context.matrix
+    centered_disps = (host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)
+    if not _host_has_bulk_drift(centered_disps, host_shift, context.unit_lattice):
+        return (0.0, 0.0, 0.0)
+    drift_super = host_shift @ np.linalg.inv(context.matrix)
+    return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
+
+
+def host_centroid_shift_fractional(
+    pristine_structure: Structure,
+    distorted_structure: Structure,
+    *,
+    error: type[Exception] = MuonDistortionError,
+) -> tuple[float, float, float]:
+    """Return the unweighted host-ion centroid shift in pristine host fractional coordinates.
+
+    Pairs host ions of ``distorted_structure`` (ignoring any muon markers) with
+    their nearest same-species pristine sites in Cartesian distance over
+    ``{-1, 0, +1}^3`` lattice shifts and returns the unweighted mean host
+    displacement folded to its shortest host-lattice image.
+    """
+
+    context = _prepare_host_pairing_context(pristine_structure, distorted_structure, error=error)
+    shift, _idx, _off = _pair_host_only(context, error=error)
+    return (float(shift[0]), float(shift[1]), float(shift[2]))
+
+
+def host_frame_muon_fractional(
+    pristine_structure: Structure,
+    distorted_structure: Structure,
+    *,
+    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
+    error: type[Exception] = MuonDistortionError,
+) -> tuple[float, float, float]:
+    """Return the relaxed muon position in the drift-removed pristine host fractional frame.
+
+    Removes :func:`host_centroid_shift_fractional` from the muon's raw pristine-host
+    fractional coordinate and wraps into ``[0, 1)^3``.
+    """
+
+    _muon_index, muon_super = _single_muon_supercell_position(distorted_structure, error=error)
+    context = _prepare_host_pairing_context(pristine_structure, distorted_structure, error=error)
+    shift, _idx, _off = _pair_host_only(context, error=error)
+    muon_unit = muon_super @ context.matrix
+    wrapped = wrap_fractional(muon_unit - shift, snap_tolerance=float(snap_tolerance))
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+
+
+def map_muon_distortion(
+    pristine_structure: Structure,
+    distorted_structure: Structure,
+    muon_position: Sequence[float],
+    *,
+    muon_tolerance_ang: float = DEFAULT_MUON_TOLERANCE_ANG,
+    snap_tolerance: float = MUON_FRACTIONAL_SNAP_TOLERANCE,
+    coordinate_frame: Literal["auto", "host", "raw"] = "auto",
+    error: type[Exception] = MuonDistortionError,
+) -> MuonDistortion:
+    """Pair the host ions of a relaxed muon supercell with their pristine sites.
+
+    ``muon_position`` is the selected site in fractional coordinates of the
+    pristine host cell. ``coordinate_frame`` controls how ``muon_position`` is
+    interpreted:
+
+    - ``"host"`` treats ``muon_position`` as already expressed in the pristine
+      host frame;
+    - ``"raw"`` treats ``muon_position`` as a raw folded coordinate from
+      ``distorted_structure`` and shifts it into the pristine host frame by
+      subtracting :func:`host_centroid_shift_fractional` (the same conversion
+      used by :func:`host_frame_muon_fractional`);
+    - ``"auto"`` (default) uses ``"raw"`` when ``muon_position`` matches the raw
+      drifted muon more closely than the host-frame muon and either the
+      host-frame offset exceeds ``muon_tolerance_ang`` or removing the host
+      centroid shift strictly reduces the median per-atom host displacement
+      magnitude, and ``"host"`` otherwise.
+
+    ``distorted_structure`` is the relaxed supercell with exactly one muon
+    marker. Host atoms are paired first to remove any rigid cell drift before
+    validating the muon offset. Every validation failure raises ``error``.
+    """
+
+    if coordinate_frame not in ("auto", "host", "raw"):
+        raise error(
+            f"Unsupported coordinate_frame {coordinate_frame!r}; expected 'auto', 'host', or 'raw'."
+        )
+
+    # Validate host atoms and single muon marker before supercell detection so
+    # callers receive specific diagnostic errors in deterministic order.
+    unit_symbols_check, _unit_frac_check, _unit_rows_check = _host_sites(
+        pristine_structure, error=error
+    )
+    if not unit_symbols_check:
+        raise error("Pristine structure does not contain any host atoms.")
+    _muon_index, muon_super = _single_muon_supercell_position(distorted_structure, error=error)
+
+    context = _prepare_host_pairing_context(pristine_structure, distorted_structure, error=error)
+    matrix = context.matrix
+    unit_lattice = context.unit_lattice
+    supercell_lattice = context.supercell_lattice
+
+    # Pair host atoms first and extract the unweighted rigid host-ion centroid shift.
+    host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ matrix
+    centered_disps = (host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)
+
+    muon_unit_raw = muon_super @ matrix
+    raw_muon_wrapped = wrap_fractional(muon_unit_raw, snap_tolerance=float(snap_tolerance))
+    host_frame_muon_unwrapped = muon_unit_raw - host_shift
+    host_frame_muon_wrapped = wrap_fractional(
+        host_frame_muon_unwrapped, snap_tolerance=float(snap_tolerance)
+    )
+
+    site_input = np.asarray(
         wrap_fractional(
             np.asarray(muon_position, dtype=float).reshape(3),
             snap_tolerance=float(snap_tolerance),
-        )
+        ),
+        dtype=float,
     )
-    lattice_shift = np.round(muon_unit - site)
-    muon_unit = muon_unit - lattice_shift
-    muon_offset = float(np.linalg.norm((muon_unit - site) @ unit_lattice))
+    delta_host_frame = np.asarray(
+        nearest_image_delta(host_frame_muon_unwrapped, site_input, unit_lattice),
+        dtype=float,
+    )
+    offset_host_frame = float(np.linalg.norm(delta_host_frame @ unit_lattice))
+    delta_raw = np.asarray(
+        nearest_image_delta(muon_unit_raw, site_input, unit_lattice),
+        dtype=float,
+    )
+    offset_raw = float(np.linalg.norm(delta_raw @ unit_lattice))
+
+    if coordinate_frame == "raw":
+        use_raw_frame = True
+    elif coordinate_frame == "host":
+        use_raw_frame = False
+    else:
+        bulk_drifted = _host_has_bulk_drift(centered_disps, host_shift, unit_lattice)
+        use_raw_frame = offset_raw + 1e-12 < offset_host_frame and (
+            offset_host_frame > float(muon_tolerance_ang) or bulk_drifted
+        )
+
+    # Use one centroid-shift frame conversion (matching host_frame_muon_fractional)
+    # whenever converting a raw-frame site into the pristine host frame.
+    if use_raw_frame:
+        site = np.asarray(
+            wrap_fractional(site_input - host_shift, snap_tolerance=float(snap_tolerance)),
+            dtype=float,
+        )
+        muon_delta_to_site = np.asarray(
+            nearest_image_delta(host_frame_muon_unwrapped, site, unit_lattice),
+            dtype=float,
+        )
+        muon_offset = float(np.linalg.norm(muon_delta_to_site @ unit_lattice))
+    else:
+        site = site_input
+        muon_delta_to_site = delta_host_frame
+        muon_offset = offset_host_frame
+
     if muon_offset > float(muon_tolerance_ang):
         raise error(
             f"The selected muon site is {muon_offset:.3f} Å from the muon in the distorted structure; "
             "choose the site that structure was relaxed from."
         )
-    displaced_unit = muon_unit + relative_super @ matrix
+
+    muon_cell_shift = np.rint(host_frame_muon_unwrapped - (site + muon_delta_to_site))
+    muon_unit_aligned = muon_unit_raw - muon_cell_shift
+
+    # Express host ions in the Cartesian nearest-image supercell centred on the relaxed muon.
+    relative_super = nearest_image_deltas(
+        np.broadcast_to(muon_super, context.host_frac_super.shape),
+        context.host_frac_super,
+        supercell_lattice,
+    )
+    displaced_unit = muon_unit_aligned + relative_super @ matrix
 
     host_indices, cell_offsets = _nearest_pristine_sites(
-        displaced_unit, host_symbols, unit_frac, unit_symbols, unit_lattice
+        displaced_unit - host_shift,
+        context.host_symbols,
+        context.unit_frac,
+        context.unit_symbols,
+        unit_lattice,
     )
     _check_one_to_one(host_indices, cell_offsets, matrix, error=error)
 
-    pristine_unit = unit_frac[host_indices] + cell_offsets
+    pristine_unit = context.unit_frac[host_indices] + cell_offsets
     pristine_vectors = (pristine_unit - site) @ unit_lattice
-    distorted_vectors = (displaced_unit - muon_unit) @ unit_lattice
+    distorted_vectors = (displaced_unit - muon_unit_aligned) @ unit_lattice
     pristine_relative_super = (pristine_unit - site) @ np.linalg.inv(matrix)
     unwrapped = int(np.count_nonzero(np.any(np.round(pristine_relative_super) != 0.0, axis=1)))
 
     return MuonDistortion(
-        supercell_matrix=detection.matrix,
+        supercell_matrix=context.supercell_matrix,
         supercell_lattice=supercell_lattice,
         muon_fractional=(float(site[0]), float(site[1]), float(site[2])),
         muon_offset_ang=muon_offset,
-        symbols=tuple(host_symbols),
-        atom_indices=unit_rows[host_indices],
+        symbols=tuple(context.host_symbols),
+        atom_indices=context.unit_rows[host_indices],
         cell_offsets=cell_offsets,
         pristine_vectors=pristine_vectors,
         distorted_vectors=distorted_vectors,
         n_atoms_unwrapped=unwrapped,
+        raw_muon_fractional=(
+            float(raw_muon_wrapped[0]),
+            float(raw_muon_wrapped[1]),
+            float(raw_muon_wrapped[2]),
+        ),
+        host_frame_muon_fractional=(
+            float(host_frame_muon_wrapped[0]),
+            float(host_frame_muon_wrapped[1]),
+            float(host_frame_muon_wrapped[2]),
+        ),
+        host_centroid_shift_fractional=(
+            float(host_shift[0]),
+            float(host_shift[1]),
+            float(host_shift[2]),
+        ),
     )
 
 
@@ -190,6 +494,17 @@ def equivalent_site_distortion(
     """
 
     source = np.asarray(distortion.muon_fractional, dtype=float)
+    candidate_shifts: list[np.ndarray] = []
+    host_shift = np.asarray(distortion.host_centroid_shift_fractional, dtype=float)
+    if np.any(np.abs(host_shift) > 1e-12):
+        candidate_shifts.append(host_shift)
+    if distortion.raw_muon_fractional is not None:
+        raw_delta = np.asarray(distortion.raw_muon_fractional, dtype=float) - source
+        raw_delta = raw_delta - np.rint(raw_delta)
+        if np.any(np.abs(raw_delta) > 1e-12) and not any(
+            np.allclose(raw_delta, prev, atol=1e-12) for prev in candidate_shifts
+        ):
+            candidate_shifts.append(raw_delta)
     if operation is not None:
         target = np.asarray(
             wrap_fractional(np.asarray(muon_position, dtype=float).reshape(3), snap_tolerance=1e-12)
@@ -199,6 +514,19 @@ def equivalent_site_distortion(
         image = source @ rotation.T + translation
         delta = target - image
         shift = np.round(delta)
+        if np.any(np.abs(delta - shift) > 1e-5):
+            for drift in candidate_shifts:
+                target_host = np.asarray(
+                    wrap_fractional(target - drift @ rotation.T, snap_tolerance=1e-12),
+                    dtype=float,
+                )
+                delta_host = target_host - image
+                shift_host = np.round(delta_host)
+                if np.all(np.abs(delta_host - shift_host) <= 1e-5):
+                    target = target_host
+                    delta = delta_host
+                    shift = shift_host
+                    break
         if np.any(np.abs(delta - shift) > 1e-5):
             raise error(
                 "The supplied symmetry operation does not map the distorted structure's site "
@@ -227,6 +555,13 @@ def equivalent_site_distortion(
     )
     if _same_fractional(source, target, tolerance):
         return distortion
+    for drift in candidate_shifts:
+        raw_source = np.asarray(
+            wrap_fractional(source + drift, snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE),
+            dtype=float,
+        )
+        if _same_fractional(raw_source, target, tolerance):
+            return distortion
     cell = spglib_cell(pristine_structure)
     if cell is None:
         raise error("spglib could not determine symmetry operations: a species is not an element")
@@ -245,6 +580,24 @@ def equivalent_site_distortion(
                 target,
                 error=error,
             )
+    for drift in candidate_shifts:
+        raw_source = np.asarray(wrap_fractional(source + drift, snap_tolerance=1e-12), dtype=float)
+        raw_images = operation_images(raw_source, rotations, translations)
+        for index, raw_image in enumerate(raw_images):
+            if _same_fractional(raw_image, target, tolerance):
+                target_host = np.asarray(
+                    wrap_fractional(images[index], snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE),
+                    dtype=float,
+                )
+                return _apply_operation(
+                    pristine_structure,
+                    distortion,
+                    np.asarray(rotations[index], dtype=float),
+                    np.asarray(translations[index], dtype=float)
+                    + np.round(target_host - images[index]),
+                    target_host,
+                    error=error,
+                )
     raise error(
         "The requested muon site is not symmetry-equivalent to the distorted structure's site."
     )
@@ -272,6 +625,32 @@ def _apply_operation(
     residual = (images - unit_frac[host_indices] - cell_offsets) @ lattice
     if np.any(np.linalg.norm(residual, axis=1) > _SYMMETRY_ATOM_TOLERANCE_ANG):
         raise error("A host symmetry operation did not map the pristine host onto itself.")
+    transformed_shift = (
+        np.asarray(distortion.host_centroid_shift_fractional, dtype=float) @ rotation.T
+    )
+    transformed_raw = (
+        None
+        if distortion.raw_muon_fractional is None
+        else tuple(
+            float(value)
+            for value in wrap_fractional(
+                np.asarray(distortion.raw_muon_fractional, dtype=float) @ rotation.T + translation,
+                snap_tolerance=1e-12,
+            )
+        )
+    )
+    transformed_host_frame = (
+        None
+        if distortion.host_frame_muon_fractional is None
+        else tuple(
+            float(value)
+            for value in wrap_fractional(
+                np.asarray(distortion.host_frame_muon_fractional, dtype=float) @ rotation.T
+                + translation,
+                snap_tolerance=1e-12,
+            )
+        )
+    )
     return replace(
         distortion,
         muon_fractional=(float(target[0]), float(target[1]), float(target[2])),
@@ -279,6 +658,13 @@ def _apply_operation(
         cell_offsets=cell_offsets,
         pristine_vectors=distortion.pristine_vectors @ cartesian_rotation,
         distorted_vectors=distortion.distorted_vectors @ cartesian_rotation,
+        raw_muon_fractional=transformed_raw,
+        host_frame_muon_fractional=transformed_host_frame,
+        host_centroid_shift_fractional=(
+            float(transformed_shift[0]),
+            float(transformed_shift[1]),
+            float(transformed_shift[2]),
+        ),
     )
 
 
@@ -327,20 +713,57 @@ def _nearest_pristine_sites(
     unit_symbols: Sequence[str],
     lattice: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return the nearest same-species host site (atom index, lattice offset) for every position."""
+    """Return the nearest same-species host site (atom index, lattice offset) for every position.
 
+    Searches ``{-1, 0, +1}^3`` lattice shifts in Cartesian distance via
+    :func:`~mufinder.science.lattice.nearest_image_delta_matrix` so oblique and
+    triclinic cells pair accurately.
+    """
+
+    positions = np.asarray(positions_unit, dtype=float).reshape(-1, 3)
     atom_indices = np.zeros(len(symbols), dtype=int)
     cell_offsets = np.zeros((len(symbols), 3), dtype=float)
     unit_symbol_array = np.asarray(unit_symbols, dtype=object)
-    for row, (position, symbol) in enumerate(zip(positions_unit, symbols, strict=True)):
+    by_species: dict[str, list[int]] = {}
+    for row, symbol in enumerate(symbols):
+        by_species.setdefault(str(symbol), []).append(row)
+    for symbol, rows in by_species.items():
         candidates = np.flatnonzero(unit_symbol_array == symbol)
-        deltas = position[np.newaxis, :] - unit_frac[candidates]
-        offsets = np.round(deltas)
-        distances = np.linalg.norm((deltas - offsets) @ lattice, axis=1)
-        best = int(np.argmin(distances))
-        atom_indices[row] = int(candidates[best])
-        cell_offsets[row] = offsets[best]
+        row_arr = np.asarray(rows, dtype=int)
+        query = positions[row_arr]
+        deltas = nearest_image_delta_matrix(unit_frac[candidates], query, lattice)
+        deltas_qc = np.swapaxes(deltas, 0, 1)
+        distances = np.linalg.norm(deltas_qc @ lattice, axis=-1)
+        best_local = np.argmin(distances, axis=1)
+        chosen_candidates = candidates[best_local]
+        chosen_deltas = deltas_qc[np.arange(len(row_arr)), best_local]
+        chosen_offsets = np.rint(query - unit_frac[chosen_candidates] - chosen_deltas)
+        atom_indices[row_arr] = chosen_candidates
+        cell_offsets[row_arr] = chosen_offsets
     return atom_indices, cell_offsets
+
+
+def _duplicate_pairing_count(
+    atom_indices: np.ndarray,
+    cell_offsets: np.ndarray,
+    matrix: np.ndarray,
+) -> int:
+    # Two ions pair with the same pristine site when their offsets differ by a supercell translation.
+    folded = np.mod(cell_offsets @ np.linalg.inv(matrix), 1.0)
+    folded[np.isclose(folded, 1.0, atol=1e-6)] = 0.0
+    keys = {
+        (int(index), *(round(float(value), 6) for value in offset))
+        for index, offset in zip(atom_indices, folded, strict=True)
+    }
+    return len(atom_indices) - len(keys)
+
+
+def _is_one_to_one(
+    atom_indices: np.ndarray,
+    cell_offsets: np.ndarray,
+    matrix: np.ndarray,
+) -> bool:
+    return _duplicate_pairing_count(atom_indices, cell_offsets, matrix) == 0
 
 
 def _check_one_to_one(
@@ -350,14 +773,7 @@ def _check_one_to_one(
     *,
     error: type[Exception],
 ) -> None:
-    # Two ions pair with the same pristine site when their offsets differ by a supercell translation.
-    folded = np.mod(cell_offsets @ np.linalg.inv(matrix), 1.0)
-    folded[np.isclose(folded, 1.0, atol=1e-6)] = 0.0
-    keys = {
-        (int(index), *(round(float(value), 6) for value in offset))
-        for index, offset in zip(atom_indices, folded, strict=True)
-    }
-    duplicates = len(atom_indices) - len(keys)
+    duplicates = _duplicate_pairing_count(atom_indices, cell_offsets, matrix)
     if duplicates:
         raise error(
             f"The distorted-to-pristine atom mapping is not one-to-one: {plural(duplicates, 'displaced atom shares', 'displaced atoms share')} a "

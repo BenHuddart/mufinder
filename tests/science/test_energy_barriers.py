@@ -15,20 +15,50 @@ from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
+    HopProfile,
+    LocusEvaluation,
+    TransitionStateCandidate,
     _linear_midpoint_atoms,
     _muon_host_clearance,
     _structure_to_atoms,
+    clip_plane_to_cell_mesh,
     enumerate_distinct_muon_paths,
+    enumerate_transition_state_candidates,
+    evaluate_locus_position,
+    hop_clearance_profile,
+    hop_uep_profile,
     idpp_intermediate_structure,
+    imaginary_mode_tangent_angle_deg,
     neb_farm_distribution,
+    nudge_along_transverse_imaginary_mode,
     path_symmetry_uses_magnetic_order,
     prepare_transition_state_structures,
+    seeded_intermediate_structure,
+    snap_locus_to_max_clearance,
+    snap_locus_to_uep_optimum,
+    transverse_imaginary_nudge_direction,
 )
-from mufinder.science.lattice import nearest_image_distance_matrix
+from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
 from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
-from mufinder.science.spglib_compat import species_to_atomic_numbers, symmetry_operations
-from tests.support.structures import BODY_CENTRE, relaxed_muon_supercell, si_pair_host
+from mufinder.science.spglib_compat import (
+    spglib_cell,
+    species_to_atomic_numbers,
+    symmetry_operations,
+)
+from mufinder.science.uep import (
+    classify_hessian_eigenvalues,
+    classify_stationary_point,
+    classify_stationary_point_from_frequencies,
+)
+from mufinder.science.wyckoff_analysis import SymmetryLocus, project_to_symmetry_locus
+from tests.support.structures import (
+    BODY_CENTRE,
+    host_structure,
+    relaxed_muon_supercell,
+    si_pair_host,
+)
 from tests.support.symmetry_hosts import cof2_host, gdru2si2_host, hcp_host
+from tests.support.uep_sources import si2_uep_field
 
 
 def _relaxed_structure(label: str, muon_fractional: list[float]) -> Structure:
@@ -733,3 +763,1730 @@ def test_a_position_that_is_no_image_of_the_site_is_refused() -> None:
             site_structure=_phonon_site(2),
             image_cartesian=(2.0, 3.0, 4.0),
         )
+
+
+# --- Stationary-point classification extensions in science.uep ----------------------
+
+
+def test_stationary_point_classification_distinguishes_first_and_higher_order_saddles() -> None:
+    minimum = classify_stationary_point(np.diag([1.2, 2.5, 3.8]))
+    assert minimum.label == "minimum"
+    assert minimum.saddle_order == 0
+    assert minimum.is_first_order_saddle is False
+    assert minimum.is_higher_order_saddle is False
+
+    first_order = classify_stationary_point(np.diag([-1.5, 2.0, 3.0]))
+    assert first_order.label == "saddle"
+    assert first_order.saddle_order == 1
+    assert first_order.is_first_order_saddle is True
+    assert first_order.is_higher_order_saddle is False
+
+    ridge = classify_hessian_eigenvalues([-2.0, -0.8, 3.0])
+    assert ridge.label == "saddle"
+    assert ridge.saddle_order == 2
+    assert ridge.is_first_order_saddle is False
+    assert ridge.is_higher_order_saddle is True
+
+    # Signed phonon frequencies in cm^-1 (negative = imaginary mode).
+    phonon_ts = classify_stationary_point_from_frequencies([-310.0, 420.0, 890.0])
+    assert phonon_ts.is_first_order_saddle is True
+    assert phonon_ts.negative_count == 1
+
+
+# --- Deterministic transition-state candidate discovery -----------------------------
+
+
+def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4mmm() -> None:
+    # Synthetic I4/mmm host (GdRu2Si2 conventional cell) with a boundary-crossing hop along a.
+    host = gdru2si2_host()
+    site_a = (0.0, 0.5, 0.0)  # 2b
+    reactant = relaxed_muon_supercell(host, (2, 2, 1), site_a)
+    # Boundary-crossing hop in the 2x2x1 supercell: (0.9, 0.25, 0.0) -> (0.1, 0.25, 0.0)
+    # Using two equivalent 4e-like / general sites mirrored across x = 0 (supercell x = 1.0).
+    start_super = (0.90, 0.25, 0.0)
+    end_super = (0.10, 0.25, 0.0)
+    # Build reactant/product with muon at start_super and end_super.
+    r_pos = [list(row) for row in reactant.fractional_positions]
+    r_pos[-1] = list(start_super)
+    p_pos = [list(row) for row in reactant.fractional_positions]
+    p_pos[-1] = list(end_super)
+    r_struct = Structure(
+        label="R",
+        lattice_vectors=reactant.lattice_vectors,
+        species=list(reactant.species),
+        fractional_positions=r_pos,
+    )
+    p_struct = Structure(
+        label="P",
+        lattice_vectors=reactant.lattice_vectors,
+        species=list(reactant.species),
+        fractional_positions=p_pos,
+    )
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=r_struct,
+        product_structure=p_struct,
+        start_fractional=start_super,
+        end_fractional=end_super,
+    )
+
+    assert candidates
+    assert all(isinstance(cand, TransitionStateCandidate) for cand in candidates)
+    # Exact unwrapped periodic endpoint pair (f_A, f_B + m) is preserved.
+    assert candidates[0].start_fractional == pytest.approx(start_super, abs=1e-12)
+    assert candidates[0].end_fractional == pytest.approx((1.10, 0.25, 0.0), abs=1e-12)
+    # Top candidate is the 0D high-symmetry midpoint (1.0, 0.25, 0.0) -> wrapped (0.0, 0.25, 0.0) = host 4c.
+    top = candidates[0]
+    assert top.symmetry_constraint_count == 3
+    assert top.locus_dimension == 0
+    assert top.exchanges_endpoints is True
+    assert top.unwrapped_fractional_position == pytest.approx((1.0, 0.25, 0.0), abs=1e-9)
+    assert top.fractional_position == pytest.approx((0.0, 0.25, 0.0), abs=1e-9)
+    assert top.reaction_coordinate == pytest.approx(0.5, abs=1e-6)
+    assert top.path_length_ang == pytest.approx(0.2 * host.lattice_vectors[0][0] * 2.0, abs=1e-6)
+    assert top.wyckoff_label == "4c"
+
+    # Candidates are deduplicated (> 1e-3 A apart) and ranked by (constraint_count, clearance, path_length).
+    lattice = np.asarray(r_struct.lattice_vectors, dtype=float)
+    for i, left in enumerate(candidates):
+        for right in candidates[i + 1 :]:
+            assert (
+                nearest_image_distance(left.fractional_position, right.fractional_position, lattice)
+                > 1e-3 - 1e-9
+            )
+    ranking_keys = [
+        (-c.symmetry_constraint_count, -round(c.clearance_ang, 4), round(c.path_length_ang, 4))
+        for c in candidates
+    ]
+    assert ranking_keys == sorted(ranking_keys)
+
+
+def test_enumerate_ts_candidates_finds_oblique_p_bar_1_inversion_and_avoids_blocking_atom() -> None:
+    # Oblique triclinic P-1 host with inversion centres at 0.5-multiples; Si occupies (0,0,0)
+    # while (0.5, 0.0, 0.0) is an unoccupied 0D inversion TS for a symmetric hop.
+    p_bar_1 = host_structure(
+        label="Triclinic P-1",
+        lattice=[[4.4, 0.0, 0.0], [-2.2, 3.8, 0.0], [0.8, 0.5, 4.1]],
+        species=("Si", "O", "O"),
+        positions=((0.0, 0.0, 0.0), (0.21, 0.34, 0.17), (0.79, 0.66, 0.83)),
+    )
+    start_host = (0.35, 0.10, 0.05)
+    end_host = (0.65, 0.90, 0.95)  # inversion image across (0.5, 0.0, 0.0)!
+    reactant = relaxed_muon_supercell(p_bar_1, (1, 1, 1), start_host)
+    product = relaxed_muon_supercell(p_bar_1, (1, 1, 1), end_host)
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=p_bar_1,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+
+    assert candidates
+    top = candidates[0]
+    assert top.locus_dimension == 0
+    assert top.symmetry_constraint_count == 3
+    assert top.exchanges_endpoints is True
+    assert top.fractional_position == pytest.approx((0.5, 0.0, 0.0), abs=1e-9)
+    assert top.unwrapped_fractional_position == pytest.approx((0.5, 0.0, 0.0), abs=1e-9)
+    assert top.reaction_coordinate == pytest.approx(0.5, abs=1e-6)
+
+
+def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacle_in_p42mnm() -> (
+    None
+):
+    # CoF2 (P4_2/mnm) 1.59 A hop along c between two 4c sites separated by Co sublattices:
+    # With AFM spins [+3, -3] and preserve_muon_spin=False, the mirror/rotoinversion exchanging A<->B
+    # survives (global spin flip); with preserve_muon_spin=True (spin-seeded muonium), spin-flipping
+    # A<->B operations are excluded, lowering the candidate symmetry!
+    afm = _cof2_with_spins([3.0, -3.0])
+    reactant = relaxed_muon_supercell(afm, COF2_SUPERCELL, COF2_4C)
+    short_hop = _cof2_4c_hop(afm, 1.59)
+
+    cands_diamag = enumerate_transition_state_candidates(
+        pristine_structure=afm,
+        reactant_structure=reactant,
+        product_structure=reactant,
+        start_fractional=short_hop.start_fractional,
+        end_fractional=short_hop.end_fractional,
+        preserve_muon_spin=False,
+    )
+    # With preserve_muon_spin=True, transporting reactant onto an anchor reachable only by a
+    # spin-flipping operation must be refused rather than silently flipping the AFM domain.
+    with pytest.raises(EnergyBarrierError, match="spin-flipping"):
+        prepare_transition_state_structures(
+            pristine_structure=afm,
+            reactant_structure=reactant,
+            product_structure=reactant,
+            reactant_anchor_fractional=short_hop.start_fractional,
+            product_anchor_fractional=short_hop.end_fractional,
+            preserve_muon_spin=True,
+        )
+    with pytest.raises(EnergyBarrierError, match="spin-flipping"):
+        enumerate_transition_state_candidates(
+            pristine_structure=afm,
+            reactant_structure=reactant,
+            product_structure=reactant,
+            start_fractional=short_hop.start_fractional,
+            end_fractional=short_hop.end_fractional,
+            preserve_muon_spin=True,
+        )
+    # Supplying a separately relaxed product structure at the end anchor succeeds and excludes
+    # spin-flipping A<->B exchanging operations.
+    end_unit = tuple(
+        float(v)
+        for v in (np.asarray(short_hop.end_fractional, dtype=float) * np.asarray(COF2_SUPERCELL))
+    )
+    product_sep = relaxed_muon_supercell(afm, COF2_SUPERCELL, end_unit)
+    cands_muonium = enumerate_transition_state_candidates(
+        pristine_structure=afm,
+        reactant_structure=reactant,
+        product_structure=product_sep,
+        start_fractional=short_hop.start_fractional,
+        end_fractional=short_hop.end_fractional,
+        preserve_muon_spin=True,
+    )
+
+    assert cands_diamag and cands_muonium
+    assert any(cand.exchanges_endpoints for cand in cands_diamag)
+    assert not any(cand.exchanges_endpoints for cand in cands_muonium)
+    # In the 3.32 A blocked hop past a fluorine (0.37 A at midpoint), candidates include higher-clearance bowed paths.
+    blocked_hops = [
+        p
+        for p in enumerate_distinct_muon_paths(
+            pristine_structure=_cof2_with_spins(None),
+            reactant_structure=relaxed_muon_supercell(
+                _cof2_with_spins(None), COF2_SUPERCELL, COF2_4C
+            ),
+            product_structure=relaxed_muon_supercell(
+                _cof2_with_spins(None), COF2_SUPERCELL, COF2_4C
+            ),
+            max_distance_ang=PAIR_ORBIT_CUTOFF_ANG,
+        )
+        if round(p.length_ang, 2) == 3.32
+    ]
+    assert len(blocked_hops) == 2
+    plain = _cof2_with_spins(None)
+    plain_reactant = relaxed_muon_supercell(plain, COF2_SUPERCELL, COF2_4C)
+    # Pick the obstructed 3.32 A hop (midpoint clearance ~ 0.37 A)
+    mid_clearances = [
+        hop_clearance_profile(
+            plain_reactant, h.start_fractional, h.end_fractional, n_points=3
+        ).values[1]
+        for h in blocked_hops
+    ]
+    obstructed_hop = blocked_hops[int(np.argmin(mid_clearances))]
+    assert min(mid_clearances) < 0.5
+    bowed = enumerate_transition_state_candidates(
+        pristine_structure=plain,
+        reactant_structure=plain_reactant,
+        product_structure=plain_reactant,
+        start_fractional=obstructed_hop.start_fractional,
+        end_fractional=obstructed_hop.end_fractional,
+    )
+    assert max(cand.clearance_ang for cand in bowed) > 1.0
+
+
+# --- Profiles, locus evaluation, snapping & plane clipping --------------------------
+
+
+class _AnalyticUepField:
+    """Minimal UepField-compatible analytic potential for deterministic locus-snapping tests."""
+
+    def __init__(self, lattice: np.ndarray, func: Any) -> None:
+        self._lattice = np.asarray(lattice, dtype=float)
+        self._func = func
+
+    @property
+    def lattice_vectors(self) -> tuple[tuple[float, float, float], ...]:
+        return tuple(tuple(float(v) for v in row) for row in self._lattice)
+
+    def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        pts = np.asarray(points, dtype=float).reshape(-1, 3)
+        vals = np.asarray([float(self._func(row)) for row in pts], dtype=float)
+        zeros = np.zeros_like(vals)
+        return vals, vals, zeros
+
+
+def test_clearance_profile_uep_profile_and_locus_evaluation_and_snapping() -> None:
+    # Simple cubic cell a = 5 A with host atom at (0, 0, 0) and hop (0.5, 0.2, 0.5) -> (0.5, 0.8, 0.5).
+    # Note (0.5, 0.5, 0.5) has max clearance from corners; put an obstacle at (0.5, 0.5, 0.5) to force bowing.
+    host = host_structure(
+        label="ObstacleCube",
+        lattice=5.0,
+        species=("Si", "Si"),
+        positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5)),
+    )
+    start = (0.5, 0.25, 0.5)
+    end = (0.5, 0.75, 0.5)
+
+    straight = hop_clearance_profile(host, start, end, n_points=11)
+    assert isinstance(straight, HopProfile)
+    assert straight.unit == "Å"
+    assert len(straight.values) == 11
+    assert straight.values[5] == pytest.approx(0.0, abs=1e-12)  # hits body-centre Si at s = 0.5
+
+    detour = hop_clearance_profile(host, start, end, via_fractional=(0.5, 0.5, 0.2), n_points=11)
+    assert detour.distances_ang[-1] > straight.distances_ang[-1]
+    assert min(detour.values) > 0.9
+    assert detour.values[5] == pytest.approx(1.5, abs=1e-12)
+
+    # Bisecting 2D mirror plane y = 0.5 perpendicular to hop along y.
+    mirror_y = (np.diag([1.0, -1.0, 1.0]), np.zeros(3))
+    locus_2d = project_to_symmetry_locus((0.5, 0.5, 0.5), [mirror_y], host.lattice_vectors)
+    assert locus_2d is not None and locus_2d.dimension == 2
+
+    eval0 = evaluate_locus_position(
+        locus_2d, (0.0, 0.0), host, start_fractional=start, end_fractional=end
+    )
+    assert isinstance(eval0, LocusEvaluation)
+    assert eval0.clearance_ang == pytest.approx(0.0, abs=1e-12)
+
+    snapped_clr = snap_locus_to_max_clearance(
+        locus_2d, host, start_fractional=start, end_fractional=end
+    )
+    assert snapped_clr.clearance_ang > 1.2
+    assert snapped_clr.fractional_position[1] == pytest.approx(0.5, abs=1e-12)
+
+    # Analytic UEP with saddle at (2.5, 2.5, 1.5) (min along x/z around (2.5, 1.5), max along y at y=2.5).
+    # V(x, y, z) = -(y - 2.5)^2 + (x - 2.5)^2 + (z - 1.5)^2
+    analytic_field: Any = _AnalyticUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+    # 1. Transverse 2D plane y = 2.5: auto mode minimises V -> lands at (2.5, 2.5, 1.5).
+    snapped_trans = snap_locus_to_uep_optimum(
+        locus_2d, host, analytic_field, start_fractional=start, end_fractional=end
+    )
+    assert snapped_trans.cartesian_position_ang == pytest.approx((2.5, 2.5, 1.5), abs=5e-2)
+
+    # 2. Longitudinal 1D line x = 2.5, z = 1.5 along y: auto mode maximises V -> lands at y = 2.5!
+    rot_y = (np.diag([-1.0, 1.0, -1.0]), np.zeros(3))
+    locus_1d_long = SymmetryLocus(
+        dimension=1,
+        fractional_position=(0.5, 0.5, 0.3),
+        cartesian_position_ang=(2.5, 2.5, 1.5),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+    _ = rot_y
+    snapped_long = snap_locus_to_uep_optimum(
+        locus_1d_long,
+        host,
+        analytic_field,
+        start_fractional=(0.5, 0.25, 0.3),
+        end_fractional=(0.5, 0.75, 0.3),
+    )
+    assert snapped_long.cartesian_position_ang == pytest.approx((2.5, 2.5, 1.5), abs=2e-2)
+
+    # 3. Longitudinal 2D mirror plane x = 2.5 containing the hop along y and transverse z:
+    # auto mode solves minimax saddle -> lands near (2.5, 2.5, 1.5)!
+    mirror_x = (np.diag([-1.0, 1.0, 1.0]), np.zeros(3))
+    locus_2d_long = project_to_symmetry_locus((0.5, 0.5, 0.3), [mirror_x], host.lattice_vectors)
+    assert locus_2d_long is not None
+    snapped_saddle = snap_locus_to_uep_optimum(
+        locus_2d_long,
+        host,
+        analytic_field,
+        start_fractional=(0.5, 0.25, 0.3),
+        end_fractional=(0.5, 0.75, 0.3),
+    )
+    assert snapped_saddle.cartesian_position_ang == pytest.approx((2.5, 2.5, 1.5), abs=0.2)
+
+    # Real distributable Si2 UEP fixture profile check.
+    si2_field = si2_uep_field()
+    uep_prof = hop_uep_profile(
+        si2_field,
+        (0.5, 0.5, 0.5),
+        (0.75, 0.75, 0.75),
+        n_points=9,
+        relative_to_start=True,
+    )
+    assert uep_prof.unit == "eV"
+    assert uep_prof.values[0] == pytest.approx(0.0, abs=1e-12)
+    assert all(np.isfinite(uep_prof.values))
+
+
+def test_clip_plane_to_cell_mesh_handles_cube_hexagon_triangle_oblique_and_miss() -> None:
+    cube = np.diag([4.0, 4.0, 4.0])
+
+    # (001) mid-plane -> square (4 verts, 2 faces, 4 border segments).
+    verts, faces, borders = clip_plane_to_cell_mesh(
+        cube, anchor_fractional=(0.5, 0.5, 0.5), normal_cartesian=(0.0, 0.0, 1.0)
+    )
+    assert verts.shape == (4, 3)
+    assert faces.shape == (2, 3)
+    assert len(borders) == 4
+    np.testing.assert_allclose(verts[:, 2], 2.0, atol=1e-12)
+
+    # (111) through cube centre -> regular hexagon (6 verts, 4 faces, 6 borders).
+    verts_hex, faces_hex, borders_hex = clip_plane_to_cell_mesh(
+        cube, anchor_fractional=(0.5, 0.5, 0.5), normal_fractional=(1.0, 1.0, 1.0)
+    )
+    assert verts_hex.shape == (6, 3)
+    assert faces_hex.shape == (4, 3)
+    assert len(borders_hex) == 6
+    # All 6 border edges of the regular hexagon have identical length 2*sqrt(2).
+    edge_lengths = [float(np.linalg.norm(np.subtract(seg[1], seg[0]))) for seg in borders_hex]
+    assert edge_lengths == pytest.approx([2.0 * np.sqrt(2.0)] * 6, abs=1e-9)
+
+    # (111) corner slice -> triangle (3 verts, 1 face, 3 borders).
+    verts_tri, faces_tri, borders_tri = clip_plane_to_cell_mesh(
+        cube, anchor_fractional=(0.1, 0.1, 0.1), normal_cartesian=(1.0, 1.0, 1.0)
+    )
+    assert verts_tri.shape == (3, 3)
+    assert faces_tri.shape == (1, 3)
+    assert len(borders_tri) == 3
+
+    # Plane outside cell -> empty mesh.
+    verts_empty, faces_empty, borders_empty = clip_plane_to_cell_mesh(
+        cube, anchor_fractional=(0.0, 0.0, 1.5), normal_cartesian=(0.0, 0.0, 1.0)
+    )
+    assert verts_empty.shape == (0, 3)
+    assert faces_empty.shape == (0, 3)
+    assert borders_empty == ()
+
+    # Oblique triclinic cell clipped with a 2D SymmetryLocus.
+    oblique = np.array([[4.0, 0.0, 0.0], [-2.0, 3.5, 0.0], [1.0, 0.6, 4.2]])
+    mirror = (np.diag([1.0, 1.0, -1.0]), np.zeros(3))
+    # Build a plane through (0.5, 0.5, 0.5) with Cartesian normal along c* (normal_fractional = (0, 0, 1)).
+    _ = mirror
+    verts_ob, faces_ob, borders_ob = clip_plane_to_cell_mesh(
+        oblique, anchor_fractional=(0.5, 0.5, 0.5), normal_fractional=(0.0, 0.0, 1.0)
+    )
+    assert verts_ob.shape == (4, 3)
+    assert faces_ob.shape == (2, 3)
+    assert len(borders_ob) == 4
+    frac_ob = verts_ob @ np.linalg.inv(oblique)
+    assert np.all(frac_ob >= -1e-9) and np.all(frac_ob <= 1.0 + 1e-9)
+    np.testing.assert_allclose(frac_ob[:, 2], 0.5, atol=1e-12)
+
+
+# --- Seeded intermediate structures (relaxed TS & pinned-muon IDPP) -----------------
+
+
+def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins_and_unwrapping() -> (
+    None
+):
+    # Antiferromagnetic CoF2 supercell with boundary-crossing endpoints across z = 0/1.
+    afm = _cof2_with_spins([3.0, -3.0])
+    # 1x1x2 supercell (12 host atoms + 1 muon = 13 atoms).
+    base_super = relaxed_muon_supercell(afm, (1, 1, 2), COF2_4C)
+    # Assign AFM spins matching CoF2: Co atoms alternate +3, -3; F and H:mu have 0.
+    host_spins = [3.0, -3.0, 0.0, 0.0, 0.0, 0.0] * 2 + [0.0]
+    lattice = np.asarray(base_super.lattice_vectors, dtype=float)
+
+    # Boundary-crossing hop along z across z = 0 (supercell z = 0.90 -> 0.10, midpoint at z = 1.0 / 0.0).
+    r_frac = [list(row) for row in base_super.fractional_positions]
+    p_frac = [list(row) for row in base_super.fractional_positions]
+    r_frac[-1] = [0.0, 0.5, 0.90]
+    p_frac[-1] = [0.0, 0.5, 0.10]
+    reactant = Structure(
+        label="R",
+        lattice_vectors=base_super.lattice_vectors,
+        species=list(base_super.species),
+        fractional_positions=r_frac,
+        properties={"atomic_spins": list(host_spins)},
+    )
+    product = Structure(
+        label="P",
+        lattice_vectors=base_super.lattice_vectors,
+        species=list(base_super.species),
+        fractional_positions=p_frac,
+        properties={"atomic_spins": list(host_spins)},
+    )
+
+    # Construct a relaxed TS at a symmetry-equivalent image: apply a 90-deg screw/rotation + shift
+    # that swaps x <-> y and shifts z -> z + 0.25 (putting muon at (0.5, 0.0, 0.25), while swapping
+    # Co(+3) <-> Co(-3)!), displace the host F nearest the muon outward, AND shuffle host atom order!
+    ts_base_frac = np.asarray(base_super.fractional_positions, dtype=float)
+    ts_base_frac[-1] = [0.0, 0.5, 0.0]  # target TS in reactant frame
+    # Give a distinctive local host displacement around the TS (move F atom index 2 by +0.03 along x).
+    ts_base_frac[2, 0] += 0.03
+
+    # Apply P4_2/mnm 4_2 screw operation in 1x1x2 supercell: R = [[0,-1,0],[1,0,0],[0,0,1]], t = [0.5, 0.5, 0.25]
+    # which maps Co(+3) <-> Co(-3) (global spin flip!).
+    rot_op = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    trans_op = np.array([0.5, 0.5, 0.25])
+    ts_rot_frac = np.mod(ts_base_frac @ rot_op.T + trans_op, 1.0)
+    # Flip spins on the rotated TS (simulating a TS run with opposite AFM domain) and shuffle atoms.
+    ts_rot_spins = [-s for s in host_spins]
+    shuffle = [5, 2, 11, 0, 8, 1, 7, 12, 3, 9, 4, 10, 6]  # muon moved from index 12 to index 7!
+    relaxed_ts = Structure(
+        label="RelaxedTS",
+        lattice_vectors=base_super.lattice_vectors,
+        species=[base_super.species[i] for i in shuffle],
+        fractional_positions=[ts_rot_frac[i].tolist() for i in shuffle],
+        properties={"atomic_spins": [ts_rot_spins[i] for i in shuffle]},
+    )
+
+    # 1. With preserve_muon_spin=False: carries (R, t + m), reorders to reactant's exact atom order,
+    # flips spins to match reactant, and unwraps the muon to (0.0, 0.5, 1.0) between 0.90 and 1.10!
+    seeded = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=(0.0, 0.5, 0.0),
+        relaxed_ts_structure=relaxed_ts,
+        pristine_structure=afm,
+        preserve_muon_spin=False,
+    )
+
+    assert seeded.species == reactant.species
+    assert seeded.properties["atomic_spins"] == pytest.approx(host_spins, abs=1e-9)
+    # Muon is unwrapped near z = 1.0 (midpoint of reactant z = 0.90 and unwrapped product z = 1.10).
+    assert seeded.fractional_positions[-1] == pytest.approx([0.0, 0.5, 1.0], abs=1e-9)
+    # Every host atom is unwrapped close to reactant/product midpoint (no 1-cell jump!),
+    # and the local F displacement (~0.03 * a = 0.14 A) is preserved in the aligned intermediate!
+    r_arr = np.asarray(reactant.fractional_positions, dtype=float)
+    s_arr = np.asarray(seeded.fractional_positions, dtype=float)
+    host_disps = np.linalg.norm((s_arr[:-1] - r_arr[:-1]) @ lattice, axis=1)
+    assert float(np.max(host_disps)) == pytest.approx(0.03 * afm.lattice_vectors[0][0], abs=1e-5)
+    assert int(np.count_nonzero(host_disps > 1e-4)) == 1
+
+    # 2. With preserve_muon_spin=True: spin-flipping operation is refused!
+    with pytest.raises(EnergyBarrierError, match="spin|symmetry-equivalent"):
+        seeded_intermediate_structure(
+            reactant,
+            product,
+            ts_fractional=(0.0, 0.5, 0.0),
+            relaxed_ts_structure=relaxed_ts,
+            pristine_structure=afm,
+            preserve_muon_spin=True,
+        )
+
+
+def test_seeded_intermediate_pins_muon_before_idpp_and_preserves_seed_on_fallback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reactant, product = _overlapping_midpoint_endpoints()
+    # Explicit off-chord TS seed that avoids the blocking Cu at (0.5, 0.30, 0.25).
+    ts_seed = (0.50, 0.60, 0.25)
+    lattice = np.asarray(reactant.lattice_vectors, dtype=float)
+
+    # 1. Clearance-worsening IDPP fallback: ts_seed at (0.50, 0.60, 0.25) is 1.2 A from Cu while endpoints
+    # are only 0.82 A from Cu, so IDPP pulls Cu toward the muon and worsens clearance; the fallback must
+    # warn AND preserve the user's explicit ts_seed (never reverting to the unseeded linear midpoint!).
+    with caplog.at_level(logging.WARNING, logger="mufinder.science.energy_barriers"):
+        seeded = seeded_intermediate_structure(reactant, product, ts_fractional=ts_seed)
+    assert seeded.species == reactant.species
+    assert nearest_image_distance(seeded.fractional_positions[-1], ts_seed, lattice) < 1e-12
+    assert any("reduced the muon-host clearance" in record.message for record in caplog.records)
+    caplog.clear()
+
+    # 2. Case where IDPP genuinely improves host clearance around a tight TS seed while keeping muon fixed.
+    tight_seed = (
+        0.50,
+        0.40,
+        0.25,
+    )  # 0.4 A from Cu at (0.5, 0.30, 0.25), while endpoints are 0.82 A away
+    seeded_idpp = seeded_intermediate_structure(reactant, product, ts_fractional=tight_seed)
+    assert nearest_image_distance(seeded_idpp.fractional_positions[-1], tight_seed, lattice) < 1e-12
+    # IDPP pushed the host Cu away from the pinned muon, increasing clearance beyond 0.4 A!
+    assert _muon_host_clearance(_structure_to_atoms(seeded_idpp, require_muon=True)) > 0.55
+
+    # 3. Failure fallback: when _seeded_idpp_central_image raises, warning is logged AND ts_seed is preserved!
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("pinned IDPP diverged")
+
+    monkeypatch.setattr(eb, "_seeded_idpp_central_image", _boom)
+    with caplog.at_level(logging.WARNING, logger="mufinder.science.energy_barriers"):
+        fallback = seeded_intermediate_structure(reactant, product, ts_fractional=ts_seed)
+
+    assert any("seeded muon" in record.message for record in caplog.records)
+    assert nearest_image_distance(fallback.fractional_positions[-1], ts_seed, lattice) < 1e-12
+
+
+# --- Imaginary mode tangent angle & basis-independent ridge nudging -----------------
+
+
+def test_imaginary_mode_tangent_angle_deg_returns_acute_sign_and_phase_invariant_angle() -> None:
+    hop = np.array([0.0, 0.0, 2.0])
+    assert imaginary_mode_tangent_angle_deg([0.0, 0.0, 1.0], hop) == pytest.approx(0.0, abs=1e-12)
+    assert imaginary_mode_tangent_angle_deg([0.0, 0.0, -3.5], hop) == pytest.approx(0.0, abs=1e-12)
+    assert imaginary_mode_tangent_angle_deg([1.0, 0.0, 0.0], hop) == pytest.approx(90.0, abs=1e-12)
+    assert imaginary_mode_tangent_angle_deg([1.0, 0.0, -1.0], hop) == pytest.approx(45.0, abs=1e-12)
+    # Complex Gamma-point eigenvector with arbitrary global phase.
+    phased = np.exp(1j * 1.23) * np.array([1.0, 0.0, 1.0])
+    assert imaginary_mode_tangent_angle_deg(phased, hop) == pytest.approx(45.0, abs=1e-12)
+
+    # Truly complex modes (not real up to a global phase) are rejected at any norm scale.
+    with pytest.raises(EnergyBarrierError, match="not real up to a global phase"):
+        imaginary_mode_tangent_angle_deg([1.0, 1j, 0.0], hop)
+    with pytest.raises(EnergyBarrierError, match="not real up to a global phase"):
+        imaginary_mode_tangent_angle_deg(1e-7 * np.array([1.0, 1j, 0.0]), hop)
+
+    with pytest.raises(EnergyBarrierError):
+        imaginary_mode_tangent_angle_deg([0.0, 0.0, 0.0], hop)
+
+
+def test_nudge_along_transverse_imaginary_mode_is_invariant_under_degenerate_basis_rotations() -> (
+    None
+):
+    base = host_structure(
+        label="TS",
+        lattice=5.0,
+        species=("Si", "H:mu"),
+        positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5)),
+    )
+    hop_tangent = np.array([1.0, 1.0, 0.5])  # general oblique hop direction
+    t_hat = hop_tangent / np.linalg.norm(hop_tangent)
+    # Construct a 2D degenerate transverse subspace orthogonal to hop_tangent.
+    u_vec = np.cross(t_hat, np.array([0.0, 0.0, 1.0]))
+    u_vec /= np.linalg.norm(u_vec)
+    v_vec = np.cross(t_hat, u_vec)
+    v_vec /= np.linalg.norm(v_vec)
+    q_ref = np.vstack([u_vec, v_vec])  # shape (2, 3)
+
+    step = 0.15
+    ref_nudged = nudge_along_transverse_imaginary_mode(
+        base,
+        q_ref,
+        hop_tangent,
+        step_ang=step,
+        mode_eigenvalues=[-2.5, -2.5],
+    )
+    lattice = np.asarray(base.lattice_vectors, dtype=float)
+    ref_delta = (
+        np.asarray(ref_nudged.fractional_positions[1]) - np.asarray(base.fractional_positions[1])
+    ) @ lattice
+    assert np.linalg.norm(ref_delta) == pytest.approx(step, abs=1e-12)
+    assert abs(float(np.dot(ref_delta, t_hat))) < 1e-12
+    # Host atom is untouched.
+    assert ref_nudged.fractional_positions[0] == base.fractional_positions[0]
+
+    # Arbitrary proper and improper 2x2 orthogonal rotations U in O(2) of the degenerate doublet
+    # must produce the EXACT same nudged structure (including sign!).
+    for angle_deg in (17.0, 45.0, 90.0, 137.5, 241.0, 313.0):
+        theta = np.radians(angle_deg)
+        c, s = float(np.cos(theta)), float(np.sin(theta))
+        for reflection in (1.0, -1.0):
+            rot_2d = np.array([[c, -reflection * s], [s, reflection * c]])
+            rotated_modes = rot_2d @ q_ref
+            nudged = nudge_along_transverse_imaginary_mode(
+                base,
+                rotated_modes,
+                hop_tangent,
+                step_ang=step,
+                mode_eigenvalues=[-2.5, -2.5],
+            )
+            np.testing.assert_allclose(
+                nudged.fractional_positions[1], ref_nudged.fractional_positions[1], atol=1e-13
+            )
+
+    # Also test a 2D degenerate subspace containing BOTH the hop chord and one transverse axis
+    # (mixed longitudinal + transverse degeneracy): arbitrary O(2) rotations isolate the exact transverse axis!
+    mixed_ref = np.vstack([t_hat, u_vec])
+    d_mixed_ref = transverse_imaginary_nudge_direction(
+        mixed_ref, hop_tangent, mode_eigenvalues=[-1.8, -1.8]
+    )
+    assert abs(float(np.dot(d_mixed_ref, t_hat))) < 1e-12
+    for angle_deg in (23.0, 72.0, 158.0, 290.0):
+        theta = np.radians(angle_deg)
+        c, s = float(np.cos(theta)), float(np.sin(theta))
+        rot_2d = np.array([[c, -s], [s, c]])
+        d_rot = transverse_imaginary_nudge_direction(
+            rot_2d @ mixed_ref, hop_tangent, mode_eigenvalues=[-1.8, -1.8]
+        )
+        np.testing.assert_allclose(d_rot, d_mixed_ref, atol=1e-13)
+
+    # Opposite direction_sign=-1 steps in the exact negative direction.
+    opp = nudge_along_transverse_imaginary_mode(
+        base, q_ref, hop_tangent, step_ang=step, direction_sign=-1, mode_eigenvalues=[-2.5, -2.5]
+    )
+    opp_delta = (
+        np.asarray(opp.fractional_positions[1]) - np.asarray(base.fractional_positions[1])
+    ) @ lattice
+    np.testing.assert_allclose(opp_delta, -ref_delta, atol=1e-13)
+
+    # 3D degenerate triplet (local maximum): arbitrary O(3) rotations yield identical transverse nudge.
+    d_3d_ref = transverse_imaginary_nudge_direction(
+        np.eye(3), hop_tangent, mode_eigenvalues=[-1.0, -1.0, -1.0]
+    )
+    assert abs(float(np.dot(d_3d_ref, t_hat))) < 1e-12
+    rng = np.random.default_rng(42)
+    for _ in range(5):
+        q_rand, _ = np.linalg.qr(rng.normal(size=(3, 3)))
+        d_3d_rot = transverse_imaginary_nudge_direction(
+            q_rand, hop_tangent, mode_eigenvalues=[-1.0, -1.0, -1.0]
+        )
+        np.testing.assert_allclose(d_3d_rot, d_3d_ref, atol=1e-13)
+
+    # Purely longitudinal imaginary mode cannot be nudged transversely.
+    with pytest.raises(EnergyBarrierError, match="No transverse imaginary mode"):
+        nudge_along_transverse_imaginary_mode(base, [t_hat], hop_tangent, mode_eigenvalues=[-3.0])
+
+
+def test_idpp_and_candidate_enumeration_preserve_explicit_unwrapped_hops() -> None:
+    host = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    reactant = relaxed_muon_supercell(host, (1, 1, 1), (0.2, 0.5, 0.5))
+    product_wrapped = relaxed_muon_supercell(host, (1, 1, 1), (0.2, 0.5, 0.5))
+
+    # 1. Explicit full-cell hop 0.2 -> 1.2 must interpolate through x ~ 0.7 (not collapse to 0.2!).
+    idpp_full = idpp_intermediate_structure(
+        reactant,
+        product_wrapped,
+        start_fractional=(0.2, 0.5, 0.5),
+        end_fractional=(1.2, 0.5, 0.5),
+    )
+    assert idpp_full.fractional_positions[-1][0] == pytest.approx(0.7, abs=0.1)
+
+    cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product_wrapped,
+        start_fractional=(0.2, 0.5, 0.5),
+        end_fractional=(1.2, 0.5, 0.5),
+    )
+    idpp_cands = [cand for cand in cands if cand.source == "idpp_midpoint"]
+    if idpp_cands:
+        assert idpp_cands[0].reaction_coordinate == pytest.approx(0.5, abs=0.15)
+    assert any(cand.reaction_coordinate == pytest.approx(0.5, abs=0.15) for cand in cands)
+
+    # 2. Half-cell ties (0.25 -> 0.75 vs 0.25 -> -0.25) follow the requested chord direction.
+    r_half = relaxed_muon_supercell(host, (1, 1, 1), (0.25, 0.5, 0.5))
+    p_pos = relaxed_muon_supercell(host, (1, 1, 1), (0.75, 0.5, 0.5))
+    mid_pos = idpp_intermediate_structure(
+        r_half, p_pos, start_fractional=(0.25, 0.5, 0.5), end_fractional=(0.75, 0.5, 0.5)
+    )
+    mid_neg = idpp_intermediate_structure(
+        r_half, p_pos, start_fractional=(0.25, 0.5, 0.5), end_fractional=(-0.25, 0.5, 0.5)
+    )
+    assert mid_pos.fractional_positions[-1][0] == pytest.approx(0.5, abs=0.1)
+    assert mid_neg.fractional_positions[-1][0] == pytest.approx(0.0, abs=0.1)
+
+
+def test_enumerate_ts_candidates_aligns_permuted_host_atoms_when_endpoints_already_aligned() -> (
+    None
+):
+    host = host_structure(
+        label="Cu",
+        lattice=3.0,
+        species=("Cu",),
+        positions=((0.0, 0.0, 0.0),),
+    )
+    reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (2, 2, 2), (0.75, 0.5, 0.5))
+    # Permute host atoms and relocate the muon to index 2 while keeping muons already on anchors.
+    perm = [5, 2, 8, 0, 7, 1, 6, 3, 4]
+    shuffled_product = Structure(
+        label="shuffled-product",
+        lattice_vectors=product.lattice_vectors,
+        species=[product.species[i] for i in perm],
+        fractional_positions=[product.fractional_positions[i] for i in perm],
+    )
+
+    ref_cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+    perm_cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=shuffled_product,
+    )
+
+    assert len(perm_cands) == len(ref_cands)
+    assert perm_cands[0].fractional_position == pytest.approx(
+        ref_cands[0].fractional_position, abs=1e-9
+    )
+    assert perm_cands[0].clearance_ang == pytest.approx(ref_cands[0].clearance_ang, abs=1e-9)
+
+
+def test_uep_potential_evaluation_uses_memory_bounded_chunks() -> None:
+    class _SpyUepField(_AnalyticUepField):
+        def __init__(self, lattice: np.ndarray, func: Any) -> None:
+            super().__init__(lattice, func)
+            self.batch_sizes: list[int] = []
+
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            arr = np.asarray(points, dtype=float).reshape(-1, 3)
+            self.batch_sizes.append(len(arr))
+            return super().potential(arr)
+
+    host = host_structure(label="Cube", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    spy: Any = _SpyUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[1] - 2.5) ** 2 + (r[2] - 2.5) ** 2,
+    )
+    mirror_y = (np.diag([1.0, -1.0, 1.0]), np.zeros(3))
+    locus_2d = project_to_symmetry_locus((0.5, 0.5, 0.5), [mirror_y], host.lattice_vectors)
+    assert locus_2d is not None
+
+    snap_locus_to_uep_optimum(
+        locus_2d, host, spy, start_fractional=(0.5, 0.25, 0.5), end_fractional=(0.5, 0.75, 0.5)
+    )
+    hop_uep_profile(spy, (0.5, 0.25, 0.5), (0.5, 0.75, 0.5), n_points=51)
+
+    assert spy.batch_sizes
+    assert max(spy.batch_sizes) <= 8
+
+
+def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
+    # Non-magnetic host with spin-seeded muonium (+1.0 on reactant, -1.0 on relaxed TS):
+    # preserve_muon_spin=True must refuse opposite-spin muonium; preserve_muon_spin=False
+    # flips it globally so the returned intermediate carries +1.0.
+    host = host_structure(label="Si", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    reactant = Structure(
+        label="R",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, 1.0]},
+    )
+    product = Structure(
+        label="P",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.75, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, 1.0]},
+    )
+    opposite_ts = Structure(
+        label="TS-opposite-muon-spin",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, -1.0]},
+    )
+
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            reactant,
+            product,
+            ts_fractional=(0.5, 0.5, 0.5),
+            relaxed_ts_structure=opposite_ts,
+            pristine_structure=host,
+            preserve_muon_spin=True,
+        )
+
+    flipped = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=(0.5, 0.5, 0.5),
+        relaxed_ts_structure=opposite_ts,
+        pristine_structure=host,
+        preserve_muon_spin=False,
+    )
+    assert flipped.properties["atomic_spins"] == pytest.approx([0.0, 1.0], abs=1e-12)
+
+    # In a magnetic host where host spins already match (+2, -2) but muon spin is opposite (-1 vs +1),
+    # no global spin transformation can match both host and muon -> rejected even for preserve_muon_spin=False!
+    afm_reactant = Structure(
+        label="AFM-R",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.25, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, 1.0]},
+    )
+    afm_product = Structure(
+        label="AFM-P",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.75, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, 1.0]},
+    )
+    afm_bad_mu_ts = Structure(
+        label="AFM-TS-bad-muon",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.5, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, -1.0]},
+    )
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            afm_reactant,
+            afm_product,
+            ts_fractional=(0.5, 0.5, 0.25),
+            relaxed_ts_structure=afm_bad_mu_ts,
+            preserve_muon_spin=False,
+        )
+
+
+def test_evaluate_locus_position_anchors_boundary_crossing_hop() -> None:
+    host = host_structure(label="Cube", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    mirror_x = (np.diag([-1.0, 1.0, 1.0]), np.zeros(3))
+    # Locus anchored at x = 0.0 for a hop crossing x = 0 from 0.9 to 0.1 (unwrapped 0.9 -> 1.1).
+    locus = project_to_symmetry_locus((0.0, 0.5, 0.5), [mirror_x], host.lattice_vectors)
+    assert locus is not None
+
+    evaluation = evaluate_locus_position(
+        locus,
+        (0.0, 0.0),
+        host,
+        start_fractional=(0.9, 0.5, 0.5),
+        end_fractional=(0.1, 0.5, 0.5),
+    )
+
+    assert evaluation.reaction_coordinate == pytest.approx(0.5, abs=1e-12)
+    assert evaluation.lateral_offset_ang == pytest.approx(0.0, abs=1e-12)
+    assert evaluation.unwrapped_fractional_position == pytest.approx((1.0, 0.5, 0.5), abs=1e-12)
+
+
+def test_snap_locus_to_uep_optimum_honours_explicit_bounds_and_strict_min_clearance() -> None:
+    # Host atom at (2.5, 2.5, 2.5) (cell centre) inside a 10 A cubic box.
+    host = host_structure(
+        label="BigCube", lattice=10.0, species=("Si",), positions=((0.25, 0.25, 0.25),)
+    )
+    # 2D longitudinal mirror plane x = 2.5, basis = (e_y, e_z) anchored at (2.5, 2.5, 2.5).
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.25, 0.25, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 2.5),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        operation_count=1,
+    )
+    # Saddle located at (2.5, 6.0, 5.5) -> locus coords u = (3.5, 3.0), far outside default radius!
+    saddle_field: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[1] - 6.0) ** 2) + (r[2] - 5.5) ** 2,
+    )
+    snapped_box = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        saddle_field,
+        start_fractional=(0.25, 0.2, 0.25),
+        end_fractional=(0.25, 0.8, 0.25),
+        bounds_ang=((2.5, 4.5), (2.0, 4.0)),
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert 2.5 - 1e-6 <= snapped_box.coordinates_ang[0] <= 4.5 + 1e-6
+    assert 2.0 - 1e-6 <= snapped_box.coordinates_ang[1] <= 4.0 + 1e-6
+    assert snapped_box.cartesian_position_ang == pytest.approx((2.5, 6.0, 5.5), abs=0.15)
+    assert snapped_box.clearance_ang >= 0.5
+
+    # Strict min_clearance_ang: even when unconstrained minimum sits on the host atom (2.5, 2.5, 2.5),
+    # minimum mode stays outside min_clearance_ang = 1.0 A.
+    min_on_atom_field: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[1] - 2.5) ** 2 + (r[2] - 2.5) ** 2,
+    )
+    snapped_min = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        min_on_atom_field,
+        bounds_ang=((-2.0, 2.0), (-2.0, 2.0)),
+        mode="minimum",
+        min_clearance_ang=1.0,
+    )
+    assert snapped_min.clearance_ang >= 1.0 - 1e-9
+
+    # Impossible min_clearance_ang raises cleanly in saddle, minimum, 1D, and 0D modes (never
+    # reinstates rejected low-clearance points or an untested anchor outside bounds).
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            saddle_field,
+            start_fractional=(0.25, 0.2, 0.25),
+            end_fractional=(0.25, 0.8, 0.25),
+            bounds_ang=((2.5, 4.5), (2.0, 4.0)),
+            mode="saddle",
+            min_clearance_ang=20.0,
+        )
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            min_on_atom_field,
+            bounds_ang=((-0.2, 0.2), (-0.2, 0.2)),
+            mode="minimum",
+            min_clearance_ang=1.0,
+        )
+    locus_1d = SymmetryLocus(
+        dimension=1,
+        fractional_position=(0.25, 0.25, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 2.5),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_1d,
+            host,
+            min_on_atom_field,
+            bounds_ang=((-0.2, 0.2),),
+            mode="minimum",
+            min_clearance_ang=1.0,
+        )
+
+
+def test_enumerate_ts_candidates_sorts_occupied_idpp_fallback_below_unoccupied_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Host atom sits right at the high-symmetry (0D, 3-constraint) midpoint (0.5, 0.5, 0.5)
+    # of the hop (0.25, 0.5, 0.5) -> (0.75, 0.5, 0.5). Force IDPP to fall back to that occupied
+    # midpoint and verify every unoccupied candidate ranks strictly ahead of it.
+    host = host_structure(
+        label="ObstacleCube",
+        lattice=4.0,
+        species=("Cu",),
+        positions=((0.5, 0.5, 0.5),),
+    )
+    reactant = relaxed_muon_supercell(host, (1, 1, 1), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.75, 0.5, 0.5))
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("force occupied linear midpoint fallback")
+
+    monkeypatch.setattr(eb, "_idpp_central_image", _boom)
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        occupancy_tolerance_ang=0.05,
+    )
+
+    assert len(candidates) >= 2
+    assert candidates[0].clearance_ang > 0.05
+    occupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang <= 0.05]
+    unoccupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang > 0.05]
+    assert unoccupied_indices
+    if occupied_indices:
+        assert max(unoccupied_indices) < min(occupied_indices)
+
+
+def test_idpp_intermediate_preserves_unwrapped_endpoint_coordinates_without_overrides() -> None:
+    host = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    reactant = Structure(
+        label="R-unwrapped",
+        lattice_vectors=host.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.5, 0.5]],
+    )
+    product = Structure(
+        label="P-unwrapped",
+        lattice_vectors=host.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [2.25, 0.5, 0.5]],
+    )
+
+    implicit_mid = idpp_intermediate_structure(reactant, product)
+    explicit_mid = idpp_intermediate_structure(
+        reactant,
+        product,
+        start_fractional=(0.25, 0.5, 0.5),
+        end_fractional=(2.25, 0.5, 0.5),
+    )
+
+    assert implicit_mid.fractional_positions[-1][0] == pytest.approx(1.25, abs=0.1)
+    assert implicit_mid.fractional_positions[-1] == pytest.approx(
+        explicit_mid.fractional_positions[-1], abs=1e-9
+    )
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+    assert candidates
+    assert candidates[0].path_length_ang == pytest.approx(8.0, abs=0.2)
+    assert candidates[0].end_fractional == pytest.approx((2.25, 0.5, 0.5), abs=1e-9)
+
+
+def test_oblique_cell_zero_face_coordinates_still_take_minimum_image_hop() -> None:
+    lattice = [[3.8, 0.2, 0.0], [1.0, 4.0, 0.2], [0.3, 1.0, 4.0]]
+    host = host_structure(
+        label="Oblique",
+        lattice=lattice,
+        species=("Si",),
+        positions=((0.5, 0.5, 0.5),),
+    )
+    reactant = Structure(
+        label="Oblique-R",
+        lattice_vectors=lattice,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.5, 0.5, 0.5], [0.0, 0.1, 0.3]],
+    )
+    product = Structure(
+        label="Oblique-P",
+        lattice_vectors=lattice,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.5, 0.5, 0.5], [0.0, 0.9, 0.3]],
+    )
+
+    # Short periodic hop is dy = -0.2 across y = 0 (length ~0.83 A), NOT dy = +0.8 (~3.3 A).
+    short_len = float(np.linalg.norm(np.array([0.0, -0.2, 0.0]) @ np.asarray(lattice)))
+    mid = idpp_intermediate_structure(reactant, product)
+    mid_muon = np.asarray(mid.fractional_positions[-1], dtype=float)
+    assert nearest_image_distance(mid_muon, np.array([0.0, 0.0, 0.3]), np.asarray(lattice)) < 0.3
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+    assert candidates
+    assert candidates[0].path_length_ang == pytest.approx(short_len, abs=0.05)
+    assert candidates[0].end_fractional == pytest.approx((0.0, -0.1, 0.3), abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "spin_style",
+    ["initial_magnetic_moments", "magnetic_structure_x"],
+    ids=["initial_magnetic_moments", "magnetic_structure_x"],
+)
+def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_structure(
+    spin_style: str,
+) -> None:
+    base = cof2_host()
+    if spin_style == "initial_magnetic_moments":
+        host_props: dict[str, Any] = {"initial_magnetic_moments": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0]}
+        r_props: dict[str, Any] = {"initial_magnetic_moments": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]}
+        ts_bad_props: dict[str, Any] = {
+            "initial_magnetic_moments": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, -1.0]
+        }
+    else:
+        host_props = {
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [-3.0, 0.0, 0.0]},
+                ]
+            }
+        }
+        r_props = {
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [-3.0, 0.0, 0.0]},
+                    {"atom_index": 6, "vector": [1.0, 0.0, 0.0]},
+                ]
+            }
+        }
+        ts_bad_props = {
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [-3.0, 0.0, 0.0]},
+                    {"atom_index": 6, "vector": [-1.0, 0.0, 0.0]},
+                ]
+            }
+        }
+
+    mag_host = Structure(
+        label=f"CoF2-{spin_style}",
+        lattice_vectors=base.lattice_vectors,
+        species=list(base.species),
+        fractional_positions=[list(row) for row in base.fractional_positions],
+        properties=host_props,
+    )
+
+    # On a 2x2x1 stripe-AFM host storing spins only via the tested metadata style,
+    # C4 breaks stripe order so path_symmetry_uses_magnetic_order must return True.
+    stripe_base = host_structure(
+        label="StripeFe",
+        lattice=[[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 3.0]],
+        species=("Fe", "Fe", "Fe", "Fe"),
+        positions=((0.0, 0.0, 0.0), (0.5, 0.0, 0.0), (0.0, 0.5, 0.0), (0.5, 0.5, 0.0)),
+    )
+    stripe_props: dict[str, Any] = (
+        {"initial_magnetic_moments": [3.0, -3.0, 3.0, -3.0]}
+        if spin_style == "initial_magnetic_moments"
+        else {
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [-3.0, 0.0, 0.0]},
+                    {"atom_index": 2, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 3, "vector": [-3.0, 0.0, 0.0]},
+                ]
+            }
+        }
+    )
+    stripe_host = Structure(
+        label=f"StripeFe-{spin_style}",
+        lattice_vectors=stripe_base.lattice_vectors,
+        species=list(stripe_base.species),
+        fractional_positions=[list(row) for row in stripe_base.fractional_positions],
+        properties=stripe_props,
+    )
+    stripe_reactant = Structure(
+        label="StripeFe-R",
+        lattice_vectors=stripe_base.lattice_vectors,
+        species=[*stripe_base.species, "H:mu"],
+        fractional_positions=[*stripe_base.fractional_positions, [0.25, 0.25, 0.5]],
+    )
+    assert (
+        path_symmetry_uses_magnetic_order(
+            pristine_structure=stripe_host, reactant_structure=stripe_reactant
+        )
+        is True
+    )
+
+    reactant = Structure(
+        label="CoF2-R",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=[*base.fractional_positions, [0.5, 0.0, 0.0]],
+        properties=r_props,
+    )
+    # Under preserve_muon_spin=True on CoF2, sublattice-swapping operations are excluded (8 vs 16).
+    cof2_super = eb._pristine_supercell(mag_host, _structure_to_atoms(reactant, require_muon=True))
+    ops_free = eb._path_symmetry_operations(cof2_super, symprec=1e-3, preserve_muon_spin=False)
+    ops_fixed = eb._path_symmetry_operations(cof2_super, symprec=1e-3, preserve_muon_spin=True)
+    assert ops_free is not None and ops_fixed is not None
+    assert len(ops_free[0]) == 16
+    assert len(ops_fixed[0]) == 8
+    product = Structure(
+        label="CoF2-P",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=[*base.fractional_positions, [0.5, 0.0, 0.5]],
+        properties=r_props,
+    )
+    bad_ts = Structure(
+        label="CoF2-TS-bad-muon",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=[*base.fractional_positions, [0.5, 0.0, 0.25]],
+        properties=ts_bad_props,
+    )
+
+    # prepare_transition_state_structures honours spin metadata from all collinear sources:
+    # keeping sublattice (0.5, 0, 0) -> (0, 0.5, 0) via mirror x<->y succeeds and carries
+    # atomic_spins, whereas mapping (0.5, 0, 0) -> (0.5, 0, 0.5) requires a sublattice-swapping
+    # t_z = 1/2 operation and is rejected for preserve_muon_spin=True (allowed when False).
+    prepared = prepare_transition_state_structures(
+        pristine_structure=mag_host,
+        reactant_structure=reactant,
+        product_structure=reactant,
+        reactant_anchor_fractional=(0.5, 0.0, 0.0),
+        product_anchor_fractional=(0.0, 0.5, 0.0),
+        preserve_muon_spin=True,
+    )
+    assert prepared.reactant.properties["atomic_spins"] == pytest.approx(
+        [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    )
+    assert prepared.product.properties["atomic_spins"] == pytest.approx(
+        [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    )
+    with pytest.raises(EnergyBarrierError, match="spin-flipping operation"):
+        prepare_transition_state_structures(
+            pristine_structure=mag_host,
+            reactant_structure=reactant,
+            product_structure=reactant,
+            reactant_anchor_fractional=(0.5, 0.0, 0.0),
+            product_anchor_fractional=(0.5, 0.0, 0.5),
+            preserve_muon_spin=True,
+        )
+    allowed_flip = prepare_transition_state_structures(
+        pristine_structure=mag_host,
+        reactant_structure=reactant,
+        product_structure=reactant,
+        reactant_anchor_fractional=(0.5, 0.0, 0.0),
+        product_anchor_fractional=(0.5, 0.0, 0.5),
+        preserve_muon_spin=False,
+    )
+    assert allowed_flip.product.properties["atomic_spins"] == pytest.approx(
+        [-3.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
+    )
+
+    # seeded_intermediate_structure catches opposite muon spin even when stored outside atomic_spins.
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            reactant,
+            product,
+            ts_fractional=(0.5, 0.0, 0.25),
+            relaxed_ts_structure=bad_ts,
+            pristine_structure=mag_host,
+            preserve_muon_spin=True,
+        )
+
+
+@pytest.mark.parametrize("preserve_muon_spin", [True, False])
+def test_seeded_intermediate_rejects_nonzero_ts_host_spins_against_explicit_zero_reactant(
+    preserve_muon_spin: bool,
+) -> None:
+    host = host_structure(
+        label="Fe2",
+        lattice=5.0,
+        species=("Fe", "Fe"),
+        positions=((0.0, 0.0, 0.0), (0.0, 0.0, 0.5)),
+    )
+    reactant = Structure(
+        label="ZeroHost-R",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.25, 0.5, 0.25]],
+        properties={"atomic_spins": [0.0, 0.0, 1.0]},
+    )
+    product = Structure(
+        label="ZeroHost-P",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.75, 0.5, 0.25]],
+        properties={"atomic_spins": [0.0, 0.0, 1.0]},
+    )
+    magnetic_ts = Structure(
+        label="MagHost-TS",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.5, 0.5, 0.25]],
+        properties={"atomic_spins": [3.0, -3.0, 1.0]},
+    )
+
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            reactant,
+            product,
+            ts_fractional=(0.5, 0.5, 0.25),
+            relaxed_ts_structure=magnetic_ts,
+            preserve_muon_spin=preserve_muon_spin,
+        )
+
+
+def test_snap_locus_to_max_clearance_rejects_loci_outside_corridor_and_invalid_bounds() -> None:
+    host = host_structure(
+        label="Box10", lattice=10.0, species=("Si",), positions=((0.0, 0.0, 0.0),)
+    )
+    start = (0.25, 0.5, 0.5)
+    end = (0.75, 0.5, 0.5)
+
+    locus_0d = SymmetryLocus(
+        dimension=0,
+        fractional_position=(0.5, 0.0, 0.0),
+        cartesian_position_ang=(5.0, 0.0, 0.0),
+        distance_ang=0.0,
+        basis_cartesian=np.zeros((0, 3), dtype=float),
+        constraint_normals_cartesian=np.eye(3, dtype=float),
+        operation_count=1,
+    )
+    locus_1d = SymmetryLocus(
+        dimension=1,
+        fractional_position=(0.5, 0.0, 0.0),
+        cartesian_position_ang=(5.0, 0.0, 0.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.5, 0.5, 0.0),
+        cartesian_position_ang=(5.0, 5.0, 0.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+
+    for locus in (locus_0d, locus_1d, locus_2d):
+        with pytest.raises(EnergyBarrierError, match="within the requested search region"):
+            snap_locus_to_max_clearance(
+                locus,
+                host,
+                start_fractional=start,
+                end_fractional=end,
+                corridor_radius_ang=1.5,
+            )
+
+    with pytest.raises(EnergyBarrierError, match="bound pair"):
+        snap_locus_to_max_clearance(locus_1d, host, bounds_ang=((1.0, -1.0),))
+    with pytest.raises(EnergyBarrierError, match="bound pair"):
+        snap_locus_to_max_clearance(locus_1d, host, bounds_ang=((-1.0, 1.0), (-1.0, 1.0)))
+
+
+def test_hop_profiles_preserve_explicit_unwrapped_via_fractional() -> None:
+    host = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    start = (0.2, 0.5, 0.5)
+    end = (2.2, 0.5, 0.5)
+    via = (2.0, 0.7, 0.5)
+    expected_total_len = float(np.hypot(7.2, 0.8) + np.hypot(0.8, 0.8))
+
+    clr_profile = hop_clearance_profile(host, start, end, via_fractional=via, n_points=201)
+    assert clr_profile.distances_ang[-1] == pytest.approx(expected_total_len, abs=1e-12)
+    peak_idx = int(np.argmax([pos[1] for pos in clr_profile.fractional_positions]))
+    assert clr_profile.fractional_positions[peak_idx] == pytest.approx(via, abs=0.02)
+    assert clr_profile.cartesian_positions_ang[peak_idx] == pytest.approx((8.0, 2.8, 2.0), abs=0.08)
+
+    field: Any = _AnalyticUepField(np.diag([4.0, 4.0, 4.0]), lambda r: float(r[0] ** 2))
+    uep_profile = hop_uep_profile(field, start, end, via_fractional=via, n_points=201)
+    assert uep_profile.distances_ang[-1] == pytest.approx(expected_total_len, abs=1e-12)
+    uep_peak_idx = int(np.argmax([pos[1] for pos in uep_profile.fractional_positions]))
+    assert uep_profile.fractional_positions[uep_peak_idx] == pytest.approx(via, abs=0.02)
+    assert uep_profile.cartesian_positions_ang[uep_peak_idx] == pytest.approx(
+        (8.0, 2.8, 2.0), abs=0.08
+    )
+
+
+def test_snap_locus_to_uep_optimum_rejects_invalid_saddle_configurations() -> None:
+    host = host_structure(
+        label="BigCube", lattice=10.0, species=("Si",), positions=((0.0, 0.0, 0.0),)
+    )
+    field: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[1] - 5.0) ** 2) + (r[2] - 5.0) ** 2,
+    )
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        operation_count=1,
+    )
+    locus_1d = SymmetryLocus(
+        dimension=1,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+
+    # 1. Missing hop endpoints on 2D locus -> raises instead of returning a UEP maximum.
+    with pytest.raises(EnergyBarrierError, match="start_fractional and end_fractional"):
+        snap_locus_to_uep_optimum(locus_2d, host, field, mode="saddle")
+
+    # 2. Hop perpendicular to the 2D locus (along x, while locus spans y-z) -> raises!
+    with pytest.raises(EnergyBarrierError, match="non-orthogonal"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            field,
+            start_fractional=(0.25, 0.5, 0.5),
+            end_fractional=(0.75, 0.5, 0.5),
+            mode="saddle",
+        )
+
+    # 3. 1D locus cannot host a 2D saddle -> raises!
+    with pytest.raises(EnergyBarrierError, match="2D or 3D locus"):
+        snap_locus_to_uep_optimum(
+            locus_1d,
+            host,
+            field,
+            start_fractional=(0.5, 0.25, 0.5),
+            end_fractional=(0.5, 0.75, 0.5),
+            mode="saddle",
+        )
+
+    # 4. Unknown mode -> raises!
+    with pytest.raises(EnergyBarrierError, match="Unsupported UEP snapping mode"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            field,
+            mode="invalid",  # type: ignore[arg-type]
+        )
+
+
+def test_seeded_intermediate_removes_rigid_host_drift_from_relaxed_ts_without_shifting_undrifted_ts() -> (
+    None
+):
+    host = host_structure(label="Cu", lattice=3.6, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (2, 2, 2), (0.75, 0.5, 0.5))
+    # Supercell fractional target corresponding to unit-cell (0.5, 0.5, 0.5) in a 2x2x2 cell.
+    ts_frac_target = (0.25, 0.25, 0.25)
+    super_lattice = np.asarray(reactant.lattice_vectors, dtype=float)
+
+    # 1. Symmetrically displaced TS (zero net centroid bias) rigidly drifted by 0.06 A
+    # (sub-tolerance) and 0.25 A (> 0.10 A match tolerance): both with and without
+    # pristine_structure must recover exact undrifted host + muon coordinates.
+    undrifted_sym_ts = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.5, 0.5, 0.5),
+        {(0.0, 0.0, 0.0): (0.10, 0.0, 0.0), (1.0, 0.0, 0.0): (-0.10, 0.0, 0.0)},
+    )
+    ref_seeded = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=ts_frac_target,
+        relaxed_ts_structure=undrifted_sym_ts,
+        pristine_structure=host,
+    )
+    for drift_ang in (0.06, 0.25):
+        drift_super = np.array([drift_ang, 0.3 * drift_ang, -0.2 * drift_ang]) @ np.linalg.inv(
+            super_lattice
+        )
+        drifted_ts = Structure(
+            label=f"drifted-ts-{drift_ang}",
+            lattice_vectors=undrifted_sym_ts.lattice_vectors,
+            species=list(undrifted_sym_ts.species),
+            fractional_positions=[
+                list(np.mod(np.asarray(row, dtype=float) + drift_super, 1.0))
+                for row in undrifted_sym_ts.fractional_positions
+            ],
+            parent_structure_id=host.id,
+        )
+        for pristine_arg in (host, None):
+            seeded = seeded_intermediate_structure(
+                reactant,
+                product,
+                ts_fractional=ts_frac_target,
+                relaxed_ts_structure=drifted_ts,
+                pristine_structure=pristine_arg,
+            )
+            np.testing.assert_allclose(
+                seeded.fractional_positions, ref_seeded.fractional_positions, atol=1e-11
+            )
+        # Also works when ts_fractional is omitted (uses drift-removed muon coordinate).
+        seeded_no_target = seeded_intermediate_structure(
+            reactant,
+            product,
+            relaxed_ts_structure=drifted_ts,
+            pristine_structure=None,
+        )
+        np.testing.assert_allclose(
+            seeded_no_target.fractional_positions, ref_seeded.fractional_positions, atol=1e-11
+        )
+
+    # 1b. Symmetry-equivalent (90-deg rotated) TS that is also rigidly drifted by 0.25 A:
+    # host drift is removed in the TS's own frame before applying (R, t) onto ts_fractional.
+    r_oct = relaxed_muon_supercell(host, (2, 2, 2), (0.5, 0.25, 0.0))
+    p_oct = relaxed_muon_supercell(host, (2, 2, 2), (0.5, -0.25, 0.0))
+    ts_y_equiv = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.0, 0.5, 0.0),
+        {(0.0, 0.0, 0.0): (0.0, -0.08, 0.0), (0.0, 1.0, 0.0): (0.0, 0.08, 0.0)},
+    )
+    drift_rot = np.array([0.25, -0.10, 0.05]) @ np.linalg.inv(super_lattice)
+    ts_y_drifted = Structure(
+        label="drifted-rotated-ts",
+        lattice_vectors=ts_y_equiv.lattice_vectors,
+        species=list(ts_y_equiv.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row, dtype=float) + drift_rot, 1.0))
+            for row in ts_y_equiv.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+    ref_rot = seeded_intermediate_structure(
+        r_oct,
+        p_oct,
+        ts_fractional=(0.25, 0.0, 0.0),
+        relaxed_ts_structure=ts_y_equiv,
+        pristine_structure=host,
+    )
+    drifted_rot = seeded_intermediate_structure(
+        r_oct,
+        p_oct,
+        ts_fractional=(0.25, 0.0, 0.0),
+        relaxed_ts_structure=ts_y_drifted,
+        pristine_structure=host,
+    )
+    np.testing.assert_allclose(
+        drifted_rot.fractional_positions, ref_rot.fractional_positions, atol=1e-11
+    )
+
+    # 2. Undrifted TS with a single locally displaced ligand keeps exact 0.0000 A shift on all
+    # unperturbed bulk host atoms (median bulk-drift gate leaves undrifted structures untouched).
+    asym_ts = relaxed_muon_supercell(
+        host,
+        (2, 2, 2),
+        (0.5, 0.5, 0.5),
+        {(0.0, 0.0, 0.0): (0.12, 0.0, 0.0)},
+    )
+    seeded_asym = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=ts_frac_target,
+        relaxed_ts_structure=asym_ts,
+        pristine_structure=host,
+    )
+    r_host = np.asarray(reactant.fractional_positions[:-1], dtype=float)
+    s_host = np.asarray(seeded_asym.fractional_positions[:-1], dtype=float)
+    host_disp_ang = np.linalg.norm((s_host - r_host) @ super_lattice, axis=1)
+    assert int(np.count_nonzero(host_disp_ang > 1e-12)) == 1
+    assert np.max(host_disp_ang) == pytest.approx(0.12, abs=1e-12)
+
+
+def test_cell_face_one_coordinates_unwrap_to_shortest_hop_and_muon_paths_stay_in_unit_interval() -> (
+    None
+):
+    lattice = [[3.8, 0.2, 0.0], [1.0, 4.0, 0.2], [0.3, 1.0, 4.0]]
+    lat_arr = np.asarray(lattice, dtype=float)
+    host = host_structure(
+        label="ObliqueFace",
+        lattice=lattice,
+        species=("Si",),
+        positions=((0.5, 0.5, 0.5),),
+    )
+    short_len = float(np.linalg.norm(np.array([0.0, 0.1, 0.0]) @ lat_arr))
+
+    for start_pos, end_pos in (
+        ([1.0, 0.1, 0.3], [0.0, 0.2, 0.3]),
+        ([1.0 + 1e-16, 0.1, 0.3], [-1e-16, 0.2, 0.3]),
+    ):
+        reactant = Structure(
+            label="Face1-R",
+            lattice_vectors=lattice,
+            species=["Si", "H:mu"],
+            fractional_positions=[[0.5, 0.5, 0.5], start_pos],
+        )
+        product = Structure(
+            label="Face0-P",
+            lattice_vectors=lattice,
+            species=["Si", "H:mu"],
+            fractional_positions=[[0.5, 0.5, 0.5], end_pos],
+        )
+        mid = idpp_intermediate_structure(reactant, product)
+        assert nearest_image_distance(mid.fractional_positions[-1], [0.0, 0.15, 0.3], lat_arr) < 0.2
+        candidates = enumerate_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+        )
+        assert candidates
+        assert candidates[0].path_length_ang == pytest.approx(short_len, abs=0.05)
+
+    # Explicit short hop 0.8 -> 1.0 and half-cell tie 0.5 -> 1.0 still preserve x = 1.0.
+    cubic = np.diag([4.0, 4.0, 4.0])
+    s_short, e_short = eb._unwrapped_hop_endpoints((0.8, 0.5, 0.5), (1.0, 0.5, 0.5), cubic)
+    assert e_short[0] == pytest.approx(1.0, abs=1e-12)
+    assert s_short[0] == pytest.approx(0.8, abs=1e-12)
+    s_half, e_half = eb._unwrapped_hop_endpoints((0.5, 0.5, 0.5), (1.0, 0.5, 0.5), cubic)
+    assert e_half[0] == pytest.approx(1.0, abs=1e-12)
+    assert s_half[0] == pytest.approx(0.5, abs=1e-12)
+
+    # enumerate_distinct_muon_paths wraps tiny negative roundoff to 0.0 (never 1.0).
+    cu = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    r_tiny = Structure(
+        label="TinyNeg-R",
+        lattice_vectors=cu.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [-1e-17, 0.5, 0.5]],
+    )
+    p_tiny = Structure(
+        label="TinyNeg-P",
+        lattice_vectors=cu.lattice_vectors,
+        species=["Cu", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    paths = enumerate_distinct_muon_paths(
+        pristine_structure=cu, reactant_structure=r_tiny, product_structure=p_tiny
+    )
+    assert paths
+    for path in paths:
+        assert all(0.0 <= coord < 1.0 for coord in path.start_fractional)
+        assert all(0.0 <= coord < 1.0 for coord in path.end_fractional)
+
+
+def test_snap_locus_to_uep_optimum_saddle_refines_2d_and_3d_saddles_below_coarse_grid_error() -> (
+    None
+):
+    host = host_structure(
+        label="BigCube", lattice=10.0, species=("Si",), positions=((0.0, 0.0, 0.0),)
+    )
+
+    # 2D off-grid quadratic saddle at (5.0, 5.137, 4.623) over a +-2.0 A search window
+    # (coarse transverse step 0.286 A -> zoomed refinement error < 0.04 A).
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        operation_count=1,
+    )
+    field_2d: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[1] - 5.137) ** 2) + (r[2] - 4.623) ** 2,
+    )
+    snapped_2d = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        field_2d,
+        start_fractional=(0.5, 0.25, 0.5),
+        end_fractional=(0.5, 0.75, 0.5),
+        bounds_ang=((-2.0, 2.0), (-2.0, 2.0)),
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert (
+        np.linalg.norm(
+            np.asarray(snapped_2d.cartesian_position_ang) - np.array([5.0, 5.137, 4.623])
+        )
+        < 0.04
+    )
+
+    # 3D off-grid quadratic saddle at (5.11, 4.63, 5.29) over +-2.0 A corridor
+    # (coarse transverse step 0.667 A -> zoomed refinement error < 0.08 A).
+    locus_3d = SymmetryLocus(
+        dimension=3,
+        fractional_position=(0.5, 0.5, 0.5),
+        cartesian_position_ang=(5.0, 5.0, 5.0),
+        distance_ang=0.0,
+        basis_cartesian=np.eye(3, dtype=float),
+        constraint_normals_cartesian=np.zeros((0, 3), dtype=float),
+        operation_count=0,
+    )
+    field_3d: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[0] - 5.11) ** 2) + (r[1] - 4.63) ** 2 + (r[2] - 5.29) ** 2,
+    )
+    snapped_3d = snap_locus_to_uep_optimum(
+        locus_3d,
+        host,
+        field_3d,
+        start_fractional=(0.25, 0.5, 0.5),
+        end_fractional=(0.75, 0.5, 0.5),
+        corridor_radius_ang=2.0,
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert (
+        np.linalg.norm(np.asarray(snapped_3d.cartesian_position_ang) - np.array([5.11, 4.63, 5.29]))
+        < 0.08
+    )
+
+
+def test_corridor_wyckoff_discovery_finds_primitive_cm_mirror_for_midcell_seeds() -> None:
+    # Primitive monoclinic Cm (#8) lattice where the sole mirror has proportional 2:1 rows
+    # in (R - I): R = [[1, 1, 0], [0, -1, 0], [0, 0, 1]]. Legacy single-branch rounding drops
+    # seeds with 0.25 < f2 < 0.75, whereas project_to_symmetry_locus discovers the 2a mirror.
+    a_c, b_c, c_c, beta = 6.0, 6.0, 5.0, np.deg2rad(105.0)
+    prim_lattice = [
+        [a_c, 0.0, 0.0],
+        [0.5 * a_c, 0.5 * b_c, 0.0],
+        [c_c * float(np.cos(beta)), 0.0, c_c * float(np.sin(beta))],
+    ]
+    cm_host = host_structure(
+        label="PrimitiveCm",
+        lattice=prim_lattice,
+        species=("Si", "O"),
+        positions=((0.0, 0.0, 0.0), (0.35, 0.0, 0.40)),
+    )
+    ops = symmetry_operations(spglib_cell(cm_host), symprec=1e-3)
+    assert ops is not None and len(ops[0]) == 2
+    mirror_rot, mirror_trans = next(
+        (r, t) for r, t in zip(*ops, strict=True) if not np.allclose(r, np.eye(3), atol=1e-6)
+    )
+    np.testing.assert_allclose(
+        mirror_rot, [[1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]], atol=1e-9
+    )
+
+    # Hop whose midpoint sits at f = (0.30, 0.40, 0.50): 0.25 < f2 < 0.75 (where legacy
+    # single-branch rounding fails and returns []), yet within 1.5 A of the 2a mirror f2 = 0.
+    lat_arr = np.asarray(prim_lattice, dtype=float)
+    f_start = np.array([0.28, 0.38, 0.30])
+    f_end = np.array([0.32, 0.42, 0.70])
+    pts = eb._corridor_special_wyckoff_points(
+        cm_host,
+        np.eye(3, dtype=float),
+        lat_arr,
+        f_start,
+        f_end,
+        f_start @ lat_arr,
+        f_end @ lat_arr,
+        corridor_radius_ang=2.0,
+        occupancy_tolerance_ang=0.05,
+        symprec=1e-3,
+    )
+    assert pts, "Expected primitive Cm mirror 2a points inside the corridor"
+    for pt in pts:
+        img = mirror_rot @ np.asarray(pt, dtype=float) + mirror_trans
+        assert nearest_image_distance(img, pt, lat_arr) < 1e-6

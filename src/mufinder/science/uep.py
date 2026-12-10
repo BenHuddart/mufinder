@@ -8,7 +8,7 @@ in ``mufinder.science.uep_clustering``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -90,13 +90,31 @@ class UepSourceData:
 
 @dataclass(frozen=True, slots=True)
 class StationaryPointClassification:
-    """Local Hessian-based classification of a probed point."""
+    """Local Hessian-based classification of a probed or relaxed stationary point."""
 
     label: str
-    eigenvalues: tuple[float, float, float]
+    eigenvalues: tuple[float, ...]
     positive_count: int
     negative_count: int
     near_zero_count: int
+
+    @property
+    def saddle_order(self) -> int:
+        """Return the number of unstable (negative) curvature directions."""
+
+        return self.negative_count
+
+    @property
+    def is_first_order_saddle(self) -> bool:
+        """Return whether the stationary point is a true first-order transition state."""
+
+        return self.negative_count == 1 and self.near_zero_count == 0 and self.positive_count >= 1
+
+    @property
+    def is_higher_order_saddle(self) -> bool:
+        """Return whether the stationary point has two or more unstable directions."""
+
+        return self.negative_count >= 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,12 +232,24 @@ def triple_from_payload(values: object) -> tuple[float, float, float] | None:
     return (first, second, third)
 
 
+def _finite_float_tuple(values: object) -> tuple[float, ...] | None:
+    if not isinstance(values, (list, tuple)) or not values:
+        return None
+    parsed: list[float] = []
+    for item in values:
+        number = finite_float(item)
+        if number is None:
+            return None
+        parsed.append(number)
+    return tuple(parsed)
+
+
 def classification_from_dict(payload: object) -> StationaryPointClassification | None:
     """Rebuild a saved stationary-point classification; ``None`` when it is malformed."""
 
     if not isinstance(payload, Mapping):
         return None
-    eigenvalues = triple_from_payload(payload.get("eigenvalues"))
+    eigenvalues = _finite_float_tuple(payload.get("eigenvalues"))
     if eigenvalues is None:
         return None
     try:
@@ -1195,19 +1225,23 @@ def _reshape_pyvista_faces(faces: np.ndarray) -> np.ndarray:
     return np.asarray(triangles, dtype=int)
 
 
-def classify_stationary_point(
-    hessian_ev_per_ang2: np.ndarray
-    | tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+def classify_hessian_eigenvalues(
+    eigenvalues: Sequence[float] | np.ndarray,
     *,
     tolerance: float = 1e-6,
 ) -> StationaryPointClassification:
-    """Classify a stationary point from its Hessian eigenvalues."""
+    """Classify a stationary point from sorted Hessian eigenvalues (or signed frequencies)."""
 
-    matrix = np.asarray(hessian_ev_per_ang2, dtype=float)
-    eigenvalues = np.linalg.eigvalsh(matrix)
-    positive = int(np.count_nonzero(eigenvalues > tolerance))
-    negative = int(np.count_nonzero(eigenvalues < -tolerance))
-    near_zero = int(len(eigenvalues) - positive - negative)
+    values = np.asarray(eigenvalues, dtype=float).reshape(-1)
+    if values.size == 0 or not np.all(np.isfinite(values)):
+        raise UepError("Stationary-point classification requires finite eigenvalues.")
+    tol = float(tolerance)
+    if tol < 0.0:
+        raise UepError("Classification tolerance must be non-negative.")
+    ordered = np.sort(values)
+    positive = int(np.count_nonzero(ordered > tol))
+    negative = int(np.count_nonzero(ordered < -tol))
+    near_zero = int(len(ordered) - positive - negative)
     if near_zero:
         label = "flat"
     elif negative == 0:
@@ -1218,11 +1252,41 @@ def classify_stationary_point(
         label = "saddle"
     return StationaryPointClassification(
         label=label,
-        eigenvalues=tuple(float(value) for value in eigenvalues),
+        eigenvalues=tuple(float(value) for value in ordered),
         positive_count=positive,
         negative_count=negative,
         near_zero_count=near_zero,
     )
+
+
+def classify_stationary_point(
+    hessian_ev_per_ang2: np.ndarray
+    | Sequence[Sequence[float]]
+    | tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]],
+    *,
+    tolerance: float = 1e-6,
+) -> StationaryPointClassification:
+    """Classify a stationary point from its symmetric Hessian matrix."""
+
+    matrix = np.asarray(hessian_ev_per_ang2, dtype=float)
+    if matrix.ndim != 2 or matrix.shape[0] != matrix.shape[1] or matrix.shape[0] == 0:
+        raise UepError("Hessian classification requires a non-empty square matrix.")
+    eigenvalues = np.linalg.eigvalsh(matrix)
+    return classify_hessian_eigenvalues(eigenvalues, tolerance=tolerance)
+
+
+def classify_stationary_point_from_frequencies(
+    frequencies_cm: Sequence[float] | np.ndarray,
+    *,
+    tolerance_cm: float = 1e-3,
+) -> StationaryPointClassification:
+    """Classify a stationary point from signed vibrational frequencies in cm^-1.
+
+    Follows CASTEP's convention where negative frequencies denote imaginary
+    (unstable) modes and positive frequencies denote real (stable) modes.
+    """
+
+    return classify_hessian_eigenvalues(frequencies_cm, tolerance=float(tolerance_cm))
 
 
 def zero_point_energy_ev(

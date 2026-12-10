@@ -6,13 +6,13 @@ job's ``.castep``, ``.den_fmt`` and ``.cell`` written from ``tests/fixtures/uep`
 
 from __future__ import annotations
 
-from functools import partial
+from functools import lru_cache, partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun
-from mufinder.science.uep import UepField, load_uep_source, potential_grid
+from mufinder.science.uep import UepField, UepSourceData, load_uep_source, potential_grid
 from mufinder.services.project_service import ProjectService
 from tests.support.structures import QUARTER_DIAGONAL, host_structure
 
@@ -25,8 +25,30 @@ uep_host_structure = partial(
 )
 
 
+def uep_fixture_path(name: str) -> Path:
+    return Path(__file__).parent.parent / "fixtures" / "uep" / name
+
+
 def uep_fixture_text(name: str) -> str:
-    return (Path(__file__).parent.parent / "fixtures" / "uep" / name).read_text(encoding="utf-8")
+    return uep_fixture_path(name).read_text(encoding="utf-8")
+
+
+@lru_cache(maxsize=1)
+def si2_uep_source() -> UepSourceData:
+    """Return a cached read-only :class:`UepSourceData` built from the Si2 test fixtures."""
+
+    return load_uep_source(
+        den_fmt_path=uep_fixture_path("Si2.den_fmt"),
+        castep_path=uep_fixture_path("Si2.castep"),
+        cell_path=uep_fixture_path("Si2.cell"),
+    )
+
+
+@lru_cache(maxsize=1)
+def si2_uep_field() -> UepField:
+    """Return a cached read-only :class:`UepField` built from the Si2 test fixtures."""
+
+    return UepField(si2_uep_source())
 
 
 def completed_uep_job_with_grid(window: MainWindow, tmp_path: Path):

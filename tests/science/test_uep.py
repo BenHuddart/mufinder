@@ -51,6 +51,7 @@ from mufinder.science.uep import (
     write_potential_grid_xsf,
     zero_point_energy_ev,
 )
+from tests.support.uep_sources import si2_uep_field, si2_uep_source
 
 _CUBE_LATTICE = ((4.0, 0.0, 0.0), (0.0, 4.0, 0.0), (0.0, 0.0, 4.0))
 
@@ -63,15 +64,11 @@ def _fixture_path(name: str) -> Path:
 
 
 def _si2_source() -> UepSourceData:
-    return load_uep_source(
-        den_fmt_path=_fixture_path("Si2.den_fmt"),
-        castep_path=_fixture_path("Si2.castep"),
-        cell_path=_fixture_path("Si2.cell"),
-    )
+    return si2_uep_source()
 
 
 def _si2_field() -> UepField:
-    return UepField(_si2_source())
+    return si2_uep_field()
 
 
 def _simple_cubic_host() -> UepStructure:
@@ -1456,6 +1453,24 @@ def test_a_saved_optimisation_result_round_trips_and_a_malformed_one_is_refused(
     assert optimization_result_from_dict("not a mapping") is None
     assert classification_from_dict("not a mapping") is None
     assert classification_from_dict({"eigenvalues": [1.0, 2.0, 3.0], "positive_count": "x"}) is None
+    assert classification_from_dict({"eigenvalues": []}) is None
+    assert classification_from_dict({"eigenvalues": [True, 1.0, 2.0]}) is None
+
+    # Multi-mode (> 3 eigenvalues) Hessian classifications round-trip cleanly while spatial
+    # coordinates still require exactly three values.
+    multi_mode = StationaryPointClassification(
+        label="saddle",
+        eigenvalues=(-2.5, 0.8, 1.2, 1.9, 3.4, 5.1),
+        positive_count=5,
+        negative_count=1,
+        near_zero_count=0,
+    )
+    restored_multi = classification_from_dict(asdict(multi_mode))
+    assert restored_multi == multi_mode
+    assert restored_multi is not None
+    assert restored_multi.saddle_order == 1
+    assert restored_multi.is_first_order_saddle is True
+    assert restored_multi.is_higher_order_saddle is False
 
 
 @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf"), "nan", "inf"])
