@@ -41,7 +41,7 @@ opens the page a link names.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -87,7 +87,7 @@ from mufinder.app.theme import (
 )
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
-from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE, canonical_charge_state
+from mufinder.domain.charge_states import canonical_charge_state
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
@@ -97,7 +97,6 @@ from mufinder.domain.models import (
     MuonSite,
     SiteKind,
     StoppingSite,
-    magnetic_field_row_owner,
 )
 from mufinder.domain.text import format_whole_mev, plural
 from mufinder.persistence.codec import float_or_none, uuid_or_none
@@ -110,7 +109,6 @@ from mufinder.science.spglib_compat import (
 )
 from mufinder.science.wyckoff_analysis import project_to_symmetry_locus, wyckoff_label_for_position
 from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
-from mufinder.services.muon_sites_summary import muon_sites_summary_snapshots
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition,
@@ -119,20 +117,12 @@ from mufinder.services.project_document import (
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.quantum_results import evaluate_hessian_saddle_verdict
 from mufinder.services.source_candidates import (
-    ENERGY_BARRIERS_FORM_STATE_KEY,
     PhononZpeSource,
     UnrelaxedTransitionStateSource,
-    charge_state_for_job,
-    eligible_quantum_source_candidates,
-    energy_barrier_generated_sources,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
     phonon_result_source_state,
     phonon_source_candidate_by_key,
-    relaxed_site_job_keys,
-    relaxed_site_row_keys,
-    site_charge_state_relaxation_jobs,
-    site_key_charge_state,
 )
 from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
@@ -141,9 +131,11 @@ from mufinder.services.stopping_sites import (
     SiteBrowserRow,
     SiteCatalogueFilter,
     SiteCatalogueKind,
+    SiteKindChangePreview,
     SiteSelectionRequest,
     chosen_source_keys,
     preselected_sites,
+    preview_stopping_site_kind_change,
     rename_stopping_site,
     set_site_notes,
     set_stopping_site_kind,
@@ -160,10 +152,6 @@ from mufinder.services.stopping_sites import (
     store_site_catalogue_filter,
 )
 from mufinder.services.zpe_ranking import phonon_job_for_row
-from mufinder.workflow.energy_barriers import (
-    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
-    TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
-)
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 
 if TYPE_CHECKING:
@@ -380,7 +368,7 @@ def _transition_state_provenance_facts(
             if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0:
                 relax_tol = float(raw_tol)
 
-    phonon_force: float | None = None
+    current_phonon_force: float | None = None
     hessian_text = "Not run"
     zpe_text = "—"
     if record.source_key:
@@ -410,8 +398,7 @@ def _transition_state_provenance_facts(
             phonon_result = newest_phonons[matched_job.id]
             phonon_data = phonon_result.data if isinstance(phonon_result.data, Mapping) else {}
             raw_pf = float_or_none(phonon_data.get("unconstrained_muon_force_eV_per_A"))
-            if raw_pf is not None and math.isfinite(raw_pf):
-                phonon_force = float(raw_pf)
+            phonon_force = float(raw_pf) if raw_pf is not None and math.isfinite(raw_pf) else None
             candidate = phonon_source_candidate_by_key(
                 document, record.source_key, include_unrelaxed_transition_states=True
             )
@@ -424,13 +411,21 @@ def _transition_state_provenance_facts(
                 if candidate is not None
                 else PhononZpeSource.CURRENT
             )
+            # Only combine current relaxation force/tolerance with a phonon result from
+            # the same geometry; never leak an earlier geometry's force into current facts
+            # or feed current relaxation forces into an earlier geometry's Hessian verdict.
+            geometry_matches = source_state is PhononZpeSource.CURRENT
+            if geometry_matches and phonon_force is not None:
+                current_phonon_force = phonon_force
             verdict = evaluate_hessian_saddle_verdict(
                 phonon_data,
                 is_unrelaxed=(
                     isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
                 ),
-                unconstrained_muon_force_eV_per_A=relax_force if phonon_force is None else None,
-                force_tolerance_eV_per_A=relax_tol,
+                unconstrained_muon_force_eV_per_A=(
+                    relax_force if geometry_matches and phonon_force is None else None
+                ),
+                force_tolerance_eV_per_A=relax_tol if geometry_matches else None,
             )
             zpe_val = float_or_none(phonon_data.get("muon_zpe_total_eV"))
             zpe_formatted = format_whole_mev(zpe_val, missing="—")
@@ -444,7 +439,7 @@ def _transition_state_provenance_facts(
                 hessian_text = verdict.label
                 zpe_text = zpe_formatted
 
-    effective_force = relax_force if relax_force is not None else phonon_force
+    effective_force = relax_force if relax_force is not None else current_phonon_force
     if effective_force is not None:
         force_text = f"{effective_force:.3f} eV/Å"
     elif muon_constraint == "symmetry":
@@ -468,233 +463,163 @@ def _transition_state_provenance_facts(
     )
 
 
+def _catalogue_live_state(document: ProjectDocument) -> object:
+    """Comparable snapshot covering site records plus phonon/relaxation results shown in FactCard."""
+
+    def _result_sig(result_id: UUID | None) -> tuple[object, ...]:
+        if result_id is None:
+            return ()
+        result = document.results.get(result_id)
+        if result is None or not isinstance(result.data, Mapping):
+            return (str(result_id),)
+        data = result.data
+        raw_modes = data.get("muon_zpe_modes")
+        mode_sig = (
+            tuple(
+                (
+                    float_or_none(mode.get("frequency_cm")),
+                    float_or_none(mode.get("muon_weight")),
+                )
+                for mode in raw_modes
+                if isinstance(mode, Mapping)
+            )
+            if isinstance(raw_modes, list)
+            else ()
+        )
+        return (
+            str(result_id),
+            data.get("phonon_scope"),
+            float_or_none(data.get("muon_zpe_total_eV")),
+            float_or_none(data.get("unconstrained_muon_force_eV_per_A")),
+            float_or_none(data.get("geom_force_tol_eV_per_A")),
+            data.get("source_geometry_fingerprint"),
+            data.get("source_relaxation_run_id"),
+            bool(data.get("source_unrelaxed_transition_state")),
+            bool(data.get("unrelaxed_estimate")),
+            mode_sig,
+        )
+
+    quantum_defs = sorted(
+        (
+            str(definition.id),
+            tuple(
+                sorted(
+                    (str(key), str(val))
+                    for key, val in (
+                        definition.parameters.get("job_ids_by_label").items()
+                        if isinstance(definition.parameters.get("job_ids_by_label"), Mapping)
+                        else ()
+                    )
+                )
+            ),
+        )
+        for definition in document.calculations.values()
+        if definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+        and definition.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+    )
+    tracked_job_ids: set[UUID] = {
+        record.representative_job_id
+        for record in document.stopping_sites.values()
+        if record.representative_job_id is not None
+    }
+    for job in document.jobs.values():
+        if job.calc_type == QUANTUM_PHONON_CALC_TYPE:
+            tracked_job_ids.add(job.id)
+    job_sigs = []
+    for job_id in sorted(tracked_job_ids, key=str):
+        job = document.jobs.get(job_id)
+        if job is None:
+            continue
+        run = latest_run_for_job(document, job_id)
+        job_sigs.append(
+            (
+                str(job_id),
+                job.status.value,
+                str(run.id) if run is not None else "",
+                _result_sig(run.result_id if run is not None else None),
+            )
+        )
+    return (stopping_sites_state(document), tuple(quantum_defs), tuple(job_sigs))
+
+
 def _reclassification_state(
     document: ProjectDocument, row: SiteBrowserRow | None
-) -> tuple[SiteKind | None, str, bool, str]:
-    """Return ``(target_kind, button_label, enabled, tooltip)`` for ``row``."""
+) -> tuple[SiteKind | None, str, bool, str, SiteKindChangePreview | None]:
+    """Return ``(target_kind, button_label, enabled, tooltip, preview)`` for ``row``."""
 
     if row is None:
-        return None, MARK_AS_TRANSITION_STATE_TEXT, False, ""
+        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
     record = document.stopping_sites.get(row.site_id)
     if record is None:
-        return None, MARK_AS_TRANSITION_STATE_TEXT, False, ""
-    if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
-        return (
-            None,
-            MARK_AS_TRANSITION_STATE_TEXT,
-            False,
-            "UEP electrostatic-potential minima cannot be reclassified.",
-        )
+        return None, MARK_AS_TRANSITION_STATE_TEXT, False, "", None
     is_ts = record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
     label = MARK_AS_STOPPING_SITE_TEXT if is_ts else MARK_AS_TRANSITION_STATE_TEXT
     target_kind: SiteKind = SITE_KIND_STOPPING_SITE if is_ts else SITE_KIND_TRANSITION_STATE
     if record.stale_reason:
-        return None, label, False, "Stale site records cannot be reclassified."
-    muon_site = _record_muon_site(document, record)
-    if muon_site is None:
-        return None, label, False, "This site has no underlying muon site record to reclassify."
-    if is_ts:
-        rep_job = (
-            document.jobs.get(record.representative_job_id)
-            if record.representative_job_id is not None
-            else None
-        )
-        charge_state = (
-            canonical_charge_state(record.charge_state)
-            or charge_state_for_job(rep_job)
-            or site_key_charge_state(document, muon_site)
-            or POSITIVE_MUON_CHARGE_STATE
-        )
-        has_relaxed = any(
-            cand.site.id == muon_site.id and charge_state_for_job(cand.job) == charge_state
-            for cand in eligible_quantum_source_candidates(document)
-        )
-        if not has_relaxed:
-            return (
-                None,
-                label,
-                False,
-                "Relax this transition state before marking it as a stopping site.",
-            )
-        return (
-            target_kind,
-            label,
-            True,
-            "Reclassify this transition state as an equilibrium stopping site.",
-        )
-    return (
-        target_kind,
-        label,
-        True,
-        "Reclassify this stopping site as a transition state.",
+        return None, label, False, "Stale site records cannot be reclassified.", None
+    preview = preview_stopping_site_kind_change(document, record.id, target_kind)
+    if not preview.can_change:
+        if is_ts and record.grouping.get("ts_stage") != "relaxed":
+            reason = "Relax this transition state before marking it as a stopping site."
+        else:
+            reason = preview.reason or "This site cannot be reclassified."
+        return None, label, False, reason, preview
+    tooltip = (
+        "Reclassify this transition state as an equilibrium stopping site."
+        if is_ts
+        else "Reclassify this stopping site as a transition state."
     )
+    return target_kind, label, True, tooltip, preview
 
 
-def _reclassification_impact_detail(
-    document: ProjectDocument, record: StoppingSite, target_kind: SiteKind
-) -> str:
-    """Describe workspaces, summary pins, and unsubmitted rows affected by reclassification."""
+def _reclassification_impact_detail(preview: SiteKindChangePreview) -> str:
+    """Format the confirmation detail directly from :class:`SiteKindChangePreview`."""
 
     parts = ["Its custom name and notes are kept."]
-    muon_site = _record_muon_site(document, record)
-    rep_job = (
-        document.jobs.get(record.representative_job_id)
-        if record.representative_job_id is not None
-        else None
-    )
-    charge_state = (
-        canonical_charge_state(record.charge_state)
-        or charge_state_for_job(rep_job)
-        or (site_key_charge_state(document, muon_site) if muon_site is not None else None)
-        or POSITIVE_MUON_CHARGE_STATE
-    )
-
-    submitted_barrier_keys: set[str] = set()
-    for definition in document.calculations.values():
-        if definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS:
-            continue
-        mapping = definition.parameters.get("job_ids_by_label")
-        if isinstance(mapping, Mapping):
-            for key, raw_job_id in mapping.items():
-                job_id = uuid_or_none(raw_job_id)
-                if job_id is not None and job_id in document.jobs:
-                    submitted_barrier_keys.add(str(key).strip())
-
-    if target_kind == SITE_KIND_TRANSITION_STATE:
-        detach_job_ids: set[UUID] = set()
-        if record.representative_job_id is not None:
-            detach_job_ids.add(record.representative_job_id)
-        if muon_site is not None:
-            charge_row_job = (
-                site_charge_state_relaxation_jobs(document).get(muon_site.id, {}).get(charge_state)
+    if preview.target_kind == SITE_KIND_TRANSITION_STATE:
+        ws_count = len(preview.detached_workspace_ids)
+        grouped_names = preview.cleared_grouped_workspace_names
+        if grouped_names:
+            quoted = ", ".join(f"'{name}'" for name in grouped_names)
+            group_clause = (
+                f"clears the entire grouping (including sibling sites) in {quoted}"
+                if len(grouped_names) == 1
+                else f"clears the entire groupings (including sibling sites) in {quoted}"
             )
-            if charge_row_job is not None:
-                detach_job_ids.add(charge_row_job.id)
-        affected_workspaces = [
-            workspace
-            for workspace in document.analysis_workspaces.values()
-            if workspace.id == record.workspace_id or bool(detach_job_ids & set(workspace.job_ids))
-        ]
-        affected_ids = {workspace.id for workspace in affected_workspaces}
-        cleared_pins = [
-            pin_charge
-            for pin_charge, payload in muon_sites_summary_snapshots(document).items()
-            if isinstance(payload, Mapping)
-            and uuid_or_none(payload.get("workspace_id")) in affected_ids
-        ]
-        if affected_workspaces and cleared_pins:
-            parts.append(
-                f"This detaches the site from {plural(len(affected_workspaces), 'analysis workspace')} "
-                "and clears the pinned Muon Sites summary for it."
-            )
-        elif affected_workspaces:
-            parts.append(
-                f"This detaches the site from {plural(len(affected_workspaces), 'analysis workspace')} "
-                "and clears any grouping there."
-            )
-
-        unsubmitted_rows = 0
-        for definition in document.calculations.values():
-            if definition.workflow_stage != WorkflowStage.HYPERFINE_COUPLING:
-                continue
-            with_job = relaxed_site_job_keys(document, definition)
-            if (
-                record.source_key in relaxed_site_row_keys(document, definition)
-                and record.source_key not in with_job
-            ):
-                unsubmitted_rows += 1
-        for mf_row in document.magnetic_field_rows.values():
-            if mf_row.stopping_site_id != record.id:
-                continue
-            owner = magnetic_field_row_owner(mf_row.id)
-            has_result = any(
-                isinstance(res.data, Mapping) and res.data.get("owner") == owner
-                for res in document.results.values()
-            )
-            if not has_result:
-                unsubmitted_rows += 1
-        barrier_sources: list[Mapping[str, object]] = list(
-            energy_barrier_generated_sources(document)
-        )
-        for definition in document.calculations.values():
-            if (
-                definition.workflow_stage == WorkflowStage.ENERGY_BARRIERS
-                and definition.calc_type
-                in (NUDGED_ELASTIC_BAND_SET_CALC_TYPE, TRANSITION_STATE_SEARCH_SET_CALC_TYPE)
-            ):
-                config = definition.parameters.get("configuration")
-                raw_sources = config.get("sources") if isinstance(config, Mapping) else None
-                if isinstance(raw_sources, list):
-                    barrier_sources.extend(
-                        entry for entry in raw_sources if isinstance(entry, Mapping)
-                    )
-        for source in barrier_sources:
-            path_key = str(source.get("key", "")).strip()
-            if path_key in submitted_barrier_keys:
-                continue
-            uses_endpoint = (
-                uuid_or_none(source.get("reactant_job_id")) in detach_job_ids
-                or uuid_or_none(source.get("product_job_id")) in detach_job_ids
-                or (
-                    muon_site is not None
-                    and (
-                        uuid_or_none(source.get("reactant_site_id")) == muon_site.id
-                        or uuid_or_none(source.get("product_site_id")) == muon_site.id
-                    )
+            if preview.cleared_pin_charges:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}, "
+                    f"{group_clause}, and clears the pinned Muon Sites summary for it."
                 )
-            )
-            if uses_endpoint:
-                unsubmitted_rows += 1
-        if unsubmitted_rows:
+            else:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
+                    f"and {group_clause}."
+                )
+        elif ws_count:
+            if preview.cleared_pin_charges:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')} "
+                    "and clears the pinned Muon Sites summary for it."
+                )
+            else:
+                parts.append(
+                    f"This detaches the site from {plural(ws_count, 'analysis workspace')}."
+                )
+        affected_count = len(preview.affected_unsubmitted_rows)
+        if affected_count:
             parts.append(
-                f"{plural(unsubmitted_rows, 'unsubmitted downstream row')} using this site as an "
+                f"{plural(affected_count, 'unsubmitted downstream row')} using this site as an "
                 "equilibrium stopping site will be marked stale; completed results are kept."
             )
         else:
             parts.append("Completed downstream results are kept.")
         return " ".join(parts)
 
-    # Reclassifying transition_state -> stopping_site.
-    unsubmitted_saddles = 0
-    seen_paths: set[str] = set()
-    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
-    row_settings_list: list[Mapping[str, object]] = []
-    if isinstance(form_state, Mapping) and isinstance(form_state.get("row_settings"), Mapping):
-        row_settings_list.append(form_state["row_settings"])
-    for definition in document.calculations.values():
-        if definition.workflow_stage == WorkflowStage.ENERGY_BARRIERS and definition.calc_type in (
-            NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
-            TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
-        ):
-            config = definition.parameters.get("configuration")
-            if isinstance(config, Mapping) and isinstance(config.get("row_settings"), Mapping):
-                row_settings_list.append(config["row_settings"])
-    for row_settings in row_settings_list:
-        for raw_path_key, entry in row_settings.items():
-            if not isinstance(entry, Mapping):
-                continue
-            path_key = str(raw_path_key).strip()
-            if path_key in submitted_barrier_keys or path_key in seen_paths:
-                continue
-            if uuid_or_none(entry.get("saddle_site_id")) == record.id or (
-                record.source_key
-                and str(entry.get("saddle_source_key") or "").strip() == record.source_key
-            ):
-                seen_paths.add(path_key)
-                unsubmitted_saddles += 1
-    for source in energy_barrier_generated_sources(document):
-        path_key = str(source.get("key", "")).strip()
-        if path_key in submitted_barrier_keys or path_key in seen_paths:
-            continue
-        if uuid_or_none(source.get("saddle_site_id")) == record.id or (
-            record.source_key
-            and str(source.get("saddle_source_key") or "").strip() == record.source_key
-        ):
-            seen_paths.add(path_key)
-            unsubmitted_saddles += 1
-    if unsubmitted_saddles:
+    affected_saddles = len(preview.affected_unsubmitted_rows)
+    if affected_saddles:
         parts.append(
-            f"{plural(unsubmitted_saddles, 'unsubmitted Energy Barriers saddle link')} to this "
+            f"{plural(affected_saddles, 'unsubmitted Energy Barriers saddle link')} to this "
             "site will be marked stale; completed NEB results are kept."
         )
     else:
@@ -756,6 +681,7 @@ class MuonSitesDialog(StructureViewerDialog):
         self._filling = False
         self._notes_site_id: UUID | None = None
         self.changed = False
+        self.reclassified = False
         self.requested_route: tuple[str, str, str] | None = None
 
         layout = QVBoxLayout(self)
@@ -818,9 +744,9 @@ class MuonSitesDialog(StructureViewerDialog):
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
 
-        # A relaxation that completes, resets or is removed while the catalogue is open
-        # changes the sites; the catalogue follows, keeping the filters and selection.
-        self._sites_state = stopping_sites_state(document)
+        # A relaxation or phonon job that completes, resets or is removed while the
+        # catalogue is open changes the sites or their facts; follow while keeping filters.
+        self._sites_state = _catalogue_live_state(document)
         self._refresh_timer = QTimer(self)
         self._refresh_timer.setInterval(REFRESH_INTERVAL_MS)
         self._refresh_timer.timeout.connect(self.refresh_if_changed)
@@ -1175,12 +1101,12 @@ class MuonSitesDialog(StructureViewerDialog):
         super().hideEvent(event)
 
     def refresh_if_changed(self) -> bool:
-        """Reload the rows when a site record changed since they were read; ``True`` if so.
+        """Reload the rows when a site record or shown phonon/force result changed; ``True`` if so.
 
         Nothing reloads while a name is being edited in the table.
         """
 
-        state = stopping_sites_state(self._document)
+        state = _catalogue_live_state(self._document)
         if state == self._sites_state:
             return False
         if self.table.state() == QAbstractItemView.State.EditingState:
@@ -1454,7 +1380,7 @@ class MuonSitesDialog(StructureViewerDialog):
     # --- the selected site ----------------------------------------------------------
 
     def _sync_reclassify_button(self, row: SiteBrowserRow | None) -> None:
-        _target, label, enabled, tooltip = _reclassification_state(self._document, row)
+        _target, label, enabled, tooltip, _preview = _reclassification_state(self._document, row)
         self.reclassify_button.setText(label)
         self.reclassify_button.setAccessibleName(label)
         self.reclassify_button.setEnabled(enabled and self._select is None)
@@ -1614,7 +1540,7 @@ class MuonSitesDialog(StructureViewerDialog):
             self.changed = True
         self._relaxed_with_cache.pop(site_id, None)
         self._ts_provenance_cache.pop(site_id, None)
-        self._sites_state = stopping_sites_state(self._document)
+        self._sites_state = _catalogue_live_state(self._document)
         self._reload_rows()
         self._apply_filters(select=site_id)
 
@@ -1624,16 +1550,15 @@ class MuonSitesDialog(StructureViewerDialog):
         row = self.selected_row()
         if row is None or self._select is not None:
             return
-        target_kind, label, enabled, _tooltip = _reclassification_state(self._document, row)
-        if not enabled or target_kind is None:
-            return
-        record = self._document.stopping_sites.get(row.site_id)
-        if record is None:
+        target_kind, label, enabled, _tooltip, preview = _reclassification_state(
+            self._document, row
+        )
+        if not enabled or target_kind is None or preview is None:
             return
         noun = (
             "a transition state" if target_kind == SITE_KIND_TRANSITION_STATE else "a stopping site"
         )
-        detail = _reclassification_impact_detail(self._document, record, target_kind)
+        detail = _reclassification_impact_detail(preview)
         if not workflow_table_utils.confirm_destructive(
             self,
             label,
@@ -1656,11 +1581,25 @@ class MuonSitesDialog(StructureViewerDialog):
         outcome = set_stopping_site_kind(self._document, site_id, target_kind)
         if outcome.changed:
             self.changed = True
+            self.reclassified = True
         self._relaxed_with_cache.clear()
         self._ts_provenance_cache.clear()
-        self._sites_state = stopping_sites_state(self._document)
+        self._sites_state = _catalogue_live_state(self._document)
         self._reload_rows()
         self._filter = self._filter.fitted_to(self._rows)
+        # Keep the reclassified site visible and selected for this visit if the active
+        # Kind, Pinned only, or Analysis filter now hides it.
+        if not any(row.site_id == site_id for row in self._filtered(self._filter)):
+            relaxed = self._filter
+            if relaxed.kind != "all":
+                relaxed = replace(relaxed, kind="all")
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = replace(relaxed, pinned_only=False)
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = replace(relaxed, analysis="")
+            if not any(row.site_id == site_id for row in self._filtered(relaxed)):
+                relaxed = relaxed.cleared()
+            self._filter = relaxed
         self._show_filter(self._filter)
         self._apply_filters(select=site_id)
         return outcome.changed
@@ -1739,6 +1678,7 @@ class SiteCatalogueController(QObject):
         pages: PageRegistry,
         *,
         on_changed: Callable[[], None] | None = None,
+        on_reclassified: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(window)
         self._window = window
@@ -1746,6 +1686,7 @@ class SiteCatalogueController(QObject):
         self._show_page = show_page
         self._pages = pages
         self._on_changed = on_changed
+        self._on_reclassified = on_reclassified
         self.open_action = QAction("&Site catalogue…", window)
         self.open_action.setShortcut(OPEN_SHORTCUT)
         self.open_action.setToolTip("Browse every muon site of the project.")
@@ -1774,14 +1715,20 @@ class SiteCatalogueController(QObject):
         )
         try:
             dialog.exec()
-            changed, requested = dialog.changed, dialog.requested_route
+            changed, reclassified, requested = (
+                dialog.changed,
+                dialog.reclassified,
+                dialog.requested_route,
+            )
         finally:
             dialog.deleteLater()
         if changed:
             self._context.persist_ui_state(
                 failure_message="The Site catalogue's changes were not saved"
             )
-            if self._on_changed is not None:
+            if reclassified and self._on_reclassified is not None:
+                self._on_reclassified()
+            elif self._on_changed is not None:
                 self._on_changed()
         if requested is not None:
             self.open_route(*requested)

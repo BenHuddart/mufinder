@@ -58,9 +58,7 @@ from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.comparison_job_dialog import run_comparison_job_dialog
 from mufinder.app.comparison_table_widget import ComparisonTablesPage
 from mufinder.app.blocking_call import run_blocking_call, wait_for_event
-from mufinder.app.cluster_ui_utils import (
-    show_detailed_warning,
-)
+from mufinder.app.cluster_ui_utils import show_detailed_warning
 from mufinder.app.castep_setup_dialog import CastepSetupDialog
 from mufinder.app.keyword_catalog_guard import KeywordCatalogGuard
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
@@ -70,13 +68,9 @@ from mufinder.app.convergence_display import (
     format_kpoint_grid,
 )
 from mufinder.app.convergence_overview_widget import ConvergenceOverviewWidget
-from mufinder.app.convergence_types import (
-    SweepPointRunState,
-)
+from mufinder.app.convergence_types import SweepPointRunState
 from mufinder.app.convergence_widget import CutoffConvergenceWidget
-from mufinder.app.energy_barriers_widget import (
-    EnergyBarriersWidget,
-)
+from mufinder.app.energy_barriers_widget import EnergyBarriersWidget
 from mufinder.app.kpoint_convergence_widget import KPointConvergenceWidget
 from mufinder.domain.text import (
     KeptFolder,
@@ -84,10 +78,7 @@ from mufinder.domain.text import (
     kept_folders_message,
     plural,
 )
-from mufinder.app.relaxation_adapter import (
-    MUONIUM_CHARGE_STATE,
-    POSITIVE_MUON_CHARGE_STATE,
-)
+from mufinder.app.relaxation_adapter import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.app.adapter_common import (
     IDENTITY_SUPERCELL,
     AdapterExpansion,
@@ -95,9 +86,7 @@ from mufinder.app.adapter_common import (
     coerce_supercell_matrix,
     kpoint_adjustment_status,
 )
-from mufinder.app.relaxation_analysis_widget import (
-    RelaxationAnalysisWidget,
-)
+from mufinder.app.relaxation_analysis_widget import RelaxationAnalysisWidget
 from mufinder.app.relaxation_widget import PristineRelaxationWidget
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
 from mufinder.app.muon_sites_dialog import SiteCatalogueController
@@ -127,9 +116,7 @@ from mufinder.app.page_registry import PageRegistry
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE, ProjectNavigator
 from mufinder.app.hyperfine_coupling_widget import HyperfineCouplingWidget
 from mufinder.app.recent_projects import RecentProjects, RecentProjectsMenu
-from mufinder.app.quantum_corrections_widget import (
-    QuantumCorrectionsWidget,
-)
+from mufinder.app.quantum_corrections_widget import QuantumCorrectionsWidget
 from mufinder.app.screen_utils import clamp_to_screen, clamped_size
 from mufinder.app.supercell_dialog import SupercellEditorDialog
 from mufinder.app.workflow_row_widget import RowTableWidget
@@ -832,6 +819,9 @@ class MainWindow(QMainWindow):
             self.show_page,
             self._page_registry,
             on_changed=lambda: self._refresh_pinned_site_consumers(include_summary=True),
+            on_reclassified=lambda: self._refresh_pinned_site_consumers(
+                include_summary=True, include_analysis=True
+            ),
         )
         self._project_navigator.site_catalogue_requested.connect(self._site_catalogue.open)
         self._home_page.site_catalogue_requested.connect(self._site_catalogue.open)
@@ -2180,12 +2170,12 @@ class MainWindow(QMainWindow):
             set_import_enabled=_set_import_enabled,
             clear_status=lambda: self.statusBar().clearMessage(),
             active_muon_relaxation_definition=self._muon_relaxation_controller.active_definition,
-            refresh_muon_relaxation_rows=lambda: self._refresh_muon_relaxation_rows(),
-            refresh_jobs_table=lambda: self._refresh_jobs_table(),
+            refresh_muon_relaxation_rows=self._refresh_muon_relaxation_rows,
+            refresh_jobs_table=self._refresh_jobs_table,
             refresh_muon_sites_summary=lambda: self._refresh_pinned_site_consumers(
                 include_summary=True
             ),
-            show_kept_folders=lambda kept: self._show_kept_folders(kept),
+            show_kept_folders=self._show_kept_folders,
         )
 
     def _build_analysis_workspaces_deps(self) -> AnalysisWorkspacesDeps:
@@ -2335,7 +2325,17 @@ class MainWindow(QMainWindow):
                 state, snapshot=snapshot, host_structure=host, empty_state=empty_states.get(state)
             )
 
-    def _refresh_pinned_site_consumers(self, *, include_summary: bool = False) -> None:
+    def _refresh_pinned_site_consumers(
+        self, *, include_summary: bool = False, include_analysis: bool = False
+    ) -> None:
+        if include_analysis:
+            # Rebuild any loaded Relaxation Analysis tabs immediately so stale in-memory
+            # workspace copies cannot overwrite detached relaxations or cleared groupings.
+            self._refresh_relaxation_analysis_context(
+                force=bool(self._relaxation_analysis_view._workspaces)
+            )
+            self._refresh_navigator()
+            self._refresh_journal_view()
         self._hyperfine_coupling_controller.refresh_view()
         self._magnetic_fields_controller.refresh_view()
         self._polarisation_controller.refresh_view()

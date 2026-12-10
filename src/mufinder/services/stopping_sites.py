@@ -3970,6 +3970,21 @@ class SiteKindChangeOutcome:
     marked_stale_rows: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class SiteKindChangePreview:
+    """Dry-run impact preview of reclassifying a site between stopping-site and transition-state pools."""
+
+    site_id: UUID
+    previous_kind: SiteKind
+    target_kind: SiteKind
+    can_change: bool
+    reason: str = ""
+    detached_workspace_ids: tuple[UUID, ...] = ()
+    cleared_grouped_workspace_names: tuple[str, ...] = ()
+    cleared_pin_charges: tuple[str, ...] = ()
+    affected_unsubmitted_rows: tuple[str, ...] = ()
+
+
 @dataclass(slots=True)
 class _SiteMutationSnapshot:
     """Full snapshot of every mutable document slice touched by site mutations or reconciliation."""
@@ -4113,34 +4128,38 @@ def _resolve_record_muon_site(document: ProjectDocument, record: StoppingSite) -
     return None
 
 
-def set_stopping_site_kind(
+@dataclass(frozen=True, slots=True)
+class _KindChangeResolution:
+    record: StoppingSite
+    previous_kind: SiteKind
+    muon_site: MuonSite
+    charge_state: str
+    relaxed_candidate: QuantumSourceCandidate | None
+    detach_job_ids: frozenset[UUID]
+    source_key: str
+    submitted_barrier_keys: frozenset[str]
+
+
+def _resolve_kind_change(
     document: ProjectDocument,
     stopping_site_id: UUID,
     target_kind: SiteKind,
-) -> SiteKindChangeOutcome:
-    """Transactionally reclassify a site between ``"stopping_site"`` and ``"transition_state"``.
-
-    Preserves the :class:`StoppingSite` UUID, custom name, and notes across
-    pools. When moving to ``"transition_state"``, detaches the site's
-    relaxation from grouped workspaces and summary pins while preserving
-    sibling cluster annotations, and marks incompatible unsubmitted downstream
-    rows stale without disturbing completed historical results. Guarantees
-    idempotent reconciliation across repeated :func:`reconcile_stopping_sites`
-    passes and save/load cycles.
-    """
+) -> tuple[_KindChangeResolution | None, str]:
+    """Validate and resolve inputs shared by preview and execution of site reclassification."""
 
     if target_kind not in (SITE_KIND_STOPPING_SITE, SITE_KIND_TRANSITION_STATE):
-        raise ValueError(
+        return (
+            None,
             f"Unsupported target site kind {target_kind!r}; expected "
-            f"{SITE_KIND_STOPPING_SITE!r} or {SITE_KIND_TRANSITION_STATE!r}."
+            f"{SITE_KIND_STOPPING_SITE!r} or {SITE_KIND_TRANSITION_STATE!r}.",
         )
     record = document.stopping_sites.get(stopping_site_id)
     if record is None:
-        raise ValueError(f"Stopping site {stopping_site_id} was not found.")
+        return None, f"Stopping site {stopping_site_id} was not found."
     if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
-        raise ValueError("UEP electrostatic-potential minima cannot be reclassified.")
+        return None, "UEP electrostatic-potential minima cannot be reclassified."
     if record.stale_reason in _ORPHAN_REASONS:
-        raise ValueError("Stale orphaned site records cannot be reclassified.")
+        return None, "Stale orphaned site records cannot be reclassified."
 
     previous_kind: SiteKind = (
         SITE_KIND_TRANSITION_STATE
@@ -4148,16 +4167,23 @@ def set_stopping_site_kind(
         else SITE_KIND_STOPPING_SITE
     )
     if previous_kind == target_kind:
-        return SiteKindChangeOutcome(
-            site_id=record.id,
-            previous_kind=previous_kind,
-            target_kind=target_kind,
-            changed=False,
+        return (
+            _KindChangeResolution(
+                record=record,
+                previous_kind=previous_kind,
+                muon_site=MuonSite(),
+                charge_state=record.charge_state or POSITIVE_MUON_CHARGE_STATE,
+                relaxed_candidate=None,
+                detach_job_ids=frozenset(),
+                source_key=record.source_key,
+                submitted_barrier_keys=frozenset(),
+            ),
+            "",
         )
 
     muon_site = _resolve_record_muon_site(document, record)
     if muon_site is None:
-        raise ValueError("This site has no underlying muon site record to reclassify.")
+        return None, "This site has no underlying muon site record to reclassify."
 
     rep_job = (
         document.jobs.get(record.representative_job_id)
@@ -4178,10 +4204,228 @@ def set_stopping_site_kind(
             break
 
     if target_kind == SITE_KIND_STOPPING_SITE and relaxed_candidate is None:
-        raise ValueError(
+        return (
+            None,
             "An unrelaxed transition state must be structurally relaxed before "
-            "reclassifying it as a stopping site."
+            "reclassifying it as a stopping site.",
         )
+
+    detach_job_ids: set[UUID] = set()
+    if record.representative_job_id is not None:
+        detach_job_ids.add(record.representative_job_id)
+    if relaxed_candidate is not None:
+        detach_job_ids.add(relaxed_candidate.job.id)
+    charge_row_job = (
+        site_charge_state_relaxation_jobs(document).get(muon_site.id, {}).get(charge_state)
+    )
+    if charge_row_job is not None:
+        detach_job_ids.add(charge_row_job.id)
+
+    source_key = (
+        relaxed_candidate.key
+        if relaxed_candidate is not None
+        else (record.source_key or site_source_key_for_charge(document, muon_site, charge_state))
+    )
+    submitted_barrier_keys = frozenset(_energy_barrier_submitted_path_keys(document))
+    return (
+        _KindChangeResolution(
+            record=record,
+            previous_kind=previous_kind,
+            muon_site=muon_site,
+            charge_state=charge_state,
+            relaxed_candidate=relaxed_candidate,
+            detach_job_ids=frozenset(detach_job_ids),
+            source_key=source_key,
+            submitted_barrier_keys=submitted_barrier_keys,
+        ),
+        "",
+    )
+
+
+def _barrier_source_uses_endpoint(
+    source: Mapping[str, object],
+    *,
+    detach_job_ids: Collection[UUID],
+    muon_site_id: UUID,
+    charge_state: str,
+) -> bool:
+    src_charge = canonical_charge_state(str(source.get("charge_state") or "")) or None
+    return (
+        uuid_or_none(source.get("reactant_job_id")) in detach_job_ids
+        or uuid_or_none(source.get("product_job_id")) in detach_job_ids
+        or (
+            (src_charge is None or src_charge == charge_state)
+            and (
+                uuid_or_none(source.get("reactant_site_id")) == muon_site_id
+                or uuid_or_none(source.get("product_site_id")) == muon_site_id
+            )
+        )
+    )
+
+
+def preview_stopping_site_kind_change(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    target_kind: SiteKind,
+) -> SiteKindChangePreview:
+    """Preview the workspaces, summary pins, and unsubmitted rows affected by reclassification.
+
+    Uses the exact same preconditions, workspace matching, pin matching, and
+    deduplicated downstream-row rules as :func:`set_stopping_site_kind` without
+    mutating ``document``.
+    """
+
+    record = document.stopping_sites.get(stopping_site_id)
+    previous_kind: SiteKind = (
+        SITE_KIND_TRANSITION_STATE
+        if record is not None and record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        else SITE_KIND_STOPPING_SITE
+    )
+    resolved, error = _resolve_kind_change(document, stopping_site_id, target_kind)
+    if resolved is None:
+        return SiteKindChangePreview(
+            site_id=stopping_site_id,
+            previous_kind=previous_kind,
+            target_kind=target_kind,
+            can_change=False,
+            reason=error,
+        )
+    if resolved.previous_kind == target_kind:
+        return SiteKindChangePreview(
+            site_id=resolved.record.id,
+            previous_kind=resolved.previous_kind,
+            target_kind=target_kind,
+            can_change=False,
+        )
+
+    detached_workspace_ids: list[UUID] = []
+    cleared_grouped_workspace_names: list[str] = []
+    cleared_pin_charges: list[str] = []
+    affected_rows: list[str] = []
+
+    if target_kind == SITE_KIND_TRANSITION_STATE:
+        for workspace in document.analysis_workspaces.values():
+            has_job = bool(resolved.detach_job_ids & set(workspace.job_ids))
+            is_owner_workspace = workspace.id == resolved.record.workspace_id
+            if not has_job and not is_owner_workspace:
+                continue
+            detached_workspace_ids.append(workspace.id)
+            if _workspace_result(workspace) is not None:
+                cleared_grouped_workspace_names.append(workspace.name.strip() or "Analysis")
+
+        detached_set = set(detached_workspace_ids)
+        if detached_set:
+            for pin_charge, pin_payload in muon_sites_summary_snapshots(document).items():
+                if not isinstance(pin_payload, Mapping):
+                    continue
+                if uuid_or_none(pin_payload.get("workspace_id")) in detached_set:
+                    cleared_pin_charges.append(str(pin_charge))
+
+        for definition in document.calculations.values():
+            if definition.workflow_stage != WorkflowStage.HYPERFINE_COUPLING:
+                continue
+            with_job = relaxed_site_job_keys(document, definition)
+            if (
+                resolved.source_key in relaxed_site_row_keys(document, definition)
+                and resolved.source_key not in with_job
+            ):
+                affected_rows.append(f"hyperfine_coupling:{resolved.source_key}")
+
+        for row in document.magnetic_field_rows.values():
+            if row.stopping_site_id != resolved.record.id:
+                continue
+            if _magnetic_row_has_completed_result(document, row.id):
+                continue
+            affected_rows.append(f"magnetic_fields:{row.id}")
+
+        for source_list in _energy_barrier_mutable_source_lists(document):
+            for source in source_list:
+                if not isinstance(source, dict):
+                    continue
+                path_key = str(source.get("key", "")).strip()
+                if path_key in resolved.submitted_barrier_keys:
+                    continue
+                if _barrier_source_uses_endpoint(
+                    source,
+                    detach_job_ids=resolved.detach_job_ids,
+                    muon_site_id=resolved.muon_site.id,
+                    charge_state=resolved.charge_state,
+                ):
+                    if path_key:
+                        affected_rows.append(f"energy_barriers:{path_key}")
+    else:
+        for source_list in _energy_barrier_mutable_source_lists(document):
+            for source in source_list:
+                if not isinstance(source, dict):
+                    continue
+                path_key = str(source.get("key", "")).strip()
+                if path_key not in resolved.submitted_barrier_keys and (
+                    uuid_or_none(source.get("saddle_site_id")) == resolved.record.id
+                    or str(source.get("saddle_source_key") or "").strip() == resolved.source_key
+                ):
+                    if path_key:
+                        affected_rows.append(f"energy_barriers_saddle:{path_key}")
+        for row_settings in _energy_barrier_row_settings_mappings(document):
+            for raw_path_key, entry in row_settings.items():
+                if not isinstance(entry, dict):
+                    continue
+                path_key = str(raw_path_key).strip()
+                if path_key in resolved.submitted_barrier_keys:
+                    continue
+                if (
+                    uuid_or_none(entry.get("saddle_site_id")) == resolved.record.id
+                    or str(entry.get("saddle_source_key") or "").strip() == resolved.source_key
+                ):
+                    if path_key:
+                        affected_rows.append(f"energy_barriers_saddle:{path_key}")
+
+    return SiteKindChangePreview(
+        site_id=resolved.record.id,
+        previous_kind=resolved.previous_kind,
+        target_kind=target_kind,
+        can_change=True,
+        detached_workspace_ids=tuple(detached_workspace_ids),
+        cleared_grouped_workspace_names=tuple(cleared_grouped_workspace_names),
+        cleared_pin_charges=tuple(cleared_pin_charges),
+        affected_unsubmitted_rows=tuple(dict.fromkeys(affected_rows)),
+    )
+
+
+def set_stopping_site_kind(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    target_kind: SiteKind,
+) -> SiteKindChangeOutcome:
+    """Transactionally reclassify a site between ``"stopping_site"`` and ``"transition_state"``.
+
+    Preserves the :class:`StoppingSite` UUID, custom name, and notes across
+    pools. When moving to ``"transition_state"``, detaches the site's
+    relaxation from grouped workspaces and summary pins while preserving
+    sibling cluster annotations, and marks incompatible unsubmitted downstream
+    rows stale without disturbing completed historical results. Guarantees
+    idempotent reconciliation across repeated :func:`reconcile_stopping_sites`
+    passes and save/load cycles.
+    """
+
+    resolved, error = _resolve_kind_change(document, stopping_site_id, target_kind)
+    if resolved is None:
+        raise ValueError(error)
+    record = resolved.record
+    previous_kind = resolved.previous_kind
+    if previous_kind == target_kind:
+        return SiteKindChangeOutcome(
+            site_id=record.id,
+            previous_kind=previous_kind,
+            target_kind=target_kind,
+            changed=False,
+        )
+
+    muon_site = resolved.muon_site
+    charge_state = resolved.charge_state
+    relaxed_candidate = resolved.relaxed_candidate
+    detach_job_ids = set(resolved.detach_job_ids)
+    source_key = resolved.source_key
+    submitted_barrier_keys = set(resolved.submitted_barrier_keys)
 
     # Snapshot every mutable slice (including reconciliation-owned state) for transactional rollback.
     snapshot = _snapshot_site_mutation_state(document)
@@ -4195,26 +4439,6 @@ def set_stopping_site_kind(
         detached_workspace_ids: list[UUID] = []
         cleared_pin_charges: list[str] = []
         marked_stale_rows: list[str] = []
-        submitted_barrier_keys = _energy_barrier_submitted_path_keys(document)
-
-        detach_job_ids: set[UUID] = set()
-        if record.representative_job_id is not None:
-            detach_job_ids.add(record.representative_job_id)
-        if relaxed_candidate is not None:
-            detach_job_ids.add(relaxed_candidate.job.id)
-        charge_row_job = (
-            site_charge_state_relaxation_jobs(document).get(muon_site.id, {}).get(charge_state)
-        )
-        if charge_row_job is not None:
-            detach_job_ids.add(charge_row_job.id)
-
-        source_key = (
-            relaxed_candidate.key
-            if relaxed_candidate is not None
-            else (
-                record.source_key or site_source_key_for_charge(document, muon_site, charge_state)
-            )
-        )
 
         if target_kind == SITE_KIND_TRANSITION_STATE:
             for workspace in document.analysis_workspaces.values():
@@ -4323,19 +4547,11 @@ def set_stopping_site_kind(
                     path_key = str(source.get("key", "")).strip()
                     if path_key in submitted_barrier_keys:
                         continue
-                    src_charge = (
-                        canonical_charge_state(str(source.get("charge_state") or "")) or None
-                    )
-                    uses_endpoint = (
-                        uuid_or_none(source.get("reactant_job_id")) in detach_job_ids
-                        or uuid_or_none(source.get("product_job_id")) in detach_job_ids
-                        or (
-                            (src_charge is None or src_charge == charge_state)
-                            and (
-                                uuid_or_none(source.get("reactant_site_id")) == muon_site.id
-                                or uuid_or_none(source.get("product_site_id")) == muon_site.id
-                            )
-                        )
+                    uses_endpoint = _barrier_source_uses_endpoint(
+                        source,
+                        detach_job_ids=detach_job_ids,
+                        muon_site_id=muon_site.id,
+                        charge_state=charge_state,
                     )
                     if uses_endpoint:
                         source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
@@ -5060,6 +5276,7 @@ __all__ = [
     "STOPPING_SITE_NOT_ACCEPTED_REASON",
     "SiteCatalogueKind",
     "SiteKindChangeOutcome",
+    "SiteKindChangePreview",
     "SiteSelectionAcceptedKinds",
     "SiteSelectionRequest",
     "TRANSITION_STATE_ANALYSIS",
@@ -5071,6 +5288,7 @@ __all__ = [
     "default_uep_site_name",
     "nudge_transition_state_off_ridge",
     "preselected_sites",
+    "preview_stopping_site_kind_change",
     "promote_neb_peak_to_transition_state",
     "relaxed_site_rows",
     "relaxed_site_selection_reason",

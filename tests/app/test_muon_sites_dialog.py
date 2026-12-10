@@ -68,6 +68,7 @@ from mufinder.services.stopping_sites import (
     ON_PAGE_REASON,
     SiteSelectionRequest,
     create_transition_state_site,
+    preview_stopping_site_kind_change,
     reconcile_after_relaxation_change,
     reconcile_stopping_sites,
     relaxed_site_selection_reason,
@@ -1886,4 +1887,290 @@ def test_reclassify_button_confirms_reclassifies_roundtrip_and_disables_ineligib
     assert facts_after["Kind"] == "Stopping site"
     assert dialog.reclassify_button.text() == MARK_AS_TRANSITION_STATE_TEXT
     assert _overlay_specs(dialog)[-1][0] == "sphere"
+    dialog.reject()
+
+
+def test_reclassifying_from_site_catalogue_refreshes_loaded_relaxation_analysis_workspace(
+    qapp, shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, doc, host = host_project(tmp_path, "ReclassifySync")
+    low_a, _low_b, _high, workspace = two_site_project(doc, host)
+    store_muon_sites_summary_snapshot(
+        doc,
+        POSITIVE_MUON_CHARGE_STATE,
+        {"workspace_id": workspace["id"], "host_structure_id": workspace["host_structure_id"]},
+    )
+    pinned_site = _record(doc, "8c · site 1")
+    detached_job_id = str(relaxation_job_id(doc, low_a))
+    service.save_project(doc)
+
+    window = shown_main_window
+    window.open_project(doc.project_root)
+    loaded = window._document
+    assert loaded is not None
+
+    # Visit Relaxation Analysis so it loads the grouped workspace into memory, then leave the page.
+    window.show_page("muon_analysis")
+    qapp.processEvents()
+    assert window._relaxation_analysis_view._workspaces
+    assert detached_job_id in window._relaxation_analysis_view._workspaces[0]["job_ids"]
+    assert window._relaxation_analysis_view._workspaces[0]["clustering"].get("result") is not None
+
+    window.show_page("project_home")
+    qapp.processEvents()
+
+    def _reclassify_on_exec(dialog: MuonSitesDialog) -> int:
+        dialog.reclassify(pinned_site.id, "transition_state")
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(MuonSitesDialog, "exec", _reclassify_on_exec)
+    window._site_catalogue.open()
+    qapp.processEvents()
+
+    # The loaded Relaxation Analysis view must be refreshed immediately so its in-memory copy
+    # cannot write the detached relaxation or cleared grouping back into the document.
+    loaded_ws = window._relaxation_analysis_view._workspaces[0]
+    assert detached_job_id not in loaded_ws["job_ids"]
+    assert loaded_ws["clustering"].get("result") is None
+    assert loaded.project.muon_sites_summary == {}
+
+    window._analysis_workspaces_controller.store_workspaces(
+        window._relaxation_analysis_view._workspaces
+    )
+    doc_ws = loaded.analysis_workspaces[UUID(workspace["id"])]
+    assert UUID(detached_job_id) not in doc_ws.job_ids
+    assert doc_ws.clustering.get("result") is None
+
+
+def test_jobs_controller_persists_unconstrained_muon_force_for_site_catalogue_facts(
+    qapp, shown_main_window, tmp_path: Path
+) -> None:
+    from mufinder.castep_io.cell_parser import parse_cell_text
+    from mufinder.castep_io.output_parser import parse_castep_output
+    from mufinder.services.job_artifacts import ParsedJobArtifacts
+
+    service, doc, host = host_project(tmp_path, "ForceIngest")
+    _low_a, low_b, _high, _workspace = two_site_project(doc, host)
+    low_b_record = _record(doc, "low_b")
+    set_stopping_site_kind(doc, low_b_record.id, "transition_state")
+    job_id = doc.stopping_sites[low_b_record.id].representative_job_id
+    assert job_id is not None
+    service.save_project(doc)
+
+    window = shown_main_window
+    window.open_project(doc.project_root)
+    loaded = window._document
+    assert loaded is not None
+    job = loaded.jobs[job_id]
+    job.status = JobStatus.ACTIVE
+
+    castep_file = tmp_path / "ts.castep"
+    castep_file.write_text(
+        "\n".join(
+            [
+                "Final energy = -100.0000 eV",
+                "******************** Symmetrised Forces ********************",
+                " *  Fe              1       0.00000    0.00000    0.00000  *",
+                " *  H:mu            1       0.00000    0.04200    0.00000  *",
+                "************************************************************",
+                "BFGS: Geometry optimization completed successfully.",
+                "Total time          =       1.00 s",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    parsed = parse_castep_output(castep_file)
+    assert parsed.unconstrained_muon_force_eV_per_A == pytest.approx(0.042)
+
+    relaxed_cell = parse_cell_text(
+        "\n".join(
+            [
+                "%BLOCK LATTICE_CART",
+                "4.0 0.0 0.0",
+                "0.0 4.0 0.0",
+                "0.0 0.0 4.0",
+                "%ENDBLOCK LATTICE_CART",
+                "%BLOCK POSITIONS_FRAC",
+                "Fe 0.0 0.0 0.0",
+                "H:mu 0.5 0.5 0.5",
+                "%ENDBLOCK POSITIONS_FRAC",
+            ]
+        )
+    )
+    artifacts = ParsedJobArtifacts(relaxed_cell=relaxed_cell, lattice_abc=(4.0, 4.0, 4.0))
+    window._jobs._record_finished_job(job, parsed, artifacts)
+    latest_run = max(
+        (run for run in loaded.runs.values() if run.job_id == job.id),
+        key=lambda run: run.run_index,
+    )
+    assert latest_run.result_id is not None
+    stored_data = loaded.results[latest_run.result_id].data
+    assert stored_data["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.042)
+    assert stored_data["unconstrained_muon_force_vector_eV_per_A"] == pytest.approx(
+        [0.0, 0.042, 0.0]
+    )
+
+    dialog = _dialog(loaded, site_id=low_b_record.id)
+    facts = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts["Pre-constraint |F_μ|"] == "0.042 eV/Å"
+    dialog.reject()
+
+
+def test_open_catalogue_refreshes_hessian_and_zpe_when_phonon_job_changes(qapp, project) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts_before = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_before["Hessian"] == "Not run"
+    assert facts_before["ZPE"] == "—"
+
+    phonon_job = _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+    )
+    assert dialog.refresh_if_changed()
+    facts_after = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_after["Hessian"] == "1 imag (muon Hessian)"
+    assert facts_after["ZPE"] == "835 meV"
+
+    # Resetting the phonon job reverts the open catalogue's Hessian and ZPE facts immediately.
+    phonon_job.status = JobStatus.DEFINED
+    assert dialog.refresh_if_changed()
+    facts_reset = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_reset["Hessian"] == "Not run"
+    assert facts_reset["ZPE"] == "—"
+    dialog.reject()
+
+
+def test_earlier_geometry_phonon_force_is_not_mixed_with_current_facts_or_verdict(
+    qapp, project
+) -> None:
+    low_b_record = _record(project.doc, "low_b")
+    set_stopping_site_kind(project.doc, low_b_record.id, "transition_state")
+    ts = project.doc.stopping_sites[low_b_record.id]
+    relax_job_id = ts.representative_job_id
+    assert relax_job_id is not None
+    relax_run = next(run for run in project.doc.runs.values() if run.job_id == relax_job_id)
+    assert relax_run.result_id is not None
+
+    # Case A: Current relaxation has no force; earlier-geometry phonon carries a stale 0.25 eV/Å force.
+    phonon_job = _store_phonon_result_for_record(
+        project.doc,
+        ts,
+        modes=[
+            {"frequency_cm": -520.0, "muon_weight": 0.99},
+            {"frequency_cm": 1300.0, "muon_weight": 0.99},
+            {"frequency_cm": 1400.0, "muon_weight": 0.99},
+        ],
+        zpe_ev=0.835,
+        phonon_scope="muon_only",
+        unrelaxed_estimate=False,
+        unconstrained_force=0.25,
+    )
+    phonon_run = next(run for run in project.doc.runs.values() if run.job_id == phonon_job.id)
+    assert phonon_run.result_id is not None
+    phonon_data = project.doc.results[phonon_run.result_id].data
+    phonon_data["source_geometry_fingerprint"] = "earlier-fingerprint"
+    phonon_data["source_relaxation_run_id"] = "00000000-0000-0000-0000-000000000001"
+
+    dialog = _dialog(project.doc, site_id=ts.id)
+    facts_a = dict(item for group in dialog.fact_card.facts() for item in group)
+    assert facts_a["Pre-constraint |F_μ|"] == "n/a"
+    assert facts_a["Hessian"].endswith("(earlier geometry)")
+    assert facts_a["ZPE"] == "835 meV (earlier geometry)"
+    dialog.reject()
+
+    # Case B: Current relaxation has a large force (0.25 eV/Å); earlier-geometry phonon has no force.
+    # The current relaxation force must NOT be injected into the earlier geometry's Hessian verdict.
+    phonon_data.pop("unconstrained_muon_force_eV_per_A", None)
+    project.doc.results[relax_run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.25
+
+    dialog_b = _dialog(project.doc, site_id=ts.id)
+    facts_b = dict(item for group in dialog_b.fact_card.facts() for item in group)
+    assert facts_b["Pre-constraint |F_μ|"] == "0.250 eV/Å"
+    assert facts_b["Hessian"] == "1 imag (muon Hessian) (earlier geometry)"
+    dialog_b.reject()
+
+
+def test_reclassify_confirmation_uses_deduplicated_preview_and_mentions_sibling_grouping(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+
+    _pin(project)
+    pinned_site = _record(project.doc, "8c · site 1")
+    source_entry = {
+        "key": "hop-1",
+        "label": "8c · site 1 → 4b · site 2",
+        "reactant_job_id": str(pinned_site.representative_job_id),
+        "reactant_site_id": str(project.low_a.id),
+        "charge_state": POSITIVE_MUON_CHARGE_STATE,
+    }
+    # Same Energy Barriers path appears in both form state and calculation definition (must count once).
+    project.doc.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {
+        "generated_sources": [dict(source_entry)]
+    }
+    eb_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [dict(source_entry)]}},
+    )
+    project.doc.calculations[eb_def.id] = eb_def
+
+    preview = preview_stopping_site_kind_change(project.doc, pinned_site.id, "transition_state")
+    assert preview.can_change
+    assert preview.cleared_grouped_workspace_names == ("Analysis",)
+    assert preview.cleared_pin_charges == (POSITIVE_MUON_CHARGE_STATE,)
+    assert preview.affected_unsubmitted_rows == ("energy_barriers:hop-1",)
+
+    captured: list[str] = []
+
+    def _capture(_parent, _title, _text, detail="", **_kwargs) -> bool:
+        captured.append(detail)
+        return False
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _capture)
+    dialog = _dialog(project.doc, site_id=pinned_site.id)
+    dialog.reclassify_button.click()
+    assert len(captured) == 1
+    assert "entire grouping (including sibling sites) in 'Analysis'" in captured[0]
+    assert "pinned Muon Sites summary" in captured[0]
+    assert "1 unsubmitted downstream row" in captured[0]
+    dialog.reject()
+
+
+def test_reclassifying_relaxes_blocking_filter_to_keep_site_visible_and_selected(
+    qapp, project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    create_transition_state_site(project.doc, (0.5, 0.5, 0.5), name="Other TS")
+    low_b_record = _record(project.doc, "low_b")
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_kw: True)
+
+    # Filter to Stopping sites only; reclassify low_b while other stopping sites still exist.
+    dialog = _dialog(project.doc, site_id=low_b_record.id)
+    dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("stopping_sites"))
+    assert dialog.select_site(low_b_record.id)
+    dialog.reclassify_button.click()
+    assert dialog.kind_combo.currentData() == "all"
+    assert dialog.selected_row() is not None
+    assert dialog.selected_row().site_id == low_b_record.id
+
+    # Filter to Transition states only; reclassify low_b back while Other TS still exists.
+    dialog.kind_combo.setCurrentIndex(dialog.kind_combo.findData("transition_states"))
+    assert dialog.select_site(low_b_record.id)
+    dialog.reclassify_button.click()
+    assert dialog.kind_combo.currentData() == "all"
+    assert dialog.selected_row() is not None
+    assert dialog.selected_row().site_id == low_b_record.id
     dialog.reject()

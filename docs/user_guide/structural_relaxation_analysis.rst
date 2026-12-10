@@ -390,9 +390,10 @@ Browsing the sites
 
 The ``Site catalogue`` lists every distinct muon site the project has found on
 the active host structure: one row for each cluster of a grouped analysis
-workspace, one for each relaxed site that belongs to no cluster, and one for
-each unrelaxed electrostatic-potential minimum from a grouped UEP batch search
-(or an orphaned generated UEP cluster site). Open it in any of these ways:
+workspace, one for each relaxed site that belongs to no cluster, one for each
+unrelaxed electrostatic-potential minimum from a grouped UEP batch search (or
+an orphaned generated UEP cluster site), and one for each saved or reclassified
+transition state. Open it in any of these ways:
 
 - click ``Site catalogue…`` at the bottom of the project navigator;
 - choose ``View > Site catalogue…`` or press Ctrl+L (Cmd+L on macOS);
@@ -405,30 +406,38 @@ catalogue is modal: close it with ``Close`` or Escape.
 
 The table has one row per site, with the columns ``Site`` (its name),
 ``Charge`` (``—`` for unrelaxed UEP sites), ``Wyckoff``, ``ΔE (meV)`` (its
-relative energy, as the analysis workspace or UEP batch search gives it),
+relative energy, as the analysis workspace, UEP batch search or comparable
+relaxed transition state gives it),
 ``Members`` (how many relaxations or UEP optimisations the grouping put in the
-site; ``—`` for a stale site, below, and such sites sort together, after the
-counts or, in reverse order, before them),
+site; ``1`` for a relaxed transition state and ``—`` for an unrelaxed, staged
+or stale site, which sort together, after the counts or, in reverse order,
+before them),
 ``Analysis`` (the workspace it came from, ``UEP (<source job>)`` for UEP sites,
-or ``Not grouped``) and ``Pinned``
-(whether it is on the Muon Sites summary; always ``No`` for UEP sites). Rows
-come positive muon first, then muonium, then UEP sites; within each relaxed
-charge state, the clusters come analysis by analysis in rank order, then the
-sites in no cluster. Click a column heading to sort by it, and again to reverse
-the order; the sort is not kept when the catalogue closes. A long analysis name
-is shortened in its column, and given whole in the cell's tooltip.
+``Transition state`` for transition states, or ``Not grouped``) and ``Pinned``
+(whether it is on the Muon Sites summary; always ``No`` for UEP sites and
+transition states). Rows come positive muon first, then muonium, then UEP
+sites; within each charge state, the clusters come analysis by analysis in rank
+order, then the ungrouped stopping sites and transition states. Click a column
+heading to sort by it, and again to reverse the order; the sort is not kept
+when the catalogue closes. A long analysis name is shortened in its column, and
+given whole in the cell's tooltip.
 
 Above the table:
 
 - ``Search…`` keeps the sites whose name, Wyckoff label or analysis name
   contains the text;
+- ``Kind`` switches between ``All``, ``Stopping sites`` and ``Transition
+  states``;
 - ``Charge`` and ``Analysis`` keep one charge state (``All`` includes UEP sites;
-  a specific charge state keeps only relaxed sites of that charge) or one
-  analysis or UEP source; a long analysis name is shortened in the box, and given
-  whole in its tooltip;
+  a specific charge state keeps only sites of that charge) or one analysis, UEP
+  source or ``Transition state``; a long analysis name is shortened in the box,
+  and given whole in its tooltip;
 - ``Pinned only`` keeps the sites pinned to the Muon Sites summary. It is on
-  until you turn it off, and has no effect, greyed out, while no site is pinned
-  (so a project with only UEP sites shows them all at once);
+  until you turn it off, and is disabled while no site is pinned (so a project
+  with only UEP sites or transition states shows them all at once) or while
+  ``Kind`` is set to ``Transition states`` (transition states are never pinned,
+  so switching ``Kind`` to ``Transition states`` finds them straight away even
+  when ``Pinned only`` is active);
 - a count (``3 of 11 sites shown``) and ``Clear filters``, available while any
   filter is set, which shows every site.
 
@@ -437,38 +446,60 @@ next time the catalogue opens. Opening the catalogue at a site the filters would
 them, so the site is shown.
 
 Select a site to see it on the right. The 3D view shows the host cell with the
-listed sites, the selected one ringed. Below it the facts panel gives:
+listed sites — spheres for stopping sites and purple diamonds for transition
+states, adapting automatically to the Light and Dark themes — with the selected
+site ringed. Below it the facts panel gives:
 
 - for an unrelaxed UEP site, an estimate note above the facts card noting that
   fields computed at a UEP site are estimates, plus a coordinate-frame warning
   if an orphaned generated UEP start has no verified host-cell coordinate frame;
-- ``Origin``: the analysis and cluster (or UEP search and site) the site came
-  from, and ``Grouped by``, the clustering method and its settings; a relaxed
-  site in no cluster reads ``Single relaxation`` and an orphaned generated UEP
-  site reads ``Generated UEP site``;
-- for relaxed sites, ``Found by``, how the starting positions of its relaxations
-  were generated, ``Representative``, the relaxation that stands for the site,
-  and ``Relaxed with``, the simulation cell, functional, cut-off energy, k-point
-  grid and spin polarisation of the representative relaxation, read from its
-  input files (a setting they do not give, or files a later job has since
-  replaced, is left out); for UEP sites, ``UEP source job`` names the UEP job
-  the site came from;
+- ``Kind`` (``Stopping site`` or ``Transition state``);
+- for stopping sites, ``Origin`` (the analysis and cluster, or UEP search and
+  site, the site came from, ``Single relaxation`` for an ungrouped relaxation,
+  or ``Generated UEP site`` for an orphaned generated UEP site) and ``Grouped
+  by`` (the clustering method and its settings);
+- for transition states, ``Symmetry locus`` (``0D point``, ``1D line``,
+  ``2D mirror``, ``3D general`` or ``NEB interior peak``), ``Relaxation``
+  (``Relaxed``, ``Staged`` or ``Unrelaxed``), ``Pre-constraint |F_μ|``
+  (``n/a`` when symmetry-constrained or unavailable for the current geometry),
+  ``Hessian`` (the saddle-point verdict from Quantum Corrections, or ``Not
+  run``) and ``ZPE`` (the harmonic muon zero-point energy in meV, tagged if
+  computed on an earlier geometry);
+- for relaxed sites and transition states, ``Found by``, how the starting
+  positions were generated, ``Representative``, the relaxation that stands for
+  the site, and (for relaxed sites) ``Relaxed with``, the simulation cell,
+  functional, cut-off energy, k-point grid and spin polarisation of the
+  representative relaxation, read from its input files (a setting they do not
+  give, or files a later job has since replaced, is left out); for UEP sites,
+  ``UEP source job`` names the UEP job the site came from;
 - ``Position``, the fractional coordinates, ``Wyckoff``, the label with its
-  multiplicity, and for UEP sites ``Nearest atoms``, the closest host atoms and
-  their distances in Å;
+  multiplicity, and for UEP sites and transition states ``Nearest atoms``, the
+  closest host atoms and their distances in Å;
 - ``Used in``: one link for each workflow row that uses the site, for example
-  ``Hyperfine Coupling: 4c · site 1 →``, from Hyperfine Coupling, Quantum
-  Corrections, Energy Barriers and Magnetic Fields. Each link names the row as
-  its page does: the site's own name in the Hyperfine Coupling and Quantum
-  Corrections tables, which list the sites chosen for them and those they have
-  a job for, a path's name (``4c · site 1 → 4d · site 2``) in Energy Barriers, and
-  the calculation row's label in Magnetic Fields. A link too long for the panel
-  is shortened, and given whole in its tooltip. A link closes the catalogue and
-  selects that row on its page;
+  ``Hyperfine Coupling: 4c · site 1 →`` or an Energy Barriers saddle link, from
+  Hyperfine Coupling, Quantum Corrections, Energy Barriers and Magnetic Fields.
+  Each link names the row as its page does: the site's own name in the
+  Hyperfine Coupling and Quantum Corrections tables, which list the sites
+  chosen for them and those they have a job for, a path's name
+  (``4c · site 1 → 4d · site 2``) in Energy Barriers, and the calculation row's
+  label in Magnetic Fields. A link too long for the panel is shortened, and
+  given whole in its tooltip. A link closes the catalogue and selects that row
+  on its page;
 - ``Notes``: your own notes on the site, saved as you type.
 
-To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1`` or ``4c · UEP site 1``).
-Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches.
+To rename a site, click ``Rename…`` or double-click its name. A blank name gives the site back its default name (for example ``4c · site 1``, ``4c · UEP site 1`` or ``4f · TS 1``).
+Names and notes are kept with the project and survive regrouping, or clearing and re-applying a grouping while member relaxations remain, as well as regrouping of UEP batch searches and reclassification between stopping sites and transition states.
+
+To reclassify a site between equilibrium stopping sites and transition states,
+select it and click ``Mark as transition state`` or ``Mark as stopping site``.
+MuFinder asks for confirmation first (with ``Cancel`` as the default) and lists
+any affected analysis workspaces, groupings (including sibling sites in those
+workspaces), Muon Sites summary pins and unsubmitted downstream rows.
+Completed downstream results are kept, and the site keeps its custom name and
+notes. Reclassification is disabled for UEP minima, stale records and unrelaxed
+transition states (which must be relaxed before being marked as a stopping
+site). If the active filters would hide the newly reclassified site, MuFinder
+relaxes the blocking filter for the current visit so the site stays selected.
 
 A site whose representative relaxation was started again, reset or removed is
 **stale**: its row is greyed, ``Members`` reads ``—`` because its cluster is
@@ -477,8 +508,9 @@ While that relaxation is started again or removed, the reason says so, however
 the site became stale: removing it alone or together with other members reads
 the same. It stays in the catalogue, and on the summary if pinned, until the
 relaxation completes again.
-The open catalogue follows relaxations that complete, are reset or are removed
-while it is open, keeping its filters and the selected site.
+The open catalogue follows relaxations and phonon calculations that complete,
+are reset or are removed while it is open, keeping its filters and the selected
+site.
 
 With no sites yet, the catalogue says so and offers ``Go to Muon Sites →``,
 which closes it and opens the Muon Sites page.
@@ -503,10 +535,17 @@ coupling``), and it differs from browsing in these ways:
 - a first column, ``Add``, holds a check box per site; Space ticks or unticks
   the selected site;
 - every pinned site the page can use and does not list yet starts ticked;
+- ``Kind`` starts on the kind the calling page accepts (``Stopping sites``,
+  ``Transition states`` or ``All``) without changing your saved browse-mode
+  filter; an ineligible kind is greyed out in the ``Kind`` box with the reason
+  in its tooltip;
 - ``Can be used here``, beside ``Pinned only`` and on when the catalogue opens,
-  keeps only the sites the page can use. Turn it off to see the others greyed,
-  with the reason in their tooltip (``It is already on this page.``, ``Needs a
-  relaxed structure.`` for unrelaxed UEP sites on CASTEP workflows, ``It has
+  keeps only the sites the page can use. Turn it off (or click ``Clear
+  filters``) to see the others greyed, with the reason in their tooltip
+  (``It is already on this page.``, ``Needs a relaxed structure.`` for
+  unrelaxed UEP or transition-state sites on CASTEP workflows, ``Transition
+  states cannot be chosen here.`` on equilibrium-only pickers, ``Only
+  transition states can be chosen here.`` on transition-state pickers, ``It has
   no completed relaxation to start from.``, or why the site is stale); they
   cannot be ticked. Pages that allow unrelaxed estimates or repeated site
   selection keep those rows enabled (sites already listed on the calling page
