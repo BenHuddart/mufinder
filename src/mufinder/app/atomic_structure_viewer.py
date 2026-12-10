@@ -2988,16 +2988,19 @@ class AtomicStructureViewer(QWidget):
                         continue
 
                 radii_raw = entry.get("radii", entry.get("sizes", 0.22))
-                radii: np.ndarray
-                if isinstance(radii_raw, (int, float)):
-                    if not math.isfinite(float(radii_raw)):
+                if isinstance(radii_raw, bool):
+                    continue
+                try:
+                    radii_array = np.asarray(radii_raw, dtype=float)
+                except (TypeError, ValueError):
+                    continue
+                if radii_array.ndim == 0:
+                    radius_scalar = float(radii_array)
+                    if not math.isfinite(radius_scalar):
                         continue
-                    radii = np.full((len(positions),), float(radii_raw), dtype=float)
+                    radii = np.full((len(positions),), radius_scalar, dtype=float)
                 else:
-                    try:
-                        radii = np.asarray(radii_raw, dtype=float).reshape(-1)
-                    except (TypeError, ValueError):
-                        continue
+                    radii = radii_array.reshape(-1)
                     if len(radii) != len(positions) or not np.isfinite(radii).all():
                         continue
                 radii = np.clip(radii, 0.05, None)
@@ -4364,6 +4367,16 @@ class AtomicStructureViewer(QWidget):
             mesh = _pyvista_actor_dataset(actor)
             if mesh is None:
                 return False
+            if np.array_equal(new_spec.positions, drawn_spec.positions):
+                points = np.asarray(mesh.points, dtype=float)
+                count = len(new_spec.positions)
+                if points.ndim != 2 or len(points) == 0 or len(points) % count:
+                    return False
+                if new_spec.shape == "diamond" and len(points) != count * len(
+                    _DIAMOND_UNIT_VERTICES
+                ):
+                    return False
+                continue
             offsets = new_spec.positions - drawn_spec.positions
             if not np.isfinite(offsets).all():
                 return False

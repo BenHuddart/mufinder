@@ -2496,3 +2496,72 @@ def test_diamond_point_overlays_do_not_coarsen_sphere_overlay_detail(viewer) -> 
     sphere_actor, diamond_actor = viewer._pyvista_point_overlay_actors
     assert sphere_actor.mesh.n_points == atom_sphere
     assert diamond_actor.mesh.n_points == len(diamond_grid) * 6
+
+
+def test_stationary_point_overlay_skips_mesh_mutation_while_sibling_moves(viewer) -> None:
+    viewer.set_structure(_magnetic_host())
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.2, 0.2],
+                "shape": "sphere",
+            },
+            {
+                "positions": [[2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            },
+        ]
+    )
+    stationary_actor, moving_actor = viewer._pyvista_point_overlay_actors
+    stationary_mtime = stationary_actor.mesh.GetMTime()
+    moving_mtime = moving_actor.mesh.GetMTime()
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.2, 0.2],
+                "shape": "sphere",
+            },
+            {
+                "positions": [[2.5, 2.25, 1.75]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            },
+        ]
+    )
+
+    assert viewer._pyvista_point_overlay_actors == [stationary_actor, moving_actor]
+    assert stationary_actor.mesh.GetMTime() == stationary_mtime
+    assert moving_actor.mesh.GetMTime() > moving_mtime
+    assert np.allclose(_block_centres(moving_actor.mesh, 1), [[2.5, 2.25, 1.75]], atol=1e-12)
+
+
+def test_point_overlays_broadcast_numpy_scalar_radii_for_multiple_points(viewer) -> None:
+    viewer.set_structure(_magnetic_host())
+    positions = np.array([[0.5, 0.5, 0.5], [2.0, 1.5, 1.0]], dtype=float)
+    radius = np.float32(0.3)
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": positions,
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": radius,
+                "shape": "diamond",
+            }
+        ]
+    )
+
+    (actor,) = viewer._pyvista_point_overlay_actors
+    assert actor.mesh.n_points == 12
+    assert np.allclose(_block_centres(actor.mesh, 2), positions)
+    for index, centre in enumerate(positions):
+        block = np.asarray(actor.mesh.points, dtype=float)[index * 6 : (index + 1) * 6]
+        assert np.allclose(np.linalg.norm(block - centre, axis=1), float(radius))

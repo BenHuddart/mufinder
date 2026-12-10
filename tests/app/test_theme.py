@@ -2377,21 +2377,27 @@ def test_structure_overlay_colours_expose_symmetry_and_transition_state_tokens_w
         ]
         return "#" + "".join(f"{channel:02X}" for channel in channels)
 
-    for palette in (theme_module.light_palette(), theme_module.dark_palette()):
-        for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
-            colour = getattr(colours, role)
-            for background in (palette.bg_primary, palette.bg_surface):
-                ratio = _contrast_ratio(colour, background)
-                assert ratio >= 3.0, (
-                    f"shared {role} ({colour}) on {palette.mode} {background}: {ratio:.2f}"
-                )
-            # Mid-lit VTK facet (ambient 0.72 + diffuse 0.10, alpha 0.92) keeps >= 3:1 contrast.
-            rendered = _shaded_blended(colour, palette.bg_primary, shade=0.82, alpha=0.92)
-            rendered_ratio = _contrast_ratio(rendered, palette.bg_primary)
-            assert rendered_ratio >= 3.0, (
-                f"shaded shared {role} ({colour} -> {rendered}) on {palette.mode}: "
-                f"{rendered_ratio:.2f}"
-            )
+    light_palette = theme_module.light_palette()
+    dark_palette = theme_module.dark_palette()
+    for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+        colour = getattr(colours, role)
+        # Raw tokens stay readable against card/legend surfaces in both themes.
+        assert _contrast_ratio(colour, light_palette.bg_surface) >= 3.0
+        assert _contrast_ratio(colour, dark_palette.bg_surface) >= 3.0
+        # Under the viewer's VTK lighting (ambient 0.72 + diffuse 0.2 * intensity 0.62,
+        # alpha 0.92), even a dimly lit isometric facet on the dark viewer background
+        # (shade 0.76) and a fully lit facet on the light background (shade 0.844)
+        # maintain >= 3:1 contrast.
+        dark_dim = _shaded_blended(colour, dark_palette.bg_primary, shade=0.76, alpha=0.92)
+        dark_dim_ratio = _contrast_ratio(dark_dim, dark_palette.bg_primary)
+        assert dark_dim_ratio >= 3.0, (
+            f"dim-facet shared {role} ({colour} -> {dark_dim}) on dark: {dark_dim_ratio:.2f}"
+        )
+        light_lit = _shaded_blended(colour, light_palette.bg_primary, shade=0.844, alpha=0.92)
+        light_lit_ratio = _contrast_ratio(light_lit, light_palette.bg_primary)
+        assert light_lit_ratio >= 3.0, (
+            f"lit-facet shared {role} ({colour} -> {light_lit}) on light: {light_lit_ratio:.2f}"
+        )
 
 
 def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
