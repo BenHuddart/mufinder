@@ -1347,14 +1347,22 @@ anything, and reports the first check that fails:
   positive determinant, so the correction cell is finite;
 - the relaxed structure must hold exactly one muon marker and, for every
   element, the host-atom count of that supercell of the pristine host;
-- the selected site must lie within 0.5 Å of the relaxed muon after lattice
-  translations, so the correction belongs to the site being calculated;
+- host ions are paired first against the pristine host in Cartesian distance
+  over neighbouring periodic images to determine the rigid cell drift;
+- the selected site must lie within 0.5 Å of the relaxed muon after removing
+  rigid host drift and lattice translations, so the correction belongs to the
+  site being calculated (sites stored in either the pristine host frame or the
+  raw drifted frame of the relaxed cell are accepted and aligned into the
+  pristine host frame);
 - every displaced ion is paired with the nearest pristine site of its
   element, and no two ions may share a pristine site.
 
 The supercell is recentred on the muon and expressed in the pristine host
 frame. Ion vectors start at the relaxed muon and pristine vectors at the
-selected site, so a rigid drift of the relaxed cell cancels.
+pristine-frame muon site, so a rigid drift of the relaxed cell cancels while
+both the raw relaxed muon coordinate, the drift-removed host-frame muon
+coordinate, and the unweighted host-ion centroid shift remain available on
+``MuonDistortion``.
 
 With ``Include equivalent sites``, each symmetry-equivalent site receives the
 correction carried to it by the host symmetry operation that maps the

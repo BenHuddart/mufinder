@@ -836,3 +836,203 @@ def test_symmetrize_structure_in_oblique_p_bar_1_achieves_sub_1e13_discrepancy()
     assert sym.fractional_positions[1][0] == pytest.approx(0.2115, abs=1e-12)
     assert sym.fractional_positions[2][0] == pytest.approx(0.7885, abs=1e-12)
     assert _max_symmetry_discrepancy_ang(sym, [inversion]) < 1e-13
+
+
+def test_assign_cluster_wyckoff_sites_rejects_glide_and_screw_false_fixed_loci() -> None:
+    # In P4_2/mnm rutile, (0.12, 0.27, 0.41) sits 0.092 A from the false y = 0.25 n-glide
+    # plane (well inside match_tolerance_ang = 0.25 A). Public assign_cluster_wyckoff_sites
+    # must reject glide/screw branches and keep the general 16k position untouched.
+    host = _rutile_host()
+    sites = [_site(host, 0, (0.12, 0.27, 0.41))]
+    clusters = [_singleton(sites, 0)]
+
+    assignments = assign_cluster_wyckoff_sites(
+        sites, clusters, host, match_tolerance_ang=0.25, occupancy_tolerance_ang=0.05
+    )
+
+    assert len(assignments) == 1
+    match = assignments[0].match
+    assert match.matched is True
+    assert match.label == "16k"
+    assert match.special is False
+    assert match.max_distance_ang == pytest.approx(0.0, abs=1e-12)
+    assert match.fractional_position == pytest.approx((0.12, 0.27, 0.41), abs=1e-12)
+
+
+def test_project_to_symmetry_locus_finds_nearest_fixed_point_on_strongly_sheared_cell() -> None:
+    # Strongly sheared cell where componentwise rounding misses the nearest inversion centre:
+    # point = (0, 0.2, 0) has Cartesian r = (1.6, 0.2, 0), so the nearest inversion centre is
+    # (1.5, 0, 0) -> wrapped (0.5, 0, 0) at distance sqrt(0.1^2 + 0.2^2) = sqrt(0.05) A
+    # (shift n = (-3, 0, 0), outside n0 + {-1, 0, +1}^3!).
+    sheared_lattice = np.array(
+        [[1.0, 0.0, 0.0], [8.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        dtype=float,
+    )
+    inversion = (-np.eye(3), np.zeros(3))
+    mirror_z = (np.diag([1.0, 1.0, -1.0]), np.zeros(3))
+
+    locus = project_to_symmetry_locus((0.0, 0.2, 0.0), [inversion], sheared_lattice)
+    assert locus is not None
+    assert locus.dimension == 0
+    assert locus.fractional_position == pytest.approx((0.5, 0.0, 0.0), abs=1e-12)
+    assert locus.distance_ang == pytest.approx(float(np.sqrt(0.05)), abs=1e-12)
+
+    # Multi-operation intersection on the same sheared cell also finds the exact nearest point.
+    joint = project_to_symmetry_locus((0.0, 0.2, 0.15), [mirror_z, inversion], sheared_lattice)
+    assert joint is not None
+    assert joint.dimension == 0
+    assert joint.fractional_position == pytest.approx((0.5, 0.0, 0.0), abs=1e-12)
+    assert joint.distance_ang == pytest.approx(float(np.sqrt(0.05 + 0.15**2)), abs=1e-12)
+
+
+def test_wyckoff_label_for_position_keeps_multiplicity_and_letter_from_same_orbit() -> None:
+    rutile = _rutile_host()
+
+    # Point 0.03 A from the 2a Ti atom at (0, 0, 0): occupied under occupancy_tolerance_ang=0.05,
+    # yet clearly distinct from (0, 0, 0) at symprec=1e-3 -> labels its own 16k orbit (never "16a"!).
+    near_host = wyckoff_label_for_position(
+        rutile, (0.004, 0.003, 0.005), symprec=1e-3, occupancy_tolerance_ang=0.05
+    )
+    assert near_host.matched is True
+    assert near_host.occupied is True
+    assert near_host.label == "16k"
+    assert near_host.multiplicity == 16
+    assert near_host.letter == "k"
+    assert near_host.special is False
+
+    # Point overlapping the 2a Ti atom within symprec falls back to the host atom's own 2a orbit
+    # (multiplicity 2 and letter "a" both from the same orbit, never "16a").
+    on_host_noisy = wyckoff_label_for_position(
+        rutile, (0.0001, 0.0002, 0.0001), symprec=1e-3, occupancy_tolerance_ang=0.05
+    )
+    assert on_host_noisy.matched is True
+    assert on_host_noisy.occupied is True
+    assert on_host_noisy.label == "2a"
+    assert on_host_noisy.multiplicity == 2
+    assert on_host_noisy.letter == "a"
+    assert on_host_noisy.special is True
+
+
+def test_filter_spin_preserving_operations_reads_all_collinear_magnetic_metadata() -> None:
+    base = _cof2_host()
+    ops = symmetry_operations(spglib_cell(base), symprec=1e-3)
+    assert ops is not None
+    rots, trans = ops
+    lattice = np.asarray(base.lattice_vectors, dtype=float)
+    site_4d = np.array([0.0, 0.5, 0.25])
+    stab_ops = [
+        (rot, t_vec)
+        for rot, t_vec in zip(rots, trans, strict=True)
+        if nearest_image_distance(rot @ site_4d + t_vec, site_4d, lattice) < 1e-4
+    ]
+    assert len(stab_ops) == 4
+    positions = [*base.fractional_positions, [0.0, 0.5, 0.25]]
+    species = [*base.species, "H:mu"]
+
+    # 1. initial_magnetic_moments property.
+    with_init_moments = Structure(
+        label="CoF2 init moments",
+        lattice_vectors=base.lattice_vectors,
+        species=species,
+        fractional_positions=positions,
+        properties={"initial_magnetic_moments": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+    )
+    assert (
+        len(filter_spin_preserving_operations(with_init_moments, stab_ops, preserve_muon_spin=True))
+        == 2
+    )
+
+    # 2. Collinear z-axis magnetic_structure.moments.
+    with_mag_z = Structure(
+        label="CoF2 mag z",
+        lattice_vectors=base.lattice_vectors,
+        species=species,
+        fractional_positions=positions,
+        properties={
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [0.0, 0.0, 3.0]},
+                    {"atom_index": 1, "vector": [0.0, 0.0, -3.0]},
+                ]
+            }
+        },
+    )
+    assert (
+        len(filter_spin_preserving_operations(with_mag_z, stab_ops, preserve_muon_spin=True)) == 2
+    )
+
+    # 3. Collinear x-axis magnetic_structure.moments (z component is zero).
+    with_mag_x = Structure(
+        label="CoF2 mag x",
+        lattice_vectors=base.lattice_vectors,
+        species=species,
+        fractional_positions=positions,
+        properties={
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [-3.0, 0.0, 0.0]},
+                ]
+            }
+        },
+    )
+    assert (
+        len(filter_spin_preserving_operations(with_mag_x, stab_ops, preserve_muon_spin=True)) == 2
+    )
+
+    # 4. Non-collinear magnetic_structure.moments returns None for scalar collinear spins.
+    with_noncollinear = Structure(
+        label="CoF2 noncollinear",
+        lattice_vectors=base.lattice_vectors,
+        species=species,
+        fractional_positions=positions,
+        properties={
+            "magnetic_structure": {
+                "moments": [
+                    {"atom_index": 0, "vector": [3.0, 0.0, 0.0]},
+                    {"atom_index": 1, "vector": [0.0, 3.0, 0.0]},
+                ]
+            }
+        },
+    )
+    assert (
+        len(filter_spin_preserving_operations(with_noncollinear, stab_ops, preserve_muon_spin=True))
+        == 4
+    )
+
+
+def test_symmetrize_structure_prunes_non_closed_spin_tolerance_matches_to_closed_subgroup() -> None:
+    # 4 Fe atoms in a square around (0.5, 0.5, 0.5) with spins [2.00, 1.94, 1.88, 1.94] and
+    # spin_relative_tolerance=0.05 (atol=0.10): C4 and C4^3 each pass (max diff 0.06 <= 0.10),
+    # while C2 = C4^2 fails (max diff 0.12 > 0.10)! Including mirror_z (exact 0.00 spin error)
+    # gives a non-closed filtered set that must prune to the closed subgroup {E, mirror_z}.
+    noisy = Structure(
+        label="Borderline C4 + mz",
+        lattice_vectors=[[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]],
+        species=["Fe", "Fe", "Fe", "Fe", "H:mu"],
+        fractional_positions=[
+            [0.70, 0.50, 0.51],
+            [0.50, 0.70, 0.49],
+            [0.30, 0.50, 0.52],
+            [0.50, 0.30, 0.48],
+            [0.50, 0.50, 0.51],
+        ],
+        properties={"atomic_spins": [2.00, 1.94, 1.88, 1.94, 0.0]},
+    )
+    rot_c4 = (
+        np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        np.array([1.0, 0.0, 0.0]),
+    )
+    mirror_z = (np.diag([1.0, 1.0, -1.0]), np.zeros(3))
+
+    sym = symmetrize_structure_to_operations(
+        noisy, [rot_c4, mirror_z], spin_relative_tolerance=0.05
+    )
+
+    # Every atom sits strictly on z = 0.5 (the retained closed subgroup {E, mirror_z}) while
+    # keeping its distinct xy position (never partially scrambled by non-closed C4/C4^3!).
+    assert _max_symmetry_discrepancy_ang(sym, [mirror_z]) < 1e-13
+    for index in range(len(sym.species)):
+        assert sym.fractional_positions[index][2] == pytest.approx(0.5, abs=1e-13)
+    assert sym.fractional_positions[0][:2] == pytest.approx([0.70, 0.50], abs=1e-12)
+    assert sym.fractional_positions[2][:2] == pytest.approx([0.30, 0.50], abs=1e-12)

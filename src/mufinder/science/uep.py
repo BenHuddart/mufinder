@@ -232,12 +232,24 @@ def triple_from_payload(values: object) -> tuple[float, float, float] | None:
     return (first, second, third)
 
 
+def _finite_float_tuple(values: object) -> tuple[float, ...] | None:
+    if not isinstance(values, (list, tuple)) or not values:
+        return None
+    parsed: list[float] = []
+    for item in values:
+        number = finite_float(item)
+        if number is None:
+            return None
+        parsed.append(number)
+    return tuple(parsed)
+
+
 def classification_from_dict(payload: object) -> StationaryPointClassification | None:
     """Rebuild a saved stationary-point classification; ``None`` when it is malformed."""
 
     if not isinstance(payload, Mapping):
         return None
-    eigenvalues = triple_from_payload(payload.get("eigenvalues"))
+    eigenvalues = _finite_float_tuple(payload.get("eigenvalues"))
     if eigenvalues is None:
         return None
     try:

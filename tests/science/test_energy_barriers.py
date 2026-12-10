@@ -42,11 +42,9 @@ from mufinder.science.lattice import nearest_image_distance, nearest_image_dista
 from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
 from mufinder.science.spglib_compat import species_to_atomic_numbers, symmetry_operations
 from mufinder.science.uep import (
-    UepField,
     classify_hessian_eigenvalues,
     classify_stationary_point,
     classify_stationary_point_from_frequencies,
-    load_uep_source,
 )
 from mufinder.science.wyckoff_analysis import SymmetryLocus, project_to_symmetry_locus
 from tests.support.structures import (
@@ -56,6 +54,7 @@ from tests.support.structures import (
     si_pair_host,
 )
 from tests.support.symmetry_hosts import cof2_host, gdru2si2_host, hcp_host
+from tests.support.uep_sources import si2_uep_field
 
 
 def _relaxed_structure(label: str, muon_fractional: list[float]) -> Structure:
@@ -908,10 +907,37 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
         end_fractional=short_hop.end_fractional,
         preserve_muon_spin=False,
     )
+    # With preserve_muon_spin=True, transporting reactant onto an anchor reachable only by a
+    # spin-flipping operation must be refused rather than silently flipping the AFM domain.
+    with pytest.raises(EnergyBarrierError, match="spin-flipping"):
+        prepare_transition_state_structures(
+            pristine_structure=afm,
+            reactant_structure=reactant,
+            product_structure=reactant,
+            reactant_anchor_fractional=short_hop.start_fractional,
+            product_anchor_fractional=short_hop.end_fractional,
+            preserve_muon_spin=True,
+        )
+    with pytest.raises(EnergyBarrierError, match="spin-flipping"):
+        enumerate_transition_state_candidates(
+            pristine_structure=afm,
+            reactant_structure=reactant,
+            product_structure=reactant,
+            start_fractional=short_hop.start_fractional,
+            end_fractional=short_hop.end_fractional,
+            preserve_muon_spin=True,
+        )
+    # Supplying a separately relaxed product structure at the end anchor succeeds and excludes
+    # spin-flipping A<->B exchanging operations.
+    end_unit = tuple(
+        float(v)
+        for v in (np.asarray(short_hop.end_fractional, dtype=float) * np.asarray(COF2_SUPERCELL))
+    )
+    product_sep = relaxed_muon_supercell(afm, COF2_SUPERCELL, end_unit)
     cands_muonium = enumerate_transition_state_candidates(
         pristine_structure=afm,
         reactant_structure=reactant,
-        product_structure=reactant,
+        product_structure=product_sep,
         start_fractional=short_hop.start_fractional,
         end_fractional=short_hop.end_fractional,
         preserve_muon_spin=True,
@@ -958,17 +984,6 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
 
 
 # --- Profiles, locus evaluation, snapping & plane clipping --------------------------
-
-
-def _si2_uep_field() -> UepField:
-    uep_dir = _FIXTURES / "uep"
-    return UepField(
-        load_uep_source(
-            den_fmt_path=uep_dir / "Si2.den_fmt",
-            castep_path=uep_dir / "Si2.castep",
-            cell_path=uep_dir / "Si2.cell",
-        )
-    )
 
 
 class _AnalyticUepField:
@@ -1077,7 +1092,7 @@ def test_clearance_profile_uep_profile_and_locus_evaluation_and_snapping() -> No
     assert snapped_saddle.cartesian_position_ang == pytest.approx((2.5, 2.5, 1.5), abs=0.2)
 
     # Real distributable Si2 UEP fixture profile check.
-    si2_field = _si2_uep_field()
+    si2_field = si2_uep_field()
     uep_prof = hop_uep_profile(
         si2_field,
         (0.5, 0.5, 0.5),
@@ -1292,6 +1307,12 @@ def test_imaginary_mode_tangent_angle_deg_returns_acute_sign_and_phase_invariant
     phased = np.exp(1j * 1.23) * np.array([1.0, 0.0, 1.0])
     assert imaginary_mode_tangent_angle_deg(phased, hop) == pytest.approx(45.0, abs=1e-12)
 
+    # Truly complex modes (not real up to a global phase) are rejected at any norm scale.
+    with pytest.raises(EnergyBarrierError, match="not real up to a global phase"):
+        imaginary_mode_tangent_angle_deg([1.0, 1j, 0.0], hop)
+    with pytest.raises(EnergyBarrierError, match="not real up to a global phase"):
+        imaginary_mode_tangent_angle_deg(1e-7 * np.array([1.0, 1j, 0.0]), hop)
+
     with pytest.raises(EnergyBarrierError):
         imaginary_mode_tangent_angle_deg([0.0, 0.0, 0.0], hop)
 
@@ -1391,3 +1412,338 @@ def test_nudge_along_transverse_imaginary_mode_is_invariant_under_degenerate_bas
     # Purely longitudinal imaginary mode cannot be nudged transversely.
     with pytest.raises(EnergyBarrierError, match="No transverse imaginary mode"):
         nudge_along_transverse_imaginary_mode(base, [t_hat], hop_tangent, mode_eigenvalues=[-3.0])
+
+
+def test_idpp_and_candidate_enumeration_preserve_explicit_unwrapped_hops() -> None:
+    host = host_structure(label="Cu", lattice=4.0, species=("Cu",), positions=((0.0, 0.0, 0.0),))
+    reactant = relaxed_muon_supercell(host, (1, 1, 1), (0.2, 0.5, 0.5))
+    product_wrapped = relaxed_muon_supercell(host, (1, 1, 1), (0.2, 0.5, 0.5))
+
+    # 1. Explicit full-cell hop 0.2 -> 1.2 must interpolate through x ~ 0.7 (not collapse to 0.2!).
+    idpp_full = idpp_intermediate_structure(
+        reactant,
+        product_wrapped,
+        start_fractional=(0.2, 0.5, 0.5),
+        end_fractional=(1.2, 0.5, 0.5),
+    )
+    assert idpp_full.fractional_positions[-1][0] == pytest.approx(0.7, abs=0.1)
+
+    cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product_wrapped,
+        start_fractional=(0.2, 0.5, 0.5),
+        end_fractional=(1.2, 0.5, 0.5),
+    )
+    idpp_cands = [cand for cand in cands if cand.source == "idpp_midpoint"]
+    if idpp_cands:
+        assert idpp_cands[0].reaction_coordinate == pytest.approx(0.5, abs=0.15)
+    assert any(cand.reaction_coordinate == pytest.approx(0.5, abs=0.15) for cand in cands)
+
+    # 2. Half-cell ties (0.25 -> 0.75 vs 0.25 -> -0.25) follow the requested chord direction.
+    r_half = relaxed_muon_supercell(host, (1, 1, 1), (0.25, 0.5, 0.5))
+    p_pos = relaxed_muon_supercell(host, (1, 1, 1), (0.75, 0.5, 0.5))
+    mid_pos = idpp_intermediate_structure(
+        r_half, p_pos, start_fractional=(0.25, 0.5, 0.5), end_fractional=(0.75, 0.5, 0.5)
+    )
+    mid_neg = idpp_intermediate_structure(
+        r_half, p_pos, start_fractional=(0.25, 0.5, 0.5), end_fractional=(-0.25, 0.5, 0.5)
+    )
+    assert mid_pos.fractional_positions[-1][0] == pytest.approx(0.5, abs=0.1)
+    assert mid_neg.fractional_positions[-1][0] == pytest.approx(0.0, abs=0.1)
+
+
+def test_enumerate_ts_candidates_aligns_permuted_host_atoms_when_endpoints_already_aligned() -> (
+    None
+):
+    host = host_structure(
+        label="Cu",
+        lattice=3.0,
+        species=("Cu",),
+        positions=((0.0, 0.0, 0.0),),
+    )
+    reactant = relaxed_muon_supercell(host, (2, 2, 2), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (2, 2, 2), (0.75, 0.5, 0.5))
+    # Permute host atoms and relocate the muon to index 2 while keeping muons already on anchors.
+    perm = [5, 2, 8, 0, 7, 1, 6, 3, 4]
+    shuffled_product = Structure(
+        label="shuffled-product",
+        lattice_vectors=product.lattice_vectors,
+        species=[product.species[i] for i in perm],
+        fractional_positions=[product.fractional_positions[i] for i in perm],
+    )
+
+    ref_cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+    )
+    perm_cands = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=shuffled_product,
+    )
+
+    assert len(perm_cands) == len(ref_cands)
+    assert perm_cands[0].fractional_position == pytest.approx(
+        ref_cands[0].fractional_position, abs=1e-9
+    )
+    assert perm_cands[0].clearance_ang == pytest.approx(ref_cands[0].clearance_ang, abs=1e-9)
+
+
+def test_uep_potential_evaluation_uses_memory_bounded_chunks() -> None:
+    class _SpyUepField(_AnalyticUepField):
+        def __init__(self, lattice: np.ndarray, func: Any) -> None:
+            super().__init__(lattice, func)
+            self.batch_sizes: list[int] = []
+
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            arr = np.asarray(points, dtype=float).reshape(-1, 3)
+            self.batch_sizes.append(len(arr))
+            return super().potential(arr)
+
+    host = host_structure(label="Cube", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    spy: Any = _SpyUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[1] - 2.5) ** 2 + (r[2] - 2.5) ** 2,
+    )
+    mirror_y = (np.diag([1.0, -1.0, 1.0]), np.zeros(3))
+    locus_2d = project_to_symmetry_locus((0.5, 0.5, 0.5), [mirror_y], host.lattice_vectors)
+    assert locus_2d is not None
+
+    snap_locus_to_uep_optimum(
+        locus_2d, host, spy, start_fractional=(0.5, 0.25, 0.5), end_fractional=(0.5, 0.75, 0.5)
+    )
+    hop_uep_profile(spy, (0.5, 0.25, 0.5), (0.5, 0.75, 0.5), n_points=51)
+
+    assert spy.batch_sizes
+    assert max(spy.batch_sizes) <= 8
+
+
+def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
+    # Non-magnetic host with spin-seeded muonium (+1.0 on reactant, -1.0 on relaxed TS):
+    # preserve_muon_spin=True must refuse opposite-spin muonium; preserve_muon_spin=False
+    # flips it globally so the returned intermediate carries +1.0.
+    host = host_structure(label="Si", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    reactant = Structure(
+        label="R",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, 1.0]},
+    )
+    product = Structure(
+        label="P",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.75, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, 1.0]},
+    )
+    opposite_ts = Structure(
+        label="TS-opposite-muon-spin",
+        lattice_vectors=host.lattice_vectors,
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [0.0, -1.0]},
+    )
+
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            reactant,
+            product,
+            ts_fractional=(0.5, 0.5, 0.5),
+            relaxed_ts_structure=opposite_ts,
+            pristine_structure=host,
+            preserve_muon_spin=True,
+        )
+
+    flipped = seeded_intermediate_structure(
+        reactant,
+        product,
+        ts_fractional=(0.5, 0.5, 0.5),
+        relaxed_ts_structure=opposite_ts,
+        pristine_structure=host,
+        preserve_muon_spin=False,
+    )
+    assert flipped.properties["atomic_spins"] == pytest.approx([0.0, 1.0], abs=1e-12)
+
+    # In a magnetic host where host spins already match (+2, -2) but muon spin is opposite (-1 vs +1),
+    # no global spin transformation can match both host and muon -> rejected even for preserve_muon_spin=False!
+    afm_reactant = Structure(
+        label="AFM-R",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.25, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, 1.0]},
+    )
+    afm_product = Structure(
+        label="AFM-P",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.75, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, 1.0]},
+    )
+    afm_bad_mu_ts = Structure(
+        label="AFM-TS-bad-muon",
+        lattice_vectors=host.lattice_vectors,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5], [0.5, 0.5, 0.25]],
+        properties={"atomic_spins": [2.0, -2.0, -1.0]},
+    )
+    with pytest.raises(EnergyBarrierError, match="spin order is incompatible"):
+        seeded_intermediate_structure(
+            afm_reactant,
+            afm_product,
+            ts_fractional=(0.5, 0.5, 0.25),
+            relaxed_ts_structure=afm_bad_mu_ts,
+            preserve_muon_spin=False,
+        )
+
+
+def test_evaluate_locus_position_anchors_boundary_crossing_hop() -> None:
+    host = host_structure(label="Cube", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    mirror_x = (np.diag([-1.0, 1.0, 1.0]), np.zeros(3))
+    # Locus anchored at x = 0.0 for a hop crossing x = 0 from 0.9 to 0.1 (unwrapped 0.9 -> 1.1).
+    locus = project_to_symmetry_locus((0.0, 0.5, 0.5), [mirror_x], host.lattice_vectors)
+    assert locus is not None
+
+    evaluation = evaluate_locus_position(
+        locus,
+        (0.0, 0.0),
+        host,
+        start_fractional=(0.9, 0.5, 0.5),
+        end_fractional=(0.1, 0.5, 0.5),
+    )
+
+    assert evaluation.reaction_coordinate == pytest.approx(0.5, abs=1e-12)
+    assert evaluation.lateral_offset_ang == pytest.approx(0.0, abs=1e-12)
+    assert evaluation.unwrapped_fractional_position == pytest.approx((1.0, 0.5, 0.5), abs=1e-12)
+
+
+def test_snap_locus_to_uep_optimum_honours_explicit_bounds_and_strict_min_clearance() -> None:
+    # Host atom at (2.5, 2.5, 2.5) (cell centre) inside a 10 A cubic box.
+    host = host_structure(
+        label="BigCube", lattice=10.0, species=("Si",), positions=((0.25, 0.25, 0.25),)
+    )
+    # 2D longitudinal mirror plane x = 2.5, basis = (e_y, e_z) anchored at (2.5, 2.5, 2.5).
+    locus_2d = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.25, 0.25, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 2.5),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0]]),
+        operation_count=1,
+    )
+    # Saddle located at (2.5, 6.0, 5.5) -> locus coords u = (3.5, 3.0), far outside default radius!
+    saddle_field: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: -((r[1] - 6.0) ** 2) + (r[2] - 5.5) ** 2,
+    )
+    snapped_box = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        saddle_field,
+        start_fractional=(0.25, 0.2, 0.25),
+        end_fractional=(0.25, 0.8, 0.25),
+        bounds_ang=((2.5, 4.5), (2.0, 4.0)),
+        mode="saddle",
+        min_clearance_ang=0.5,
+    )
+    assert 2.5 - 1e-6 <= snapped_box.coordinates_ang[0] <= 4.5 + 1e-6
+    assert 2.0 - 1e-6 <= snapped_box.coordinates_ang[1] <= 4.0 + 1e-6
+    assert snapped_box.cartesian_position_ang == pytest.approx((2.5, 6.0, 5.5), abs=0.15)
+    assert snapped_box.clearance_ang >= 0.5
+
+    # Strict min_clearance_ang: even when unconstrained minimum sits on the host atom (2.5, 2.5, 2.5),
+    # minimum mode stays outside min_clearance_ang = 1.0 A.
+    min_on_atom_field: Any = _AnalyticUepField(
+        np.diag([10.0, 10.0, 10.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[1] - 2.5) ** 2 + (r[2] - 2.5) ** 2,
+    )
+    snapped_min = snap_locus_to_uep_optimum(
+        locus_2d,
+        host,
+        min_on_atom_field,
+        bounds_ang=((-2.0, 2.0), (-2.0, 2.0)),
+        mode="minimum",
+        min_clearance_ang=1.0,
+    )
+    assert snapped_min.clearance_ang >= 1.0 - 1e-9
+
+    # Impossible min_clearance_ang raises cleanly in saddle, minimum, 1D, and 0D modes (never
+    # reinstates rejected low-clearance points or an untested anchor outside bounds).
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            saddle_field,
+            start_fractional=(0.25, 0.2, 0.25),
+            end_fractional=(0.25, 0.8, 0.25),
+            bounds_ang=((2.5, 4.5), (2.0, 4.0)),
+            mode="saddle",
+            min_clearance_ang=20.0,
+        )
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_2d,
+            host,
+            min_on_atom_field,
+            bounds_ang=((-0.2, 0.2), (-0.2, 0.2)),
+            mode="minimum",
+            min_clearance_ang=1.0,
+        )
+    locus_1d = SymmetryLocus(
+        dimension=1,
+        fractional_position=(0.25, 0.25, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 2.5),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[0.0, 1.0, 0.0]]),
+        constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        operation_count=1,
+    )
+    with pytest.raises(EnergyBarrierError, match="minimum host clearance"):
+        snap_locus_to_uep_optimum(
+            locus_1d,
+            host,
+            min_on_atom_field,
+            bounds_ang=((-0.2, 0.2),),
+            mode="minimum",
+            min_clearance_ang=1.0,
+        )
+
+
+def test_enumerate_ts_candidates_sorts_occupied_idpp_fallback_below_unoccupied_seeds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Host atom sits right at the high-symmetry (0D, 3-constraint) midpoint (0.5, 0.5, 0.5)
+    # of the hop (0.25, 0.5, 0.5) -> (0.75, 0.5, 0.5). Force IDPP to fall back to that occupied
+    # midpoint and verify every unoccupied candidate ranks strictly ahead of it.
+    host = host_structure(
+        label="ObstacleCube",
+        lattice=4.0,
+        species=("Cu",),
+        positions=((0.5, 0.5, 0.5),),
+    )
+    reactant = relaxed_muon_supercell(host, (1, 1, 1), (0.25, 0.5, 0.5))
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.75, 0.5, 0.5))
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("force occupied linear midpoint fallback")
+
+    monkeypatch.setattr(eb, "_idpp_central_image", _boom)
+
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=reactant,
+        product_structure=product,
+        occupancy_tolerance_ang=0.05,
+    )
+
+    assert len(candidates) >= 2
+    assert candidates[0].clearance_ang > 0.05
+    occupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang <= 0.05]
+    unoccupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang > 0.05]
+    assert unoccupied_indices
+    if occupied_indices:
+        assert max(unoccupied_indices) < min(occupied_indices)

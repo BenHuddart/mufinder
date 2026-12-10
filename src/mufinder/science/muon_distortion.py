@@ -277,10 +277,15 @@ def map_muon_distortion(
     """Pair the host ions of a relaxed muon supercell with their pristine sites.
 
     ``muon_position`` is the selected site in fractional coordinates of the
-    pristine host cell. ``distorted_structure`` is the relaxed supercell with
-    exactly one muon marker. Host atoms are paired first to remove any rigid
-    cell drift before validating the muon offset. Every validation failure
-    raises ``error``.
+    pristine host cell (either in the pristine host frame or as a raw folded
+    coordinate from a drifted relaxation). ``distorted_structure`` is the relaxed
+    supercell with exactly one muon marker. Host atoms are paired first to remove
+    any rigid cell drift before validating the muon offset. When ``muon_position``
+    matches the raw drifted muon coordinate more closely than the drift-removed
+    host-frame muon coordinate, it is shifted into the pristine host frame by
+    subtracting :func:`host_centroid_shift_fractional` so ``pristine_vectors``
+    and ``distorted_vectors`` always share the exact pristine host frame. Every
+    validation failure raises ``error``.
     """
 
     # Validate host atoms and single muon marker before supercell detection so
@@ -298,7 +303,10 @@ def map_muon_distortion(
     supercell_lattice = context.supercell_lattice
 
     # Pair host atoms first and extract the unweighted rigid host-ion centroid shift.
-    host_shift, _raw_idx, _raw_off = _pair_host_only(context, error=error)
+    host_shift, raw_idx, raw_off = _pair_host_only(context, error=error)
+    host_unit = context.host_frac_super @ matrix
+    host_disps = ((host_unit - host_shift) - (context.unit_frac[raw_idx] + raw_off)) + host_shift
+    bulk_shift = np.median(host_disps, axis=0)
 
     muon_unit_raw = muon_super @ matrix
     raw_muon_wrapped = wrap_fractional(muon_unit_raw, snap_tolerance=float(snap_tolerance))
@@ -307,17 +315,59 @@ def map_muon_distortion(
         host_frame_muon_unwrapped, snap_tolerance=float(snap_tolerance)
     )
 
-    site = np.asarray(
+    site_input = np.asarray(
         wrap_fractional(
             np.asarray(muon_position, dtype=float).reshape(3),
             snap_tolerance=float(snap_tolerance),
-        )
-    )
-    muon_delta_to_site = np.asarray(
-        nearest_image_delta(host_frame_muon_unwrapped, site, unit_lattice),
+        ),
         dtype=float,
     )
-    muon_offset = float(np.linalg.norm(muon_delta_to_site @ unit_lattice))
+    delta_host_frame = np.asarray(
+        nearest_image_delta(host_frame_muon_unwrapped, site_input, unit_lattice),
+        dtype=float,
+    )
+    offset_host_frame = float(np.linalg.norm(delta_host_frame @ unit_lattice))
+    delta_bulk_frame = np.asarray(
+        nearest_image_delta(muon_unit_raw - bulk_shift, site_input, unit_lattice),
+        dtype=float,
+    )
+    offset_bulk_frame = float(np.linalg.norm(delta_bulk_frame @ unit_lattice))
+    delta_raw = np.asarray(
+        nearest_image_delta(muon_unit_raw, site_input, unit_lattice),
+        dtype=float,
+    )
+    offset_raw = float(np.linalg.norm(delta_raw @ unit_lattice))
+
+    # Existing saved sites store raw folded coordinates from a relaxed cell, whereas
+    # host-frame callers supply pristine-frame coordinates. Convert a raw-frame site
+    # into the pristine host frame whenever host-frame matching exceeds tolerance or a
+    # multi-atom cell exhibits genuine bulk rigid drift (never reinterpreting a single-
+    # host-atom local displacement within tolerance as a rigid cell drift).
+    bulk_shift_ang = float(np.linalg.norm(bulk_shift @ unit_lattice))
+    has_multi_atom_rigid_drift = (len(context.host_symbols) >= 3 and bulk_shift_ang > 1e-12) or (
+        len(context.host_symbols) == 2
+        and bulk_shift_ang > 1e-12
+        and float(np.min(np.linalg.norm(host_disps @ unit_lattice, axis=1))) > 1e-6
+    )
+    use_raw_frame = offset_raw + 1e-12 < offset_host_frame and (
+        offset_host_frame > float(muon_tolerance_ang)
+        or (has_multi_atom_rigid_drift and offset_raw + 1e-12 < offset_bulk_frame)
+    )
+    if use_raw_frame:
+        site = np.asarray(
+            wrap_fractional(site_input - bulk_shift, snap_tolerance=float(snap_tolerance)),
+            dtype=float,
+        )
+        muon_delta_to_site = np.asarray(
+            nearest_image_delta(host_frame_muon_unwrapped, site, unit_lattice),
+            dtype=float,
+        )
+        muon_offset = float(np.linalg.norm(muon_delta_to_site @ unit_lattice))
+    else:
+        site = site_input
+        muon_delta_to_site = delta_host_frame
+        muon_offset = offset_host_frame
+
     if muon_offset > float(muon_tolerance_ang):
         raise error(
             f"The selected muon site is {muon_offset:.3f} Å from the muon in the distorted structure; "
@@ -400,6 +450,17 @@ def equivalent_site_distortion(
     """
 
     source = np.asarray(distortion.muon_fractional, dtype=float)
+    candidate_shifts: list[np.ndarray] = []
+    host_shift = np.asarray(distortion.host_centroid_shift_fractional, dtype=float)
+    if np.any(np.abs(host_shift) > 1e-12):
+        candidate_shifts.append(host_shift)
+    if distortion.raw_muon_fractional is not None:
+        raw_delta = np.asarray(distortion.raw_muon_fractional, dtype=float) - source
+        raw_delta = raw_delta - np.rint(raw_delta)
+        if np.any(np.abs(raw_delta) > 1e-12) and not any(
+            np.allclose(raw_delta, prev, atol=1e-12) for prev in candidate_shifts
+        ):
+            candidate_shifts.append(raw_delta)
     if operation is not None:
         target = np.asarray(
             wrap_fractional(np.asarray(muon_position, dtype=float).reshape(3), snap_tolerance=1e-12)
@@ -409,6 +470,19 @@ def equivalent_site_distortion(
         image = source @ rotation.T + translation
         delta = target - image
         shift = np.round(delta)
+        if np.any(np.abs(delta - shift) > 1e-5):
+            for drift in candidate_shifts:
+                target_host = np.asarray(
+                    wrap_fractional(target - drift @ rotation.T, snap_tolerance=1e-12),
+                    dtype=float,
+                )
+                delta_host = target_host - image
+                shift_host = np.round(delta_host)
+                if np.all(np.abs(delta_host - shift_host) <= 1e-5):
+                    target = target_host
+                    delta = delta_host
+                    shift = shift_host
+                    break
         if np.any(np.abs(delta - shift) > 1e-5):
             raise error(
                 "The supplied symmetry operation does not map the distorted structure's site "
@@ -437,6 +511,13 @@ def equivalent_site_distortion(
     )
     if _same_fractional(source, target, tolerance):
         return distortion
+    for drift in candidate_shifts:
+        raw_source = np.asarray(
+            wrap_fractional(source + drift, snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE),
+            dtype=float,
+        )
+        if _same_fractional(raw_source, target, tolerance):
+            return distortion
     cell = spglib_cell(pristine_structure)
     if cell is None:
         raise error("spglib could not determine symmetry operations: a species is not an element")
@@ -455,6 +536,24 @@ def equivalent_site_distortion(
                 target,
                 error=error,
             )
+    for drift in candidate_shifts:
+        raw_source = np.asarray(wrap_fractional(source + drift, snap_tolerance=1e-12), dtype=float)
+        raw_images = operation_images(raw_source, rotations, translations)
+        for index, raw_image in enumerate(raw_images):
+            if _same_fractional(raw_image, target, tolerance):
+                target_host = np.asarray(
+                    wrap_fractional(images[index], snap_tolerance=MUON_FRACTIONAL_SNAP_TOLERANCE),
+                    dtype=float,
+                )
+                return _apply_operation(
+                    pristine_structure,
+                    distortion,
+                    np.asarray(rotations[index], dtype=float),
+                    np.asarray(translations[index], dtype=float)
+                    + np.round(target_host - images[index]),
+                    target_host,
+                    error=error,
+                )
     raise error(
         "The requested muon site is not symmetry-equivalent to the distorted structure's site."
     )

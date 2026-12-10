@@ -6,11 +6,14 @@ from collections.abc import Sequence
 import copy
 from dataclasses import dataclass
 from functools import lru_cache
+import math
 
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.magnetic_properties import (
+    atomic_spins_from_magnetic_moments,
+    atomic_spins_from_structure,
     has_nonzero_spins,
     magnetic_moments_are_collinear,
 )
@@ -25,6 +28,7 @@ from mufinder.science.lattice import (
     minimum_image_distance_matrix,
     nearest_image_delta,
     nearest_image_distance_matrix,
+    reduced_lattice,
     wrap_fractional,
 )
 from mufinder.science.relaxation_analysis import (
@@ -178,10 +182,6 @@ _ZERO_ROW_RHS_TOLERANCE = 1e-8
 # The batched pair screen only decides which pairs are worth projecting exactly, so it
 # keeps anything within this slack of the exact acceptance thresholds.
 _PAIR_SCREEN_SLACK = 1e-6
-_BRANCH_SHIFT_OFFSETS = np.array(
-    [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1)],
-    dtype=float,
-)
 _GROUP_CLOSURE_MAX_ORDER = 1024
 _DEFAULT_SPIN_RELATIVE_TOLERANCE = 0.05
 
@@ -278,32 +278,38 @@ def _wrap_fractional_clean(position: Sequence[float] | np.ndarray) -> tuple[floa
     return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
 
 
-def _single_operation_branches(
-    point: np.ndarray,
-    rotation: np.ndarray,
-    translation: np.ndarray,
-    lattice: np.ndarray,
-    inv_lattice_t: np.ndarray,
+def _single_operation_branches_reduced(
+    point_red: np.ndarray,
+    r_point: np.ndarray,
+    rotation_red: np.ndarray,
+    translation_red: np.ndarray,
+    inv_lattice_red_t: np.ndarray,
+    inv_gram_red: np.ndarray,
+    gram_diag_red: np.ndarray,
     *,
     residual_tolerance: float,
 ) -> tuple[int, list[np.ndarray]] | None:
-    """Return ``(rank, valid_shifts)`` for one non-identity operation near ``point``.
+    """Return ``(rank, valid_shifts_red)`` for one non-identity operation in a reduced basis.
 
-    Searches ``n in round(R p + t - p) + {-1, 0, +1}^3`` and rejects any branch
-    where a zero row of ``R - I`` has ``|n_i - t_i| > 1e-8`` or where the linear
-    system ``(R - I) x = n - t`` is inconsistent (glides, screws).
+    For any periodic fixed-point locus ``L = L + Z^3``, the Cartesian-nearest fixed
+    point to ``point_red`` differs from ``point_red`` by a displacement ``v`` inside
+    the Voronoi cell of the reduced lattice, satisfying ``|(G v)_j| <= 0.5 G_{jj}``.
+    Searching every integer shift ``n_red`` inside the resulting Voronoi-bounded box
+    around ``R_red p_red + t_red - p_red`` guarantees finding the true nearest branch
+    even on strongly sheared input cells, while rejecting inconsistent zero rows and
+    glide/screw operations.
     """
 
-    matrix = rotation - np.eye(3)
+    matrix = rotation_red - np.eye(3)
     zero_rows = np.linalg.norm(matrix, axis=-1) <= _ZERO_ROW_NORM_TOLERANCE
     for index in np.flatnonzero(zero_rows):
         if (
-            abs(float(translation[index]) - round(float(translation[index])))
+            abs(float(translation_red[index]) - round(float(translation_red[index])))
             > _ZERO_ROW_RHS_TOLERANCE
         ):
             return None
 
-    m_cart = matrix @ inv_lattice_t
+    m_cart = matrix @ inv_lattice_red_t
     u, singular_values, vt = np.linalg.svd(m_cart, full_matrices=True)
     cutoff = max(1e-10, 1e-10 * float(singular_values[0])) if singular_values.size else 1e-10
     rank = int(np.count_nonzero(singular_values > cutoff))
@@ -313,26 +319,38 @@ def _single_operation_branches(
     u_r = u[:, :rank]
     s_r = singular_values[:rank]
     vt_r = vt[:rank, :]
-    r_point = point @ lattice
 
-    n0 = np.round(rotation @ point + translation - point)
-    shifts = n0[None, :] + _BRANCH_SHIFT_OFFSETS
-    for index in np.flatnonzero(zero_rows):
-        shifts = shifts[np.abs(shifts[:, index] - translation[index]) <= _ZERO_ROW_RHS_TOLERANCE]
+    center_shift = rotation_red @ point_red + translation_red - point_red
+    voronoi_bounds = 0.5 * np.sum(
+        np.abs(matrix @ inv_gram_red) * gram_diag_red[None, :],
+        axis=1,
+    )
+    axis_values: list[np.ndarray] = []
+    for axis in range(3):
+        if zero_rows[axis]:
+            axis_values.append(np.array([float(round(float(translation_red[axis])))], dtype=float))
+            continue
+        half_span = max(1.0, float(voronoi_bounds[axis]))
+        lo = math.ceil(float(center_shift[axis]) - half_span - 1e-6)
+        hi = math.floor(float(center_shift[axis]) + half_span + 1e-6)
+        center_int = int(round(float(center_shift[axis])))
+        lo = min(lo, center_int)
+        hi = max(hi, center_int)
+        axis_values.append(np.arange(lo, hi + 1, dtype=float))
+
+    mesh = np.meshgrid(*axis_values, indexing="ij")
+    shifts = np.stack([grid.ravel() for grid in mesh], axis=-1)
     if shifts.size == 0:
         return None
 
-    valid: list[np.ndarray] = []
-    for shift in shifts:
-        rhs = shift - translation
-        misfit = m_cart @ r_point - rhs
-        r_proj = r_point - vt_r.T @ ((u_r.T @ misfit) / s_r)
-        residual = float(np.linalg.norm(m_cart @ r_proj - rhs))
-        if np.isfinite(residual) and residual <= residual_tolerance:
-            valid.append(np.asarray(shift, dtype=float))
-    if not valid:
+    rhs = shifts - translation_red[None, :]
+    misfit = (m_cart @ r_point)[None, :] - rhs
+    r_proj = r_point[None, :] - (((misfit @ u_r) / s_r[None, :]) @ vt_r)
+    residuals = np.linalg.norm((r_proj @ m_cart.T) - rhs, axis=1)
+    valid_indices = np.flatnonzero(np.isfinite(residuals) & (residuals <= residual_tolerance))
+    if valid_indices.size == 0:
         return None
-    return (rank, valid)
+    return (rank, [np.asarray(shifts[int(index)], dtype=float) for index in valid_indices])
 
 
 def _solve_cartesian_projection(
@@ -362,7 +380,8 @@ def project_to_symmetry_locus(
 ) -> SymmetryLocus | None:
     """Project ``reference_fractional`` onto the fixed-point locus of ``operations``.
 
-    Searches periodic shift branches ``n in round(R p + t - p) + {-1, 0, +1}^3``
+    Reduces ``lattice_vectors`` via :func:`~mufinder.science.lattice.reduced_lattice`
+    and searches every periodic shift branch within the Voronoi-cell metric bound
     for each operation, rejects inconsistent zero-row and glide/screw branches,
     and computes the minimum-distance projection plus orthonormal tangent and
     normal bases in the actual Cartesian metric of ``lattice_vectors``.
@@ -372,8 +391,17 @@ def project_to_symmetry_locus(
     point = np.asarray(reference_fractional, dtype=float).reshape(3)
     lattice = lattice_matrix(lattice_vectors)
     inv_lattice = np.linalg.inv(lattice)
-    inv_lattice_t = inv_lattice.T
+    reduced_lat, transform = reduced_lattice(lattice)
+    transform_f = np.asarray(transform, dtype=float)
+    inv_transform_f = np.rint(np.linalg.inv(transform_f)).astype(float)
+    inv_reduced_lat = np.linalg.inv(reduced_lat)
+    inv_reduced_lat_t = inv_reduced_lat.T
+    gram_red = reduced_lat @ reduced_lat.T
+    inv_gram_red = np.linalg.inv(gram_red)
+    gram_diag_red = np.diag(gram_red)
+
     normalized = _normalize_operations(operations)
+    point_red = point @ inv_transform_f
     r_point = point @ lattice
 
     non_identity: list[tuple[np.ndarray, np.ndarray, int, list[np.ndarray]]] = []
@@ -383,19 +411,37 @@ def project_to_symmetry_locus(
             if np.any(np.abs(translation - np.round(translation)) > _ZERO_ROW_RHS_TOLERANCE):
                 return None
             continue
-        branch_info = _single_operation_branches(
-            point,
-            rotation,
-            translation,
-            lattice,
-            inv_lattice_t,
+        orig_matrix = rotation - identity
+        orig_zero_rows = np.linalg.norm(orig_matrix, axis=-1) <= _ZERO_ROW_NORM_TOLERANCE
+        for index in np.flatnonzero(orig_zero_rows):
+            if (
+                abs(float(translation[index]) - round(float(translation[index])))
+                > _ZERO_ROW_RHS_TOLERANCE
+            ):
+                return None
+
+        rot_red_raw = inv_transform_f.T @ rotation @ transform_f.T
+        rot_red = (
+            np.rint(rot_red_raw)
+            if np.allclose(rotation, np.rint(rotation), atol=1e-9)
+            else rot_red_raw
+        )
+        trans_red = inv_transform_f.T @ translation
+        branch_info = _single_operation_branches_reduced(
+            point_red,
+            r_point,
+            rot_red,
+            trans_red,
+            inv_reduced_lat_t,
+            inv_gram_red,
+            gram_diag_red,
             residual_tolerance=residual_tolerance,
         )
         if branch_info is None:
             return None
         rank, valid_shifts = branch_info
         if rank > 0:
-            non_identity.append((rotation, translation, rank, valid_shifts))
+            non_identity.append((rot_red, trans_red, rank, valid_shifts))
 
     if not non_identity:
         wrapped = _wrap_fractional_clean(point)
@@ -422,10 +468,10 @@ def project_to_symmetry_locus(
     subspaces: list[tuple[np.ndarray, np.ndarray]] = [(np.empty((0,), dtype=float), r_point.copy())]
     vt_final = np.eye(3, dtype=float)
 
-    for rotation, translation, _op_rank, valid_shifts in non_identity:
-        matrix = rotation - identity
+    for rotation_red, translation_red, _op_rank, valid_shifts in non_identity:
+        matrix = rotation_red - identity
         zero_rows = np.linalg.norm(matrix, axis=-1) <= _ZERO_ROW_NORM_TOLERANCE
-        m_cart = matrix @ inv_lattice_t
+        m_cart = matrix @ inv_reduced_lat_t
         candidate_a = np.vstack([a_cart, m_cart]) if a_cart.size else m_cart
         u, singular_values, vt = np.linalg.svd(candidate_a, full_matrices=True)
         cutoff = max(1e-10, 1e-10 * float(singular_values[0])) if singular_values.size else 1e-10
@@ -434,12 +480,14 @@ def project_to_symmetry_locus(
         if new_rank == current_rank:
             kept: list[tuple[np.ndarray, np.ndarray]] = []
             for b_vec, r_proj in subspaces:
-                f_proj = r_proj @ inv_lattice
-                n_check = np.round(rotation @ f_proj + translation - f_proj)
-                if np.any(zero_rows & (np.abs(n_check - translation) > _ZERO_ROW_RHS_TOLERANCE)):
+                f_proj_red = r_proj @ inv_reduced_lat
+                n_check = np.round(rotation_red @ f_proj_red + translation_red - f_proj_red)
+                if np.any(
+                    zero_rows & (np.abs(n_check - translation_red) > _ZERO_ROW_RHS_TOLERANCE)
+                ):
                     continue
-                frac_err = rotation @ f_proj + translation - f_proj - n_check
-                cart_err = float(np.linalg.norm(frac_err @ lattice))
+                frac_err = rotation_red @ f_proj_red + translation_red - f_proj_red - n_check
+                cart_err = float(np.linalg.norm(frac_err @ reduced_lat))
                 if (
                     np.isfinite(cart_err)
                     and float(np.linalg.norm(frac_err)) <= max(residual_tolerance, 1e-6)
@@ -456,19 +504,21 @@ def project_to_symmetry_locus(
         vt_r = vt[:new_rank, :]
         next_subspaces: list[tuple[np.ndarray, np.ndarray]] = []
         for b_vec, r_proj in subspaces:
-            f_proj = r_proj @ inv_lattice
+            f_proj_red = r_proj @ inv_reduced_lat
             shift_candidates = list(valid_shifts)
-            local_n = np.round(rotation @ f_proj + translation - f_proj)
-            if not np.any(zero_rows & (np.abs(local_n - translation) > _ZERO_ROW_RHS_TOLERANCE)):
+            local_n = np.round(rotation_red @ f_proj_red + translation_red - f_proj_red)
+            if not np.any(
+                zero_rows & (np.abs(local_n - translation_red) > _ZERO_ROW_RHS_TOLERANCE)
+            ):
                 if not any(
                     np.allclose(local_n, existing, atol=1e-9) for existing in shift_candidates
                 ):
                     shift_candidates.append(local_n)
             for shift in shift_candidates:
                 new_b = (
-                    np.concatenate([b_vec, shift - translation])
+                    np.concatenate([b_vec, shift - translation_red])
                     if b_vec.size
-                    else (shift - translation)
+                    else (shift - translation_red)
                 )
                 r_new = _solve_cartesian_projection(
                     r_point,
@@ -496,12 +546,12 @@ def project_to_symmetry_locus(
     best_r: np.ndarray | None = None
     best_key: tuple[float, tuple[float, float, float]] | None = None
     for _, r_proj in subspaces:
-        f_proj = r_proj @ inv_lattice
+        f_proj_red = r_proj @ inv_reduced_lat
         ok = True
-        for rotation, translation, _, _ in non_identity:
-            image = rotation @ f_proj + translation
-            n_check = np.round(image - f_proj)
-            if float(np.linalg.norm((image - f_proj - n_check) @ lattice)) > max(
+        for rotation_red, translation_red, _, _ in non_identity:
+            image = rotation_red @ f_proj_red + translation_red
+            n_check = np.round(image - f_proj_red)
+            if float(np.linalg.norm((image - f_proj_red - n_check) @ reduced_lat)) > max(
                 residual_tolerance, 1e-6
             ):
                 ok = False
@@ -509,7 +559,7 @@ def project_to_symmetry_locus(
         if not ok:
             continue
         distance = float(np.linalg.norm(r_proj - r_point))
-        wrapped = _wrap_fractional_clean(f_proj)
+        wrapped = _wrap_fractional_clean(r_proj @ inv_lattice)
         key = (round(distance, 12), wrapped)
         if best_key is None or key < best_key:
             best_key = key
@@ -944,6 +994,12 @@ def wyckoff_label_for_position(
     if not orbit:
         return _unavailable_match("Could not construct a symmetry orbit for the position.")
 
+    host_distances = (
+        nearest_image_distance_matrix([position], host_positions, lattice)[0]
+        if len(host_positions)
+        else np.empty((0,), dtype=float)
+    )
+    min_host_distance = float(np.min(host_distances)) if host_distances.size else float("inf")
     occupied = _orbit_is_occupied(
         orbit, host_positions, lattice, tolerance_ang=float(occupancy_tolerance_ang)
     )
@@ -954,25 +1010,42 @@ def wyckoff_label_for_position(
                 [position],
                 lattice,
             )
-            <= max(float(symprec) * 10.0, 1e-4)
+            <= max(float(symprec), 1e-5)
         )
     )
     special = stabilizer > 1 or len(orbit) < symmetry_count
 
-    label = None if occupied else _label_candidate(host_cell, orbit, symprec=float(symprec))
+    # Label the query's own orbit whenever it does not coincide with a host atom within
+    # spglib's overlap tolerance; only fall back to the host atom's own orbit (with its
+    # own multiplicity and letter) when overlapping a host site.
+    overlap_tol = max(float(symprec) * 2.0, 1e-4)
+    label = (
+        _label_candidate(host_cell, orbit, symprec=float(symprec))
+        if min_host_distance > overlap_tol
+        else None
+    )
+    if label is not None:
+        special = (label.multiplicity < symmetry_count) or (
+            label.site_symmetry_symbol not in (None, "", "1")
+        )
     if label is None and occupied:
         dataset = get_crystal_symmetry_dataset(host_cell, symprec=float(symprec))
         if dataset is not None and len(host_positions):
-            distances = nearest_image_distance_matrix([position], host_positions, lattice)[0]
-            nearest_index = int(np.argmin(distances))
+            nearest_index = int(np.argmin(host_distances))
+            host_multiplicity = int(
+                np.count_nonzero(
+                    dataset.equivalent_atoms == dataset.equivalent_atoms[nearest_index]
+                )
+            )
             letter = str(dataset.wyckoffs[nearest_index])
             site_symbols = dataset.site_symmetry_symbols
             site_symbol = (
                 str(site_symbols[nearest_index]) if nearest_index < len(site_symbols) else None
             )
+            special = host_multiplicity < symmetry_count
             label = _CandidateLabel(
-                label=f"{len(orbit)}{letter}",
-                multiplicity=len(orbit),
+                label=f"{host_multiplicity}{letter}",
+                multiplicity=host_multiplicity,
                 letter=letter,
                 site_symmetry_symbol=site_symbol,
                 space_group_number=int(dataset.number),
@@ -1036,18 +1109,139 @@ def _pair_atoms_under_operation(
     return permutation
 
 
+def _parse_scalar_spins(raw: object, atom_count: int) -> list[float] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != atom_count:
+        return None
+    parsed: list[float] = []
+    for value in raw:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return None
+        if not math.isfinite(number):
+            return None
+        parsed.append(number)
+    return parsed
+
+
+def _collinear_magnetic_structure_spins(structure: Structure) -> list[float] | None:
+    """Read collinear per-atom spins from ``structure.properties["magnetic_structure"]``."""
+
+    magnetic = structure.properties.get("magnetic_structure")
+    if not isinstance(magnetic, dict):
+        return None
+    if not magnetic_moments_are_collinear(magnetic):
+        return None
+    atom_count = len(structure.species)
+    moments = magnetic.get("moments")
+    has_atom_index = isinstance(moments, list) and any(
+        isinstance(entry, dict) and "atom_index" in entry for entry in moments
+    )
+    fallback = (
+        atomic_spins_from_magnetic_moments(magnetic, atom_count=atom_count, honour_atom_index=True)
+        if has_atom_index
+        else atomic_spins_from_structure(structure, atom_count=atom_count)
+    )
+    if fallback is not None and has_nonzero_spins(fallback):
+        return fallback
+    if not isinstance(moments, list) or not moments:
+        return fallback
+
+    # Handle collinear moment vectors lying in the xy plane (where z components are zero).
+    vectors: list[tuple[int, np.ndarray]] = []
+    axis: np.ndarray | None = None
+    for index, moment in enumerate(moments):
+        if not isinstance(moment, dict):
+            continue
+        atom_index = index
+        if has_atom_index and "atom_index" in moment:
+            try:
+                atom_index = int(moment["atom_index"])
+            except (TypeError, ValueError):
+                continue
+        if atom_index < 0 or atom_index >= atom_count:
+            continue
+        raw_vec = moment.get("vector")
+        if not isinstance(raw_vec, (list, tuple)) or len(raw_vec) < 3:
+            continue
+        try:
+            vec = np.array([float(raw_vec[0]), float(raw_vec[1]), float(raw_vec[2])], dtype=float)
+        except (TypeError, ValueError):
+            continue
+        if not np.all(np.isfinite(vec)):
+            continue
+        vectors.append((atom_index, vec))
+        norm = float(np.linalg.norm(vec))
+        if axis is None and norm > 1e-6:
+            unit = vec / norm
+            significant = np.flatnonzero(np.abs(unit) > 1e-9)
+            pivot = int(significant[0]) if significant.size else int(np.argmax(np.abs(unit)))
+            if unit[pivot] < 0.0:
+                unit = -unit
+            axis = unit
+    if axis is None:
+        return fallback
+    projected = [0.0] * atom_count
+    for atom_index, vec in vectors:
+        projected[atom_index] = float(np.dot(vec, axis))
+    return projected
+
+
 def _collinear_structure_spins(structure: Structure) -> np.ndarray | None:
-    raw = structure.properties.get("atomic_spins")
-    if not isinstance(raw, (list, tuple)) or len(raw) != len(structure.species):
-        return None
-    try:
-        spins = np.asarray([float(value) for value in raw], dtype=float)
-    except (TypeError, ValueError):
-        return None
+    """Return collinear per-atom spins using MuFinder's shared magnetic-property contract."""
+
     magnetic = structure.properties.get("magnetic_structure")
     if isinstance(magnetic, dict) and not magnetic_moments_are_collinear(magnetic):
         return None
-    return spins
+    atom_count = len(structure.species)
+    raw = structure.properties.get("atomic_spins")
+    if raw is None:
+        raw = structure.properties.get("initial_magnetic_moments")
+    parsed = _parse_scalar_spins(raw, atom_count)
+    fallback = _collinear_magnetic_structure_spins(structure)
+
+    if parsed is not None:
+        if (
+            not isinstance(structure.properties.get("supercell_asset"), dict)
+            and fallback is not None
+            and not has_nonzero_spins(parsed)
+            and has_nonzero_spins(fallback)
+        ):
+            return np.asarray(fallback, dtype=float)
+        return np.asarray(parsed, dtype=float)
+    if fallback is not None:
+        return np.asarray(fallback, dtype=float)
+    return None
+
+
+def _operation_spin_discrepancy(
+    permutation: Sequence[int],
+    host_indices: Sequence[int],
+    all_spins: np.ndarray | None,
+    *,
+    preserve_muon_spin: bool,
+    spin_relative_tolerance: float,
+) -> float | None:
+    """Return the host spin discrepancy if ``permutation`` matches within tolerance, else ``None``."""
+
+    if all_spins is None or not host_indices:
+        return 0.0
+    host_idx = np.asarray(host_indices, dtype=int)
+    host_spins = all_spins[host_idx]
+    if not has_nonzero_spins(host_spins.tolist()):
+        return 0.0
+    mapped_indices = np.asarray([permutation[int(index)] for index in host_idx], dtype=int)
+    mapped_spins = all_spins[mapped_indices]
+    spin_atol = max(1e-6, float(spin_relative_tolerance) * float(np.max(np.abs(host_spins))))
+    same_err = float(np.max(np.abs(mapped_spins - host_spins)))
+    best_err: float | None = same_err if same_err <= spin_atol else None
+    if not preserve_muon_spin:
+        flip_err = float(np.max(np.abs(mapped_spins + host_spins)))
+        if flip_err <= spin_atol and (best_err is None or flip_err < best_err):
+            best_err = flip_err
+    return best_err
 
 
 def _operation_matches_host_spins(
@@ -1058,22 +1252,85 @@ def _operation_matches_host_spins(
     preserve_muon_spin: bool,
     spin_relative_tolerance: float,
 ) -> bool:
-    if all_spins is None or not host_indices:
-        return True
-    host_idx = np.asarray(host_indices, dtype=int)
-    host_spins = all_spins[host_idx]
-    if not has_nonzero_spins(host_spins.tolist()):
-        return True
-    mapped_indices = np.asarray([permutation[int(index)] for index in host_idx], dtype=int)
-    mapped_spins = all_spins[mapped_indices]
-    spin_atol = max(1e-6, float(spin_relative_tolerance) * float(np.max(np.abs(host_spins))))
-    if bool(np.allclose(mapped_spins, host_spins, rtol=0.0, atol=spin_atol)):
-        return True
-    if not preserve_muon_spin and bool(
-        np.allclose(mapped_spins, -host_spins, rtol=0.0, atol=spin_atol)
-    ):
-        return True
-    return False
+    return (
+        _operation_spin_discrepancy(
+            permutation,
+            host_indices,
+            all_spins,
+            preserve_muon_spin=preserve_muon_spin,
+            spin_relative_tolerance=spin_relative_tolerance,
+        )
+        is not None
+    )
+
+
+def _prune_to_closed_subgroup(
+    entries: Sequence[tuple[tuple[np.ndarray, np.ndarray], list[int], float]],
+) -> list[tuple[tuple[np.ndarray, np.ndarray], list[int]]]:
+    """Prune tolerance-filtered operations to a closed subgroup containing the identity."""
+
+    identity = (np.eye(3, dtype=float), np.zeros(3, dtype=float))
+    active = list(entries)
+
+    def _find_index(
+        target: tuple[np.ndarray, np.ndarray],
+        items: Sequence[tuple[tuple[np.ndarray, np.ndarray], list[int], float]],
+    ) -> int | None:
+        return next(
+            (
+                idx
+                for idx, (op, _perm, _err) in enumerate(items)
+                if _same_operation_mod_lattice(op, target)
+            ),
+            None,
+        )
+
+    while len(active) > 1:
+        # 1. Remove any element whose inverse is absent from the retained set.
+        dropped_inverse = False
+        next_active: list[tuple[tuple[np.ndarray, np.ndarray], list[int], float]] = []
+        for op, perm, err in active:
+            if _same_operation_mod_lattice(op, identity):
+                next_active.append((op, perm, err))
+                continue
+            rot_inv = np.linalg.inv(op[0])
+            inv_op = (rot_inv, -(rot_inv @ op[1]))
+            if _find_index(inv_op, active) is not None:
+                next_active.append((op, perm, err))
+            else:
+                dropped_inverse = True
+        if dropped_inverse:
+            active = next_active
+            continue
+
+        # 2. Find any pair (a, b) whose product is missing; drop the higher-discrepancy factor.
+        missing_pair: tuple[int, int] | None = None
+        for idx_a, (op_a, _perm_a, _err_a) in enumerate(active):
+            for idx_b, (op_b, _perm_b, _err_b) in enumerate(active):
+                product = (op_a[0] @ op_b[0], op_a[0] @ op_b[1] + op_a[1])
+                if _find_index(product, active) is None:
+                    missing_pair = (idx_a, idx_b)
+                    break
+            if missing_pair is not None:
+                break
+        if missing_pair is None:
+            break
+
+        idx_a, idx_b = missing_pair
+        # Never drop the identity; prefer dropping the element with larger spin discrepancy.
+        if _same_operation_mod_lattice(active[idx_a][0], identity):
+            drop_idx = idx_b
+        elif _same_operation_mod_lattice(active[idx_b][0], identity):
+            drop_idx = idx_a
+        elif active[idx_a][2] > active[idx_b][2] + 1e-12:
+            drop_idx = idx_a
+        elif active[idx_b][2] > active[idx_a][2] + 1e-12:
+            drop_idx = idx_b
+        else:
+            drop_idx = max(idx_a, idx_b)
+        active.pop(drop_idx)
+
+    return [(op, perm) for op, perm, _err in active]
 
 
 def _same_operation_mod_lattice(
@@ -1142,7 +1399,8 @@ def filter_spin_preserving_operations(
 ) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
     """Return the subset of ``operations`` compatible with ``structure``'s host and muon spins.
 
-    When the host carries collinear magnetic moments in ``properties["atomic_spins"]``,
+    When the host carries collinear magnetic moments (via ``atomic_spins``,
+    ``initial_magnetic_moments``, or a collinear ``magnetic_structure``),
     operations that preserve the host spin pattern are always kept, and global
     spin-flipping operations are kept only when ``preserve_muon_spin`` is ``False``.
     When ``structure`` contains a single muon, operations with no fixed-point locus
@@ -1216,23 +1474,27 @@ def symmetrize_structure_to_operations(
                 "The filtered symmetry operations do not share a common fixed-point locus for the muon."
             )
 
-    # Re-filter closed group against spin constraints to guard against numerical drift.
-    permutations: list[list[int]] = []
-    valid_group: list[tuple[np.ndarray, np.ndarray]] = []
+    # Re-filter closed group against spin constraints and prune to a closed subgroup so
+    # borderline tolerance matches never break orbit partitioning.
+    spin_filtered: list[tuple[tuple[np.ndarray, np.ndarray], list[int], float]] = []
     for rotation, translation in group:
         permutation = _pair_atoms_under_operation(
             positions, species_keys, rotation, translation, lattice
         )
-        if not _operation_matches_host_spins(
+        spin_error = _operation_spin_discrepancy(
             permutation,
             host_indices,
             spins,
             preserve_muon_spin=preserve_muon_spin,
             spin_relative_tolerance=spin_relative_tolerance,
-        ):
+        )
+        if spin_error is None:
             continue
-        valid_group.append((rotation, translation))
-        permutations.append(permutation)
+        spin_filtered.append(((rotation, translation), permutation, spin_error))
+
+    closed_entries = _prune_to_closed_subgroup(spin_filtered)
+    valid_group = [op for op, _perm in closed_entries]
+    permutations = [perm for _op, perm in closed_entries]
 
     if len(valid_group) <= 1:
         return Structure(
@@ -1246,7 +1508,7 @@ def symmetrize_structure_to_operations(
             properties=copy.deepcopy(dict(structure.properties)),
         )
 
-    # Verify the atom permutations form a valid group action.
+    # Verify the closed subgroup's atom permutations form a valid group action.
     for idx_a, (rot_a, trans_a) in enumerate(valid_group):
         for idx_b, (rot_b, trans_b) in enumerate(valid_group):
             product = (rot_a @ rot_b, rot_a @ trans_b + trans_a)
@@ -1259,7 +1521,7 @@ def symmetrize_structure_to_operations(
                 None,
             )
             if product_idx is None:
-                continue
+                raise ValueError("Retained symmetry operations do not form a closed group.")
             perm_a = permutations[idx_a]
             perm_b = permutations[idx_b]
             perm_ab = permutations[product_idx]

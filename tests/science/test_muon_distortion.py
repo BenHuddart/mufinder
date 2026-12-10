@@ -367,3 +367,57 @@ def test_oblique_triclinic_p_bar_1_pairs_accurately_under_rigid_shift_and_equiva
     assert inverted.displacements[int(inv_moved[0])] == pytest.approx(
         tuple(-v for v in displacement), abs=1e-9
     )
+
+
+@pytest.mark.parametrize("drift_ang", [0.2, 0.6], ids=["small-0.2A-drift", "large-0.6A-drift"])
+def test_saved_raw_drifted_site_is_accepted_and_aligned_into_pristine_host_frame(
+    drift_ang: float,
+) -> None:
+    # Existing saved sites from MuonRelaxationController store the raw folded coordinate
+    # (muon_final_fractional_position_host) of the relaxed cell. Under both a small (0.2 A)
+    # and a >0.5 A (0.6 A) rigid cell drift, passing that raw saved site must never fail the
+    # 0.5 A check and must recover the exact pristine host-frame reference and displacements.
+    relaxed = relaxed_muon_supercell(_IRON, (3, 3, 3), _SITE, {(1.0, 0.0, 0.0): (0.1, 0.0, 0.0)})
+    drift_unit = np.array([drift_ang / 3.0, -0.25 * drift_ang / 3.0, 0.15 * drift_ang / 3.0])
+    drift_super = drift_unit / 3.0
+    drifted = Structure(
+        label=f"drifted-{drift_ang}",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0)) for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=_IRON.id,
+    )
+    saved_raw_site = tuple(float(v) for v in np.mod(np.asarray(_SITE) + drift_unit, 1.0))
+
+    baseline = map_muon_distortion(_IRON, relaxed, _SITE)
+    distortion = map_muon_distortion(_IRON, drifted, saved_raw_site)
+
+    assert distortion.muon_fractional == pytest.approx(_SITE, abs=1e-12)
+    assert distortion.muon_offset_ang == pytest.approx(baseline.muon_offset_ang, abs=1e-9)
+    assert distortion.raw_muon_fractional == pytest.approx(saved_raw_site, abs=1e-12)
+    # Every pristine vector matches modulo the supercell lattice (atoms on exact ±4.5 A
+    # Wigner-Seitz boundary faces may pick either equivalent ±4.5 A periodic image), and all
+    # displacements match baseline exactly.
+    inv_super = np.linalg.inv(distortion.supercell_lattice)
+    pristine_diff_super = (distortion.pristine_vectors - baseline.pristine_vectors) @ inv_super
+    np.testing.assert_allclose(pristine_diff_super, np.rint(pristine_diff_super), atol=1e-9)
+    np.testing.assert_allclose(distortion.displacements, baseline.displacements, atol=1e-9)
+    moved = np.flatnonzero(np.linalg.norm(distortion.displacements, axis=1) > 1e-9)
+    assert moved.size == 1
+
+    # Symmetry-equivalent expansion using either the pristine image or the drifted raw image
+    # (with or without explicit operation) carries the distortion cleanly.
+    rot_90 = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+    raw_equiv = tuple(float(v) for v in np.mod(np.asarray(saved_raw_site) @ rot_90.T, 1.0))
+    carried_op = equivalent_site_distortion(
+        _IRON, distortion, raw_equiv, operation=(rot_90, np.zeros(3))
+    )
+    carried_auto = equivalent_site_distortion(_IRON, distortion, raw_equiv)
+    expected_equiv = equivalent_site_distortion(_IRON, baseline, (0.0, 0.5, 0.0))
+
+    assert carried_op.muon_fractional == pytest.approx((0.0, 0.5, 0.0), abs=1e-9)
+    assert carried_auto.muon_fractional == pytest.approx((0.0, 0.5, 0.0), abs=1e-9)
+    np.testing.assert_allclose(carried_op.displacements, expected_equiv.displacements, atol=1e-9)
+    np.testing.assert_allclose(carried_auto.displacements, expected_equiv.displacements, atol=1e-9)
