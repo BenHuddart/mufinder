@@ -1,10 +1,12 @@
 """The project home's cell survey: the host cell in 3D with the muon positions found.
 
 ``CellSurveyWidget`` holds an :class:`~mufinder.app.atomic_structure_viewer.AtomicStructureViewer`
-showing the active host with one muon sphere per marker of a
-:class:`~mufinder.services.project_survey.SurveyLayer`: the pinned sites, else
+showing the active host with one marker per entry of a
+:class:`~mufinder.services.project_survey.SurveyLayer` (spheres for stopping
+sites and diamonds for transition states, resolved from
+:func:`~mufinder.app.theme.structure_overlay_colours`): the pinned sites, else
 the most refined positions found so far. One marker can be highlighted, with a
-translucent halo around its sphere. The positions come from
+translucent halo around its glyph. The positions come from
 :mod:`mufinder.services.project_survey`.
 
 The viewer is created after the card's first paint, so opening a project shows
@@ -18,7 +20,7 @@ from __future__ import annotations
 import logging
 import sys
 
-from PySide6.QtCore import QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer, MUON_VIEWER_RADIUS_ANG
@@ -28,10 +30,11 @@ from mufinder.app.structure_render_guard import (
 )
 from mufinder.app.theme import (
     SPACING,
-    STRUCTURE_OVERLAY_COLOURS,
+    StructureOverlayColours,
     card_margins,
     form_spacing,
     make_empty_state_label,
+    structure_overlay_colours,
     style_hint_text,
 )
 from mufinder.domain.models import Structure
@@ -259,6 +262,19 @@ class CellSurveyWidget(QFrame):
             self._creation_scheduled = True
             QTimer.singleShot(0, self, self._create_viewer_after_paint)
 
+    def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if event.type() in {
+            QEvent.Type.StyleChange,
+            QEvent.Type.PaletteChange,
+            QEvent.Type.ApplicationPaletteChange,
+        }:
+            self._refresh_theme_overlays()
+
+    def _refresh_theme_overlays(self) -> None:
+        if getattr(self, "_viewer", None) is not None and self._host is not None:
+            self._sync_viewer()
+
     def _create_viewer_after_paint(self) -> None:
         self._creation_scheduled = False
         self.create_viewer()
@@ -347,12 +363,18 @@ class CellSurveyWidget(QFrame):
         if frame is not None and frame.isHidden():
             frame.show()
 
+    @staticmethod
+    def _resolve_marker_colour(color_role: str, colours: StructureOverlayColours) -> str:
+        value = getattr(colours, color_role, None) if color_role else None
+        return value if isinstance(value, str) and value else colours.muon
+
     def _point_overlays(self, host: Structure) -> list[dict[str, object]]:
-        """One muon sphere per marker, then a halo around the highlighted one."""
+        """One marker glyph per survey position, then a halo around the highlighted one."""
 
         layer = self._layer
         if layer is None:
             return []
+        colours = structure_overlay_colours()
         overlays: list[dict[str, object]] = []
         halo: dict[str, object] | None = None
         for index, marker in enumerate(layer.markers):
@@ -360,20 +382,24 @@ class CellSurveyWidget(QFrame):
                 position = lattice_frac_to_cart(marker.position, host.lattice_vectors)
             except LatticeError:
                 continue
+            shape = marker.shape if marker.shape in ("sphere", "diamond") else "sphere"
+            colour = self._resolve_marker_colour(marker.color_role, colours)
             overlays.append(
                 {
                     "positions": [position],
-                    "colors": STRUCTURE_OVERLAY_COLOURS.muon,
+                    "colors": colour,
                     "radii": [MUON_VIEWER_RADIUS_ANG],
                     "alpha": 0.96,
+                    "shape": shape,
                 }
             )
             if index == self._highlighted:
                 halo = {
                     "positions": [position],
-                    "colors": STRUCTURE_OVERLAY_COLOURS.highlight,
+                    "colors": colours.highlight,
                     "radii": [HIGHLIGHT_RADIUS_ANG],
                     "alpha": HIGHLIGHT_ALPHA,
+                    "shape": shape,
                 }
         if halo is not None:
             overlays.append(halo)
