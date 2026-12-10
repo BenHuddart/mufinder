@@ -16,7 +16,12 @@ import pytest
 
 from mufinder.domain.models import Structure
 from mufinder.science import spglib_compat, wyckoff_analysis
-from mufinder.science.lattice import minimum_image_distance
+from mufinder.science.lattice import (
+    fractional_to_cartesian,
+    minimum_image_distance,
+    nearest_image_distance,
+    nearest_image_distance_matrix,
+)
 from mufinder.science.relaxation_analysis import (
     RelaxedMuonSite,
     RelaxationClusterSummary,
@@ -24,16 +29,29 @@ from mufinder.science.relaxation_analysis import (
     cluster_connected_components,
 )
 from mufinder.science.site_generation import lattice_frac_to_cart
-from mufinder.science.spglib_compat import get_crystal_symmetry, spglib_cell, symmetry_orbit
+from mufinder.science.spglib_compat import (
+    get_crystal_symmetry,
+    spglib_cell,
+    symmetry_operations,
+    symmetry_orbit,
+)
 from mufinder.science.wyckoff_analysis import (
+    SymmetryLocus,
     _deduplicate_positions,
     _project_nearby_special_candidates,
     _project_to_constraints,
+    _screen_operation_pairs,
     assign_cluster_wyckoff_sites,
+    filter_spin_preserving_operations,
+    project_to_symmetry_locus,
+    symmetrize_structure_to_operations,
+    wyckoff_label_for_position,
 )
 from tests.support.symmetry_hosts import (
     bcc_host as _bcc_host,
+    cof2_host as _cof2_host,
     fcc_primitive_host as _fcc_primitive_host,
+    gdru2si2_host as _gdru2si2_host,
     hcp_host as _hcp_host,
     rutile_host as _rutile_host,
     triclinic_host as _triclinic_host,
@@ -213,14 +231,14 @@ _EXPECTED = {
         (1, "4c", (0.5, 0.0, 0.0), "2/m..", True, 0.05464477742657577, 0.027322388713287887),
         (2, "4d", (0.0, 0.5, 0.25), "-4..", True, 0.0, 0.0),
         (3, "8i", (0.3, 0.0, 0.5), "m..", True, 0.0, 0.0),
-        (4, "16k", (0.12, 0.25, 0.41), "1", False, 0.09188000000000009, 0.09188000000000009),
+        (4, "16k", (0.12, 0.27, 0.41), "1", False, 0.0, 0.0),
     ],
     ("rutile", "singles"): [
         (1, "4c", (0.5, 0.0, 0.0), "2/m..", True, 0.0, 0.0),
         (2, "4c", (0.5, 0.0, 0.5), "2/m..", True, 0.05464477742657574, 0.05464477742657574),
         (3, "4d", (0.0, 0.5, 0.25), "-4..", True, 0.0, 0.0),
         (4, "8i", (0.3, 0.0, 0.5), "m..", True, 0.0, 0.0),
-        (5, "16k", (0.12, 0.25, 0.41), "1", False, 0.09188000000000009, 0.09188000000000009),
+        (5, "16k", (0.12, 0.27, 0.41), "1", False, 0.0, 0.0),
     ],
     ("fcc", "connected"): [
         (1, "1b", (0.5, 0.5, 0.5), "m-3m", True, 0.0, 0.0),
@@ -317,7 +335,7 @@ def test_repeated_wyckoff_assignment_returns_identical_results() -> None:
 
     first = assign_cluster_wyckoff_sites(sites, clusters, host, match_tolerance_ang=0.25)
     second = assign_cluster_wyckoff_sites(sites, clusters, host, match_tolerance_ang=0.25)
-    tighter = assign_cluster_wyckoff_sites(sites, clusters, host, match_tolerance_ang=0.06)
+    tighter = assign_cluster_wyckoff_sites(sites, clusters, host, match_tolerance_ang=0.04)
 
     assert second == first
     # The tolerance participates in the result, so a different tolerance must not reuse it.
@@ -498,3 +516,323 @@ def test_wyckoff_assignment_reports_unavailable_symmetry_when_spglib_fails(monke
 
     assert assignments[0].match.matched is False
     assert "spglib" in assignments[0].match.warnings[0]
+
+
+# --- Symmetry loci, glide/screw rejection, Wyckoff labelling & orbit symmetrisation ---
+
+
+def _oblique_p_bar_1_host() -> Structure:
+    """Synthetic strongly sheared triclinic P-1 host (inversion only)."""
+
+    return Structure(
+        label="Triclinic P-1",
+        lattice_vectors=[[4.0, 0.0, 0.0], [3.6, 2.0, 0.0], [1.2, 0.5, 3.8]],
+        species=["Si", "O", "O"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.21, 0.34, 0.17],
+            [0.79, 0.66, 0.83],
+        ],
+    )
+
+
+def test_glide_and_screw_operations_are_rejected_in_constraints_pair_screen_and_loci() -> None:
+    host = _rutile_host()
+    rotations, translations = _host_operations(host)
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    point = np.array([0.12, 0.27, 0.41])
+
+    inconsistent_ops: list[tuple[np.ndarray, np.ndarray]] = []
+    consistent_mirror: tuple[np.ndarray, np.ndarray] | None = None
+    for rot, trans in zip(rotations, translations, strict=True):
+        matrix = rot - np.eye(3)
+        zero_rows = np.linalg.norm(matrix, axis=-1) <= 1e-12
+        if np.any(zero_rows & (np.abs(trans - np.round(trans)) > 1e-8)):
+            inconsistent_ops.append((rot, trans))
+        elif np.allclose(rot, np.diag([1.0, 1.0, -1.0])) and np.allclose(trans, 0.0):
+            consistent_mirror = (rot, trans)
+
+    # P4_2/mnm has 4_2 screw and n-glide operations with no fixed points.
+    assert len(inconsistent_ops) >= 4
+    assert consistent_mirror is not None
+
+    for op in inconsistent_ops:
+        assert _project_to_constraints(point, (op,)) is None
+        assert project_to_symmetry_locus(point, (op,), lattice) is None
+        assert (
+            _screen_operation_pairs(point, (op, consistent_mirror), lattice, cutoff_ang=2.0) == []
+        )
+
+
+def test_project_to_symmetry_locus_covers_all_dimensions_with_orthonormal_cartesian_bases() -> None:
+    host = _gdru2si2_host()
+    ops = symmetry_operations(spglib_cell(host), symprec=1e-3)
+    assert ops is not None
+    rots, trans = ops
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+
+    mirror_z = (np.diag([1.0, 1.0, -1.0]), np.zeros(3))
+    rot_c4z = (
+        np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]),
+        np.zeros(3),
+    )
+    inversion = (-np.eye(3), np.zeros(3))
+    identity = (np.eye(3), np.zeros(3))
+
+    cases = [
+        (3, [identity], (0.13, 0.24, 0.37)),
+        (2, [mirror_z], (0.13, 0.24, 0.46)),
+        (1, [rot_c4z], (0.04, 0.03, 0.37)),
+        (0, [inversion], (0.48, 0.02, 0.01)),
+        (0, [rot_c4z, mirror_z], (0.04, 0.03, 0.46)),
+    ]
+    for expected_dim, selected_ops, reference in cases:
+        locus = project_to_symmetry_locus(reference, selected_ops, lattice)
+        assert isinstance(locus, SymmetryLocus)
+        assert locus.dimension == expected_dim
+        assert locus.basis_cartesian.shape == (expected_dim, 3)
+        assert locus.constraint_normals_cartesian.shape == (3 - expected_dim, 3)
+        if expected_dim > 0:
+            np.testing.assert_allclose(
+                locus.basis_cartesian @ locus.basis_cartesian.T, np.eye(expected_dim), atol=1e-12
+            )
+        if expected_dim < 3:
+            np.testing.assert_allclose(
+                locus.constraint_normals_cartesian @ locus.constraint_normals_cartesian.T,
+                np.eye(3 - expected_dim),
+                atol=1e-12,
+            )
+        if 0 < expected_dim < 3:
+            np.testing.assert_allclose(
+                locus.basis_cartesian @ locus.constraint_normals_cartesian.T,
+                np.zeros((expected_dim, 3 - expected_dim)),
+                atol=1e-12,
+            )
+        # Moving along any tangent vector keeps the point invariant under every op.
+        pos_frac = np.asarray(locus.fractional_position, dtype=float)
+        for rot, t_vec in selected_ops:
+            assert nearest_image_distance(rot @ pos_frac + t_vec, pos_frac, lattice) < 1e-12
+        for tangent in locus.basis_cartesian:
+            shifted_cart = np.asarray(locus.cartesian_position_ang) + 0.37 * tangent
+            shifted_frac = shifted_cart @ np.linalg.inv(lattice)
+            for rot, t_vec in selected_ops:
+                assert (
+                    nearest_image_distance(rot @ shifted_frac + t_vec, shifted_frac, lattice)
+                    < 1e-12
+                )
+    # Pure non-zero translation has no fixed points.
+    assert (
+        project_to_symmetry_locus(
+            (0.1, 0.2, 0.3), [(np.eye(3), np.array([0.5, 0.5, 0.5]))], lattice
+        )
+        is None
+    )
+    assert len(rots) == 32 and len(trans) == 32
+
+
+def test_project_to_symmetry_locus_finds_true_cartesian_nearest_branch_in_oblique_p_bar_1() -> None:
+    host = _oblique_p_bar_1_host()
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    inversion = (-np.eye(3), np.zeros(3))
+    point = (0.26, 0.26, 0.02)
+
+    locus = project_to_symmetry_locus(point, [inversion], lattice)
+    assert locus is not None
+    assert locus.dimension == 0
+
+    # Compare against all 8 inversion centres in [0, 1)^3 using true Cartesian nearest-image distance.
+    centres = [(i * 0.5, j * 0.5, k * 0.5) for i in (0, 1) for j in (0, 1) for k in (0, 1)]
+    distances = [nearest_image_distance(point, centre, lattice) for centre in centres]
+    best_centre = centres[int(np.argmin(distances))]
+    best_distance = min(distances)
+
+    # Naive round(-2 * point) = (-1, -1, 0) gives (0.5, 0.5, 0.0), which is much farther in this sheared cell.
+    naive_distance = nearest_image_distance(point, (0.5, 0.5, 0.0), lattice)
+    assert best_distance + 0.5 < naive_distance
+    assert locus.fractional_position == pytest.approx(best_centre, abs=1e-12)
+    assert locus.distance_ang == pytest.approx(best_distance, abs=1e-12)
+
+
+def test_project_to_symmetry_locus_projects_orthogonally_in_non_orthogonal_fcc_metric() -> None:
+    host = _fcc_primitive_host()
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    rots, trans = _host_operations(host)
+    # Pick the 2-fold axis passing near (0.1, 0.3, 0.2) where fractional projection gave (1/6, 1/3, 1/6) at 0.1903 A.
+    point = (0.1, 0.3, 0.2)
+    loci = [
+        project_to_symmetry_locus(point, [(rot, t_vec)], lattice)
+        for rot, t_vec in zip(rots, trans, strict=True)
+        if not np.allclose(rot, np.eye(3))
+    ]
+    axis_loci = [loc for loc in loci if loc is not None and loc.dimension == 1]
+    best = min(axis_loci, key=lambda loc: loc.distance_ang)
+    # True Cartesian orthogonal projection onto the 12g axis is (0.15, 0.35, 0.15) at 0.1805 A (< 0.1903 A).
+    assert best.fractional_position == pytest.approx((0.15, 0.35, 0.15), abs=1e-12)
+    assert best.distance_ang == pytest.approx(0.1805, abs=1e-6)
+    delta_cart = fractional_to_cartesian(
+        np.asarray(best.fractional_position) - np.asarray(point), lattice
+    )
+    # Projection displacement is strictly perpendicular to the 1D locus tangent.
+    assert abs(float(np.dot(delta_cart, best.basis_cartesian[0]))) < 1e-12
+
+
+def test_wyckoff_label_for_position_labels_special_general_and_occupied_sites() -> None:
+    rutile = _rutile_host()
+    special = wyckoff_label_for_position(rutile, (0.5, 0.0, 0.0))
+    assert special.matched is True
+    assert special.label == "4c"
+    assert special.special is True
+    assert special.occupied is False
+
+    general = wyckoff_label_for_position(rutile, (0.12, 0.27, 0.41))
+    assert general.matched is True
+    assert general.label == "16k"
+    assert general.special is False
+    assert general.occupied is False
+
+    occupied = wyckoff_label_for_position(rutile, (0.0, 0.0, 0.0))
+    assert occupied.matched is True
+    assert occupied.occupied is True
+    assert occupied.label == "2a"
+
+    p_bar_1 = _oblique_p_bar_1_host()
+    inv_site = wyckoff_label_for_position(p_bar_1, (0.5, 0.0, 0.0))
+    assert inv_site.matched is True
+    assert inv_site.space_group_number == 2
+    assert inv_site.special is True
+    assert inv_site.occupied is False
+
+
+def _max_symmetry_discrepancy_ang(
+    structure: Structure,
+    operations: list[tuple[np.ndarray, np.ndarray]],
+) -> float:
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    frac = np.asarray(structure.fractional_positions, dtype=float)
+    species = list(structure.species)
+    worst = 0.0
+    for rot, trans in operations:
+        mapped = frac @ rot.T + trans
+        for index, label in enumerate(species):
+            same = [i for i, sp in enumerate(species) if sp == label]
+            dists = nearest_image_distance_matrix(mapped[index : index + 1], frac[same], lattice)[0]
+            worst = max(worst, float(np.min(dists)))
+    return worst
+
+
+def test_symmetrize_structure_orbit_averages_host_partners_without_collapsing_onto_muon_mirror() -> (
+    None
+):
+    # Two Si host partners straddling the x = 0.5 mirror plane plus a muon slightly off x = 0.5.
+    noisy = Structure(
+        label="Noisy host+muon",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si", "Si", "Si", "Si", "H:mu"],
+        fractional_positions=[
+            [0.24, 0.11, 0.01],  # partner of atom 1 across x = 0.5
+            [0.74, 0.09, 0.99],  # crosses z = 0 boundary!
+            [0.01, 0.51, 0.50],  # near x = 0 mirror image (self-partner)
+            [0.99, 0.50, 0.50],  # wait: pair (2, 3) across x = 0!
+            [0.515, 0.25, 0.25],  # muon near x = 0.5 mirror
+        ],
+    )
+    mirror_x = (np.diag([-1.0, 1.0, 1.0]), np.zeros(3))
+    sym = symmetrize_structure_to_operations(noisy, [mirror_x])
+
+    # Muon sits strictly on the x = 0.5 mirror plane.
+    assert sym.fractional_positions[4][0] == pytest.approx(0.5, abs=1e-13)
+    # Off-mirror host partners (0, 1) were orbit-averaged to x = 0.25 and x = 0.75 (NOT collapsed to x = 0.5!).
+    assert sym.fractional_positions[0][0] == pytest.approx(0.25, abs=1e-13)
+    assert sym.fractional_positions[1][0] == pytest.approx(0.75, abs=1e-13)
+    # Their y and z coordinates (straddling z = 0!) were orbit-averaged cleanly.
+    assert sym.fractional_positions[0][1] == pytest.approx(0.10, abs=1e-13)
+    assert sym.fractional_positions[1][1] == pytest.approx(0.10, abs=1e-13)
+    assert sym.fractional_positions[0][2] == pytest.approx(0.0, abs=1e-13)
+    assert sym.fractional_positions[1][2] == pytest.approx(0.0, abs=1e-13)
+    # Symmetry discrepancy across host + muon is well below 1e-13 A.
+    assert _max_symmetry_discrepancy_ang(sym, [mirror_x]) < 1e-13
+
+
+def test_symmetrize_structure_filters_magnetic_and_muonium_spin_flipping_operations() -> None:
+    # Antiferromagnetic CoF2 (P4_2/mnm) with a slightly noisy muon near (0.5, 0.0, 0.25) (4d-like site
+    # with -4.. / 2-fold ops that swap Co_1(+3) <-> Co_2(-3), plus spin-preserving ops).
+    base = _cof2_host()
+    ops = symmetry_operations(spglib_cell(base), symprec=1e-3)
+    assert ops is not None
+    rots, trans = ops
+    lattice = np.asarray(base.lattice_vectors, dtype=float)
+    site_4d = np.array([0.0, 0.5, 0.25])
+    # Collect the full crystal stabiliser of 4d in P4_2/mnm (order 4: E, C2z, S4, S4^3).
+    stab_ops = [
+        (rot, t_vec)
+        for rot, t_vec in zip(rots, trans, strict=True)
+        if nearest_image_distance(rot @ site_4d + t_vec, site_4d, lattice) < 1e-4
+    ]
+    assert len(stab_ops) == 4
+
+    # Perturb positions slightly and attach AFM host spins [+3, -3, 0, 0, 0, 0] + muonium spin +1.0.
+    noisy_positions = [list(pos) for pos in base.fractional_positions]
+    noisy_positions[2][0] += 0.004  # F1
+    noisy_positions[4][2] += 0.005  # F3 (swapped with F1 by S4, which also swaps Co1 <-> Co2)
+    noisy_positions.append([0.006, 0.495, 0.254])  # muon slightly off 4d
+    afm_muonium = Structure(
+        label="AFM CoF2 + Mu",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=noisy_positions,
+        properties={"atomic_spins": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+    )
+
+    # With preserve_muon_spin=False (diamagnetic mu+): all 4 ops (including Co1<->Co2 S4 spin-flippers) survive.
+    kept_diamag = filter_spin_preserving_operations(afm_muonium, stab_ops, preserve_muon_spin=False)
+    assert len(kept_diamag) == 4
+    sym_diamag = symmetrize_structure_to_operations(afm_muonium, stab_ops, preserve_muon_spin=False)
+    assert _max_symmetry_discrepancy_ang(sym_diamag, list(kept_diamag)) < 1e-13
+    # Under full S4 stabiliser, muon is pinned in all 3 coordinates to (0, 0.5, 0.25).
+    assert sym_diamag.fractional_positions[-1] == pytest.approx([0.0, 0.5, 0.25], abs=1e-13)
+
+    # With preserve_muon_spin=True (open-shell spin-seeded muonium): spin-flipping S4 ops are excluded,
+    # leaving only the spin-preserving subgroup {E, C2z} (order 2, z remains free!).
+    kept_muonium = filter_spin_preserving_operations(afm_muonium, stab_ops, preserve_muon_spin=True)
+    assert len(kept_muonium) == 2
+    sym_muonium = symmetrize_structure_to_operations(afm_muonium, stab_ops, preserve_muon_spin=True)
+    assert _max_symmetry_discrepancy_ang(sym_muonium, list(kept_muonium)) < 1e-13
+    # Under {E, C2z}, x and y snap to (0, 0.5) while z keeps its unflipped coordinate 0.254!
+    assert sym_muonium.fractional_positions[-1][:2] == pytest.approx([0.0, 0.5], abs=1e-13)
+    assert sym_muonium.fractional_positions[-1][2] == pytest.approx(0.254, abs=1e-12)
+
+    # Ferrimagnetic host [+3, -1] excludes Co1<->Co2 swap even when preserve_muon_spin=False.
+    ferri = Structure(
+        label="Ferri CoF2 + mu+",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=noisy_positions,
+        properties={"atomic_spins": [3.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+    )
+    kept_ferri = filter_spin_preserving_operations(ferri, stab_ops, preserve_muon_spin=False)
+    assert len(kept_ferri) == 2
+
+
+def test_symmetrize_structure_in_oblique_p_bar_1_achieves_sub_1e13_discrepancy() -> None:
+    base = _oblique_p_bar_1_host()
+    noisy_positions = [
+        [0.002, 0.998, 0.001],  # Si near inversion centre (0, 0, 0)
+        [0.214, 0.343, 0.168],  # O partner 1
+        [0.791, 0.662, 0.829],  # O partner 2 (inverted partner of atom 1)
+        [0.504, 0.996, 0.003],  # muon near (0.5, 0, 0)
+    ]
+    noisy = Structure(
+        label="Noisy P-1",
+        lattice_vectors=base.lattice_vectors,
+        species=[*base.species, "H:mu"],
+        fractional_positions=noisy_positions,
+    )
+    inversion = (-np.eye(3), np.zeros(3))
+    sym = symmetrize_structure_to_operations(noisy, [inversion])
+
+    assert sym.fractional_positions[0] == pytest.approx([0.0, 0.0, 0.0], abs=1e-13)
+    assert sym.fractional_positions[3] == pytest.approx([0.5, 0.0, 0.0], abs=1e-13)
+    # O partners are orbit-averaged (NOT collapsed onto (0.5, 0, 0) or (0, 0, 0)!).
+    assert sym.fractional_positions[1][0] == pytest.approx(0.2115, abs=1e-12)
+    assert sym.fractional_positions[2][0] == pytest.approx(0.7885, abs=1e-12)
+    assert _max_symmetry_discrepancy_ang(sym, [inversion]) < 1e-13

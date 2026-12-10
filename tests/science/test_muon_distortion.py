@@ -9,9 +9,12 @@ from mufinder.domain.models import Structure
 from mufinder.science.muon_distortion import (
     MuonDistortionError,
     equivalent_site_distortion,
+    host_centroid_shift_fractional,
+    host_frame_muon_fractional,
     map_muon_distortion,
 )
 from tests.support.structures import host_structure, relaxed_muon_supercell
+from tests.support.symmetry_hosts import rutile_host
 
 _IRON = host_structure(label="Fe", lattice=3.0, species=("Fe",), positions=((0.0, 0.0, 0.0),))
 _SITE = (0.5, 0.0, 0.0)
@@ -59,7 +62,14 @@ def test_rigid_drift_of_the_relaxed_cell_cancels() -> None:
     distortion = map_muon_distortion(_IRON, drifted, _SITE)
 
     np.testing.assert_allclose(distortion.displacements, 0.0, atol=1e-9)
-    assert distortion.muon_offset_ang == pytest.approx(float(np.linalg.norm(drift * 6.0)))
+    # Rigid cell drift is removed from the host frame before measuring muon_offset_ang,
+    # while raw and host-frame coordinates and the centroid shift are all retained.
+    assert distortion.muon_offset_ang == pytest.approx(0.0, abs=1e-12)
+    assert distortion.host_centroid_shift_fractional == pytest.approx(tuple(drift * 2.0), abs=1e-12)
+    assert distortion.host_frame_muon_fractional == pytest.approx(_SITE, abs=1e-12)
+    assert distortion.raw_muon_fractional == pytest.approx(
+        tuple(np.mod(np.asarray(_SITE) + drift * 2.0, 1.0)), abs=1e-12
+    )
 
 
 def test_mapping_ignores_atom_order() -> None:
@@ -245,3 +255,115 @@ def test_equivalent_site_must_be_in_the_symmetry_orbit() -> None:
             (0.25, 0.0, 0.0),
             operation=(np.eye(3), np.zeros(3)),
         )
+
+
+def test_large_rigid_host_shift_exceeding_muon_tolerance_is_not_falsely_rejected() -> None:
+    # A 1.58 A rigid translation of a 2x2x2 supercell exceeds DEFAULT_MUON_TOLERANCE_ANG (0.5 A),
+    # yet the muon has not moved relative to the host lattice.
+    relaxed = relaxed_muon_supercell(_IRON, (2, 2, 2), _SITE, {(1.0, 0.0, 0.0): (0.08, -0.04, 0.0)})
+    drift_super = np.array([0.18, -0.15, 0.12])
+    drift_cart_norm = float(np.linalg.norm(drift_super @ np.asarray(relaxed.lattice_vectors)))
+    assert drift_cart_norm > 1.5
+
+    drifted = Structure(
+        label="largely-drifted",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0)) for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=_IRON.id,
+    )
+
+    baseline = map_muon_distortion(_IRON, relaxed, _SITE)
+    distortion = map_muon_distortion(_IRON, drifted, _SITE)
+
+    assert distortion.muon_offset_ang == pytest.approx(baseline.muon_offset_ang, abs=1e-9)
+    np.testing.assert_allclose(distortion.displacements, baseline.displacements, atol=1e-9)
+    assert host_frame_muon_fractional(_IRON, drifted) == pytest.approx(
+        host_frame_muon_fractional(_IRON, relaxed), abs=1e-9
+    )
+    # Raw coordinates retain the drifted position while host-frame coordinates recover the site.
+    assert distortion.raw_muon_fractional is not None
+    assert distortion.host_frame_muon_fractional is not None
+    raw_vs_host_delta = np.subtract(
+        distortion.raw_muon_fractional, distortion.host_frame_muon_fractional
+    )
+    raw_vs_host_delta -= np.rint(raw_vs_host_delta)
+    assert raw_vs_host_delta == pytest.approx(distortion.host_centroid_shift_fractional, abs=1e-9)
+
+
+def test_multi_species_rigid_shift_and_host_only_centroid_shift() -> None:
+    host = rutile_host()
+    site = (0.5, 0.0, 0.0)
+    relaxed = relaxed_muon_supercell(host, (2, 2, 2), site)
+    # Shift by (0.31, -0.27, 0.35) in host unit cell (> 2.0 A, exceeding inter-sublattice spacing!).
+    drift_unit = np.array([0.31, -0.27, 0.35])
+    drift_super = drift_unit / 2.0
+    drifted = Structure(
+        label="drifted-rutile",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0)) for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=host.id,
+    )
+
+    shift = host_centroid_shift_fractional(host, drifted)
+    assert shift == pytest.approx(tuple(drift_unit), abs=1e-12)
+    assert host_frame_muon_fractional(host, drifted) == pytest.approx(site, abs=1e-12)
+
+    distortion = map_muon_distortion(host, drifted, site)
+    assert distortion.muon_offset_ang == pytest.approx(0.0, abs=1e-12)
+    np.testing.assert_allclose(distortion.displacements, 0.0, atol=1e-9)
+
+    # host_centroid_shift_fractional also works on a host-only structure without a muon marker.
+    host_only = Structure(
+        label="host-only-rutile",
+        lattice_vectors=drifted.lattice_vectors,
+        species=list(drifted.species[:-1]),
+        fractional_positions=[list(row) for row in drifted.fractional_positions[:-1]],
+        parent_structure_id=host.id,
+    )
+    assert host_centroid_shift_fractional(host, host_only) == pytest.approx(
+        tuple(drift_unit), abs=1e-12
+    )
+
+
+def test_oblique_triclinic_p_bar_1_pairs_accurately_under_rigid_shift_and_equivalent_site() -> None:
+    # Strongly sheared triclinic P-1 cell where naive component-wise fractional rounding fails.
+    triclinic = host_structure(
+        label="Triclinic P-1",
+        lattice=[[4.0, 0.0, 0.0], [-3.6, 2.0, 0.0], [1.2, 0.5, 3.8]],
+        species=("Si", "O", "O"),
+        positions=((0.0, 0.0, 0.0), (0.21, 0.34, 0.17), (0.79, 0.66, 0.83)),
+    )
+    site_a = (0.15, 0.25, 0.35)
+    site_b = (0.85, 0.75, 0.65)  # inversion image of site_a under P-1
+    displacement = (0.09, -0.05, 0.04)
+    relaxed = relaxed_muon_supercell(triclinic, (2, 2, 2), site_a, {(0.0, 0.0, 0.0): displacement})
+    drift_super = np.array([0.14, -0.11, 0.09])
+    drifted = Structure(
+        label="drifted-triclinic",
+        lattice_vectors=relaxed.lattice_vectors,
+        species=list(relaxed.species),
+        fractional_positions=[
+            list(np.mod(np.asarray(row) + drift_super, 1.0)) for row in relaxed.fractional_positions
+        ],
+        parent_structure_id=triclinic.id,
+    )
+
+    distortion = map_muon_distortion(triclinic, drifted, site_a)
+    moved = np.flatnonzero(np.linalg.norm(distortion.displacements, axis=1) > 1e-6)
+    assert moved.size == 1
+    assert distortion.displacements[int(moved[0])] == pytest.approx(displacement, abs=1e-9)
+
+    # Carry distortion to the inversion-equivalent site in the sheared triclinic cell.
+    inverted = equivalent_site_distortion(triclinic, distortion, site_b)
+    assert inverted.muon_fractional == pytest.approx(site_b, abs=1e-9)
+    inv_moved = np.flatnonzero(np.linalg.norm(inverted.displacements, axis=1) > 1e-6)
+    assert inv_moved.size == 1
+    assert inverted.displacements[int(inv_moved[0])] == pytest.approx(
+        tuple(-v for v in displacement), abs=1e-9
+    )
