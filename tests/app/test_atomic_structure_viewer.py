@@ -2083,3 +2083,340 @@ def test_selection_text_shows_structure_species_and_angstrom_unit(viewer) -> Non
     assert multi_tagged_text == "Selected atoms: 2 | #3 H:mu, #4 Fe:<i>site1</i>"
     assert "&lt;i&gt;site1&lt;/i&gt;" in viewer._selection_label.toolTip()
     assert "<i>" not in viewer._selection_label.toolTip()
+
+
+# --- Point-overlay glyph shapes & in-place vertex translation -----------------
+
+
+def test_point_overlays_render_sphere_and_diamond_glyphs_and_clean_up(viewer) -> None:
+    viewer.set_structure(cof2_host())
+    atom_sphere_points = _points_per_sphere(viewer._pyvista_atom_actor.mesh, 6)
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[0.5, 0.5, 0.5]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.25],
+            },
+            {
+                "positions": [[1.0, 1.5, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.path_end,
+                "radii": [0.2],
+                "shape": "sphere",
+            },
+            {
+                "positions": [[2.0, 1.0, 0.5], [3.0, 2.5, 1.5]],
+                "colors": [
+                    theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                    theme_module.STRUCTURE_OVERLAY_COLOURS.symmetry_axis,
+                ],
+                "radii": [0.3, 0.45],
+                "alpha": 0.85,
+                "shape": "diamond",
+            },
+        ]
+    )
+
+    assert len(viewer._pyvista_point_overlay_actors) == 3
+    default_sphere, explicit_sphere, diamond = viewer._pyvista_point_overlay_actors
+
+    for sphere_actor in (default_sphere, explicit_sphere):
+        assert sphere_actor.mesh.n_points == atom_sphere_points
+        assert sphere_actor.kwargs["smooth_shading"] is True
+        assert sphere_actor.kwargs["render"] is False
+
+    # Each diamond is a 6-vertex, 8-face manifold octahedron rendered flat-shaded.
+    assert diamond.mesh.n_points == 12
+    assert diamond.mesh.n_cells == 16
+    assert diamond.mesh.is_manifold
+    assert diamond.kwargs["smooth_shading"] is False
+    assert diamond.kwargs["opacity"] == pytest.approx(0.85)
+    assert diamond.kwargs["render"] is False
+    assert diamond.kwargs["rgb"] is True
+    assert diamond.kwargs["scalars"] == "atom_rgb"
+
+    expected_centres = np.array([[2.0, 1.0, 0.5], [3.0, 2.5, 1.5]], dtype=float)
+    assert np.allclose(_block_centres(diamond.mesh, 2), expected_centres)
+    for index, (centre, radius) in enumerate(zip(expected_centres, (0.3, 0.45))):
+        block = np.asarray(diamond.mesh.points, dtype=float)[index * 6 : (index + 1) * 6]
+        assert np.allclose(np.linalg.norm(block - centre, axis=1), radius)
+        assert np.allclose(block.min(axis=0), centre - radius)
+        assert np.allclose(block.max(axis=0), centre + radius)
+
+    # Clearing removes every actor and resets cached metadata.
+    actors = list(viewer._pyvista_point_overlay_actors)
+    viewer.set_point_overlays([])
+    assert viewer._pyvista_point_overlay_actors == []
+    assert viewer._pyvista_drawn_point_overlay_specs == []
+    assert viewer._pyvista_point_overlay_resolution is None
+    for actor in actors:
+        assert actor not in viewer._canvas.plotter._actors
+
+
+@pytest.mark.parametrize("bad_shape", ["cube", "", "DIAMOND", 42])
+def test_point_overlays_reject_unknown_shape_without_corrupting_drawn_state(
+    viewer, bad_shape
+) -> None:
+    viewer.set_structure(_magnetic_host())
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 2.0, 3.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            }
+        ]
+    )
+    (original_actor,) = viewer._pyvista_point_overlay_actors
+    original_specs = list(viewer._pyvista_drawn_point_overlay_specs)
+
+    with pytest.raises(ValueError, match="Unsupported point overlay shape"):
+        viewer.set_point_overlays(
+            [
+                {
+                    "positions": [[2.0, 2.0, 2.0]],
+                    "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                    "shape": bad_shape,
+                }
+            ]
+        )
+
+    assert viewer._pyvista_point_overlay_actors == [original_actor]
+    assert viewer._pyvista_drawn_point_overlay_specs == original_specs
+    assert np.allclose(_block_centres(original_actor.mesh, 1), [[1.0, 2.0, 3.0]])
+
+
+def test_point_overlays_translate_in_place_across_repeated_moves(viewer, monkeypatch) -> None:
+    viewer.set_structure(_magnetic_host())
+    sphere_positions = np.array([[0.5, 0.5, 0.5], [1.5, 1.0, 0.5]], dtype=float)
+    diamond_positions = np.array([[2.0, 2.0, 2.0]], dtype=float)
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": sphere_positions,
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.2, 0.3],
+                "alpha": 0.9,
+                "shape": "sphere",
+            },
+            {
+                "positions": diamond_positions,
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.35],
+                "alpha": 0.95,
+                "shape": "diamond",
+            },
+        ]
+    )
+    # Mutating caller-owned arrays afterwards must not taint cached specs.
+    sphere_positions[0] = [99.0, 99.0, 99.0]
+    diamond_positions[0] = [-99.0, -99.0, -99.0]
+
+    actors = list(viewer._pyvista_point_overlay_actors)
+    assert len(actors) == 2
+    initial_actor_count = len(viewer._canvas.plotter._actors)
+    renders = count_scene_renders(monkeypatch)
+    counter = _RenderCounter(viewer, monkeypatch)
+
+    moves = [
+        (
+            np.array([[0.75, 0.5, 0.5], [1.6, 1.25, 0.75]], dtype=float),
+            np.array([[2.25, 2.1, 1.8]], dtype=float),
+        ),
+        (
+            np.array([[1.2, 0.9, 0.6], [1.9, 1.5, 1.0]], dtype=float),
+            np.array([[2.8, 2.4, 2.2]], dtype=float),
+        ),
+        (
+            np.array([[0.25, 0.25, 0.25], [1.0, 1.0, 1.0]], dtype=float),
+            np.array([[1.5, 1.5, 1.5]], dtype=float),
+        ),
+    ]
+    for next_spheres, next_diamonds in moves:
+        counter.reset()
+        mtimes_before = [actor.mesh.GetMTime() for actor in actors]
+        viewer.set_point_overlays(
+            [
+                {
+                    "positions": next_spheres,
+                    "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                    "radii": [0.2, 0.3],
+                    "alpha": 0.9,
+                    "shape": "sphere",
+                },
+                {
+                    "positions": next_diamonds,
+                    "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                    "radii": [0.35],
+                    "alpha": 0.95,
+                    "shape": "diamond",
+                },
+            ]
+        )
+
+        assert renders[viewer] == 0
+        assert counter.add_mesh_render_flags == []
+        assert counter.main == 1
+        assert len(viewer._canvas.plotter._actors) == initial_actor_count
+        assert len(viewer._pyvista_point_overlay_actors) == 2
+        assert viewer._pyvista_point_overlay_actors[0] is actors[0]
+        assert viewer._pyvista_point_overlay_actors[1] is actors[1]
+        assert [actor.mesh.GetMTime() for actor in actors] > mtimes_before
+        assert np.allclose(_block_centres(actors[0].mesh, 2), next_spheres, atol=1e-6)
+        assert np.allclose(_block_centres(actors[1].mesh, 1), next_diamonds, atol=1e-12)
+        diamond_pts = np.asarray(actors[1].mesh.points, dtype=float)
+        assert np.allclose(diamond_pts.min(axis=0), next_diamonds[0] - 0.35, atol=1e-12)
+        assert np.allclose(diamond_pts.max(axis=0), next_diamonds[0] + 0.35, atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    "changed_overlays",
+    [
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3, 0.3],
+                "alpha": 0.9,
+                "shape": "diamond",
+            },
+            {
+                "positions": [[3.0, 3.0, 3.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.2],
+                "alpha": 0.9,
+                "shape": "sphere",
+            },
+        ],
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ],
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3, 0.3],
+                "alpha": 0.9,
+                "shape": "sphere",
+            }
+        ],
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3, 0.45],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ],
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3, 0.3],
+                "alpha": 0.5,
+                "shape": "diamond",
+            }
+        ],
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.3, 0.3],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ],
+    ],
+    ids=["overlay-count", "point-count", "shape", "radius", "alpha", "colour"],
+)
+def test_point_overlays_rebuild_when_topology_or_style_changes(
+    viewer, monkeypatch, changed_overlays
+) -> None:
+    viewer.set_structure(_magnetic_host())
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0], [2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3, 0.3],
+                "alpha": 0.9,
+                "shape": "diamond",
+            }
+        ]
+    )
+    (original_actor,) = viewer._pyvista_point_overlay_actors
+    counter = _RenderCounter(viewer, monkeypatch)
+
+    viewer.set_point_overlays(changed_overlays)
+
+    assert counter.add_mesh_render_flags
+    assert all(flag is False for flag in counter.add_mesh_render_flags)
+    assert original_actor not in viewer._canvas.plotter._actors
+    assert len(viewer._pyvista_point_overlay_actors) == len(changed_overlays)
+    assert all(actor is not original_actor for actor in viewer._pyvista_point_overlay_actors)
+
+
+def test_point_overlays_skip_non_finite_coordinates_and_keep_state_synced(viewer) -> None:
+    viewer.set_structure(_magnetic_host())
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            }
+        ]
+    )
+    (original_actor,) = viewer._pyvista_point_overlay_actors
+
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[np.nan, 1.0, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            },
+            {
+                "positions": [[1.0, np.inf, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [0.3],
+            },
+            {
+                "positions": [[1.0, 1.0, 1.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.muon,
+                "radii": [np.nan],
+            },
+        ]
+    )
+
+    assert original_actor not in viewer._canvas.plotter._actors
+    assert viewer._pyvista_point_overlay_actors == []
+    assert viewer._pyvista_drawn_point_overlay_specs == []
+
+    # A subsequent valid overlay rebuilds cleanly with no stale cache.
+    viewer.set_point_overlays(
+        [
+            {
+                "positions": [[2.0, 2.0, 2.0]],
+                "colors": theme_module.STRUCTURE_OVERLAY_COLOURS.transition_state_marker,
+                "radii": [0.3],
+                "shape": "diamond",
+            }
+        ]
+    )
+    assert len(viewer._pyvista_point_overlay_actors) == 1
+    assert np.allclose(
+        _block_centres(viewer._pyvista_point_overlay_actors[0].mesh, 1), [[2.0, 2.0, 2.0]]
+    )

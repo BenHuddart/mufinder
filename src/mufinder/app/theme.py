@@ -1540,13 +1540,20 @@ def cluster_color_map(cluster_labels: Iterable[int]) -> dict[int, str]:
 
 @dataclass(frozen=True, slots=True)
 class StructureOverlayColours:
-    """Fixed colours of what a workflow draws over a 3D structure, the same in both themes.
+    """Colours of what a workflow draws over a 3D structure.
 
     ``muon`` is a muon site or the muon's phonon displacement, ``path_start``
     and ``path_end`` the endpoints of an energy-barrier path and ``path_arrow``
     the arrow between them, ``spin_up`` and ``spin_down`` the two spin
-    directions, ``line`` a line overlay given no colour of its own, and
-    ``highlight`` the halo around a muon site picked out from the others.
+    directions, ``line`` a line overlay given no colour of its own,
+    ``highlight`` the halo around a muon site picked out from the others,
+    ``symmetry_plane`` a mirror or glide symmetry plane overlay,
+    ``symmetry_axis`` a symmetry rotation axis overlay, and
+    ``transition_state_marker`` a transition-state saddle marker.
+
+    :data:`STRUCTURE_OVERLAY_COLOURS` provides theme-independent defaults with
+    accessible contrast in both light and dark modes; call
+    :func:`structure_overlay_colours` for theme-tuned variants.
     """
 
     muon: str = "#E11D48"
@@ -1557,9 +1564,37 @@ class StructureOverlayColours:
     spin_down: str = "#D7301F"
     line: str = "#15A3A3"
     highlight: str = "#35C8E8"
+    symmetry_plane: str = "#2E7DD1"
+    symmetry_axis: str = "#AC6C00"
+    transition_state_marker: str = "#8B5CF6"
 
 
 STRUCTURE_OVERLAY_COLOURS = StructureOverlayColours()
+
+
+def structure_overlay_colours(
+    palette: MuFinderPalette | None = None,
+) -> StructureOverlayColours:
+    """Return 3D structure overlay colours tuned for ``palette`` (default: current theme).
+
+    ``symmetry_plane``, ``symmetry_axis``, and ``transition_state_marker`` adapt
+    to the active light or dark viewer background so they retain strong contrast
+    in both themes while keeping the fixed chemistry/path roles unchanged.
+    """
+
+    active = palette or current_palette()
+    if active.mode == THEME_DARK:
+        return StructureOverlayColours(
+            symmetry_plane="#60A5FA",
+            symmetry_axis="#FBBF24",
+            transition_state_marker="#C084FC",
+        )
+    return StructureOverlayColours(
+        symmetry_plane="#1D4ED8",
+        symmetry_axis="#A85600",
+        transition_state_marker="#7C3AED",
+    )
+
 
 #: The comparison table's best-agreement value, fixed because a table item keeps
 #: its colour when the theme changes.

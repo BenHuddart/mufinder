@@ -10,6 +10,7 @@ from functools import cache, wraps
 import importlib.util
 import logging
 import math
+from typing import Literal
 
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
@@ -111,12 +112,17 @@ class _ViewerSliceSpec:
     alpha: float
 
 
+PointOverlayShape = Literal["sphere", "diamond"]
+_POINT_OVERLAY_SHAPES: tuple[PointOverlayShape, ...] = ("sphere", "diamond")
+
+
 @dataclass(frozen=True, slots=True)
 class _ViewerPointOverlaySpec:
     positions: np.ndarray
     colors: np.ndarray
     radii: np.ndarray
     alpha: float
+    shape: PointOverlayShape = "sphere"
 
 
 @dataclass(frozen=True, slots=True)
@@ -1222,6 +1228,57 @@ def _build_pyvista_atom_glyph_mesh(
     )
 
 
+_DIAMOND_UNIT_VERTICES = np.array(
+    [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [0.0, 0.0, -1.0],
+    ],
+    dtype=float,
+)
+_DIAMOND_UNIT_TRIANGLES = np.array(
+    [
+        [0, 2, 4],
+        [2, 1, 4],
+        [1, 3, 4],
+        [3, 0, 4],
+        [2, 0, 5],
+        [1, 2, 5],
+        [3, 1, 5],
+        [0, 3, 5],
+    ],
+    dtype=np.int64,
+)
+
+
+def _build_pyvista_diamond_glyph_mesh(
+    pv,
+    *,
+    positions: np.ndarray,
+    radii: np.ndarray,
+    colors: np.ndarray,
+):
+    """One mesh of a regular octahedron per position, each diamond's 6 vertices in position order."""
+
+    coords = np.asarray(positions, dtype=float).reshape(-1, 3)
+    scales = np.asarray(radii, dtype=float).reshape(-1)
+    count = len(coords)
+    block_size = len(_DIAMOND_UNIT_VERTICES)
+    placed = coords[:, None, :] + scales[:, None, None] * _DIAMOND_UNIT_VERTICES[None, :, :]
+    offsets = (np.arange(count, dtype=np.int64) * block_size)[:, None, None]
+    triangles = _DIAMOND_UNIT_TRIANGLES[None, :, :] + offsets
+    padded = np.empty((count, len(_DIAMOND_UNIT_TRIANGLES), 4), dtype=np.int64)
+    padded[:, :, 0] = 3
+    padded[:, :, 1:] = triangles
+    rgb = np.asarray(np.clip(np.asarray(colors, dtype=float), 0.0, 1.0) * 255.0, dtype=np.uint8)
+    mesh = pv.PolyData(placed.reshape(-1, 3), faces=padded.reshape(-1))
+    mesh.point_data["atom_rgb"] = np.repeat(rgb, block_size, axis=0)
+    return mesh
+
+
 @dataclass(frozen=True, slots=True)
 class _SpinArrowLayout:
     """Where each spin arrow sits: one entry per atom whose moment is not zero.
@@ -2111,6 +2168,7 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_isosurface_actors: list[object] = []
         self._pyvista_slice_actors: list[object] = []
         self._pyvista_point_overlay_actors: list[object] = []
+        self._pyvista_drawn_point_overlay_specs: list[_ViewerPointOverlaySpec] = []
         # The sphere segments the drawn point overlays were built with.
         self._pyvista_point_overlay_resolution: int | None = None
         self._pyvista_line_overlay_actors: list[object] = []
@@ -2554,6 +2612,8 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_isosurface_actors = []
         self._pyvista_slice_actors = []
         self._pyvista_point_overlay_actors = []
+        self._pyvista_drawn_point_overlay_specs = []
+        self._pyvista_point_overlay_resolution = None
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
@@ -2841,20 +2901,50 @@ class AtomicStructureViewer(QWidget):
 
     @_renders_once
     def set_point_overlays(self, overlays: Iterable[Mapping[str, object]] | None) -> None:
-        """Attach zero or more free-position point overlays."""
+        """Attach zero or more free-position point overlays.
+
+        Each overlay mapping accepts ``positions`` (``(N, 3)`` Cartesian Å),
+        ``colors`` (hex/named colour string, per-point colour strings, or
+        ``(3,)`` / ``(N, 3)`` RGB floats in ``[0, 1]``), optional ``radii`` /
+        ``sizes`` (scalar or length-``N`` Å, default ``0.22``), optional
+        ``alpha`` (default ``0.92``), and optional ``shape`` (``"sphere"`` or
+        ``"diamond"``, default ``"sphere"``). Unknown ``shape`` values raise
+        :class:`ValueError`.
+        """
 
         specs: list[_ViewerPointOverlaySpec] = []
         if overlays is not None:
             for entry in overlays:
                 if not isinstance(entry, Mapping):
                     continue
-                positions = np.asarray(entry.get("positions"), dtype=float)
-                if positions.ndim != 2 or positions.shape[1] != 3 or len(positions) == 0:
+                shape_raw = entry.get("shape", "sphere")
+                if shape_raw is None:
+                    shape: PointOverlayShape = "sphere"
+                elif isinstance(shape_raw, str) and shape_raw in _POINT_OVERLAY_SHAPES:
+                    shape = shape_raw  # type: ignore[assignment]
+                else:
+                    allowed = ", ".join(repr(name) for name in _POINT_OVERLAY_SHAPES)
+                    raise ValueError(
+                        f"Unsupported point overlay shape {shape_raw!r}; expected one of {allowed}."
+                    )
+
+                try:
+                    positions = np.asarray(entry.get("positions"), dtype=float)
+                except (TypeError, ValueError):
+                    continue
+                if (
+                    positions.ndim != 2
+                    or positions.shape[1] != 3
+                    or len(positions) == 0
+                    or not np.isfinite(positions).all()
+                ):
                     continue
                 alpha_raw = entry.get("alpha", 0.92)
                 try:
                     alpha = float(alpha_raw)
                 except (TypeError, ValueError):
+                    alpha = 0.92
+                if not math.isfinite(alpha):
                     alpha = 0.92
 
                 colors_raw = entry.get("colors")
@@ -2884,27 +2974,40 @@ class AtomicStructureViewer(QWidget):
                         continue
                     colors = np.asarray(color_rows, dtype=float)
                 else:
-                    colors = np.asarray(colors_raw, dtype=float)
+                    try:
+                        colors = np.asarray(colors_raw, dtype=float)
+                    except (TypeError, ValueError):
+                        continue
                     if colors.ndim == 1 and colors.shape == (3,):
                         colors = np.tile(colors.reshape(1, 3), (len(positions), 1))
-                    if colors.ndim != 2 or colors.shape != (len(positions), 3):
+                    if (
+                        colors.ndim != 2
+                        or colors.shape != (len(positions), 3)
+                        or not np.isfinite(colors).all()
+                    ):
                         continue
 
                 radii_raw = entry.get("radii", entry.get("sizes", 0.22))
                 radii: np.ndarray
                 if isinstance(radii_raw, (int, float)):
+                    if not math.isfinite(float(radii_raw)):
+                        continue
                     radii = np.full((len(positions),), float(radii_raw), dtype=float)
                 else:
-                    radii = np.asarray(radii_raw, dtype=float).reshape(-1)
-                    if len(radii) != len(positions):
+                    try:
+                        radii = np.asarray(radii_raw, dtype=float).reshape(-1)
+                    except (TypeError, ValueError):
+                        continue
+                    if len(radii) != len(positions) or not np.isfinite(radii).all():
                         continue
                 radii = np.clip(radii, 0.05, None)
                 specs.append(
                     _ViewerPointOverlaySpec(
-                        positions=np.asarray(positions, dtype=float),
-                        colors=np.asarray(np.clip(colors, 0.0, 1.0), dtype=float),
-                        radii=np.asarray(radii, dtype=float),
+                        positions=np.asarray(positions, dtype=float).copy(),
+                        colors=np.asarray(np.clip(colors, 0.0, 1.0), dtype=float).copy(),
+                        radii=np.asarray(radii, dtype=float).copy(),
                         alpha=float(np.clip(alpha, 0.0, 1.0)),
+                        shape=shape,
                     )
                 )
 
@@ -3524,6 +3627,8 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_isosurface_actors = []
         self._pyvista_slice_actors = []
         self._pyvista_point_overlay_actors = []
+        self._pyvista_drawn_point_overlay_specs = []
+        self._pyvista_point_overlay_resolution = None
         self._pyvista_line_overlay_actors = []
         self._pyvista_selection_actor = None
         self._pyvista_pick_actor = None
@@ -3958,32 +4063,43 @@ class AtomicStructureViewer(QWidget):
             self._pyvista_slice_actors.append(actor)
 
     def _point_overlay_sphere_resolution(self) -> int:
-        """Segments round every point overlay sphere: as fine as the drawn atoms, or
-        coarser when the overlays together have more points than there are atoms."""
+        """Segments round every sphere point overlay: as fine as the drawn atoms, or
+        coarser when the sphere overlays together have more points than there are atoms."""
 
-        overlay_points = sum(len(spec.positions) for spec in self._point_overlay_specs)
+        overlay_points = sum(
+            len(spec.positions) for spec in self._point_overlay_specs if spec.shape == "sphere"
+        )
         return _sphere_resolution(max(len(self._pyvista_atom_positions), overlay_points))
 
     def _draw_pyvista_point_overlays(self, plotter, pv) -> None:
         self._pyvista_point_overlay_actors = []
+        self._pyvista_drawn_point_overlay_specs = []
         resolution = self._point_overlay_sphere_resolution()
         self._pyvista_point_overlay_resolution = resolution
         for index, spec in enumerate(self._point_overlay_specs):
             if len(spec.positions) == 0:
                 continue
-            glyphs = _build_pyvista_atom_glyph_mesh(
-                pv,
-                positions=spec.positions,
-                radii=spec.radii,
-                colors=spec.colors,
-                resolution=resolution,
-            )
+            if spec.shape == "diamond":
+                glyphs = _build_pyvista_diamond_glyph_mesh(
+                    pv,
+                    positions=spec.positions,
+                    radii=spec.radii,
+                    colors=spec.colors,
+                )
+            else:
+                glyphs = _build_pyvista_atom_glyph_mesh(
+                    pv,
+                    positions=spec.positions,
+                    radii=spec.radii,
+                    colors=spec.colors,
+                    resolution=resolution,
+                )
             actor = plotter.add_mesh(
                 glyphs,
                 scalars="atom_rgb",
                 rgb=True,
                 opacity=float(spec.alpha),
-                smooth_shading=True,
+                smooth_shading=spec.shape != "diamond",
                 ambient=0.72,
                 diffuse=0.2,
                 specular=0.0,
@@ -3993,6 +4109,7 @@ class AtomicStructureViewer(QWidget):
                 name=f"point-overlay-{index}",
             )
             self._pyvista_point_overlay_actors.append(actor)
+            self._pyvista_drawn_point_overlay_specs.append(spec)
 
     def _draw_pyvista_line_overlays(self, plotter, pv) -> None:
         self._pyvista_line_overlay_actors = []
@@ -4187,6 +4304,8 @@ class AtomicStructureViewer(QWidget):
     def _remove_pyvista_point_overlay(self) -> bool:
         removed = self._remove_pyvista_actor_group(self._pyvista_point_overlay_actors)
         self._pyvista_point_overlay_actors = []
+        self._pyvista_drawn_point_overlay_specs = []
+        self._pyvista_point_overlay_resolution = None
         return removed
 
     def _remove_pyvista_line_overlay(self) -> bool:
@@ -4208,6 +4327,63 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_pick_actor = None
         return True
 
+    def _try_move_pyvista_point_overlays(self) -> bool:
+        """Translate already-drawn point-overlay glyph meshes in place when only positions changed."""
+
+        active_specs = [spec for spec in self._point_overlay_specs if len(spec.positions) > 0]
+        if not active_specs:
+            return False
+        if len(self._pyvista_point_overlay_actors) != len(active_specs) or len(
+            self._pyvista_drawn_point_overlay_specs
+        ) != len(active_specs):
+            return False
+        if (
+            any(spec.shape == "sphere" for spec in active_specs)
+            and self._pyvista_point_overlay_resolution != self._point_overlay_sphere_resolution()
+        ):
+            return False
+
+        pending_updates: list[tuple[object, np.ndarray]] = []
+        for actor, drawn_spec, new_spec in zip(
+            self._pyvista_point_overlay_actors,
+            self._pyvista_drawn_point_overlay_specs,
+            active_specs,
+        ):
+            if (
+                new_spec.shape != drawn_spec.shape
+                or new_spec.positions.shape != drawn_spec.positions.shape
+                or new_spec.radii.shape != drawn_spec.radii.shape
+                or new_spec.colors.shape != drawn_spec.colors.shape
+                or not math.isclose(new_spec.alpha, drawn_spec.alpha, rel_tol=1e-9, abs_tol=1e-9)
+                or not np.allclose(new_spec.radii, drawn_spec.radii)
+                or not np.allclose(new_spec.colors, drawn_spec.colors)
+                or not np.isfinite(new_spec.positions).all()
+                or not np.isfinite(drawn_spec.positions).all()
+            ):
+                return False
+            mesh = _pyvista_actor_dataset(actor)
+            if mesh is None:
+                return False
+            offsets = new_spec.positions - drawn_spec.positions
+            if not np.isfinite(offsets).all():
+                return False
+            translated = _translated_glyph_points(mesh, offsets)
+            if translated is None or not np.isfinite(translated).all():
+                return False
+            if new_spec.shape == "diamond" and len(translated) != len(new_spec.positions) * len(
+                _DIAMOND_UNIT_VERTICES
+            ):
+                return False
+            pending_updates.append((mesh, translated))
+
+        for mesh, translated in pending_updates:
+            mesh.points = translated
+            modified = getattr(mesh, "Modified", None)
+            if callable(modified):
+                modified()
+        self._pyvista_drawn_point_overlay_specs = list(active_specs)
+        return True
+
     def _try_update_pyvista_point_overlay(self) -> bool:
         if (
             self._backend_name != "pyvista"
@@ -4224,6 +4400,10 @@ class AtomicStructureViewer(QWidget):
         if not self._point_overlay_specs:
             if not self._remove_pyvista_point_overlay():
                 return False
+            self._draw_canvas()
+            return True
+
+        if self._try_move_pyvista_point_overlays():
             self._draw_canvas()
             return True
 
@@ -4498,9 +4678,10 @@ class AtomicStructureViewer(QWidget):
             self._try_update_pyvista_selection_overlay()
         if (
             self._pyvista_point_overlay_actors
+            and any(spec.shape == "sphere" for spec in self._pyvista_drawn_point_overlay_specs)
             and self._point_overlay_sphere_resolution() != self._pyvista_point_overlay_resolution
         ):
-            # The visible atoms crossed a detail band: the overlays follow the atoms.
+            # The visible atoms crossed a detail band: the sphere overlays follow the atoms.
             self._remove_pyvista_point_overlay()
             self._draw_pyvista_point_overlays(plotter, pv)
         self._pyvista_last_camera_signature = self._pyvista_camera_signature()

@@ -2349,3 +2349,75 @@ def test_phonon_animation_controls_use_theme_stylesheet_and_dynamic_property(
         assert 'QLabel#phononAnimationStatusLabel[animationRunning="true"]' in sheet
         assert colours.fill in sheet
         assert colours.text in sheet
+
+
+def test_structure_overlay_colours_expose_symmetry_and_transition_state_tokens_with_contrast() -> (
+    None
+):
+    colours = theme_module.STRUCTURE_OVERLAY_COLOURS
+    tokens = (
+        colours.symmetry_plane,
+        colours.symmetry_axis,
+        colours.transition_state_marker,
+    )
+    assert all(re.fullmatch(r"#[0-9A-Fa-f]{6}", colour) for colour in tokens)
+    assert len(set(tokens)) == 3
+    assert colours.transition_state_marker not in {
+        colours.muon,
+        colours.path_start,
+        colours.path_end,
+    }
+
+    for palette in (theme_module.light_palette(), theme_module.dark_palette()):
+        for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+            colour = getattr(colours, role)
+            for background in (palette.bg_primary, palette.bg_surface):
+                ratio = _contrast_ratio(colour, background)
+                assert ratio >= 3.0, (
+                    f"shared {role} ({colour}) on {palette.mode} {background}: {ratio:.2f}"
+                )
+
+
+def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
+    restore_app_theme,
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+    light_colours = theme_module.structure_overlay_colours()
+    assert light_colours == theme_module.structure_overlay_colours(theme_module.light_palette())
+
+    theme_module.apply_theme(qapp, theme_module.THEME_DARK)
+    dark_colours = theme_module.structure_overlay_colours()
+    assert dark_colours == theme_module.structure_overlay_colours(theme_module.dark_palette())
+
+    for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+        assert getattr(light_colours, role) != getattr(dark_colours, role)
+    for fixed_role in (
+        "muon",
+        "path_start",
+        "path_end",
+        "path_arrow",
+        "spin_up",
+        "spin_down",
+        "line",
+        "highlight",
+    ):
+        assert getattr(light_colours, fixed_role) == getattr(
+            theme_module.STRUCTURE_OVERLAY_COLOURS, fixed_role
+        )
+        assert getattr(dark_colours, fixed_role) == getattr(
+            theme_module.STRUCTURE_OVERLAY_COLOURS, fixed_role
+        )
+
+    for palette, colours in (
+        (theme_module.light_palette(), light_colours),
+        (theme_module.dark_palette(), dark_colours),
+    ):
+        for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+            colour = getattr(colours, role)
+            assert re.fullmatch(r"#[0-9A-Fa-f]{6}", colour)
+            for background in (palette.bg_primary, palette.bg_surface):
+                ratio = _contrast_ratio(colour, background)
+                assert ratio >= 4.5, (
+                    f"{palette.mode} {role} ({colour}) on {background}: {ratio:.2f}"
+                )
