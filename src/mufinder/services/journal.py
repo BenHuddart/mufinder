@@ -412,6 +412,9 @@ def _entry_from_record(record: ProvenanceRecord) -> JournalEntry | None:
         "quantum_corrected": _quantum_corrected_entry,
         "barrier_calculated": _barrier_calculated_entry,
         "promote_uep_candidate": _promote_uep_candidate_entry,
+        "reclassify_stopping_site": _reclassify_stopping_site_entry,
+        "create_transition_state": _create_transition_state_entry,
+        "promote_neb_peak": _promote_neb_peak_entry,
         "submit_jobs": _submit_jobs_entry,
         "job_completed": _job_completed_entry,
         "job_failed": _job_failed_entry,
@@ -1343,7 +1346,19 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
     if widths:
         lines.append("Zero-point widths " + ", ".join(f"{value:.2f}" for value in widths) + " Å")
     w1 = _number(record.parameters.get("w1"))
-    if w1 is not None:
+    phonon_scope = _text_param(record, "phonon_scope")
+    is_muon_only = phonon_scope is not None and phonon_scope.lower() == "muon_only"
+    is_unrelaxed = bool(
+        record.parameters.get("unrelaxed_estimate")
+        or record.parameters.get("source_unrelaxed_transition_state")
+    )
+    if is_muon_only:
+        lines.append("Scope: muon only (host atoms frozen)")
+    if is_unrelaxed:
+        lines.append("Unrelaxed transition-state pre-screen estimate")
+    if verdict_label := _text_param(record, "hessian_verdict_label"):
+        lines.append(f"Hessian verdict: {verdict_label}")
+    if w1 is not None and not is_muon_only:
         lines.append(f"w1 {w1:.3f}")
     warnings = [str(item) for item in record.parameters.get("warnings") or () if item]
     lines.extend(warnings)
@@ -1362,7 +1377,7 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
     )
     entry = _entry(
         record,
-        stamp_kind="warning" if warnings else "success",
+        stamp_kind="warning" if (warnings or is_unrelaxed) else "success",
         title="Zero-point energy calculated",
         body=body,
     )
@@ -1389,12 +1404,20 @@ def _barrier_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     path = f"{start} → {end}" if start and end else _text_param(record, "job_label")
     forward = _barrier_meV_text(record.parameters.get("forward_barrier_eV")) or "—"
     body = f"Barrier {path}: {forward}"
+    quantum_forward = _barrier_meV_text(record.parameters.get("forward_quantum_barrier_eV"))
+    if quantum_forward is not None:
+        body += f" (ZPE-corrected {quantum_forward})"
     parts = []
     if charge := _text_param(record, "charge_state_label"):
         parts.append(charge.capitalize())
+    if saddle_label := _text_param(record, "saddle_label"):
+        parts.append(f"saddle {saddle_label}")
     reverse = _barrier_meV_text(record.parameters.get("reverse_barrier_eV"))
     if reverse is not None:
         parts.append(f"reverse barrier {reverse}")
+    quantum_reverse = _barrier_meV_text(record.parameters.get("reverse_quantum_barrier_eV"))
+    if quantum_reverse is not None:
+        parts.append(f"reverse ZPE-corrected {quantum_reverse}")
     delta = _barrier_meV_text(record.parameters.get("endpoint_delta_eV"), signed=True)
     if delta is not None:
         parts.append(f"endpoint ΔE {delta}")
@@ -1404,8 +1427,66 @@ def _barrier_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     length = _number(record.parameters.get("path_length_ang"))
     if length is not None:
         parts.append(f"path length {length:.3g} Å")
+    detail_lines: list[str] = []
+    if parts:
+        detail_lines.append(" · ".join(parts))
+    raw_notes = record.parameters.get("provenance_notes")
+    if isinstance(raw_notes, list):
+        detail_lines.extend(str(note).strip() for note in raw_notes if str(note).strip())
     entry = _entry(record, stamp_kind="success", title="Energy barrier calculated", body=body)
-    return replace(entry, detail_lines=(" · ".join(parts),) if parts else ())
+    return replace(entry, detail_lines=tuple(detail_lines))
+
+
+def _site_kind_label(raw: str | None) -> str:
+    if raw == "transition_state":
+        return "transition state"
+    if raw == "stopping_site":
+        return "stopping site"
+    return raw or "site"
+
+
+def _reclassify_stopping_site_entry(record: ProvenanceRecord) -> JournalEntry:
+    name = _text_param(record, "site_name") or "site"
+    charge = _charge_state_text(record.parameters.get("charge_state"))
+    charge_text = f" ({charge})" if charge else ""
+    previous_kind = _site_kind_label(_text_param(record, "previous_kind"))
+    target_kind = _site_kind_label(_text_param(record, "target_kind"))
+    return _entry(
+        record,
+        stamp_kind="milestone",
+        title="Site reclassified",
+        body=f"Reclassified '{name}'{charge_text} from {previous_kind} to {target_kind}.",
+    )
+
+
+def _create_transition_state_entry(record: ProvenanceRecord) -> JournalEntry:
+    name = _text_param(record, "site_name") or "transition state"
+    charge = _charge_state_text(record.parameters.get("charge_state"))
+    charge_text = f" ({charge})" if charge else ""
+    return _entry(
+        record,
+        stamp_kind="milestone",
+        title="Transition state created",
+        body=f"Created transition state '{name}'{charge_text}.",
+    )
+
+
+def _promote_neb_peak_entry(record: ProvenanceRecord) -> JournalEntry:
+    name = _text_param(record, "site_name") or "transition state"
+    charge = _charge_state_text(record.parameters.get("charge_state"))
+    charge_text = f" ({charge})" if charge else ""
+    peak_index = _int_param(record, "peak_image_index")
+    image_count = _int_param(record, "image_count")
+    if peak_index is not None and image_count:
+        source_text = f"NEB image {peak_index + 1} of {image_count}"
+    else:
+        source_text = "an NEB peak"
+    return _entry(
+        record,
+        stamp_kind="success",
+        title="NEB peak promoted to transition state",
+        body=f"Promoted {source_text} to transition state '{name}'{charge_text}.",
+    )
 
 
 def _generation_partial_entry(record: ProvenanceRecord) -> JournalEntry:

@@ -18,16 +18,19 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field as dataclass_field, replace
 from enum import Enum
+import math
 from pathlib import Path
-from typing import Protocol
+from typing import Literal, Protocol
 from uuid import UUID
 
 import numpy as np
 
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
 from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin_polarized
+from mufinder.castep_io.ts_parser import TransitionStateImage
+from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import (
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
@@ -47,6 +50,8 @@ from mufinder.domain.models import (
     StoppingSite,
     Structure,
     as_aware_utc,
+    is_transition_state_for_charge,
+    site_transition_state_charges,
 )
 from mufinder.persistence.codec import float_triplet_or_none
 from mufinder.science.energy_barriers import (
@@ -64,17 +69,28 @@ from mufinder.science.relaxation_analysis import (
 )
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.services.job_paths import QUANTUM_SINGLEPOINT_JOB_MAPPING, job_seed_name
-from mufinder.services.job_results import total_energy_for_job
+from mufinder.services.job_results import parse_numeric, total_energy_for_job
 from mufinder.services.project_document import (
     ProjectDocument,
+    active_definition,
     active_host_structure,
     definitions_for_stage,
+    job_for_mapping_key,
 )
 from mufinder.services.project_summary import (
     latest_run_for_job,
     muon_relaxation_job_for_row,
     muon_relaxation_row_jobs,
 )
+from mufinder.services.quantum_results import (
+    HessianSaddleVerdict,
+    PHONON_SCOPE_FULL_CELL,
+    PHONON_SCOPE_MUON_ONLY,
+    PhononScopeName,
+    evaluate_hessian_saddle_verdict,
+    phonon_scope_from_result_data,
+)
+from mufinder.services.study_findings import input_fingerprint
 from mufinder.services.supercell_assets import supercell_display_label
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
@@ -84,15 +100,27 @@ from mufinder.workflow.energy_barriers import (
 )
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.workflow.naming import compact_job_name, job_name
-from mufinder.workflow.quantum import quantum_source_eligibility
+from mufinder.workflow.quantum import (
+    QUANTUM_PHONON_CALC_TYPE,
+    QUANTUM_PHONON_SET_CALC_TYPE,
+    quantum_source_eligibility,
+)
 
 #: ``ui_state`` key of the Energy Barriers form, which holds the generated paths.
 ENERGY_BARRIERS_FORM_STATE_KEY = "energy_barriers_form"
 
 #: ``MuonSite.properties`` key naming the charge state whose relaxation of the
-#: site keys by the bare site id. Written when the site is first relaxed and
-#: never changed, so that key keeps naming one charge state.
+#: site keys by the bare site id. Written when the site is first relaxed (or
+#: pre-stamped when creating an unrelaxed transition state) and never changed,
+#: so that key keeps naming one charge state.
 SITE_KEY_CHARGE_STATE_PROPERTY = "source_key_charge_state"
+
+#: The Quantum Corrections definition mapping that binds each row to its phonon job.
+PHONON_JOB_MAPPING = "phonon_job_ids_by_label"
+#: The relaxation run each Quantum Corrections row's phonon inputs were last written from.
+PHONON_SOURCE_RUN_MAPPING = "phonon_source_run_ids_by_label"
+#: The geometry fingerprint each Quantum Corrections row's phonon inputs were last written from.
+PHONON_SOURCE_FINGERPRINT_MAPPING = "phonon_source_fingerprints_by_label"
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +140,80 @@ class QuantumSourceCandidate:
     job: Job
     structure: Structure
     total_energy_eV: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class UnrelaxedTransitionStateSource:
+    """An opt-in unrelaxed transition-state geometry for muon-only Hessian pre-screening.
+
+    Returned only by :func:`eligible_phonon_source_candidates` when
+    ``include_unrelaxed_transition_states=True``. ``geometry_fingerprint`` binds
+    any pre-screen phonon job strictly to this exact structure so relaxing,
+    nudging, or editing the transition state invalidates the pre-screen ZPE.
+    """
+
+    key: str
+    site: MuonSite
+    charge_state: str
+    structure: Structure
+    geometry_fingerprint: str
+    seed_structure_id: UUID | None = None
+    supercell_matrix: tuple[tuple[int, int, int], ...] | None = None
+    total_energy_eV: None = None
+    is_unrelaxed: bool = True
+
+
+PhononSourceCandidate = QuantumSourceCandidate | UnrelaxedTransitionStateSource
+
+
+@dataclass(frozen=True, slots=True)
+class RelaxationComparability:
+    """Whether a set of relaxed muon sites share comparable total-energy settings."""
+
+    comparable: bool
+    reasons: tuple[str, ...] = ()
+    calculation_keys: Mapping[str, tuple[object, ...]] = dataclass_field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class BarrierEvaluation:
+    """Classical and zero-point-corrected barrier evaluation for one saddle source."""
+
+    source_kind: Literal["direct_saddle", "neb_peak"]
+    comparable: bool
+    classical_forward_eV: float | None = None
+    classical_reverse_eV: float | None = None
+    endpoint_delta_eV: float | None = None
+    quantum_forward_eV: float | None = None
+    quantum_reverse_eV: float | None = None
+    reactant_zpe_eV: float | None = None
+    product_zpe_eV: float | None = None
+    saddle_zpe_eV: float | None = None
+    reactant_zpe_scope: PhononScopeName | None = None
+    product_zpe_scope: PhononScopeName | None = None
+    saddle_zpe_scope: PhononScopeName | None = None
+    saddle_geometry_fingerprint: str | None = None
+    saddle_verdict: HessianSaddleVerdict | None = None
+    mixed_zpe_scopes: bool = False
+    uses_unrelaxed_saddle_zpe: bool = False
+    zpe_exceeds_classical_forward: bool = False
+    zpe_exceeds_classical_reverse: bool = False
+    incomparability_reasons: tuple[str, ...] = ()
+    provenance_notes: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class PathBarrierSummary:
+    """Separated direct-saddle and NEB-peak barrier evaluations for one diffusion path."""
+
+    reactant_key: str
+    product_key: str
+    saddle_key: str | None = None
+    endpoints_comparable: bool = True
+    incomparability_reasons: tuple[str, ...] = ()
+    direct_saddle: BarrierEvaluation | None = None
+    neb_peak: BarrierEvaluation | None = None
+    geometries_differ: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,6 +402,25 @@ def site_key_charge_state(document: ProjectDocument, site: MuonSite) -> str | No
     return stored or site_linked_charge_state(document, site)
 
 
+def site_source_key_for_charge(
+    document: ProjectDocument,
+    site: MuonSite,
+    charge_state: str | None,
+) -> str:
+    """Return the canonical source key of ``site`` in ``charge_state``.
+
+    The charge state :func:`site_key_charge_state` names keys by the bare site
+    id (so pre-stamping :data:`SITE_KEY_CHARGE_STATE_PROPERTY` on an unrelaxed
+    transition state keeps its key stable when its first relaxation completes);
+    any other charge state keys by ``"{site id}:{charge-state prefix}"``.
+    """
+
+    canonical = canonical_charge_state(charge_state)
+    if canonical is None or canonical == site_key_charge_state(document, site):
+        return str(site.id)
+    return f"{site.id}:{muon_charge_state_prefix(canonical)}"
+
+
 def quantum_source_key(document: ProjectDocument, site: MuonSite, job: Job | None) -> str:
     """Return the source key of ``site`` relaxed by ``job``.
 
@@ -310,10 +431,147 @@ def quantum_source_key(document: ProjectDocument, site: MuonSite, job: Job | Non
     keys by ``"{site id}:{charge-state prefix}"``.
     """
 
-    charge_state = charge_state_for_job(job)
-    if charge_state is None or charge_state == site_key_charge_state(document, site):
-        return str(site.id)
-    return f"{site.id}:{muon_charge_state_prefix(charge_state)}"
+    return site_source_key_for_charge(document, site, charge_state_for_job(job))
+
+
+def phonon_job_for_row(
+    document: ProjectDocument, definition: CalculationDefinition | None, key: str
+) -> Job | None:
+    """Return the row's phonon job, falling back to the ``job_ids_by_label`` alias."""
+
+    job = job_for_mapping_key(
+        document,
+        definition,
+        key,
+        mapping_name=PHONON_JOB_MAPPING,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    if job is not None:
+        return job
+    return job_for_mapping_key(document, definition, key, calc_type=QUANTUM_PHONON_CALC_TYPE)
+
+
+def newest_phonon_results(document: ProjectDocument) -> dict[UUID, Result]:
+    """Return the newest phonon result of each job, or a result with no job under its own id.
+
+    Uses the shared bidirectional :func:`newest_results_for_calc_type` lookup
+    (matching both ``result.calculation_run_id`` and ``run.result_id``) so
+    ranking and orphan-result routing always agree. A result with no mapping
+    payload has nothing to show. A naive ``created_at`` from an older project
+    is read as UTC.
+    """
+
+    by_job, standalone = newest_results_for_calc_type(
+        document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
+    )
+    return {**by_job, **{result.id: result for result in standalone}}
+
+
+def _clean_float(value: float, digits: int = 7) -> float:
+    rounded = round(float(value), digits)
+    return 0.0 if abs(rounded) == 0.0 else rounded
+
+
+def structure_geometry_fingerprint(structure: Structure) -> str:
+    """Return a deterministic geometry digest of ``structure`` (lattice, species, wrapped coordinates)."""
+
+    lattice = [
+        [_clean_float(component, 7) for component in row]
+        for row in np.asarray(structure.lattice_vectors, dtype=float).tolist()
+    ]
+    species = [str(symbol) for symbol in structure.species]
+    positions: list[list[float]] = []
+    for coords in structure.fractional_positions:
+        wrapped = wrap_fractional(coords, snap_tolerance=1e-9)
+        positions.append([_clean_float(float(component), 7) for component in wrapped])
+    return input_fingerprint("structure_geometry_v1", lattice, species, positions)
+
+
+def structure_from_transition_state_image(
+    image: TransitionStateImage,
+    *,
+    label: str = "NEB peak",
+    origin: str = "neb_peak",
+    parent_structure_id: UUID | None = None,
+) -> Structure:
+    """Convert one parsed CASTEP ``.ts`` image into a :class:`Structure`."""
+
+    lattice = np.asarray(image.lattice_vectors, dtype=float)
+    if lattice.shape != (3, 3) or not np.all(np.isfinite(lattice)):
+        raise ValueError("Transition-state image must define a finite 3x3 lattice.")
+    if abs(float(np.linalg.det(lattice))) < 1e-12:
+        raise ValueError("Transition-state image lattice is singular.")
+    cartesian = np.asarray(image.cartesian_positions, dtype=float)
+    if cartesian.ndim != 2 or cartesian.shape[1] != 3 or len(image.species) != cartesian.shape[0]:
+        raise ValueError("Transition-state image species and positions must have matching lengths.")
+    if not np.all(np.isfinite(cartesian)):
+        raise ValueError("Transition-state image contains non-finite coordinates.")
+    fractional = cartesian @ np.linalg.inv(lattice)
+    wrapped_positions = [
+        [float(component) for component in wrap_fractional(row, snap_tolerance=1e-9)]
+        for row in fractional
+    ]
+    return Structure(
+        label=label,
+        lattice_vectors=[[float(component) for component in row] for row in lattice.tolist()],
+        species=[str(symbol) for symbol in image.species],
+        fractional_positions=wrapped_positions,
+        origin=origin,
+        parent_structure_id=parent_structure_id,
+    )
+
+
+def strict_interior_neb_peak(
+    images: Sequence[TransitionStateImage],
+) -> tuple[int, TransitionStateImage]:
+    """Return ``(index, image)`` for a strict interior NEB maximum, else raise ``ValueError``.
+
+    Requires at least three images and an interior index ``0 < i_max < len(images) - 1``
+    whose energy strictly exceeds both endpoints.
+    """
+
+    if len(images) < 3:
+        raise ValueError(
+            "Promoting an NEB peak requires at least 3 parsed transition-state images."
+        )
+    energies: list[float] = []
+    for image in images:
+        energy = float(image.energy)
+        if not math.isfinite(energy):
+            raise ValueError("NEB transition-state images contain a non-finite energy.")
+        energies.append(energy)
+    endpoint_max = max(energies[0], energies[-1])
+    interior_indices = range(1, len(energies) - 1)
+    peak_index = max(interior_indices, key=lambda idx: energies[idx])
+    if energies[peak_index] <= endpoint_max:
+        raise ValueError(
+            "NEB path has no strict interior energy maximum; the highest energy lies at an endpoint."
+        )
+    return peak_index, images[peak_index]
+
+
+def phonon_source_charge_state(candidate: PhononSourceCandidate) -> str | None:
+    """Return the canonical charge state of a relaxed or unrelaxed phonon source."""
+
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        return canonical_charge_state(candidate.charge_state)
+    return charge_state_for_job(candidate.job)
+
+
+def phonon_source_is_transition_state(candidate: PhononSourceCandidate) -> bool:
+    """Return whether ``candidate`` represents a transition-state site in its charge state."""
+
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        return True
+    return is_transition_state_for_charge(candidate.site, charge_state_for_job(candidate.job))
+
+
+def phonon_source_geometry_fingerprint(candidate: PhononSourceCandidate) -> str:
+    """Return the geometry fingerprint binding a phonon job to ``candidate``."""
+
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        return candidate.geometry_fingerprint
+    return structure_geometry_fingerprint(candidate.structure)
 
 
 def site_charge_state_relaxation_jobs(document: ProjectDocument) -> dict[UUID, dict[str, Job]]:
@@ -444,28 +702,252 @@ def eligible_quantum_source_candidates(
     return sorted(candidates, key=order)
 
 
+def _parsed_int_supercell_matrix(raw: object) -> tuple[tuple[int, int, int], ...] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    rows: list[tuple[int, int, int]] = []
+    for row in raw:
+        if not isinstance(row, (list, tuple)) or len(row) != 3:
+            return None
+        parsed_row: list[int] = []
+        for value in row:
+            if isinstance(value, bool):
+                return None
+            try:
+                as_int = int(value)
+                if float(value) != float(as_int):
+                    return None
+            except (TypeError, ValueError):
+                return None
+            parsed_row.append(as_int)
+        rows.append((parsed_row[0], parsed_row[1], parsed_row[2]))
+    matrix = np.asarray(rows, dtype=float)
+    if abs(float(np.linalg.det(matrix))) < 1e-6:
+        return None
+    return tuple(rows)
+
+
+def _unrelaxed_transition_state_structure(
+    document: ProjectDocument, site: MuonSite
+) -> tuple[Structure | None, UUID | None, tuple[tuple[int, int, int], ...] | None]:
+    ts_meta = site.properties.get("transition_state")
+    meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+    stored_matrix = _parsed_int_supercell_matrix(meta.get("supercell_matrix"))
+    host = (
+        document.structures.get(site.source_structure_id)
+        if site.source_structure_id is not None
+        else None
+    ) or active_host_structure(document)
+
+    seed_id = uuid_from_source(meta, "seed_structure_id")
+    seed_structure = document.structures.get(seed_id) if seed_id is not None else None
+    if seed_structure is not None and "H:mu" in seed_structure.species:
+        seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
+        current_site_frac = float_triplet_or_none(site.current_fractional_position())
+        if seed_site_frac is not None and current_site_frac is not None:
+            delta_host = np.asarray(current_site_frac, dtype=float) - np.asarray(
+                seed_site_frac, dtype=float
+            )
+            delta_host = delta_host - np.round(delta_host)
+            if float(np.max(np.abs(delta_host))) > 1e-7:
+                # Coordinates on MuonSite changed since seed_structure was attached;
+                # reflect that shift on the H:mu atom so geometry_fingerprint invalidates.
+                matrix_arr: np.ndarray | None = (
+                    np.asarray(stored_matrix, dtype=float) if stored_matrix is not None else None
+                )
+                if matrix_arr is None and host is not None:
+                    host_lat = np.asarray(host.lattice_vectors, dtype=float)
+                    seed_lat = np.asarray(seed_structure.lattice_vectors, dtype=float)
+                    if host_lat.shape == (3, 3) and seed_lat.shape == (3, 3):
+                        cand_mat = np.rint(seed_lat @ np.linalg.inv(host_lat))
+                        if np.allclose(cand_mat @ host_lat, seed_lat, atol=1e-4):
+                            matrix_arr = cand_mat
+                if matrix_arr is None:
+                    matrix_arr = np.eye(3, dtype=float)
+                delta_super = delta_host @ np.linalg.inv(matrix_arr)
+                muon_indices = [
+                    idx for idx, sp in enumerate(seed_structure.species) if sp == "H:mu"
+                ]
+                if len(muon_indices) == 1:
+                    muon_idx = muon_indices[0]
+                    updated_positions = [
+                        [float(c) for c in row] for row in seed_structure.fractional_positions
+                    ]
+                    shifted = wrap_fractional(
+                        np.asarray(updated_positions[muon_idx], dtype=float) + delta_super,
+                        snap_tolerance=1e-9,
+                    )
+                    updated_positions[muon_idx] = [
+                        float(shifted[0]),
+                        float(shifted[1]),
+                        float(shifted[2]),
+                    ]
+                    shifted_structure = replace(
+                        seed_structure, fractional_positions=updated_positions
+                    )
+                    return shifted_structure, seed_structure.id, stored_matrix
+        return seed_structure, seed_structure.id, stored_matrix
+
+    if host is None:
+        return None, None, stored_matrix
+    site_frac = float_triplet_or_none(site.current_fractional_position())
+    if site_frac is None:
+        return None, None, stored_matrix
+    if stored_matrix is not None:
+        base, _spins = build_supercell_structure(host, [list(row) for row in stored_matrix])
+        muon_super = wrap_fractional(
+            np.asarray(site_frac, dtype=float)
+            @ np.linalg.inv(np.asarray(stored_matrix, dtype=float)),
+            snap_tolerance=1e-9,
+        )
+    else:
+        base = host
+        muon_super = wrap_fractional(np.asarray(site_frac, dtype=float), snap_tolerance=1e-9)
+    species = [*base.species, "H:mu"]
+    positions = [[float(c) for c in row] for row in base.fractional_positions]
+    positions.append([float(muon_super[0]), float(muon_super[1]), float(muon_super[2])])
+    built = Structure(
+        id=base.id,
+        label=f"{site.label} (unrelaxed transition state)"
+        if site.label
+        else "Unrelaxed transition state",
+        lattice_vectors=[[float(c) for c in row] for row in base.lattice_vectors],
+        species=species,
+        fractional_positions=positions,
+        origin="transition_state_unrelaxed",
+        parent_structure_id=host.id,
+    )
+    return built, None, stored_matrix
+
+
+def eligible_phonon_source_candidates(
+    document: ProjectDocument | None,
+    *,
+    include_unrelaxed_transition_states: bool = True,
+) -> list[PhononSourceCandidate]:
+    """Return phonon-eligible sources, optionally including unrelaxed transition states.
+
+    Unlike :func:`eligible_quantum_source_candidates` (which stays strictly
+    relaxed-only for all existing callers), this opt-in query also returns
+    :class:`UnrelaxedTransitionStateSource` entries for transition-state sites
+    that have not yet completed a relaxation in a charge state.
+    """
+
+    relaxed = eligible_quantum_source_candidates(document)
+    if document is None or not include_unrelaxed_transition_states:
+        return list(relaxed)
+
+    relaxed_keys = {candidate.key for candidate in relaxed}
+    relaxed_site_charges = {
+        (candidate.site.id, charge_state_for_job(candidate.job)) for candidate in relaxed
+    }
+    unrelaxed: list[UnrelaxedTransitionStateSource] = []
+    for site in document.sites.values():
+        for charge_state in site_transition_state_charges(site):
+            if (site.id, charge_state) in relaxed_site_charges:
+                continue
+            key = site_source_key_for_charge(document, site, charge_state)
+            if key in relaxed_keys:
+                continue
+            structure, seed_structure_id, supercell_matrix = _unrelaxed_transition_state_structure(
+                document, site
+            )
+            if structure is None:
+                continue
+            unrelaxed.append(
+                UnrelaxedTransitionStateSource(
+                    key=key,
+                    site=site,
+                    charge_state=charge_state,
+                    structure=structure,
+                    geometry_fingerprint=structure_geometry_fingerprint(structure),
+                    seed_structure_id=seed_structure_id,
+                    supercell_matrix=supercell_matrix,
+                )
+            )
+
+    unrelaxed.sort(key=lambda item: (item.charge_state, item.site.label.casefold(), item.key))
+    combined: list[PhononSourceCandidate] = [*relaxed, *unrelaxed]
+    relative = quantum_source_relative_energies(relaxed)
+
+    def order(item: PhononSourceCandidate) -> tuple[object, ...]:
+        if isinstance(item, UnrelaxedTransitionStateSource):
+            return (item.charge_state, True, True, 0.0, item.site.label.casefold(), item.key)
+        energy = relative.get(item.key)
+        charge_state = charge_state_for_job(item.job) or ""
+        return (charge_state, False, energy is None, energy or 0.0, item.site.label, item.key)
+
+    return sorted(combined, key=order)
+
+
+def phonon_source_candidate_by_key(
+    document: ProjectDocument | None,
+    key: str,
+    *,
+    include_unrelaxed_transition_states: bool = True,
+) -> PhononSourceCandidate | None:
+    """Return the phonon source candidate with ``key``, or ``None``."""
+
+    for candidate in eligible_phonon_source_candidates(
+        document,
+        include_unrelaxed_transition_states=include_unrelaxed_transition_states,
+    ):
+        if candidate.key == key:
+            return candidate
+    return None
+
+
 def quantum_source_relative_energies(
-    candidates: Iterable[QuantumSourceCandidate],
+    candidates: Iterable[PhononSourceCandidate],
 ) -> dict[str, float | None]:
-    """Return each relaxed source's energy relative to its comparable minimum.
+    """Return each relaxed source's energy relative to its comparable equilibrium minimum.
 
     ``QuantumSourceCandidate.total_energy_eV`` holds the relaxation's absolute
     final total energy, which is only comparable between relaxations of the same cell in the
-    same charge state. Sources are therefore grouped by charge state and cell
-    composition (which separates different supercells), and each is reported
-    relative to the lowest-energy source in its group.
+    same charge state. Equilibrium stopping sites are grouped by charge state and cell
+    composition and reported relative to the lowest-energy equilibrium stopping site in
+    their group. Relaxed transition states never set the equilibrium zero; each is
+    reported relative to its group's equilibrium minimum (or ``None`` when no comparable
+    equilibrium site exists). Unrelaxed sources always map to ``None``.
     """
 
-    return grouped_relative_energies(
-        {
-            candidate.key: (quantum_source_energy_group(candidate), candidate.total_energy_eV)
-            for candidate in candidates
-        }
-    )
+    candidate_list = list(candidates)
+    equilibrium_items = {
+        candidate.key: (quantum_source_energy_group(candidate), candidate.total_energy_eV)
+        for candidate in candidate_list
+        if isinstance(candidate, QuantumSourceCandidate)
+        and not phonon_source_is_transition_state(candidate)
+    }
+    eq_relative = grouped_relative_energies(equilibrium_items)
+    eq_minimums: dict[object, float] = {}
+    for group, energy in equilibrium_items.values():
+        if energy is None or not math.isfinite(float(energy)):
+            continue
+        value = float(energy)
+        current = eq_minimums.get(group)
+        if current is None or value < current:
+            eq_minimums[group] = value
+
+    result: dict[str, float | None] = {}
+    for candidate in candidate_list:
+        if isinstance(candidate, UnrelaxedTransitionStateSource):
+            result[candidate.key] = None
+            continue
+        if not phonon_source_is_transition_state(candidate):
+            result[candidate.key] = eq_relative.get(candidate.key)
+            continue
+        if candidate.total_energy_eV is None or not math.isfinite(float(candidate.total_energy_eV)):
+            result[candidate.key] = None
+            continue
+        group_min = eq_minimums.get(quantum_source_energy_group(candidate))
+        result[candidate.key] = (
+            float(candidate.total_energy_eV) - group_min if group_min is not None else None
+        )
+    return result
 
 
 class PhononZpeSource(Enum):
-    """Which relaxation of a site a phonon job's ZPE came from, so what it may be added to."""
+    """Which geometry or relaxation of a site a phonon job's ZPE came from, so what it may be added to."""
 
     CURRENT = "current"
     EARLIER = "earlier"
@@ -473,24 +955,50 @@ class PhononZpeSource(Enum):
 
 
 def phonon_zpe_source_state(
-    candidate: QuantumSourceCandidate,
+    candidate: PhononSourceCandidate,
     phonon_job: Job,
     recorded_run_id: object = None,
+    *,
+    recorded_geometry_fingerprint: object = None,
+    result_is_unrelaxed: bool = False,
 ) -> PhononZpeSource:
-    """Return whether a phonon job read the relaxation run its site now points at.
+    """Return whether a phonon job matches the geometry or relaxation ``candidate`` now points at.
 
-    ``recorded_run_id`` is the run written down when the job's inputs were written, and
-    it decides. A job with no record is judged by its timestamps, and only where they
-    prove the answer: a job's inputs are written after the job is created and before it
-    is submitted, so a relaxation that finished before the job was created is the one it
-    read, and one that finished after its latest submission cannot be. Anything else,
-    including a missing stamp, is unconfirmed. A naive stamp is read as UTC.
+    For an :class:`UnrelaxedTransitionStateSource`, ``recorded_geometry_fingerprint``
+    must match ``candidate.geometry_fingerprint`` (and no relaxation run may be
+    bound) to be :attr:`PhononZpeSource.CURRENT`. For a relaxed
+    :class:`QuantumSourceCandidate`, any unrelaxed pre-screen result or mismatched
+    geometry fingerprint is rejected as :attr:`PhononZpeSource.EARLIER`; otherwise
+    ``recorded_run_id`` decides, falling back to timestamps only where they prove
+    the answer. A naive stamp is read as UTC.
     """
 
-    if isinstance(recorded_run_id, str) and recorded_run_id.strip():
+    recorded_run = recorded_run_id.strip() if isinstance(recorded_run_id, str) else ""
+    recorded_fp = (
+        recorded_geometry_fingerprint.strip()
+        if isinstance(recorded_geometry_fingerprint, str)
+        else ""
+    )
+
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        if recorded_run:
+            return PhononZpeSource.EARLIER
+        if recorded_fp:
+            return (
+                PhononZpeSource.CURRENT
+                if recorded_fp == candidate.geometry_fingerprint
+                else PhononZpeSource.EARLIER
+            )
+        return PhononZpeSource.UNCONFIRMED
+
+    if result_is_unrelaxed:
+        return PhononZpeSource.EARLIER
+    if recorded_fp and recorded_fp != structure_geometry_fingerprint(candidate.structure):
+        return PhononZpeSource.EARLIER
+    if recorded_run:
         return (
             PhononZpeSource.CURRENT
-            if recorded_run_id.strip() == str(candidate.run.id)
+            if recorded_run == str(candidate.run.id)
             else PhononZpeSource.EARLIER
         )
     relaxed_at = candidate.run.completed_at or candidate.job.completed_at
@@ -518,27 +1026,28 @@ class CorrectedEnergies:
 
 
 def quantum_source_corrected_relative_energies(
-    candidates: Iterable[QuantumSourceCandidate],
+    candidates: Iterable[PhononSourceCandidate],
     muon_zpe_eV_by_key: Mapping[str, float | None],
     flagged_keys: Collection[str] = (),
 ) -> CorrectedEnergies:
-    """Return each source's zero-point-corrected energy relative to its comparable minimum.
+    """Return each equilibrium source's zero-point-corrected energy relative to its comparable minimum.
 
     The corrected energy is the relaxation's absolute final total energy plus the
-    muon ZPE of the source's phonon result. The groups are those of
-    :func:`quantum_source_relative_energies`, and only sources with both numbers (and a
-    finite sum) take part; any other maps to ``None``. A group is ranked only once at
-    least two of its sources take part, so a group with fewer than two comparable results
-    maps every source to ``None`` and never enters ``zero_from_flagged``. Each ranked
-    group's zero is its lowest corrected energy among sources outside ``flagged_keys``,
-    whose total may leave a mode out, and a flagged source is read from that zero too. A
-    ranked group of only flagged sources takes its zero from them.
+    muon ZPE of the source's phonon result. Transition-state sources are excluded
+    from equilibrium ground-state zeroing and map to ``None`` here (their ZPE
+    remains directly readable from :class:`~mufinder.services.zpe_ranking.ZpeRanking`).
+    Only equilibrium sources with both numbers (and a finite sum) take part; a group
+    is ranked only once at least two equilibrium sources take part.
     """
 
     sums: dict[str, tuple[object, float]] = {}
     keys: list[str] = []
     for candidate in candidates:
         keys.append(candidate.key)
+        if not isinstance(candidate, QuantumSourceCandidate):
+            continue
+        if phonon_source_is_transition_state(candidate):
+            continue
         zpe = muon_zpe_eV_by_key.get(candidate.key)
         energy = candidate.total_energy_eV
         if energy is None or zpe is None:
@@ -570,11 +1079,11 @@ def quantum_source_corrected_relative_energies(
     )
 
 
-def quantum_source_energy_group(candidate: QuantumSourceCandidate) -> object:
-    """Return what makes a relaxed source's energy comparable: its charge state and cell."""
+def quantum_source_energy_group(candidate: PhononSourceCandidate) -> object:
+    """Return what makes a source's energy comparable: its charge state and cell."""
 
     composition = tuple(sorted(Counter(candidate.structure.species).items()))
-    return (charge_state_for_job(candidate.job), composition)
+    return (phonon_source_charge_state(candidate), composition)
 
 
 def quantum_source_candidate_by_key(
@@ -589,7 +1098,7 @@ def quantum_source_candidate_by_key(
     return None
 
 
-def quantum_source_base_label(candidate: QuantumSourceCandidate, fallback: str = "site") -> str:
+def quantum_source_base_label(candidate: PhononSourceCandidate, fallback: str = "site") -> str:
     """Return a source's label before de-duplication.
 
     The site label, else the relaxation job label, else ``fallback``. A
@@ -598,19 +1107,20 @@ def quantum_source_base_label(candidate: QuantumSourceCandidate, fallback: str =
     name their follow-on jobs apart.
     """
 
-    base = str(candidate.site.label or candidate.job.label or fallback).strip() or fallback
+    job_label = "" if isinstance(candidate, UnrelaxedTransitionStateSource) else candidate.job.label
+    base = str(candidate.site.label or job_label or fallback).strip() or fallback
     if candidate.key != str(candidate.site.id):
-        charge_state = charge_state_for_job(candidate.job)
+        charge_state = phonon_source_charge_state(candidate)
         if charge_state is not None:
             base = f"{base}_{muon_charge_state_prefix(charge_state)}"
     return base
 
 
-def quantum_source_labels_by_key(candidates: Iterable[QuantumSourceCandidate]) -> dict[str, str]:
+def quantum_source_labels_by_key(candidates: Iterable[PhononSourceCandidate]) -> dict[str, str]:
     """Return a unique display label per source key.
 
     The base label is :func:`quantum_source_base_label`; repeated base labels
-    get ``_2``, ``_3``, ... in candidate order.
+    get ``_2``, ``_3``, … in candidate order.
     """
 
     labels_by_key: dict[str, str] = {}
@@ -623,12 +1133,15 @@ def quantum_source_labels_by_key(candidates: Iterable[QuantumSourceCandidate]) -
     return labels_by_key
 
 
-def quantum_source_label(
-    document: ProjectDocument | None, candidate: QuantumSourceCandidate
-) -> str:
+def quantum_source_label(document: ProjectDocument | None, candidate: PhononSourceCandidate) -> str:
     """Return ``candidate``'s unique display label among the eligible sources."""
 
-    labels = quantum_source_labels_by_key(eligible_quantum_source_candidates(document))
+    candidates: Sequence[PhononSourceCandidate] = (
+        eligible_phonon_source_candidates(document, include_unrelaxed_transition_states=True)
+        if isinstance(candidate, UnrelaxedTransitionStateSource)
+        else eligible_quantum_source_candidates(document)
+    )
+    labels = quantum_source_labels_by_key(candidates)
     return labels.get(candidate.key, "site")
 
 
@@ -674,7 +1187,11 @@ def quantum_seed_name_for_key(
     raw_seed = mapping.get(key) if isinstance(mapping, dict) else None
     if isinstance(raw_seed, str) and raw_seed.strip():
         return raw_seed.strip()
-    candidate = quantum_source_candidate_by_key(document, key)
+    candidate: PhononSourceCandidate | None = quantum_source_candidate_by_key(document, key)
+    if candidate is None:
+        candidate = phonon_source_candidate_by_key(
+            document, key, include_unrelaxed_transition_states=True
+        )
     if candidate is None:
         return "quantum"
     label = quantum_source_label(document, candidate)
@@ -1234,7 +1751,9 @@ def selected_energy_barrier_endpoint_keys(
 
     if available_keys is None:
         available_keys = [
-            candidate.key for candidate in eligible_quantum_source_candidates(document)
+            candidate.key
+            for candidate in eligible_quantum_source_candidates(document)
+            if not phonon_source_is_transition_state(candidate)
         ]
     available = list(available_keys)
     state = energy_barrier_form_state(document)
@@ -1344,6 +1863,8 @@ def enumerate_energy_barrier_source_candidates(
     reactant = by_key.get(reactant_key)
     product = by_key.get(product_key)
     if host is None or reactant is None or product is None:
+        return []
+    if phonon_source_is_transition_state(reactant) or phonon_source_is_transition_state(product):
         return []
     if charge_state_for_job(reactant.job) != charge_state_for_job(product.job):
         return []
@@ -1830,6 +2351,17 @@ def host_muon_position_from_relaxed_structure(
 
 
 def _comparable_value(value: object) -> object:
+    if isinstance(value, ValueWithUnit):
+        return (round(float(value.value), 12), value.unit.strip().casefold())
+    if isinstance(value, Mapping):
+        if "value" in value and "unit" in value and len(value) == 2:
+            try:
+                return (round(float(value["value"]), 12), str(value["unit"]).strip().casefold())
+            except (TypeError, ValueError):
+                pass
+        return tuple(
+            sorted((str(k).strip().casefold(), _comparable_value(v)) for k, v in value.items())
+        )
     if isinstance(value, (list, tuple)):
         return tuple(_comparable_value(item) for item in value)
     if isinstance(value, str):
@@ -1880,12 +2412,555 @@ def mixes_calculations(sources: Iterable[CompletedRelaxationAnalysisSource]) -> 
     return any(len({key[part] for key in keys if key[part] is not None}) > 1 for part in range(3))
 
 
+_IDENTITY_SUPERCELL_KEY = (
+    (1.0, 0.0, 0.0),
+    (0.0, 1.0, 0.0),
+    (0.0, 0.0, 1.0),
+)
+
+
+def _normalized_supercell_key(raw: object) -> object:
+    if raw is None:
+        return _IDENTITY_SUPERCELL_KEY
+    return raw
+
+
+def _observed_comparability_parameters(
+    job: Job,
+    output_directory: Callable[[Job], Path | None],
+) -> dict[str, object]:
+    observed = source_relaxation_parameter_values(job, output_directory, observed_only=True)
+    output_dir = output_directory(job)
+    if output_dir is not None:
+        seed_name = job_seed_name(job, output_directory)
+        param_path = output_dir / f"{seed_name}.param"
+        if param_path.is_file():
+            try:
+                assignments = parse_param_assignments(param_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                assignments = None
+            if assignments is not None and "basis_precision" in assignments:
+                observed["basis_precision"] = assignments["basis_precision"]
+    return {name: _comparable_value(value) for name, value in observed.items()}
+
+
+def compare_relaxation_comparability(
+    document: ProjectDocument,
+    candidates: Sequence[QuantumSourceCandidate],
+    *,
+    output_directory: Callable[[Job], Path | None] | None = None,
+) -> RelaxationComparability:
+    """Check whether all relaxed ``candidates`` have fully comparable DFT total energies.
+
+    Enforces matching host structure, muon charge state, cell composition,
+    lattice vectors, supercell matrix, and every setting in
+    :data:`RELAXATION_ENERGY_PARAMETERS` (via :func:`relaxation_calculation_key`),
+    plus observed ``.cell``/``.param`` parameters when ``output_directory`` is supplied.
+    """
+
+    rows_by_job = muon_relaxation_rows_by_job(document)
+    calc_keys: dict[str, tuple[object, ...]] = {
+        candidate.key: relaxation_calculation_key(
+            rows_by_job.get(candidate.job.id), candidate.structure
+        )
+        for candidate in candidates
+    }
+    if len(candidates) <= 1:
+        return RelaxationComparability(comparable=True, reasons=(), calculation_keys=calc_keys)
+
+    reasons: list[str] = []
+
+    host_ids = {
+        candidate.structure.parent_structure_id or candidate.site.source_structure_id
+        for candidate in candidates
+        if (candidate.structure.parent_structure_id or candidate.site.source_structure_id)
+        is not None
+    }
+    if len(host_ids) > 1:
+        reasons.append("Host structures differ between relaxations.")
+
+    charges = {charge_state_for_job(candidate.job) for candidate in candidates}
+    if len(charges) > 1:
+        reasons.append("Muon charge states differ between relaxations.")
+
+    compositions = {calc_keys[candidate.key][0] for candidate in candidates}
+    if len(compositions) > 1:
+        reasons.append("Supercell compositions differ between relaxations.")
+
+    lattices = [
+        np.asarray(candidate.structure.lattice_vectors, dtype=float) for candidate in candidates
+    ]
+    if all(lat.shape == (3, 3) for lat in lattices):
+        ref_lat = lattices[0]
+        if any(not np.allclose(ref_lat, lat, atol=1e-3) for lat in lattices[1:]):
+            reasons.append("Supercell lattice vectors differ between relaxations.")
+
+    entries = [rows_by_job.get(candidate.job.id) for candidate in candidates]
+    known_entries = [entry for entry in entries if entry is not None]
+    if known_entries and len(known_entries) != len(entries) and output_directory is None:
+        reasons.append("Relaxation calculation settings are missing for one or more sites.")
+    if len(known_entries) >= 2:
+        supercells = {
+            _normalized_supercell_key(calc_keys[candidate.key][1][1])
+            for candidate, entry in zip(candidates, entries, strict=True)
+            if entry is not None and isinstance(calc_keys[candidate.key][1], tuple)
+        }
+        if len(supercells) > 1:
+            reasons.append("Supercell matrices differ between relaxations.")
+
+        settings_dicts = [
+            dict(calc_keys[candidate.key][2])
+            for candidate, entry in zip(candidates, entries, strict=True)
+            if entry is not None and isinstance(calc_keys[candidate.key][2], tuple)
+        ]
+        differing_params = [
+            name
+            for name in RELAXATION_ENERGY_PARAMETERS
+            if len({settings.get(name) for settings in settings_dicts}) > 1
+        ]
+        if differing_params:
+            reasons.append(f"Relaxation parameters differ: {', '.join(differing_params)}.")
+
+    if output_directory is not None:
+        observed_list = [
+            _observed_comparability_parameters(candidate.job, output_directory)
+            for candidate in candidates
+        ]
+        observed_nonempty = [obs for obs in observed_list if obs]
+        if len(observed_nonempty) >= 2:
+            observed_keys = sorted({key for obs in observed_nonempty for key in obs})
+            differing_obs = [
+                key
+                for key in observed_keys
+                if len({obs.get(key) for obs in observed_nonempty if key in obs}) > 1
+            ]
+            if differing_obs:
+                reasons.append(
+                    f"Observed relaxation input parameters differ: {', '.join(differing_obs)}."
+                )
+
+    return RelaxationComparability(
+        comparable=not reasons,
+        reasons=tuple(reasons),
+        calculation_keys=calc_keys,
+    )
+
+
+def phonon_result_source_state(
+    candidate: PhononSourceCandidate,
+    definition: CalculationDefinition | None,
+    phonon_job: Job,
+    result: Result | None,
+) -> PhononZpeSource:
+    """Return :class:`PhononZpeSource` for ``candidate``'s bound ``phonon_job`` and ``result``."""
+
+    recorded_runs = (
+        definition.parameters.get(PHONON_SOURCE_RUN_MAPPING) if definition is not None else None
+    )
+    recorded_fps = (
+        definition.parameters.get(PHONON_SOURCE_FINGERPRINT_MAPPING)
+        if definition is not None
+        else None
+    )
+    recorded_run_id = (
+        recorded_runs.get(candidate.key) if isinstance(recorded_runs, Mapping) else None
+    )
+    recorded_fp = recorded_fps.get(candidate.key) if isinstance(recorded_fps, Mapping) else None
+    data = result.data if result is not None and isinstance(result.data, Mapping) else {}
+    if not (isinstance(recorded_fp, str) and recorded_fp.strip()):
+        recorded_fp = data.get("source_geometry_fingerprint")
+    result_is_unrelaxed = bool(
+        data.get("source_unrelaxed_transition_state") or data.get("unrelaxed_estimate")
+    )
+    return phonon_zpe_source_state(
+        candidate,
+        phonon_job,
+        recorded_run_id,
+        recorded_geometry_fingerprint=recorded_fp,
+        result_is_unrelaxed=result_is_unrelaxed,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _ResolvedZpe:
+    zpe_eV: float | None
+    scope: PhononScopeName | None
+    result: Result | None
+    source_state: PhononZpeSource | None
+    result_is_unrelaxed: bool
+
+
+def _resolve_candidate_zpe(
+    document: ProjectDocument,
+    definition: CalculationDefinition | None,
+    newest_phonons: Mapping[UUID, Result],
+    candidate: PhononSourceCandidate,
+) -> _ResolvedZpe:
+    job = phonon_job_for_row(document, definition, candidate.key)
+    if job is None or job.status != JobStatus.COMPLETED or job.id not in newest_phonons:
+        return _ResolvedZpe(None, None, None, None, False)
+    result = newest_phonons[job.id]
+    data = result.data if isinstance(result.data, Mapping) else {}
+    scope = phonon_scope_from_result_data(data)
+    result_is_unrelaxed = bool(
+        data.get("source_unrelaxed_transition_state") or data.get("unrelaxed_estimate")
+    )
+    state = phonon_result_source_state(candidate, definition, job, result)
+    if state is not PhononZpeSource.CURRENT:
+        return _ResolvedZpe(None, scope, result, state, result_is_unrelaxed)
+    zpe = parse_numeric(data.get("muon_zpe_total_eV"))
+    if zpe is not None and not math.isfinite(zpe):
+        zpe = None
+    return _ResolvedZpe(zpe, scope, result, state, result_is_unrelaxed)
+
+
+def _stale_zpe_note(role_label: str, resolved: _ResolvedZpe) -> str | None:
+    if resolved.source_state is PhononZpeSource.EARLIER:
+        if resolved.result_is_unrelaxed:
+            return (
+                f"{role_label} ZPE was excluded because it came from an unrelaxed pre-screen "
+                "rather than the current relaxed geometry."
+            )
+        return (
+            f"{role_label} ZPE was excluded because its phonon calculation ran on an earlier "
+            "geometry or relaxation run."
+        )
+    if resolved.source_state is PhononZpeSource.UNCONFIRMED:
+        return (
+            f"{role_label} ZPE was excluded because its phonon provenance does not confirm "
+            "the current geometry."
+        )
+    return None
+
+
+def _compose_quantum_barrier(
+    *,
+    source_kind: Literal["direct_saddle", "neb_peak"],
+    classical_forward_eV: float | None,
+    classical_reverse_eV: float | None,
+    endpoint_delta_eV: float | None,
+    reactant_zpe: _ResolvedZpe,
+    product_zpe: _ResolvedZpe,
+    saddle_zpe: _ResolvedZpe | None,
+    saddle_geometry_fingerprint: str | None,
+    saddle_verdict: HessianSaddleVerdict | None,
+    uses_unrelaxed_saddle_zpe: bool,
+    extra_notes: Sequence[str] = (),
+) -> BarrierEvaluation:
+    notes: list[str] = list(extra_notes)
+    for role_label, resolved in (
+        ("Initial-site", reactant_zpe),
+        ("Final-site", product_zpe),
+    ):
+        stale = _stale_zpe_note(role_label, resolved)
+        if stale:
+            notes.append(stale)
+    if saddle_zpe is not None:
+        stale_saddle = _stale_zpe_note("Transition-state", saddle_zpe)
+        if stale_saddle:
+            notes.append(stale_saddle)
+
+    s_zpe = saddle_zpe.zpe_eV if saddle_zpe is not None else None
+    s_scope = saddle_zpe.scope if saddle_zpe is not None and s_zpe is not None else None
+    r_zpe = reactant_zpe.zpe_eV
+    r_scope = reactant_zpe.scope if r_zpe is not None else None
+    p_zpe = product_zpe.zpe_eV
+    p_scope = product_zpe.scope if p_zpe is not None else None
+
+    quantum_forward: float | None = None
+    quantum_reverse: float | None = None
+    zpe_exceeds_forward = False
+    zpe_exceeds_reverse = False
+    if classical_forward_eV is not None and s_zpe is not None and r_zpe is not None:
+        quantum_forward = float(classical_forward_eV) + float(s_zpe) - float(r_zpe)
+        if quantum_forward < 0.0:
+            zpe_exceeds_forward = True
+            notes.append(
+                "Zero-point energy difference exceeds the classical forward barrier "
+                "(ΔE_eff < 0 eV); the signed value is preserved without clamping."
+            )
+    if classical_reverse_eV is not None and s_zpe is not None and p_zpe is not None:
+        quantum_reverse = float(classical_reverse_eV) + float(s_zpe) - float(p_zpe)
+        if quantum_reverse < 0.0:
+            zpe_exceeds_reverse = True
+            notes.append(
+                "Zero-point energy difference exceeds the classical reverse barrier "
+                "(ΔE_eff < 0 eV); the signed value is preserved without clamping."
+            )
+
+    active_scopes: set[PhononScopeName] = set()
+    if quantum_forward is not None:
+        if r_scope is not None:
+            active_scopes.add(r_scope)
+        if s_scope is not None:
+            active_scopes.add(s_scope)
+    if quantum_reverse is not None:
+        if p_scope is not None:
+            active_scopes.add(p_scope)
+        if s_scope is not None:
+            active_scopes.add(s_scope)
+    mixed_scopes = (
+        PHONON_SCOPE_FULL_CELL in active_scopes and PHONON_SCOPE_MUON_ONLY in active_scopes
+    )
+    if mixed_scopes:
+        notes.append(
+            "Mixed ZPE scope: combines Full cell and Muon only phonon calculations; "
+            "use matching phonon scopes for publication-grade barriers."
+        )
+    elif active_scopes == {PHONON_SCOPE_MUON_ONLY}:
+        notes.append(
+            "ZPE values use frozen-host Muon only phonons (host lattice coupling neglected)."
+        )
+    if uses_unrelaxed_saddle_zpe and (quantum_forward is not None or quantum_reverse is not None):
+        notes.append(
+            "Transition-state ZPE comes from an unrelaxed pre-screen geometry; "
+            "confirm with a relaxed transition-state Hessian."
+        )
+
+    return BarrierEvaluation(
+        source_kind=source_kind,
+        comparable=True,
+        classical_forward_eV=classical_forward_eV,
+        classical_reverse_eV=classical_reverse_eV,
+        endpoint_delta_eV=endpoint_delta_eV,
+        quantum_forward_eV=quantum_forward,
+        quantum_reverse_eV=quantum_reverse,
+        reactant_zpe_eV=r_zpe,
+        product_zpe_eV=p_zpe,
+        saddle_zpe_eV=s_zpe,
+        reactant_zpe_scope=r_scope,
+        product_zpe_scope=p_scope,
+        saddle_zpe_scope=s_scope,
+        saddle_geometry_fingerprint=saddle_geometry_fingerprint,
+        saddle_verdict=saddle_verdict,
+        mixed_zpe_scopes=mixed_scopes,
+        uses_unrelaxed_saddle_zpe=uses_unrelaxed_saddle_zpe,
+        zpe_exceeds_classical_forward=zpe_exceeds_forward,
+        zpe_exceeds_classical_reverse=zpe_exceeds_reverse,
+        incomparability_reasons=(),
+        provenance_notes=tuple(dict.fromkeys(notes)),
+    )
+
+
+def evaluate_path_barriers(
+    document: ProjectDocument,
+    *,
+    reactant: QuantumSourceCandidate,
+    product: QuantumSourceCandidate,
+    saddle: PhononSourceCandidate | None = None,
+    neb_result: Result | None = None,
+    neb_images: Sequence[TransitionStateImage] | None = None,
+    output_directory: Callable[[Job], Path | None] | None = None,
+    allow_unrelaxed_saddle_zpe: bool = True,
+) -> PathBarrierSummary:
+    """Evaluate comparable classical and Ito et al. quantum-corrected barriers for a path.
+
+    Implements ``ΔE_eff = ΔE_cl + ZPE_TS - ZPE_IS`` (Ito et al., Phys. Rev. B 108,
+    224301 (2023)) while enforcing:
+
+    - Full :func:`relaxation_calculation_key` comparability (host, charge,
+      supercell matrix, XC, spin, cut-off/basis, k-point grid) before
+      subtracting energies;
+    - Strict geometry-fingerprint / relaxation-run binding for every ZPE so
+      unrelaxed pre-screens or earlier relaxations never contaminate newer
+      geometries;
+    - Separation of direct-saddle barriers and NEB-peak barriers whenever their
+      geometries differ;
+    - Signed negative ``ΔE_eff`` preservation without clamping to zero;
+    - Explicit provenance notes for mixed ``Full cell`` + ``Muon only`` ZPE
+      pairings or unrelaxed pre-screens.
+    """
+
+    endpoint_comp = compare_relaxation_comparability(
+        document, (reactant, product), output_directory=output_directory
+    )
+    definition = active_definition(
+        document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
+    )
+    newest_phonons = newest_phonon_results(document)
+    reactant_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, reactant)
+    product_zpe = _resolve_candidate_zpe(document, definition, newest_phonons, product)
+    saddle_zpe = (
+        _resolve_candidate_zpe(document, definition, newest_phonons, saddle)
+        if saddle is not None
+        else None
+    )
+    saddle_fp = phonon_source_geometry_fingerprint(saddle) if saddle is not None else None
+    saddle_verdict = (
+        evaluate_hessian_saddle_verdict(
+            saddle_zpe.result.data,
+            is_unrelaxed=isinstance(saddle, UnrelaxedTransitionStateSource)
+            or saddle_zpe.result_is_unrelaxed,
+        )
+        if saddle_zpe is not None
+        and saddle_zpe.result is not None
+        and isinstance(saddle_zpe.result.data, Mapping)
+        and saddle_zpe.source_state is PhononZpeSource.CURRENT
+        else None
+    )
+
+    direct_eval: BarrierEvaluation | None = None
+    if saddle is not None:
+        if isinstance(saddle, UnrelaxedTransitionStateSource):
+            direct_notes: list[str] = []
+            if saddle_zpe is not None and saddle_zpe.zpe_eV is not None:
+                direct_notes.append(
+                    "Unrelaxed transition-state pre-screen ZPE is available, but a direct "
+                    "classical barrier requires relaxing the transition state."
+                )
+            direct_eval = BarrierEvaluation(
+                source_kind="direct_saddle",
+                comparable=False,
+                reactant_zpe_eV=reactant_zpe.zpe_eV,
+                product_zpe_eV=product_zpe.zpe_eV,
+                saddle_zpe_eV=saddle_zpe.zpe_eV if saddle_zpe is not None else None,
+                reactant_zpe_scope=reactant_zpe.scope if reactant_zpe.zpe_eV is not None else None,
+                product_zpe_scope=product_zpe.scope if product_zpe.zpe_eV is not None else None,
+                saddle_zpe_scope=(
+                    saddle_zpe.scope
+                    if saddle_zpe is not None and saddle_zpe.zpe_eV is not None
+                    else None
+                ),
+                saddle_geometry_fingerprint=saddle_fp,
+                saddle_verdict=saddle_verdict,
+                uses_unrelaxed_saddle_zpe=True,
+                incomparability_reasons=(
+                    "Transition state has not been structurally relaxed; direct-saddle "
+                    "classical barrier energy is unavailable.",
+                ),
+                provenance_notes=tuple(direct_notes),
+            )
+        else:
+            saddle_comp = compare_relaxation_comparability(
+                document, (reactant, product, saddle), output_directory=output_directory
+            )
+            missing_energy_reasons: list[str] = []
+            if reactant.total_energy_eV is None or not math.isfinite(
+                float(reactant.total_energy_eV)
+            ):
+                missing_energy_reasons.append("Initial endpoint is missing a finite total energy.")
+            if product.total_energy_eV is None or not math.isfinite(float(product.total_energy_eV)):
+                missing_energy_reasons.append("Final endpoint is missing a finite total energy.")
+            if saddle.total_energy_eV is None or not math.isfinite(float(saddle.total_energy_eV)):
+                missing_energy_reasons.append("Transition state is missing a finite total energy.")
+            if not saddle_comp.comparable or missing_energy_reasons:
+                direct_eval = BarrierEvaluation(
+                    source_kind="direct_saddle",
+                    comparable=False,
+                    saddle_geometry_fingerprint=saddle_fp,
+                    saddle_verdict=saddle_verdict,
+                    incomparability_reasons=(*saddle_comp.reasons, *missing_energy_reasons),
+                )
+            else:
+                e_is = float(reactant.total_energy_eV)  # type: ignore[arg-type]
+                e_fs = float(product.total_energy_eV)  # type: ignore[arg-type]
+                e_ts = float(saddle.total_energy_eV)  # type: ignore[arg-type]
+                direct_eval = _compose_quantum_barrier(
+                    source_kind="direct_saddle",
+                    classical_forward_eV=e_ts - e_is,
+                    classical_reverse_eV=e_ts - e_fs,
+                    endpoint_delta_eV=e_fs - e_is,
+                    reactant_zpe=reactant_zpe,
+                    product_zpe=product_zpe,
+                    saddle_zpe=saddle_zpe,
+                    saddle_geometry_fingerprint=saddle_fp,
+                    saddle_verdict=saddle_verdict,
+                    uses_unrelaxed_saddle_zpe=False,
+                )
+
+    neb_eval: BarrierEvaluation | None = None
+    neb_peak_fp: str | None = None
+    geometries_differ = False
+    if neb_result is not None or neb_images is not None:
+        neb_forward: float | None = None
+        neb_reverse: float | None = None
+        neb_delta: float | None = None
+        if neb_images is not None and len(neb_images) >= 2:
+            image_energies = [float(img.energy) for img in neb_images]
+            if all(math.isfinite(val) for val in image_energies):
+                peak_energy = max(image_energies)
+                neb_forward = peak_energy - image_energies[0]
+                neb_reverse = peak_energy - image_energies[-1]
+                neb_delta = image_energies[-1] - image_energies[0]
+            try:
+                _peak_idx, peak_image = strict_interior_neb_peak(neb_images)
+                peak_structure = structure_from_transition_state_image(
+                    peak_image,
+                    parent_structure_id=reactant.structure.parent_structure_id,
+                )
+                neb_peak_fp = structure_geometry_fingerprint(peak_structure)
+            except ValueError:
+                neb_peak_fp = None
+        elif neb_result is not None and isinstance(neb_result.data, Mapping):
+            neb_forward, neb_reverse, neb_delta = neb_barrier_energies(neb_result.data)
+
+        if not endpoint_comp.comparable:
+            neb_eval = BarrierEvaluation(
+                source_kind="neb_peak",
+                comparable=False,
+                saddle_geometry_fingerprint=neb_peak_fp,
+                incomparability_reasons=endpoint_comp.reasons,
+            )
+        else:
+            neb_notes: list[str] = []
+            applicable_saddle_zpe: _ResolvedZpe | None = None
+            applicable_verdict: HessianSaddleVerdict | None = None
+            neb_uses_unrelaxed = False
+            if saddle is not None:
+                if neb_peak_fp is None:
+                    neb_notes.append(
+                        "NEB peak geometry is unavailable to verify a match with the linked "
+                        "transition state; direct-saddle ZPE was not applied to the NEB barrier."
+                    )
+                elif saddle_fp != neb_peak_fp:
+                    geometries_differ = True
+                    neb_notes.append(
+                        "Direct-saddle ZPE was not applied to the NEB peak because their "
+                        "geometries differ; see the direct-saddle barrier separately."
+                    )
+                else:
+                    is_unrelaxed_saddle = isinstance(saddle, UnrelaxedTransitionStateSource)
+                    if is_unrelaxed_saddle and not allow_unrelaxed_saddle_zpe:
+                        neb_notes.append(
+                            "Unrelaxed transition-state ZPE was excluded by caller option."
+                        )
+                    else:
+                        applicable_saddle_zpe = saddle_zpe
+                        applicable_verdict = saddle_verdict
+                        neb_uses_unrelaxed = is_unrelaxed_saddle
+            neb_eval = _compose_quantum_barrier(
+                source_kind="neb_peak",
+                classical_forward_eV=neb_forward,
+                classical_reverse_eV=neb_reverse,
+                endpoint_delta_eV=neb_delta,
+                reactant_zpe=reactant_zpe,
+                product_zpe=product_zpe,
+                saddle_zpe=applicable_saddle_zpe,
+                saddle_geometry_fingerprint=neb_peak_fp,
+                saddle_verdict=applicable_verdict,
+                uses_unrelaxed_saddle_zpe=neb_uses_unrelaxed,
+                extra_notes=neb_notes,
+            )
+
+    return PathBarrierSummary(
+        reactant_key=reactant.key,
+        product_key=product.key,
+        saddle_key=saddle.key if saddle is not None else None,
+        endpoints_comparable=endpoint_comp.comparable,
+        incomparability_reasons=endpoint_comp.reasons,
+        direct_saddle=direct_eval,
+        neb_peak=neb_eval,
+        geometries_differ=geometries_differ,
+    )
+
+
 def completed_muon_relaxation_sources(
     document: ProjectDocument | None,
     rows: Iterable[MuonRelaxationRowJob],
     *,
     run_for_job: Callable[[UUID], CalculationRun | None],
     total_energy_for_job: Callable[[UUID], float | None],
+    include_transition_states: bool = False,
 ) -> list[CompletedRelaxationAnalysisSource]:
     """Return the converged, completed muon relaxations as analysis sources.
 
@@ -1894,9 +2969,10 @@ def completed_muon_relaxation_sources(
     a result with a derived structure, and a folded host muon position is known:
     from the result payload, else from the relaxed supercell mapped to the host
     cell with the row's stored supercell matrix
-    (:func:`host_muon_position_from_relaxed_structure`). Each source carries
-    its calculation key (:func:`relaxation_calculation_key`). Sources are
-    sorted by total energy (unknown last), then case-insensitive label.
+    (:func:`host_muon_position_from_relaxed_structure`). Transition-state sites
+    are excluded by default so they never enter equilibrium relaxation clustering.
+    Each source carries its calculation key (:func:`relaxation_calculation_key`).
+    Sources are sorted by total energy (unknown last), then case-insensitive label.
     """
 
     if document is None:
@@ -1904,12 +2980,24 @@ def completed_muon_relaxation_sources(
     sources: list[CompletedRelaxationAnalysisSource] = []
     seen: set[UUID] = set()
     rows_by_job = muon_relaxation_rows_by_job(document)
+    site_by_run_id = {
+        site.relaxation_run_id: site
+        for site in document.sites.values()
+        if site.relaxation_run_id is not None
+    }
     for label, charge_state, site_id, job in rows:
         if job is None or job.status != JobStatus.COMPLETED or job.id in seen:
             continue
         run = run_for_job(job.id)
         if run is None or run.result_id is None or run.convergence_achieved is False:
             continue
+        if not include_transition_states:
+            site = (
+                document.sites.get(site_id) if site_id is not None else site_by_run_id.get(run.id)
+            )
+            resolved_charge = charge_state_for_job(job) or canonical_charge_state(charge_state)
+            if site is not None and is_transition_state_for_charge(site, resolved_charge):
+                continue
         result = document.results.get(run.result_id)
         if result is None or not result.derived_structure_ids:
             continue
@@ -2088,10 +3176,19 @@ def completed_pristine_relaxation_jobs(
 
 
 __all__ = [
+    "BarrierEvaluation",
+    "PHONON_JOB_MAPPING",
+    "PHONON_SOURCE_FINGERPRINT_MAPPING",
+    "PHONON_SOURCE_RUN_MAPPING",
+    "PathBarrierSummary",
+    "PhononSourceCandidate",
+    "PhononZpeSource",
     "RESULT_ROW_PREFIX",
+    "RelaxationComparability",
     "SELECTED_SOURCES_KEY",
     "CompletedPristineJob",
     "CompletedRelaxationAnalysisSource",
+    "CorrectedEnergies",
     "ENERGY_BARRIERS_FORM_STATE_KEY",
     "EnergyBarrierCompletedNebCandidate",
     "EnergyBarrierNebCandidate",
@@ -2102,14 +3199,17 @@ __all__ = [
     "QuantumSourceCandidate",
     "RelaxationRowStateLike",
     "SITE_KEY_CHARGE_STATE_PROPERTY",
+    "UnrelaxedTransitionStateSource",
     "charge_state_for_job",
     "charge_state_label_for_job",
     "coerce_fractional_triplet",
+    "compare_relaxation_comparability",
     "completed_energy_barrier_neb_candidates",
     "completed_muon_relaxation_sources",
     "completed_pristine_relaxation_jobs",
     "default_displacement_reference_id",
     "eligible_energy_barrier_source_candidates",
+    "eligible_phonon_source_candidates",
     "eligible_quantum_source_candidates",
     "energy_barrier_form_state",
     "energy_barrier_generated_sources",
@@ -2121,6 +3221,7 @@ __all__ = [
     "energy_barrier_path_symmetry_uses_magnetic_order",
     "energy_barrier_source_label",
     "enumerate_energy_barrier_source_candidates",
+    "evaluate_path_barriers",
     "float_from_source",
     "host_muon_position_from_relaxed_structure",
     "fractional_triplet_from_source",
@@ -2128,13 +3229,23 @@ __all__ = [
     "mixes_calculations",
     "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
+    "newest_phonon_results",
     "newest_results_for_calc_type",
     "orphan_result_charge_label",
     "orphan_result_site_label",
+    "phonon_job_for_row",
+    "phonon_result_source_state",
+    "phonon_source_candidate_by_key",
+    "phonon_source_charge_state",
+    "phonon_source_geometry_fingerprint",
+    "phonon_source_is_transition_state",
+    "phonon_zpe_source_state",
     "pristine_displacement_reference_options",
     "quantum_seed_name_for_key",
     "quantum_source_base_label",
     "quantum_source_candidate_by_key",
+    "quantum_source_corrected_relative_energies",
+    "quantum_source_energy_group",
     "quantum_source_label",
     "quantum_source_labels_by_key",
     "quantum_source_key",
@@ -2154,6 +3265,10 @@ __all__ = [
     "site_charge_state_relaxation_jobs",
     "site_key_charge_state",
     "site_linked_charge_state",
+    "site_source_key_for_charge",
     "source_relaxation_parameter_values",
+    "strict_interior_neb_peak",
+    "structure_from_transition_state_image",
+    "structure_geometry_fingerprint",
     "uuid_from_source",
 ]

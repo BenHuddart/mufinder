@@ -38,33 +38,47 @@ representative relaxation job.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+import copy
 from dataclasses import dataclass, replace
 from enum import StrEnum
 import logging
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID, uuid4
 
 import numpy as np
 
+from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
 from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     muon_charge_state_label,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
+    SITE_KIND_STOPPING_SITE,
+    SITE_KIND_TRANSITION_STATE,
+    SITE_KINDS_BY_CHARGE_PROPERTY,
     STOPPING_SITE_CLUSTER_ORIGIN,
     STOPPING_SITE_SINGLE_RELAXATION_ORIGIN,
+    STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
     CalculationRun,
     Job,
+    MuonSite,
+    ProvenanceRecord,
     RelaxationAnalysisWorkspace,
     Result,
+    SiteKind,
     StoppingSite,
     Structure,
+    is_transition_state_for_charge,
+    magnetic_field_row_owner,
+    set_site_kind_for_charge,
+    site_transition_state_charges,
     utc_now,
 )
 from mufinder.domain.text import plural
@@ -80,8 +94,18 @@ from mufinder.persistence.project_codec import (
     decode_preserved_site_annotations,
     stopping_site_from_dict,
 )
-from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
-from mufinder.science.relaxation_analysis import RelaxationClusterSummary, RelaxedMuonSite
+from mufinder.science.energy_barriers import nudge_along_transverse_imaginary_mode
+from mufinder.science.lattice import (
+    nearest_image_distance,
+    nearest_image_distance_matrix,
+    wrap_fractional,
+)
+from mufinder.science.muon_distortion import MuonDistortionError, host_frame_muon_fractional
+from mufinder.science.relaxation_analysis import (
+    RelaxationClusterSummary,
+    RelaxedMuonSite,
+    muon_fractional_position_from_cell,
+)
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     spglib_cell,
@@ -89,8 +113,11 @@ from mufinder.science.spglib_compat import (
     symmetry_orbit,
 )
 from mufinder.science.uep_clustering import UEP_GROUPING_METHOD
-from mufinder.science.wyckoff_analysis import assign_cluster_wyckoff_sites
-from mufinder.services.analysis_grouping import grouping_settings
+from mufinder.science.wyckoff_analysis import (
+    assign_cluster_wyckoff_sites,
+    wyckoff_label_for_position,
+)
+from mufinder.services.analysis_grouping import cleared_clustering_state, grouping_settings
 from mufinder.services.job_paths import (
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
     folder_seed_owners,
@@ -109,25 +136,40 @@ from mufinder.services.muon_sites_summary import (
 from mufinder.services.project_document import (
     ProjectDocument,
     active_definition,
+    append_provenance,
     definitions_for_stage,
 )
 from mufinder.services.project_summary import muon_relaxation_row_jobs
 from mufinder.services.source_candidates import (
+    ENERGY_BARRIERS_FORM_STATE_KEY,
+    SITE_KEY_CHARGE_STATE_PROPERTY,
     CompletedRelaxationAnalysisSource,
+    PhononSourceCandidate,
     QuantumSourceCandidate,
+    UnrelaxedTransitionStateSource,
     charge_state_for_job,
-    charge_state_label_for_job,
+    compare_relaxation_comparability,
     completed_muon_relaxation_sources,
+    eligible_phonon_source_candidates,
     eligible_quantum_source_candidates,
     energy_barrier_generated_sources,
+    host_muon_position_from_relaxed_structure,
     job_row_key,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
+    phonon_source_candidate_by_key,
+    phonon_source_charge_state,
+    phonon_source_is_transition_state,
     quantum_source_relative_energies,
     relaxed_site_job_keys,
     relaxed_site_row_keys,
     result_row_key,
+    site_charge_state_relaxation_jobs,
+    site_key_charge_state,
+    site_source_key_for_charge,
     source_relaxation_parameter_values,
+    strict_interior_neb_peak,
+    structure_from_transition_state_image,
 )
 from mufinder.services.site_generation_service import uep_site_coordinate_warning
 from mufinder.services.uep_grouping import (
@@ -143,6 +185,10 @@ from mufinder.services.uep_results import (
     uep_source_job_id,
 )
 from mufinder.services.zpe_ranking import phonon_job_for_row
+from mufinder.workflow.energy_barriers import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+)
 from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.muon_site import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
@@ -176,6 +222,12 @@ STALE_UEP_SEARCH_REMOVED_REASON = "Its UEP search was removed."
 STALE_UEP_REGROUPED_REASON = "Its UEP search was regrouped without it."
 #: Why a kept generated UEP record is stale once its generated site was removed.
 STALE_UEP_SITE_REMOVED_REASON = "Its generated UEP site was removed."
+#: Why a kept transition-state record is stale once its underlying site was removed.
+STALE_TRANSITION_STATE_REMOVED_REASON = "Its transition state was removed."
+#: Why an unsubmitted stopping-site downstream row is stale after reclassification.
+STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON = "Reclassified as a transition state."
+#: Why an unsubmitted saddle link is stale after reclassification back to a stopping site.
+STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON = "Reclassified as a stopping site."
 
 #: The reasons of a record kept only because a downstream row uses it.
 _ORPHAN_REASONS = frozenset(
@@ -188,6 +240,7 @@ _ORPHAN_REASONS = frozenset(
         STALE_UEP_SEARCH_REMOVED_REASON,
         STALE_UEP_REGROUPED_REASON,
         STALE_UEP_SITE_REMOVED_REASON,
+        STALE_TRANSITION_STATE_REMOVED_REASON,
     }
 )
 
@@ -249,6 +302,12 @@ def default_uep_site_name(wyckoff_label: str, rank: int) -> str:
     return f"{wyckoff_label} · UEP site {rank}" if wyckoff_label else f"UEP site {rank}"
 
 
+def default_transition_state_name(wyckoff_label: str, rank: int) -> str:
+    """Return a transition-state record's default name: ``"4f · TS 1"`` or ``"TS 1"``."""
+
+    return f"{wyckoff_label} · TS {rank}" if wyckoff_label else f"TS {rank}"
+
+
 def _uep_batch_source_key(raw_job_id: str, representative_index: int) -> str:
     return f"uep:{raw_job_id}:{representative_index}"
 
@@ -294,7 +353,7 @@ def _sorted_records(
         elif record.origin_kind == STOPPING_SITE_SINGLE_RELAXATION_ORIGIN:
             origin_rank = 1
             group_rank = (0, "")
-        else:
+        elif record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
             origin_rank = 2
             is_generated = record.grouping.get("uep_kind") == "generated"
             job_rank = (
@@ -307,6 +366,9 @@ def _sorted_records(
                 job_rank,
                 _uep_source_job_label(document, record).casefold(),
             )
+        else:
+            origin_rank = 3
+            group_rank = (0, "")
         return (
             charge_order.get(record.charge_state, len(charge_order)),
             record.charge_state,
@@ -373,25 +435,30 @@ def stopping_sites_by_key(document: ProjectDocument | None) -> dict[str, Stoppin
 
 
 def site_record_names(
-    document: ProjectDocument | None, candidates: Sequence[QuantumSourceCandidate]
+    document: ProjectDocument | None, candidates: Sequence[PhononSourceCandidate]
 ) -> dict[str, str]:
     """Return the name of each of ``candidates``' sites, by source key.
 
     The name of the stopping site that carries the candidate's key
     (:func:`stopping_site_by_key`): ``8g · site 1`` by default, or the name
     given in the Site catalogue. A candidate with no record yet is named by
-    :func:`~mufinder.services.muon_sites_summary.relaxed_site_name`.
+    :func:`~mufinder.services.muon_sites_summary.relaxed_site_name` (or the
+    site's label for an unrelaxed transition state).
     """
 
     records = stopping_sites_by_key(document)
-    return {
-        candidate.key: (
-            record.name
-            if (record := records.get(candidate.key)) is not None and record.name.strip()
-            else relaxed_site_name(candidate)
-        )
-        for candidate in candidates
-    }
+    names: dict[str, str] = {}
+    for candidate in candidates:
+        record = records.get(candidate.key)
+        if record is not None and record.name.strip():
+            names[candidate.key] = record.name
+        elif isinstance(candidate, UnrelaxedTransitionStateSource):
+            names[candidate.key] = candidate.site.label.strip() or default_transition_state_name(
+                "", 1
+            )
+        else:
+            names[candidate.key] = relaxed_site_name(candidate)
+    return names
 
 
 def pinned_stopping_sites(
@@ -583,7 +650,9 @@ def _use_matches_record(
     """Return whether downstream ``entry`` refers to ``record``."""
 
     if entry.stopping_site_id is not None:
-        return record.id == entry.stopping_site_id
+        if record.id == entry.stopping_site_id:
+            return True
+        return bool(entry.key) and entry.key == record.source_key
     if record.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
         return _uep_match_rank(document, record, entry) is not None
     key_match = bool(entry.key) and entry.key == record.source_key
@@ -674,7 +743,7 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
         ),
     }
-    eligible_keys: set[str] | None = None
+    eligible_by_kind: dict[SiteUseKind, set[str]] = {}
     results_by_kind: dict[SiteUseKind, Mapping[UUID, Result]] = {}
     for definition in document.calculations.values():
         kind = _SOURCE_KEYED_STAGES.get(definition.workflow_stage)  # type: ignore[arg-type]
@@ -682,13 +751,25 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             continue
         labels = _stored_source_labels(definition)
         with_job = relaxed_site_job_keys(document, definition)
+        eligible_keys = eligible_by_kind.get(kind)
+        if eligible_keys is None:
+            if kind is SiteUseKind.QUANTUM_CORRECTIONS:
+                eligible_keys = {
+                    candidate.key
+                    for candidate in eligible_phonon_source_candidates(
+                        document, include_unrelaxed_transition_states=True
+                    )
+                }
+            else:
+                eligible_keys = {
+                    candidate.key
+                    for candidate in eligible_quantum_source_candidates(document)
+                    if not phonon_source_is_transition_state(candidate)
+                }
+            eligible_by_kind[kind] = eligible_keys
         # The page's rows: the sites chosen for it and those it has a job for.
         for key in relaxed_site_row_keys(document, definition):
             row_key = key
-            if eligible_keys is None:
-                eligible_keys = {
-                    candidate.key for candidate in eligible_quantum_source_candidates(document)
-                }
             if definition is not active_by_kind[kind] or (
                 key not in eligible_keys and key in with_job
             ):
@@ -709,7 +790,13 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
                 )
             use = SiteUse(kind, str(definition.id), labels.get(key) or key, kind.value, row_key)
             uses.append(_DownstreamUse(use, key=key))
+    barrier_labels_by_key: dict[str, str] = {}
+    seen_saddle_links: set[tuple[str, UUID | None, str]] = set()
     for source in energy_barrier_generated_sources(document):
+        key = str(source.get("key", "")).strip()
+        label = str(source.get("label", "")).strip() or key
+        if key:
+            barrier_labels_by_key[key] = label
         jobs = frozenset(
             job_id
             for job_id in (
@@ -719,10 +806,44 @@ def _downstream_uses(document: ProjectDocument) -> list[_DownstreamUse]:
             if job_id is not None
         )
         if jobs:
-            key = str(source.get("key", "")).strip()
-            label = str(source.get("label", "")).strip() or key
             kind = SiteUseKind.ENERGY_BARRIERS
             uses.append(_DownstreamUse(SiteUse(kind, key, label, kind.value, key), jobs=jobs))
+        saddle_site_id = uuid_or_none(source.get("saddle_site_id"))
+        saddle_source_key = str(source.get("saddle_source_key") or "").strip()
+        if saddle_site_id is not None or saddle_source_key:
+            link_sig = (key, saddle_site_id, saddle_source_key)
+            if link_sig not in seen_saddle_links:
+                seen_saddle_links.add(link_sig)
+                kind = SiteUseKind.ENERGY_BARRIERS
+                uses.append(
+                    _DownstreamUse(
+                        SiteUse(kind, key, label, kind.value, key),
+                        key=saddle_source_key,
+                        stopping_site_id=saddle_site_id,
+                    )
+                )
+    for row_settings in _energy_barrier_row_settings_mappings(document):
+        for raw_path_key, entry in row_settings.items():
+            if not isinstance(entry, Mapping):
+                continue
+            path_key = str(raw_path_key).strip()
+            saddle_site_id = uuid_or_none(entry.get("saddle_site_id"))
+            saddle_source_key = str(entry.get("saddle_source_key") or "").strip()
+            if saddle_site_id is None and not saddle_source_key:
+                continue
+            link_sig = (path_key, saddle_site_id, saddle_source_key)
+            if link_sig in seen_saddle_links:
+                continue
+            seen_saddle_links.add(link_sig)
+            label = barrier_labels_by_key.get(path_key, path_key)
+            kind = SiteUseKind.ENERGY_BARRIERS
+            uses.append(
+                _DownstreamUse(
+                    SiteUse(kind, path_key, label, kind.value, path_key),
+                    key=saddle_source_key,
+                    stopping_site_id=saddle_site_id,
+                )
+            )
     for row in sorted(
         document.magnetic_field_rows.values(),
         key=lambda item: (item.position, item.created_at, str(item.id)),
@@ -1007,6 +1128,7 @@ def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[Sit
         records.append(site)
     uses: list[SiteUse] = []
     seen_magnetic_owners: set[str] = set()
+    seen_barrier_keys: set[tuple[str, str]] = set()
     for entry in _downstream_uses(document):
         if site.origin_kind == STOPPING_SITE_UEP_ORIGIN and entry.uep_position is not None:
             target = _resolve_uep_use_record(document, entry, records)
@@ -1020,8 +1142,39 @@ def site_usage(document: ProjectDocument | None, site: StoppingSite) -> list[Sit
             if dedup_key in seen_magnetic_owners:
                 continue
             seen_magnetic_owners.add(dedup_key)
+        elif entry.use.kind is SiteUseKind.ENERGY_BARRIERS:
+            barrier_key = (entry.use.owner, entry.use.row_key)
+            if barrier_key in seen_barrier_keys:
+                continue
+            seen_barrier_keys.add(barrier_key)
         uses.append(entry.use)
     return uses
+
+
+def _energy_barrier_row_settings_mappings(
+    document: ProjectDocument,
+) -> list[dict[str, Any]]:
+    """Return every mutable Energy Barriers ``row_settings`` mapping on ``document``."""
+
+    mappings: list[dict[str, Any]] = []
+    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+    if isinstance(form_state, Mapping):
+        raw = form_state.get("row_settings")
+        if isinstance(raw, dict):
+            mappings.append(raw)
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
+            or definition.calc_type != TRANSITION_STATE_SEARCH_SET_CALC_TYPE
+        ):
+            continue
+        config = definition.parameters.get("configuration")
+        if not isinstance(config, Mapping):
+            continue
+        raw = config.get("row_settings")
+        if isinstance(raw, dict):
+            mappings.append(raw)
+    return mappings
 
 
 # --- reconcile -----------------------------------------------------------------
@@ -1033,6 +1186,10 @@ class _Context:
 
     candidates_by_job: dict[UUID, QuantumSourceCandidate]
     candidates: list[QuantumSourceCandidate]
+    ts_candidates: list[QuantumSourceCandidate]
+    ts_candidates_by_site_charge: dict[tuple[UUID, str], QuantumSourceCandidate]
+    ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job]
+    all_candidates_by_job: dict[UUID, QuantumSourceCandidate]
     completed: list[CompletedRelaxationAnalysisSource]
     completed_by_job: dict[UUID, CompletedRelaxationAnalysisSource]
     host_by_job: dict[UUID, UUID]
@@ -1063,6 +1220,7 @@ def _context(document: ProjectDocument) -> _Context:
 
     rows: list[tuple[str, str, UUID | None, Job | None]] = []
     host_by_job: dict[UUID, UUID] = {}
+    ts_row_jobs_by_site_charge: dict[tuple[UUID, str], Job] = {}
     for definition in definitions_for_stage(
         document,
         WorkflowStage.MUON_RELAXATION,
@@ -1071,17 +1229,40 @@ def _context(document: ProjectDocument) -> _Context:
         definition_rows = muon_relaxation_row_jobs(document, definition)
         rows.extend(definition_rows)
         host_id = definition.input_structure_ids[0] if definition.input_structure_ids else None
-        if host_id is not None:
-            for _label, _charge, _site, job in definition_rows:
-                if job is not None:
+        for _label, row_charge, site_id, job in definition_rows:
+            if job is not None:
+                if host_id is not None:
                     host_by_job.setdefault(job.id, host_id)
+                if site_id is not None:
+                    resolved_charge = charge_state_for_job(job) or canonical_charge_state(
+                        row_charge
+                    )
+                    if resolved_charge is not None:
+                        ts_row_jobs_by_site_charge.setdefault((site_id, resolved_charge), job)
     completed = completed_muon_relaxation_sources(
         document, rows, run_for_job=latest.get, total_energy_for_job=total_energy
     )
-    candidates = eligible_quantum_source_candidates(document)
+    all_candidates = eligible_quantum_source_candidates(document)
+    equilibrium_candidates = [
+        candidate
+        for candidate in all_candidates
+        if not phonon_source_is_transition_state(candidate)
+    ]
+    ts_candidates = [
+        candidate for candidate in all_candidates if phonon_source_is_transition_state(candidate)
+    ]
+    ts_by_site_charge: dict[tuple[UUID, str], QuantumSourceCandidate] = {}
+    for candidate in ts_candidates:
+        charge = charge_state_for_job(candidate.job)
+        if charge is not None:
+            ts_by_site_charge.setdefault((candidate.site.id, charge), candidate)
     return _Context(
-        candidates_by_job={candidate.job.id: candidate for candidate in candidates},
-        candidates=candidates,
+        candidates_by_job={candidate.job.id: candidate for candidate in equilibrium_candidates},
+        candidates=equilibrium_candidates,
+        ts_candidates=ts_candidates,
+        ts_candidates_by_site_charge=ts_by_site_charge,
+        ts_row_jobs_by_site_charge=ts_row_jobs_by_site_charge,
+        all_candidates_by_job={candidate.job.id: candidate for candidate in all_candidates},
         completed=completed,
         completed_by_job={source.job_id: source for source in completed},
         host_by_job=host_by_job,
@@ -2116,6 +2297,239 @@ def _uep_records(
     return records
 
 
+def _position_wyckoff(host: Structure | None, position: Sequence[float]) -> tuple[str, int | None]:
+    if host is None or not host.lattice_vectors or not host.species:
+        return "", None
+    try:
+        match = wyckoff_label_for_position(host, position)
+    except Exception:  # noqa: BLE001 - degenerate host cells fall back to no Wyckoff label.
+        return "", None
+    if match.matched and match.label:
+        return match.label, match.multiplicity
+    return "", None
+
+
+def _transition_state_host_position(
+    document: ProjectDocument,
+    site: MuonSite,
+    host: Structure | None,
+    relaxed_cand: QuantumSourceCandidate | None,
+    rows_by_job: Mapping[UUID, Mapping[str, object]],
+) -> tuple[float, float, float]:
+    if relaxed_cand is not None:
+        if host is not None:
+            try:
+                return host_frame_muon_fractional(host, relaxed_cand.structure)
+            except (MuonDistortionError, ValueError):
+                pass
+        from_supercell = host_muon_position_from_relaxed_structure(
+            relaxed_cand.structure, rows_by_job.get(relaxed_cand.job.id)
+        )
+        if from_supercell is not None:
+            return from_supercell
+    else:
+        ts_meta = site.properties.get("transition_state")
+        meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+        seed_id = uuid_or_none(meta.get("seed_structure_id"))
+        seed_structure = document.structures.get(seed_id) if seed_id is not None else None
+        if seed_structure is not None and host is not None and "H:mu" in seed_structure.species:
+            seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
+            current_site_frac = float_triplet_or_none(site.current_fractional_position())
+            unchanged = True
+            if seed_site_frac is not None and current_site_frac is not None:
+                delta = np.asarray(current_site_frac, dtype=float) - np.asarray(
+                    seed_site_frac, dtype=float
+                )
+                delta = delta - np.round(delta)
+                unchanged = float(np.max(np.abs(delta))) <= 1e-7
+            if unchanged:
+                try:
+                    return host_frame_muon_fractional(host, seed_structure)
+                except (MuonDistortionError, ValueError):
+                    pass
+    wrapped = wrap_fractional(site.current_fractional_position())
+    return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2]))
+
+
+def _transition_state_relative_energy(
+    document: ProjectDocument,
+    relaxed_cand: QuantumSourceCandidate | None,
+    context: _Context,
+) -> float | None:
+    if (
+        relaxed_cand is None
+        or relaxed_cand.total_energy_eV is None
+        or not math.isfinite(float(relaxed_cand.total_energy_eV))
+    ):
+        return None
+    comparable_eq_energies: list[float] = []
+    for eq in context.candidates:
+        if eq.total_energy_eV is None or not math.isfinite(float(eq.total_energy_eV)):
+            continue
+        if compare_relaxation_comparability(document, (eq, relaxed_cand)).comparable:
+            comparable_eq_energies.append(float(eq.total_energy_eV))
+    if not comparable_eq_energies:
+        return None
+    return float(relaxed_cand.total_energy_eV) - min(comparable_eq_energies)
+
+
+@dataclass(frozen=True, slots=True)
+class _LiveTransitionState:
+    site: MuonSite
+    charge_state: str
+    source_key: str
+    host_structure_id: UUID | None
+    fractional_position: tuple[float, float, float]
+    wyckoff_label: str
+    multiplicity: int | None
+    relative_energy_ev: float | None
+    ts_stage: str
+    representative_job_id: UUID | None
+    member_job_ids: tuple[UUID, ...]
+    grouping: dict[str, object]
+
+
+def _transition_state_records(
+    document: ProjectDocument,
+    previous: Sequence[StoppingSite],
+    context: _Context,
+) -> list[StoppingSite]:
+    """Reconcile unrelaxed, staged, and relaxed transition-state ``MuonSite`` records."""
+
+    rows_by_job = muon_relaxation_rows_by_job(document)
+    live_items: list[_LiveTransitionState] = []
+    for site in document.sites.values():
+        for charge_state in site_transition_state_charges(site):
+            relaxed_cand = context.ts_candidates_by_site_charge.get((site.id, charge_state))
+            staged_job = context.ts_row_jobs_by_site_charge.get((site.id, charge_state))
+            if relaxed_cand is not None:
+                ts_stage = "relaxed"
+                source_key = relaxed_cand.key
+                rep_job_id: UUID | None = relaxed_cand.job.id
+                member_jobs: tuple[UUID, ...] = (relaxed_cand.job.id,)
+                host_id = (
+                    context.host_by_job.get(relaxed_cand.job.id)
+                    or _resolve_host_id(document, relaxed_cand.structure.parent_structure_id)
+                    or _resolve_host_id(document, site.source_structure_id)
+                    or document.project.host_structure_id
+                )
+            else:
+                ts_stage = (
+                    "staged" if site.status == "staged" or staged_job is not None else "unrelaxed"
+                )
+                source_key = site_source_key_for_charge(document, site, charge_state)
+                rep_job_id = staged_job.id if staged_job is not None else None
+                member_jobs = ()
+                host_id = (
+                    _resolve_host_id(document, site.source_structure_id)
+                    or document.project.host_structure_id
+                )
+            host = document.structures.get(host_id) if host_id is not None else None
+            position = _transition_state_host_position(
+                document, site, host, relaxed_cand, rows_by_job
+            )
+            wyckoff_label, multiplicity = _position_wyckoff(host, position)
+            rel_energy = _transition_state_relative_energy(document, relaxed_cand, context)
+            ts_meta = site.properties.get("transition_state")
+            meta = ts_meta if isinstance(ts_meta, Mapping) else {}
+            grouping: dict[str, object] = {"ts_stage": ts_stage}
+            ts_origin = str(meta.get("origin") or site.generation_method or "").strip()
+            if ts_origin:
+                grouping["ts_origin"] = ts_origin
+            seed_id = uuid_or_none(meta.get("seed_structure_id"))
+            if seed_id is not None:
+                grouping["seed_structure_id"] = str(seed_id)
+            live_items.append(
+                _LiveTransitionState(
+                    site=site,
+                    charge_state=charge_state,
+                    source_key=source_key,
+                    host_structure_id=host_id,
+                    fractional_position=position,
+                    wyckoff_label=wyckoff_label,
+                    multiplicity=multiplicity,
+                    relative_energy_ev=rel_energy,
+                    ts_stage=ts_stage,
+                    representative_job_id=rep_job_id,
+                    member_job_ids=member_jobs,
+                    grouping=grouping,
+                )
+            )
+
+    stage_order = {"relaxed": 0, "staged": 1, "unrelaxed": 2}
+    live_items.sort(
+        key=lambda item: (
+            _charge_order(item.charge_state),
+            item.charge_state,
+            stage_order.get(item.ts_stage, 3),
+            item.relative_energy_ev is None,
+            item.relative_energy_ev if item.relative_energy_ev is not None else 0.0,
+            item.site.label.casefold(),
+            str(item.site.id),
+        )
+    )
+
+    ordered_previous = sorted(previous, key=lambda rec: rec.stale_reason in _ORPHAN_REASONS)
+    by_key: dict[str, StoppingSite] = {}
+    by_site_charge: dict[tuple[UUID, str], StoppingSite] = {}
+    by_job: dict[UUID, StoppingSite] = {}
+    for rec in ordered_previous:
+        if rec.source_key:
+            by_key.setdefault(rec.source_key, rec)
+        if rec.representative_site_id is not None and rec.charge_state:
+            rec_charge = canonical_charge_state(rec.charge_state) or rec.charge_state
+            by_site_charge.setdefault((rec.representative_site_id, rec_charge), rec)
+        if rec.representative_job_id is not None:
+            by_job.setdefault(rec.representative_job_id, rec)
+
+    used_ids: set[UUID] = set()
+    ranks: dict[tuple[UUID | None, str], int] = {}
+    records: list[StoppingSite] = []
+    for item in live_items:
+        record = (
+            by_key.get(item.source_key)
+            or by_site_charge.get((item.site.id, item.charge_state))
+            or (
+                by_job.get(item.representative_job_id)
+                if item.representative_job_id is not None
+                else None
+            )
+        )
+        if record is None or record.id in used_ids:
+            record = StoppingSite(id=uuid4(), created_at=utc_now())
+        used_ids.add(record.id)
+        rank = ranks.get((item.host_structure_id, item.charge_state), 0) + 1
+        ranks[(item.host_structure_id, item.charge_state)] = rank
+        _set(
+            record,
+            name=(
+                record.name
+                if record.name_is_custom
+                else default_transition_state_name(item.wyckoff_label, rank)
+            ),
+            charge_state=item.charge_state,
+            host_structure_id=item.host_structure_id,
+            fractional_position=[float(value) for value in item.fractional_position],
+            wyckoff_label=item.wyckoff_label,
+            multiplicity=item.multiplicity,
+            relative_energy_ev=item.relative_energy_ev,
+            rank=rank,
+            origin_kind=STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+            workspace_id=None,
+            cluster_index=None,
+            grouping=dict(item.grouping),
+            representative_site_id=item.site.id,
+            representative_job_id=item.representative_job_id,
+            source_key=item.source_key,
+            member_job_ids=list(item.member_job_ids),
+            position_spread_ang=None,
+            pinned=False,
+            stale_reason="",
+        )
+        records.append(record)
+    return records
+
+
 def _has_live_uep_search(document: ProjectDocument, job_id: UUID | None) -> bool:
     if job_id is None:
         return False
@@ -2132,6 +2546,8 @@ def _has_live_uep_search(document: ProjectDocument, job_id: UUID | None) -> bool
 def _orphan_reason(
     document: ProjectDocument, record: StoppingSite, grouped_job_ids: set[UUID]
 ) -> str:
+    if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+        return STALE_TRANSITION_STATE_REMOVED_REASON
     if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
         if record.grouping.get("uep_kind") == "generated" or record.source_key.startswith(
             "uep_site:"
@@ -2237,6 +2653,7 @@ def reconcile_stopping_sites(
     previous_by_workspace: dict[UUID, list[StoppingSite]] = {}
     previous_singles: list[StoppingSite] = []
     previous_uep: list[StoppingSite] = []
+    previous_ts: list[StoppingSite] = []
     for record in existing:
         if record.origin_kind == STOPPING_SITE_CLUSTER_ORIGIN and record.workspace_id is not None:
             previous_by_workspace.setdefault(record.workspace_id, []).append(record)
@@ -2244,6 +2661,8 @@ def reconcile_stopping_sites(
             previous_singles.append(record)
         elif record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
             previous_uep.append(record)
+        elif record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+            previous_ts.append(record)
 
     ordered_workspaces = sorted(
         document.analysis_workspaces.values(),
@@ -2272,6 +2691,7 @@ def reconcile_stopping_sites(
             live.extend(records)
     live.extend(_single_records(document, grouped_job_ids, previous_singles, context))
     live.extend(_uep_records(document, previous_uep))
+    live.extend(_transition_state_records(document, previous_ts, context))
 
     live_ids = {record.id for record in live}
     live_keys = {record.source_key for record in live if record.source_key}
@@ -2320,6 +2740,8 @@ def reconcile_stopping_sites(
                 record.name = default_cluster_site_name(record.wyckoff_label, record.rank)
             elif record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
                 record.name = default_uep_site_name(record.wyckoff_label, record.rank)
+            elif record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+                record.name = default_transition_state_name(record.wyckoff_label, record.rank)
         if record.source_key and not is_uep:
             live_keys.add(record.source_key)
         kept.append(record)
@@ -2441,20 +2863,21 @@ def reconcile_after_magnetic_field_change(document: ProjectDocument | None) -> b
 class RelaxedSiteRow:
     """One row of a Hyperfine Coupling or Quantum Corrections page.
 
-    ``candidate`` is the eligible relaxed site the row starts from, ``None``
-    once there is none. ``charge_label`` is its charge state as the Charge
-    column shows it. ``has_job`` says whether the page has a job for the row;
-    a row without one is a chosen site that can be taken off the page.
-    ``stale_reason`` says why a chosen site with no job yet can no longer be
-    run (its relaxation was started again or removed, or its analysis was
-    regrouped without it); ``""`` for a row that can. ``leaves_catalogue``
-    says whether removing the row takes its site out of the Site catalogue
-    (:func:`keys_leaving_catalogue`).
+    ``candidate`` is the eligible relaxed site (or opt-in unrelaxed transition
+    state on Quantum Corrections) the row starts from, ``None`` once there is
+    none. ``charge_label`` is its charge state as the Charge column shows it.
+    ``has_job`` says whether the page has a job for the row; a row without one
+    is a chosen site that can be taken off the page. ``stale_reason`` says why
+    a chosen site with no job yet can no longer be run (its relaxation was
+    started again or removed, its analysis was regrouped without it, or it was
+    reclassified as a transition state); ``""`` for a row that can.
+    ``leaves_catalogue`` says whether removing the row takes its site out of
+    the Site catalogue (:func:`keys_leaving_catalogue`).
     """
 
     key: str
     name: str
-    candidate: QuantumSourceCandidate | None
+    candidate: PhononSourceCandidate | None
     charge_label: str = ""
     has_job: bool = False
     stale_reason: str = ""
@@ -2464,7 +2887,7 @@ class RelaxedSiteRow:
 def relaxed_site_rows(
     document: ProjectDocument | None,
     definition: CalculationDefinition | None,
-    candidates: Sequence[QuantumSourceCandidate] | None = None,
+    candidates: Sequence[PhononSourceCandidate] | None = None,
 ) -> list[RelaxedSiteRow]:
     """Return the rows a relaxed-site page lists, in table order.
 
@@ -2472,9 +2895,10 @@ def relaxed_site_rows(
     (:func:`~mufinder.services.source_candidates.relaxed_site_row_keys`). A
     row whose site is an eligible relaxed site comes in ``candidates`` order
     (default: every eligible site), named by :func:`site_record_names`. A
-    chosen site with no job whose site is no longer eligible, or whose record
-    is stale, follows, named by its record and greyed with the record's
-    reason. A row with a job whose site is no longer eligible is not listed.
+    chosen site with no job whose site is no longer eligible, whose record
+    is stale, or (for Hyperfine Coupling) whose site was reclassified as a
+    transition state follows, named by its record and greyed with the reason.
+    A row with a job whose site is no longer eligible is not listed.
     """
 
     if document is None or definition is None:
@@ -2491,16 +2915,23 @@ def relaxed_site_rows(
     stale: list[RelaxedSiteRow] = []
     for candidate in listed:
         record = records.get(candidate.key)
-        reason = (
-            record.stale_reason
-            if record is not None and record.stale_reason and candidate.key not in with_job
-            else ""
-        )
+        reason = ""
+        if candidate.key not in with_job:
+            if (
+                definition.workflow_stage == WorkflowStage.HYPERFINE_COUPLING
+                and record is not None
+                and record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+            ):
+                reason = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+            elif record is not None and record.stale_reason:
+                reason = record.stale_reason
+        charge_state = phonon_source_charge_state(candidate)
+        charge_label = muon_charge_state_label(charge_state) if charge_state is not None else ""
         row = RelaxedSiteRow(
             candidate.key,
             names[candidate.key],
             candidate,
-            charge_state_label_for_job(candidate.job),
+            charge_label,
             candidate.key in with_job,
             reason,
         )
@@ -2512,7 +2943,14 @@ def relaxed_site_rows(
             continue
         record = records.get(key)
         name = (record.name if record is not None else "") or labels.get(key) or key
-        reason = (record.stale_reason if record is not None else "") or STALE_RELAXATION_REASON
+        if (
+            definition.workflow_stage == WorkflowStage.HYPERFINE_COUPLING
+            and record is not None
+            and record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        ):
+            reason = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+        else:
+            reason = (record.stale_reason if record is not None else "") or STALE_RELAXATION_REASON
         charge = muon_charge_state_label(record.charge_state) if record is not None else ""
         stale.append(RelaxedSiteRow(key, name, None, charge, False, reason))
     leaving = keys_leaving_catalogue(
@@ -2543,10 +2981,18 @@ SITE_CATALOGUE_STATE_KEY = "muon_sites_dialog"
 #: sites no analysis groups.
 NOT_GROUPED_ANALYSIS = "not_grouped"
 NOT_GROUPED_TEXT = "Not grouped"
+#: The ``Analysis`` filter's value, and the ``Analysis`` column's text, for
+#: transition-state records.
+TRANSITION_STATE_ANALYSIS = "transition_state"
+TRANSITION_STATE_TEXT = "Transition state"
 #: The ``Analysis`` column's text for a kept site whose analysis was deleted.
 DELETED_ANALYSIS_TEXT = "Deleted analysis"
 #: The route of the Magnetic Fields page, which is also its saved form's owner.
 MAGNETIC_FIELDS_ROUTE = "magnetic_fields"
+
+SiteCatalogueKind = Literal["all", "stopping_sites", "transition_states"]
+SiteSelectionAcceptedKinds = Literal["stopping_sites", "transition_states", "all"]
+_VALID_CATALOGUE_KINDS = frozenset({"all", "stopping_sites", "transition_states"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -2582,23 +3028,30 @@ class SiteBrowserRow:
 
 @dataclass(frozen=True, slots=True)
 class SiteCatalogueFilter:
-    """The Site catalogue's filters: what is typed, the combos and ``Pinned only``.
+    """The Site catalogue's filters: what is typed, the combos, ``Pinned only``, and ``kind``.
 
     ``charge_state`` and ``analysis`` are ``""`` for every value.
     ``pinned_only`` is the user's choice; it applies only while some listed
-    site is pinned (:meth:`matches`), so the catalogue is never empty for
-    want of a pin.
+    site is pinned and ``kind`` is not ``"transition_states"`` (:meth:`matches`),
+    so the catalogue is never empty for want of a pin. ``kind`` filters between
+    ``"all"``, ``"stopping_sites"`` and ``"transition_states"``.
     """
 
     search: str = ""
     charge_state: str = ""
     analysis: str = ""
     pinned_only: bool = True
+    kind: SiteCatalogueKind = "all"
 
     def matches(self, row: SiteBrowserRow, *, any_pinned: bool) -> bool:
         """Whether ``row`` is shown under these filters."""
 
-        if self.pinned_only and any_pinned and not row.pinned:
+        is_ts = row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        if self.kind == "stopping_sites" and is_ts:
+            return False
+        if self.kind == "transition_states" and not is_ts:
+            return False
+        if self.kind != "transition_states" and self.pinned_only and any_pinned and not row.pinned:
             return False
         if self.charge_state and row.charge_state != self.charge_state:
             return False
@@ -2612,11 +3065,20 @@ class SiteCatalogueFilter:
     def cleared(self) -> SiteCatalogueFilter:
         """These filters with every one cleared, so every site shows."""
 
-        return SiteCatalogueFilter(pinned_only=False)
+        return SiteCatalogueFilter(pinned_only=False, kind="all")
 
     def fitted_to(self, rows: Sequence[SiteBrowserRow]) -> SiteCatalogueFilter:
-        """These filters with a charge state or analysis that names no row of ``rows`` reset."""
+        """These filters with a kind, charge state or analysis naming no row of ``rows`` reset."""
 
+        kind: SiteCatalogueKind = self.kind if self.kind in _VALID_CATALOGUE_KINDS else "all"
+        if kind == "transition_states" and not any(
+            row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN for row in rows
+        ):
+            kind = "all"
+        elif kind == "stopping_sites" and not any(
+            row.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN for row in rows
+        ):
+            kind = "all"
         return replace(
             self,
             charge_state=(
@@ -2627,6 +3089,7 @@ class SiteCatalogueFilter:
             analysis=(
                 self.analysis if any(row.analysis_key == self.analysis for row in rows) else ""
             ),
+            kind=kind,
         )
 
 
@@ -2653,7 +3116,7 @@ def _site_of_job(job_id: UUID | None, context: _Context) -> UUID | None:
     source = context.completed_by_job.get(job_id) if job_id is not None else None
     if source is not None and source.site_id is not None:
         return source.site_id
-    candidate = context.candidates_by_job.get(job_id) if job_id is not None else None
+    candidate = context.all_candidates_by_job.get(job_id) if job_id is not None else None
     return candidate.site.id if candidate is not None else None
 
 
@@ -2737,6 +3200,40 @@ def _row_facts(
             (("UEP source job", source_job),),
             tuple(position_group),
         )
+    if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+        ts_stage = str(record.grouping.get("ts_stage") or "unrelaxed")
+        stage_text = {
+            "relaxed": "Relaxed transition state",
+            "staged": "Staged transition state",
+            "unrelaxed": "Unrelaxed transition state",
+        }.get(ts_stage, TRANSITION_STATE_TEXT)
+        job = (
+            document.jobs.get(record.representative_job_id)
+            if record.representative_job_id is not None
+            else None
+        )
+        found_by = _generation_methods_text(document, [record.representative_site_id])
+        host = (
+            document.structures.get(record.host_structure_id)
+            if record.host_structure_id is not None
+            else None
+        ) or (
+            document.structures.get(document.project.host_structure_id)
+            if document.project.host_structure_id is not None
+            else None
+        )
+        pos_group: list[tuple[str, str]] = [
+            ("Position", _position_text(record.fractional_position)),
+            ("Wyckoff", wyckoff or "—"),
+        ]
+        nearest = _nearest_host_atoms_text(host, record.fractional_position)
+        if nearest:
+            pos_group.append(("Nearest atoms", nearest))
+        return (
+            (("Origin", stage_text),),
+            (("Found by", found_by), ("Representative", job.label if job is not None else "—")),
+            tuple(pos_group),
+        )
     job = (
         document.jobs.get(record.representative_job_id)
         if record.representative_job_id is not None
@@ -2787,6 +3284,8 @@ def _cluster_size(
 
     if record.stale_reason:
         return None
+    if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+        return 1 if record.grouping.get("ts_stage") == "relaxed" else None
     if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
         size = int_or_none(record.grouping.get("member_count"))
         return size if size is not None and size > 0 else 1
@@ -2899,6 +3398,8 @@ def site_browser_rows(document: ProjectDocument | None) -> list[SiteBrowserRow]:
         clusters = clusters_by_workspace.get(record.workspace_id) if workspace is not None else None
         if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
             analysis_key, analysis_name = _uep_analysis_info(document, record)
+        elif record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+            analysis_key, analysis_name = TRANSITION_STATE_ANALYSIS, TRANSITION_STATE_TEXT
         elif record.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN:
             analysis_key, analysis_name = NOT_GROUPED_ANALYSIS, NOT_GROUPED_TEXT
         else:
@@ -3056,11 +3557,14 @@ def site_catalogue_filter(
     raw = document.ui_state.get(SITE_CATALOGUE_STATE_KEY) if document is not None else None
     state = raw if isinstance(raw, Mapping) else {}
     pinned_only = state.get("pinned_only", True)
+    raw_kind = str(state.get("kind") or "all")
+    kind: SiteCatalogueKind = raw_kind if raw_kind in _VALID_CATALOGUE_KINDS else "all"  # type: ignore[assignment]
     return SiteCatalogueFilter(
         search=str(state.get("search") or ""),
         charge_state=str(state.get("charge_state") or ""),
         analysis=str(state.get("analysis") or ""),
         pinned_only=pinned_only if isinstance(pinned_only, bool) else True,
+        kind=kind,
     ).fitted_to(rows)
 
 
@@ -3071,12 +3575,14 @@ def store_site_catalogue_filter(
 
     if document is None:
         return False
-    state = {
+    state: dict[str, object] = {
         "search": site_filter.search,
         "charge_state": site_filter.charge_state,
         "analysis": site_filter.analysis,
         "pinned_only": site_filter.pinned_only,
     }
+    if site_filter.kind in _VALID_CATALOGUE_KINDS and site_filter.kind != "all":
+        state["kind"] = site_filter.kind
     if document.ui_state.get(SITE_CATALOGUE_STATE_KEY) == state:
         return False
     document.ui_state[SITE_CATALOGUE_STATE_KEY] = state
@@ -3089,7 +3595,8 @@ def site_catalogue_choices(
     """Return the ``Charge`` and ``Analysis`` filters' ``(value, text)`` choices after ``All``.
 
     Only values some site has are offered: charge states in summary order,
-    analyses in the order their sites are listed, ``Not grouped`` last.
+    analyses in the order their sites are listed, ``Transition state`` and
+    ``Not grouped`` last.
     """
 
     charges = sorted(
@@ -3098,8 +3605,10 @@ def site_catalogue_choices(
     )
     analyses: dict[str, str] = {}
     for row in rows:
-        if row.analysis_key != NOT_GROUPED_ANALYSIS:
+        if row.analysis_key not in (NOT_GROUPED_ANALYSIS, TRANSITION_STATE_ANALYSIS):
             analyses.setdefault(row.analysis_key, row.analysis_name)
+    if any(row.analysis_key == TRANSITION_STATE_ANALYSIS for row in rows):
+        analyses[TRANSITION_STATE_ANALYSIS] = TRANSITION_STATE_TEXT
     if any(row.analysis_key == NOT_GROUPED_ANALYSIS for row in rows):
         analyses[NOT_GROUPED_ANALYSIS] = NOT_GROUPED_TEXT
     return charges, list(analyses.items())
@@ -3163,11 +3672,23 @@ def site_catalogue_survey_layer(rows: Sequence[SiteBrowserRow]) -> SurveyLayer |
     markers = tuple(
         SurveyMarker(
             row.fractional_position,
-            SurveyMarkerKind.UEP_MINIMUM
-            if row.origin_kind == STOPPING_SITE_UEP_ORIGIN
-            else SurveyMarkerKind.SITE,
+            SurveyMarkerKind.TRANSITION_STATE
+            if row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+            else (
+                SurveyMarkerKind.UEP_MINIMUM
+                if row.origin_kind == STOPPING_SITE_UEP_ORIGIN
+                else SurveyMarkerKind.SITE
+            ),
             row.wyckoff_label,
             row.name,
+            shape=(
+                "diamond" if row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN else "sphere"
+            ),
+            color_role=(
+                "transition_state_marker"
+                if row.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+                else ("uep_minimum" if row.origin_kind == STOPPING_SITE_UEP_ORIGIN else "muon")
+            ),
         )
         for row in rows
     )
@@ -3180,8 +3701,12 @@ def site_catalogue_survey_layer(rows: Sequence[SiteBrowserRow]) -> SurveyLayer |
 ON_PAGE_REASON = "It is already on this page."
 #: Why a relaxed-site page cannot use a site whose representative has no eligible relaxation.
 NOT_ELIGIBLE_REASON = "It has no completed relaxation to start from."
-#: Why a page that requires a relaxed structure cannot use an unrelaxed UEP site.
+#: Why a page that requires a relaxed structure cannot use an unrelaxed site.
 NEEDS_RELAXED_STRUCTURE_REASON = "Needs a relaxed structure."
+#: Why a stopping-site-only picker rejects a transition state.
+TRANSITION_STATE_NOT_ACCEPTED_REASON = "Transition states cannot be chosen here."
+#: Why a transition-state-only picker rejects an equilibrium stopping site.
+STOPPING_SITE_NOT_ACCEPTED_REASON = "Only transition states can be chosen here."
 
 
 def stale_site_reason(record: StoppingSite) -> str:
@@ -3201,11 +3726,13 @@ class SiteSelectionRequest:
     ``on_page`` holds the source keys the page already lists; those sites
     cannot be chosen again unless ``allow_already_selected`` is ``True`` (they
     still start unticked so opening the picker never duplicates existing rows
-    by accident). ``allow_unrelaxed`` controls whether unrelaxed UEP sites can
-    be chosen (``False`` by default, giving :data:`NEEDS_RELAXED_STRUCTURE_REASON`).
-    With ``many`` any number of sites may be chosen and every pinned site the
-    page can use and does not list yet starts chosen; otherwise one. ``verb``
-    and ``noun`` word the accept button (:meth:`accept_label`).
+    by accident). ``allow_unrelaxed`` controls whether unrelaxed UEP or
+    transition-state sites can be chosen (``False`` by default, giving
+    :data:`NEEDS_RELAXED_STRUCTURE_REASON`). ``accepted_kinds`` restricts the
+    picker to ``"stopping_sites"`` (default), ``"transition_states"``, or
+    ``"all"``. With ``many`` any number of sites may be chosen and every pinned
+    site the page can use and does not list yet starts chosen; otherwise one.
+    ``verb`` and ``noun`` word the accept button (:meth:`accept_label`).
     """
 
     prompt: str
@@ -3216,6 +3743,7 @@ class SiteSelectionRequest:
     noun: tuple[str, str] = ("site", "sites")
     allow_unrelaxed: bool = False
     allow_already_selected: bool = False
+    accepted_kinds: SiteSelectionAcceptedKinds = "stopping_sites"
 
     def refresh_reason(self) -> None:
         """Let :attr:`reason` re-read the project, when it can; the catalogue calls it on reload."""
@@ -3246,8 +3774,16 @@ def site_selection_reason(
         and record.source_key in request.on_page
     ):
         return ON_PAGE_REASON
-    if not request.allow_unrelaxed and record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
-        return NEEDS_RELAXED_STRUCTURE_REASON
+    is_ts = record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    if request.accepted_kinds == "stopping_sites" and is_ts:
+        return TRANSITION_STATE_NOT_ACCEPTED_REASON
+    if request.accepted_kinds == "transition_states" and not is_ts:
+        return STOPPING_SITE_NOT_ACCEPTED_REASON
+    if not request.allow_unrelaxed:
+        if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
+            return NEEDS_RELAXED_STRUCTURE_REASON
+        if is_ts and record.grouping.get("ts_stage") != "relaxed":
+            return NEEDS_RELAXED_STRUCTURE_REASON
     return request.reason(record)
 
 
@@ -3299,22 +3835,34 @@ class RelaxedSiteReason:
     """Why Hyperfine Coupling or Quantum Corrections cannot use a site, ``""`` when it can.
 
     A stale site gives its stale reason; a site whose representative is not an
-    eligible relaxed site cannot be started from. The eligible sites are read
-    once, and again on :meth:`refresh`, so a relaxation that completes while
-    the catalogue is open makes its site usable there.
+    eligible relaxed site (or opt-in unrelaxed transition state when
+    ``include_unrelaxed_transition_states=True``) cannot be started from. The
+    eligible sites are read once, and again on :meth:`refresh`, so a relaxation
+    that completes while the catalogue is open makes its site usable there.
     """
 
-    def __init__(self, document: ProjectDocument | None) -> None:
+    def __init__(
+        self,
+        document: ProjectDocument | None,
+        *,
+        include_unrelaxed_transition_states: bool = False,
+    ) -> None:
         self._document = document
+        self._include_unrelaxed_ts = include_unrelaxed_transition_states
         self._eligible: set[str] = set()
         self.refresh()
 
     def refresh(self) -> None:
-        """Read the eligible relaxed sites again."""
+        """Read the eligible sites again."""
 
-        self._eligible = {
-            candidate.key for candidate in eligible_quantum_source_candidates(self._document)
-        }
+        candidates: Sequence[PhononSourceCandidate] = (
+            eligible_phonon_source_candidates(
+                self._document, include_unrelaxed_transition_states=True
+            )
+            if self._include_unrelaxed_ts
+            else eligible_quantum_source_candidates(self._document)
+        )
+        self._eligible = {candidate.key for candidate in candidates}
 
     def __call__(self, record: StoppingSite) -> str:
         if record.stale_reason:
@@ -3324,10 +3872,872 @@ class RelaxedSiteReason:
         return ""
 
 
-def relaxed_site_selection_reason(document: ProjectDocument | None) -> RelaxedSiteReason:
+def relaxed_site_selection_reason(
+    document: ProjectDocument | None,
+    *,
+    include_unrelaxed_transition_states: bool = False,
+) -> RelaxedSiteReason:
     """Return why Hyperfine Coupling or Quantum Corrections cannot use a site (:class:`RelaxedSiteReason`)."""
 
-    return RelaxedSiteReason(document)
+    return RelaxedSiteReason(
+        document,
+        include_unrelaxed_transition_states=include_unrelaxed_transition_states,
+    )
+
+
+# --- transition-state creation, promotion, ridge nudge, reclassification ------
+
+
+@dataclass(frozen=True, slots=True)
+class SiteKindChangeOutcome:
+    """Outcome of reclassifying a site between stopping-site and transition-state pools."""
+
+    site_id: UUID
+    previous_kind: SiteKind
+    target_kind: SiteKind
+    changed: bool
+    detached_workspace_ids: tuple[UUID, ...] = ()
+    cleared_pin_charges: tuple[str, ...] = ()
+    marked_stale_rows: tuple[str, ...] = ()
+
+
+def _record_site_provenance(document: ProjectDocument, record: ProvenanceRecord) -> None:
+    if document.project_root is not None and (document.project_root / "project.json").is_file():
+        try:
+            append_provenance(document, record)
+            return
+        except OSError:
+            LOGGER.exception("Could not write provenance record %s", record.action)
+    document.provenance.append(record)
+
+
+def _next_transition_state_label(document: ProjectDocument, prefix: str = "ts") -> str:
+    existing = {site.label.strip() for site in document.sites.values() if site.label.strip()}
+    index = 1
+    while f"{prefix}_{index}" in existing:
+        index += 1
+    return f"{prefix}_{index}"
+
+
+def _detect_supercell_matrix(
+    host: Structure | None, structure: Structure
+) -> list[list[int]] | None:
+    if host is None or not host.lattice_vectors or not structure.lattice_vectors:
+        return None
+    host_lat = np.asarray(host.lattice_vectors, dtype=float)
+    struct_lat = np.asarray(structure.lattice_vectors, dtype=float)
+    if host_lat.shape != (3, 3) or struct_lat.shape != (3, 3):
+        return None
+    if abs(float(np.linalg.det(host_lat))) < 1e-12:
+        return None
+    matrix = np.rint(struct_lat @ np.linalg.inv(host_lat)).astype(int)
+    if abs(int(round(float(np.linalg.det(matrix))))) < 1:
+        return None
+    if not np.allclose(matrix @ host_lat, struct_lat, atol=1e-4):
+        return None
+    return [[int(value) for value in row] for row in matrix.tolist()]
+
+
+def _energy_barrier_submitted_path_keys(document: ProjectDocument) -> set[str]:
+    """Return every Energy Barriers path key that already binds a job in the project."""
+
+    submitted: set[str] = set()
+    for definition in document.calculations.values():
+        if definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS:
+            continue
+        mapping = definition.parameters.get("job_ids_by_label")
+        if not isinstance(mapping, Mapping):
+            continue
+        for key, raw_job_id in mapping.items():
+            job_id = uuid_or_none(raw_job_id)
+            if job_id is not None and job_id in document.jobs:
+                submitted.add(str(key).strip())
+    return submitted
+
+
+def _energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[dict[str, Any]]]:
+    lists: list[list[dict[str, Any]]] = []
+    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+    if isinstance(form_state, dict):
+        raw = form_state.get("generated_sources")
+        if isinstance(raw, list):
+            lists.append(raw)
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
+            or definition.calc_type != TRANSITION_STATE_SEARCH_SET_CALC_TYPE
+        ):
+            continue
+        config = definition.parameters.get("configuration")
+        if isinstance(config, dict):
+            raw = config.get("sources")
+            if isinstance(raw, list):
+                lists.append(raw)
+    return lists
+
+
+def _magnetic_row_has_completed_result(document: ProjectDocument, row_id: UUID) -> bool:
+    owner = magnetic_field_row_owner(row_id)
+    for result in document.results.values():
+        if isinstance(result.data, Mapping) and result.data.get("owner") == owner:
+            return True
+    return False
+
+
+def _resolve_record_muon_site(document: ProjectDocument, record: StoppingSite) -> MuonSite | None:
+    if record.representative_site_id is not None:
+        site = document.sites.get(record.representative_site_id)
+        if site is not None:
+            return site
+    if record.source_key:
+        raw_site_id = record.source_key.partition(":")[0]
+        site_id = uuid_or_none(raw_site_id)
+        if site_id is not None and site_id in document.sites:
+            return document.sites[site_id]
+    if record.representative_job_id is not None:
+        latest = _latest_runs(document)
+        run = latest.get(record.representative_job_id)
+        if run is not None:
+            for site in document.sites.values():
+                if site.relaxation_run_id == run.id:
+                    return site
+    return None
+
+
+def set_stopping_site_kind(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    target_kind: SiteKind,
+) -> SiteKindChangeOutcome:
+    """Transactionally reclassify a site between ``"stopping_site"`` and ``"transition_state"``.
+
+    Preserves the :class:`StoppingSite` UUID, custom name, and notes across
+    pools. When moving to ``"transition_state"``, detaches the site's
+    relaxation from grouped workspaces and summary pins while preserving
+    sibling cluster annotations, and marks incompatible unsubmitted downstream
+    rows stale without disturbing completed historical results. Guarantees
+    idempotent reconciliation across repeated :func:`reconcile_stopping_sites`
+    passes and save/load cycles.
+    """
+
+    if target_kind not in (SITE_KIND_STOPPING_SITE, SITE_KIND_TRANSITION_STATE):
+        raise ValueError(
+            f"Unsupported target site kind {target_kind!r}; expected "
+            f"{SITE_KIND_STOPPING_SITE!r} or {SITE_KIND_TRANSITION_STATE!r}."
+        )
+    record = document.stopping_sites.get(stopping_site_id)
+    if record is None:
+        raise ValueError(f"Stopping site {stopping_site_id} was not found.")
+    if record.origin_kind == STOPPING_SITE_UEP_ORIGIN:
+        raise ValueError("UEP electrostatic-potential minima cannot be reclassified.")
+    if record.stale_reason in _ORPHAN_REASONS:
+        raise ValueError("Stale orphaned site records cannot be reclassified.")
+
+    previous_kind: SiteKind = (
+        SITE_KIND_TRANSITION_STATE
+        if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+        else SITE_KIND_STOPPING_SITE
+    )
+    if previous_kind == target_kind:
+        return SiteKindChangeOutcome(
+            site_id=record.id,
+            previous_kind=previous_kind,
+            target_kind=target_kind,
+            changed=False,
+        )
+
+    muon_site = _resolve_record_muon_site(document, record)
+    if muon_site is None:
+        raise ValueError("This site has no underlying muon site record to reclassify.")
+
+    rep_job = (
+        document.jobs.get(record.representative_job_id)
+        if record.representative_job_id is not None
+        else None
+    )
+    charge_state = (
+        canonical_charge_state(record.charge_state)
+        or charge_state_for_job(rep_job)
+        or site_key_charge_state(document, muon_site)
+        or POSITIVE_MUON_CHARGE_STATE
+    )
+
+    relaxed_candidate: QuantumSourceCandidate | None = None
+    for cand in eligible_quantum_source_candidates(document):
+        if cand.site.id == muon_site.id and charge_state_for_job(cand.job) == charge_state:
+            relaxed_candidate = cand
+            break
+
+    if target_kind == SITE_KIND_STOPPING_SITE and relaxed_candidate is None:
+        raise ValueError(
+            "An unrelaxed transition state must be structurally relaxed before "
+            "reclassifying it as a stopping site."
+        )
+
+    # Snapshot every mutable slice for true transactional rollback on error.
+    sites_snapshot = copy.deepcopy(document.sites)
+    stopping_sites_snapshot = copy.deepcopy(document.stopping_sites)
+    workspaces_snapshot = copy.deepcopy(document.analysis_workspaces)
+    pins_snapshot = copy.deepcopy(document.project.muon_sites_summary)
+    magnetic_rows_snapshot = copy.deepcopy(document.magnetic_field_rows)
+    calculations_snapshot = copy.deepcopy(document.calculations)
+    ui_state_snapshot = copy.deepcopy(document.ui_state)
+    provenance_len = len(document.provenance)
+
+    try:
+        key_charge = site_key_charge_state(document, muon_site)
+        if key_charge is None:
+            muon_site.properties[SITE_KEY_CHARGE_STATE_PROPERTY] = charge_state
+        set_site_kind_for_charge(muon_site, charge_state, target_kind)
+
+        detached_workspace_ids: list[UUID] = []
+        cleared_pin_charges: list[str] = []
+        marked_stale_rows: list[str] = []
+        submitted_barrier_keys = _energy_barrier_submitted_path_keys(document)
+
+        detach_job_ids: set[UUID] = set()
+        if record.representative_job_id is not None:
+            detach_job_ids.add(record.representative_job_id)
+        if relaxed_candidate is not None:
+            detach_job_ids.add(relaxed_candidate.job.id)
+        charge_row_job = (
+            site_charge_state_relaxation_jobs(document).get(muon_site.id, {}).get(charge_state)
+        )
+        if charge_row_job is not None:
+            detach_job_ids.add(charge_row_job.id)
+
+        source_key = (
+            relaxed_candidate.key
+            if relaxed_candidate is not None
+            else (
+                record.source_key or site_source_key_for_charge(document, muon_site, charge_state)
+            )
+        )
+
+        if target_kind == SITE_KIND_TRANSITION_STATE:
+            for workspace in document.analysis_workspaces.values():
+                has_job = bool(detach_job_ids & set(workspace.job_ids))
+                is_owner_workspace = workspace.id == record.workspace_id
+                if not has_job and not is_owner_workspace:
+                    continue
+                if _workspace_result(workspace) is not None:
+                    # Capture sibling cluster custom annotations before clearing grouping.
+                    sibling_annotations: list[dict[str, Any]] = []
+                    for other in document.stopping_sites.values():
+                        if (
+                            other.id == record.id
+                            or other.origin_kind != STOPPING_SITE_CLUSTER_ORIGIN
+                            or other.workspace_id != workspace.id
+                        ):
+                            continue
+                        entry = _preserved_annotation_from_record(other)
+                        if entry is None:
+                            continue
+                        remaining_members = [
+                            jid
+                            for jid in entry.get("member_job_ids", [])
+                            if uuid_or_none(jid) not in detach_job_ids
+                        ]
+                        if remaining_members:
+                            entry["member_job_ids"] = remaining_members
+                            if uuid_or_none(entry.get("representative_job_id")) in detach_job_ids:
+                                entry["representative_job_id"] = remaining_members[0]
+                            sibling_annotations.append(entry)
+                    existing_preserved = [
+                        entry
+                        for entry in decode_preserved_site_annotations(
+                            workspace.preserved_site_annotations
+                        )
+                        if uuid_or_none(entry.get("site_id")) != record.id
+                        and uuid_or_none(entry.get("representative_job_id")) not in detach_job_ids
+                    ]
+                    merged_by_id = {
+                        str(entry["site_id"]): entry
+                        for entry in (*existing_preserved, *sibling_annotations)
+                        if entry.get("site_id")
+                    }
+                    workspace.preserved_site_annotations = [
+                        merged_by_id[key] for key in sorted(merged_by_id)
+                    ]
+                    workspace.clustering = cleared_clustering_state(workspace.clustering)
+                else:
+                    workspace.preserved_site_annotations = [
+                        entry
+                        for entry in decode_preserved_site_annotations(
+                            workspace.preserved_site_annotations
+                        )
+                        if uuid_or_none(entry.get("site_id")) != record.id
+                        and uuid_or_none(entry.get("representative_job_id")) not in detach_job_ids
+                    ]
+                workspace.job_ids = [jid for jid in workspace.job_ids if jid not in detach_job_ids]
+                detached_workspace_ids.append(workspace.id)
+
+            detached_set = set(detached_workspace_ids)
+            if detached_set:
+                pins = dict(muon_sites_summary_snapshots(document))
+                for pin_charge, pin_payload in list(pins.items()):
+                    if not isinstance(pin_payload, Mapping):
+                        continue
+                    if uuid_or_none(pin_payload.get("workspace_id")) in detached_set:
+                        pins.pop(pin_charge, None)
+                        cleared_pin_charges.append(str(pin_charge))
+                if cleared_pin_charges:
+                    document.project.muon_sites_summary = pins
+
+            # Pre-migrate record in place so UUID, custom name, and notes survive reconcile.
+            record.origin_kind = STOPPING_SITE_TRANSITION_STATE_ORIGIN
+            record.workspace_id = None
+            record.cluster_index = None
+            record.pinned = False
+            record.stale_reason = ""
+            record.representative_site_id = muon_site.id
+            record.source_key = source_key
+
+            # Record incompatible unsubmitted Hyperfine Coupling rows.
+            for definition in document.calculations.values():
+                if definition.workflow_stage != WorkflowStage.HYPERFINE_COUPLING:
+                    continue
+                with_job = relaxed_site_job_keys(document, definition)
+                if (
+                    source_key in relaxed_site_row_keys(document, definition)
+                    and source_key not in with_job
+                ):
+                    marked_stale_rows.append(f"hyperfine_coupling:{source_key}")
+
+            # Mark incompatible unsubmitted Magnetic Fields rows while preserving completed ones.
+            for row in document.magnetic_field_rows.values():
+                if row.stopping_site_id != record.id:
+                    continue
+                if _magnetic_row_has_completed_result(document, row.id):
+                    continue
+                row.last_error = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+                marked_stale_rows.append(f"magnetic_fields:{row.id}")
+
+            # Mark incompatible unsubmitted Energy Barriers endpoint rows while preserving completed NEB.
+            for source_list in _energy_barrier_mutable_source_lists(document):
+                for source in source_list:
+                    if not isinstance(source, dict):
+                        continue
+                    path_key = str(source.get("key", "")).strip()
+                    if path_key in submitted_barrier_keys:
+                        continue
+                    src_charge = canonical_charge_state(str(source.get("charge_state") or ""))
+                    uses_endpoint = (
+                        uuid_or_none(source.get("reactant_job_id")) in detach_job_ids
+                        or uuid_or_none(source.get("product_job_id")) in detach_job_ids
+                        or (
+                            (src_charge is None or src_charge == charge_state)
+                            and (
+                                uuid_or_none(source.get("reactant_site_id")) == muon_site.id
+                                or uuid_or_none(source.get("product_site_id")) == muon_site.id
+                            )
+                        )
+                    )
+                    if uses_endpoint:
+                        source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+                        if path_key:
+                            marked_stale_rows.append(f"energy_barriers:{path_key}")
+                    # If this path linked the site as a saddle and previously marked it stale, clear it.
+                    if source.get(
+                        "saddle_stale_reason"
+                    ) == STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON and (
+                        uuid_or_none(source.get("saddle_site_id")) == record.id
+                        or str(source.get("saddle_source_key") or "").strip() == source_key
+                    ):
+                        source.pop("saddle_stale_reason", None)
+            for row_settings in _energy_barrier_row_settings_mappings(document):
+                for entry in row_settings.values():
+                    if not isinstance(entry, dict):
+                        continue
+                    if entry.get(
+                        "saddle_stale_reason"
+                    ) == STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON and (
+                        uuid_or_none(entry.get("saddle_site_id")) == record.id
+                        or str(entry.get("saddle_source_key") or "").strip() == source_key
+                    ):
+                        entry.pop("saddle_stale_reason", None)
+        else:
+            # Reclassifying transition_state -> stopping_site (requires relaxed_candidate).
+            assert relaxed_candidate is not None
+            record.origin_kind = STOPPING_SITE_SINGLE_RELAXATION_ORIGIN
+            record.workspace_id = None
+            record.cluster_index = None
+            record.pinned = False
+            record.stale_reason = ""
+            record.grouping = {}
+            record.representative_site_id = muon_site.id
+            record.representative_job_id = relaxed_candidate.job.id
+            record.source_key = relaxed_candidate.key
+
+            # Mark incompatible unsubmitted Energy Barriers saddle links stale.
+            for source_list in _energy_barrier_mutable_source_lists(document):
+                for source in source_list:
+                    if not isinstance(source, dict):
+                        continue
+                    path_key = str(source.get("key", "")).strip()
+                    if path_key not in submitted_barrier_keys and (
+                        uuid_or_none(source.get("saddle_site_id")) == record.id
+                        or str(source.get("saddle_source_key") or "").strip() == source_key
+                    ):
+                        source["saddle_stale_reason"] = STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON
+                        if path_key:
+                            marked_stale_rows.append(f"energy_barriers_saddle:{path_key}")
+                    if source.get("stale_reason") == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON:
+                        r_id = uuid_or_none(source.get("reactant_site_id"))
+                        p_id = uuid_or_none(source.get("product_site_id"))
+                        src_charge = (
+                            canonical_charge_state(str(source.get("charge_state") or ""))
+                            or charge_state
+                        )
+                        r_site = document.sites.get(r_id) if r_id is not None else None
+                        p_site = document.sites.get(p_id) if p_id is not None else None
+                        if (
+                            r_site is None or not is_transition_state_for_charge(r_site, src_charge)
+                        ) and (
+                            p_site is None or not is_transition_state_for_charge(p_site, src_charge)
+                        ):
+                            source.pop("stale_reason", None)
+            for row_settings in _energy_barrier_row_settings_mappings(document):
+                for raw_path_key, entry in row_settings.items():
+                    if not isinstance(entry, dict):
+                        continue
+                    path_key = str(raw_path_key).strip()
+                    if path_key in submitted_barrier_keys:
+                        continue
+                    if (
+                        uuid_or_none(entry.get("saddle_site_id")) == record.id
+                        or str(entry.get("saddle_source_key") or "").strip() == source_key
+                    ):
+                        entry["saddle_stale_reason"] = STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON
+                        if path_key:
+                            marked_stale_rows.append(f"energy_barriers_saddle:{path_key}")
+
+            # Clear reclassification error on Magnetic Fields rows for this site.
+            for row in document.magnetic_field_rows.values():
+                if (
+                    row.stopping_site_id == record.id
+                    and row.last_error == STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+                ):
+                    row.last_error = ""
+
+        reconcile_stopping_sites(document)
+        reconciled = document.stopping_sites.get(record.id)
+        if reconciled is None:
+            raise RuntimeError(
+                f"Reclassification lost stopping-site record {record.id} during reconciliation."
+            )
+
+        _record_site_provenance(
+            document,
+            ProvenanceRecord(
+                action="reclassify_stopping_site",
+                workflow_stage=WorkflowStage.SITE_ANALYSIS,
+                parameters={
+                    "stopping_site_id": str(reconciled.id),
+                    "site_name": reconciled.name,
+                    "charge_state": charge_state,
+                    "previous_kind": previous_kind,
+                    "target_kind": target_kind,
+                    "detached_workspaces": len(detached_workspace_ids),
+                    "marked_stale_rows": len(marked_stale_rows),
+                },
+            ),
+        )
+        return SiteKindChangeOutcome(
+            site_id=reconciled.id,
+            previous_kind=previous_kind,
+            target_kind=target_kind,
+            changed=True,
+            detached_workspace_ids=tuple(detached_workspace_ids),
+            cleared_pin_charges=tuple(cleared_pin_charges),
+            marked_stale_rows=tuple(dict.fromkeys(marked_stale_rows)),
+        )
+    except Exception:
+        document.sites = sites_snapshot
+        document.stopping_sites = stopping_sites_snapshot
+        document.analysis_workspaces = workspaces_snapshot
+        document.project.muon_sites_summary = pins_snapshot
+        document.magnetic_field_rows = magnetic_rows_snapshot
+        document.calculations = calculations_snapshot
+        document.ui_state = ui_state_snapshot
+        del document.provenance[provenance_len:]
+        raise
+
+
+def create_transition_state_site(
+    document: ProjectDocument,
+    fractional_position: Sequence[float],
+    *,
+    charge_state: str = POSITIVE_MUON_CHARGE_STATE,
+    label: str = "",
+    name: str = "",
+    notes: str = "",
+    origin: str = "manual",
+    host_structure_id: UUID | None = None,
+    seed_structure_id: UUID | None = None,
+    supercell_matrix: Sequence[Sequence[int]] | None = None,
+    metadata: Mapping[str, Any] | None = None,
+) -> StoppingSite:
+    """Create and reconcile an unrelaxed transition-state site with stable charge-qualified keying.
+
+    Pre-stamps :data:`SITE_KEY_CHARGE_STATE_PROPERTY` and
+    :data:`SITE_KINDS_BY_CHARGE_PROPERTY` so the site's canonical source key
+    stays ``str(site.id)`` before, during, and after its first relaxation.
+    """
+
+    coords = float_triplet_or_none(fractional_position)
+    if coords is None or not all(math.isfinite(value) for value in coords):
+        raise ValueError("Transition-state fractional position must be three finite numbers.")
+    canonical_charge = canonical_charge_state(charge_state)
+    if canonical_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
+
+    wrapped = wrap_fractional(coords)
+    position_list = [float(wrapped[0]), float(wrapped[1]), float(wrapped[2])]
+    host_id = host_structure_id or document.project.host_structure_id
+    site_label = label.strip() or _next_transition_state_label(document)
+
+    ts_meta: dict[str, Any] = {
+        "origin": str(origin or "manual").strip() or "manual",
+        "seed_site_fractional": list(position_list),
+    }
+    if seed_structure_id is not None:
+        ts_meta["seed_structure_id"] = str(seed_structure_id)
+    if supercell_matrix is not None:
+        ts_meta["supercell_matrix"] = [[int(value) for value in row] for row in supercell_matrix]
+    if metadata:
+        for meta_key, meta_val in metadata.items():
+            if meta_key not in ts_meta:
+                ts_meta[str(meta_key)] = to_jsonable(meta_val)
+
+    generation_method = (
+        origin if origin in ("symmetry_locus", "neb_peak", "ridge_nudge") else "transition_state"
+    )
+    host = document.structures.get(host_id) if host_id is not None else None
+    initial_cart = [0.0, 0.0, 0.0]
+    if host is not None and host.lattice_vectors:
+        lat = np.asarray(host.lattice_vectors, dtype=float)
+        if lat.shape == (3, 3):
+            initial_cart = [
+                float(value) for value in (np.asarray(position_list, dtype=float) @ lat).tolist()
+            ]
+    site = MuonSite(
+        label=site_label,
+        source_structure_id=host_id,
+        initial_fractional_position=list(position_list),
+        initial_cartesian_position=initial_cart,
+        generation_method=generation_method,
+        status="generated",
+        properties={
+            SITE_KEY_CHARGE_STATE_PROPERTY: canonical_charge,
+            SITE_KINDS_BY_CHARGE_PROPERTY: {canonical_charge: SITE_KIND_TRANSITION_STATE},
+            "transition_state": ts_meta,
+        },
+    )
+    document.sites[site.id] = site
+    reconcile_stopping_sites(document)
+    record = stopping_site_by_key(document, str(site.id))
+    if record is None:
+        raise RuntimeError(f"Failed to reconcile transition-state site {site.id}.")
+    if name.strip():
+        record.name = name.strip()
+        record.name_is_custom = True
+    if notes:
+        record.notes = str(notes)
+    _record_site_provenance(
+        document,
+        ProvenanceRecord(
+            action="create_transition_state",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            parameters={
+                "stopping_site_id": str(record.id),
+                "site_id": str(site.id),
+                "site_name": record.name,
+                "charge_state": canonical_charge,
+                "origin": ts_meta["origin"],
+                "wyckoff_label": record.wyckoff_label,
+            },
+        ),
+    )
+    return record
+
+
+def _neb_result_charge_state(document: ProjectDocument, result: Result) -> str:
+    if isinstance(result.data, Mapping):
+        raw = result.data.get("charge_state")
+        if isinstance(raw, str):
+            parsed = canonical_charge_state(raw)
+            if parsed is not None:
+                return parsed
+    run = (
+        document.runs.get(result.calculation_run_id)
+        if result.calculation_run_id is not None
+        else None
+    )
+    job_id = run.job_id if run is not None else None
+    if job_id is not None:
+        for definition in document.calculations.values():
+            if definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS:
+                continue
+            mapping = definition.parameters.get("job_ids_by_label")
+            if not isinstance(mapping, Mapping):
+                continue
+            for key, raw_id in mapping.items():
+                if uuid_or_none(raw_id) != job_id:
+                    continue
+                for source in energy_barrier_generated_sources(document):
+                    if str(source.get("key", "")).strip() == str(key).strip():
+                        parsed = canonical_charge_state(str(source.get("charge_state") or ""))
+                        if parsed is not None:
+                            return parsed
+    return POSITIVE_MUON_CHARGE_STATE
+
+
+def promote_neb_peak_to_transition_state(
+    document: ProjectDocument,
+    result_or_id: Result | UUID | str,
+    *,
+    images: Sequence[TransitionStateImage] | None = None,
+    ts_path: str | Path | None = None,
+    charge_state: str | None = None,
+    label: str = "",
+    name: str = "",
+    notes: str = "",
+    host_structure_id: UUID | None = None,
+) -> StoppingSite:
+    """Promote a strict interior NEB peak from parsed ``.ts`` images into a transition-state site.
+
+    Requires at least three parsed ``.ts`` images with a strict interior energy
+    maximum (``0 < i_max < N - 1`` and ``E[i_max] > max(E[0], E[-1])``), commits
+    the peak's actual distorted supercell :class:`Structure` into
+    ``document.structures``, and rejects endpoint maxima or scalar-only legacy
+    NEB results cleanly without mutating ``document``.
+    """
+
+    if isinstance(result_or_id, Result):
+        result = result_or_id
+    else:
+        parsed_id = uuid_or_none(result_or_id)
+        if parsed_id is None or parsed_id not in document.results:
+            raise ValueError(f"NEB result {result_or_id!r} was not found.")
+        result = document.results[parsed_id]
+
+    if result.result_type != NUDGED_ELASTIC_BAND_CALC_TYPE:
+        raise ValueError(
+            f"Expected an NEB result ({NUDGED_ELASTIC_BAND_CALC_TYPE}), got {result.result_type!r}."
+        )
+
+    parsed_images: Sequence[TransitionStateImage] | None = images
+    if parsed_images is None and ts_path is not None:
+        parsed_images = parse_transition_state_file(ts_path).images
+    if parsed_images is None and isinstance(result.data, Mapping):
+        for key_name in ("ts_file_path", "ts_path"):
+            raw_path = result.data.get(key_name)
+            if isinstance(raw_path, str) and raw_path.strip():
+                candidate_path = Path(raw_path.strip())
+                if candidate_path.is_file():
+                    parsed_images = parse_transition_state_file(candidate_path).images
+                    break
+    if parsed_images is None:
+        raise ValueError(
+            "Cannot promote an NEB peak from a scalar-only result without parsed `.ts` structures."
+        )
+
+    peak_index, peak_image = strict_interior_neb_peak(parsed_images)
+    host_id = host_structure_id or document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+
+    peak_structure = structure_from_transition_state_image(
+        peak_image,
+        label=name.strip() or label.strip() or f"NEB peak (image {peak_index})",
+        origin="neb_peak",
+        parent_structure_id=host_id,
+    )
+    if "H:mu" not in peak_structure.species:
+        raise ValueError("NEB peak image does not contain an H:mu atom.")
+
+    supercell_matrix = _detect_supercell_matrix(host, peak_structure)
+    host_frac: tuple[float, float, float] | None = None
+    if host is not None:
+        try:
+            host_frac = host_frame_muon_fractional(host, peak_structure)
+        except (MuonDistortionError, ValueError):
+            host_frac = None
+    if host_frac is None:
+        host_frac = muon_fractional_position_from_cell(peak_structure)
+    if host_frac is None:
+        raise ValueError("Could not determine the muon position from the NEB peak structure.")
+
+    resolved_charge = (
+        canonical_charge_state(charge_state)
+        if charge_state is not None
+        else _neb_result_charge_state(document, result)
+    )
+    if resolved_charge not in (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE):
+        raise ValueError(f"Unsupported muon charge state {charge_state!r}.")
+
+    document.structures[peak_structure.id] = peak_structure
+    record = create_transition_state_site(
+        document,
+        host_frac,
+        charge_state=resolved_charge,
+        label=label,
+        name=name,
+        notes=notes,
+        origin="neb_peak",
+        host_structure_id=host_id,
+        seed_structure_id=peak_structure.id,
+        supercell_matrix=supercell_matrix,
+        metadata={
+            "source_neb_result_id": str(result.id),
+            "peak_image_index": peak_index,
+            "peak_reaction_coordinate": float(peak_image.reaction_coordinate),
+            "peak_energy_eV": float(peak_image.energy),
+            "image_count": len(parsed_images),
+        },
+    )
+    _record_site_provenance(
+        document,
+        ProvenanceRecord(
+            action="promote_neb_peak",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            parameters={
+                "stopping_site_id": str(record.id),
+                "site_name": record.name,
+                "source_neb_result_id": str(result.id),
+                "peak_image_index": peak_index,
+                "image_count": len(parsed_images),
+                "charge_state": resolved_charge,
+            },
+        ),
+    )
+    return record
+
+
+def nudge_transition_state_off_ridge(
+    document: ProjectDocument,
+    stopping_site_id: UUID,
+    *,
+    mode_vectors_cartesian: Sequence[Sequence[float]] | Sequence[float] | np.ndarray,
+    hop_tangent_cartesian: Sequence[float] | np.ndarray,
+    step_ang: float = 0.1,
+    direction_sign: int = 1,
+    mode_eigenvalues: Sequence[float] | None = None,
+    preferred_direction_cartesian: Sequence[float] | None = None,
+    min_transverse_angle_deg: float = 15.0,
+    in_place: bool = False,
+    label: str = "",
+    name: str = "",
+    notes: str = "",
+) -> StoppingSite:
+    """Nudge a ridge / higher-order transition state along a transverse imaginary mode.
+
+    Uses :func:`~mufinder.science.energy_barriers.nudge_along_transverse_imaginary_mode`
+    so degenerate imaginary subspaces yield rotation-invariant nudges. Commits
+    the nudged :class:`Structure` into ``document.structures`` and either
+    creates a child transition-state site (default, preserving the original
+    ridge site) or updates the existing site in place (clearing any prior
+    relaxation link and invalidating its geometry fingerprint).
+    """
+
+    record = document.stopping_sites.get(stopping_site_id)
+    if record is None:
+        raise ValueError(f"Stopping site {stopping_site_id} was not found.")
+    if record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+        raise ValueError("Only transition-state sites can be nudged off a ridge.")
+    muon_site = _resolve_record_muon_site(document, record)
+    if muon_site is None:
+        raise ValueError("This transition state has no underlying muon site record.")
+
+    candidate = phonon_source_candidate_by_key(
+        document, record.source_key, include_unrelaxed_transition_states=True
+    )
+    if candidate is None:
+        raise ValueError("Could not build a structure for this transition state.")
+
+    base_structure = candidate.structure
+    nudged_raw = nudge_along_transverse_imaginary_mode(
+        base_structure,
+        mode_vectors_cartesian,
+        hop_tangent_cartesian,
+        step_ang=step_ang,
+        direction_sign=direction_sign,
+        mode_eigenvalues=mode_eigenvalues,
+        preferred_direction_cartesian=preferred_direction_cartesian,
+        min_transverse_angle_deg=min_transverse_angle_deg,
+    )
+    host_id = record.host_structure_id or document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+    nudged_structure = replace(
+        nudged_raw,
+        label=name.strip() or label.strip() or f"{record.name} (nudged)",
+        origin="ridge_nudge",
+        parent_structure_id=host_id,
+    )
+
+    host_frac: tuple[float, float, float] | None = None
+    if host is not None:
+        try:
+            host_frac = host_frame_muon_fractional(host, nudged_structure)
+        except (MuonDistortionError, ValueError):
+            host_frac = None
+    if host_frac is None:
+        host_frac = muon_fractional_position_from_cell(nudged_structure)
+    if host_frac is None:
+        raise ValueError("Could not determine the nudged muon position.")
+
+    supercell_matrix = _detect_supercell_matrix(host, nudged_structure)
+    document.structures[nudged_structure.id] = nudged_structure
+
+    if not in_place:
+        return create_transition_state_site(
+            document,
+            host_frac,
+            charge_state=record.charge_state or POSITIVE_MUON_CHARGE_STATE,
+            label=label,
+            name=name,
+            notes=notes,
+            origin="ridge_nudge",
+            host_structure_id=host_id,
+            seed_structure_id=nudged_structure.id,
+            supercell_matrix=supercell_matrix,
+            metadata={
+                "parent_transition_state_id": str(record.id),
+                "step_ang": float(step_ang),
+                "direction_sign": int(direction_sign),
+            },
+        )
+
+    wrapped = wrap_fractional(host_frac)
+    pos_list = [float(wrapped[0]), float(wrapped[1]), float(wrapped[2])]
+    muon_site.initial_fractional_position = list(pos_list)
+    if host is not None and host.lattice_vectors:
+        lat = np.asarray(host.lattice_vectors, dtype=float)
+        if lat.shape == (3, 3):
+            muon_site.initial_cartesian_position = [
+                float(value) for value in (np.asarray(pos_list, dtype=float) @ lat).tolist()
+            ]
+    if (
+        muon_site.relaxation_run_id is not None
+        and site_key_charge_state(document, muon_site) == record.charge_state
+    ):
+        muon_site.clear_relaxation()
+        muon_site.status = "generated"
+    raw_meta = muon_site.properties.get("transition_state")
+    updated_meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+    updated_meta["origin"] = "ridge_nudge"
+    updated_meta["seed_structure_id"] = str(nudged_structure.id)
+    updated_meta["seed_site_fractional"] = list(pos_list)
+    updated_meta["step_ang"] = float(step_ang)
+    updated_meta["direction_sign"] = int(direction_sign)
+    if supercell_matrix is not None:
+        updated_meta["supercell_matrix"] = supercell_matrix
+    muon_site.properties["transition_state"] = updated_meta
+    reconcile_stopping_sites(document)
+    updated = document.stopping_sites.get(record.id)
+    if updated is None:
+        raise RuntimeError(f"Transition-state record {record.id} was lost after in-place nudge.")
+    return updated
 
 
 __all__ = [
@@ -3336,12 +4746,24 @@ __all__ = [
     "ON_PAGE_REASON",
     "RelaxedSiteReason",
     "RelaxedSiteRow",
+    "STOPPING_SITE_NOT_ACCEPTED_REASON",
+    "SiteCatalogueKind",
+    "SiteKindChangeOutcome",
+    "SiteSelectionAcceptedKinds",
     "SiteSelectionRequest",
+    "TRANSITION_STATE_ANALYSIS",
+    "TRANSITION_STATE_NOT_ACCEPTED_REASON",
+    "TRANSITION_STATE_TEXT",
     "chosen_source_keys",
+    "create_transition_state_site",
+    "default_transition_state_name",
     "default_uep_site_name",
+    "nudge_transition_state_off_ridge",
     "preselected_sites",
+    "promote_neb_peak_to_transition_state",
     "relaxed_site_rows",
     "relaxed_site_selection_reason",
+    "set_stopping_site_kind",
     "site_record_names",
     "site_selection_reason",
     "stale_site_reason",
@@ -3355,9 +4777,12 @@ __all__ = [
     "STALE_ANALYSIS_DELETED_REASON",
     "STALE_GROUPED_REASON",
     "STALE_GROUPING_CLEARED_REASON",
+    "STALE_RECLASSIFIED_TO_STOPPING_SITE_REASON",
+    "STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON",
     "STALE_REGROUPED_REASON",
     "STALE_RELAXATION_REASON",
     "STALE_REPRESENTATIVE_REASON",
+    "STALE_TRANSITION_STATE_REMOVED_REASON",
     "STALE_UEP_REGROUPED_REASON",
     "STALE_UEP_SEARCH_REMOVED_REASON",
     "STALE_UEP_SITE_REMOVED_REASON",

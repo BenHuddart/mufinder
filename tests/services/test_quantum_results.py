@@ -99,3 +99,207 @@ def test_a_payload_is_flagged_by_a_non_positive_muon_mode_or_its_stored_warning(
     # The wrong muon mass is flagged on the row, but it does not make the geometry a saddle.
     assert not has_non_positive_muon_mode({"phonon_warnings": ["Check the muon mass."]})
     assert not has_non_positive_muon_mode({})
+
+
+def test_w1_from_result_data_returns_none_for_muon_only_scope() -> None:
+    from mufinder.services.quantum_results import PHONON_SCOPE_MUON_ONLY
+
+    # Even with explicit witness and w1_definition, muon-only frozen-host phonons have no w1.
+    assert (
+        w1_from_result_data(
+            {
+                "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+                "muon_zpe_modes": [
+                    {"mode_index": 1, "frequency_cm": 1600.0, "participation": 1.0},
+                    {"mode_index": 2, "frequency_cm": 1800.0, "participation": 1.0},
+                    {"mode_index": 3, "frequency_cm": 2000.0, "participation": 1.0},
+                ],
+                "w1_entanglement_witness": 0.0,
+                "w1_definition": W1_DEFINITION,
+            }
+        )
+        is None
+    )
+    # Without w1_definition, recomputation is also suppressed for muon_only.
+    assert (
+        w1_from_result_data(
+            {
+                "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+                "muon_zpe_modes": [
+                    {"mode_index": 1, "frequency_cm": 1600.0, "participation": 1.0},
+                    {"mode_index": 2, "frequency_cm": 1800.0, "participation": 1.0},
+                    {"mode_index": 3, "frequency_cm": 2000.0, "participation": 1.0},
+                ],
+            }
+        )
+        is None
+    )
+
+
+def test_evaluate_hessian_saddle_verdict_covers_scope_stationarity_host_and_near_zero() -> None:
+    from mufinder.services.quantum_results import (
+        NEAR_ZERO_FREQUENCY_CM,
+        PHONON_SCOPE_FULL_CELL,
+        PHONON_SCOPE_MUON_ONLY,
+        HessianVerdictKind,
+        evaluate_hessian_saddle_verdict,
+    )
+
+    assert NEAR_ZERO_FREQUENCY_CM == pytest.approx(5.0)
+
+    saddle_modes = [
+        {"mode_index": 1, "frequency_cm": -420.0, "participation": 0.98},
+        {"mode_index": 7, "frequency_cm": 1520.0, "participation": 0.99},
+        {"mode_index": 8, "frequency_cm": 1910.0, "participation": 0.99},
+    ]
+
+    # 1. Unrelaxed pre-screen is always flagged as an unrelaxed estimate, never confirmed.
+    unrelaxed = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "source_unrelaxed_transition_state": True,
+            "muon_zpe_modes": saddle_modes,
+        }
+    )
+    assert unrelaxed.kind is HessianVerdictKind.UNRELAXED_ESTIMATE
+    assert unrelaxed.is_unrelaxed_estimate is True
+    assert unrelaxed.is_warning is True
+    assert not unrelaxed.is_confirmed_first_order_saddle
+    assert unrelaxed.muon_morse_index == 1
+    assert "unrelaxed estimate" in unrelaxed.label
+
+    # 2. Relaxed muon-only subspace ignores frozen host zeros and labels subspace scope honestly.
+    muon_only = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [-420.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1520.0, 1910.0],
+            "unconstrained_muon_force_eV_per_A": 0.01,
+        }
+    )
+    assert muon_only.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
+    assert muon_only.is_confirmed_first_order_saddle is True
+    assert muon_only.label == "1 imag (muon Hessian)"
+    assert muon_only.host_imaginary_count == 0
+    assert "muon_only_subspace" in muon_only.flags
+
+    # 3. Full-cell Gamma-point saddle with 3 acoustic modes near zero and positive optical host modes.
+    full_cell = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [
+                -420.0,
+                -0.8,
+                -0.2,
+                0.3,
+                145.0,
+                280.0,
+                1520.0,
+                1910.0,
+            ],
+        }
+    )
+    assert full_cell.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
+    assert full_cell.label == "1 imag (full Hessian)"
+    assert full_cell.host_imaginary_count == 0
+    assert full_cell.total_morse_index == 1
+
+    # 4. Full-cell host instability beyond the 3 acoustic modes is NEVER misreported as a muon saddle.
+    host_instab = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_FULL_CELL,
+            "muon_zpe_modes": saddle_modes,
+            "phonon_mode_eigenvalues_cm": [
+                -420.0,
+                -65.0,  # non-muon optical host instability
+                -0.5,
+                0.1,
+                0.4,
+                210.0,
+                1520.0,
+                1910.0,
+            ],
+        }
+    )
+    assert host_instab.kind is HessianVerdictKind.HOST_INSTABILITY
+    assert host_instab.is_warning is True
+    assert not host_instab.is_confirmed_first_order_saddle
+    assert host_instab.muon_morse_index == 1
+    assert host_instab.host_imaginary_count == 1
+    assert host_instab.total_morse_index == 2
+    assert host_instab.host_imaginary_frequencies_cm == (-65.0,)
+    assert "host_instability" in host_instab.flags
+
+    # 5. Near-zero mode (|nu| <= 5.0 cm^-1) flags numerical ambiguity; 5.1 cm^-1 is resolved.
+    near_zero = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -4.5},
+                {"mode_index": 2, "frequency_cm": 1500.0},
+                {"mode_index": 3, "frequency_cm": 1800.0},
+            ],
+        }
+    )
+    assert near_zero.kind is HessianVerdictKind.NEAR_ZERO_MODE
+    assert near_zero.muon_near_zero_count == 1
+    assert near_zero.is_warning is True
+
+    just_outside = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -5.1},
+                {"mode_index": 2, "frequency_cm": 1500.0},
+                {"mode_index": 3, "frequency_cm": 1800.0},
+            ],
+        }
+    )
+    assert just_outside.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
+
+    # 6. Non-stationary unconstrained muon force |F_mu| > tol is flagged.
+    non_stationary = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": saddle_modes,
+            "unconstrained_muon_force_eV_per_A": 0.12,
+        },
+        force_tolerance_eV_per_A=0.05,
+    )
+    assert non_stationary.kind is HessianVerdictKind.NON_STATIONARY_FORCE
+    assert non_stationary.is_warning is True
+    assert "non_stationary_force" in non_stationary.flags
+
+    # 7. Local minimum (0 imag), higher-order ridge (2 imag), and empty modes.
+    minimum = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": 1200.0},
+                {"mode_index": 2, "frequency_cm": 1400.0},
+                {"mode_index": 3, "frequency_cm": 1600.0},
+            ],
+        }
+    )
+    assert minimum.kind is HessianVerdictKind.LOCAL_MINIMUM
+    assert minimum.muon_morse_index == 0
+    assert minimum.is_warning is True
+
+    ridge = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": PHONON_SCOPE_MUON_ONLY,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -400.0},
+                {"mode_index": 2, "frequency_cm": -120.0},
+                {"mode_index": 3, "frequency_cm": 1800.0},
+            ],
+        }
+    )
+    assert ridge.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+    assert ridge.muon_morse_index == 2
+    assert ridge.is_warning is True
+
+    empty = evaluate_hessian_saddle_verdict({})
+    assert empty.kind is HessianVerdictKind.INCOMPLETE
+    assert empty.is_warning is True

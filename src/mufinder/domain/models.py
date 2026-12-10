@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from mufinder._version import current_version
-from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+)
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 
 
@@ -314,11 +318,100 @@ STOPPING_SITE_CLUSTER_ORIGIN = "cluster"
 STOPPING_SITE_SINGLE_RELAXATION_ORIGIN = "single_relaxation"
 #: ``StoppingSite.origin_kind`` of an unrelaxed UEP electrostatic-potential minimum.
 STOPPING_SITE_UEP_ORIGIN = "uep"
+#: ``StoppingSite.origin_kind`` of a transition-state (saddle-point) site record.
+STOPPING_SITE_TRANSITION_STATE_ORIGIN = "transition_state"
+
+#: ``MuonSite.properties`` key mapping canonical charge states to ``"stopping_site"`` or ``"transition_state"``.
+SITE_KINDS_BY_CHARGE_PROPERTY = "site_kinds_by_charge"
+#: Charge-qualified site kind for an equilibrium muon stopping site.
+SITE_KIND_STOPPING_SITE = "stopping_site"
+#: Charge-qualified site kind for a transition-state (saddle-point) muon site.
+SITE_KIND_TRANSITION_STATE = "transition_state"
+SiteKind = Literal["stopping_site", "transition_state"]
+_CHARGE_KIND_ORDER = (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
+
+
+def _normalized_site_kind(value: object) -> SiteKind | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip().lower().replace("-", "_").replace(" ", "_")
+    if cleaned == SITE_KIND_TRANSITION_STATE:
+        return SITE_KIND_TRANSITION_STATE
+    if cleaned == SITE_KIND_STOPPING_SITE:
+        return SITE_KIND_STOPPING_SITE
+    return None
+
+
+def site_kind_for_charge(site: MuonSite, charge_state: str | None) -> SiteKind:
+    """Return whether ``site`` is a stopping site or a transition state in ``charge_state``.
+
+    Reads the charge-qualified mapping ``site.properties["site_kinds_by_charge"]``;
+    any charge state not listed defaults to :data:`SITE_KIND_STOPPING_SITE`.
+    """
+
+    canonical = canonical_charge_state(charge_state)
+    if not canonical:
+        return SITE_KIND_STOPPING_SITE
+    raw = site.properties.get(SITE_KINDS_BY_CHARGE_PROPERTY)
+    if not isinstance(raw, Mapping):
+        return SITE_KIND_STOPPING_SITE
+    direct = _normalized_site_kind(raw.get(canonical))
+    if direct is not None:
+        return direct
+    for key, value in raw.items():
+        if canonical_charge_state(str(key)) == canonical:
+            kind = _normalized_site_kind(value)
+            if kind is not None:
+                return kind
+    return SITE_KIND_STOPPING_SITE
+
+
+def is_transition_state_for_charge(site: MuonSite, charge_state: str | None) -> bool:
+    """Return whether ``site`` is classified as a transition state in ``charge_state``."""
+
+    return site_kind_for_charge(site, charge_state) == SITE_KIND_TRANSITION_STATE
+
+
+def site_transition_state_charges(site: MuonSite) -> tuple[str, ...]:
+    """Return every canonical charge state in which ``site`` is marked as a transition state."""
+
+    raw = site.properties.get(SITE_KINDS_BY_CHARGE_PROPERTY)
+    if not isinstance(raw, Mapping):
+        return ()
+    found: set[str] = set()
+    for key, value in raw.items():
+        canonical = canonical_charge_state(str(key))
+        if canonical and _normalized_site_kind(value) == SITE_KIND_TRANSITION_STATE:
+            found.add(canonical)
+    order = {state: index for index, state in enumerate(_CHARGE_KIND_ORDER)}
+    return tuple(sorted(found, key=lambda state: (order.get(state, len(order)), state)))
+
+
+def set_site_kind_for_charge(site: MuonSite, charge_state: str, kind: SiteKind) -> None:
+    """Store ``kind`` for ``charge_state`` on ``site.properties["site_kinds_by_charge"]``."""
+
+    normalized_kind = _normalized_site_kind(kind)
+    if normalized_kind is None:
+        raise ValueError(
+            f"Unsupported site kind {kind!r}; expected {SITE_KIND_STOPPING_SITE!r} or "
+            f"{SITE_KIND_TRANSITION_STATE!r}."
+        )
+    canonical = canonical_charge_state(charge_state) or POSITIVE_MUON_CHARGE_STATE
+    raw = site.properties.get(SITE_KINDS_BY_CHARGE_PROPERTY)
+    mapping: dict[str, str] = {}
+    if isinstance(raw, Mapping):
+        for key, value in raw.items():
+            key_canonical = canonical_charge_state(str(key))
+            val_kind = _normalized_site_kind(value)
+            if key_canonical and val_kind is not None:
+                mapping[key_canonical] = val_kind
+    mapping[canonical] = normalized_kind
+    site.properties[SITE_KINDS_BY_CHARGE_PROPERTY] = mapping
 
 
 @dataclass(slots=True)
 class StoppingSite:
-    """One distinct muon stopping site: a durable record with its own id and name.
+    """One distinct muon stopping site or transition state: a durable record with its own id and name.
 
     A site is one of:
 
@@ -329,16 +422,22 @@ class StoppingSite:
       (:data:`STOPPING_SITE_SINGLE_RELAXATION_ORIGIN`);
     - one unrelaxed UEP electrostatic-potential minimum
       (:data:`STOPPING_SITE_UEP_ORIGIN`), either from a grouped UEP batch search
-      or from an orphaned generated UEP cluster site.
+      or from an orphaned generated UEP cluster site;
+    - one transition-state (saddle-point) site
+      (:data:`STOPPING_SITE_TRANSITION_STATE_ORIGIN`), unrelaxed, staged or
+      relaxed, with ``pinned = False`` always.
 
     Relaxed records stand on a representative relaxation (``representative_job_id``
     and the :class:`MuonSite` ``representative_site_id``), and ``source_key`` is
-    that relaxation's source key, the key downstream rows store. UEP records carry
-    a ``""`` ``charge_state``, ``pinned = False``, their source UEP job id in
-    ``representative_job_id`` (when known), and a UEP ``source_key``. ``pinned``
-    marks the sites the Muon Sites summary shows; ``stale_reason`` says why a site
-    no longer stands for a live cluster, relaxed site or UEP site. Records are
-    kept in step with the project by
+    that relaxation's source key, the key downstream rows store. Transition-state
+    records carry their pre-stamped canonical ``source_key`` across unrelaxed,
+    staged and relaxed states so downstream bindings never shift when their first
+    relaxation completes. UEP records carry a ``""`` ``charge_state``,
+    ``pinned = False``, their source UEP job id in ``representative_job_id``
+    (when known), and a UEP ``source_key``. ``pinned`` marks the sites the Muon
+    Sites summary shows; ``stale_reason`` says why a site no longer stands for a
+    live cluster, relaxed site, transition state or UEP site. Records are kept
+    in step with the project by
     :func:`mufinder.services.stopping_sites.reconcile_stopping_sites` and
     persisted under ``entities/stopping_sites/<id>.json``.
     """

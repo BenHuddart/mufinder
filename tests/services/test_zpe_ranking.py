@@ -178,3 +178,133 @@ def test_reverse_only_run_result_id_link_is_found_by_zpe_ranking(document) -> No
     assert ranking.results == {key: result}
     assert ranking.zpe_eV(key) == pytest.approx(0.55)
     assert ranking.newest_results == {job.id: result}
+
+
+def test_transition_states_are_excluded_from_equilibrium_zeroing_while_zpe_stays_queryable(
+    document,
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+
+    # Give the TS an artificially low total_energy so any bug letting it set the zero is obvious.
+    key_eq_a, _ = _phonon_job(
+        document, {"muon_zpe_total_eV": 0.90}, label="EqA", total_energy=-100.0
+    )
+    key_eq_b, _ = _phonon_job(
+        document, {"muon_zpe_total_eV": 0.80}, label="EqB", total_energy=-99.6
+    )
+    key_ts, _ = _phonon_job(
+        document,
+        {
+            "muon_zpe_total_eV": 0.55,
+            "muon_zpe_modes": [
+                {"mode_index": 1, "frequency_cm": -350.0, "participation": 0.99},
+                {"mode_index": 2, "frequency_cm": 1600.0, "participation": 0.99},
+                {"mode_index": 3, "frequency_cm": 1800.0, "participation": 0.99},
+            ],
+        },
+        label="TS1",
+        total_energy=-105.0,
+    )
+    ts_site = next(site for site in document.sites.values() if site.label == "TS1")
+    set_site_kind_for_charge(ts_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+
+    ranking = _ranking(document)
+
+    assert ranking.sources[key_ts] is PhononZpeSource.CURRENT
+    assert ranking.zpe_eV(key_ts) == pytest.approx(0.55)
+    assert ranking.corrected_eV(key_ts) is None
+    # Equilibrium zero is EqA (-100.0 + 0.90 = -99.10), not TS1 (-105.0 + 0.55 = -104.45).
+    assert ranking.corrected_eV(key_eq_a) == pytest.approx(0.0)
+    assert ranking.corrected_eV(key_eq_b) == pytest.approx((-99.6 + 0.80) - (-100.0 + 0.90))
+
+
+def test_one_equilibrium_site_plus_one_transition_state_does_not_form_an_equilibrium_ranking(
+    document,
+) -> None:
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+
+    key_eq, _ = _phonon_job(document, {"muon_zpe_total_eV": 0.90}, label="EqA", total_energy=-100.0)
+    key_ts, _ = _phonon_job(document, {"muon_zpe_total_eV": 0.55}, label="TS1", total_energy=-99.5)
+    ts_site = next(site for site in document.sites.values() if site.label == "TS1")
+    set_site_kind_for_charge(ts_site, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+
+    ranking = _ranking(document)
+
+    assert ranking.zpe_eV(key_eq) == pytest.approx(0.90)
+    assert ranking.zpe_eV(key_ts) == pytest.approx(0.55)
+    assert ranking.corrected_eV(key_eq) is None
+    assert ranking.corrected_eV(key_ts) is None
+
+
+def test_unrelaxed_transition_state_prescreen_zpe_invalidates_after_geometry_change(
+    document,
+) -> None:
+    from mufinder.domain.models import Structure
+    from mufinder.services.source_candidates import (
+        PHONON_JOB_MAPPING,
+        PHONON_SOURCE_FINGERPRINT_MAPPING,
+        eligible_phonon_source_candidates,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    host = Structure(
+        label="Cu",
+        lattice_vectors=[[3.6, 0.0, 0.0], [0.0, 3.6, 0.0], [0.0, 0.0, 3.6]],
+        species=["Cu", "Cu", "Cu", "Cu"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.0],
+            [0.5, 0.0, 0.5],
+            [0.0, 0.5, 0.5],
+        ],
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    ts_record = create_transition_state_site(document, (0.5, 0.25, 0.25), label="ts_bridge")
+
+    candidates = eligible_phonon_source_candidates(
+        document, include_unrelaxed_transition_states=True
+    )
+    ts_cand = next(item for item in candidates if item.key == ts_record.source_key)
+
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={
+            PHONON_JOB_MAPPING: {},
+            PHONON_SOURCE_FINGERPRINT_MAPPING: {ts_cand.key: ts_cand.geometry_fingerprint},
+        },
+    )
+    document.calculations[definition.id] = definition
+    job = bind_phonon(
+        ProjectService(), document, definition, ts_cand.key, status=JobStatus.COMPLETED
+    )
+    # Clear source_run_id since unrelaxed pre-screen has no relaxation run.
+    definition.parameters.pop("phonon_source_run_ids_by_label", None)
+    store_phonon_result(
+        document,
+        job,
+        {
+            "muon_zpe_total_eV": 0.56,
+            "phonon_scope": "muon_only",
+            "source_unrelaxed_transition_state": True,
+            "source_geometry_fingerprint": ts_cand.geometry_fingerprint,
+        },
+    )
+
+    ranking = zpe_ranking(document, candidates)
+    assert ranking.sources[ts_cand.key] is PhononZpeSource.CURRENT
+    assert ranking.zpe_eV(ts_cand.key) == pytest.approx(0.56)
+    assert ranking.corrected_eV(ts_cand.key) is None
+
+    # Moving the unrelaxed TS geometry immediately invalidates the pre-screen ZPE as EARLIER.
+    ts_site = document.sites[ts_record.representative_site_id]
+    ts_site.initial_fractional_position = [0.5, 0.30, 0.25]
+    updated_candidates = eligible_phonon_source_candidates(
+        document, include_unrelaxed_transition_states=True
+    )
+    updated_ranking = zpe_ranking(document, updated_candidates)
+    assert updated_ranking.sources[ts_cand.key] is PhononZpeSource.EARLIER
+    assert updated_ranking.mark(ts_cand.key) == "earlier"

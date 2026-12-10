@@ -19,11 +19,17 @@ from dataclasses import dataclass
 from enum import StrEnum
 from functools import partial
 import math
+from typing import Literal
 from uuid import UUID
 
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import Job, Structure
+from mufinder.domain.models import (
+    Job,
+    Structure,
+    is_transition_state_for_charge,
+    site_transition_state_charges,
+)
 from mufinder.science.lattice import LatticeError, lattice_cart_to_frac, wrap_fractional
 from mufinder.services.analysis_workspaces import analysis_workspaces
 from mufinder.services.job_monitoring import job_status_word
@@ -60,6 +66,10 @@ class SurveyMarkerKind(StrEnum):
     CANDIDATE = "candidate"
     RELAXED = "relaxed"
     SITE = "site"
+    TRANSITION_STATE = "transition_state"
+
+
+SurveyMarkerShape = Literal["sphere", "diamond"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +79,9 @@ class SurveyMarker:
     ``start`` is where a relaxed muon began, so the survey can draw how far it
     moved. ``weight`` is the number of relaxations a distinct site gathers.
     ``label`` is a short tag drawn beside the marker; ``detail`` is the tooltip.
+    ``shape`` is the 3D overlay glyph (``"sphere"`` for stopping/candidate sites,
+    ``"diamond"`` for transition states) and ``color_role`` names the semantic
+    overlay colour token on :class:`~mufinder.app.theme.StructureOverlayColours`.
     """
 
     position: Fractional
@@ -77,6 +90,8 @@ class SurveyMarker:
     detail: str = ""
     start: Fractional | None = None
     weight: int = 1
+    shape: SurveyMarkerShape = "sphere"
+    color_role: str = "muon"
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,8 +204,12 @@ def _candidate_layers(document: ProjectDocument, host: Structure) -> list[Survey
     markers = tuple(
         SurveyMarker(
             _wrap(site.initial_fractional_position),
-            SurveyMarkerKind.CANDIDATE,
+            SurveyMarkerKind.TRANSITION_STATE
+            if site_transition_state_charges(site)
+            else SurveyMarkerKind.CANDIDATE,
             detail=f"{site.label or 'Candidate'} · {generation_method_label(site.generation_method)} · {site.status}",
+            shape="diamond" if site_transition_state_charges(site) else "sphere",
+            color_role="transition_state_marker" if site_transition_state_charges(site) else "muon",
         )
         for site in sites
     )
@@ -224,6 +243,8 @@ def _relaxation_layers(document: ProjectDocument, host: Structure) -> list[Surve
     by_charge_state: dict[str, list[SurveyMarker]] = {}
     for label, charge_state, site_id, job in rows:
         site = document.sites.get(site_id) if site_id is not None else None
+        if site is not None and is_transition_state_for_charge(site, charge_state):
+            continue
         start = _wrap(site.initial_fractional_position) if site is not None else None
         source = completed_by_job.get(job.id) if job is not None else None
         markers = by_charge_state.setdefault(charge_state, [])
@@ -341,6 +362,11 @@ def generation_method_label(method: str | None) -> str:
         "uep_batch_cluster": "UEP site",
         "imported": "imported",
         "imported_legacy": "imported",
+        "transition_state": "transition state",
+        "symmetry_locus": "symmetry locus",
+        "neb_peak": "NEB peak",
+        "ridge_nudge": "nudged from ridge",
+        "reclassified": "reclassified",
     }.get(method or "", method or "unknown method")
 
 

@@ -245,3 +245,30 @@ def test_a_generated_uep_candidate_reads_as_a_uep_site(tmp_path) -> None:
     assert project_survey.generation_method_label("uep_batch_cluster") == "UEP site"
     assert project_survey.generation_method_label("random") == "random"
     assert project_survey.generation_method_label(None) == "unknown method"
+    assert project_survey.generation_method_label("transition_state") == "transition state"
+    assert project_survey.generation_method_label("symmetry_locus") == "symmetry locus"
+    assert project_survey.generation_method_label("neb_peak") == "NEB peak"
+    assert project_survey.generation_method_label("ridge_nudge") == "nudged from ridge"
+
+
+def test_transition_state_candidates_use_diamond_markers_and_skip_relaxation_layers(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.project_survey import SurveyMarkerKind
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    project = muon_project(tmp_path)
+    document = project.document
+    create_transition_state_site(document, (0.5, 0.25, 0.25), label="ts_1", origin="neb_peak")
+
+    layers = project_survey._candidate_layers(document, project.host)
+    ts_markers = [
+        marker
+        for layer in layers
+        for marker in layer.markers
+        if marker.kind is SurveyMarkerKind.TRANSITION_STATE
+    ]
+    assert len(ts_markers) == 1
+    assert ts_markers[0].shape == "diamond"
+    assert ts_markers[0].color_role == "transition_state_marker"
+    assert ts_markers[0].detail.startswith("ts_1")

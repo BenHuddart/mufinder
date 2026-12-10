@@ -2586,3 +2586,90 @@ def test_workflow_label_matches_domain_stage_registry() -> None:
 
     for stage, spec in STAGE_SPECS.items():
         assert workflow_label(stage) == spec.journal_label
+
+
+def test_quantum_corrected_journal_entry_reports_muon_only_scope_and_unrelaxed_estimate() -> None:
+    record = ProvenanceRecord(
+        action="quantum_corrected",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        parameters={
+            "site_label": "4f · TS 1",
+            "muon_zpe_total_eV": 0.556,
+            "phonon_scope": "muon_only",
+            "unrelaxed_estimate": True,
+            "hessian_verdict_label": "1 imag (unrelaxed estimate)",
+            "w1": 0.0,
+        },
+    )
+    entry = build_journal("Test", [record]).days[0].entries[0]
+
+    assert entry.stamp_kind == "warning"
+    assert "Scope: muon only (host atoms frozen)" in entry.detail_lines
+    assert "Unrelaxed transition-state pre-screen estimate" in entry.detail_lines
+    assert "Hessian verdict: 1 imag (unrelaxed estimate)" in entry.detail_lines
+    assert not any(line.startswith("w1 ") for line in entry.detail_lines)
+
+
+def test_barrier_calculated_journal_entry_preserves_signed_negative_quantum_barrier() -> None:
+    record = ProvenanceRecord(
+        action="barrier_calculated",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        parameters={
+            "start_label": "O_A",
+            "end_label": "O_B",
+            "forward_barrier_eV": 0.200,
+            "forward_quantum_barrier_eV": -0.182,
+            "reverse_barrier_eV": 0.200,
+            "reverse_quantum_barrier_eV": -0.182,
+            "saddle_label": "4f · TS 1",
+            "provenance_notes": ["Mixed ZPE scope: combines Full cell and Muon only phonons."],
+        },
+    )
+    entry = build_journal("Test", [record]).days[0].entries[0]
+
+    assert "200 meV (ZPE-corrected -182 meV)" in entry.body
+    assert "saddle 4f · TS 1" in entry.detail_lines[0]
+    assert "reverse ZPE-corrected -182 meV" in entry.detail_lines[0]
+    assert "Mixed ZPE scope: combines Full cell and Muon only phonons." in entry.detail_lines
+
+
+def test_transition_state_lifecycle_journal_entries_render_cleanly() -> None:
+    records = [
+        ProvenanceRecord(
+            action="create_transition_state",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            parameters={"site_name": "4f · TS 1", "charge_state": "positive_muon"},
+        ),
+        ProvenanceRecord(
+            action="promote_neb_peak",
+            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+            parameters={
+                "site_name": "NEB peak 1",
+                "charge_state": "positive_muon",
+                "peak_image_index": 2,
+                "image_count": 5,
+            },
+        ),
+        ProvenanceRecord(
+            action="reclassify_stopping_site",
+            workflow_stage=WorkflowStage.SITE_ANALYSIS,
+            parameters={
+                "site_name": "Bridge",
+                "charge_state": "muonium",
+                "previous_kind": "stopping_site",
+                "target_kind": "transition_state",
+            },
+        ),
+    ]
+    entries = build_journal("Test", records).days[0].entries
+
+    assert [entry.title for entry in entries] == [
+        "Transition state created",
+        "NEB peak promoted to transition state",
+        "Site reclassified",
+    ]
+    assert "4f · TS 1" in entries[0].body
+    assert "NEB image 3 of 5" in entries[1].body
+    assert (
+        "muonium" in entries[2].body and "from stopping site to transition state" in entries[2].body
+    )
