@@ -67,6 +67,11 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
         "notes_edit",
         "Enter in the site's notes starts a new line, as in any multi-line text box.",
     ),
+    ("TemplateEditorDialog", "enter"): (
+        "_columns",
+        "Enter in the template starts a new line, as in any multi-line text box, and in "
+        "the variable list inserts the selected variable.",
+    ),
     ("GeometryProgressDialog", "reach"): (
         "_table",
         "The criteria table is display-only and is not a Tab stop.",
@@ -203,6 +208,22 @@ def _cluster_setup(ctx):
     from tests.app.test_cluster_setup_dialog import _FakeSettings
 
     return ClusterSetupDialog(settings=_FakeSettings())
+
+
+def _template_editor(ctx):
+    from PySide6.QtCore import QSettings
+
+    from mufinder.app.template_editor_dialog import TemplateEditorDialog
+    from mufinder.domain.cluster import ClusterConfig
+    from mufinder.services.script_template import builtin_template_text
+
+    # The SCARF built-in has a warning and a left-out line, so message rows show.
+    return TemplateEditorDialog(
+        text="",
+        starting_text=builtin_template_text("", cluster_name="SCARF"),
+        config=ClusterConfig(name="SCARF", hostname="login.example.org"),
+        settings=QSettings(str(ctx.tmp / "settings.ini"), QSettings.Format.IniFormat),
+    )
 
 
 def _magnetic_texture(ctx):
@@ -825,6 +846,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "SupercellSuggestionDialog": _supercell_suggestion,
     "SweepNameDialog": _new_sweep,
     "SweepNameDialog (rename)": _rename_sweep,
+    "TemplateEditorDialog": _template_editor,
     "UepAnalysisDialog": _uep_analysis,
     "_AddSlicePlaneDialog": _add_slice_plane,
     "_AdvancedSelectionDialog": _advanced_selection,

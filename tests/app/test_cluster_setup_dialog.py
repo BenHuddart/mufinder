@@ -15,6 +15,8 @@ from mufinder.cluster_setup import (
     save_cluster_configs,
 )
 from mufinder.app.cluster_setup_dialog import ClusterSetupDialog
+from mufinder.app.template_editor_dialog import TemplateEditorDialog
+from mufinder.services.script_template import builtin_template_text
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
@@ -383,36 +385,49 @@ def test_cluster_setup_dialog_template_row_names_the_template(
 _TEXT_TEMPLATE = "#!/bin/bash\n#SBATCH -p {{queue}}\nmodule load CASTEP\n{{castep_command}}\n"
 
 
-def test_cluster_setup_dialog_loads_template_text_from_a_file(
-    qapp, monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:  # noqa: ANN001
-    script = tmp_path / "site.sh"
-    script.write_text(_TEXT_TEMPLATE, encoding="utf-8")
-    monkeypatch.setattr(
-        dialog_module.QFileDialog,
-        "getOpenFileName",
-        lambda *_a, **_k: (str(script), "Shell scripts (*.sh)"),
-    )
+def _edit_template_with(monkeypatch: pytest.MonkeyPatch, action) -> list[TemplateEditorDialog]:  # noqa: ANN001
+    """Run the template editor without its event loop: ``action`` edits, then OK."""
+
+    opened: list[TemplateEditorDialog] = []
+
+    def run(editor: TemplateEditorDialog) -> int:
+        opened.append(editor)
+        action(editor)
+        editor.refresh()
+        editor.accept()
+        return editor.result()
+
+    monkeypatch.setattr(TemplateEditorDialog, "exec", run)
+    return opened
+
+
+def _replace_text(text: str):  # noqa: ANN202
+    return lambda editor: editor.editor().replace_text(text)
+
+
+def test_cluster_setup_dialog_edits_template_text_in_the_editor(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    opened = _edit_template_with(monkeypatch, _replace_text(_TEXT_TEMPLATE))
     settings = _FakeSettings()
     dialog = ClusterSetupDialog(settings=settings)
-    dialog._set_template_path("/templates/site.sh")
 
-    assert dialog._template_load_button.text() == "Load from file…"
-    dialog._template_load_button.click()
+    assert dialog._template_edit_button.text() == "Edit template…"
+    dialog._template_edit_button.click()
 
-    assert dialog._template_text_edit.toPlainText() == _TEXT_TEMPLATE
+    # The editor starts from the profile's built-in template, as text.
+    editor = opened[0]
+    assert editor.windowTitle() == "Job script template"
+    assert editor._starting_text == builtin_template_text("", cluster_name="SCARF")
     assert dialog._template_name_label.text() == "Custom template"
     assert dialog._template_name_label.toolTip() == ""
     assert dialog._template_builtin_button.isEnabled() is True
-    # The folder is remembered for the next template.
-    assert settings.value("ui/last_dialog_dir_by_context/cluster_job_template") == str(tmp_path)
 
-    # 'Use built-in' clears the text and the file, once confirmed.
+    # 'Use built-in' clears the text, once confirmed.
     monkeypatch.setattr(
         dialog_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
     )
     dialog._template_builtin_button.click()
-    assert dialog._template_text_edit.toPlainText() == ""
     assert dialog._template_name_label.text() == "Built-in SCARF template"
     dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
     saved = load_cluster_config(settings, "SCARF")
@@ -423,46 +438,120 @@ def test_cluster_setup_dialog_loads_template_text_from_a_file(
     dialog.close()
 
 
-def test_cluster_setup_dialog_reports_a_template_file_it_cannot_read(
-    qapp, monkeypatch: pytest.MonkeyPatch, tmp_path
-) -> None:  # noqa: ANN001
-    missing = tmp_path / "missing.sh"
-    monkeypatch.setattr(
-        dialog_module.QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(missing), "")
-    )
-    warnings: list[str] = []
-    monkeypatch.setattr(
-        dialog_module.QMessageBox, "warning", lambda _p, title, _m: warnings.append(title)
-    )
+def test_cluster_setup_dialog_keeps_the_built_in_when_the_editor_changes_nothing(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _edit_template_with(monkeypatch, lambda _editor: None)
+    settings = _FakeSettings()
+    dialog = ClusterSetupDialog(settings=settings)
+
+    dialog._template_edit_button.click()
+
+    assert dialog._template_name_label.text() == "Built-in SCARF template"
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+    assert load_cluster_config(settings, "SCARF").template_script_text == ""
+    dialog.close()
+
+
+def test_cluster_setup_dialog_keeps_template_text_when_the_editor_is_cancelled(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cancel(editor: TemplateEditorDialog) -> int:
+        editor.editor().replace_text(_TEXT_TEMPLATE)
+        return 0
+
+    monkeypatch.setattr(TemplateEditorDialog, "exec", cancel)
     dialog = ClusterSetupDialog(settings=_FakeSettings())
 
-    dialog._template_load_button.click()
+    dialog._template_edit_button.click()
 
-    assert warnings == ["Template not loaded"]
-    assert dialog._template_text_edit.toPlainText() == ""
+    assert dialog._template_name_label.text() == "Built-in SCARF template"
+    assert dialog._template_text == ""
     dialog.close()
 
 
 def test_cluster_setup_dialog_choosing_a_template_file_clears_template_text(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _edit_template_with(monkeypatch, _replace_text(_TEXT_TEMPLATE))
     monkeypatch.setattr(
         dialog_module.QFileDialog, "getOpenFileName", lambda *_a, **_k: ("/templates/x.sh", "")
     )
+    monkeypatch.setattr(
+        dialog_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
+    )
     dialog = ClusterSetupDialog(settings=_FakeSettings())
-    dialog._template_text_edit.setPlainText(_TEXT_TEMPLATE)
+    dialog._template_edit_button.click()
 
     dialog._template_custom_button.click()
 
-    assert dialog._template_text_edit.toPlainText() == ""
+    assert dialog._template_text == ""
     assert dialog._template_name_label.text() == "x.sh"
     dialog.close()
 
 
-@pytest.mark.parametrize("button", ["builtin", "custom", "load"])
+def test_cluster_setup_dialog_use_template_file_discards_text_and_keeps_the_file(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _FakeSettings()
+    scarf = load_cluster_config(settings, "SCARF")
+    save_cluster_configs(
+        settings,
+        [
+            replace(
+                scarf, template_script_path="/templates/x.sh", template_script_text=_TEXT_TEMPLATE
+            )
+        ],
+    )
+    asked: list[tuple[str, str]] = []
+
+    def confirm(_parent, title, _text, informative, **_kwargs) -> bool:  # noqa: ANN001
+        asked.append((title, informative))
+        return True
+
+    monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", confirm)
+    dialog = ClusterSetupDialog(settings=settings)
+    dialog.show()
+    assert not dialog._template_file_button.isHidden()
+
+    dialog._template_file_button.click()
+
+    assert asked == [
+        (
+            "Use template file",
+            "The profile uses the template file /templates/x.sh again. The profile's custom "
+            "template text is discarded and cannot be restored.",
+        )
+    ]
+    assert dialog._template_name_label.text() == "x.sh"
+    assert dialog._template_file_button.isHidden()
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+    saved = load_cluster_config(settings, "SCARF")
+    assert (saved.template_script_text, saved.template_script_path) == ("", "/templates/x.sh")
+    dialog.close()
+
+
+def test_cluster_setup_dialog_disposes_of_each_template_editor(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    _edit_template_with(monkeypatch, lambda _editor: None)
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+
+    for _ in range(3):
+        dialog._template_edit_button.click()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert dialog.findChildren(TemplateEditorDialog) == []
+    dialog.close()
+
+
+@pytest.mark.parametrize("button", ["builtin", "custom"])
 def test_cluster_setup_dialog_asks_before_discarding_template_text(
     qapp, monkeypatch: pytest.MonkeyPatch, button: str
 ) -> None:
+    _edit_template_with(monkeypatch, _replace_text(_TEXT_TEMPLATE))
     asked: list[tuple[str, str]] = []
     answer = {"value": False}
 
@@ -473,35 +562,38 @@ def test_cluster_setup_dialog_asks_before_discarding_template_text(
     monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", confirm)
     monkeypatch.setattr(dialog_module.QFileDialog, "getOpenFileName", lambda *_a, **_k: ("", ""))
     dialog = ClusterSetupDialog(settings=_FakeSettings())
-    dialog._template_text_edit.setPlainText(_TEXT_TEMPLATE)
+    dialog._template_edit_button.click()
     widget = {
         "builtin": dialog._template_builtin_button,
         "custom": dialog._template_custom_button,
-        "load": dialog._template_load_button,
     }[button]
 
     widget.click()
-    assert dialog._template_text_edit.toPlainText() == _TEXT_TEMPLATE
-    label = {"builtin": "Use built-in", "custom": "Use custom file", "load": "Load from file"}
+    assert dialog._template_text == _TEXT_TEMPLATE
+    label = {"builtin": "Use built-in", "custom": "Use custom file"}
     assert asked == [(label[button], label[button])]
 
     if button == "builtin":
         answer["value"] = True
         widget.click()
-        assert dialog._template_text_edit.toPlainText() == ""
+        assert dialog._template_text == ""
     dialog.close()
 
 
 def test_cluster_setup_dialog_refuses_to_save_template_text_with_problems(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    # Stored text the editor would refuse, saved some other way.
     warnings: list[str] = []
     monkeypatch.setattr(
         dialog_module.QMessageBox, "warning", lambda _p, _t, message: warnings.append(message)
     )
     settings = _FakeSettings()
+    scarf = load_cluster_config(settings, "SCARF")
+    bad = "#!/bin/bash\n#SBATCH -J {{jobname}}\necho hello\n"
+    save_cluster_configs(settings, [replace(scarf, template_script_text=bad)])
     dialog = ClusterSetupDialog(settings=settings)
-    dialog._template_text_edit.setPlainText("#!/bin/bash\n#SBATCH -J {{jobname}}\necho hello\n")
+    dialog._hostname_edit.setText("login.example.org")
 
     dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
 
@@ -511,55 +603,140 @@ def test_cluster_setup_dialog_refuses_to_save_template_text_with_problems(
         "{{castep_command}}, or {{seed_name}} on a line that is not a comment."
     ]
     assert dialog.result() != dialog.DialogCode.Accepted
-    assert "clusters/SCARF/template_script_text" not in settings._values
+    assert load_cluster_config(settings, "SCARF").hostname != "login.example.org"
     dialog.close()
 
 
-def test_cluster_setup_dialog_round_trips_template_text(qapp) -> None:
+_QUEUE_TEXT = "#!/bin/bash\n#SBATCH -p {{queue}}\nsrun castep.mpi {{seed_name}}\n"
+
+
+def _scarf_with_a_queue(settings: _FakeSettings, **queue_fields) -> None:  # noqa: ANN003
     from mufinder.domain.cluster import ClusterQueue
 
-    settings = _FakeSettings()
     scarf = load_cluster_config(settings, "SCARF")
-    queue_text = "srun castep.mpi {{seed_name}}\n"
     save_cluster_configs(
         settings,
         [
             replace(
                 scarf,
                 default_queue_name="scarf",
-                queues=(ClusterQueue(name="scarf", template_script_text=queue_text),),
+                queues=(ClusterQueue(name="scarf", **queue_fields),),
             )
         ],
     )
+
+
+def test_cluster_setup_dialog_round_trips_profile_and_queue_template_text(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _FakeSettings()
+    _scarf_with_a_queue(settings, cores_per_node=48, template_script_path="/old/queue.sh")
+    _edit_template_with(monkeypatch, _replace_text(_TEXT_TEMPLATE))
     dialog = ClusterSetupDialog(settings=settings)
-    dialog._template_text_edit.setPlainText(_TEXT_TEMPLATE)
+    dialog._template_edit_button.click()
+    _edit_template_with(monkeypatch, _replace_text(_QUEUE_TEXT))
+    dialog._queue_table.selectRow(0)
+    assert dialog._clear_queue_template_button.isEnabled() is False
+    dialog._edit_queue_template_button.click()
+
     dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
 
     assert dialog.result() == dialog.DialogCode.Accepted
     saved = load_cluster_config(settings, "SCARF")
     assert saved.template_script_text == _TEXT_TEMPLATE
-    # The queue's own text has no editor here, but it is kept, and its
-    # template cell names it and cannot be edited.
-    assert saved.queues[0].template_script_text == queue_text
+    assert saved.queues[0].template_script_text == _QUEUE_TEXT
+    # The file named under the text is kept, unused, behind it.
+    assert saved.queues[0].template_script_path == "/old/queue.sh"
     cell = dialog._queue_table.item(0, dialog_module._QUEUE_TEMPLATE_COLUMN)
     assert cell.text() == "Custom template"
     assert not cell.flags() & Qt.ItemFlag.ItemIsEditable
 
     reopened = ClusterSetupDialog(settings=settings)
-    assert reopened._template_text_edit.toPlainText() == _TEXT_TEMPLATE
+    assert reopened._template_text == _TEXT_TEMPLATE
     assert reopened._template_name_label.text() == "Custom template"
     dialog.close()
     reopened.close()
 
 
-def test_cluster_setup_dialog_hides_template_text_for_addqueue(qapp) -> None:
-    dialog = ClusterSetupDialog(settings=_FakeSettings())
-    dialog.show()
+def test_cluster_setup_dialog_queue_editor_starts_from_the_profile_and_previews_the_queue(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _FakeSettings()
+    _scarf_with_a_queue(settings, cores_per_node=48)
+    scarf = load_cluster_config(settings, "SCARF")
+    save_cluster_configs(settings, [replace(scarf, template_script_text=_TEXT_TEMPLATE)])
+    opened = _edit_template_with(monkeypatch, lambda _editor: None)
+    dialog = ClusterSetupDialog(settings=settings)
+    dialog._queue_table.selectRow(0)
 
-    assert dialog._template_text_edit.isVisibleTo(dialog._scheduler_scroll.widget())
+    dialog._edit_queue_template_button.click()
+
+    editor = opened[0]
+    assert editor._starting_text == _TEXT_TEMPLATE
+    assert editor._reset_button.text() == "Reset to profile template"
+    assert "srun -n 48 castep.mpi Si_relax" in editor.preview().toPlainText()
+    assert "#SBATCH -p scarf" in editor.preview().toPlainText()
+    # Nothing was changed, so the queue keeps using the profile's template.
+    assert dialog._queue_template_text(0) == ""
+    dialog.close()
+
+
+def test_cluster_setup_dialog_double_click_edits_and_a_button_clears_queue_text(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _FakeSettings()
+    _scarf_with_a_queue(
+        settings, template_script_text=_QUEUE_TEXT, template_script_path="/old/queue.sh"
+    )
+    edited = _QUEUE_TEXT.replace("srun", "mpirun")
+    opened = _edit_template_with(monkeypatch, _replace_text(edited))
+    dialog = ClusterSetupDialog(settings=settings)
+
+    dialog._queue_table.cellDoubleClicked.emit(0, dialog_module._QUEUE_TEMPLATE_COLUMN)
+
+    assert opened[0].template_text() == edited
+    assert dialog._queue_template_text(0) == edited
+
+    asked: list[tuple[str, str]] = []
+
+    def confirm(_parent, title, _text, informative, **_kwargs) -> bool:  # noqa: ANN001
+        asked.append((title, informative))
+        return True
+
+    monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", confirm)
+    dialog._queue_table.selectRow(0)
+    assert dialog._clear_queue_template_button.isEnabled() is True
+    dialog._clear_queue_template_button.click()
+
+    # The question names what the queue falls back to: here, its file.
+    assert asked == [
+        (
+            "Clear template text",
+            "The queue uses its template file /old/queue.sh again. Its text cannot be restored.",
+        )
+    ]
+    assert dialog._queue_template_text(0) == ""
+    cell = dialog._queue_table.item(0, dialog_module._QUEUE_TEMPLATE_COLUMN)
+    assert cell.text() == "/old/queue.sh"
+    assert cell.flags() & Qt.ItemFlag.ItemIsEditable
+    assert dialog._clear_queue_template_button.isEnabled() is False
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+    saved = load_cluster_config(settings, "SCARF").queues[0]
+    assert (saved.template_script_text, saved.template_script_path) == ("", "/old/queue.sh")
+    dialog.close()
+
+
+def test_cluster_setup_dialog_hides_template_editing_for_addqueue(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+    controls = (
+        dialog._template_path_row,
+        dialog._edit_queue_template_button,
+        dialog._clear_queue_template_button,
+    )
+
+    assert not any(control.isHidden() for control in controls)
     dialog._queue_system_combo.setCurrentText("ADDQUEUE")
-    assert not dialog._template_text_edit.isVisibleTo(dialog._scheduler_scroll.widget())
-    assert not dialog._template_load_button.isVisibleTo(dialog._scheduler_scroll.widget())
+    assert all(control.isHidden() for control in controls)
     dialog.close()
 
 

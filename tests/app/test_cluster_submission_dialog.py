@@ -786,6 +786,41 @@ def test_queue_hint_reads_the_template_text(qapp, text: str, hinted: bool) -> No
     dialog.close()
 
 
+def test_queue_hint_says_what_the_template_text_does_not_use(qapp) -> None:
+    plain = "#!/bin/bash\n{{castep_command}}\n"
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[_psi_config(template_script_text=plain)]
+    )
+
+    # The default queue requests memory, so both are unused.
+    assert dialog._mem_per_cpu_check.isChecked()
+    assert dialog._queue_hint.text().endswith(
+        "The job script template does not use the chosen queue. "
+        "The job script template does not use the memory request."
+    )
+    dialog._mem_per_cpu_check.setChecked(False)
+    assert "memory request" not in dialog._queue_hint.text()
+    assert "does not use the chosen queue" in dialog._queue_hint.text()
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "{{castep_command}}\n",
+        "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem=8G\n{{castep_command}}\n",
+    ],
+)
+def test_queue_hint_is_quiet_when_the_template_text_uses_queue_and_memory(qapp, text: str) -> None:
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[_psi_config(template_script_text=text)]
+    )
+
+    assert "does not use" not in dialog._queue_hint.text()
+    dialog.close()
+
+
 def test_profile_without_queues_submits_no_slurm_partition(qapp) -> None:
     dialog = ClusterSubmissionDialog(
         job_labels=["job_a"], cluster_configs=_configs(), default_cluster_name="alpha"

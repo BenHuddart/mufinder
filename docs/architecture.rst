@@ -1333,8 +1333,18 @@ defined by two of these modules, and a pinned count may only fall.
        before any clean-up), the values a job
        gives them (``template_variable_values``), the ``$name`` template
        files and built-ins with their spliced ``#SBATCH`` partition and memory
-       lines, and ``render_job_script``, which picks between the two. The
-       setup dialog, the submission dialog's partition hint and keyword
+       lines, and ``render_job_script``, which picks between the two. It also
+       holds what the template editor (``app/template_editor_dialog.py``)
+       shows: the built-ins written as template text
+       (``builtin_template_text``), the marked spans of a line
+       (``template_line_spans``, ``is_comment_line``), the line-for-line
+       preview and its values (``preview_template_lines``,
+       ``preview_template_values``, ``omitted_line_reason``), and the
+       warnings with the edits their buttons make (``template_text_advice``,
+       ``TemplateEdit``, placed by the same rule as a spliced directive).
+       ``submission_template_notes`` gives the submission dialog's notes on
+       a queue and memory request the template text does not use. The
+       setup dialog, the editor, the submission dialog's hints and keyword
        generation call these rather than reading a template themselves.
    * - ``mufinder.services.shell_templates``
      - Shell scripts MuFinder sends to a cluster, kept as templates in

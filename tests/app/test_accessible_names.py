@@ -388,6 +388,43 @@ def test_the_relaxation_import_dialog_names_every_control(qapp, tmp_path) -> Non
         dialog.close()
 
 
+def test_the_cluster_setup_dialog_and_template_editor_name_every_control(qapp, tmp_path) -> None:
+    from PySide6.QtCore import QSettings
+
+    from mufinder.app.cluster_setup_dialog import ClusterSetupDialog
+    from mufinder.app.template_editor_dialog import TemplateEditorDialog
+    from mufinder.domain.cluster import ClusterConfig
+    from mufinder.services.script_template import builtin_template_text
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    editor = TemplateEditorDialog(
+        text="",
+        starting_text=builtin_template_text("", cluster_name="SCARF"),
+        config=ClusterConfig(name="SCARF", hostname="login.example.org"),
+        settings=settings,
+    )
+    editor.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(editor, buddy_addresses(editor)) == []
+        views = (editor.editor(), editor.preview(), editor._messages_area)
+        assert [view.accessibleName() for view in views] == ["Template", "Preview", "Messages"]
+    finally:
+        editor.hide()
+        editor.deleteLater()
+
+    setup = ClusterSetupDialog(settings=settings)
+    setup.show()
+    qapp.processEvents()
+    try:
+        for index in range(setup._tabs.count()):
+            setup._tabs.setCurrentIndex(index)
+            qapp.processEvents()
+            assert unnamed_controls(setup, buddy_addresses(setup)) == [], setup._tabs.tabText(index)
+    finally:
+        setup.close()
+
+
 def test_the_quantum_analysis_dialog_names_every_control(qapp, tmp_path, monkeypatch) -> None:
     from mufinder.app.quantum_analysis_dialog import (
         MuonCouplingPairDialog,

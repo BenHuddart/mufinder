@@ -2,14 +2,29 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from string import Template
 
 import pytest
 
+from tests.support.cluster_profiles import template_profile
 from mufinder.services.script_template import (
     TEMPLATE_VARIABLES,
     OmittedLine,
+    PreviewLine,
+    TemplateEdit,
+    TemplateSpan,
+    builtin_template_text,
+    is_comment_line,
+    omitted_line_reason,
+    preview_template_lines,
+    preview_template_values,
+    submission_template_notes,
+    template_line_spans,
+    template_text_advice,
+    template_text_ignores_memory,
+    template_text_ignores_queue,
     TemplateTextError,
     TemplateVariableUse,
     fill_template_text,
@@ -27,6 +42,8 @@ from mufinder.services.script_template import (
     template_sets_partition,
     template_variable,
     validate_template_text,
+    render_template_text,
+    template_text_lines,
 )
 
 
@@ -810,3 +827,353 @@ def test_template_display_name_names_template_text() -> None:
     assert template_display_name("/t/site.sh", cluster_name="x", template_script_text=" ") == (
         "site.sh"
     )
+
+
+# ------------------------------------------------------------------ the editor
+
+
+@pytest.mark.parametrize("token", ["builtin:slurm-basic", "builtin:scarf-slurm"])
+@pytest.mark.parametrize(("queue", "memory"), [("", None), ("compute", None), ("compute", 7.5)])
+def test_builtin_template_text_renders_its_builtin_script(
+    token: str, queue: str, memory: float | None
+) -> None:
+    inputs = dict(
+        cluster_name="Cluster",
+        queue_system="slurm",
+        seed_name="Si_relax",
+        num_processes=64,
+        cores_per_node=32,
+        walltime="24:00:00",
+        remote_dir="/work/user/Si_relax",
+        castep_executable="castep.mpi",
+        mem_per_cpu_gb=memory,
+        queue_name=queue,
+    )
+    text = builtin_template_text(token, cluster_name="Cluster")
+
+    assert validate_template_text(text) == []
+    assert render_job_script(
+        template_script_path="", template_script_text=text, **inputs
+    ) == render_job_script(template_script_path=token, **inputs)
+
+
+def test_builtin_template_text_picks_the_profile_fallback() -> None:
+    scarf = builtin_template_text("builtin:scarf-slurm", cluster_name="Other")
+    slurm = builtin_template_text("builtin:slurm-basic", cluster_name="SCARF")
+
+    assert builtin_template_text("", cluster_name="scarf") == scarf
+    assert builtin_template_text("/my/file.sh", cluster_name="SCARF") == scarf
+    assert builtin_template_text("", cluster_name="Redwood") == slurm
+    assert scarf != slurm
+
+
+def test_template_line_spans_marks_known_unknown_and_unclosed_variables() -> None:
+    line = "x {{walltime}} {{wall}} {{ y"
+
+    assert template_line_spans(line) == [
+        TemplateSpan(2, 14, "variable"),
+        TemplateSpan(15, 23, "unknown"),
+        TemplateSpan(24, 26, "unknown"),
+    ]
+    assert template_line_spans("plain") == []
+
+
+@pytest.mark.parametrize(
+    ("line", "comment"),
+    [("# a note", True), ("  # indented", True), ("#SBATCH -n 4", False), ("#!/bin/bash", False)],
+)
+def test_is_comment_line(line: str, comment: bool) -> None:
+    assert is_comment_line(line) is comment
+
+
+def test_preview_template_lines_align_with_the_template() -> None:
+    text = (
+        "#!/bin/bash\n"
+        "#SBATCH -p {{queue}}\n"
+        "#SBATCH -t {{walltime}}\n"
+        "echo {{nope}} {{ open\n"
+        "{{castep_command}}\n"
+    )
+    values = {"queue": "", "walltime": "01:00:00", "castep_command": "srun -n 4 castep.mpi Si"}
+
+    lines = preview_template_lines(text, values)
+
+    assert len(lines) == len(text.split("\n"))
+    assert lines[0] == PreviewLine("#!/bin/bash")
+    assert lines[1] == PreviewLine("#SBATCH -p {{queue}}", omitted=("queue",))
+    assert lines[2] == PreviewLine("#SBATCH -t 01:00:00", (TemplateSpan(11, 19, "value"),))
+    assert lines[3] == PreviewLine(
+        "echo {{nope}} {{ open",
+        (TemplateSpan(5, 13, "unknown"), TemplateSpan(14, 16, "unknown")),
+    )
+    assert lines[4].text == "srun -n 4 castep.mpi Si"
+    assert lines[5] == PreviewLine("")
+
+
+def test_omitted_line_reason_names_each_missing_value() -> None:
+    assert omitted_line_reason(("mem_per_cpu",)) == "no memory request"
+    assert omitted_line_reason(("queue", "mem_per_cpu")) == "no queue chosen and no memory request"
+
+
+def test_preview_template_values_use_the_profile_defaults() -> None:
+    values = preview_template_values(template_profile())
+
+    assert values == {
+        "job_name": "Si_relax",
+        "seed_name": "Si_relax",
+        "num_processes": "32",
+        "num_nodes": "1",
+        "cores_per_node": "32",
+        "walltime": "12:00:00",
+        "working_directory": "/work/alice/Si_relax",
+        "castep_executable": "castep.mpi",
+        "castep_command": "srun -n 32 castep.mpi Si_relax",
+        "queue": "compute",
+        "mem_per_cpu": "4G",
+    }
+
+
+def test_preview_template_values_follow_a_queue_and_a_missing_username() -> None:
+    values = preview_template_values(
+        template_profile(username="", default_mem_per_cpu_gb=None), queue_name="big"
+    )
+
+    assert values["queue"] == "big"
+    assert values["cores_per_node"] == values["num_processes"] == "128"
+    assert values["walltime"] == "48:00:00"
+    assert values["castep_executable"] == "c2"
+    assert values["mem_per_cpu"] == ""
+    assert values["working_directory"] == "/path/to/jobs/Si_relax"
+    assert preview_template_values(template_profile(default_queue_name=""), None)["queue"] == ""
+
+
+def _apply(text: str, edit: TemplateEdit) -> str:
+    lines = text.split("\n")
+    line = lines[edit.line - 1]
+    lines[edit.line - 1] = line[: edit.start] + edit.text + line[edit.end :]
+    return "\n".join(lines)
+
+
+def test_template_text_advice_adds_missing_queue_and_memory_lines() -> None:
+    text = "#!/bin/bash\n#SBATCH -n {{num_processes}}\n#SBATCH -t 1:00:00\n\n{{castep_command}}\n"
+
+    advice = template_text_advice(text)
+
+    assert [(item.line, item.fix_label) for item in advice] == [
+        (0, "Add queue line"),
+        (0, "Add memory line"),
+    ]
+    assert "does not use {{queue}}" in advice[0].message
+    fixed = _apply(text, advice[0].fix)
+    assert fixed.split("\n")[3] == "#SBATCH -p {{queue}}"
+    fixed = _apply(fixed, template_text_advice(fixed)[0].fix)
+    assert fixed.split("\n")[3:5] == [
+        "#SBATCH -p {{queue}}",
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}",
+    ]
+    assert template_text_advice(fixed) == []
+
+
+@pytest.mark.parametrize(
+    ("line", "fixed"),
+    [
+        ("#SBATCH -p scarf", "#SBATCH -p {{queue}}"),
+        ("#SBATCH --partition=long", "#SBATCH --partition={{queue}}"),
+        ("#SBATCH --partition long", "#SBATCH --partition {{queue}}"),
+    ],
+)
+def test_template_text_advice_puts_the_queue_in_a_hard_coded_partition(
+    line: str, fixed: str
+) -> None:
+    text = (
+        f"#!/bin/bash\n{line}\n#SBATCH --mem-per-cpu={{{{mem_per_cpu}}}}\n{{{{castep_command}}}}\n"
+    )
+
+    (advice,) = template_text_advice(text)
+
+    assert (advice.line, advice.fix_label) == (2, "Use {{queue}}")
+    assert _apply(text, advice.fix).split("\n")[1] == fixed
+
+
+@pytest.mark.parametrize("option", ["--mem=16G", "--mem-per-cpu=4000M", "--mem 8G"])
+def test_template_text_advice_puts_mem_per_cpu_in_a_hard_coded_memory_request(
+    option: str,
+) -> None:
+    text = f"#!/bin/bash\n#SBATCH -p {{{{queue}}}}\n#SBATCH {option}\n{{{{castep_command}}}}\n"
+
+    (advice,) = template_text_advice(text)
+
+    assert (advice.line, advice.fix_label) == (3, "Use {{mem_per_cpu}}")
+    assert _apply(text, advice.fix).split("\n")[2] == "#SBATCH --mem-per-cpu={{mem_per_cpu}}"
+
+
+@pytest.mark.parametrize(
+    ("text", "line"),
+    [("#!/bin/bash\n{{castep_command}}", "#!/bin/bash"), ("{{castep_command}}", "")],
+)
+def test_template_text_advice_without_sbatch_lines_adds_after_the_shebang_or_first(
+    text: str, line: str
+) -> None:
+    advice = template_text_advice(text)[0]
+
+    fixed = _apply(text, advice.fix).split("\n")
+    expected = [line, "#SBATCH -p {{queue}}"] if line else ["#SBATCH -p {{queue}}"]
+    assert fixed[: len(expected)] == expected
+
+
+def test_template_text_advice_warns_of_an_optional_variable_off_an_sbatch_line() -> None:
+    text = (
+        "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "echo {{queue}} {{queue}}\n{{castep_command}}\n"
+    )
+
+    advice = template_text_advice(text)
+
+    assert [(item.line, item.fix) for item in advice] == [(4, None)]
+    assert str(advice[0]) == (
+        "Line 4: {{queue}} is not on an #SBATCH line; the whole line is left out when it "
+        "has no value."
+    )
+    assert template_text_advice("   \n") == []
+
+
+def test_submission_template_notes_name_the_choices_the_text_ignores() -> None:
+    plain = "#!/bin/bash\n{{castep_command}}\n"
+    config = template_profile(template_script_text=plain)
+
+    assert submission_template_notes(config, queue_name="compute", memory_requested=True) == [
+        "The job script template does not use the chosen queue.",
+        "The job script template does not use the memory request.",
+    ]
+    assert submission_template_notes(config, queue_name="", memory_requested=False) == []
+    covered = template_profile(
+        template_script_text="#!/bin/bash\n#SBATCH -p x\n#SBATCH --mem=4G\n{{castep_command}}\n"
+    )
+    assert submission_template_notes(covered, queue_name="compute", memory_requested=True) == []
+    uses = template_profile(
+        template_script_text=(
+            "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+            "{{castep_command}}\n"
+        )
+    )
+    assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == []
+    # Files and built-ins get the lines written in; addqueue uses no script.
+    assert (
+        submission_template_notes(template_profile(), queue_name="compute", memory_requested=True)
+        == []
+    )
+    assert (
+        submission_template_notes(
+            replace(config, queue_system="addqueue"), queue_name="compute", memory_requested=True
+        )
+        == []
+    )
+
+
+def test_template_text_advice_moves_a_shared_option_to_a_line_of_its_own() -> None:
+    text = "#!/bin/bash\n#SBATCH -J job --mem 4G -t 1:00:00\n#SBATCH -p {{queue}}\n{{castep_command}}\n"
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.fix_label == "Use {{mem_per_cpu}}"
+    assert _apply(text, advice.fix).split("\n")[1:3] == [
+        "#SBATCH -J job -t 1:00:00",
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}",
+    ]
+
+
+def test_template_text_advice_skips_options_inside_quotes() -> None:
+    text = (
+        '#!/bin/bash\n#SBATCH --comment="try -p debug here"\n#SBATCH --partition=compute\n'
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    )
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.line == 3
+    assert _apply(text, advice.fix).split("\n")[2] == "#SBATCH --partition={{queue}}"
+
+
+def test_template_text_advice_only_reads_directives_before_the_first_command() -> None:
+    text = (
+        "#!/bin/bash\n#SBATCH -n 4\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "module load CASTEP\n#SBATCH -p late\n{{castep_command}}\n"
+    )
+
+    (advice,) = template_text_advice(text)
+
+    assert (advice.line, advice.fix_label) == (0, "Add queue line")
+    assert _apply(text, advice.fix).split("\n")[1:5] == [
+        "#SBATCH -n 4",
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}",
+        "#SBATCH -p {{queue}}",
+        "module load CASTEP",
+    ]
+    # Rendering a $name template file still places a spliced line after its last one.
+    assert insert_partition_directive("#!/bin/bash\n#SBATCH -n 4\necho\n#SBATCH -J x\n", "q") == (
+        "#!/bin/bash\n#SBATCH -n 4\necho\n#SBATCH -J x\n#SBATCH -p q\n"
+    )
+
+
+def test_template_text_advice_counts_lines_as_the_editor_does() -> None:
+    # A form feed is a line break to splitlines() but not to the editor.
+    text = "#!/bin/bash\n# a\fb\n#SBATCH -p {{queue}}\n#SBATCH --mem=1G\necho {{queue}}\n"
+
+    advice = template_text_advice(text)
+
+    assert [item.line for item in advice] == [4, 5]
+
+
+def test_format_mem_per_cpu_ignores_values_that_are_not_finite() -> None:
+    assert format_mem_per_cpu(float("nan")) == ""
+    assert format_mem_per_cpu(float("inf")) == ""
+
+
+def test_template_text_advice_replaces_a_quoted_memory_request() -> None:
+    text = '#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem="4G"\n{{castep_command}}\n'
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.fix_label == "Use {{mem_per_cpu}}"
+    assert _apply(text, advice.fix).split("\n")[2] == "#SBATCH --mem-per-cpu={{mem_per_cpu}}"
+
+
+def test_variables_only_in_ignored_directives_count_as_unused() -> None:
+    text = (
+        "#!/bin/bash\nmodule load CASTEP\n#SBATCH -p {{queue}}\n"
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    )
+
+    assert [advice.fix_label for advice in template_text_advice(text)] == [
+        "Add queue line",
+        "Add memory line",
+    ]
+    assert template_text_ignores_queue(text)
+    assert template_text_ignores_memory(text)
+    assert not template_text_ignores_queue("#!/bin/bash\n#SBATCH -p {{queue}}\necho\n")
+
+
+def test_format_mem_per_cpu_ignores_values_too_large_to_convert() -> None:
+    assert format_mem_per_cpu(1e308) == ""
+
+
+def test_template_text_lines_break_only_at_newlines() -> None:
+    # A form feed (or \v, \x1c,  ) is a line break to str.splitlines,
+    # but not to the editor: validation, rendering and the preview agree.
+    text = "#!/bin/bash\n# a\fb {{queue}}\n{{castep_command}}\n"
+
+    assert template_text_lines(text) == [
+        "#!/bin/bash",
+        "# a\fb {{queue}}",
+        "{{castep_command}}",
+        "",
+    ]
+    assert "".join(template_text_lines(text, keepends=True)) == text
+    assert [use.line for use in find_template_variables(text)] == [2, 3]
+    assert validate_template_text("#!/bin/bash\n# a\f{{bad}}\n{{castep_command}}\n")[0].line == 2
+
+    values = {"queue": "", "castep_command": "srun castep.mpi Si"}
+    # The whole line 2 is left out, not just the part after the form feed.
+    assert render_template_text(text, values) == "#!/bin/bash\nsrun castep.mpi Si\n"
+    preview = preview_template_lines(text, values)
+    assert [line.omitted for line in preview[:3]] == [(), ("queue",), ()]
