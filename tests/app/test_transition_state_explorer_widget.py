@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from matplotlib.colors import to_hex
@@ -33,11 +34,14 @@ from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import (
     TransitionStateCandidate,
     enumerate_transition_state_candidates,
+    hop_clearance_profile,
+    hop_uep_profile,
+    unwrapped_hop_endpoints,
 )
 from mufinder.science.wyckoff_analysis import SymmetryLocus
 from mufinder.services.quantum_results import HessianVerdictKind
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.symmetry_hosts import bcc_host
 
 
@@ -466,13 +470,15 @@ def test_snap_clearance_snap_uep_plot_and_save_payload(explorer, qapp) -> None:
         lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
     )
     explorer.set_uep_field(uep_field)
-    qapp.processEvents()
+    assert pump_until(
+        lambda: not explorer.is_uep_busy() and explorer.profile_plot.uep_axes is not None
+    )
 
     assert explorer._snap_uep_button.isEnabled()
     assert explorer.profile_plot.uep_axes is not None
 
     explorer._snap_uep_button.click()
-    qapp.processEvents()
+    assert pump_until(lambda: not explorer.is_uep_busy())
 
     uep_state = explorer.active_candidate_state()
     assert uep_state is not None
@@ -518,7 +524,7 @@ def test_plot_constrained_layout_and_light_dark_theme_refresh(explorer, qapp) ->
             )
         ]
     )
-    qapp.processEvents()
+    assert pump_until(lambda: not explorer.is_uep_busy())
 
     # Built via create_plot_canvas -> constrained layout engine active.
     assert explorer.profile_plot.figure.get_layout_engine() is not None
@@ -595,18 +601,19 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     assert hessians == ["ts-unrelaxed"]
     assert catalogues == [True]
 
-    # Row 1: relaxed 1 imag saddle
+    # Row 1: relaxed 1 imag saddle — Mark as stopping site disabled for confirmed saddle
     explorer._saved_table.selectRow(1)
     qapp.processEvents()
     assert not explorer._stage_relaxation_button.isEnabled()
     assert explorer._hessian_button.isEnabled()
     assert explorer._open_modes_button.isEnabled()
-    assert explorer._mark_stopping_site_button.isEnabled()
+    assert not explorer._mark_stopping_site_button.isEnabled()
+    assert "saddle" in explorer._mark_stopping_site_button.toolTip().lower()
     assert not explorer._nudge_off_ridge_button.isEnabled()
     explorer._open_modes_button.click()
     assert modes == ["ts-saddle"]
 
-    # Row 2: relaxed 0 imag local minimum
+    # Row 2: relaxed 0 imag local minimum — Mark as stopping site enabled
     explorer._saved_table.selectRow(2)
     qapp.processEvents()
     assert explorer._mark_stopping_site_button.isEnabled()
@@ -615,14 +622,32 @@ def test_saved_transition_states_button_states_and_signals(explorer, qapp) -> No
     explorer._mark_stopping_site_button.click()
     assert marked == ["ts-min"]
 
-    # Row 3: relaxed >= 2 imag higher-order saddle (ridge)
+    # Row 3: relaxed >= 2 imag higher-order saddle (ridge) — Mark disabled, Nudge enabled
     explorer._saved_table.selectRow(3)
     qapp.processEvents()
     assert explorer._nudge_off_ridge_button.isEnabled()
     assert explorer._open_modes_button.isEnabled()
-    assert explorer._mark_stopping_site_button.isEnabled()
+    assert not explorer._mark_stopping_site_button.isEnabled()
+    assert "ridge" in explorer._mark_stopping_site_button.toolTip().lower()
     explorer._nudge_off_ridge_button.click()
     assert nudged == ["ts-ridge"]
+
+    # Relaxed TS without a Hessian verdict yet remains eligible for Mark as stopping site.
+    explorer.set_saved_transition_states(
+        [
+            SavedTransitionStateRow(
+                site_id="ts-relaxed-no-hessian",
+                label="4c · TS 5",
+                locus="0D point (2/m)",
+                relaxation="relaxed (2×2×2)",
+                is_relaxed=True,
+                has_completed_hessian=False,
+            )
+        ],
+        selected_site_id="ts-relaxed-no-hessian",
+    )
+    qapp.processEvents()
+    assert explorer._mark_stopping_site_button.isEnabled()
 
 
 @pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
@@ -743,14 +768,320 @@ def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp)
     explorer.set_saved_transition_states(rows)
     assert explorer.selected_saved_site_id() == "ts-min"
 
-    # clear() resets everything cleanly.
+    # clear() resets everything cleanly, including clearing the 3D viewer.
     explorer.clear()
     qapp.processEvents()
     assert explorer.selected_hop_key() == ""
     assert explorer.active_candidate_state() is None
     assert explorer.selected_saved_site_id() == ""
+    assert not explorer.viewer.has_structure()
+    assert explorer.viewer._point_overlay_specs == []
+    assert explorer.viewer._line_overlay_specs == []
+    assert explorer.viewer._isosurface_specs == []
     assert explorer._candidates_empty_label.isVisible()
     assert explorer._saved_empty_label.isVisible()
+
+
+def test_uep_profile_and_snap_run_off_gui_thread_and_discard_stale_results(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    plane_cand = _make_candidate(
+        dim=2,
+        frac=(0.5, 0.5, 0.45),
+        start=(0.5, 0.25, 0.25),
+        end=(0.5, 0.75, 0.25),
+        wyckoff="8j",
+        sym="m",
+    )
+    worker_threads: list[threading.Thread] = []
+    release_snap = threading.Event()
+    entered_snap = threading.Event()
+    gate_snap = False
+
+    class _GatedUepField(_AnalyticUepField):
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            worker_threads.append(threading.current_thread())
+            if gate_snap:
+                entered_snap.set()
+                release_snap.wait(timeout=2.0)
+            return super().potential(points)
+
+    uep_field: Any = _GatedUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-async",
+                label="site 1 → site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(plane_cand,),
+                uep_field=uep_field,
+            )
+        ]
+    )
+    assert pump_until(
+        lambda: not explorer.is_uep_busy() and explorer.profile_plot.uep_axes is not None
+    )
+    assert worker_threads
+    assert all(thread is not threading.main_thread() for thread in worker_threads)
+
+    # Burst slider moves coalesce via debounce and keep clearance/3D updates synchronous.
+    worker_threads.clear()
+    for val in (100, 200, 300, 400):
+        explorer._u_slider.setValue(val)
+    assert explorer.active_candidate_state().cartesian_position_ang[0] == pytest.approx(
+        2.9, abs=1e-4
+    )
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert worker_threads
+    assert all(thread is not threading.main_thread() for thread in worker_threads)
+
+    # Start a gated Snap to UEP -> button becomes busy & disabled -> move slider to supersede it!
+    gate_snap = True
+    explorer._snap_uep_button.click()
+    assert explorer._snap_uep_button.text() == "Snapping to UEP…"
+    assert not explorer._snap_uep_button.isEnabled()
+    assert entered_snap.wait(timeout=2.0)
+
+    # Supersede the in-flight snap with a manual slider move; button resets immediately.
+    explorer._u_slider.setValue(-250)
+    assert explorer._snap_uep_button.text() == "Snap to UEP"
+    assert explorer._snap_uep_button.isEnabled()
+    expected_x = explorer.active_candidate_state().cartesian_position_ang[0]
+
+    # Release the stale snap worker -> its obsolete result must be discarded!
+    gate_snap = False
+    release_snap.set()
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert explorer.active_candidate_state().cartesian_position_ang[0] == pytest.approx(
+        expected_x, abs=1e-4
+    )
+
+
+def test_profile_preserves_displayed_via_image_without_periodic_folding(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    start = (0.0, 0.0, 0.0)
+    end = (0.0, 0.0, 0.5)
+    via_unfolded = (0.0, 0.0, 0.95)
+
+    folded = hop_clearance_profile(host, start, end, via_fractional=via_unfolded, n_points=11)
+    preserved = hop_clearance_profile(
+        host, start, end, via_fractional=via_unfolded, n_points=11, preserve_via_image=True
+    )
+    # Without preserve_via_image, z=0.95 folds to -0.05 (shorter path: 0.25 + 2.75 = 3.0 Å).
+    # With preserve_via_image=True, path goes 0 -> 0.95 -> 0.5 (4.75 + 2.25 = 7.0 Å).
+    assert folded.distances_ang[-1] == pytest.approx(3.0, abs=1e-6)
+    assert preserved.distances_ang[-1] == pytest.approx(7.0, abs=1e-6)
+
+    uep_field: Any = _AnalyticUepField(np.diag([5.0, 5.0, 5.0]), lambda r: float(r[2]))
+    uep_preserved = hop_uep_profile(
+        uep_field,
+        start,
+        end,
+        lattice_vectors=host.lattice_vectors,
+        via_fractional=via_unfolded,
+        n_points=11,
+        preserve_via_image=True,
+    )
+    assert uep_preserved.distances_ang[-1] == pytest.approx(7.0, abs=1e-6)
+
+    # Explorer passes preserve_via_image=True so plotted profile matches displayed 3D marker.
+    cand = _make_candidate(dim=3, frac=via_unfolded, start=start, end=end, wyckoff="", sym=None)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-via",
+                label="via image",
+                start_fractional=start,
+                end_fractional=end,
+                structure=host,
+                candidates=(cand,),
+            )
+        ]
+    )
+    qapp.processEvents()
+    assert explorer.profile_plot._clearance_profile is not None
+    assert explorer.profile_plot._clearance_profile.distances_ang[-1] == pytest.approx(
+        7.0, abs=1e-6
+    )
+
+
+def test_3d_fractional_edit_preserves_explicit_periodic_image_on_other_axes(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-3d",
+                label="site 1 → site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(_all_dimension_candidates()[3],),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    explorer._frac_edits[0].setValue(1.8)
+    explorer._frac_edits[0].editingFinished.emit()
+    qapp.processEvents()
+    assert explorer._frac_edits[0].value() == pytest.approx(1.8, abs=1e-5)
+
+    # Editing z must preserve x = 1.8 instead of wrapping x back to 0.8!
+    explorer._frac_edits[2].setValue(0.4)
+    explorer._frac_edits[2].editingFinished.emit()
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.unwrapped_fractional_position[0] == pytest.approx(1.8, abs=1e-5)
+    assert state.unwrapped_fractional_position[2] == pytest.approx(0.4, abs=1e-5)
+    assert state.fractional_position[0] == pytest.approx(0.8, abs=1e-5)
+    assert explorer._frac_edits[0].value() == pytest.approx(1.8, abs=1e-5)
+
+
+def test_per_hop_structure_and_uep_overrides_do_not_leak_and_direct_hop_refreshes(
+    explorer, qapp
+) -> None:
+    host_default = _cubic_host(5.0)
+    host_override = _cubic_host(6.5)
+    uep_override: Any = _AnalyticUepField(np.diag([6.5, 6.5, 6.5]), lambda r: float(r[1]))
+    uep_default: Any = _AnalyticUepField(np.diag([5.0, 5.0, 5.0]), lambda r: float(r[0]))
+
+    hops = [
+        ExplorerHopOption(
+            key="hop-override",
+            label="override hop",
+            start_fractional=(0.5, 0.25, 0.25),
+            end_fractional=(0.5, 0.75, 0.25),
+            structure=host_override,
+            candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+            uep_field=uep_override,
+        ),
+        ExplorerHopOption(
+            key="hop-default-empty",
+            label="default empty hop",
+            start_fractional=(0.5, 0.25, 0.25),
+            end_fractional=(0.5, 0.75, 0.25),
+            structure=None,
+            candidates=(),
+            uep_field=None,
+        ),
+    ]
+    explorer.set_hops(
+        hops,
+        selected_key="hop-override",
+        structure=host_default,
+        uep_field=None,
+        update_uep_field=True,
+    )
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert explorer.viewer._structure is host_override
+    assert explorer.profile_plot.uep_axes is not None
+
+    # Switch to hop without overrides -> restores host_default, syncs 3D viewer, and clears uep_override!
+    explorer._hop_combo.setCurrentIndex(1)
+    qapp.processEvents()
+    assert explorer.viewer._structure is host_default
+    assert explorer._uep_field is None
+    assert explorer.profile_plot.uep_axes is None
+
+    # Calling set_uep_field on an empty-candidate direct hop refreshes its plot with UEP & clears cleanly.
+    explorer.set_uep_field(uep_default)
+    assert pump_until(
+        lambda: not explorer.is_uep_busy() and explorer.profile_plot.uep_axes is not None
+    )
+    assert explorer.profile_plot.uep_axes is not None
+
+    explorer.set_uep_field(None)
+    qapp.processEvents()
+    assert explorer.profile_plot.uep_axes is None
+
+
+def test_inactive_candidate_metrics_restore_and_saved_tooltips_clear_on_reuse(
+    explorer, qapp
+) -> None:
+    host = _cubic_host(5.0)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-metrics",
+                label="site 1 → site 1",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=_all_dimension_candidates(),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Record initial clearance/angle of row 2, select it, move slider to alter them, then switch away.
+    initial_row2 = (
+        explorer._candidates_table.item(2, 2).text(),
+        explorer._candidates_table.item(2, 3).text(),
+    )
+    explorer._candidates_table.selectRow(2)
+    qapp.processEvents()
+    explorer._u_slider.setValue(900)
+    qapp.processEvents()
+    moved_row2 = (
+        explorer._candidates_table.item(2, 2).text(),
+        explorer._candidates_table.item(2, 3).text(),
+    )
+    assert moved_row2 != initial_row2
+
+    explorer._candidates_table.selectRow(0)
+    qapp.processEvents()
+    restored_row2 = (
+        explorer._candidates_table.item(2, 2).text(),
+        explorer._candidates_table.item(2, 3).text(),
+    )
+    assert restored_row2 == initial_row2
+
+    # Saved-row tooltips clear when cells are reused by a row without a tooltip.
+    explorer.set_saved_transition_states(
+        [
+            SavedTransitionStateRow(
+                site_id="ts-a",
+                label="8j · TS 1",
+                locus="2D plane (m)",
+                tooltip="Stale provenance tooltip",
+            )
+        ]
+    )
+    assert explorer._saved_table.item(0, 0).toolTip() == "Stale provenance tooltip"
+
+    explorer.set_saved_transition_states(
+        [
+            SavedTransitionStateRow(
+                site_id="ts-b",
+                label="4c · TS 2",
+                locus="0D point (2/m)",
+                tooltip="",
+            )
+        ]
+    )
+    for col in range(explorer._saved_table.columnCount()):
+        assert explorer._saved_table.item(0, col).toolTip() == ""
+
+
+def test_unwrapped_hop_endpoints_shared_helper_handles_face_roundoff_and_pbc() -> None:
+    lattice = np.diag([5.0, 5.0, 5.0])
+    f_start, f_end = unwrapped_hop_endpoints(
+        (-1e-16, 0.5, 0.5),
+        (1.0 + 1e-16, 0.5, 0.5),
+        lattice,
+    )
+    assert np.allclose(f_start, (0.0, 0.5, 0.5))
+    assert np.allclose(f_end, (0.0, 0.5, 0.5))
+
+    s_pbc, e_pbc = unwrapped_hop_endpoints((0.9, 0.5, 0.5), (0.1, 0.5, 0.5), lattice)
+    assert np.allclose(s_pbc, (0.9, 0.5, 0.5))
+    assert np.allclose(e_pbc, (1.1, 0.5, 0.5))
 
 
 @pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
