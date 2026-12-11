@@ -244,7 +244,9 @@ instead, and template text that cannot be used counts as no template.
 - The *run line* is the last command in the template that mentions
   ``$castep_command`` or ``$seed_name``. In template text it is the last
   command using ``{{castep_command}}``; failing that, the last command using
-  ``{{seed_name}}`` that names CASTEP; failing that, the last one using
+  ``{{seed_name}}`` together with ``{{castep_executable}}`` or a word whose
+  base name is ``castep`` or ``castep.<suffix>`` (so ``{{seed_name}}.castep``
+  in a copy does not count); failing that, the last one using
   ``{{seed_name}}``.
   Template text is read on SLURM profiles only. Everything above it (scheduler
   directives such as partition and account, ``module load`` lines, other

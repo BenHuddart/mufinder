@@ -2124,6 +2124,52 @@ def test_keyword_job_finds_a_castep_launch_before_a_later_seed_name_message() ->
     assert (plan.launcher, plan.executable) == (("srun",), "castep.mpi")
 
 
+@pytest.mark.parametrize(
+    ("launch", "executable"),
+    [
+        ("{{castep_executable}} {{seed_name}}", "castep.mpi"),
+        (
+            "mpirun -np 4 /opt/castep/bin/castep.serial {{seed_name}}",
+            "/opt/castep/bin/castep.serial",
+        ),
+        ("srun castep {{seed_name}}", "castep"),
+    ],
+)
+def test_keyword_job_does_not_take_a_results_copy_for_the_castep_launch(
+    launch: str, executable: str
+) -> None:
+    config = _scheduler_config(
+        template_script_text=(
+            f"#!/bin/bash\nmodule load X\n{launch}\n"
+            "cp {{seed_name}}.castep /results/\n"
+            "mv {{seed_name}}.cell relax.castep /work/castep_runs/\n"
+        ),
+        keyword_shell_init="",
+        keyword_execution_mode="direct",
+    )
+
+    plan = scripts_module.job_template_plan(config)
+
+    assert plan is not None
+    assert plan.preamble == ("#!/bin/bash", "module load X")
+    assert plan.executable == executable
+    assert scripts_module.login_shell_init(config) == "module load X"
+
+
+def test_keyword_job_falls_back_to_the_last_seed_name_line() -> None:
+    config = _scheduler_config(
+        template_script_text=(
+            "#!/bin/bash\nmodule load X\nrun_it {{seed_name}}\ncp {{seed_name}}.castep /r/\n"
+        ),
+        keyword_shell_init="",
+    )
+
+    plan = scripts_module.job_template_plan(config)
+
+    assert plan is not None
+    assert plan.preamble == ("#!/bin/bash", "module load X", "run_it keywords")
+
+
 def test_keyword_generation_ignores_template_text_off_slurm() -> None:
     config = _direct_config(
         queue_system="addqueue",
