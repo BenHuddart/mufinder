@@ -4179,3 +4179,377 @@ def test_find_phonon_job_for_source_key_searches_active_and_historical_definitio
     assert a_def is active_def
     assert a_job is active_job
     assert a_res is active_res
+
+    # Active/running or failed re-run in the active definition is authoritative and must NOT
+    # fall through to the superseded historical completed result.
+    for status in (JobStatus.ACTIVE, JobStatus.ENDED):
+        active_job.status = status
+        r_def, r_job, r_res = find_phonon_job_for_source_key(
+            document, source_key, completed_results=newest_phonon_results(document)
+        )
+        assert r_def is active_def
+        assert r_job is active_job
+        assert r_res is None
+
+
+def test_evaluate_transition_state_hessian_rejects_nan_and_negative_force_tolerance() -> None:
+    """NaN or non-positive relaxation_force_tol_eV_per_A falls back to the positive default."""
+
+    from mufinder.services.quantum_results import HessianVerdictKind
+    from mufinder.services.source_candidates import (
+        PhononZpeSource,
+        QuantumSourceCandidate,
+        UnrelaxedTransitionStateSource,
+        evaluate_transition_state_hessian,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+
+    struct = Structure(
+        label="ts",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.25, 0.25]],
+    )
+    site = MuonSite(label="ts", initial_fractional_position=[0.5, 0.25, 0.25])
+    fp = structure_geometry_fingerprint(struct)
+    cand = UnrelaxedTransitionStateSource(
+        key=str(site.id),
+        site=site,
+        structure=struct,
+        charge_state="positive_muon",
+        geometry_fingerprint=fp,
+    )
+    job = Job(
+        label="hess",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+    )
+    result = Result(
+        calculation_run_id=uuid4(),
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={
+            "phonon_scope": "muon_only",
+            "source_geometry_fingerprint": fp,
+            "muon_zpe_total_eV": 0.40,
+            "muon_zpe_modes": [
+                {"frequency_cm": -380.0, "muon_weight": 0.99},
+                {"frequency_cm": 900.0, "muon_weight": 0.99},
+                {"frequency_cm": 1100.0, "muon_weight": 0.99},
+            ],
+        },
+    )
+
+    for bad_tol in (float("nan"), -0.1, 0.0):
+        # Relaxed-style check via QuantumSourceCandidate so force threshold applies.
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+        q_cand = QuantumSourceCandidate(
+            key=str(site.id),
+            site=site,
+            run=run,
+            job=job,
+            structure=struct,
+            total_energy_eV=-100.0,
+        )
+        res = Result(
+            calculation_run_id=uuid4(),
+            result_type=QUANTUM_PHONON_CALC_TYPE,
+            data={**result.data, "source_relaxation_run_id": str(run.id)},
+        )
+        assessment = evaluate_transition_state_hessian(
+            q_cand,
+            None,
+            job,
+            res,
+            relaxation_force_eV_per_A=0.20,
+            relaxation_force_tol_eV_per_A=bad_tol,
+        )
+        assert assessment.source_state is PhononZpeSource.CURRENT
+        assert assessment.verdict.kind is HessianVerdictKind.NON_STATIONARY_FORCE
+        assert cand.geometry_fingerprint == fp
+
+
+def test_evaluate_path_barriers_matches_symmetry_equivalent_neb_peak_and_respects_spin_and_history(
+    document: ProjectDocument,
+) -> None:
+    """Symmetry-equivalent NEB peaks reuse shared saddle ZPE, honour spin symmetry, and read historical quantum defs."""
+
+    from datetime import datetime, timedelta, timezone
+
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.services.source_candidates import (
+        PHONON_JOB_MAPPING,
+        QuantumSourceCandidate,
+        evaluate_path_barriers,
+        phonon_source_candidate_by_key,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    # 1. Collinear AFM host (k=(1/2, 0, 0)) expanded to 2x1x1 supercell (+3 on cell 0, -3 on cell 1).
+    host = Structure(
+        label="AFMFe",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        properties={"atomic_spins": [3.0], "propagation_vector": [0.5, 0.0, 0.0]},
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    super_lat = [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+
+    def _make_relaxed(
+        label: str, muon_frac: list[float], energy_ev: float, charge_state: str
+    ) -> tuple[MuonSite, Job, CalculationRun, Structure]:
+        struct = Structure(
+            label=label,
+            origin="muon_relaxation",
+            lattice_vectors=super_lat,
+            species=["Fe", "Fe", "H:mu"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], muon_frac],
+            parent_structure_id=host.id,
+            properties={
+                "atomic_spins": [3.0, -3.0, 1.0 if charge_state == "muonium" else 0.0],
+                "source_workflow_stage": "muon_relaxation",
+            },
+        )
+        document.structures[struct.id] = struct
+        job = Job(
+            label=f"rel-{label}",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type(charge_state),
+            status=JobStatus.COMPLETED,
+        )
+        document.jobs[job.id] = job
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+        res = Result(
+            calculation_run_id=run.id,
+            data={"final_energy_eV": energy_ev},
+            derived_structure_ids=[struct.id],
+        )
+        run.result_id = res.id
+        document.runs[run.id] = run
+        document.results[res.id] = res
+        site = MuonSite(
+            label=label,
+            status="relaxed",
+            relaxation_run_id=run.id,
+            source_structure_id=host.id,
+            total_energy_eV=energy_ev,
+        )
+        document.sites[site.id] = site
+        return site, job, run, struct
+
+    def _add_comparable_relax_def(jobs: list[Job], charge_state: str) -> None:
+        from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+        defn = CalculationDefinition(
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+            parameters={
+                "configuration": {
+                    "rows": [
+                        {
+                            "label": job.label,
+                            "charge_state": charge_state,
+                            "parameter_values": {"cut_off_energy": 500.0},
+                        }
+                        for job in jobs
+                    ]
+                },
+                "job_ids_by_label": {job.label: str(job.id) for job in jobs},
+            },
+        )
+        document.calculations[defn.id] = defn
+
+    def _make_ts_image(label: str, rxn: float, muon_frac: list[float], energy: float):
+        lat = np.asarray(super_lat, dtype=float)
+        coords = np.asarray([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], muon_frac], dtype=float) @ lat
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rxn,
+            energy=energy,
+            lattice_vectors=tuple(tuple(float(v) for v in row) for row in super_lat),
+            species=("Fe", "Fe", "H:mu"),
+            cartesian_positions=tuple(tuple(float(v) for v in row) for row in coords),
+            forces=((0.0, 0.0, 0.0),) * 3,
+        )
+
+    # Set up muonium endpoints & relaxed TS on the +S subcell (x=0.15), with phonon jobs in a
+    # HISTORICAL Quantum Corrections definition while a newer active definition is empty!
+    r_site, r_job, r_run, r_struct = _make_relaxed("IS", [0.15, 0.25, 0.5], -100.0, "muonium")
+    p_site, p_job, p_run, p_struct = _make_relaxed("FS", [0.15, 0.75, 0.5], -100.0, "muonium")
+    ts_rec = create_transition_state_site(
+        document,
+        (0.30, 0.50, 0.50),
+        charge_state="muonium",
+        name="Shared Mu TS",
+        supercell_matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        metadata={"supercell_fractional_position": [0.15, 0.50, 0.50]},
+    )
+    assert ts_rec.representative_site_id is not None
+    ts_site = document.sites[ts_rec.representative_site_id]
+    ts_struct = Structure(
+        label="TS relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=super_lat,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.15, 0.50, 0.50]],
+        parent_structure_id=host.id,
+        properties={"atomic_spins": [3.0, -3.0, 1.0], "source_workflow_stage": "muon_relaxation"},
+    )
+    document.structures[ts_struct.id] = ts_struct
+    ts_job = Job(
+        label="rel-ts",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("muonium"),
+        status=JobStatus.COMPLETED,
+    )
+    document.jobs[ts_job.id] = ts_job
+    ts_run = CalculationRun(job_id=ts_job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    ts_res = Result(
+        calculation_run_id=ts_run.id,
+        data={"final_energy_eV": -99.7},
+        derived_structure_ids=[ts_struct.id],
+    )
+    ts_run.result_id = ts_res.id
+    document.runs[ts_run.id] = ts_run
+    document.results[ts_res.id] = ts_res
+    ts_site.status = "relaxed"
+    ts_site.relaxation_run_id = ts_run.id
+    ts_site.total_energy_eV = -99.7
+    _add_comparable_relax_def([r_job, p_job, ts_job], "muonium")
+    reconcile_stopping_sites(document)
+
+    r_cand = phonon_source_candidate_by_key(document, str(r_site.id))
+    p_cand = phonon_source_candidate_by_key(document, str(p_site.id))
+    s_cand = phonon_source_candidate_by_key(document, ts_rec.source_key)
+    assert isinstance(r_cand, QuantumSourceCandidate)
+    assert isinstance(p_cand, QuantumSourceCandidate)
+    assert isinstance(s_cand, QuantumSourceCandidate)
+
+    base_time = datetime(2026, 2, 1, tzinfo=timezone.utc)
+    hist_map: dict[str, str] = {}
+    for cand, zpe, modes in (
+        (
+            r_cand,
+            0.50,
+            [
+                {"frequency_cm": 1000.0, "muon_weight": 0.99},
+                {"frequency_cm": 1100.0, "muon_weight": 0.99},
+                {"frequency_cm": 1200.0, "muon_weight": 0.99},
+            ],
+        ),
+        (
+            p_cand,
+            0.50,
+            [
+                {"frequency_cm": 1000.0, "muon_weight": 0.99},
+                {"frequency_cm": 1100.0, "muon_weight": 0.99},
+                {"frequency_cm": 1200.0, "muon_weight": 0.99},
+            ],
+        ),
+        (
+            s_cand,
+            0.40,
+            [
+                {"frequency_cm": -350.0, "muon_weight": 0.99},
+                {"frequency_cm": 1000.0, "muon_weight": 0.99},
+                {"frequency_cm": 1100.0, "muon_weight": 0.99},
+            ],
+        ),
+    ):
+        pj = Job(
+            label=f"ph-{cand.site.label}",
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_PHONON_CALC_TYPE,
+            status=JobStatus.COMPLETED,
+            created_at=base_time,
+        )
+        prun = CalculationRun(job_id=pj.id, status=JobStatus.COMPLETED)
+        pres = Result(
+            calculation_run_id=prun.id,
+            result_type=QUANTUM_PHONON_CALC_TYPE,
+            created_at=base_time,
+            data={
+                "phonon_scope": "muon_only",
+                "muon_zpe_total_eV": zpe,
+                "muon_zpe_modes": modes,
+                "source_relaxation_run_id": str(cand.run.id),
+                "source_geometry_fingerprint": structure_geometry_fingerprint(cand.structure),
+            },
+        )
+        prun.result_id = pres.id
+        document.jobs[pj.id] = pj
+        document.runs[prun.id] = prun
+        document.results[pres.id] = pres
+        hist_map[cand.key] = str(pj.id)
+
+    hist_qdef = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=base_time,
+        parameters={PHONON_JOB_MAPPING: hist_map},
+    )
+    empty_active_qdef = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=base_time + timedelta(hours=1),
+        parameters={PHONON_JOB_MAPPING: {}},
+    )
+    document.calculations[hist_qdef.id] = hist_qdef
+    document.calculations[empty_active_qdef.id] = empty_active_qdef
+
+    # Case A: NEB peak sits at symmetry-equivalent SAME-SPIN image [0.85, 0.50, 0.50] (-x maps +S to +S).
+    # Wait: under (-x, y, z) on Fe at (0, 0, 0) (+3) and (0.5, 0, 0) (-3), (0.15, 0.5, 0.5) -> (0.85, 0.5, 0.5)
+    # preserves EVERY Fe spin! So even for muonium (preserve_muon_spin=True), it MUST match!
+    same_spin_images = [
+        _make_ts_image("REA", 0.0, [0.85, 0.25, 0.50], -100.0),
+        _make_ts_image("TST", 0.5, [0.85, 0.50, 0.50], -99.70),
+        _make_ts_image("PRO", 1.0, [0.85, 0.75, 0.50], -100.0),
+    ]
+    summary_same_spin = evaluate_path_barriers(
+        document, reactant=r_cand, product=p_cand, saddle=s_cand, neb_images=same_spin_images
+    )
+    assert summary_same_spin.geometries_differ is False
+    assert summary_same_spin.direct_saddle is not None
+    # Direct saddle reads historical quantum def: ΔE_eff = 0.30 + 0.40 - 0.50 = 0.20 eV.
+    assert summary_same_spin.direct_saddle.quantum_forward_eV == pytest.approx(0.20)
+    assert summary_same_spin.direct_saddle.saddle_verdict is not None
+    assert summary_same_spin.neb_peak is not None
+    assert summary_same_spin.neb_peak.quantum_forward_eV == pytest.approx(0.20)
+    assert summary_same_spin.neb_peak.saddle_verdict is not None
+
+    # Case B: NEB peak sits on OPPOSITE-SPIN subcell [0.65, 0.50, 0.50] (only related by spin-flipping
+    # +0.5 subcell translation). For muonium (preserve_muon_spin=True), this MUST NOT match!
+    opp_spin_images = [
+        _make_ts_image("REA", 0.0, [0.65, 0.25, 0.50], -100.0),
+        _make_ts_image("TST", 0.5, [0.65, 0.50, 0.50], -99.70),
+        _make_ts_image("PRO", 1.0, [0.65, 0.75, 0.50], -100.0),
+    ]
+    summary_opp_spin_mu = evaluate_path_barriers(
+        document, reactant=r_cand, product=p_cand, saddle=s_cand, neb_images=opp_spin_images
+    )
+    assert summary_opp_spin_mu.geometries_differ is True
+    assert summary_opp_spin_mu.neb_peak is not None
+    assert summary_opp_spin_mu.neb_peak.quantum_forward_eV is None
+
+    # Case C: Same opposite-spin peak for positive_muon (preserve_muon_spin=False): global spin flip
+    # IS symmetry-equivalent, so geometries_differ must be False!
+    for j in (r_job, p_job, ts_job):
+        j.calc_type = muon_relaxation_calc_type("positive_muon")
+    summary_opp_spin_pos = evaluate_path_barriers(
+        document, reactant=r_cand, product=p_cand, saddle=s_cand, neb_images=opp_spin_images
+    )
+    assert summary_opp_spin_pos.geometries_differ is False
+    assert summary_opp_spin_pos.neb_peak is not None
+    assert summary_opp_spin_pos.neb_peak.quantum_forward_eV == pytest.approx(0.20)

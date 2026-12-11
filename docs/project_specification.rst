@@ -609,7 +609,7 @@ Energy barriers
   as an equilibrium stopping site, and the Site catalogue.
 - On ``Paths & barriers``, each path row shows ``Hop``, ``Length``,
   ``Saddle / seed``, ``Farms``, ``Status``, ``Forward``, ``Fwd + ΔZPE``,
-  ``Reverse``, per-row ``Configure…`` and per-row ``✕`` removal (plus
+  ``Reverse``, per-row ``Configure…`` and per-row ``x`` removal (plus
   ``Remove selected``, row menu, and Delete/Backspace). Users can link a shared
   transition state across hops (or keep ``Auto (IDPP)``), view classical and
   Ito *et al.* ZPE-corrected barriers (including signed negative ``Fwd + ΔZPE``

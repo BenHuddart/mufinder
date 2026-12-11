@@ -2555,3 +2555,33 @@ def test_nearest_symmetry_image_respects_pristine_cell_and_collinear_spins() -> 
         preserve_muon_spin=False,
     )
     assert not np.allclose(pos_ferri, flipped_target, atol=1e-3)
+
+
+def test_nearest_symmetry_image_prefers_pure_translation_on_distance_tie() -> None:
+    """When a pure subcell translation ties a rotation/reflection at dist == 0, keep R == I."""
+
+    from mufinder.science.energy_barriers import nearest_symmetry_image
+
+    host = Structure(
+        label="cubic-host",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Cu"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    supercell = Structure(
+        label="cubic-2x1x1",
+        lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Cu", "Cu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+    )
+    # Seed at (0.25, 0.5, 0.5) and target at (0.75, 0.5, 0.5) are related by BOTH
+    # pure subcell translation (+0.5, 0, 0) AND inversion (-x, -y, -z) + (1, 1, 1),
+    # reflections, 180° rotations, etc. Tie-breaking must return R == I!
+    pos, rot = nearest_symmetry_image(
+        host,
+        supercell,
+        (0.25, 0.5, 0.5),
+        (0.75, 0.5, 0.5),
+    )
+    np.testing.assert_allclose(pos, (0.75, 0.5, 0.5), atol=1e-6)
+    np.testing.assert_allclose(rot, np.eye(3), atol=1e-6)

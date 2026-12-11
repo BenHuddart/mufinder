@@ -3708,3 +3708,316 @@ def test_reference_endpoint_picks_comparable_same_charge_fallback_when_reactant_
     )
     assert ref_for_staging is not None
     assert ref_for_staging.site.id == mu_super_lo.id
+
+
+def test_afm_supercell_muonium_ts_preserves_subcell_across_save_preview_and_neb_seeding(
+    tmp_path: Path,
+) -> None:
+    """AFM k=(1/2,0,0) 2x1x1 supercell with muonium keeps -S subcell TS across save, preview, and NEB."""
+
+    from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.domain.models import MuonSite
+    from mufinder.services.source_candidates import (
+        UnrelaxedTransitionStateSource,
+        phonon_source_candidate_by_key,
+    )
+    from mufinder.services.stopping_sites import reconcile_stopping_sites
+
+    service = ProjectService()
+    document = service.create_project(tmp_path / "afm_mu.mufinder", "AFMMu")
+    host = _Structure(
+        label="AFMFe",
+        origin="imported",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+        properties={"atomic_spins": [3.0], "propagation_vector": [0.5, 0.0, 0.0]},
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    super_lat = [[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]]
+
+    ids: dict[str, dict[str, str]] = {}
+    for side, label, muon in (
+        ("reactant", "muA", [0.65, 0.25, 0.50]),
+        ("product", "muB", [0.65, 0.75, 0.50]),
+    ):
+        relaxed = _Structure(
+            label=f"{label} relaxed",
+            origin="muon_relaxation",
+            lattice_vectors=super_lat,
+            species=["Fe", "Fe", "H:mu"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], muon],
+            parent_structure_id=host.id,
+            properties={
+                "atomic_spins": [3.0, -3.0, 1.0],
+                "source_workflow_stage": "muon_relaxation",
+            },
+        )
+        document.structures[relaxed.id] = relaxed
+        job = service.add_job(
+            document,
+            label=f"mu-{label}",
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=muon_relaxation_calc_type("muonium"),
+        )
+        job.status = JobStatus.COMPLETED
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+        res = _Result(calculation_run_id=run.id, derived_structure_ids=[relaxed.id])
+        run.result_id = res.id
+        document.runs[run.id] = run
+        document.results[res.id] = res
+        site = MuonSite(
+            label=label, status="relaxed", relaxation_run_id=run.id, source_structure_id=host.id
+        )
+        document.sites[site.id] = site
+        ids[side] = {
+            "site": str(site.id),
+            "run": str(run.id),
+            "job": str(job.id),
+            "structure": str(relaxed.id),
+        }
+
+    source = {
+        "key": "afm-hop",
+        "label": "muA_to_muB_path1",
+        "path_index": 1,
+        **{
+            f"{side}_{field}_id": val
+            for side, fields in ids.items()
+            for field, val in fields.items()
+        },
+        "path_start_fractional": [0.65, 0.25, 0.50],
+        "path_end_fractional": [0.65, 0.75, 0.50],
+        "path_length_ang": 2.0,
+        "charge_state": "muonium",
+    }
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {"generated_sources": [source]}
+    output_root = document.project_root / "files" / "energy_barriers_neb"
+    reconcile_stopping_sites(document)
+
+    view = _FakeEnergyBarriersView(active_tab=1)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    # 1. Save TS on the -S subcell at supercell frac [0.65, 0.50, 0.50] (cart [5.2, 2.0, 2.0]).
+    payload = TransitionStateSavePayload(
+        hop_key="afm-hop",
+        fractional_position=(0.65, 0.50, 0.50),
+        unwrapped_fractional_position=(0.65, 0.50, 0.50),
+        cartesian_position_ang=(5.2, 2.0, 2.0),
+        locus_dimension=2,
+        symmetry_constraint_count=1,
+        constraint_normals_cartesian=((0.0, 1.0, 0.0),),
+        wyckoff_label="2e",
+        site_symmetry_symbol="m",
+        clearance_ang=1.8,
+        uep_potential_ev=None,
+        hop_angle_deg=180.0,
+        locus_coordinates_ang=(0.0, 0.0),
+        source="symmetry_locus",
+        start_fractional=(0.65, 0.25, 0.50),
+        end_fractional=(0.65, 0.75, 0.50),
+        exchanges_endpoints=True,
+        stabilizer_order=2,
+    )
+    ts_rec = controller.save_transition_state(payload)
+    assert ts_rec is not None
+
+    # Unrelaxed TS structure must preserve [0.65, 0.50, 0.50] on the -S subcell (not [0.15, 0.5, 0.5]).
+    unrelaxed_cand = phonon_source_candidate_by_key(
+        document, ts_rec.source_key, include_unrelaxed_transition_states=True
+    )
+    assert isinstance(unrelaxed_cand, UnrelaxedTransitionStateSource)
+    np.testing.assert_allclose(
+        unrelaxed_cand.structure.fractional_positions[-1], (0.65, 0.50, 0.50), atol=1e-6
+    )
+
+    # Preview and describe_rows for unrelaxed TS both stay on the -S subcell [0.65, 0.50, 0.50].
+    assert controller.set_path_saddle(["afm-hop"], ts_rec.id) is True
+    preview_unrelaxed = controller.path_preview("afm-hop")
+    assert preview_unrelaxed is not None and preview_unrelaxed.saddle_cartesian is not None
+    np.testing.assert_allclose(preview_unrelaxed.saddle_cartesian, (5.2, 2.0, 2.0), atol=1e-5)
+
+    described_unrelaxed = controller.describe_rows(["afm-hop"])
+    assert described_unrelaxed is not None and described_unrelaxed[2]
+    _key, spec_unrelaxed, _existing = described_unrelaxed[2][0]
+    assert spec_unrelaxed is not None
+    assert spec_unrelaxed.provenance["seeding_mode"] == "unrelaxed_ts"
+
+    # 2. Relax the TS on the -S subcell: describe_rows MUST succeed (not silently drop via EnergyBarrierError).
+    assert ts_rec.representative_site_id is not None
+    ts_struct = _Structure(
+        label="TS relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=super_lat,
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0], [0.65, 0.50, 0.50]],
+        parent_structure_id=host.id,
+        properties={"atomic_spins": [3.0, -3.0, 1.0], "source_workflow_stage": "muon_relaxation"},
+    )
+    document.structures[ts_struct.id] = ts_struct
+    ts_job = service.add_job(
+        document,
+        label="mu-ts-relaxed",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("muonium"),
+    )
+    ts_job.status = JobStatus.COMPLETED
+    ts_run = CalculationRun(job_id=ts_job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    ts_res = _Result(calculation_run_id=ts_run.id, derived_structure_ids=[ts_struct.id])
+    ts_run.result_id = ts_res.id
+    document.runs[ts_run.id] = ts_run
+    document.results[ts_res.id] = ts_res
+    ts_site = document.sites[ts_rec.representative_site_id]
+    ts_site.status = "relaxed"
+    ts_site.relaxation_run_id = ts_run.id
+    reconcile_stopping_sites(document)
+
+    preview_relaxed = controller.path_preview("afm-hop")
+    assert preview_relaxed is not None and preview_relaxed.saddle_cartesian is not None
+    np.testing.assert_allclose(preview_relaxed.saddle_cartesian, (5.2, 2.0, 2.0), atol=1e-5)
+
+    described_relaxed = controller.describe_rows(["afm-hop"])
+    assert described_relaxed is not None and described_relaxed[2]
+    _key, spec_relaxed, _existing = described_relaxed[2][0]
+    assert spec_relaxed is not None
+    assert spec_relaxed.provenance["seeding_mode"] == "relaxed_ts"
+    from mufinder.castep_io.cell_writer import write_cell
+
+    unrelaxed_cell_text = write_cell(spec_unrelaxed.cell_file)
+    assert "POSITIONS_FRAC_INTERMEDIATE" in unrelaxed_cell_text
+    assert "H:mu 0.65 0.5 0.5 SPIN=1" in unrelaxed_cell_text
+
+    cell_text = write_cell(spec_relaxed.cell_file)
+    assert "POSITIONS_FRAC_INTERMEDIATE" in cell_text
+    assert "H:mu 0.65 0.5 0.5 SPIN=1" in cell_text
+
+
+def test_phonon_on_different_symmetry_image_rotates_mode_angles_and_ridge_nudge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mode angles and off-ridge nudges rotate eigenvectors from the .phonon file's own muon image."""
+
+    from mufinder.app import workflow_table_utils
+    from mufinder.services.quantum_results import DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    # Hop along x: (0.00, 0.50, 0.25) -> (0.50, 0.50, 0.25), midpoint (0.25, 0.50, 0.25).
+    source["path_start_fractional"] = [0.00, 0.50, 0.25]
+    source["path_end_fractional"] = [0.50, 0.50, 0.25]
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [source]
+    definition.parameters["configuration"]["sources"] = [source]
+
+    # .phonon has the muon at symmetry-equivalent image (0.50, 0.25, 0.25) (x <-> y swapped
+    # relative to the TS site at (0.25, 0.50, 0.25)!).
+    # In the .phonon frame:
+    # - Mode 1 (-450 cm^-1) is along y -> rotates to x (0° from the x-hop!).
+    # - Mode 2 (-250 cm^-1) is along x -> rotates to y (90° transverse to the x-hop!).
+    phonon_file = tmp_path / "other_image.phonon"
+    phonon_file.write_text(
+        "\n".join(
+            [
+                " BEGIN header",
+                " Number of ions 3",
+                " Number of branches 2",
+                " Number of wavevectors 1",
+                " Frequencies in cm-1",
+                " Unit cell vectors (A)",
+                "   5.000000 0.000000 0.000000",
+                "   0.000000 5.000000 0.000000",
+                "   0.000000 0.000000 5.000000",
+                " Fractional Co-ordinates",
+                "      1   0.000000 0.000000 0.000000   Si  28.0855",
+                "      2   0.500000 0.500000 0.500000   Si  28.0855",
+                "      3   0.500000 0.250000 0.250000   H:mu   0.113429",
+                " END header",
+                " q-pt=    1  0.000000  0.000000  0.000000   1.000000",
+                "      1   -450.000000",
+                "      2   -250.000000",
+                " Phonon Eigenvectors",
+                " Mode Ion   X                          Y                          Z",
+                "    1   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   3   0.000000 0.000000  1.000000 0.000000  0.000000 0.000000",
+                "    2   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    2   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    2   3   1.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    ts_record, ts_job, ts_struct, _ts_phonon = _seed_relaxed_transition_state(
+        service,
+        document,
+        name="Image-swapped TS",
+        host_fractional=(0.25, 0.50, 0.25),
+        phonon_zpe_eV=0.40,
+        phonon_file=phonon_file,
+    )
+    controller = _neb_controller(service, document, output_root)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    # 1. Hop mode angle reads 0.0° (rotated from .phonon's (0.50, 0.25, 0.25) to hop midpoint (0.25, 0.50, 0.25)).
+    preview = controller.path_preview("source-key")
+    assert preview is not None
+    assert "imag mode 0.0° from hop" in preview.title
+
+    # 1b. Band mode angle with rigid host drift (+0.08 in x) on peak image also reads 0.0°.
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+
+    lat_5 = ((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0))
+    drift_x = 0.08
+    drifted_images = [
+        TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rxn,
+            energy=energy,
+            lattice_vectors=lat_5,
+            species=("Si", "Si", "H:mu"),
+            cartesian_positions=(
+                (5.0 * drift_x, 0.0, 0.0),
+                (5.0 * (0.5 + drift_x), 2.5, 2.5),
+                (5.0 * (mu_x + drift_x), 2.5, 1.25),
+            ),
+            forces=((0.0, 0.0, 0.0),) * 3,
+        )
+        for label, rxn, mu_x, energy in (
+            ("REA", 0.0, 0.00, -100.0),
+            ("TST", 0.5, 0.25, -99.7),
+            ("PRO", 1.0, 0.50, -100.0),
+        )
+    ]
+    band_angle = controller._imaginary_mode_angle_for_band(
+        document, drifted_images, ts_record, None
+    )
+    assert band_angle == pytest.approx(0.0, abs=1e-4)
+
+    # 2. Nudge off ridge rotates .phonon modes into ts_struct's frame (0.25, 0.50, 0.25),
+    # so the transverse mode shifts the muon purely along y on the seed structure (NOT along the x-hop)!
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "plus")
+    child = controller.nudge_transition_state_off_ridge_action(str(ts_record.id))
+    assert child is not None
+    seed_struct_id = UUID(str(child.grouping["seed_structure_id"]))
+    nudged_struct = document.structures[seed_struct_id]
+    delta_frac = np.asarray(nudged_struct.fractional_positions[-1]) - np.asarray(
+        ts_struct.fractional_positions[-1]
+    )
+    delta_frac = delta_frac - np.round(delta_frac)
+    assert abs(float(delta_frac[0])) < 1e-6
+    assert abs(float(delta_frac[1])) == pytest.approx(0.02, abs=1e-6)
+    assert abs(float(delta_frac[2])) < 1e-6
+
+    # 3. Also confirm _saved_ts_force_readout rejects NaN / negative geom_force_tol_eV_per_A.
+    ts_run = next(run for run in document.runs.values() if run.job_id == ts_job.id)
+    assert ts_run.result_id is not None
+    for bad_tol in (float("nan"), -0.05, 0.0):
+        document.results[ts_run.result_id].data["geom_force_tol_eV_per_A"] = bad_tol
+        from mufinder.services.source_candidates import phonon_source_candidate_by_key
+
+        cand = phonon_source_candidate_by_key(document, ts_record.source_key)
+        _text, _force, resolved_tol = controller._saved_ts_force_readout(document, cand, {})
+        assert resolved_tol == pytest.approx(DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A)
+    assert ts_struct.id in document.structures

@@ -3362,7 +3362,7 @@ deletes a definition whose ``rows`` list is empty and clears the workflow's
 definitions' ids.
 
 Energy Barriers supplies the hooks for its paths on ``Paths & barriers``:
-each row's ``✕`` control, ``Remove selected``, the row menu's ``Remove`` and the
+each row's ``x`` control, ``Remove selected``, the row menu's ``Remove`` and the
 ``Delete`` / ``Backspace`` shortcuts confirm through ``confirm_removal_with_jobs``
 (``EnergyBarriersWidget._confirm_path_removal``) and pass the target keys, in
 table order, to the controller (``EnergyBarriersWidget.set_row_remover``). A path's items are

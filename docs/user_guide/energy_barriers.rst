@@ -88,7 +88,7 @@ Running the workflow
    Select a generated hop, inspect its 0D/1D/2D symmetry loci and geometric
    corridor candidates in 3D alongside live host-clearance and optional UEP
    profiles, slide free coordinates or snap to maximum clearance / UEP saddle,
-   and click ``Save as transition state``. In ``Saved transition states`` below,
+   and click ``Save transition state``. In ``Saved transition states`` below,
    hand a saved transition state directly to ``Stage relaxation…``
    (``Muon Sites > Relaxations``), ``Run muon Hessian…``
    (``Quantum Corrections`` in Muon-only mode), ``Open modes`` (for a completed
@@ -107,7 +107,7 @@ Running the workflow
    ``Selected path`` below the table shows the hop in the pristine supercell
    (with a diamond marker for any linked saddle and the acute angle between a
    completed Hessian's imaginary mode and the hop tangent).
-7. **Remove paths you do not need.** Use a row's ``✕`` button,
+7. **Remove paths you do not need.** Use a row's ``x`` button,
    ``Remove selected``, the row menu's ``Remove`` entry, or the ``Delete`` /
    ``Backspace`` shortcuts on ``Paths & barriers``. Removing a path removes its
    NEB job from the project, and the confirmation says when a job is still
@@ -175,8 +175,8 @@ Shared header
   Hosts ``Symmetry and saddle explorer`` (hop selector, ranked candidate loci,
   3D corridor viewer with symmetry planes/axes/points and optional UEP
   isosurface, live clearance and UEP profile plot, dimension-adaptive locus
-  sliders and fractional edits, ``Snap to max clearance``, ``Snap to UEP saddle``
-  and ``Save as transition state``) above ``Saved transition states`` (showing
+  sliders and fractional edits, ``Snap to max clearance``, ``Snap to UEP``
+  and ``Save transition state``) above ``Saved transition states`` (showing
   locus, relaxation status, comparable ``ΔE``, pre-constraint ``|F_μ|``,
   Hessian verdict, ``ZPE``, and the hand-off actions).
 
@@ -273,7 +273,7 @@ The ``Paths`` table has these columns:
   ``Full cell`` and ``Muon only`` phonon scopes or harmonic ZPE exceeding the
   classical barrier), explained in the row tooltip and ``Selected path``;
 - ``Parameters``, per-row ``Configure…`` (or ``Configured…`` / inspect);
-- ``✕``, per-row path removal.
+- ``x``, per-row path removal.
 
 Right-clicking selected rows offers the shared row actions (``Run local``,
 ``Run on cluster``, ``Cancel``, ``Inspect failure``, ``Configure…``,

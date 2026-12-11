@@ -44,7 +44,6 @@ from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
-    STRUCTURE_OVERLAY_COLOURS,
     arrow_icon,
     card_margins,
     controls_scroll_area,
@@ -1415,7 +1414,7 @@ class EnergyBarriersWidget(SourceTableWidget):
                 {
                     "start": start,
                     "end": end,
-                    "color": STRUCTURE_OVERLAY_COLOURS.path_arrow,
+                    "color": overlays.path_arrow,
                     "width": 7.0,
                     "alpha": 0.92,
                     "arrow": True,

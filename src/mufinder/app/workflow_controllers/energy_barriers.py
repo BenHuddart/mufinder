@@ -82,6 +82,7 @@ from mufinder.domain.workflows import (
     UEP_SOURCE_CALC_TYPE,
 )
 from mufinder.persistence.codec import uuid_or_none
+from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     TransitionStateCandidate,
@@ -95,12 +96,17 @@ from mufinder.science.energy_barriers import (
     unwrapped_hop_endpoints,
 )
 from mufinder.science.lattice import lattice_matrix, nearest_image_delta, wrap_fractional
-from mufinder.science.muon_distortion import MuonDistortionError, host_frame_muon_fractional
+from mufinder.science.muon_distortion import (
+    MuonDistortionError,
+    host_frame_muon_fractional,
+    rigid_host_drift_supercell_fractional,
+)
 from mufinder.science.quantum_phonons import (
     PhononCalculation,
     PhononParseError,
     parse_phonon_path,
     select_muon_modes,
+    structure_from_phonon_calculation,
 )
 from mufinder.science.site_generation import lattice_cart_to_frac, lattice_frac_to_cart
 from mufinder.science.uep import UepError, UepField, load_uep_source
@@ -894,7 +900,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                 host.lattice_vectors, hop_candidate.reactant.structure.lattice_vectors
             )
 
-        # Convert the explorer's Cartesian position to host-cell fractional coordinates.
+        # Convert the explorer's Cartesian position to host-cell fractional coordinates,
+        # and also keep the exact supercell fractional coordinate so AFM supercells
+        # with k != 0 never fold across magnetic sublattices.
         host_frac = wrap_fractional(
             lattice_cart_to_frac(payload.cartesian_position_ang, host.lattice_vectors)
         )
@@ -914,6 +922,19 @@ class EnergyBarriersController(CompletedRowEditsController):
             "exchanges_endpoints": bool(payload.exchanges_endpoints),
             "stabilizer_order": int(payload.stabilizer_order),
         }
+        if hop_candidate is not None and supercell_matrix is not None:
+            super_frac = wrap_fractional(
+                lattice_cart_to_frac(
+                    payload.cartesian_position_ang,
+                    hop_candidate.reactant.structure.lattice_vectors,
+                ),
+                snap_tolerance=1e-9,
+            )
+            metadata["supercell_fractional_position"] = [
+                float(super_frac[0]),
+                float(super_frac[1]),
+                float(super_frac[2]),
+            ]
         try:
             record = create_transition_state_site(
                 document,
@@ -1148,6 +1169,31 @@ class EnergyBarriersController(CompletedRowEditsController):
                 f"No imaginary muon modes were found in the Hessian for '{record.name}'.",
             )
             return None
+
+        # Rotate phonon eigenvectors from the .phonon file's muon image into candidate.structure's
+        # symmetry frame when they sit on different symmetry images.
+        host_id = record.host_structure_id or document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if host is not None and candidate is not None:
+            target_muon = _structure_muon_supercell_fractional(host, candidate.structure)
+            if target_muon is not None:
+                preserve_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+                try:
+                    imag_vectors = [
+                        self._rotate_mode_to_target(
+                            document,
+                            candidate.structure,
+                            record,
+                            candidate,
+                            vec,
+                            target_muon,
+                            preserve_muon_spin=preserve_spin,
+                            phonon=phonon,
+                        )
+                        for vec in imag_vectors
+                    ]
+                except EnergyBarrierError:
+                    pass
 
         hop_tangent = self._hop_tangent_in_ts_frame(document, record)
         if hop_tangent is None:
@@ -3659,9 +3705,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             else None
         )
         data = result.data if result is not None and isinstance(result.data, Mapping) else {}
+        raw_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
         tol = (
-            parse_numeric(data.get("geom_force_tol_eV_per_A"))
-            or DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+            float(raw_tol)
+            if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0
+            else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
         )
         force = parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
         if force is not None and math.isfinite(force):
@@ -3989,12 +4037,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         host = document.structures.get(host_id) if host_id is not None else None
         if host is None:
             return None
-        matrix = _integer_supercell_matrix(
-            host.lattice_vectors, supercell_structure.lattice_vectors
+        seed_super = _ts_supercell_fractional(
+            document,
+            host,
+            supercell_structure,
+            record,
+            saddle_candidate,
         )
-        if matrix is None:
+        if seed_super is None:
             return None
-        host_frac = _ts_host_fractional(host, record, saddle_candidate)
         if preserve_muon_spin is None:
             preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
         try:
@@ -4002,8 +4053,6 @@ class EnergyBarriersController(CompletedRowEditsController):
                 supercell_structure.lattice_vectors, error=EnergyBarrierError
             )
             start_u, end_u = unwrapped_hop_endpoints(start_fractional, end_fractional, super_lat)
-            inv_matrix = np.linalg.inv(np.asarray(matrix, dtype=float))
-            seed_super = np.asarray(host_frac, dtype=float) @ inv_matrix
             mid_super = 0.5 * (start_u + end_u)
             best_pos, _rot = nearest_symmetry_image(
                 host,
@@ -4053,6 +4102,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 imag_vectors[0],
                 mid_super,
                 preserve_muon_spin=preserve_muon_spin,
+                phonon=phonon,
             )
             return imaginary_mode_tangent_angle_deg(rotated, hop_vec)
         except EnergyBarrierError:
@@ -4100,6 +4150,16 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             band_tangent = np.asarray(nearest_image_delta(next_frac, prev_frac, lattice)) @ lattice
             peak_struct = self._image_structure("peak", peak_image)
+            host_id = record.host_structure_id or document.project.host_structure_id
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                try:
+                    drift = rigid_host_drift_supercell_fractional(
+                        host, peak_struct, error=EnergyBarrierError
+                    )
+                    peak_frac = peak_frac - np.asarray(drift, dtype=float)
+                except (EnergyBarrierError, ValueError):
+                    pass
             rotated = self._rotate_mode_to_target(
                 document,
                 peak_struct,
@@ -4108,6 +4168,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 imag_vectors[0],
                 peak_frac,
                 preserve_muon_spin=preserve_muon_spin,
+                phonon=phonon,
             )
             return imaginary_mode_tangent_angle_deg(rotated, band_tangent)
         except (EnergyBarrierError, IndexError, ValueError):
@@ -4123,24 +4184,31 @@ class EnergyBarriersController(CompletedRowEditsController):
         target_frac: np.ndarray,
         *,
         preserve_muon_spin: bool | None = None,
+        phonon: PhononCalculation | None = None,
     ) -> np.ndarray:
         """Rotate ``mode_cart`` by the spin-aware symmetry operation mapping the TS onto ``target_frac``.
 
-        Preserves complex eigenvector phase so global phase removal in
-        :func:`imaginary_mode_tangent_angle_deg` handles purely imaginary Gamma modes.
+        Uses ``phonon``'s own drift-corrected muon position when provided so
+        modes computed on another symmetry image rotate cleanly into the target
+        frame, and preserves complex eigenvector phase for purely imaginary
+        Gamma modes.
         """
 
         host_id = record.host_structure_id or document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
         if host is None:
             return mode_cart
-        matrix = _integer_supercell_matrix(host.lattice_vectors, target_structure.lattice_vectors)
-        if matrix is None:
-            return mode_cart
-        host_frac = _ts_host_fractional(host, record, saddle_candidate)
-        seed_super = np.asarray(host_frac, dtype=float) @ np.linalg.inv(
-            np.asarray(matrix, dtype=float)
+        phonon_struct = structure_from_phonon_calculation(phonon) if phonon is not None else None
+        seed_super = _ts_supercell_fractional(
+            document,
+            host,
+            target_structure,
+            record,
+            saddle_candidate,
+            source_structure=phonon_struct,
         )
+        if seed_super is None:
+            return mode_cart
         if preserve_muon_spin is None:
             preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
         lattice = lattice_matrix(target_structure.lattice_vectors, error=EnergyBarrierError)
@@ -4196,17 +4264,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                 host_id = record.host_structure_id or document.project.host_structure_id
                 host = document.structures.get(host_id) if host_id is not None else None
                 if host is not None:
-                    matrix = _integer_supercell_matrix(
-                        host.lattice_vectors, structure.lattice_vectors
+                    candidate = phonon_source_candidate_by_key(
+                        document, record.source_key, include_unrelaxed_transition_states=True
                     )
-                    if matrix is not None:
-                        candidate = phonon_source_candidate_by_key(
-                            document, record.source_key, include_unrelaxed_transition_states=True
-                        )
-                        host_frac = _ts_host_fractional(host, record, candidate)
-                        seed_super = np.asarray(host_frac, dtype=float) @ np.linalg.inv(
-                            np.asarray(matrix, dtype=float)
-                        )
+                    seed_super = _ts_supercell_fractional(
+                        document, host, structure, record, candidate
+                    )
+                    if seed_super is not None:
                         preserve_muon_spin = (
                             canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
                         )
@@ -4608,6 +4672,109 @@ def _supercell_label(host: Structure | None, relaxed: Structure) -> str:
         return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
     det = abs(int(round(float(np.linalg.det(arr)))))
     return f"{det}× supercell" if det > 1 else "unit cell"
+
+
+def _structure_muon_supercell_fractional(
+    host: Structure, structure: Structure
+) -> np.ndarray | None:
+    """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
+
+    muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
+    if len(muon_indices) != 1:
+        return None
+    muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
+    if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
+        return None
+    try:
+        drift = rigid_host_drift_supercell_fractional(host, structure, error=MuonDistortionError)
+    except (MuonDistortionError, ValueError):
+        drift = (0.0, 0.0, 0.0)
+    return np.asarray(
+        wrap_fractional(muon_frac - np.asarray(drift, dtype=float), snap_tolerance=1e-9),
+        dtype=float,
+    )
+
+
+def _ts_supercell_fractional(
+    document: ProjectDocument,
+    host: Structure,
+    target_structure: Structure,
+    record: StoppingSite,
+    saddle_candidate: PhononSourceCandidate | None,
+    *,
+    source_structure: Structure | None = None,
+) -> np.ndarray | None:
+    """Return the TS's drift-corrected muon position in ``target_structure``'s supercell frame.
+
+    Preserves the magnetic sublattice on AFM supercells instead of folding through the
+    1×1×1 chemical host cell: prefers ``source_structure`` (e.g. a parsed ``.phonon``
+    file) or ``saddle_candidate.structure`` when its supercell matrix matches
+    ``target_structure``, then stored ``supercell_fractional_position`` metadata, and
+    only falls back to ``_ts_host_fractional(...) @ inv(target_matrix)``.
+    """
+
+    target_matrix = _integer_supercell_matrix(
+        host.lattice_vectors, target_structure.lattice_vectors
+    )
+    if target_matrix is None:
+        return None
+    for candidate_struct in (
+        source_structure,
+        saddle_candidate.structure if saddle_candidate is not None else None,
+    ):
+        if candidate_struct is None:
+            continue
+        struct_matrix = _integer_supercell_matrix(
+            host.lattice_vectors, candidate_struct.lattice_vectors
+        )
+        if struct_matrix == target_matrix:
+            direct = _structure_muon_supercell_fractional(host, candidate_struct)
+            if direct is not None:
+                return direct
+
+    muon_site = (
+        document.sites.get(record.representative_site_id)
+        if record.representative_site_id is not None
+        else None
+    )
+    if muon_site is not None:
+        charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        ts_meta = transition_state_metadata_for_charge(muon_site, charge_state)
+        meta_matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
+        raw_super = ts_meta.get("supercell_fractional_position")
+        if (
+            meta_matrix is not None
+            and [list(row) for row in meta_matrix] == target_matrix
+            and isinstance(raw_super, Sequence)
+            and not isinstance(raw_super, (str, bytes))
+            and len(raw_super) == 3
+        ):
+            try:
+                super_arr = np.asarray([float(v) for v in raw_super], dtype=float)
+            except (TypeError, ValueError):
+                super_arr = None
+            if super_arr is not None and np.all(np.isfinite(super_arr)):
+                folded = np.asarray(
+                    wrap_fractional(
+                        super_arr @ np.asarray(target_matrix, dtype=float), snap_tolerance=1e-9
+                    ),
+                    dtype=float,
+                )
+                rec_wrapped = np.asarray(
+                    wrap_fractional(
+                        np.asarray(record.fractional_position, dtype=float), snap_tolerance=1e-9
+                    ),
+                    dtype=float,
+                )
+                diff = folded - rec_wrapped
+                diff = diff - np.round(diff)
+                if float(np.max(np.abs(diff))) <= 1e-4:
+                    return np.asarray(wrap_fractional(super_arr, snap_tolerance=1e-9), dtype=float)
+
+    host_frac = _ts_host_fractional(host, record, saddle_candidate)
+    return np.asarray(host_frac, dtype=float) @ np.linalg.inv(
+        np.asarray(target_matrix, dtype=float)
+    )
 
 
 def _ts_host_fractional(
