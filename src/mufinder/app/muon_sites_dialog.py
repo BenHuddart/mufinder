@@ -116,13 +116,11 @@ from mufinder.services.project_document import (
     active_host_structure,
 )
 from mufinder.services.project_summary import latest_run_for_job
-from mufinder.services.quantum_results import evaluate_hessian_saddle_verdict
 from mufinder.services.source_candidates import (
     PhononZpeSource,
-    UnrelaxedTransitionStateSource,
+    evaluate_transition_state_hessian,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
-    phonon_result_source_state,
     phonon_source_candidate_by_key,
 )
 from mufinder.services.stopping_sites import (
@@ -394,46 +392,20 @@ def _transition_state_provenance_facts(
         if matched_job is not None:
             phonon_result = newest_phonons[matched_job.id]
             phonon_data = phonon_result.data if isinstance(phonon_result.data, Mapping) else {}
-            raw_pf = float_or_none(phonon_data.get("unconstrained_muon_force_eV_per_A"))
-            phonon_force = float(raw_pf) if raw_pf is not None and math.isfinite(raw_pf) else None
-            raw_ptol = float_or_none(phonon_data.get("geom_force_tol_eV_per_A"))
-            phonon_tol = (
-                float(raw_ptol)
-                if raw_ptol is not None and math.isfinite(raw_ptol) and raw_ptol > 0.0
-                else None
-            )
             candidate = phonon_source_candidate_by_key(
                 document, record.source_key, include_unrelaxed_transition_states=True
             )
-            result_is_unrelaxed = bool(
-                phonon_data.get("source_unrelaxed_transition_state")
-                or phonon_data.get("unrelaxed_estimate")
-                or phonon_data.get("source_unrelaxed")
+            assessment = evaluate_transition_state_hessian(
+                candidate,
+                matched_def,
+                matched_job,
+                phonon_result,
+                relaxation_force_eV_per_A=relax_force,
+                relaxation_force_tol_eV_per_A=relax_tol,
             )
-            source_state = (
-                phonon_result_source_state(candidate, matched_def, matched_job, phonon_result)
-                if candidate is not None
-                else PhononZpeSource.CURRENT
-            )
-            # Only combine current relaxation force/tolerance or current unrelaxed status
-            # when the phonon result matches the current geometry; historical results are
-            # classified solely from their own recorded provenance (matching Energy Barriers).
-            geometry_matches = source_state is PhononZpeSource.CURRENT
-            force_override = relax_force if geometry_matches and phonon_force is None else None
-            tol_override = relax_tol if geometry_matches and phonon_tol is None else None
-            if geometry_matches:
-                current_verdict_force = phonon_force if phonon_force is not None else force_override
-                verdict_is_unrelaxed = (
-                    isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
-                )
-            else:
-                verdict_is_unrelaxed = result_is_unrelaxed
-            verdict = evaluate_hessian_saddle_verdict(
-                phonon_data,
-                is_unrelaxed=verdict_is_unrelaxed,
-                unconstrained_muon_force_eV_per_A=force_override,
-                force_tolerance_eV_per_A=tol_override,
-            )
+            source_state = assessment.source_state
+            verdict = assessment.verdict
+            current_verdict_force = assessment.effective_force_eV_per_A
             zpe_val = float_or_none(phonon_data.get("muon_zpe_total_eV"))
             zpe_formatted = format_whole_mev(zpe_val, missing="—")
             if source_state is PhononZpeSource.EARLIER:

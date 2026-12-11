@@ -3219,6 +3219,81 @@ def phonon_result_source_state(
 
 
 @dataclass(frozen=True, slots=True)
+class TransitionStateHessianAssessment:
+    """Consistent provenance and Hessian verdict for a transition state's phonon result."""
+
+    source_state: PhononZpeSource
+    verdict: HessianSaddleVerdict
+    effective_force_eV_per_A: float | None = None
+
+
+def evaluate_transition_state_hessian(
+    candidate: PhononSourceCandidate | None,
+    definition: CalculationDefinition | None,
+    phonon_job: Job | None,
+    result: Result,
+    *,
+    relaxation_force_eV_per_A: float | None = None,
+    relaxation_force_tol_eV_per_A: float | None = None,
+) -> TransitionStateHessianAssessment:
+    """Classify a transition state's completed phonon result from its own provenance.
+
+    Uses :func:`phonon_result_source_state` to decide whether ``result`` confirms
+    ``candidate``'s current geometry. Any force/tolerance recorded directly on
+    ``result.data`` always wins; current relaxation force/tolerance or current
+    unrelaxed status is only combined when ``source_state`` is
+    :attr:`PhononZpeSource.CURRENT`, so earlier or unconfirmed Hessians are
+    never re-classified with a later relaxation's force.
+    """
+
+    phonon_data = result.data if isinstance(result.data, Mapping) else {}
+    raw_pf = parse_numeric(phonon_data.get("unconstrained_muon_force_eV_per_A"))
+    phonon_force = float(raw_pf) if raw_pf is not None and math.isfinite(raw_pf) else None
+    raw_ptol = parse_numeric(phonon_data.get("geom_force_tol_eV_per_A"))
+    phonon_tol = (
+        float(raw_ptol)
+        if raw_ptol is not None and math.isfinite(raw_ptol) and raw_ptol > 0.0
+        else None
+    )
+    result_is_unrelaxed = bool(
+        phonon_data.get("source_unrelaxed_transition_state")
+        or phonon_data.get("unrelaxed_estimate")
+        or phonon_data.get("source_unrelaxed")
+    )
+    source_state = (
+        phonon_result_source_state(candidate, definition, phonon_job, result)
+        if candidate is not None and phonon_job is not None
+        else PhononZpeSource.CURRENT
+    )
+    geometry_matches = source_state is PhononZpeSource.CURRENT
+    force_override = (
+        relaxation_force_eV_per_A if geometry_matches and phonon_force is None else None
+    )
+    tol_override = (
+        relaxation_force_tol_eV_per_A if geometry_matches and phonon_tol is None else None
+    )
+    if geometry_matches:
+        effective_force = phonon_force if phonon_force is not None else force_override
+        verdict_is_unrelaxed = (
+            isinstance(candidate, UnrelaxedTransitionStateSource) or result_is_unrelaxed
+        )
+    else:
+        effective_force = None
+        verdict_is_unrelaxed = result_is_unrelaxed
+    verdict = evaluate_hessian_saddle_verdict(
+        phonon_data,
+        is_unrelaxed=verdict_is_unrelaxed,
+        unconstrained_muon_force_eV_per_A=force_override,
+        force_tolerance_eV_per_A=tol_override,
+    )
+    return TransitionStateHessianAssessment(
+        source_state=source_state,
+        verdict=verdict,
+        effective_force_eV_per_A=effective_force,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class _ResolvedZpe:
     zpe_eV: float | None
     scope: PhononScopeName | None
@@ -4340,6 +4415,8 @@ __all__ = [
     "energy_barrier_source_stale_reason",
     "enumerate_energy_barrier_source_candidates",
     "evaluate_path_barriers",
+    "evaluate_transition_state_hessian",
+    "TransitionStateHessianAssessment",
     "float_from_source",
     "host_muon_position_from_relaxed_structure",
     "fractional_triplet_from_source",

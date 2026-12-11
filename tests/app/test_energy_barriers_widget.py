@@ -410,15 +410,17 @@ def test_energy_barriers_table_holds_three_rows_beside_a_real_viewer(
 ) -> None:
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(3)])
-    _show_band_at_default_size(qapp, widget, height)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(3)])
+        _show_band_at_default_size(qapp, widget, height)
 
-    table = widget._sources_table
-    assert table.verticalScrollBar().maximum() == 0
-    assert _rows_shown_without_scrolling(table) == 3
-    widget.close()
-    widget.deleteLater()
-    qapp.processEvents()
+        table = widget._sources_table
+        assert table.verticalScrollBar().maximum() == 0
+        assert _rows_shown_without_scrolling(table) == 3
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scrolls(
@@ -426,21 +428,23 @@ def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scro
 ) -> None:
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-    _show_band_at_default_size(qapp, widget)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
+        _show_band_at_default_size(qapp, widget)
 
-    table = widget._sources_table
-    assert _rows_shown_without_scrolling(table) >= 3
-    assert table.verticalScrollBar().maximum() > 0
+        table = widget._sources_table
+        assert _rows_shown_without_scrolling(table) >= 3
+        assert table.verticalScrollBar().maximum() > 0
 
-    widget.resize(1089, 900)
-    qapp.processEvents()
+        widget.resize(1089, 900)
+        qapp.processEvents()
 
-    assert _rows_shown_without_scrolling(table) == 5
-    assert table.verticalScrollBar().maximum() > 0
-    widget.close()
-    widget.deleteLater()
-    qapp.processEvents()
+        assert _rows_shown_without_scrolling(table) == 5
+        assert table.verticalScrollBar().maximum() > 0
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_page_fits_the_default_window(
@@ -450,16 +454,20 @@ def test_energy_barriers_page_fits_the_default_window(
 
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-    _show_band_at_default_size(qapp, widget)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
+        _show_band_at_default_size(qapp, widget)
 
-    minimum = widget.minimumSizeHint()
-    assert minimum.width() <= 1089
-    assert minimum.height() <= 674
-    assert widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
-    widget.close()
-    widget.deleteLater()
-    qapp.processEvents()
+        minimum = widget.minimumSizeHint()
+        assert minimum.width() <= 1089
+        assert minimum.height() <= 674
+        assert (
+            widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
+        )
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_placeholder_defers_to_the_title_that_says_why(qapp) -> None:
@@ -1860,3 +1868,36 @@ def test_energy_barriers_both_tabs_fit_1160x776_cleanly(
                 assert tl.y() >= rect.top() and br.y() <= rect.bottom() + 1
     finally:
         widget.close()
+
+
+def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
+    qapp, tmp_path: Path
+) -> None:
+    """Interactive Qt views discover only the selected hop off-thread and settle via wait_for_ts_discovery."""
+
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+    from mufinder.services.project_service import ProjectService
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        # Start on Paths & barriers: no discovery runs.
+        widget.show_paths_tab()
+        controller.refresh_view()
+        assert widget.transition_state_explorer._candidates_table.rowCount() == 0
+
+        # Switching to Transition states dispatches off-thread discovery for the active hop.
+        widget.show_transition_states_tab()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+        assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()

@@ -139,6 +139,7 @@ _SAVED_HEADER_TOOLTIPS = {
 
 _EMPTY_HOPS_MESSAGE = "Generate paths between two relaxed stopping sites to explore symmetry-guided transition states."
 _EMPTY_CANDIDATES_MESSAGE = "No candidate transition-state loci are available for this hop."
+_DISCOVERING_CANDIDATES_MESSAGE = "Discovering symmetry loci for this hop…"
 _EMPTY_SAVED_MESSAGE = (
     "No transition states saved yet. Select a candidate locus above and click "
     "'Save transition state'."
@@ -763,6 +764,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._saved_rows: list[SavedTransitionStateRow] = []
 
         self._active_hop_key: str = ""
+        self._discovering_hop_key: str = ""
         self._raw_start_frac: tuple[float, float, float] | None = None
         self._raw_end_frac: tuple[float, float, float] | None = None
         self._active_start_frac: np.ndarray | None = None
@@ -1291,6 +1293,7 @@ class TransitionStateExplorerWidget(QWidget):
             self._structure = self._default_structure
             self._uep_field = self._default_uep_field
             self._active_hop_key = ""
+            self._discovering_hop_key = ""
             self._raw_start_frac = None
             self._raw_end_frac = None
             self._active_start_frac = None
@@ -1300,6 +1303,35 @@ class TransitionStateExplorerWidget(QWidget):
             )
             self._hop_summary_label.setText("")
             self.set_candidates(())
+
+    def set_hop_candidates(
+        self,
+        hop_key: str,
+        candidates: Sequence[TransitionStateCandidate],
+        *,
+        selected_index: int = 0,
+    ) -> None:
+        """Update the candidate loci for ``hop_key`` and refresh if it is currently selected."""
+
+        candidate_tuple = tuple(candidates)
+        for index, hop in enumerate(self._hops):
+            if hop.key == hop_key:
+                self._hops[index] = replace(hop, candidates=candidate_tuple)
+                break
+        if self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        if hop_key == self._active_hop_key:
+            self.set_candidates(candidate_tuple, selected_index=selected_index)
+
+    def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
+        """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""
+
+        if discovering:
+            self._discovering_hop_key = hop_key
+        elif self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        if hop_key == self._active_hop_key:
+            self._refresh_empty_states()
 
     def set_candidates(
         self,
@@ -1405,6 +1437,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         self._clear_edit_session()
+        self._discovering_hop_key = ""
         self._uep_value_cache.clear()
         self._default_structure = None
         self._default_uep_field = None
@@ -1606,11 +1639,19 @@ class TransitionStateExplorerWidget(QWidget):
     def _refresh_empty_states(self) -> None:
         has_hops = bool(self._hops) or bool(self._candidates)
         has_candidates = bool(self._candidates)
+        is_discovering = bool(
+            self._discovering_hop_key
+            and self._discovering_hop_key == self._active_hop_key
+            and not has_candidates
+        )
         self._candidates_table.setVisible(has_candidates)
         self._candidates_empty_label.setVisible(not has_candidates)
-        self._candidates_empty_label.setText(
-            _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
-        )
+        if is_discovering:
+            self._candidates_empty_label.setText(_DISCOVERING_CANDIDATES_MESSAGE)
+        else:
+            self._candidates_empty_label.setText(
+                _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
+            )
 
     def _on_candidate_selection_changed(self) -> None:
         selected_rows = sorted({index.row() for index in self._candidates_table.selectedIndexes()})

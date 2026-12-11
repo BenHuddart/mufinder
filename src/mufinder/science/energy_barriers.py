@@ -1142,6 +1142,82 @@ def _operation_onto(
     return None
 
 
+def nearest_symmetry_image(
+    pristine_structure: Structure,
+    target_cell_structure: Structure,
+    seed_fractional: Sequence[float] | np.ndarray,
+    target_fractional: Sequence[float] | np.ndarray,
+    *,
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    preserve_muon_spin: bool = False,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return ``(unwrapped_position, fractional_rotation)`` mapping ``seed_fractional`` nearest ``target_fractional``.
+
+    Uses :func:`_pristine_supercell` and :func:`_path_symmetry_operations` so the
+    operation set is computed on the **pristine** supercell matching
+    ``target_cell_structure`` with full collinear host-spin awareness and
+    charge-state spin-flip rules (``preserve_muon_spin=True`` for muonium,
+    ``False`` for positive muon). Never inspects relaxed/distorted atom
+    coordinates from ``target_cell_structure``.
+    """
+
+    target_atoms = _structure_to_atoms(target_cell_structure, require_muon=False)
+    try:
+        pristine_supercell = _pristine_supercell(pristine_structure, target_atoms)
+    except EnergyBarrierError:
+        pristine_atoms = _structure_to_atoms(pristine_structure, require_muon=False)
+        try:
+            raw_matrix = target_atoms.cell.array @ np.linalg.inv(pristine_atoms.cell.array)
+        except np.linalg.LinAlgError as exc:
+            raise EnergyBarrierError(
+                "Could not construct a pristine supercell matching the target cell."
+            ) from exc
+        rounded = np.rint(raw_matrix).astype(int)
+        if abs(float(np.linalg.det(rounded))) < 0.5 or not np.allclose(
+            raw_matrix, rounded, atol=2e-2
+        ):
+            raise
+        exact_cell = rounded @ pristine_atoms.cell.array
+        scaled_target = target_atoms.copy()
+        scaled_target.set_cell(exact_cell, scale_atoms=True)
+        pristine_supercell = _pristine_supercell(pristine_structure, scaled_target)
+    lattice = np.asarray(pristine_supercell.cell.array, dtype=float)
+
+    seed_wrapped = _wrap_unit(np.asarray(seed_fractional, dtype=float).reshape(3))
+    target = np.asarray(target_fractional, dtype=float).reshape(3)
+    if not (np.all(np.isfinite(seed_wrapped)) and np.all(np.isfinite(target))):
+        raise EnergyBarrierError("Fractional coordinates must be finite 3-vectors.")
+
+    # Check identity first so a point already sitting on target never rotates needlessly.
+    id_delta = np.asarray(nearest_image_delta(seed_wrapped, target, lattice), dtype=float)
+    best_dist = float(np.linalg.norm(id_delta @ lattice))
+    best_pos = target + id_delta
+    best_rot = np.eye(3, dtype=float)
+    if best_dist <= 1e-4:
+        return best_pos, best_rot
+
+    operations = _path_symmetry_operations(
+        pristine_supercell,
+        symprec=symprec,
+        preserve_muon_spin=preserve_muon_spin,
+    )
+    if operations is None:
+        return best_pos, best_rot
+
+    rotations, translations = operations
+    for rotation, translation in zip(rotations, translations, strict=True):
+        rot_arr = np.asarray(rotation, dtype=float)
+        trans_arr = np.asarray(translation, dtype=float)
+        image = _wrap_unit(rot_arr @ seed_wrapped + trans_arr)
+        delta = np.asarray(nearest_image_delta(image, target, lattice), dtype=float)
+        dist = float(np.linalg.norm(delta @ lattice))
+        if dist < best_dist - 1e-6:
+            best_dist = dist
+            best_pos = target + delta
+            best_rot = rot_arr
+    return best_pos, best_rot
+
+
 def _transform_structure_by_symmetry(
     pristine: Atoms,
     relaxed: Atoms,

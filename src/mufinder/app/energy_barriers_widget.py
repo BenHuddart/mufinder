@@ -665,6 +665,8 @@ class EnergyBarriersWidget(SourceTableWidget):
     submit_neb_cluster_requested = Signal(list)
     choose_saddle_requested = Signal(list)
     save_peak_requested = Signal(str)
+    active_tab_changed = Signal(int)
+    disposing = Signal()
     #: The path the inspector should show; empty when no row is selected.
     path_selected = Signal(str)
 
@@ -708,7 +710,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
-        layout.setSpacing(form_spacing())
+        layout.setSpacing(SPACING.xs)
 
         title = QLabel("Energy Barriers")
         style_section_title(title)
@@ -773,11 +775,12 @@ class EnergyBarriersWidget(SourceTableWidget):
             self.show_paths_tab()
         return super().select_rows_for_keys(keys)
 
-    def _on_tab_changed(self, _index: int) -> None:
+    def _on_tab_changed(self, index: int) -> None:
         if self.isVisible():
             set_screen_tab_order(self)
         else:
             self._tab_order_dirty = True
+        self.active_tab_changed.emit(index)
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
@@ -1696,6 +1699,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def shutdown(self) -> None:
         """Tear down embedded 3D viewers and explorer background timers."""
 
+        self.disposing.emit()
         self._transition_state_explorer.shutdown()
         self._shutdown_preview_viewer()
 

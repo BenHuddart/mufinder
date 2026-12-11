@@ -2490,3 +2490,68 @@ def test_corridor_wyckoff_discovery_finds_primitive_cm_mirror_for_midcell_seeds(
     for pt in pts:
         img = mirror_rot @ np.asarray(pt, dtype=float) + mirror_trans
         assert nearest_image_distance(img, pt, lat_arr) < 1e-6
+
+
+def test_nearest_symmetry_image_respects_pristine_cell_and_collinear_spins() -> None:
+    """nearest_symmetry_image must use the pristine supercell and collinear spin rules."""
+
+    from mufinder.science.energy_barriers import nearest_symmetry_image
+
+    # Two-atom BCC-like cell where translation by (0.5, 0.5, 0.5) maps atom 0 onto atom 1.
+    afm_host = Structure(
+        label="afm-host",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [3.0, -3.0]},
+    )
+    # Distorted relaxed cell: moving atom 1 off (0.5, 0.5, 0.5) would destroy BCC symmetry
+    # if symmetry were computed on target_cell_structure instead of pristine_structure.
+    distorted_cell = Structure(
+        label="relaxed-distorted",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.56, 0.54, 0.48], [0.10, 0.15, 0.20]],
+    )
+    seed = (0.10, 0.15, 0.20)
+    flipped_target = (0.60, 0.65, 0.70)
+
+    # Positive muon (preserve_muon_spin=False): global spin flip (+3 <-> -3) IS allowed,
+    # and using the pristine host recovers the exact image despite distortions in target_cell_structure.
+    pos_mu_plus, _rot_plus = nearest_symmetry_image(
+        afm_host,
+        distorted_cell,
+        seed,
+        flipped_target,
+        preserve_muon_spin=False,
+    )
+    np.testing.assert_allclose(pos_mu_plus, flipped_target, atol=1e-6)
+
+    # Muonium (preserve_muon_spin=True): global spin flip is FORBIDDEN, so the (0.5, 0.5, 0.5)
+    # sublattice-swapping translation must NOT map seed onto flipped_target.
+    pos_muonium, _rot_muonium = nearest_symmetry_image(
+        afm_host,
+        distorted_cell,
+        seed,
+        flipped_target,
+        preserve_muon_spin=True,
+    )
+    assert not np.allclose(pos_muonium, flipped_target, atol=1e-3)
+
+    # Ferrimagnetic spins [+5, +1]: neither spin-preserving nor global-flip operations can swap
+    # the two sublattices, so even positive muon must reject the (0.5, 0.5, 0.5) mapping.
+    ferri_host = Structure(
+        label="ferri-host",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [5.0, 1.0]},
+    )
+    pos_ferri, _rot_ferri = nearest_symmetry_image(
+        ferri_host,
+        distorted_cell,
+        seed,
+        flipped_target,
+        preserve_muon_spin=False,
+    )
+    assert not np.allclose(pos_ferri, flipped_target, atol=1e-3)
