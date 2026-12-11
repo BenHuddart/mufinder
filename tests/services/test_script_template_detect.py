@@ -87,6 +87,21 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             id="trailing-comment-not-read",
         ),
         pytest.param(
+            '#SBATCH --comment="testing --partition debug queue" -n 4\n',
+            [(1, "4", "num_processes", True)],
+            id="quoted-value-of-another-option-not-read",
+        ),
+        pytest.param(
+            "#SBATCH --partition=compute --ntasks=8\n#SBATCH --mem-per-cpu=4G -t 1:00:00\n",
+            [
+                (1, "compute", "queue", False),
+                (1, "8", "num_processes", True),
+                (2, "4G", "mem_per_cpu", False),
+                (2, "1:00:00", "walltime", True),
+            ],
+            id="optional-value-sharing-a-line-starts-unticked",
+        ),
+        pytest.param(
             "#SBATCH -J 'relax'\n",
             [(1, "'relax'", "job_name", True)],
             id="quoted-value",
@@ -130,6 +145,58 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             id="full-path-binary-and-seed-reused-on-the-line",
         ),
         pytest.param(
+            "srun --chdir=/work/castep_runs -n 4 castep.serial relax\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.serial", "castep_executable", True),
+                (1, "relax", "seed_name", True),
+            ],
+            id="option-value-is-not-the-binary",
+        ),
+        pytest.param(
+            "srun --chdir /work/castep_runs -n 4 castep.mpi relax\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "relax", "seed_name", True),
+            ],
+            id="directory-named-castep-is-not-the-binary",
+        ),
+        pytest.param(
+            'srun -n 4 castep.mpi "relax"\n',
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, '"relax"', "seed_name", True),
+            ],
+            id="quoted-seed",
+        ),
+        pytest.param(
+            "srun -n 1 castep.serial prep\nsrun -n 64 castep.mpi relax\n"
+            "srun -n 64 castep.mpi relax\n",
+            [
+                (1, "1", "num_processes", False),
+                (1, "castep.serial", "castep_executable", False),
+                (1, "prep", "seed_name", False),
+                (2, "64", "num_processes", False),
+                (2, "castep.mpi", "castep_executable", False),
+                (2, "relax", "seed_name", False),
+                (3, "64", "num_processes", False),
+                (3, "castep.mpi", "castep_executable", False),
+                (3, "relax", "seed_name", False),
+            ],
+            id="run-lines-that-disagree-start-unticked",
+        ),
+        pytest.param(
+            "srun -n 4 castep.mpi relax\necho ${relax} $relax\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "relax", "seed_name", True),
+            ],
+            id="shell-variable-named-like-the-seed-left-alone",
+        ),
+        pytest.param(
             "srun -n $SLURM_NTASKS castep.mpi relax\n",
             [
                 (1, "castep.mpi", "castep_executable", True),
@@ -156,8 +223,11 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
         ),
         pytest.param(
             "cd /work/demo/run1\ncd $SLURM_SUBMIT_DIR\ncd run2\ncd ${HOME}/run3\n"
-            'cd "/scratch/demo run"\ncd /work/demo && ls\n',
-            [(1, "/work/demo/run1", "working_directory", True)],
+            'cd "/scratch/demo run"\ncd /work/demo && ls\ncd /scratch/run||exit\n',
+            [
+                (1, "/work/demo/run1", "working_directory", True),
+                (5, '"/scratch/demo run"', "working_directory", True),
+            ],
             id="cd-absolute-only",
         ),
         pytest.param(
@@ -181,6 +251,19 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             "seed_name=relax\necho $seed_name $walltime\n",
             [(2, "$walltime", "walltime", True)],
             id="dollar-name-assigned-by-the-script",
+        ),
+        pytest.param(
+            "for seed_name in alpha beta; do\n  echo $seed_name\ndone\n",
+            [],
+            id="dollar-name-bound-by-a-loop",
+        ),
+        pytest.param(
+            'cd "$working_directory"\necho "$seed_name"\n',
+            [
+                (1, '"$working_directory"', "working_directory", True),
+                (2, "$seed_name", "seed_name", True),
+            ],
+            id="quoted-working-directory-takes-its-quotes",
         ),
         pytest.param(
             "#!/bin/bash\n#SBATCH -J {{job_name}}\n#SBATCH -n {{num_processes}}\n"
@@ -348,6 +431,8 @@ def test_apply_refuses_a_suggestion_from_other_text() -> None:
         apply_suggestions("#SBATCH -n 16\n", [suggestion])
     with pytest.raises(ValueError, match="does not match"):
         apply_suggestions("", [suggestion])
+    with pytest.raises(ValueError, match="does not match"):
+        apply_suggestions("#SBATCH -N 8\n", [suggestion])
 
 
 def test_apply_refuses_overlapping_suggestions() -> None:

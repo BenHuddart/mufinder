@@ -1349,8 +1349,10 @@ defined by two of these modules, and a pinned count may only fall.
        name of each line that runs CASTEP, ``cd`` to an absolute path, and
        ``$name`` variables of the older template form. Each
        ``TemplateSuggestion`` carries its span, the variable, a reason, the
-       line before and after, and whether it starts ticked; a seed name found
-       elsewhere on a command line starts unticked. Comment lines other than
+       line before and after, and whether it starts ticked. A seed name found
+       elsewhere on a command line, a partition or memory value sharing its
+       ``#SBATCH`` line with another option, and run-line values that differ
+       between run lines start unticked. Comment lines other than
        ``#SBATCH``, existing ``{{…}}`` and other shell variables are left
        alone. ``apply_suggestions`` applies the ticked ones; applying all of
        them leaves nothing for a second detection to find.

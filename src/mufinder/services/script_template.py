@@ -134,7 +134,7 @@ _TEMPLATE_VARIABLES_BY_NAME = {variable.name: variable for variable in TEMPLATE_
 _TEXT_VARIABLE_RE = re.compile(r"\{\{\s*([^{}\n]*?)\s*\}\}")
 _RUNS_CASTEP_NAMES = frozenset({"castep_command", "seed_name"})
 #: The variables ``$name`` file and built-in templates are filled with.
-_DOLLAR_TEMPLATE_VARIABLES = (
+DOLLAR_TEMPLATE_VARIABLES = (
     "job_name",
     "num_processes",
     "num_nodes",
@@ -737,9 +737,7 @@ def render_job_script(
     # ``$name`` templates keep the eight variables they have always had, with
     # the working directory as it is, so a file renders as it did.
     values["working_directory"] = remote_dir
-    script = populate_template(
-        template, {name: values[name] for name in _DOLLAR_TEMPLATE_VARIABLES}
-    )
+    script = populate_template(template, {name: values[name] for name in DOLLAR_TEMPLATE_VARIABLES})
     is_slurm = queue_system.strip().lower() == "slurm"
     if not is_slurm:
         return script

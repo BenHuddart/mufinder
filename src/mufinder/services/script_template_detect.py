@@ -9,16 +9,20 @@ ticked. What is looked at:
 - ``#SBATCH`` lines: the values of ``-J``/``--job-name``, ``-n``/``--ntasks``,
   ``-N``/``--nodes``, ``--ntasks-per-node``, ``-t``/``--time``,
   ``-p``/``--partition`` and ``--mem-per-cpu``. Long options take ``=`` or a
-  space, short options a space. Every other option is left alone.
+  space, short options a space. Every other option is left alone. A partition
+  or memory value on a line with another option starts unticked, because a
+  line whose optional variable is empty is left out of the script whole.
 - Run lines: a command line whose program, run directly or through ``srun``,
-  ``mpirun`` or ``mpiexec``, is a CASTEP binary (a word whose base name starts
-  with ``castep``). The launcher's ``-n``/``-np``/``--ntasks`` count, the binary
-  and the seed name after it are suggested.
+  ``mpirun`` or ``mpiexec``, is a CASTEP binary (base name ``castep`` or
+  ``castep.<suffix>``). The launcher's ``-n``/``-np``/``--ntasks`` count, the
+  binary and the seed name after it are suggested. When run lines disagree on
+  one of these, its suggestions start unticked.
 - ``cd`` to an absolute path on a line of its own.
 - A seed name from a run line, wherever else it stands as a whole word on a
   command line. These are offered unticked.
 - ``$name`` and ``${name}`` for the eight variables ``$name`` templates are
-  filled with, unless the script assigns that name itself.
+  filled with, unless the script assigns that name itself (``name=`` or
+  ``for name``).
 
 Comment lines other than ``#SBATCH`` are never changed, nor is anything
 already inside ``{{…}}`` or written as another shell variable.
@@ -27,12 +31,16 @@ already inside ``{{…}}`` or written as another shell variable.
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 import posixpath
 import re
 
-from mufinder.services.script_template import find_template_variables
+from mufinder.services.script_template import (
+    DOLLAR_TEMPLATE_VARIABLES,
+    find_template_variables,
+    template_variable,
+)
 
 __all__ = [
     "SuggestionConfidence",
@@ -111,25 +119,15 @@ _SBATCH_REASONS = {
 _LAUNCHERS = frozenset({"srun", "mpirun", "mpiexec"})
 _LAUNCHER_COUNT_OPTIONS = frozenset({"-n", "-np", "--ntasks"})
 
-#: The variables a ``$name`` template is filled with (decision 7 converts them).
-_DOLLAR_NAMES = (
-    "job_name",
-    "num_processes",
-    "num_nodes",
-    "cores_per_node",
-    "walltime",
-    "working_directory",
-    "seed_name",
-    "castep_command",
-)
+_DOLLAR_NAMES = "|".join(DOLLAR_TEMPLATE_VARIABLES)
 
 _SBATCH_RE = re.compile(r"^(\s*)#SBATCH(?=\s|$)")
-_TOKEN_RE = re.compile(r"\S+")
-_CD_RE = re.compile(r"^\s*cd\s+(\S+)\s*$")
+#: A shell word: quoted parts stay inside it, so ``--comment="a -p b"`` is one word.
+_WORD = r"""(?:[^\s"']+|"[^"]*"|'[^']*')+"""
+_TOKEN_RE = re.compile(_WORD)
+_CD_RE = re.compile(rf"^\s*cd\s+({_WORD})\s*$")
 _SEED_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
-_DOLLAR_RE = re.compile(
-    r"(?<!\$)\$(?:\{(" + "|".join(_DOLLAR_NAMES) + r")\}|(" + "|".join(_DOLLAR_NAMES) + r")\b)"
-)
+_DOLLAR_RE = re.compile(rf"(?<!\$)\$(?:\{{({_DOLLAR_NAMES})\}}|({_DOLLAR_NAMES})\b)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -162,13 +160,13 @@ def _plain_value(text: str) -> str | None:
     """The value a token holds, or ``None`` when it is not a plain literal.
 
     A token wrapped in one pair of matching quotes holds what is inside them.
-    A token with any other quote, a shell variable, braces or nothing in it
-    is not plain.
+    A token with any other quote, a shell variable, braces, a shell operator
+    or nothing in it is not plain.
     """
 
     if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
         text = text[1:-1]
-    if not text or any(mark in text for mark in "\"'$`{}"):
+    if not text or any(mark in text for mark in "\"'$`{}();&|<>"):
         return None
     return text
 
@@ -182,6 +180,11 @@ def _sbatch_suggestions(number: int, line: str) -> list[_Found]:
     if match is None:
         return []
     tokens = _tokens(line, match.end())
+    options = 0
+    for token in tokens:
+        if token.text.startswith("#"):
+            break
+        options += token.text.startswith("-")
     found: list[_Found] = []
     index = 0
     while index < len(tokens):
@@ -205,13 +208,30 @@ def _sbatch_suggestions(number: int, line: str) -> list[_Found]:
             continue
         if _plain_value(line[start:end]) is None:
             continue
-        found.append(_Found(number, start, end, variable, f"{option} {_SBATCH_REASONS[variable]}"))
+        catalogue_entry = template_variable(variable)
+        # A line with an empty optional variable is left out of the script, so
+        # one that also holds another option is not offered ticked.
+        confidence = (
+            SuggestionConfidence.LOW
+            if catalogue_entry is not None and catalogue_entry.optional and options > 1
+            else SuggestionConfidence.HIGH
+        )
+        found.append(
+            _Found(
+                number, start, end, variable, f"{option} {_SBATCH_REASONS[variable]}", confidence
+            )
+        )
     return found
 
 
 def _is_castep_binary(text: str) -> bool:
+    """Whether a word names a CASTEP binary: ``castep`` or ``castep.<suffix>``."""
+
     value = _plain_value(text)
-    return value is not None and posixpath.basename(value).startswith("castep")
+    if value is None or value.startswith("-"):
+        return False
+    name = posixpath.basename(value)
+    return name == "castep" or name.startswith("castep.")
 
 
 def _runs_binary(text: str) -> bool:
@@ -256,8 +276,9 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
     for token in tokens[binary_index + 1 :]:
         if token.text.startswith("-"):
             continue
-        if _SEED_RE.match(token.text):
-            seed = token.text
+        value = _plain_value(token.text)
+        if value is not None and _SEED_RE.match(value):
+            seed = value
             found.append(
                 _Found(
                     number,
@@ -321,8 +342,11 @@ def _assigned_names(lines: list[str]) -> set[str]:
     for line in lines:
         if _is_comment(line):
             continue
-        for name in _DOLLAR_NAMES:
-            if re.search(rf"(?:^|[\s;])(?:export\s+|local\s+|readonly\s+)?{name}=", line):
+        for name in DOLLAR_TEMPLATE_VARIABLES:
+            if re.search(
+                rf"(?:^|[\s;])(?:(?:export|local|readonly|declare)\s+)?{name}=|\bfor\s+{name}\b",
+                line,
+            ):
                 assigned.add(name)
     return assigned
 
@@ -333,11 +357,16 @@ def _dollar_suggestions(number: int, line: str, assigned: set[str]) -> list[_Fou
         name = match.group(1) or match.group(2)
         if name in assigned:
             continue
+        start, end = match.start(), match.end()
+        # ``{{working_directory}}`` is filled already shell-quoted, so the
+        # double quotes round ``"$working_directory"`` go with it.
+        if name == "working_directory" and line[start - 1 : start] == line[end : end + 1] == '"':
+            start, end = start - 1, end + 1
         found.append(
             _Found(
                 number,
-                match.start(),
-                match.end(),
+                start,
+                end,
                 name,
                 f"{match.group()} is the $name form of {{{{{name}}}}}.",
             )
@@ -346,7 +375,7 @@ def _dollar_suggestions(number: int, line: str, assigned: set[str]) -> list[_Fou
 
 
 def _seed_cross_checks(number: int, line: str, seed: str) -> list[_Found]:
-    pattern = re.compile(rf"(?<![\w$-]){re.escape(seed)}(?![\w-])")
+    pattern = re.compile(rf"(?<![\w${{-]){re.escape(seed)}(?![\w-])")
     return [
         _Found(
             number,
@@ -374,6 +403,7 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
     lines = text.splitlines()
     assigned = _assigned_names(lines)
     primary: list[_Found] = []
+    run_found_all: list[_Found] = []
     seeds: list[str] = []
     for number, line in enumerate(lines, start=1):
         if _SBATCH_RE.match(line):
@@ -383,11 +413,26 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
         if _is_comment(line):
             continue
         run_found, seed = _run_line_suggestions(number, line)
-        primary.extend(run_found)
+        run_found_all.extend(run_found)
         if seed is not None and seed not in seeds:
             seeds.append(seed)
         primary.extend(_cd_suggestion(number, line))
         primary.extend(_dollar_suggestions(number, line, assigned))
+
+    # Run lines that disagree (a serial set-up step before the parallel run)
+    # cannot all take the job's one value, so their values start unticked.
+    originals: dict[str, set[str]] = {}
+    for item in run_found_all:
+        originals.setdefault(item.variable, set()).add(
+            lines[item.line - 1][item.start : item.end].strip("\"'")
+        )
+    primary.extend(
+        replace(item, confidence=SuggestionConfidence.LOW)
+        if len(originals[item.variable]) > 1
+        else item
+        for item in run_found_all
+    )
+    primary.sort(key=lambda item: (item.line, item.start))
 
     taken: dict[int, list[tuple[int, int]]] = {}
     for number, line in enumerate(lines, start=1):
@@ -440,8 +485,10 @@ def apply_suggestions(text: str, suggestions: Iterable[TemplateSuggestion]) -> s
     by_line: dict[int, list[TemplateSuggestion]] = {}
     for suggestion in suggestions:
         index = suggestion.line - 1
-        if not 0 <= index < len(contents) or (
-            contents[index][suggestion.start : suggestion.end] != suggestion.original
+        if (
+            not 0 <= index < len(contents)
+            or contents[index] != suggestion.line_before
+            or contents[index][suggestion.start : suggestion.end] != suggestion.original
         ):
             raise ValueError(
                 f"The suggestion for line {suggestion.line} does not match the script."
