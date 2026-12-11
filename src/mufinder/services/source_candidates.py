@@ -1430,15 +1430,24 @@ def quantum_seed_name_for_key(
 def serialize_quantum_sources(
     document: ProjectDocument | None,
     keys: Iterable[str | UUID],
+    *,
+    include_unrelaxed_transition_states: bool = False,
 ) -> list[dict[str, object]]:
     """Return the stored ``sources`` entries of the eligible sources ``keys`` name.
 
     A key is a source key (a bare site id names the site's own relaxation);
-    repeated keys are stored once.
+    repeated keys are stored once. With ``include_unrelaxed_transition_states``,
+    unrelaxed transition-state candidates are serialized alongside relaxed
+    stopping sites using ``source_relaxation_run_id = None`` and their geometry
+    fingerprint.
     """
 
     # Read once for the batch: each lookup would otherwise list every candidate again.
-    candidates = eligible_quantum_source_candidates(document)
+    candidates: Sequence[PhononSourceCandidate] = (
+        eligible_phonon_source_candidates(document, include_unrelaxed_transition_states=True)
+        if include_unrelaxed_transition_states
+        else eligible_quantum_source_candidates(document)
+    )
     by_key = {candidate.key: candidate for candidate in candidates}
     labels = quantum_source_labels_by_key(candidates)
     serialized: list[dict[str, object]] = []
@@ -1446,17 +1455,46 @@ def serialize_quantum_sources(
         candidate = by_key.get(key)
         if candidate is None:
             continue
-        serialized.append(
-            {
-                "key": candidate.key,
-                "site_id": str(candidate.site.id),
-                "source_relaxation_run_id": str(candidate.run.id),
-                "source_relaxation_job_id": str(candidate.job.id),
-                "relaxed_structure_id": str(candidate.structure.id),
-                "label": labels.get(candidate.key, "site"),
-                "charge_state": charge_state_for_job(candidate.job),
-            }
-        )
+        if isinstance(candidate, UnrelaxedTransitionStateSource):
+            struct_id: UUID | None = None
+            if document is not None:
+                if (
+                    candidate.seed_structure_id is not None
+                    and candidate.seed_structure_id in document.structures
+                ):
+                    struct_id = candidate.seed_structure_id
+                elif (
+                    candidate.site.source_structure_id is not None
+                    and candidate.site.source_structure_id in document.structures
+                ):
+                    struct_id = candidate.site.source_structure_id
+                else:
+                    struct_id = document.project.host_structure_id
+            serialized.append(
+                {
+                    "key": candidate.key,
+                    "site_id": str(candidate.site.id),
+                    "source_relaxation_run_id": None,
+                    "source_relaxation_job_id": None,
+                    "relaxed_structure_id": str(struct_id) if struct_id is not None else None,
+                    "label": labels.get(candidate.key, "site"),
+                    "charge_state": candidate.charge_state,
+                    "is_unrelaxed_transition_state": True,
+                    "geometry_fingerprint": candidate.geometry_fingerprint,
+                }
+            )
+        else:
+            serialized.append(
+                {
+                    "key": candidate.key,
+                    "site_id": str(candidate.site.id),
+                    "source_relaxation_run_id": str(candidate.run.id),
+                    "source_relaxation_job_id": str(candidate.job.id),
+                    "relaxed_structure_id": str(candidate.structure.id),
+                    "label": labels.get(candidate.key, "site"),
+                    "charge_state": charge_state_for_job(candidate.job),
+                }
+            )
     return serialized
 
 

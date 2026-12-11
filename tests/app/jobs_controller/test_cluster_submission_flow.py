@@ -2687,3 +2687,55 @@ def test_quantum_planned_move_uses_fresh_remote_dir_and_skips_old_checkpoint_pro
         doc.project_root / "files" / "quantum_corrections" / new_seed / f"{new_seed}.param"
     ).is_file()
     window.close()
+
+
+def test_ensure_and_run_muon_hessian_returns_false_when_final_submission_dialog_cancelled(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding #3: cancelling the final local or cluster submission dialog reports False."""
+
+    from tests.support.main_window import stage_quantum_row
+
+    window = main_window
+    service = window._project_service
+    doc = service.create_project(tmp_path / "quantum_cancel.mufinder", "QuantumCancel")
+    window._document = doc
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc, label="siteC")
+    qc = window._quantum_corrections_controller
+
+    class _CancelLocalDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    class _CancelClusterDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    alpha = dataclasses.replace(CONTINUATION_CLUSTER, name="alpha", hostname="alpha.example")
+    monkeypatch.setattr(jobs_controller_module, "LocalSubmissionDialog", _CancelLocalDialog)
+    monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", _CancelClusterDialog)
+    monkeypatch.setattr(main_window_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(
+        jobs_controller_module, "load_cluster_config", lambda _settings, _name: alpha
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_castep_setup",
+        lambda _settings: SimpleNamespace(executable_path="/usr/bin/castep", mpirun_path=""),
+    )
+    monkeypatch.setattr(window._keyword_catalog_guard, "confirm_submission", lambda: True)
+
+    assert qc.ensure_and_run_muon_hessian(candidate.key, target="local") is False
+    assert qc.ensure_and_run_muon_hessian(candidate.key, target="cluster") is False
+    window.close()

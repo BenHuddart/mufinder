@@ -883,13 +883,21 @@ def test_fail_job_diagnoses_phonon_residual_force_refusal_without_overmatching_g
     assert run_err.warnings and "because of residual forces" in run_err.warnings[-1]
     err_file.unlink()
 
-    # 3. Generic geometry syntax error is NOT misclassified as a residual-force refusal.
-    job_syntax = _local_running_job(service, document, "ts_phonon_syntax")
-    job_syntax.calc_type = QUANTUM_PHONON_CALC_TYPE
-    run_syntax = _tracked_run(controller, document, job_syntax, "running")
-    controller.fail_job(job_syntax.id, "Error: Invalid geometry block syntax in cell file.")
-    assert job_syntax.error_message == "Error: Invalid geometry block syntax in cell file."
-    assert run_syntax.warnings == ["Error: Invalid geometry block syntax in cell file."]
+    # 3. Generic geometry syntax error, unrelaxed file paths, and bare "residual forces" text
+    #    must NOT be misclassified as a residual-force refusal.
+    for idx, non_refusal in enumerate(
+        (
+            "Error: Invalid geometry block syntax in cell file.",
+            "Could not open /work/unrelaxed/site_phonon.cell",
+            "Failed to parse residual forces column in output.",
+        )
+    ):
+        job_other = _local_running_job(service, document, f"ts_phonon_other_{idx}")
+        job_other.calc_type = QUANTUM_PHONON_CALC_TYPE
+        run_other = _tracked_run(controller, document, job_other, "running")
+        controller.fail_job(job_other.id, non_refusal)
+        assert job_other.error_message == non_refusal
+        assert run_other.warnings == [non_refusal]
 
 
 # ---------------------------------------------------------------------------

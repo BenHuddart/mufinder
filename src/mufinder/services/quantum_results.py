@@ -650,27 +650,47 @@ def evaluate_hessian_saddle_verdict(
 
 
 #: Patterns indicating CASTEP refused or aborted a phonon run because of large
-#: residual forces on an unrelaxed or non-stationary structure.
+#: residual forces on an unrelaxed or non-stationary structure. Each pattern
+#: requires an explicit excessive-force or non-stationary refusal diagnostic so
+#: unrelated errors mentioning file paths (e.g. ``/work/unrelaxed/site.cell``)
+#: or generic syntax/parse messages are never rewritten.
 _RESIDUAL_FORCE_REFUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\bresidual\s+(?:ionic\s+|atomic\s+)?forces?\b", re.IGNORECASE),
-    re.compile(r"\bnon[-\s]?zero\s+(?:ionic\s+|atomic\s+|net\s+)?forces?\b", re.IGNORECASE),
     re.compile(
-        r"\bforces?\s+(?:are\s+)?(?:too\s+large|exceed|above|not\s+(?:zero|converged|small))",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\blarge\s+(?:residual\s+|ionic\s+|atomic\s+)?forces?\b", re.IGNORECASE),
-    re.compile(
-        r"\b(?:structure|geometry|cell|system)\s+is\s+not\s+"
-        r"(?:relaxed|converged|at\s+(?:a\s+)?(?:minimum|equilibrium|stationary))",
+        r"\b(?:residual\s+|ionic\s+|atomic\s+|net\s+)?forces?\s+(?:on\s+\w+\s+)?"
+        r"(?:are\s+)?(?:too\s+large|exceed(?:s|ed|ing)?|above|not\s+(?:zero|converged|small)"
+        r"|prevent(?:s|ed|ing)?)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\bnot\s+relaxed\b.*\bforces?\b|\bforces?\b.*\bnot\s+relaxed\b",
-        re.IGNORECASE | re.DOTALL,
+        r"\b(?:large|excessive|significant|non[-\s]?zero)\s+"
+        r"(?:residual\s+)?(?:ionic\s+|atomic\s+|net\s+)?forces?\b",
+        re.IGNORECASE,
     ),
     re.compile(
-        r"\bunrelaxed\b.*\b(?:forces?|phonon)\b|\b(?:forces?|phonon)\b.*\bunrelaxed\b",
-        re.IGNORECASE | re.DOTALL,
+        r"\b(?:exceed(?:s|ed|ing)?|above)\b[^.\n]{0,80}\b(?:residual\s+)?forces?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:refus(?:e|ed|ing)|abort(?:ed|ing)?|cannot\s+(?:perform|run|compute)|stop(?:ped|ping)?)"
+        r"\b[^.\n]{0,80}\b(?:residual\s+|non[-\s]?zero\s+|large\s+)?forces?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:structure|geometry|cell|system|atoms|ions)\s+(?:is|are)\s+not\s+"
+        r"(?:relaxed|converged|stationary|at\s+(?:a\s+)?(?:minimum|equilibrium|stationary(?:\s+point)?))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:structure|geometry|cell|system)\s+(?:is|appears)\s+unrelaxed\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\brelax\s+(?:the\s+)?(?:structure|geometry|cell|system)\s+(?:first|before)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bnot\s+at\s+(?:a\s+)?(?:stationary\s+point|minimum|equilibrium)\b",
+        re.IGNORECASE,
     ),
 )
 

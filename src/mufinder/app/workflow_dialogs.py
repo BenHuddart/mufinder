@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from mufinder.app.adapter_common import build_workflow_settings_template
 from mufinder.app.param_dialog import ParameterDialog, WorkflowTableRow
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.workflow_config_codecs import MAX_FARM_COUNT
@@ -27,10 +28,10 @@ from mufinder.app.workflow_parameters import (
 )
 from mufinder.app.workflow_table_utils import blank_row_name
 from mufinder.castep_io.schema import KeywordSpec
-from mufinder.castep_io.types import BlockSection
 from mufinder.domain.text import plural
 from mufinder.science.energy_barriers import NebFarmDistribution, neb_farm_distribution
 from mufinder.services.quantum_results import PHONON_SCOPE_FULL_CELL, PHONON_SCOPE_MUON_ONLY
+from mufinder.workflow.quantum import muon_only_override_errors
 
 #: Row key of a workflow table: a row id, a cutoff energy or a k-point grid.
 RowKeyT = TypeVar("RowKeyT", bound=Hashable)
@@ -351,29 +352,6 @@ def run_source_configure_dialog(
         dialog.deleteLater()
 
 
-def _has_non_empty_override(values: Mapping[str, object], name: str) -> bool:
-    if name not in values:
-        return False
-    raw = values[name]
-    if raw is None:
-        return False
-    if isinstance(raw, BlockSection):
-        return bool(raw.rows)
-    if isinstance(raw, str):
-        return bool(raw.strip())
-    if isinstance(raw, (list, tuple, set, dict)):
-        return bool(raw)
-    return True
-
-
-def _is_truthy_bool_override(value: object) -> bool:
-    if isinstance(value, bool):
-        return value
-    if isinstance(value, str):
-        return value.strip().lower() in {"true", "t", "yes", "1"}
-    return False
-
-
 class QuantumCorrectionsConfigDialog(ParameterDialog):
     """Parameter dialog for Quantum Corrections rows: task locked to PHONON, Mode and farm count."""
 
@@ -386,6 +364,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         phonon_scope_mixed: bool = False,
         phonon_scope_locked: bool = False,
         phonon_scope_lock_reason: str = "",
+        row_validator: Callable[[QuantumCorrectionsConfigDialog], list[str]] | None = None,
         intro_text: str | None = None,
         read_only: bool = False,
         species_options: Sequence[str] = (),
@@ -404,6 +383,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         self._phonon_scope_lock_reason = phonon_scope_lock_reason.strip()
         self._phonon_scope_mixed = bool(phonon_scope_mixed)
         self._phonon_scope_edited = False
+        self._row_validator = row_validator
         super().__init__(
             specs=specs,
             workflow_stage="quantum_corrections",
@@ -533,27 +513,21 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         """Validate parameter values, refusing overrides controlled by Muon only mode."""
 
         errors = super().validate()
+        if self._row_validator is not None:
+            errors.extend(self._row_validator(self))
+            return errors
         if self.phonon_scope() == PHONON_SCOPE_MUON_ONLY:
-            values = self.collect_values()
-            if _has_non_empty_override(values, "ionic_constraints"):
-                errors.append(
-                    "IONIC_CONSTRAINTS is managed by Muon only mode; remove the override or "
-                    "switch Mode to Full cell."
-                )
-            if "fix_com" in values and values["fix_com"] is not None:
-                errors.append(
-                    "FIX_COM is managed by Muon only mode; remove the override or switch Mode to "
-                    "Full cell."
-                )
-            if _is_truthy_bool_override(values.get("fix_all_ions")):
-                errors.append(
-                    "FIX_ALL_IONS cannot be enabled in Muon only mode because the muon must stay "
-                    "free to displace."
-                )
-            if _has_non_empty_override(values, "phonon_sum_rule_method"):
-                errors.append(
-                    "PHONON_SUM_RULE_METHOD is managed by Muon only mode; remove the override or "
-                    "switch Mode to Full cell."
+            try:
+                overrides = build_workflow_settings_template(self.collect_values())
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                errors.extend(
+                    muon_only_override_errors(
+                        overrides.cell,
+                        overrides.param,
+                        owner="Muon only mode",
+                    )
                 )
         return errors
 

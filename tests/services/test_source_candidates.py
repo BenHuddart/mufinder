@@ -3739,3 +3739,32 @@ def test_unrelaxed_transition_state_preserves_host_magnetism_and_supercell_spins
     cand_mcif = phonon_source_candidate_by_key(document, ts_rec.source_key)
     assert isinstance(cand_mcif, UnrelaxedTransitionStateSource)
     assert cand_mcif.structure.properties.get("atomic_spins") == [3.0, -3.0, 0.0]
+
+
+def test_serialize_quantum_sources_supports_unrelaxed_transition_states_when_opted_in(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.services.source_candidates import serialize_quantum_sources
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    eq_site = _add_relaxed_source(document, "EqA", energy=-100.0)
+    ts_rec = create_transition_state_site(document, (0.5, 0.25, 0.25), label="UnrelTS")
+    keys = [str(eq_site.id), ts_rec.source_key]
+
+    # Default stays strictly relaxed-only (e.g. Hyperfine Coupling).
+    relaxed_only = serialize_quantum_sources(document, keys)
+    assert [entry["key"] for entry in relaxed_only] == [str(eq_site.id)]
+    assert relaxed_only[0]["source_relaxation_run_id"] is not None
+
+    # Opt-in includes unrelaxed transition states alongside relaxed sources.
+    with_unrelaxed = serialize_quantum_sources(
+        document, keys, include_unrelaxed_transition_states=True
+    )
+    assert [entry["key"] for entry in with_unrelaxed] == keys
+    unrel_entry = with_unrelaxed[1]
+    assert unrel_entry["source_relaxation_run_id"] is None
+    assert unrel_entry["source_relaxation_job_id"] is None
+    assert unrel_entry["is_unrelaxed_transition_state"] is True
+    assert isinstance(unrel_entry["geometry_fingerprint"], str)
+    assert unrel_entry["geometry_fingerprint"]
+    assert unrel_entry["relaxed_structure_id"] == str(document.project.host_structure_id)

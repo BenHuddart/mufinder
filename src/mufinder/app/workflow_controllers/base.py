@@ -323,8 +323,10 @@ class WorkflowJobController:
         #: Whether the last save through :meth:`autosave_after_removal` failed: read by
         #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
-        #: Whether the last :meth:`submit` call actually dispatched at least one job group.
+        #: Whether the last :meth:`submit` call actually submitted at least one job.
         self._last_submit_dispatched = False
+        #: Whether the most recent :meth:`accept_submission` call kept at least one job.
+        self._last_accept_kept_jobs = False
 
     # --- lifecycle and routing hooks ---
 
@@ -1011,6 +1013,7 @@ class WorkflowJobController:
         self._forget_writes()
         if not kept:
             return AcceptedJobs(jobs=[], errors=errors)
+        self._last_accept_kept_jobs = True
         self.write_held_records()
         if run_again is not None:
             run_again.prepare(kept, cleaned=[job.id for job in cleaned])
@@ -1885,8 +1888,16 @@ class WorkflowJobController:
                 # mixed selection never looks as if it covered every row.
                 if skipped and index == len(groups) - 1 and "success_message" not in extras:
                     extras = {**extras, "success_message": _success_message(target, skipped)}
-                backend(group, **extras)
-                self._last_submit_dispatched = True
+                self._last_accept_kept_jobs = False
+                result = backend(group, **extras)
+                if isinstance(result, bool):
+                    group_submitted = result
+                elif isinstance(result, int):
+                    group_submitted = result > 0
+                else:
+                    group_submitted = self._last_accept_kept_jobs
+                if group_submitted:
+                    self._last_submit_dispatched = True
         finally:
             self._context.set_submitted_rows(())
 

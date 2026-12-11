@@ -40,7 +40,8 @@ hooks :meth:`RelaxedSiteSourceController.result_for_id`,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
@@ -58,14 +59,12 @@ from mufinder.services.source_candidates import (
     SELECTED_SOURCES_KEY,
     PhononSourceCandidate,
     UnrelaxedTransitionStateSource,
-    charge_state_for_job,
     eligible_phonon_source_candidates,
     eligible_quantum_source_candidates,
     orphan_result_site_label,
     phonon_source_candidate_by_key,
     phonon_source_charge_state,
     quantum_source_candidate_by_key,
-    quantum_source_labels_by_key,
     relaxed_site_job_keys,
     remove_selected_sources,
     result_row_key,
@@ -195,6 +194,21 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self._deps = deps
         self._view = view
         self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
+        self._scoped_candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+
+    @contextmanager
+    def _using_candidates(
+        self, candidates: Sequence[PhononSourceCandidate]
+    ) -> Iterator[dict[str, PhononSourceCandidate]]:
+        """Reuse ``candidates`` for key lookups within a single refresh or batch pass."""
+
+        previous = self._scoped_candidates_by_key
+        mapping = {candidate.key: candidate for candidate in candidates}
+        self._scoped_candidates_by_key = mapping
+        try:
+            yield mapping
+        finally:
+            self._scoped_candidates_by_key = previous
 
     # --- workflow hooks ---
 
@@ -311,6 +325,8 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     def candidate_by_key(self, key: str) -> PhononSourceCandidate | None:
         """Return the eligible source row ``key`` names, if any."""
 
+        if self._scoped_candidates_by_key is not None:
+            return self._scoped_candidates_by_key.get(key)
         document = self._context.document()
         if self.include_unrelaxed_transition_states:
             return phonon_source_candidate_by_key(
@@ -323,10 +339,17 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
         return self.candidate_by_key(key) is not None
 
+    def _resolve_candidate(self, key: str) -> PhononSourceCandidate | None:
+        """Return candidate ``key`` from the active batch scope if set, else look it up."""
+
+        if self._scoped_candidates_by_key is not None:
+            return self._scoped_candidates_by_key.get(key)
+        return self.candidate_by_key(key)
+
     def row_source_stamp(self, key: str) -> object:
         """Return the run or geometry stamp of row ``key``'s source, ``None`` without one."""
 
-        candidate = self.candidate_by_key(key)
+        candidate = self._resolve_candidate(key)
         if candidate is None:
             return None
         if isinstance(candidate, UnrelaxedTransitionStateSource):
@@ -460,44 +483,11 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     ) -> list[dict[str, object]]:
         """Serialize ``keys`` for ``definition.parameters['configuration']['sources']``."""
 
-        if not self.include_unrelaxed_transition_states:
-            return serialize_quantum_sources(document, keys)
-        all_candidates = self.candidates()
-        by_key = {candidate.key: candidate for candidate in all_candidates}
-        labels = quantum_source_labels_by_key(all_candidates)
-        serialized: list[dict[str, object]] = []
-        for key in dict.fromkeys(str(raw_key) for raw_key in keys):
-            candidate = by_key.get(key)
-            if candidate is None:
-                continue
-            if isinstance(candidate, UnrelaxedTransitionStateSource):
-                struct_id = _candidate_input_structure_id(document, candidate)
-                serialized.append(
-                    {
-                        "key": candidate.key,
-                        "site_id": str(candidate.site.id),
-                        "source_relaxation_run_id": None,
-                        "source_relaxation_job_id": None,
-                        "relaxed_structure_id": str(struct_id) if struct_id is not None else None,
-                        "label": labels.get(candidate.key, "site"),
-                        "charge_state": candidate.charge_state,
-                        "is_unrelaxed_transition_state": True,
-                        "geometry_fingerprint": candidate.geometry_fingerprint,
-                    }
-                )
-            else:
-                serialized.append(
-                    {
-                        "key": candidate.key,
-                        "site_id": str(candidate.site.id),
-                        "source_relaxation_run_id": str(candidate.run.id),
-                        "source_relaxation_job_id": str(candidate.job.id),
-                        "relaxed_structure_id": str(candidate.structure.id),
-                        "label": labels.get(candidate.key, "site"),
-                        "charge_state": charge_state_for_job(candidate.job),
-                    }
-                )
-        return serialized
+        return serialize_quantum_sources(
+            document,
+            keys,
+            include_unrelaxed_transition_states=self.include_unrelaxed_transition_states,
+        )
 
     def ensure_definition(
         self, source_keys: Sequence[str], *, hold_record: bool = False
