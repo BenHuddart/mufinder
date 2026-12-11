@@ -170,7 +170,10 @@ the cluster's scheduler.
   ``--partition`` (as the built-in SCARF template does), so a hand-written
   partition wins. Template text (see `Job script templates`_) gets neither
   line written in: it places them itself with ``{{queue}}`` and
-  ``{{mem_per_cpu}}``.
+  ``{{mem_per_cpu}}``. Under ``Queue`` the dialog says when the queue's
+  template text does not use the chosen queue (it neither names a partition nor
+  uses ``{{queue}}``), and, with ``Memory per CPU (GB)`` ticked, when it does
+  not use the memory request (no memory line and no ``{{mem_per_cpu}}``).
 - The job template's job name is the job's CASTEP seed name, so a SLURM
   queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
@@ -1041,10 +1044,10 @@ stored globally, including built-in SCARF and Redwood presets.
   directory empty until there is a username.
 - ``Template script`` names the job script a SLURM profile uses: ``Built-in
   SCARF template``, ``Built-in SLURM template``, the name of your file, or
-  ``Custom template`` for template text. ``Use custom file…`` picks a file,
-  ``Load from file…`` copies a file into ``Template text``, and ``Use
-  built-in`` clears both and goes back to the built-in template. See `Job
-  script templates`_.
+  ``Custom template`` for template text. ``Edit template…`` opens the
+  template editor, ``Use custom file…`` picks a file, and ``Use built-in``
+  clears both and goes back to the built-in template. See `Job script
+  templates`_.
 - ``Generate keywords using`` and ``Keyword shell init (optional)`` on the
   ``Scheduler`` tab set how MuFinder runs CASTEP on this cluster to build the
   keyword catalog (see :doc:`/getting_started/castep_setup`).
@@ -1079,13 +1082,12 @@ stored globally, including built-in SCARF and Redwood presets.
 Job script templates
 ^^^^^^^^^^^^^^^^^^^^
 
-A SLURM profile submits each job with a script made from its template. The
-``Template text`` box on the ``Scheduler`` tab holds a template written out in
-full: paste a job script there, or click ``Load from file…`` to copy one in,
-and write ``{{name}}`` wherever MuFinder fills in a value (spaces inside the
-braces are allowed, as in ``{{ walltime }}``). Template text is used instead
-of a template file, and a queue's own template, file or text, is used instead
-of the profile's.
+A SLURM profile submits each job with a script made from its template.
+Template text is a job script written out in full, with ``{{name}}`` wherever
+MuFinder fills in a value (spaces inside the braces are allowed, as in
+``{{ walltime }}``). Template text is used instead of a template file, and a
+queue's own template, file or text, is used instead of the profile's. Click
+``Edit template…`` on the ``Scheduler`` tab to write it in the template editor.
 
 .. code-block:: bash
 
@@ -1163,15 +1165,95 @@ of the profile's.
   only CASTEP line is left out (because it also uses an optional variable with
   no value) fails before anything is sent, and so does one on a queue whose
   template text cannot be used, before any job folder is cleared.
-- ``Use built-in``, ``Use custom file…`` and ``Load from file…`` ask before they
-  discard template text.
+- ``Use built-in`` and ``Use custom file…`` ask before they discard template
+  text.
 - A queue can hold template text of its own, which is used instead of the
-  profile's. The ``Queues`` tab shows its ``Template script`` cell as ``Custom
-  template`` and does not edit it. It is kept, unused, while the profile uses
+  profile's. Select the queue on the ``Queues`` tab and click ``Edit queue
+  template…``; its editor starts from the profile's template text, or from the
+  built-in template when the profile has none, and previews the queue's own
+  values. The ``Template script`` cell then reads ``Custom template``, cannot
+  be typed in, and opens the editor on a double-click. ``Use profile template``
+  discards the queue's text, after asking, and the cell shows the file it
+  named before. A queue's text is kept, unused, while the profile uses
   ``addqueue``.
 - Template files keep the ``$name`` form (``$job_name``, ``$num_processes``,
   ``$num_nodes``, ``$cores_per_node``, ``$walltime``, ``$working_directory``,
   ``$seed_name``, ``$castep_command``), and their scripts are made as before.
+
+The template editor
+"""""""""""""""""""
+
+.. figure:: ../_generated/screenshots/template_editor_dialog.webp
+   :alt: The Job script template dialog with the variable list on the left,
+         the SCARF template in the middle and its preview on the right, and a
+         warning with a Use {{queue}} button underneath.
+
+   ``Edit template…`` on the built-in SCARF profile.
+
+``Job script template`` shows three columns under its toolbar, with messages
+underneath:
+
+- ``Variables`` lists every template variable with its label, marked
+  ``optional`` or ``used``; hovering one shows its description and an example.
+  Double-click a variable, press Enter on it or click ``Insert at cursor`` to
+  write ``{{name}}`` at the cursor, in place of any selected text. Selecting a
+  variable tints its uses in the template. ``Show variables`` in the toolbar
+  hides the list and brings it back.
+- ``Template`` is the text, in a fixed-width font with line numbers. Long lines
+  scroll sideways rather than wrap. Known variables are tinted, a ``{{…}}``
+  that names no variable (or a ``{{`` left open) is underlined in the error
+  colour, and
+  shell comments are muted. Hovering a variable shows its label, description
+  and the value the preview gives it. Typing ``{{`` offers the variable names
+  that match what follows; Enter takes the highlighted one. Tab moves to
+  the next control. Undo and Redo take back every change,
+  including those the editor's buttons make, except loading a file.
+- ``Preview`` is the script the template makes with the profile's defaults: its
+  default queue with that queue's overrides, default walltime, cores per node,
+  CASTEP executable, default memory per CPU when the profile requests one, and
+  a job ``Si_relax`` on one node's cores in a folder of that name under the
+  default working directory (``/path/to/jobs`` when that needs a username the
+  profile does not have yet). Each preview line stands beside its template
+  line, and the two scroll together. Filled-in values are tinted; a line left
+  out of the script stays in place, greyed and struck through; a ``{{…}}`` that
+  names no variable is left as written and marked. The preview catches up a
+  moment after typing stops.
+
+The messages list, by kind:
+
+- ``Error``: what stops the template being used, as ``OK`` would refuse it
+  (above). ``OK`` is unavailable while there is one.
+- ``Warning``: the template does not use ``{{queue}}``, or does not use
+  ``{{mem_per_cpu}}``. Each has a button: ``Add queue line`` and ``Add memory
+  line`` insert ``#SBATCH -p {{queue}}`` or ``#SBATCH
+  --mem-per-cpu={{mem_per_cpu}}`` after the last ``#SBATCH`` line (after the
+  ``#!`` line when there is none). Where the template already names a
+  partition or a memory request, the button is ``Use {{queue}}`` or ``Use
+  {{mem_per_cpu}}`` and puts the variable in its place (a ``--mem`` or
+  ``--mem-per-gpu`` request becomes ``--mem-per-cpu={{mem_per_cpu}}``). A
+  warning also marks an optional variable on a line that is not an ``#SBATCH``
+  line, since the whole line goes when it has no value. Warnings never stop
+  ``OK``.
+- ``Note``: each line the preview left out, and why (``no queue chosen``, ``no
+  memory request``).
+
+A message about one line has a ``Line N`` button that puts the cursor on that
+line.
+
+- A profile with no template text opens on the built-in template it uses,
+  written as template text with ``{{queue}}`` and ``{{mem_per_cpu}}`` lines
+  where the built-in gets them written in, so it makes the same script. A
+  profile that names a template file opens on the built-in it would fall back
+  to. ``OK`` without a change keeps the profile on its built-in template or
+  file.
+- ``Reset to built-in`` (``Reset to profile template`` for a queue whose
+  profile has template text) puts that starting text back, asking first when
+  it would discard other text.
+- ``Load from file…`` replaces the text with a file's, asking first when it
+  would discard other text. A ``$name`` template file is loaded as written, so
+  its variables show as errors until they are rewritten as ``{{name}}``.
+- ``Cancel``, Escape or closing the window with changes asks first, with
+  ``Keep editing`` as the safe choice.
 
 Passwords and the system keyring
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -1236,7 +1318,8 @@ A cluster with several queues is one profile, not one profile per queue. On the
    ``addqueue``), ``CASTEP executable`` and, for SLURM, ``Template script``. A
    blank cell uses the profile's value from the ``Scheduler`` tab; the maximum
    walltime has no profile value, and a queue without one has no limit that
-   MuFinder checks.
+   MuFinder checks. ``Edit queue template…`` gives the selected queue template
+   text of its own (see `Job script templates`_).
 3. Choose the ``Default queue``. Renaming the default queue keeps it the
    default.
 

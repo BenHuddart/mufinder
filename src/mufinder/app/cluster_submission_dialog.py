@@ -40,7 +40,10 @@ from mufinder.services.cluster_queues import (
     walltime_issue,
 )
 from mufinder.services.keychain import credential_store_for_display, is_glamdring_keychain_supported
-from mufinder.services.script_template import template_sets_partition
+from mufinder.services.script_template import (
+    submission_template_notes,
+    template_sets_partition,
+)
 from mufinder.services.ssh_client import SSHCredentials
 
 
@@ -226,6 +229,7 @@ class ClusterSubmissionDialog(QDialog):
         self._queue_combo.editTextChanged.connect(lambda *_: self._refresh_queue_hint())
         self._username_edit.textChanged.connect(lambda *_: self._on_username_changed())
         self._mem_per_cpu_check.toggled.connect(self._mem_per_cpu_edit.setEnabled)
+        self._mem_per_cpu_check.toggled.connect(lambda *_: self._refresh_queue_hint())
         self._mem_per_cpu_edit.setEnabled(self._mem_per_cpu_check.isChecked())
         self._num_processes_spin.valueChanged.connect(lambda *_: self._on_total_changed())
         self._placement_combo.currentIndexChanged.connect(lambda *_: self._refresh_placement())
@@ -499,6 +503,11 @@ class ClusterSubmissionDialog(QDialog):
                 notes.append(
                     "The job script template sets its own partition, which takes precedence."
                 )
+            notes += submission_template_notes(
+                config,
+                queue_name=queue_name,
+                memory_requested=self._mem_per_cpu_check.isChecked(),
+            )
         self._queue_hint.setText(" ".join(notes))
         self._form.setRowVisible(self._queue_hint, bool(notes))
         self._fit_hint_heights()

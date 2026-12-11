@@ -1099,6 +1099,22 @@ def open_kpoint_spacing(window: MainWindow) -> None:
     window._kpoint_convergence_view._generate_button.click()
 
 
+def open_template_editor(window: MainWindow) -> None:
+    """Click ``Edit template…`` on the first profile of ``Setup > HPC clusters``."""
+
+    when_modal("ClusterSetupDialog", lambda dialog: dialog._template_edit_button.click())
+    window._open_cluster_setup_dialog()
+
+
+def select_walltime_variable(dialog: QWidget) -> None:
+    """Select ``{{walltime}}`` in the variable list, so its uses are tinted."""
+
+    variables = dialog._variables_list
+    for row in range(variables.count()):
+        if variables.item(row).text().endswith("{{walltime}}"):
+            variables.setCurrentRow(row)
+
+
 def ask_for_finer_grids(dialog: QWidget) -> None:
     """Type a spacing finer than the listed grids', so some grids are new."""
 
@@ -1460,6 +1476,16 @@ SCENES: dict[str, Scene] = {
     ),
     "cluster_setup_dialog": Scene(
         fixture_project, None, Dialog(lambda window: window._open_cluster_setup_dialog())
+    ),
+    "template_editor_dialog": Scene(
+        fixture_project,
+        None,
+        Dialog(
+            open_template_editor,
+            kind="TemplateEditorDialog",
+            size=(1100, 640),
+            prepare=select_walltime_variable,
+        ),
     ),
     "local_submission_dialog": Scene(
         fixture_project,

@@ -15,9 +15,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
+import posixpath
 import re
 import shlex
 from string import Template
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from mufinder.domain.cluster import ClusterConfig
 
 
 # Any leading-block ``#SBATCH`` line, any ``#SBATCH`` line that already
@@ -61,6 +66,39 @@ module load CASTEP
 cd $working_directory
 
 srun -n $num_processes castep.mpi $seed_name
+""",
+}
+
+#: The built-in templates written as template text, with the partition and
+#: memory lines that are spliced into the ``$name`` built-ins placed where the
+#: splice puts them. Each renders the script its built-in does.
+_BUILTIN_TEMPLATE_TEXTS: dict[str, str] = {
+    _BUILTIN_TEMPLATE_TOKEN_SLURM: """#!/bin/bash
+
+#SBATCH -J {{job_name}}
+#SBATCH -n {{num_processes}}
+#SBATCH -N {{num_nodes}}
+#SBATCH --ntasks-per-node={{cores_per_node}}
+#SBATCH -t {{walltime}}
+#SBATCH -p {{queue}}
+#SBATCH --mem-per-cpu={{mem_per_cpu}}
+
+cd {{working_directory}}
+
+{{castep_command}}
+""",
+    _BUILTIN_TEMPLATE_TOKEN_SCARF: """#!/bin/bash
+
+#SBATCH -J {{job_name}}
+#SBATCH -n {{num_processes}}
+#SBATCH -p scarf
+#SBATCH -t {{walltime}}
+#SBATCH --mem-per-cpu={{mem_per_cpu}}
+
+module load CASTEP
+cd {{working_directory}}
+
+srun -n {{num_processes}} castep.mpi {{seed_name}}
 """,
 }
 
@@ -517,6 +555,21 @@ def template_sets_partition(
     return any(_SBATCH_PARTITION_LINE_RE.match(line) for line in template.template.splitlines())
 
 
+def _directive_insert_index(lines: list[str]) -> int:
+    """Where a new ``#SBATCH`` line goes: the index of the line it goes before.
+
+    After the last ``#SBATCH`` line, else after a ``#!`` first line, else first.
+    """
+
+    insert_at = 0
+    for index, line in enumerate(lines):
+        if _SBATCH_LINE_RE.match(line):
+            insert_at = index + 1
+    if insert_at == 0 and lines and lines[0].startswith("#!"):
+        insert_at = 1
+    return insert_at
+
+
 def insert_sbatch_directive(
     script: str, directive: str, *, unless: re.Pattern[str] | None = None
 ) -> str:
@@ -542,13 +595,7 @@ def insert_sbatch_directive(
     if any(existing.match(line) for line in lines):
         return script
 
-    insert_at = 0
-    for index, line in enumerate(lines):
-        if _SBATCH_LINE_RE.match(line):
-            insert_at = index + 1
-    if insert_at == 0 and lines and lines[0].startswith("#!"):
-        insert_at = 1
-
+    insert_at = _directive_insert_index(lines)
     if insert_at > 0 and not lines[insert_at - 1].endswith("\n"):
         lines[insert_at - 1] = f"{lines[insert_at - 1]}\n"
     lines.insert(insert_at, f"{directive}\n")
@@ -603,12 +650,31 @@ def template_display_name(
         return _BUILTIN_TEMPLATE_LABELS[configured]
     if configured:
         return Path(configured).name or configured
-    token = (
+    return _BUILTIN_TEMPLATE_LABELS[_fallback_builtin_token(cluster_name)]
+
+
+def _fallback_builtin_token(cluster_name: str) -> str:
+    """The built-in a SLURM profile with no template set uses."""
+
+    return (
         _BUILTIN_TEMPLATE_TOKEN_SCARF
         if cluster_name.strip().lower() == "scarf"
         else _BUILTIN_TEMPLATE_TOKEN_SLURM
     )
-    return _BUILTIN_TEMPLATE_LABELS[token]
+
+
+def builtin_template_text(template_script_path: str, *, cluster_name: str) -> str:
+    """Return the built-in template a SLURM profile uses, written as template text.
+
+    ``template_script_path`` naming a built-in picks it; anything else (empty,
+    or a file) picks the built-in the profile falls back to without one. The
+    text renders the script that built-in does, partition and memory lines
+    included, for a working directory that needs no shell quoting.
+    """
+
+    configured = template_script_path.strip()
+    token = configured if configured in _BUILTIN_TEMPLATE_TEXTS else None
+    return _BUILTIN_TEMPLATE_TEXTS[token or _fallback_builtin_token(cluster_name)]
 
 
 def load_template_for_cluster(
@@ -745,3 +811,339 @@ def render_job_script(
         return script
     script = insert_partition_directive(script, queue_name)
     return insert_sbatch_directive(script, format_mem_per_cpu_directive(mem_per_cpu_gb))
+
+
+# --------------------------------------------------------------------------
+# The template editor: what it marks, previews, advises and offers to fix.
+
+#: The seed name the editor's preview is rendered with.
+PREVIEW_SEED_NAME = "Si_relax"
+#: The job folder's parent in the preview when the profile's cannot be filled in.
+PREVIEW_WORKING_DIRECTORY = "/path/to/jobs"
+
+#: Why a line using an optional variable is left out, by variable.
+_OMITTED_REASONS = {"queue": "no queue chosen", "mem_per_cpu": "no memory request"}
+
+#: The value of a hard-coded partition on an ``#SBATCH`` line.
+_PARTITION_VALUE_RE = re.compile(r"\s(?:-p\s*|--partition(?:=|\s+))(?P<value>[^\s{}]\S*)")
+#: A hard-coded memory option and its value on an ``#SBATCH`` line.
+_MEMORY_OPTION_RE = re.compile(r"--mem(?:-per-cpu|-per-gpu)?(?:=|\s+)[^\s{}]\S*")
+
+
+def is_comment_line(line: str) -> bool:
+    """Whether ``line`` is a shell comment: ``#``, but not an ``#SBATCH`` or ``#!`` line."""
+
+    stripped = line.lstrip()
+    return (
+        stripped.startswith("#")
+        and not stripped.startswith("#!")
+        and not _SBATCH_LINE_RE.match(line)
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateSpan:
+    """A marked part of one line: ``start`` to just before ``end``, in columns.
+
+    ``kind`` is ``"variable"`` for a catalogue ``{{name}}``, ``"unknown"`` for
+    a ``{{…}}`` naming none or a ``{{`` left open, and, in a preview line,
+    ``"value"`` for a filled-in value.
+    """
+
+    start: int
+    end: int
+    kind: str
+
+
+def template_line_spans(line: str) -> list[TemplateSpan]:
+    """Mark each ``{{…}}`` on one template line, and each ``{{`` left open."""
+
+    spans: list[TemplateSpan] = []
+    covered: list[tuple[int, int]] = []
+    for match in _TEXT_VARIABLE_RE.finditer(line):
+        kind = "variable" if match.group(1) in _TEMPLATE_VARIABLES_BY_NAME else "unknown"
+        spans.append(TemplateSpan(match.start(), match.end(), kind))
+        covered.append((match.start(), match.end()))
+    spans.extend(_unclosed_braces(line, covered))
+    return sorted(spans, key=lambda span: span.start)
+
+
+def _unclosed_braces(line: str, covered: list[tuple[int, int]]) -> list[TemplateSpan]:
+    spans: list[TemplateSpan] = []
+    position = line.find("{{")
+    while position >= 0:
+        if not any(start <= position < end for start, end in covered):
+            spans.append(TemplateSpan(position, position + 2, "unknown"))
+            position = line.find("{{", position + 2)
+        else:
+            end = next(end for start, end in covered if start <= position < end)
+            position = line.find("{{", end)
+    return spans
+
+
+@dataclass(frozen=True, slots=True)
+class PreviewLine:
+    """One line of a template's preview, for the template line it stands beside.
+
+    ``text`` is the line filled in, with ``spans`` marking the filled-in
+    values and any ``{{…}}`` left as written because it names no variable.
+    A line left out of the script keeps its template text, and ``omitted``
+    names the optional variables with no value that leave it out.
+    """
+
+    text: str
+    spans: tuple[TemplateSpan, ...] = ()
+    omitted: tuple[str, ...] = ()
+
+
+def preview_template_lines(text: str, values: Mapping[str, str | None]) -> list[PreviewLine]:
+    """Fill ``text`` line for line, so each preview line stands beside its template line.
+
+    A line using an optional variable with no value is kept, marked as left
+    out. Unlike :func:`fill_template_text` this never refuses: a ``{{…}}``
+    that names no variable, or has no value, is left as written and marked.
+    Lines are split on ``\\n`` alone, as a text editor counts them.
+    """
+
+    lines: list[PreviewLine] = []
+    for line in text.split("\n"):
+        names = [match.group(1) for match in _TEXT_VARIABLE_RE.finditer(line)]
+        omitted = tuple(
+            name
+            for name in dict.fromkeys(names)
+            if name in _TEMPLATE_VARIABLES_BY_NAME
+            and _TEMPLATE_VARIABLES_BY_NAME[name].optional
+            and not values.get(name)
+        )
+        if omitted:
+            lines.append(PreviewLine(text=line, omitted=omitted))
+            continue
+        lines.append(_filled_preview_line(line, values))
+    return lines
+
+
+def _filled_preview_line(line: str, values: Mapping[str, str | None]) -> PreviewLine:
+    parts: list[str] = []
+    spans: list[TemplateSpan] = []
+    length = 0
+    position = 0
+
+    def add_gap(gap: str) -> None:
+        nonlocal length
+        for span in _unclosed_braces(gap, []):
+            spans.append(TemplateSpan(length + span.start, length + span.end, "unknown"))
+        parts.append(gap)
+        length += len(gap)
+
+    for match in _TEXT_VARIABLE_RE.finditer(line):
+        add_gap(line[position : match.start()])
+        value = values.get(match.group(1))
+        if match.group(1) in _TEMPLATE_VARIABLES_BY_NAME and value is not None:
+            piece, kind = str(value), "value"
+        else:
+            piece, kind = match.group(0), "unknown"
+        if piece:
+            spans.append(TemplateSpan(length, length + len(piece), kind))
+        parts.append(piece)
+        length += len(piece)
+        position = match.end()
+    add_gap(line[position:])
+    return PreviewLine(text="".join(parts), spans=tuple(spans))
+
+
+def omitted_line_reason(variables: tuple[str, ...]) -> str:
+    """Say why a line using the optional ``variables``, all with no value, is left out."""
+
+    return " and ".join(_OMITTED_REASONS.get(name, f"no {{{{{name}}}}}") for name in variables)
+
+
+def preview_template_values(config: ClusterConfig, queue_name: str | None = None) -> dict[str, str]:
+    """Return the variable values the editor's preview uses for a SLURM profile.
+
+    The profile's defaults on ``queue_name`` (its default queue when ``None``),
+    with that queue's overrides: walltime, cores per node, CASTEP executable
+    and, when it requests one, memory per CPU. The job runs on one node's
+    cores, under :data:`PREVIEW_SEED_NAME`, in a folder of that name in the
+    default working directory, or in :data:`PREVIEW_WORKING_DIRECTORY` when
+    that needs a username the profile does not have.
+    """
+
+    name = config.default_queue_name if queue_name is None else queue_name
+    applied = config.for_queue(name)
+    cores = max(1, int(applied.cores_per_node))
+    base = applied.working_directory_for() or PREVIEW_WORKING_DIRECTORY
+    return template_variable_values(
+        queue_system="slurm",
+        seed_name=PREVIEW_SEED_NAME,
+        num_processes=cores,
+        cores_per_node=cores,
+        walltime=applied.default_walltime,
+        working_directory=posixpath.join(base, PREVIEW_SEED_NAME),
+        castep_executable=applied.castep_executable.strip() or "castep.mpi",
+        queue_name=name.strip(),
+        mem_per_cpu_gb=applied.default_mem_per_cpu_gb,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateEdit:
+    """A change to template text: replace columns ``start`` to ``end`` of ``line``.
+
+    ``line`` counts from 1. ``start == end`` inserts ``text``; ``text`` may
+    hold ``\\n`` to add lines.
+    """
+
+    line: int
+    start: int
+    end: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateAdvice:
+    """A warning about template text that never stops it being used.
+
+    ``line`` counts from 1; ``0`` means the template as a whole. ``fix`` is
+    the edit the warning's button makes, labelled ``fix_label``.
+    """
+
+    line: int
+    message: str
+    fix_label: str = ""
+    fix: TemplateEdit | None = None
+
+    def __str__(self) -> str:
+        return f"Line {self.line}: {self.message}" if self.line else self.message
+
+
+def template_text_advice(text: str) -> list[TemplateAdvice]:
+    """Return the warnings the editor shows for ``text``; none stops it being used.
+
+    The template does not use ``{{queue}}``, or does not use
+    ``{{mem_per_cpu}}``: each offers a fix that adds an ``#SBATCH`` line after
+    the last one, or puts the variable in place of a hard-coded partition or
+    memory request. And an optional variable on a line that is not an
+    ``#SBATCH`` line, which is then left out whole when it has no value.
+    """
+
+    if not text.strip():
+        return []
+    lines = text.split("\n")
+    used = {use.name for use in find_template_variables(text)}
+    advice: list[TemplateAdvice] = []
+    if "queue" not in used:
+        advice.append(
+            _variable_advice(
+                lines,
+                pattern=_PARTITION_VALUE_RE,
+                line_filter=_SBATCH_PARTITION_LINE_RE,
+                replacement="{{queue}}",
+                directive="#SBATCH -p {{queue}}",
+                message="The template does not use {{queue}}, so the chosen queue is not "
+                "written into the script.",
+                use_label="Use {{queue}}",
+                add_label="Add queue line",
+            )
+        )
+    if "mem_per_cpu" not in used:
+        advice.append(
+            _variable_advice(
+                lines,
+                pattern=_MEMORY_OPTION_RE,
+                line_filter=_SBATCH_MEMORY_LINE_RE,
+                replacement="--mem-per-cpu={{mem_per_cpu}}",
+                directive="#SBATCH --mem-per-cpu={{mem_per_cpu}}",
+                message="The template does not use {{mem_per_cpu}}, so the memory request "
+                "is not written into the script.",
+                use_label="Use {{mem_per_cpu}}",
+                add_label="Add memory line",
+            )
+        )
+    seen: set[tuple[int, str]] = set()
+    for use in find_template_variables(text):
+        variable = template_variable(use.name)
+        if variable is None or not variable.optional or (use.line, use.name) in seen:
+            continue
+        seen.add((use.line, use.name))
+        if _SBATCH_LINE_RE.match(lines[use.line - 1]):
+            continue
+        advice.append(
+            TemplateAdvice(
+                use.line,
+                f"{{{{{use.name}}}}} is not on an #SBATCH line; the whole line is left "
+                "out when it has no value.",
+            )
+        )
+    return advice
+
+
+def _variable_advice(
+    lines: list[str],
+    *,
+    pattern: re.Pattern[str],
+    line_filter: re.Pattern[str],
+    replacement: str,
+    directive: str,
+    message: str,
+    use_label: str,
+    add_label: str,
+) -> TemplateAdvice:
+    """A missing-variable warning: replace a hard-coded value, else add a line."""
+
+    for number, line in enumerate(lines, start=1):
+        if not line_filter.match(line):
+            continue
+        match = pattern.search(line)
+        if match is None:
+            continue
+        start, end = match.span("value") if "value" in pattern.groupindex else match.span()
+        return TemplateAdvice(
+            number, message, use_label, TemplateEdit(number, start, end, replacement)
+        )
+    insert_at = _directive_insert_index(lines)
+    if insert_at == 0:
+        edit = TemplateEdit(1, 0, 0, f"{directive}\n")
+    else:
+        end = len(lines[insert_at - 1])
+        edit = TemplateEdit(insert_at, end, end, f"\n{directive}")
+    return TemplateAdvice(0, message, add_label, edit)
+
+
+def template_text_ignores_queue(text: str) -> bool:
+    """Whether template text neither names a partition nor uses ``{{queue}}``."""
+
+    if any(use.name == "queue" for use in find_template_variables(text)):
+        return False
+    return not any(_SBATCH_PARTITION_LINE_RE.match(line) for line in text.splitlines())
+
+
+def template_text_ignores_memory(text: str) -> bool:
+    """Whether template text neither requests memory nor uses ``{{mem_per_cpu}}``."""
+
+    if any(use.name == "mem_per_cpu" for use in find_template_variables(text)):
+        return False
+    return not any(_SBATCH_MEMORY_LINE_RE.match(line) for line in text.splitlines())
+
+
+def submission_template_notes(
+    config: ClusterConfig, *, queue_name: str, memory_requested: bool
+) -> list[str]:
+    """Say what of a submission's choices the queue's template text leaves unused.
+
+    Only template text is read: a file or built-in has the partition and
+    memory lines written in. The queue is unused when the text neither names
+    a partition nor uses ``{{queue}}``; the memory request when one is asked
+    for and the text has no memory line and no ``{{mem_per_cpu}}``.
+    """
+
+    if config.queue_system.strip().lower() != "slurm":
+        return []
+    text = config.for_queue(queue_name).template_script_text
+    if not text.strip():
+        return []
+    notes: list[str] = []
+    if queue_name.strip() and template_text_ignores_queue(text):
+        notes.append("The job script template does not use the chosen queue.")
+    if memory_requested and template_text_ignores_memory(text):
+        notes.append("The job script template does not use the memory request.")
+    return notes
