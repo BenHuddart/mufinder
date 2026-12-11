@@ -1243,6 +1243,71 @@ def test_reopening_explorer_keeps_3d_viewer_usable_and_plot_precedes_listener(
     assert explorer.profile_plot.uep_axes is None
 
 
+@pytest.mark.parametrize("size", [(1160, 776), (1280, 960)])
+def test_plot_popout_button_does_not_overlap_twin_uep_axis(qapp, size: tuple[int, int]) -> None:
+    apply_theme(qapp, THEME_LIGHT)
+    widget = TransitionStateExplorerWidget()
+    try:
+        host = _cubic_host(5.0)
+        uep_field: Any = _AnalyticUepField(
+            np.diag([5.0, 5.0, 5.0]),
+            lambda r: 0.3 * np.sin(r[1]) ** 2 + 0.1 * (r[0] - 2.5) ** 2,
+        )
+        widget.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-popout-clear",
+                    label="4c · site 1 → 4c · site 1 · along c (1.48 Å)",
+                    start_fractional=(0.5, 0.25, 0.25),
+                    end_fractional=(0.5, 0.75, 0.25),
+                    structure=host,
+                    candidates=(_all_dimension_candidates()[2],),
+                    uep_field=uep_field,
+                )
+            ]
+        )
+        widget.set_saved_transition_states(_sample_saved_rows())
+        widget.resize(*size)
+        widget.show()
+        assert pump_until(lambda: not widget.is_uep_busy())
+        widget.profile_plot.canvas.draw()
+        qapp.processEvents()
+
+        frame = widget.profile_plot.frame
+        canvas = widget.profile_plot.canvas
+        uep_axes = widget.profile_plot.uep_axes
+        assert uep_axes is not None
+        renderer = canvas.get_renderer()
+        dpr = canvas.devicePixelRatioF() or 1.0
+        canvas_h = canvas.height()
+        overlay_rect = frame._overlay.geometry()
+
+        # Check that the right-hand twin y-axis label and every visible right tick label sit
+        # strictly clear of PlotFrame's top-right pop-out overlay rectangle.
+        artists_to_check = [
+            uep_axes.yaxis.label,
+            *(tick for tick in uep_axes.get_yticklabels() if tick.get_text().strip()),
+        ]
+        for artist in artists_to_check:
+            bbox = artist.get_window_extent(renderer=renderer)
+            if bbox.width <= 0 or bbox.height <= 0:
+                continue
+            left_px = bbox.x0 / dpr
+            right_px = bbox.x1 / dpr
+            top_px = canvas_h - (bbox.y1 / dpr)
+            bottom_px = canvas_h - (bbox.y0 / dpr)
+            overlaps_x = right_px > overlay_rect.left() and left_px < overlay_rect.right()
+            overlaps_y = bottom_px > overlay_rect.top() and top_px < overlay_rect.bottom()
+            assert not (overlaps_x and overlaps_y), (
+                f"Artist {artist.get_text()!r} bbox ({left_px:.1f},{top_px:.1f})-({right_px:.1f},{bottom_px:.1f}) "
+                f"overlaps pop-out overlay {overlay_rect}"
+            )
+    finally:
+        widget.shutdown()
+        widget.close()
+        apply_theme(qapp, THEME_LIGHT)
+
+
 def test_profile_preserves_displayed_via_image_without_periodic_folding(explorer, qapp) -> None:
     host = _cubic_host(5.0)
     start = (0.0, 0.0, 0.0)

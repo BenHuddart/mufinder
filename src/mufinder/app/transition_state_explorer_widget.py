@@ -529,7 +529,7 @@ class _ExplorerSplitter(QSplitter):
 class _HopProfilePlot(QWidget):
     """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
 
-    _MINIMUM_CANVAS_SIZE = (240, 140)
+    _MINIMUM_CANVAS_SIZE = (240, 155)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -639,6 +639,14 @@ class _HopProfilePlot(QWidget):
             self._canvas.draw_idle()
             return
 
+        has_uep = bool(self._uep_profile is not None and self._uep_profile.reaction_coordinates)
+        axes.set_title(
+            "Hop clearance and UEP profile" if has_uep else "Hop clearance profile",
+            loc="left",
+            fontsize="medium",
+            color=palette.text_primary,
+            pad=15.0,
+        )
         s_vals = np.asarray(self._clearance_profile.reaction_coordinates, dtype=float)
         clearance_vals = np.asarray(self._clearance_profile.values, dtype=float)
         handles = []
@@ -653,7 +661,7 @@ class _HopProfilePlot(QWidget):
         handles.append(clearance_line)
         labels.append("Clearance (Å)")
         axes.set_xlabel("Reaction coordinate s")
-        axes.set_ylabel("Clearance (Å)", color=series.energy)
+        axes.set_ylabel("Clearance (Å)", color=series.energy, fontsize="small")
         axes.tick_params(axis="y", colors=series.energy)
         axes.set_xlim(0.0, 1.0)
 
@@ -697,7 +705,7 @@ class _HopProfilePlot(QWidget):
             )
             handles.append(uep_line)
             labels.append("ΔUEP (meV)")
-            uep_axes.set_ylabel("ΔUEP (meV)", color=series.stress)
+            uep_axes.set_ylabel("ΔUEP (meV)", color=series.stress, fontsize="small")
             uep_axes.tick_params(axis="y", colors=series.stress)
             if (
                 self._ts_reaction_coord is not None
@@ -890,7 +898,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._right_splitter.addWidget(self._profile_plot)
         self._right_splitter.setStretchFactor(0, 3)
         self._right_splitter.setStretchFactor(1, 2)
-        self._right_splitter.setSizes([250, 155])
+        self._right_splitter.setSizes([240, 165])
 
         self._main_splitter.addWidget(left_pane)
         self._main_splitter.addWidget(self._right_splitter)
