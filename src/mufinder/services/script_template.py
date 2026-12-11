@@ -235,11 +235,11 @@ class TemplateTextError(ValueError):
 
 
 def template_text_lines(text: str, *, keepends: bool = False) -> list[str]:
-    """Split template text into lines at ``\n`` only, as the editor shows them.
+    """Split template text into lines at ``\\n`` only, as the editor shows them.
 
     Validation, rendering, the preview and the editor's advice all count
     lines this way, so a form feed or other separator ``str.splitlines``
-    breaks at stays inside its line. ``keepends`` keeps each ``\n``; a
+    breaks at stays inside its line. ``keepends`` keeps each ``\\n``; a
     final empty line is dropped then, so joining gives ``text`` back.
     """
 
