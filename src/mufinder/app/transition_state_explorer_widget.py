@@ -529,7 +529,7 @@ class _ExplorerSplitter(QSplitter):
 class _HopProfilePlot(QWidget):
     """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
 
-    _MINIMUM_CANVAS_SIZE = (240, 155)
+    _MINIMUM_CANVAS_SIZE = (240, 120)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -802,8 +802,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._worker_poll_timer.timeout.connect(self._poll_worker_mailboxes)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(card_margins())
-        root.setSpacing(form_spacing())
+        root.setContentsMargins(0, SPACING.xs, 0, 0)
+        root.setSpacing(SPACING.xs)
 
         root.addWidget(self._build_explorer_group(), 1)
         root.addWidget(self._build_saved_group(), 0)
@@ -826,7 +826,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._explorer_group = QGroupBox("Symmetry and saddle explorer", self)
         layout = QVBoxLayout(self._explorer_group)
         layout.setContentsMargins(card_margins())
-        layout.setSpacing(form_spacing())
+        layout.setSpacing(SPACING.xs)
 
         # Hop selector row
         hop_row = QHBoxLayout()

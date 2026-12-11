@@ -2582,7 +2582,7 @@ def test_schema_8_analysis_workspaces_and_summary_migrate_on_load(tmp_path: Path
     assert LEGACY_ANALYSIS_WORKSPACES_KEY not in loaded.ui_state
     assert LEGACY_MUON_SITES_SUMMARY_KEY not in loaded.ui_state
     assert loaded.ui_state[ACTIVE_RELAXATION_ANALYSIS_WORKSPACE_KEY] == remapped_id
-    assert loaded.ui_state["downstream_show_every_relaxed_site"] == {"quantum_corrections": True}
+    assert "downstream_show_every_relaxed_site" not in loaded.ui_state
     assert loaded.ui_state[RELAXATION_ANALYSIS_VIEW_STATES_KEY] == {
         _SCHEMA_8_FIRST_WS_ID: {
             "show_shifted_positions": True,

@@ -55,6 +55,12 @@ from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CH
 from mufinder.domain.models import Job
 from mufinder.persistence.codec import to_jsonable
 from mufinder.services.project_service import ProjectDocument, ProjectService, UnsavedChanges
+from mufinder.services.source_candidates import (
+    ENERGY_BARRIERS_FORM_STATE_KEY,
+    charge_state_for_job,
+    eligible_energy_barrier_endpoint_candidates,
+    energy_barrier_generated_sources,
+)
 from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import set_job_state
 from tests.support.main_window import fake_local_submission, flush_dashboard
@@ -165,6 +171,55 @@ def _add_uep_rows(window: MainWindow, count: int) -> None:
         window._uep_view._add_row()
 
 
+def _add_energy_barrier_rows(window: MainWindow, count: int) -> None:
+    document = window._document
+    if document is None or count <= 0:
+        return
+    endpoints = sorted(
+        eligible_energy_barrier_endpoint_candidates(document),
+        key=lambda item: item.site.label,
+    )
+    require(len(endpoints) >= 2, "energy_barriers scene needs two relaxed endpoints")
+    reactant, product = endpoints[0], endpoints[1]
+    form = dict(document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY, {}))
+    existing = list(form.get("generated_sources", []))
+    used_keys = {
+        str(entry.get("key", ""))
+        for entry in (*existing, *energy_barrier_generated_sources(document))
+        if isinstance(entry, Mapping)
+    }
+    index = 1
+    added = 0
+    while added < count:
+        key = "source-key" if index == 1 else f"source-key-{index}"
+        if key not in used_keys:
+            used_keys.add(key)
+            existing.append(
+                {
+                    "key": key,
+                    "label": f"{reactant.site.label}_to_{product.site.label}_path{index}",
+                    "path_index": index,
+                    "reactant_site_id": str(reactant.site.id),
+                    "reactant_run_id": str(reactant.run.id),
+                    "reactant_job_id": str(reactant.job.id),
+                    "reactant_structure_id": str(reactant.structure.id),
+                    "product_site_id": str(product.site.id),
+                    "product_run_id": str(product.run.id),
+                    "product_job_id": str(product.job.id),
+                    "product_structure_id": str(product.structure.id),
+                    "path_start_fractional": [0.25, 0.25, 0.25],
+                    "path_end_fractional": [0.75, 0.25, 0.25],
+                    "path_length_ang": 2.5,
+                    "charge_state": charge_state_for_job(reactant.job),
+                }
+            )
+            added += 1
+        index += 1
+    form["generated_sources"] = existing
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = form
+    window._energy_barriers_controller.refresh_view()
+
+
 def _private(view_name: str, attribute: str) -> Callable[[MainWindow], Any]:
     return lambda window: getattr(getattr(window, view_name), attribute)
 
@@ -175,13 +230,11 @@ def _page(view_name: str) -> Callable[[MainWindow], QWidget]:
 
 #: Why a clause does not apply, shared by the tables it holds for.
 NO_FILE_QUESTION = "Dismiss leaves the job and its folder in the project; there is nothing to ask."
-SOURCE_CONFIGURE_ONLY = "It has no per-row Configure; Configure acts on the selection."
 NO_RUN_BUTTONS = "It has no run buttons; its run entry is the row's Resubmit…."
 NO_FREE_TEXT_ROW = "Its rows cannot be blank or invalid."
 CENSUS = "tests/app/test_accessible_names.py counts this page's controls with a row in it."
 DASHBOARD_REMOVE = "The dashboard has no Remove Selected; ✕, the menu and Delete dismiss."
 NO_CONFIGURE = "The dashboard configures nothing."
-NO_ROW_REMOVE = "Its rows have no remove control; Remove Selected, Delete and the menu remove them."
 COMPLETED_ROW_EDITS = (
     "A completed row whose job inputs are on disk stays configurable: an edit marks it "
     "for running again (completed_row_edits)."
@@ -297,11 +350,10 @@ JOB_TABLES: dict[str, JobTable] = {
             route="energy_barriers",
             view=lambda window: window._energy_barriers_view,
             table=lambda window: window._energy_barriers_view._sources_table,
+            add_rows=_add_energy_barrier_rows,
             count_label=lambda window: window._energy_barriers_view._selection_count_label,
-            fixed_rows=3,
+            tab="Paths & barriers",
             not_applicable={
-                "removal_asks_first:row control": NO_ROW_REMOVE,
-                "row_configure_opens_that_row": SOURCE_CONFIGURE_ONLY,
                 "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
                 "blank_row_controls_named": NO_FREE_TEXT_ROW,
                 "accessible_names": CENSUS,
@@ -431,16 +483,12 @@ def put_table_on_show(window: MainWindow, entry: JobTable) -> None:
     require(window.show_page(entry.route), entry.route)
     QApplication.processEvents()
     page = window._main_stack.currentWidget()
-    for box in page.findChildren(QCheckBox):
-        # Energy Barriers still scopes its rows to the pinned sites.
-        if box.text() == "Show every relaxed site" and box.isVisible() and not box.isChecked():
-            box.click()
     if entry.tab is not None:
         found = [
             (bar, index)
             for bar in page.findChildren(QTabBar)
             for index in range(bar.count())
-            if bar.tabText(index) == entry.tab
+            if bar.tabText(index).replace("&&", "&") == entry.tab
         ]
         require(found, f"{entry.name}: no tab reads {entry.tab!r}")
         for bar, index in found:
@@ -460,9 +508,10 @@ def open_job_table(
 
     states = tuple(states)
     service = ProjectService()
-    document, _definition, _source, _root = seed_energy_barriers_document(
-        service, tmp_path, paths=3
-    )
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path, paths=3)
+    if entry.name == "energy_barriers":
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
+        definition.parameters["configuration"]["sources"] = []
     if entry.name in {"hyperfine_coupling", "quantum_corrections"}:
         # Three-row removal clauses (e.g. every_question_before_any_change) need a third relaxed site.
         host = document.structures[document.project.host_structure_id]

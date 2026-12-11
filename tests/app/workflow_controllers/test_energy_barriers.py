@@ -24,7 +24,6 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.app.workflow_parameters import mixed_parameter_names
 from mufinder.castep_io.types import ValueWithUnit
 
-from mufinder.services.muon_sites_summary import ENERGY_BARRIERS_SCOPE, set_show_every_relaxed_site
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition as _CalculationDefinition
@@ -75,26 +74,57 @@ from tests.support.controllers import (
 # --------------------------------------------------------------------------- #
 
 
+class _FakeExplorerView:
+    """Minimal TransitionStateExplorerWidget stand-in for controller tests."""
+
+    def __init__(self) -> None:
+        self.hops_calls: list[dict] = []
+        self.saved_calls: list[tuple[list, str | None]] = []
+        self.cluster_available_calls: list[bool] = []
+        self.selected_site_id: str | None = None
+        self.clear_calls: int = 0
+
+    def clear(self) -> None:
+        self.clear_calls += 1
+        self.hops_calls.append({"hops": []})
+        self.saved_calls.append(([], None))
+        self.selected_site_id = None
+
+    def set_hops(self, hops, **kwargs) -> None:
+        self.hops_calls.append({"hops": list(hops), **kwargs})
+
+    def set_saved_transition_states(self, rows, *, selected_site_id=None) -> None:
+        self.saved_calls.append((list(rows), selected_site_id))
+        if selected_site_id is not None:
+            self.selected_site_id = selected_site_id
+
+    def set_cluster_available(self, available: bool) -> None:
+        self.cluster_available_calls.append(available)
+
+    def selected_saved_site_id(self) -> str | None:
+        return self.selected_site_id
+
+    def selected_hop_key(self) -> str:
+        return ""
+
+
 class _FakeEnergyBarriersView:
     """Minimal EnergyBarriersWidget stand-in for controller tests."""
 
     def __init__(self) -> None:
-        self.endpoint_calls: list[tuple] = []
+        self.endpoint_calls: list[dict] = []
         self.sources: list[list] = []
-        self.site_scopes: list[dict] = []
         self.neb_previews: list[dict] = []
         self.path_previews: list[dict] = []
         self.cleared_previews: list[str | None] = []
         self.path_symmetry_notes: list[str] = []
+        self.transition_state_explorer = _FakeExplorerView()
 
     def set_path_symmetry_note(self, text: str) -> None:
         self.path_symmetry_notes.append(text)
 
-    def set_site_scope(self, **kwargs) -> None:
-        self.site_scopes.append(kwargs)
-
-    def set_endpoint_options(self, rows, **kwargs) -> None:
-        self.endpoint_calls.append((list(rows), kwargs))
+    def set_endpoints(self, **kwargs) -> None:
+        self.endpoint_calls.append(kwargs)
 
     def set_sources(self, rows) -> None:
         self.sources.append(list(rows))
@@ -171,9 +201,11 @@ def test_energy_barriers_controller_refresh_view_clears_when_document_none() -> 
         make_context(document=None), _stub_energy_barriers_deps(), lambda: view
     )
     controller.refresh_view()
-    assert view.endpoint_calls[-1][0] == []
+    assert view.endpoint_calls[-1]["reactant"] is None
+    assert view.endpoint_calls[-1]["product"] is None
+    assert view.endpoint_calls[-1]["has_eligible_endpoints"] is False
     assert view.sources == [[]]
-    assert view.sources == [[]]
+    assert view.transition_state_explorer.clear_calls == 1
 
 
 def test_energy_barriers_controller_refresh_view_fills_barriers_in_the_path_row(
@@ -185,7 +217,6 @@ def test_energy_barriers_controller_refresh_view_fills_barriers_in_the_path_row(
     document, definition, _source, output_root = _seed_energy_barriers_document(
         service, tmp_path, row_settings={"num_farms": 3}
     )
-    set_show_every_relaxed_site(document, ENERGY_BARRIERS_SCOPE, True)
     job = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
     job.status = JobStatus.COMPLETED
     definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
@@ -208,10 +239,10 @@ def test_energy_barriers_controller_refresh_view_fills_barriers_in_the_path_row(
 
     controller.refresh_view()
 
-    endpoint_rows, endpoint_options = view.endpoint_calls[-1]
-    assert [row.label for row in endpoint_rows] == ["siteA", "siteB"]
-    assert endpoint_options["reactant_key"] == endpoint_rows[0].key
-    assert endpoint_options["product_key"] == endpoint_rows[1].key
+    endpoint_state = view.endpoint_calls[-1]
+    assert endpoint_state["reactant"].label == "siteA"
+    assert endpoint_state["product"].label == "siteB"
+    assert endpoint_state["has_eligible_endpoints"] is True
     assert len(view.sources[-1]) == 1
     source_row = view.sources[-1][0]
     assert source_row.hop == "siteA → siteB"
@@ -375,7 +406,6 @@ def test_energy_barriers_show_path_says_why_it_cannot_show_a_path(tmp_path: Path
 def test_energy_barriers_endpoints_sharing_a_label_name_their_job(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    set_show_every_relaxed_site(document, ENERGY_BARRIERS_SCOPE, True)
     for site in document.sites.values():
         site.label = "same"
     controller = _neb_controller(service, document, output_root)
@@ -437,14 +467,16 @@ def test_energy_barriers_hop_and_endpoints_name_a_site_alike(tmp_path: Path) -> 
 
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    set_show_every_relaxed_site(document, ENERGY_BARRIERS_SCOPE, True)
     view = _FakeEnergyBarriersView()
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     controller.refresh_view()
 
-    endpoint_rows, _options = view.endpoint_calls[-1]
-    names = [row.label.split(" (")[0] for row in endpoint_rows]
+    endpoint_state = view.endpoint_calls[-1]
+    names = [
+        endpoint_state["reactant"].label.split(" (")[0],
+        endpoint_state["product"].label.split(" (")[0],
+    ]
     assert view.sources[-1][0].hop == f"{names[0]} → {names[1]}"
 
 
@@ -664,7 +696,6 @@ def test_energy_barriers_controller_refresh_view_states_the_path_symmetry(
 ) -> None:
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    set_show_every_relaxed_site(document, ENERGY_BARRIERS_SCOPE, True)
     host = document.structures[document.project.host_structure_id]
     if host_spins is not None:
         host.properties["atomic_spins"] = host_spins
@@ -1075,7 +1106,7 @@ def test_energy_barriers_controller_generates_and_removes_paths(tmp_path: Path) 
     assert keys[0] == "source-key"
     assert keys[1:] == [f"{reactant}:{product}:{index}" for index in range(2, len(keys) + 1)]
     assert persisted == ["persist"]
-    assert view.endpoint_calls[-1][1]["max_path_length_text"] == "4"
+    assert view.endpoint_calls[-1]["max_path_length_text"] == "4"
 
     # Removing the original path drops it from the form state and from the
     # definition, which is deleted once it holds no path.
@@ -1817,3 +1848,750 @@ def test_neb_missing_product_job_still_inherits_reactant_param_spin_false(
     (param_path,) = output_root.rglob("*.param")
     assert "SPIN_POLARIZED : FALSE" in param_path.read_text(encoding="utf-8")
     assert job.label
+
+
+# --------------------------------------------------------------------------- #
+# PR 10.9: Site catalogue endpoints, Transition states explorer wiring,
+# shared saddles, Ito et al. ΔZPE barriers, TS-seeded NEB provenance,
+# peak promotion, imaginary-mode tangent angle, and stale guards.
+# --------------------------------------------------------------------------- #
+
+
+def _seed_relaxed_transition_state(
+    service: ProjectService,
+    document,
+    *,
+    name: str = "TS 1",
+    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    total_energy_eV: float | None = -99.95,
+    charge_state: str = "positive_muon",
+    phonon_zpe_eV: float | None = None,
+    phonon_scope: str = "muon_only",
+    phonon_file: Path | None = None,
+):
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    host = document.structures[document.project.host_structure_id]
+    record = create_transition_state_site(
+        document,
+        host_fractional,
+        name=name,
+        charge_state=charge_state,
+        origin="manual",
+    )
+    muon_site = document.sites[record.representative_site_id]
+    relaxed = _Structure(
+        label=f"{name} relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=[list(row) for row in host.lattice_vectors],
+        species=["Si", "Si", "H:mu"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.52, 0.5, 0.5],
+            [float(host_fractional[0]), float(host_fractional[1]), float(host_fractional[2])],
+        ],
+        parent_structure_id=host.id,
+        properties={
+            "atomic_spins": [1.0, -1.0, 0.0],
+            "source_workflow_stage": "muon_relaxation",
+        },
+    )
+    document.structures[relaxed.id] = relaxed
+    calc_type = (
+        "castep_muonium_relaxation"
+        if charge_state == "muonium"
+        else "castep_positivemuon_relaxation"
+    )
+    job = service.add_job(
+        document,
+        label=f"mu-{name.replace(' ', '_').lower()}",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=calc_type,
+    )
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    result_data: dict[str, object] = {}
+    if total_energy_eV is not None:
+        result_data["final_energy_eV"] = total_energy_eV
+    result = _Result(
+        calculation_run_id=run.id,
+        derived_structure_ids=[relaxed.id],
+        data=result_data,
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    muon_site.status = "relaxed"
+    muon_site.relaxation_run_id = run.id
+    if total_energy_eV is not None:
+        muon_site.total_energy_eV = total_energy_eV
+    record.representative_job_id = job.id
+    reconcile_stopping_sites(document)
+
+    phonon_result = None
+    if phonon_zpe_eV is not None or phonon_file is not None:
+        phonon_job = service.add_job(
+            document,
+            label=f"phonon-{name.replace(' ', '_').lower()}",
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_PHONON_CALC_TYPE,
+        )
+        phonon_job.status = JobStatus.COMPLETED
+        phonon_run = CalculationRun(
+            job_id=phonon_job.id, status=JobStatus.COMPLETED, convergence_achieved=True
+        )
+        pdata: dict[str, object] = {
+            "phonon_scope": phonon_scope,
+            "source_relaxation_run_id": str(run.id),
+            "muon_frequencies_cm": [-350.0, 1100.0, 1300.0],
+        }
+        if phonon_zpe_eV is not None:
+            pdata["muon_zpe_total_eV"] = phonon_zpe_eV
+        if phonon_file is not None:
+            pdata["phonon_file"] = str(phonon_file)
+        phonon_result = _Result(
+            calculation_run_id=phonon_run.id,
+            result_type=QUANTUM_PHONON_CALC_TYPE,
+            data=pdata,
+        )
+        phonon_run.result_id = phonon_result.id
+        document.runs[phonon_run.id] = phonon_run
+        document.results[phonon_result.id] = phonon_result
+        qdef = next(
+            (
+                defn
+                for defn in document.calculations.values()
+                if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+                and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+            ),
+            None,
+        )
+        if qdef is None:
+            qdef = _CalculationDefinition(
+                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+                parameters={"phonon_job_ids_by_label": {}},
+            )
+            document.calculations[qdef.id] = qdef
+        qdef.parameters.setdefault("phonon_job_ids_by_label", {})[record.source_key] = str(
+            phonon_job.id
+        )
+
+    return record, job, relaxed, phonon_result
+
+
+def _attach_endpoint_energies_and_zpe(
+    service: ProjectService,
+    document,
+    source: dict,
+    *,
+    reactant_energy_eV: float = -100.0,
+    product_energy_eV: float = -100.0,
+    reactant_zpe_eV: float | None = None,
+    product_zpe_eV: float | None = None,
+    phonon_scope: str = "muon_only",
+) -> None:
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    for side, energy, zpe in (
+        ("reactant", reactant_energy_eV, reactant_zpe_eV),
+        ("product", product_energy_eV, product_zpe_eV),
+    ):
+        site_obj = document.sites[UUID(source[f"{side}_site_id"])]
+        site_obj.total_energy_eV = energy
+        run = document.runs[UUID(source[f"{side}_run_id"])]
+        result = document.results[run.result_id]
+        result.data["final_energy_eV"] = energy
+        if zpe is not None:
+            site_key = str(source[f"{side}_site_id"])
+            pjob = service.add_job(
+                document,
+                label=f"phonon-{side}",
+                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                calc_type=QUANTUM_PHONON_CALC_TYPE,
+            )
+            pjob.status = JobStatus.COMPLETED
+            prun = CalculationRun(
+                job_id=pjob.id, status=JobStatus.COMPLETED, convergence_achieved=True
+            )
+            presult = _Result(
+                calculation_run_id=prun.id,
+                result_type=QUANTUM_PHONON_CALC_TYPE,
+                data={
+                    "muon_zpe_total_eV": zpe,
+                    "muon_frequencies_cm": [1200.0, 1400.0, 1600.0],
+                    "source_relaxation_run_id": str(run.id),
+                    "phonon_scope": phonon_scope,
+                },
+            )
+            prun.result_id = presult.id
+            document.runs[prun.id] = prun
+            document.results[presult.id] = presult
+            qdef = next(
+                (
+                    defn
+                    for defn in document.calculations.values()
+                    if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+                    and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+                ),
+                None,
+            )
+            if qdef is None:
+                qdef = _CalculationDefinition(
+                    workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                    calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+                    parameters={"phonon_job_ids_by_label": {}},
+                )
+                document.calculations[qdef.id] = qdef
+            qdef.parameters.setdefault("phonon_job_ids_by_label", {})[site_key] = str(pjob.id)
+
+
+def _attach_comparable_relaxation_rows(document, jobs: list) -> None:
+    from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    rows = []
+    job_ids_by_label: dict[str, str] = {}
+    for job in jobs:
+        rows.append(
+            {
+                "label": job.label,
+                "charge_state": "positive_muon",
+                "supercell_matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "params": {
+                    "cut_off_energy": "400 eV",
+                    "kpoint_mp_grid": [2, 2, 2],
+                    "xc_functional": "PBE",
+                },
+            }
+        )
+        job_ids_by_label[job.label] = str(job.id)
+    definition = _CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": job_ids_by_label,
+            "configuration": {"rows": rows},
+        },
+    )
+    document.calculations[definition.id] = definition
+
+
+def test_energy_barriers_choose_endpoint_uses_stopping_sites_and_rejects_ts_in_generate_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import muon_sites_dialog
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _ts_job, _ts_struct, _ts_phonon = _seed_relaxed_transition_state(service, document)
+    warnings: list[tuple[str, str]] = []
+    persisted: list[str] = []
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        persisted=persisted,
+        deps=_stub_energy_barriers_deps(show_warning=lambda t, m: warnings.append((t, m))),
+    )
+
+    seen_requests: list[object] = []
+
+    def _fake_choose_sites(_doc, request, **_kwargs):
+        seen_requests.append(request)
+        return muon_sites_dialog.SiteChoice(keys=(source["product_site_id"],))
+
+    monkeypatch.setattr(muon_sites_dialog, "choose_sites", _fake_choose_sites)
+    controller.choose_endpoint("reactant")
+
+    assert len(seen_requests) == 1
+    assert seen_requests[0].accepted_kinds == "stopping_sites"
+    assert seen_requests[0].many is False
+    assert (
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["selected_reactant_key"]
+        == source["product_site_id"]
+    )
+    assert persisted == ["persist"]
+
+    # Generating paths with a transition state as an endpoint is refused cleanly.
+    controller.generate_paths(ts_record.source_key, source["product_site_id"], "4.0")
+    assert warnings
+    assert "equilibrium" in warnings[-1][1].lower() or "endpoint" in warnings[-1][1].lower()
+
+
+def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host_fractional(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    # Supercell fractional (0.25, 0.25, 0.25) in a 2x1x1 supercell (a=10 Å vs host a=5 Å)
+    # corresponds to Cartesian (2.5, 1.25, 1.25) Å, i.e. host fractional (0.5, 0.25, 0.25).
+    persisted: list[str] = []
+    refreshed: list[bool] = []
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        persisted=persisted,
+        deps=_stub_energy_barriers_deps(
+            refresh_site_consumers=lambda reclass: refreshed.append(reclass)
+        ),
+    )
+
+    payload = TransitionStateSavePayload(
+        hop_key="source-key",
+        fractional_position=(0.25, 0.25, 0.25),
+        unwrapped_fractional_position=(0.25, 0.25, 0.25),
+        cartesian_position_ang=(2.5, 1.25, 1.25),
+        start_fractional=(0.25, 0.25, 0.25),
+        end_fractional=(0.75, 0.25, 0.25),
+        locus_dimension=1,
+        symmetry_constraint_count=2,
+        constraint_normals_cartesian=((0.0, 1.0, 0.0), (0.0, 0.0, 1.0)),
+        wyckoff_label="2a",
+        site_symmetry_symbol="2mm",
+        source="symmetry_locus",
+        clearance_ang=1.42,
+        uep_potential_ev=-0.25,
+        hop_angle_deg=0.0,
+        exchanges_endpoints=True,
+        stabilizer_order=2,
+        locus_coordinates_ang=(0.15,),
+    )
+    record = controller.save_transition_state(payload)
+
+    assert record is not None
+    assert record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert record.fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-6)
+    assert view.transition_state_explorer.selected_site_id == str(record.id)
+    assert persisted == ["persist"]
+    assert refreshed == [False]
+
+
+def test_energy_barriers_explorer_handoffs_relax_hessian_modes_reclassify_nudge_catalogue_remove(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    phonon_file = tmp_path / "ts.phonon"
+    phonon_file.write_text(
+        "\n".join(
+            [
+                " BEGIN header",
+                " Number of ions 3",
+                " Number of branches 3",
+                " Number of wavevectors 1",
+                " Frequencies in cm-1",
+                " Unit cell vectors (A)",
+                "   5.000000 0.000000 0.000000",
+                "   0.000000 5.000000 0.000000",
+                "   0.000000 0.000000 5.000000",
+                " Fractional Co-ordinates",
+                "      1   0.000000 0.000000 0.000000   Si  28.0855",
+                "      2   0.520000 0.500000 0.500000   Si  28.0855",
+                "      3   0.500000 0.250000 0.250000   H:mu   0.113429",
+                " END header",
+                " q-pt=    1  0.000000  0.000000  0.000000   1.000000",
+                "      1   -450.000000",
+                "      2   -220.000000",
+                "      3    600.000000",
+                " Phonon Eigenvectors",
+                " Mode Ion   X                          Y                          Z",
+                "    1   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   3   1.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    2   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    2   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    2   3   0.000000 0.000000  1.000000 0.000000  0.000000 0.000000",
+                "    3   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    3   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    3   3   0.000000 0.000000  0.000000 0.000000  1.000000 0.000000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    ts_record, _ts_job, _ts_struct, ts_phonon = _seed_relaxed_transition_state(
+        service, document, name="TS ridge", phonon_zpe_eV=0.45, phonon_file=phonon_file
+    )
+    staged_calls: list[tuple] = []
+    hessian_calls: list[tuple] = []
+    opened_modes: list[str] = []
+    opened_catalogue: list[object] = []
+    refreshed: list[bool] = []
+    warnings: list[tuple[str, str]] = []
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(
+            stage_transition_state=lambda site_id, **kw: (
+                staged_calls.append((site_id, kw)) or "staged-key"
+            ),
+            ensure_and_run_muon_hessian=lambda source_key, **kw: (
+                hessian_calls.append((source_key, kw)) or True
+            ),
+            open_phonon_analysis=lambda result_id: opened_modes.append(result_id),
+            open_site_catalogue=lambda site_id: opened_catalogue.append(site_id),
+            refresh_site_consumers=lambda reclass: refreshed.append(reclass),
+            show_warning=lambda t, m: warnings.append((t, m)),
+            has_cluster_profiles=lambda: True,
+        ),
+    )
+
+    # Relax hand-off
+    assert controller.stage_transition_state_relaxation(str(ts_record.id)) == "staged-key"
+    assert staged_calls[0][0] == ts_record.representative_site_id
+    assert staged_calls[0][1]["show_page"] is True
+
+    # Hessian hand-off (with cluster choice dialog -> cluster)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "cluster")
+    assert controller.run_transition_state_hessian(str(ts_record.id)) is True
+    assert hessian_calls == [(ts_record.source_key, {"target": "cluster"})]
+
+    # Open modes hand-off
+    controller.open_transition_state_modes(str(ts_record.id))
+    assert opened_modes == [str(ts_phonon.id)]
+
+    # Open Site catalogue focused on selected TS
+    view.transition_state_explorer.selected_site_id = str(ts_record.id)
+    controller.open_site_catalogue()
+    assert opened_catalogue == [ts_record.id]
+
+    # Nudge off ridge creates a new child TS displaced transversely along y
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "plus")
+    nudged = controller.nudge_transition_state_off_ridge_action(str(ts_record.id))
+    assert nudged is not None
+    assert nudged.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    assert nudged.id != ts_record.id
+    assert abs(nudged.fractional_position[1] - ts_record.fractional_position[1]) > 1e-3
+
+    # Removing TS with relaxation job is refused cleanly; removing fresh unrelaxed TS succeeds
+    assert controller.remove_transition_state(str(ts_record.id)) is False
+    assert warnings and "relaxation job" in warnings[-1][0].lower()
+
+    fresh_ts = create_transition_state_site(
+        document, (0.5, 0.5, 0.25), name="Fresh TS", charge_state="positive_muon"
+    )
+    assert controller.remove_transition_state(str(fresh_ts.id)) is True
+    assert fresh_ts.id not in document.stopping_sites
+
+    # Reclassifying relaxed TS as stopping site confirms and updates site consumers
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    assert controller.mark_transition_state_as_stopping_site(str(ts_record.id)) is True
+    assert (
+        document.stopping_sites[ts_record.id].origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    )
+    assert True in refreshed
+
+
+def test_energy_barriers_link_shared_saddle_preserves_across_configure_and_generate(
+    tmp_path: Path, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_config_codecs import workflow_row_configuration
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=2
+    )
+    ts_pos, _j1, _s1, _p1 = _seed_relaxed_transition_state(
+        service, document, name="Shared TS", charge_state="positive_muon"
+    )
+    ts_mu0, _j2, _s2, _p2 = _seed_relaxed_transition_state(
+        service, document, name="Mu0 TS", charge_state="muonium"
+    )
+    warnings: list[tuple[str, str]] = []
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        deps=_stub_energy_barriers_deps(show_warning=lambda t, m: warnings.append((t, m))),
+    )
+
+    # Charge-state mismatch is rejected
+    assert controller.set_path_saddle(["source-key"], ts_mu0.id) is False
+    assert warnings and "charge" in warnings[-1][0].lower()
+
+    # Linking one TS across two paths stores saddle extras in both row_settings
+    assert controller.set_path_saddle(["source-key", "source-key-2"], ts_pos.id) is True
+    for key in ("source-key", "source-key-2"):
+        _p, _a, extras = workflow_row_configuration(definition, key)
+        assert extras["saddle_site_id"] == str(ts_pos.id)
+
+    # Editing NEB parameters via Configure… preserves the saddle extras
+    def _accept_farms(dialog: NudgedElasticBandConfigDialog) -> int:
+        dialog._num_farms_spin.setValue(4)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(NudgedElasticBandConfigDialog, "exec", _accept_farms)
+    controller.configure_paths(["source-key"])
+    _p, _a, extras_after = workflow_row_configuration(definition, "source-key")
+    assert extras_after["num_farms"] == 4
+    assert extras_after["saddle_site_id"] == str(ts_pos.id)
+
+    # Regenerating paths carries saddle_site_id onto the matching physical hop
+    controller.generate_paths(source["reactant_site_id"], source["product_site_id"], "4.0")
+    _p, _a, extras_regen = workflow_row_configuration(definition, "source-key")
+    assert extras_regen["saddle_site_id"] == str(ts_pos.id)
+
+    # Resetting to None restores Auto (IDPP)
+    assert controller.set_path_saddle(["source-key"], None) is True
+    _p, _a, extras_cleared = workflow_row_configuration(definition, "source-key")
+    assert "saddle_site_id" not in extras_cleared
+
+
+def test_energy_barriers_linked_saddle_barriers_show_signed_negative_zpe_and_caveats(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service,
+        document,
+        source,
+        reactant_energy_eV=-100.000,
+        product_energy_eV=-100.010,
+        reactant_zpe_eV=0.600,
+        product_zpe_eV=0.580,
+        phonon_scope="muon_only",
+    )
+    ts_record, ts_job, _s, _p = _seed_relaxed_transition_state(
+        service,
+        document,
+        name="Low-ZPE TS",
+        total_energy_eV=-99.950,  # ΔE_cl = +50 meV forward, +60 meV reverse
+        phonon_zpe_eV=0.500,  # ΔZPE = -100 meV -> Fwd + ΔZPE = -50 meV!
+        phonon_scope="full_cell",  # Mixed phonon scope -> '*' caveat!
+    )
+    _attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            ts_job,
+        ],
+    )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    row = view.sources[-1][0]
+    assert row.status == "linked saddle"
+    assert row.saddle_seed.startswith("Low-ZPE TS")
+    assert row.barrier_forward == "50 meV"
+    assert row.barrier_forward_zpe == "-50 meV*"
+    assert row.barrier_reverse == "60 meV"
+    assert "Direct saddle + ΔZPE: Forward -50 meV, Reverse -20 meV" in row.tooltip
+    assert "Full cell and Muon only phonon calculations" in row.tooltip
+
+
+def test_energy_barriers_ts_seeded_neb_materialises_intermediate_and_snapshots_provenance(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.workflow_controllers.energy_barriers import NEB_SEED_PROVENANCE_MAPPING
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _ts_job, _ts_struct, _ts_phonon = _seed_relaxed_transition_state(
+        service,
+        document,
+        name="Off-axis TS",
+        host_fractional=(0.5, 0.40, 0.25),  # distinctly off the (0.5, 0.25, 0.25) linear midpoint!
+    )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    (job,) = controller.materialize(["source-key"])
+
+    cell_files = list(output_root.rglob("*.cell"))
+    assert len(cell_files) == 1
+    cell_text = cell_files[0].read_text(encoding="utf-8")
+    assert "%BLOCK POSITIONS_FRAC_INTERMEDIATE" in cell_text
+    assert "0.400000" in cell_text or "0.4 " in cell_text
+
+    provenance_map = definition.parameters[NEB_SEED_PROVENANCE_MAPPING]
+    snap = provenance_map[str(job.id)]
+    assert snap["seeding_mode"] == "relaxed_ts"
+    assert snap["seeded_saddle_site_id"] == str(ts_record.id)
+    assert snap["seeded_saddle_run_id"] == str(
+        document.sites[ts_record.representative_site_id].relaxation_run_id
+    )
+
+    # Complete the NEB job and copy provenance into Result.data via build_result
+    job_dir = cell_files[0].parent
+    ts_path = job_dir / f"{job_dir.name}.ts"
+    ts_path.write_text(_NEB_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED)
+    artifacts = collect_job_artifacts(job_dir, job_dir.name, want_ts=True)
+    built = controller.build_result(job, completed_castep_result(), run, artifacts)
+    assert built.payload["seeding_mode"] == "relaxed_ts"
+    assert built.payload["seeded_saddle_site_id"] == str(ts_record.id)
+    result = _Result(
+        calculation_run_id=run.id,
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data=dict(built.payload),
+    )
+    run.result_id = result.id
+    job.status = JobStatus.COMPLETED
+    document.runs[run.id] = run
+    document.results[result.id] = result
+
+    # Changing live saddle link to Auto (IDPP) NEVER relabels the completed band!
+    assert controller.set_path_saddle(["source-key"], None) is True
+    row = view.sources[-1][0]
+    assert row.status == "completed"
+    assert "Off-axis TS" in row.saddle_seed
+
+
+def test_energy_barriers_promote_neb_peak_preserves_distorted_supercell_and_rejects_endpoint_max(
+    tmp_path: Path,
+) -> None:
+    from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    from mufinder.services.stopping_sites import transition_state_metadata_for_charge
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_path = tmp_path / "barrier.ts"
+    ts_path.write_text(_NEB_TS_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+    job, result = _add_band(service, document, ts_path)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    warnings: list[tuple[str, str]] = []
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(show_warning=lambda t, m: warnings.append((t, m))),
+    )
+
+    controller.refresh_view()
+    assert view.sources[-1][0].can_promote_peak is True
+
+    promoted = controller.promote_neb_peak("source-key")
+    assert promoted is not None
+    assert promoted.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+    muon_site = document.sites[promoted.representative_site_id]
+    ts_meta = transition_state_metadata_for_charge(muon_site, "positive_muon")
+    seeded_id = UUID(str(ts_meta["seed_structure_id"]))
+    assert seeded_id in document.structures
+    assert view.transition_state_explorer.selected_site_id == str(promoted.id)
+
+    # Monotonic band whose maximum is at an endpoint is rejected cleanly
+    mono_lines = _NEB_TS_FIXTURE.read_text(encoding="utf-8").splitlines()
+    energy_counter = 0
+    for idx, line in enumerate(mono_lines):
+        if "<-- E" in line:
+            parts = line.split()
+            parts[0] = f"{-10.0 - energy_counter * 0.1:.10E}"
+            mono_lines[idx] = "  " + "  ".join(parts)
+            energy_counter += 1
+    mono_path = tmp_path / "monotonic.ts"
+    mono_path.write_text("\n".join(mono_lines), encoding="utf-8")
+    result.data["transition_state_file"] = str(mono_path)
+    controller._ts_file_cache.clear()
+    assert controller.promote_neb_peak("source-key") is None
+    assert warnings
+
+
+def test_energy_barriers_imaginary_mode_tangent_angle_in_preview(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    phonon_file = tmp_path / "aligned.phonon"
+    phonon_file.write_text(
+        "\n".join(
+            [
+                " BEGIN header",
+                " Number of ions 3",
+                " Number of branches 1",
+                " Number of wavevectors 1",
+                " Frequencies in cm-1",
+                " Unit cell vectors (A)",
+                "   5.000000 0.000000 0.000000",
+                "   0.000000 5.000000 0.000000",
+                "   0.000000 0.000000 5.000000",
+                " Fractional Co-ordinates",
+                "      1   0.000000 0.000000 0.000000   Si  28.0855",
+                "      2   0.520000 0.500000 0.500000   Si  28.0855",
+                "      3   0.500000 0.250000 0.250000   H:mu   0.113429",
+                " END header",
+                " q-pt=    1  0.000000  0.000000  0.000000   1.000000",
+                "      1   -380.000000",
+                " Phonon Eigenvectors",
+                " Mode Ion   X                          Y                          Z",
+                "    1   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+                "    1   3   0.984808 0.000000  0.173648 0.000000  0.000000 0.000000",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    ts_record, _j, _s, _p = _seed_relaxed_transition_state(
+        service, document, name="Aligned TS", phonon_zpe_eV=0.40, phonon_file=phonon_file
+    )
+    controller = _neb_controller(service, document, output_root)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    preview = controller.path_preview("source-key")
+    assert preview is not None
+    assert preview.saddle_cartesian is not None
+    assert "imag mode 10.0° from hop" in preview.title
+
+
+def test_energy_barriers_stale_endpoint_and_stale_saddle_blocked_from_submission(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, set_stopping_site_kind
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reconcile_stopping_sites(document)
+    ts_record, _j, _s, _p = _seed_relaxed_transition_state(service, document, name="TS stale")
+    warnings: list[tuple[str, str]] = []
+    local = RecordingBackend()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local,
+        deps=_stub_energy_barriers_deps(show_warning=lambda t, m: warnings.append((t, m))),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    # Reclassifying the linked saddle to an equilibrium site marks the saddle stale and blocks run
+    set_stopping_site_kind(document, ts_record.id, "stopping_site")
+    assert controller.build_states()["source-key"].status == "stale"
+    assert controller.pre_submit_check(["source-key"]) is False
+    controller.submit(["source-key"], target="local")
+    assert local.calls == []
+    assert warnings
+
+    # Clear the stale saddle, then reclassify the reactant endpoint to a transition state
+    assert controller.set_path_saddle(["source-key"], None) is True
+    reactant_record = next(
+        r
+        for r in document.stopping_sites.values()
+        if str(r.representative_site_id) == source["reactant_site_id"]
+    )
+    set_stopping_site_kind(document, reactant_record.id, "transition_state")
+    assert controller.build_states()["source-key"].status == "stale"
+    assert controller.pre_submit_check(["source-key"]) is False
+    controller.submit(["source-key"], target="local")
+    assert local.calls == []

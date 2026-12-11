@@ -75,38 +75,68 @@ def _completed_row(key: str = "path-a", hop: str = "A → B", **fields) -> Energ
 
 def _path_table_cells(widget: EnergyBarriersWidget, row: int) -> list[str]:
     table = widget._sources_table
-    return [table.item(row, column).text() for column in range(table.columnCount())]
+    return [table.item(row, column).text() for column in range(8)]
 
 
-def test_energy_barriers_page_is_one_page_with_barriers_in_the_path_table(qapp) -> None:
+def test_energy_barriers_page_has_two_tabs_and_ten_column_paths_table(qapp) -> None:
     widget = EnergyBarriersWidget()
     table = widget._sources_table
-    assert widget.findChildren(QTabWidget) == []
+    tabs = widget.findChildren(QTabWidget)
+    assert len(tabs) == 1
+    assert [tabs[0].tabText(i).replace("&&", "&") for i in range(tabs[0].count())] == [
+        "Transition states",
+        "Paths & barriers",
+    ]
+    assert tabs[0].tabText(1) == "Paths && barriers"
     assert [table.horizontalHeaderItem(index).text() for index in range(table.columnCount())] == [
         "Hop",
         "Length",
+        "Saddle / seed",
         "Farms",
         "Status",
         "Forward",
+        "Fwd + ΔZPE",
         "Reverse",
-        "ΔE",
+        "Parameters",
+        "",
     ]
 
-    widget.set_sources([_path_row("path-b"), _completed_row(farms="4")])
+    widget.set_sources(
+        [
+            _path_row("path-b"),
+            _completed_row(
+                farms="4",
+                saddle_seed="TS 1 (relaxed)",
+                barrier_forward_zpe="432 meV",
+            ),
+        ]
+    )
 
     assert widget._sources_group.title() == "Paths (2)"
-    assert _path_table_cells(widget, 0) == ["A → B", "1.2 Å", "Off", "ready", "–", "–", "–"]
+    assert _path_table_cells(widget, 0) == [
+        "A → B",
+        "1.2 Å",
+        "Auto (IDPP)",
+        "Off",
+        "ready",
+        "–",
+        "–",
+        "–",
+    ]
     assert _path_table_cells(widget, 1) == [
         "A → B",
         "1.2 Å",
+        "TS 1 (relaxed)",
         "4",
         "completed",
         "495 meV",
+        "432 meV",
         "213 meV",
-        "+283 meV",
     ]
-    assert table.item(1, 3).foreground().color().name() == status_brush("completed").color().name()
+    assert table.item(1, 4).foreground().color().name() == status_brush("completed").color().name()
     assert "/projects/neb_job/neb_job.ts" in table.item(1, 0).toolTip()
+    assert table.cellWidget(0, 8) is not None
+    assert table.cellWidget(0, 9) is not None
     widget.close()
 
 
@@ -127,16 +157,14 @@ def test_energy_barriers_configure_button_acts_on_the_selection(qapp) -> None:
 
 def test_energy_barriers_widget_emits_generate_paths_with_max_length(qapp) -> None:
     widget = EnergyBarriersWidget()
-    widget.set_endpoint_options(
-        [
-            EnergyBarrierEndpointRow("site-a", "A"),
-            EnergyBarrierEndpointRow("site-b", "B (+100 meV)"),
-        ],
-        reactant_key="site-a",
-        product_key="site-b",
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("site-a", "A"),
+        product=EnergyBarrierEndpointRow("site-b", "B (+100 meV)"),
         max_path_length_text="2.5",
+        has_eligible_endpoints=True,
     )
-    assert widget._product_combo.currentText() == "B (+100 meV)"
+    assert widget._reactant_label.text() == "A"
+    assert widget._product_label.text() == "B (+100 meV)"
 
     generated: list[tuple[str, str, str]] = []
     widget.generate_paths_requested.connect(
@@ -175,6 +203,7 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
 
@@ -220,6 +249,7 @@ def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
     widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c", "path-d")])
 
     def keep_the_first(keys) -> None:
@@ -358,6 +388,7 @@ def _viewer_with_its_real_size_hint(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _show_band_at_default_size(qapp, widget: EnergyBarriersWidget, height: int = 674) -> None:
+    widget.show_paths_tab()
     widget.set_neb_preview(
         title="A → B  ·  3 images",
         image_rows=_sample_preview_rows(),
@@ -385,8 +416,9 @@ def test_energy_barriers_table_holds_three_rows_beside_a_real_viewer(
     table = widget._sources_table
     assert table.verticalScrollBar().maximum() == 0
     assert _rows_shown_without_scrolling(table) == 3
-    widget.hide()
     widget.close()
+    widget.deleteLater()
+    qapp.processEvents()
 
 
 def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scrolls(
@@ -406,8 +438,9 @@ def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scro
 
     assert _rows_shown_without_scrolling(table) == 5
     assert table.verticalScrollBar().maximum() > 0
-    widget.hide()
     widget.close()
+    widget.deleteLater()
+    qapp.processEvents()
 
 
 def test_energy_barriers_page_fits_the_default_window(
@@ -424,8 +457,9 @@ def test_energy_barriers_page_fits_the_default_window(
     assert minimum.width() <= 1089
     assert minimum.height() <= 674
     assert widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
-    widget.hide()
     widget.close()
+    widget.deleteLater()
+    qapp.processEvents()
 
 
 def test_energy_barriers_placeholder_defers_to_the_title_that_says_why(qapp) -> None:
@@ -1127,9 +1161,9 @@ def test_energy_barriers_widget_shows_task_farm_column(qapp) -> None:
         ]
     )
 
-    assert widget._sources_table.item(0, 2).text() == "3"
+    assert widget._sources_table.item(0, 3).text() == "3"
     # Farming defaults to off, and reads as such rather than as a bare "1".
-    assert widget._sources_table.item(1, 2).text() == "Off"
+    assert widget._sources_table.item(1, 3).text() == "Off"
 
 
 def _neb_source(key: str, status: str) -> EnergyBarrierSourceRow:
@@ -1285,6 +1319,8 @@ def test_energy_barriers_run_all_when_nothing_selected_and_shared_menu(
         "Inspect failure",
         "Configure…",
         "Remove",
+        "Choose saddle / seed…",
+        "Save peak as transition state",
         "Open containing folder",
         "Export inputs/outputs…",
     ]
@@ -1577,3 +1613,250 @@ def test_export_profile_names_the_path_as_the_page_does_when_exporting(
     assert dialog.asked[0][1] == "16m_site_2_16m_site_2_along_c_profile.dat"
     assert "# Path: 16m · site 2 → 16m · site 2 along c" in target.read_text(encoding="utf-8")
     widget.close()
+
+
+def test_energy_barriers_endpoint_pickers_emit_change_signals_and_toggle_generate(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    changes: list[str] = []
+    widget.change_reactant_requested.connect(lambda: changes.append("reactant"))
+    widget.change_product_requested.connect(lambda: changes.append("product"))
+
+    widget.set_endpoints(
+        reactant=None,
+        product=None,
+        has_project=False,
+        has_eligible_endpoints=False,
+    )
+    assert not widget._change_reactant_button.isEnabled()
+    assert not widget._change_product_button.isEnabled()
+    assert not widget._generate_paths_button.isEnabled()
+
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
+        product=EnergyBarrierEndpointRow("s2", "8g · site 2"),
+        has_project=True,
+        has_eligible_endpoints=True,
+    )
+    assert widget._change_reactant_button.isEnabled()
+    assert widget._change_product_button.isEnabled()
+    assert widget._generate_paths_button.isEnabled()
+    widget._change_reactant_button.click()
+    widget._change_product_button.click()
+    assert changes == ["reactant", "product"]
+    widget.close()
+
+
+def test_energy_barriers_select_rows_for_keys_switches_to_paths_tab(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    assert widget.active_tab_index() == 0
+
+    assert widget.select_rows_for_keys(["path-b"]) is True
+    assert widget.active_tab_index() == 1
+    assert widget.selected_source_keys() == ["path-b"]
+    widget.close()
+
+
+def test_energy_barriers_linked_saddle_row_keeps_configure_unlocked_and_shows_zpe(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources(
+        [
+            EnergyBarrierSourceRow(
+                key="path-linked",
+                hop="A → B",
+                path_length="1.5 Å",
+                status="linked saddle",
+                saddle_seed="TS 1 (relaxed)",
+                barrier_forward="120 meV",
+                barrier_forward_zpe="-18 meV*",
+                barrier_reverse="90 meV",
+                tooltip="Reverse + ΔZPE: -48 meV*\n* Mixed phonon scope.",
+                configured=False,
+            )
+        ]
+    )
+    table = widget._sources_table
+    assert _path_table_cells(widget, 0) == [
+        "A → B",
+        "1.5 Å",
+        "TS 1 (relaxed)",
+        "Off",
+        "linked saddle",
+        "120 meV",
+        "-18 meV*",
+        "90 meV",
+    ]
+    assert table.item(0, 4).foreground().color().name() == current_palette().accent.lower()
+    assert "Reverse + ΔZPE: -48 meV*" in table.item(0, 0).toolTip()
+    assert "* Mixed phonon scope." in table.item(0, 0).toolTip()
+
+    configured: list[list[str]] = []
+    widget.configure_result_requested.connect(configured.append)
+    configure_button = table.cellWidget(0, 8)
+    assert configure_button.text() == "Configure…"
+    assert configure_button.isEnabled()
+    configure_button.click()
+    assert configured == [["path-linked"]]
+    assert widget._submit_neb_local_button.isEnabled()
+    widget.close()
+
+
+def test_energy_barriers_choose_saddle_and_save_peak_buttons_and_stale_rows(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources(
+        [
+            _completed_row("path-peak", can_promote_peak=True),
+            _path_row("path-running", status="running"),
+            _path_row("path-stale", stale=True, stale_reason="Endpoint reclassified."),
+            _path_row(
+                "path-stale-saddle",
+                status="ready",
+                saddle_seed="TS 2 (reclassified)",
+                saddle_stale=True,
+                tooltip="Linked saddle was reclassified.",
+            ),
+        ]
+    )
+    chosen: list[list[str]] = []
+    promoted: list[str] = []
+    widget.choose_saddle_requested.connect(chosen.append)
+    widget.save_peak_requested.connect(promoted.append)
+
+    table = widget._sources_table
+    assert not table.cellWidget(2, 8).isEnabled()
+    assert "Endpoint reclassified." in table.item(2, 0).toolTip()
+    assert "Linked saddle was reclassified." in table.item(3, 0).toolTip()
+    assert table.item(3, 2).foreground().color().name() == current_palette().warning.lower()
+
+    table.selectRow(0)
+    assert widget._choose_saddle_button.isEnabled()
+    assert widget._save_peak_button.isEnabled()
+    widget._choose_saddle_button.click()
+    widget._save_peak_button.click()
+    assert chosen == [["path-peak"]]
+    assert promoted == ["path-peak"]
+
+    table.selectRow(1)
+    assert not widget._choose_saddle_button.isEnabled()
+    assert not widget._save_peak_button.isEnabled()
+
+    table.selectRow(2)
+    assert not widget._choose_saddle_button.isEnabled()
+    assert not widget._batch_configure_button.isEnabled()
+    assert not widget._submit_neb_local_button.isEnabled()
+
+    table.selectRow(3)
+    assert widget._choose_saddle_button.isEnabled()
+    assert not widget._submit_neb_local_button.isEnabled()
+    widget.close()
+
+
+def test_energy_barriers_per_row_remove_button_confirms_and_removes(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+
+    remove_btn = widget._sources_table.cellWidget(1, 9)
+    assert remove_btn is not None
+    assert remove_btn.accessibleName().startswith("Remove ")
+    remove_btn.click()
+
+    assert removed == [["path-b"]]
+    assert [row.key for row in widget._source_rows] == ["path-a"]
+    widget.close()
+
+
+def test_energy_barriers_path_preview_renders_saddle_marker_and_notes(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_path_preview(
+        title="A → B",
+        summary="1.5 Å  ·  positive muon",
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(1.5, 0.0, 0.0),
+        saddle_cartesian=(0.75, 0.1, 0.0),
+        notes="Imaginary mode vs hop tangent: 8.4° (aligned).",
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    assert len(viewer._point_overlay_specs) == 3
+    assert any(spec.shape == "diamond" for spec in viewer._point_overlay_specs)
+    assert not widget._preview_notes.isHidden()
+    assert "8.4°" in widget._preview_notes.text()
+    widget.close()
+
+
+def test_energy_barriers_backspace_in_max_length_does_not_remove_paths(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    widget._max_path_length_input.setText("2.5")
+    widget._max_path_length_input.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(widget._max_path_length_input, Qt.Key.Key_Backspace)
+
+    assert removed == []
+    assert widget._max_path_length_input.text() == "2."
+    assert widget._sources_table.rowCount() == 2
+    widget.close()
+
+
+@pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
+def test_energy_barriers_both_tabs_fit_1160x776_cleanly(
+    qapp, restore_app_theme, theme_mode: str
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+    from tests.support.accessible_names import buddy_addresses, unnamed_controls
+
+    apply_theme(qapp, theme_mode)
+    widget = EnergyBarriersWidget()
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
+        product=EnergyBarrierEndpointRow("s2", "8g · site 2"),
+        max_path_length_text="3.0",
+        has_eligible_endpoints=True,
+    )
+    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
+    widget.set_sources(
+        [
+            _path_row("path-1", saddle_seed="TS 1 (relaxed)", status="linked saddle"),
+            _completed_row("path-2", barrier_forward_zpe="430 meV", can_promote_peak=True),
+        ]
+    )
+    widget.resize(1160, 776)
+    widget.show()
+    qapp.processEvents()
+
+    try:
+        for switch in (widget.show_transition_states_tab, widget.show_paths_tab):
+            switch()
+            qapp.processEvents()
+            assert unnamed_controls(widget, buddy_addresses(widget)) == []
+            rect = widget.rect()
+            for button in widget.findChildren(QPushButton):
+                if not button.isVisible():
+                    continue
+                tl = button.mapTo(widget, button.rect().topLeft())
+                br = button.mapTo(widget, button.rect().bottomRight())
+                assert tl.x() >= rect.left() and br.x() <= rect.right() + 1
+                assert tl.y() >= rect.top() and br.y() <= rect.bottom() + 1
+    finally:
+        widget.close()

@@ -130,10 +130,11 @@ viewed down b. The table names the two hops of site 1 by their directions, along
 and along [1 -1 0].
 
 .. figure:: ../../_generated/screenshots/gdru2si2_energy_barrier_paths.webp
-   :alt: The Energy Barriers page with site 1 and site 2 as endpoints and three
-         paths: site 1 to site 1 along c, 1.375 A, and along [1 -1 0], 2.944 A,
-         ready, and site 1 to site 2, 1.719 A, run with 4 farms, completed. The
-         pristine supercell below shows the arrow of the hop along c.
+   :alt: The Energy Barriers Paths & barriers tab with site 1 and site 2 as
+         endpoints and three paths: site 1 to site 1 along c, 1.375 A, and
+         along [1 -1 0], 2.944 A, ready, and site 1 to site 2, 1.719 A, run
+         with 4 farms, completed. The pristine supercell below shows the arrow
+         of the hop along c.
 
    The 1 → 1′ hops and the 1 → 2 hop that the NEB band follows.
 
@@ -162,10 +163,10 @@ then holds the barriers, and selecting it shows the band with 42 images: the 40 
 the final iteration between the two endpoints.
 
 .. figure:: ../../_generated/screenshots/gdru2si2_neb_analysis.webp
-   :alt: The Energy Barriers page with the site 1 to site 2 path selected: a
-         forward barrier of 495 meV, a reverse barrier of 213 meV and a Delta E
-         of +283 meV in its row, and the reaction profile with image 23 of 42,
-         the transition state, in the viewer.
+   :alt: The Energy Barriers Paths & barriers tab with the site 1 to site 2 path
+         selected: a forward barrier of 495 meV and a reverse barrier of 213 meV
+         in its row, and the reaction profile with image 23 of 42, the
+         transition state, in the viewer.
 
    The paper's NEB band, with its highest image, 23 of 42, in the viewer.
 

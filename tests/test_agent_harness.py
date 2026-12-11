@@ -74,7 +74,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3073
+PINNED_MAIN_WINDOW_LINES = 3068
 PINNED_MAIN_WINDOW_METHODS = 120
 
 
@@ -547,7 +547,7 @@ LITERAL_STYLE_CALLS = ("setContentsMargins", "setSpacing", "setPixelSize")
 #: counted. Pages move to the scales when they are next rebuilt: lower the count then.
 PINNED_LITERAL_STYLE_CALLS: dict[str, int] = {
     "setContentsMargins": 57,
-    "setSpacing": 93,
+    "setSpacing": 91,
     "setPixelSize": 4,
 }
 
@@ -2621,7 +2621,7 @@ ROW_REMOVAL_HOMES: dict[str, tuple[frozenset[str], str]] = {
         "The convergence sweeps' confirmation before their rows go to the procedure.",
     ),
     "app/energy_barriers_widget.py": (
-        frozenset({"EnergyBarriersWidget._delete_selected_sources: confirm_removal_with_jobs"}),
+        frozenset({"EnergyBarriersWidget._confirm_path_removal: confirm_removal_with_jobs"}),
         "Energy Barriers' confirmation before its paths go to the procedure.",
     ),
 }
@@ -3128,7 +3128,6 @@ ALLOWED_UI_STATE_KEYS: frozenset[str] = frozenset(
         "convergence_form",
         "convergence_overview_snapshots",
         "convergence_sweeps",
-        "downstream_show_every_relaxed_site",
         "energy_barriers_form",
         "kpoint_convergence_form",
         "kpoint_examiner_state",

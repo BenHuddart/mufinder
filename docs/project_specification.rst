@@ -55,11 +55,11 @@ Dependency policy:
   relaxation computed at a UEP site are labelled as estimates wherever they are
   shown, and the workflow offers relaxation-analysis clusters before UEP sites
   once they exist for the host
-- hyperfine coupling, quantum corrections, energy barriers and magnetic fields
-  list the distinct
-  sites pinned to the Muon Sites summary by default, one per pinned site of the
-  matching charge state; a per-workflow ``Show every relaxed site`` option
-  lists every eligible relaxed site instead
+- hyperfine coupling, quantum corrections, magnetic fields and energy barriers
+  select sites from the shared Site catalogue (``StoppingSite`` records):
+  equilibrium relaxed sites for endpoints and downstream DFT workflows,
+  unrelaxed UEP estimates in magnetic fields, and transition-state records in
+  energy barriers and opt-in quantum-corrections Hessian pre-screens
 - convergence outputs prefill the project calculation defaults
 - a pristine relaxation output may become the active host basis for later
   stages
@@ -589,29 +589,36 @@ Quantum corrections
 Energy barriers
 ~~~~~~~~~~~~~~~
 
-- Path generation is explicit and pair-scoped: the user selects initial and
-  final completed relaxed sites and generates the symmetry-distinct paths for
-  that ordered pair on demand. Selecting the same site for both endpoints is
-  allowed so symmetry-equivalent same-site hops can be generated, with
-  zero-length self-maps excluded. An optional maximum path length filters the
-  candidates.
-- Two hops are the same path only when one symmetry operation maps both
-  endpoints of one onto those of the other. The operations respect a collinear
-  magnetic order on the host: those that keep the spin pattern or flip it as a
-  whole. The page states whether paths use the crystal symmetry or the lower
-  symmetry of the magnetic order.
-- Generated path rows remain available after the endpoint selectors change,
-  and are removable, including with Delete and Backspace when the table has
-  focus.
-- Barriers are computed with climbing-image nudged-elastic-band jobs seeded
-  directly from the two relaxed endpoints, with the intermediate image
-  synthesised by IDPP interpolation; no separate transition-state search step
-  is required.
-- One page holds path generation, the barriers of each path and one inspector,
-  and fits the default window. The inspector follows the table selection: a path
-  without a finished band shows its hop in the pristine supercell; a finished one
-  shows image-by-image geometry in the shared structure viewer and a reaction profile
-  against distance along the band in Å, synchronized with the image stepper and viewer (see
+- The workflow uses a two-tab workspace (``Transition states`` and
+  ``Paths & barriers``) beneath a shared header with Site catalogue endpoint
+  pickers (``Initial`` and ``Final``, single-select equilibrium stopping sites),
+  optional ``Max length``, ``Generate paths``, and a path-symmetry note.
+- Path generation is explicit and pair-scoped: selecting the same site for both
+  endpoints generates symmetry-equivalent same-site hops while excluding
+  zero-length self-maps. Two hops are equivalent only when one symmetry
+  operation maps both endpoints of one onto those of the other, respecting a
+  collinear magnetic order on the host (operations preserving or globally
+  flipping the spin pattern).
+- The ``Transition states`` tab embeds an interactive 3D symmetry-guided saddle
+  explorer (0D/1D/2D symmetry loci, Wyckoff and corridor midpoints, live
+  clearance and optional UEP profiles, snap to maximum clearance or UEP saddle,
+  and saving host-cell transition states) above a ``Saved transition states``
+  table with direct hand-offs to ``Muon Sites > Relaxations`` (symmetry-preserving
+  or muon-fixed staging), ``Quantum Corrections`` (Muon-only Hessian), phonon
+  mode analysis, transverse imaginary-mode off-ridge nudging, reclassification
+  as an equilibrium stopping site, and the Site catalogue.
+- On ``Paths & barriers``, each path row shows ``Hop``, ``Length``,
+  ``Saddle / seed``, ``Farms``, ``Status``, ``Forward``, ``Fwd + ΔZPE``,
+  ``Reverse``, per-row ``Configure…`` and per-row ``✕`` removal (plus
+  ``Remove selected``, row menu, and Delete/Backspace). Users can link a shared
+  transition state across hops (or keep ``Auto (IDPP)``), view classical and
+  Ito *et al.* ZPE-corrected barriers (including signed negative ``Fwd + ΔZPE``
+  and comparability/scope caveats) directly from a relaxed transition state
+  (``linked saddle``) or a completed NEB band, seed climbing-image NEB
+  ``POSITIONS_FRAC_INTERMEDIATE`` from the linked transition state with
+  snapshotted submission provenance, inspect imaginary-mode vs hop/band tangent
+  alignment, and promote a strict interior NEB peak to a transition state
+  preserving its distorted supercell geometry (see
   :doc:`/user_guide/energy_barriers`).
 
 Structure import and MCIF magnetic extraction

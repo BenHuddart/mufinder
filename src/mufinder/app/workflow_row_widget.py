@@ -2679,6 +2679,14 @@ class SourceTableWidget(QWidget):
     def create_source_row_cells(self, row_index: int, row: Any) -> None:
         """Add the workflow's own cells to a filled row (default: none)."""
 
+    def source_row_is_configurable(self, row: Any) -> bool:
+        """Return whether ``row`` can be included in batch configuration (default: True)."""
+
+        return bool(getattr(row, "key", ""))
+
+    def reapply_source_row_colors(self) -> None:
+        """Apply workflow-specific cell colours after the shared Status colours run."""
+
     def refresh_source_actions(self, selected_rows: Sequence[Any]) -> None:
         """Enable the workflow's own actions for the selected source rows."""
 
@@ -2737,7 +2745,11 @@ class SourceTableWidget(QWidget):
 
     def _emit_batch_configure(self) -> None:
         def _configure() -> None:
-            keys = self.selected_source_keys()
+            keys = [
+                row.key
+                for row in self._selected_source_rows()
+                if self.source_row_is_configurable(row)
+            ]
             if keys:
                 getattr(self, self._CONFIGURE_SIGNAL).emit(keys)
 
@@ -2746,7 +2758,9 @@ class SourceTableWidget(QWidget):
     def _update_actions(self) -> None:
         selected_rows = self._selected_source_rows()
         # The run buttons follow the selection through SelectionFeedback.
-        self._batch_configure_button.setEnabled(bool(selected_rows))
+        self._batch_configure_button.setEnabled(
+            any(self.source_row_is_configurable(row) for row in selected_rows)
+        )
         self.refresh_source_actions(selected_rows)
 
     def _bind_source_row_menu(
@@ -2832,6 +2846,7 @@ class SourceTableWidget(QWidget):
                 status_item = table.item(row_index, self._SOURCE_STATUS_COLUMN)
                 if status_item is not None:
                     status_item.setForeground(status_brush(row.status))
+        self.reapply_source_row_colors()
 
     def _create_source_configure_button(self, row_index: int, row: Any) -> None:
         table = self._sources_table
