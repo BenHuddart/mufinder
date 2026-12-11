@@ -729,15 +729,20 @@ _PASTED = (
 
 
 def _review_with(monkeypatch: pytest.MonkeyPatch, tick=None, accept: bool = True) -> list:  # noqa: ANN001
-    """Answer the review dialog: tick boxes with ``tick(dialog)``, then Apply or Cancel."""
+    """Answer the review dialog: tick boxes with ``tick(dialog)``, then click Apply or Cancel."""
 
     shown: list = []
 
     def exec_(review) -> int:  # noqa: ANN001
         shown.append(review)
+        review.show()
         if tick is not None:
             tick(review)
-        return int(review.DialogCode.Accepted if accept else review.DialogCode.Rejected)
+        if accept:
+            review.apply_button().click()
+        else:
+            review._button_box.button(QDialogButtonBox.StandardButton.Cancel).click()
+        return review.result()
 
     monkeypatch.setattr(editor_module.DetectVariablesDialog, "exec", exec_)
     return shown

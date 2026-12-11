@@ -575,7 +575,7 @@ def template_sets_partition(
     return any(_SBATCH_PARTITION_LINE_RE.match(line) for line in template.template.splitlines())
 
 
-def _header_length(lines: list[str]) -> int:
+def sbatch_header_length(lines: list[str]) -> int:
     """How many leading lines are blank or comments: where ``sbatch`` reads directives."""
 
     for index, line in enumerate(lines):
@@ -590,7 +590,7 @@ def _active_directives(text: str) -> list[tuple[int, str]]:
     lines = template_text_lines(text)
     return [
         (number, line)
-        for number, line in enumerate(lines[: _header_length(lines)], start=1)
+        for number, line in enumerate(lines[: sbatch_header_length(lines)], start=1)
         if _SBATCH_LINE_RE.match(line)
     ]
 
@@ -605,7 +605,7 @@ def _directive_insert_index(lines: list[str], *, header_only: bool = False) -> i
     """
 
     insert_at = 0
-    searched = lines[: _header_length(lines)] if header_only else lines
+    searched = lines[: sbatch_header_length(lines)] if header_only else lines
     for index, line in enumerate(searched):
         if _SBATCH_LINE_RE.match(line):
             insert_at = index + 1
@@ -1151,7 +1151,7 @@ def _variable_advice(
     moves to a line of its own, so leaving it out keeps the other options.
     """
 
-    for number, line in enumerate(lines[: _header_length(lines)], start=1):
+    for number, line in enumerate(lines[: sbatch_header_length(lines)], start=1):
         if not _SBATCH_LINE_RE.match(line):
             continue
         match = next(

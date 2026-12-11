@@ -209,6 +209,32 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             id="seed-cross-check-skips-a-trailing-comment",
         ),
         pytest.param(
+            "srun --label castep.mpi {{seed_name}} > castep.out\n",
+            [(1, "castep.mpi", "castep_executable", True)],
+            id="redirection-target-is-not-the-binary",
+        ),
+        pytest.param(
+            "srun -n 1 castep.serial setup\nsrun -n 64 {{castep_executable}} {{seed_name}}\n",
+            [
+                (1, "1", "num_processes", False),
+                (1, "castep.serial", "castep_executable", False),
+                (1, "setup", "seed_name", False),
+                (2, "64", "num_processes", False),
+            ],
+            id="run-line-disagreeing-with-a-templated-one-starts-unticked",
+        ),
+        pytest.param(
+            "#!/bin/bash\ncat > child.sh <<'EOF'\ncd /work/example\nsrun -n 8 castep.mpi demo\n"
+            "EOF\ncd /work/demo\n",
+            [(6, "/work/demo", "working_directory", True)],
+            id="here-document-body-left-alone",
+        ),
+        pytest.param(
+            "#!/bin/bash\n#SBATCH -t 1:00:00\nmodule load castep\n#SBATCH -n 8\n",
+            [(2, "1:00:00", "walltime", True), (4, "8", "num_processes", False)],
+            id="directive-after-the-first-command-starts-unticked",
+        ),
+        pytest.param(
             "srun --chdir /work/castep_runs -n 4 castep.mpi relax\n",
             [
                 (1, "4", "num_processes", True),
@@ -321,6 +347,11 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             "for seed_name in alpha beta; do\n  echo $seed_name\ndone\n",
             [],
             id="dollar-name-bound-by-a-loop",
+        ),
+        pytest.param(
+            'echo "Use seed_name=demo"\necho "\\$seed_name" $seed_name\n',
+            [(2, "$seed_name", "seed_name", False), (2, "$seed_name", "seed_name", True)],
+            id="dollar-name-mentioned-in-text-or-escaped",
         ),
         pytest.param(
             'cd "$working_directory"\necho "$seed_name"\n',

@@ -1305,7 +1305,8 @@ It leaves alone comment lines other than ``#SBATCH``, other ``#SBATCH``
 options (account, QoS, output files, mail, ``--mem``, ``--cpus-per-task``),
 module loads and exports, values already written as ``{{name}}``, counts and
 paths written as shell variables (``$SLURM_NTASKS``, ``cd
-$SLURM_SUBMIT_DIR``), and relative paths.
+$SLURM_SUBMIT_DIR``), relative paths, and the body of a here-document
+(``cat > file <<EOF`` … ``EOF``), which is text, not commands the job runs.
 
 Each row has a tick box, the line number, the line before and after its own
 change (the replaced value and the variable tinted as in the editor) and why it
@@ -1315,9 +1316,12 @@ change is safe to make as it stands. These start unticked, for you to check:
 - the seed name found outside the CASTEP line;
 - a partition or memory value on an ``#SBATCH`` line with other options, since
   the whole line is left out when no queue or memory is chosen;
-- CASTEP lines that disagree (a serial set-up run before the parallel one), and
-  ``cd`` lines to different folders, since each variable has one value per job;
-- a ``$name`` inside single quotes or after a ``#`` comment.
+- CASTEP lines that disagree (a serial set-up run before the parallel one,
+  including one already written with variables), and ``cd`` lines to different
+  folders, since each variable has one value per job;
+- an ``#SBATCH`` line after the script's first command, which ``sbatch`` does
+  not read;
+- a ``$name`` inside single quotes, after a backslash or after a ``#`` comment.
 
 ``Select all`` and ``Select none`` tick or clear every row. ``Apply N changes``
 (the default button) makes the ticked changes as one step that Undo takes back;

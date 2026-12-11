@@ -28,7 +28,9 @@ ticked. What is looked at:
   ``for name``). One in single quotes or a trailing comment starts unticked.
 
 Comment lines other than ``#SBATCH`` are never changed, nor is anything
-already inside ``{{…}}`` or written as another shell variable.
+already inside ``{{…}}``, written as another shell variable, or in the body of
+a here-document. An ``#SBATCH`` value after the first command, which
+``sbatch`` does not read, starts unticked.
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ import re
 from mufinder.services.script_template import (
     DOLLAR_TEMPLATE_VARIABLES,
     find_template_variables,
+    sbatch_header_length,
     template_text_lines,
     template_variable,
 )
@@ -133,6 +136,10 @@ _WORD = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
 _TOKEN_RE = re.compile(_WORD)
 _CD_RE = re.compile(rf"^\s*cd\s+({_WORD})\s*$")
 _SEED_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+#: A word that starts a redirection or joins commands: ``>``, ``2>&1``, ``|``, ``&&``, ``;``.
+_OPERATOR_WORD_RE = re.compile(r"^[0-9]*[<>|;&]")
+#: The start of a here-document, and its end word.
+_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _DOLLAR_RE = re.compile(rf"(?<!\$)\$(?:\{{({_DOLLAR_NAMES})\}}|({_DOLLAR_NAMES})\b)")
 
 
@@ -289,6 +296,12 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
     """Suggestions on a line that runs CASTEP, and the hard-coded seed it names."""
 
     tokens = _tokens(line)
+    # The command ends at the first redirection or operator word, so
+    # ``> castep.out`` is never taken for the program or the seed.
+    for index, token in enumerate(tokens):
+        if _OPERATOR_WORD_RE.match(token.text):
+            tokens = tokens[:index]
+            break
     if not tokens:
         return [], None
     found: list[_Found] = []
@@ -322,6 +335,12 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
                 f"{name} is the CASTEP program this line runs.",
             )
         )
+    else:
+        # A program already written as a variable still counts when run
+        # lines are compared.
+        found.append(
+            _Found(number, binary.start, binary.end, "castep_executable", "", literal=False)
+        )
     seed: str | None = None
     for token in tokens[binary_index + 1 :]:
         if token.text.startswith("-"):
@@ -341,6 +360,10 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
                     "seed_name",
                     f"{seed} is the seed name CASTEP runs with.",
                 )
+            )
+        elif text:
+            found.append(
+                _Found(number, token.start, token.start + len(text), "seed_name", "", literal=False)
             )
         break
     return found, seed
@@ -388,6 +411,29 @@ def _cd_suggestion(number: int, line: str) -> list[_Found]:
     ]
 
 
+def _here_document_lines(lines: list[str]) -> set[int]:
+    """The numbers (from 1) of here-document bodies and their end lines.
+
+    A body is text a command reads, not commands the job runs, so detection
+    leaves it alone.
+    """
+
+    skipped: set[int] = set()
+    end_word: str | None = None
+    for number, line in enumerate(lines, start=1):
+        if end_word is not None:
+            skipped.add(number)
+            if line.strip() == end_word:
+                end_word = None
+            continue
+        if _is_comment(line):
+            continue
+        match = _HEREDOC_RE.search(line)
+        if match is not None and _shell_context(line, match.start()) is None:
+            end_word = match.group(2)
+    return skipped
+
+
 def _assigned_names(lines: list[str]) -> set[str]:
     """The ``$name`` variables the script sets itself, as shell variables."""
 
@@ -396,11 +442,14 @@ def _assigned_names(lines: list[str]) -> set[str]:
         if _is_comment(line):
             continue
         for name in DOLLAR_TEMPLATE_VARIABLES:
-            if re.search(
-                rf"(?:^|[\s;])(?:(?:export|local|readonly|declare)\s+)?{name}=|\bfor\s+{name}\b",
-                line,
-            ):
-                assigned.add(name)
+            pattern = (
+                rf"(?:^|[\s;])(?:(?:export|local|readonly|declare)\s+)?({name})="
+                rf"|\bfor\s+({name})\b"
+            )
+            for match in re.finditer(pattern, line):
+                position = match.start(1) if match.group(1) else match.start(2)
+                if _shell_context(line, position) is None:
+                    assigned.add(name)
     return assigned
 
 
@@ -412,11 +461,12 @@ def _dollar_suggestions(number: int, line: str, assigned: set[str], begin: int =
             continue
         start, end = match.start(), match.end()
         context = _shell_context(line, start, begin)
-        # In single quotes or a trailing comment a pasted shell script means
-        # the text literally, so the change is offered unticked.
+        # In single quotes, after a backslash or in a trailing comment a
+        # pasted shell script means the text literally, so the change is
+        # offered unticked.
         confidence = (
             SuggestionConfidence.LOW
-            if context in {"single", "comment"}
+            if context in {"single", "comment"} or line[start - 1 : start] == "\\"
             else SuggestionConfidence.HIGH
         )
         # ``{{working_directory}}`` is filled already shell-quoted, so the
@@ -467,7 +517,12 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
     applying all of them leaves nothing for a second detection to find.
     """
 
-    lines = template_text_lines(text)
+    all_lines = template_text_lines(text)
+    skipped = _here_document_lines(all_lines)
+    # Here-document bodies are blanked, so nothing in them is read but their
+    # line numbers stay as they are.
+    lines = ["" if number in skipped else line for number, line in enumerate(all_lines, 1)]
+    header = sbatch_header_length(lines)
     assigned = _assigned_names(lines)
     primary: list[_Found] = []
     # Run-line values and ``cd`` paths: one job value each, compared below.
@@ -476,7 +531,11 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
     for number, line in enumerate(lines, start=1):
         sbatch = _SBATCH_RE.match(line)
         if sbatch:
-            primary.extend(_sbatch_suggestions(number, line))
+            found = _sbatch_suggestions(number, line)
+            if number > header:
+                # ``sbatch`` reads no directive after the first command.
+                found = [replace(item, confidence=SuggestionConfidence.LOW) for item in found]
+            primary.extend(found)
             primary.extend(_dollar_suggestions(number, line, assigned, sbatch.end()))
             continue
         if _is_comment(line):

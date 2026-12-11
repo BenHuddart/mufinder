@@ -1361,9 +1361,11 @@ defined by two of these modules, and a pinned count may only fall.
        ``TemplateSuggestion`` carries its span, the variable, a reason, the
        line before and after, and whether it starts ticked. A seed name found
        elsewhere on a command line, a partition or memory value sharing its
-       ``#SBATCH`` line with another option, run-line values or ``cd`` paths
-       that differ between lines, and a ``$name`` in single quotes or a
-       trailing comment start unticked. Comment lines other than
+       ``#SBATCH`` line with another option, an ``#SBATCH`` line after the
+       first command (``sbatch_header_length``), run-line values or ``cd``
+       paths that differ between lines, and a ``$name`` in single quotes,
+       after a backslash or in a trailing comment start unticked.
+       Here-document bodies are skipped. Comment lines other than
        ``#SBATCH``, existing ``{{…}}`` and other shell variables are left
        alone. Lines are counted as ``template_text_lines`` counts them.
        ``apply_suggestions`` applies the ticked ones; applying all of them
