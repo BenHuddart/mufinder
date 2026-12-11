@@ -1427,6 +1427,7 @@ class MainWindow(QMainWindow):
         if dialog.exec() != dialog.DialogCode.Accepted:
             return
         self.statusBar().showMessage("HPC cluster setup updated")
+        self._energy_barriers_controller.refresh_view()
 
     def _edit_cluster_during_submission(
         self, parent: QWidget, cluster_name: str
@@ -1920,24 +1921,8 @@ class MainWindow(QMainWindow):
 
         energy_barriers_view = EnergyBarriersWidget()
         controller = self._energy_barriers_controller
-        energy_barriers_view.endpoint_selection_changed.connect(controller.select_endpoints)
-        energy_barriers_view.generate_paths_requested.connect(controller.generate_paths)
-        energy_barriers_view.show_every_site_toggled.connect(controller.set_show_every_site)
-        energy_barriers_view.open_muon_sites_requested.connect(
-            lambda: self._set_active_route("muon_sites")
-        )
-        energy_barriers_view.set_row_remover(controller)
+        controller.bind_view(energy_barriers_view)
         self._connect_workflow_row_actions(energy_barriers_view, controller)
-        energy_barriers_view.configure_result_requested.connect(controller.configure_paths)
-        # The controller was built and registered in ``__init__``; its view's
-        # signals are wired here, when the view is first created.
-        energy_barriers_view.submit_neb_local_requested.connect(
-            lambda values: controller.submit(values, target="local")
-        )
-        energy_barriers_view.submit_neb_cluster_requested.connect(
-            lambda values: controller.submit(values, target="cluster")
-        )
-        energy_barriers_view.path_selected.connect(controller.show_path)
         self._energy_barriers_view = energy_barriers_view
         self._main_stack.insertWidget(
             self._main_stack.indexOf(self._journal_view), energy_barriers_view
@@ -2233,12 +2218,22 @@ class MainWindow(QMainWindow):
         """Build the energy-barriers (NEB) controller's deps: its window dialogs."""
 
         return EnergyBarriersDeps(
-            handle_structure_host_mismatch=lambda mismatch: self._handle_structure_host_mismatch(
-                mismatch
-            ),
-            handle_site_host_mismatch=lambda mismatch: self._handle_site_host_mismatch(mismatch),
+            handle_structure_host_mismatch=lambda m: self._handle_structure_host_mismatch(m),
+            handle_site_host_mismatch=lambda m: self._handle_site_host_mismatch(m),
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             dialog_parent=lambda: self,
+            show_page=lambda route: self.show_page(route),
+            stage_transition_state=self._muon_relaxation_controller.stage_transition_state,
+            ensure_and_run_muon_hessian=(
+                self._quantum_corrections_controller.ensure_and_run_muon_hessian
+            ),
+            open_phonon_analysis=self._quantum_corrections_controller.open_analysis,
+            open_site_catalogue=lambda site_id=None: self._site_catalogue.open(site_id),
+            refresh_site_consumers=lambda reclassified: self._refresh_pinned_site_consumers(
+                include_summary=True,
+                include_analysis=reclassified,
+            ),
+            has_cluster_profiles=lambda: bool(load_cluster_configs(self._settings)),
         )
 
     def _run_for_job(self, job_id: UUID) -> CalculationRun | None:

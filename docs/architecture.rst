@@ -758,20 +758,16 @@ defined by two of these modules, and a pinned count may only fall.
        disabled. The filter follows ``QApplication.focusChanged`` onto the
        focused text widget and its completer popup, when it has one, and is never installed on
        the application, so other events stay out of Python. ``mufinder.main`` installs it with the application.
-   * - ``mufinder.app.pinned_sites_scope``
-     - The "Show every relaxed site" check box, pinned-sites notice and
-       ``Go to Muon Sites →`` link above a downstream site list
-       (``PinnedSitesScopeBar``), used by energy barriers. A page with steps
-       can keep the link in view as ``Change on Muon Sites →``
-       (``link_always_shown``).
    * - ``mufinder.app.workflow_row_widget``
      - The label-keyed row-table widget base that pristine relaxation, muon
        relaxation and UEP subclass (``RowTableWidget``, and
        ``RelaxationRowTableWidget`` for the two geometry relaxations; see Row
        table widgets), and the source-keyed table base that quantum
        corrections, hyperfine coupling and energy barriers subclass
-       (``SourceTableWidget``, and ``RelaxedSiteSourceTableWidget`` for the two
-       whose sources are relaxed muon sites; see Source table widgets). Also
+       (``SourceTableWidget``, with ``source_row_is_configurable`` and
+       ``reapply_source_row_colors`` hooks, and ``RelaxedSiteSourceTableWidget``
+       for the two whose sources are relaxed muon sites; see Source table
+       widgets). Also
        the confirmation of a removal through a controller (``RowRemover``),
        which counts the jobs it cancels (``confirm_removal_with_jobs``), for
        the row tables, the relaxed-site source tables and the Energy Barriers
@@ -1453,15 +1449,12 @@ defined by two of these modules, and a pinned count may only fall.
        sites (``ranked_distinct_sites``), reads the pinned records as
        ``PinnedMuonSite`` (``pinned_muon_sites``), resolves pinned sites to
        eligible relaxed sources (``pinned_source_selection``,
-       ``pinned_sites_by_representative``), every charge state's pinned sites
-       in display order (``all_pinned_muon_sites``), and the per-workflow "Show every relaxed
-       site" choice (kept in ``ui_state["downstream_show_every_relaxed_site"]``)
-       and notice that decide which sites energy barriers and magnetic fields
-       list (``downstream_site_scope``). Energy Barriers names a hop's ends
-       through its scope (``DownstreamSiteScope.hop_site_name``); the Journal's
-       writers ask ``relaxed_site_names``, which names a relaxed site as
-       Quantum Corrections and Hyperfine Coupling do: by its stopping-site
-       record (``stopping_sites.site_record_names``), else its own label.
+       ``pinned_sites_by_representative``) and every charge state's pinned sites
+       in display order (``all_pinned_muon_sites``). Energy Barriers
+       (``mufinder.services.energy_barrier_names``) and the Journal's writers
+       (``relaxed_site_names``) name relaxed sites directly from their
+       ``StoppingSite`` records (``stopping_sites.site_record_names``), falling
+       back to the site's own label.
        The snapshot keeps how the sites were grouped (``relaxed_site_grouping``:
        method, tolerances, symmetry tolerance and space group), which the
        summary card and its CIF export state; the module also builds the
@@ -3130,25 +3123,38 @@ Controller summary
        again.
    * - ``EnergyBarriersController``
      - Keyed by diffusion-path source key, stamped on each spec as
-       ``provenance={"source_key": key}``. ``materialize`` aligns the endpoints
-       into the pristine host and seeds the middle image by IDPP before
-       expanding the NEB band; ``pre_submit_check`` validates the endpoints
-       against the active host; ``build_result`` reads the carrier's parsed
-       transition-state path and contributes ``transition_state_file``,
-       ``barrier_height_eV``, ``num_images``, ``image_labels``,
-       ``reaction_coordinates`` and ``image_energies_eV``. Both the NEB and the
-       transition-state-search calc types are ``handles_job``-owned. Takes a
-       ``view_getter`` because its view is created on first visit. Its
-       generated paths, NEB sources and completed NEB results come from
-       :mod:`mufinder.services.source_candidates`. It generates paths between
-       the selected endpoints into the form state (``generate_paths``), drops
-       them from the form state and from both its NEB definitions and the
-       transition-state-search sets older configurations stored them in
-       (``remove_rows``, called by its ``drop_removed_rows`` hook once
-       ``remove_keys`` has dealt with the paths' jobs and files), opens the NEB dialog (``configure_paths``) and fills
-       the inspector for the selected path (``show_path``, ``path_preview``). A
-       finished band without an eligible path keeps a row of its own. It
-       subclasses ``CompletedRowEditsController``, whose ``configure_sources``
+       ``provenance={"source_key": key}``. Owns both tabs of
+       ``EnergyBarriersWidget`` (``Transition states``, embedding
+       ``TransitionStateExplorerWidget``, and ``Paths & barriers``) plus its
+       shared Site catalogue endpoint pickers (``accepted_kinds="stopping_sites"``)
+       and binds view signals through ``bind_view``. Tab 1 delegates directly
+       through ``EnergyBarriersDeps`` to ``MuonRelaxationController.stage_transition_state``,
+       ``QuantumCorrectionsController.ensure_and_run_muon_hessian``,
+       ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
+       ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``.
+       Tab 2 links shared transition states per path in ``row_settings`` extras
+       (``saddle_site_id``, ``saddle_source_key``), carries links across
+       ``generate_paths`` for matching hops, populates ``Forward``,
+       ``Fwd + ΔZPE`` and ``Reverse`` via ``evaluate_path_barriers`` (showing
+       ``linked saddle`` when a relaxed TS supplies barriers without NEB), and
+       promotes strict interior NEB peaks via ``promote_neb_peak_to_transition_state``.
+       ``materialize`` aligns the endpoints into the pristine host and seeds
+       ``POSITIONS_FRAC_INTERMEDIATE`` via ``seeded_intermediate_structure``
+       (from the linked transition state or ``Auto (IDPP)``), snapshotting
+       ``seeding_mode``, ``seeded_saddle_site_id`` and ``seeded_saddle_run_id``
+       in ``NEB_SEED_PROVENANCE_MAPPING`` and copying them into ``Result.data``
+       in ``build_result`` so later edits never relabel completed bands.
+       ``pre_submit_check`` blocks stale endpoints or stale linked saddles and
+       validates the endpoints against the active host; ``build_result`` also
+       reads the carrier's parsed transition-state path and contributes
+       ``transition_state_file``, ``barrier_height_eV``, ``num_images``,
+       ``image_labels``, ``reaction_coordinates`` and ``image_energies_eV``.
+       Both the NEB and transition-state-search calc types are ``handles_job``-owned.
+       Takes a ``view_getter`` because its view is created on first visit.
+       ``show_path`` and ``path_preview`` surface linked saddle markers and the
+       imaginary-mode vs hop/band tangent angle (``imaginary_mode_tangent_angle_deg``).
+       A finished band without an eligible path keeps a row of its own.
+       Subclasses ``CompletedRowEditsController``, whose ``configure_sources``
        route ``configure_paths`` takes; a completed path's dialog opens
        read-only and its row never reads ``edited``.
 
@@ -3403,11 +3409,11 @@ deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
 definitions' ids.
 
-Energy Barriers supplies the hooks for its paths, which are rows of a source
-table with no remove control of their own: ``Remove selected``, the row menu's
-``Remove`` and the ``Delete`` / ``Backspace`` shortcuts confirm through
-``confirm_removal_with_jobs`` and pass the selected keys, in table order, to
-the controller (``EnergyBarriersWidget.set_row_remover``). A path's items are
+Energy Barriers supplies the hooks for its paths on ``Paths & barriers``:
+each row's ``x`` control, ``Remove selected``, the row menu's ``Remove`` and the
+``Delete`` / ``Backspace`` shortcuts confirm through ``confirm_removal_with_jobs``
+(``EnergyBarriersWidget._confirm_path_removal``) and pass the target keys, in
+table order, to the controller (``EnergyBarriersWidget.set_row_remover``). A path's items are
 one per job ``jobs_for_removed_sources`` finds for its key (in its NEB
 definitions, the transition-state-search sets older configurations stored
 paths in, and a finished band no definition binds), named by the path's hop as

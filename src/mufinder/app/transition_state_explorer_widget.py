@@ -61,6 +61,7 @@ from mufinder.app.workflow_table_utils import (
     fit_table_height_to_rows,
     set_header_tooltips,
     set_workflow_table_item,
+    table_natural_width,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.constants import MEV_PER_EV
@@ -97,6 +98,7 @@ _PLANE_SURFACE_ALPHA = 0.24
 _PLANE_BORDER_ALPHA = 0.55
 _MIN_SAVED_ROWS = 2
 _MAX_SAVED_ROWS = 4
+_CANDIDATES_PANE_MAX_MIN_WIDTH = 420
 _UEP_PROFILE_DEBOUNCE_MS = 35
 _WORKER_POLL_INTERVAL_MS = 15
 _UEP_CACHE_MAX_SIZE = 64
@@ -139,6 +141,7 @@ _SAVED_HEADER_TOOLTIPS = {
 
 _EMPTY_HOPS_MESSAGE = "Generate paths between two relaxed stopping sites to explore symmetry-guided transition states."
 _EMPTY_CANDIDATES_MESSAGE = "No candidate transition-state loci are available for this hop."
+_DISCOVERING_CANDIDATES_MESSAGE = "Discovering symmetry loci for this hop…"
 _EMPTY_SAVED_MESSAGE = (
     "No transition states saved yet. Select a candidate locus above and click "
     "'Save transition state'."
@@ -529,7 +532,7 @@ class _ExplorerSplitter(QSplitter):
 class _HopProfilePlot(QWidget):
     """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
 
-    _MINIMUM_CANVAS_SIZE = (240, 155)
+    _MINIMUM_CANVAS_SIZE = (240, 120)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -763,6 +766,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._saved_rows: list[SavedTransitionStateRow] = []
 
         self._active_hop_key: str = ""
+        self._discovering_hop_key: str = ""
         self._raw_start_frac: tuple[float, float, float] | None = None
         self._raw_end_frac: tuple[float, float, float] | None = None
         self._active_start_frac: np.ndarray | None = None
@@ -802,8 +806,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._worker_poll_timer.timeout.connect(self._poll_worker_mailboxes)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(card_margins())
-        root.setSpacing(form_spacing())
+        root.setContentsMargins(0, SPACING.xs, 0, 0)
+        root.setSpacing(SPACING.xs)
 
         root.addWidget(self._build_explorer_group(), 1)
         root.addWidget(self._build_saved_group(), 0)
@@ -826,7 +830,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._explorer_group = QGroupBox("Symmetry and saddle explorer", self)
         layout = QVBoxLayout(self._explorer_group)
         layout.setContentsMargins(card_margins())
-        layout.setSpacing(form_spacing())
+        layout.setSpacing(SPACING.xs)
 
         # Hop selector row
         hop_row = QHBoxLayout()
@@ -858,12 +862,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._main_splitter = _ExplorerSplitter(Qt.Orientation.Horizontal, self._explorer_group)
         self._main_splitter.setChildrenCollapsible(False)
 
-        left_pane = QWidget(self._main_splitter)
-        left_layout = QVBoxLayout(left_pane)
+        self._candidates_pane = QWidget(self._main_splitter)
+        left_layout = QVBoxLayout(self._candidates_pane)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(SPACING.xs)
 
-        self._candidates_heading = QLabel("Candidate loci", left_pane)
+        self._candidates_heading = QLabel("Candidate loci", self._candidates_pane)
         style_hint_text(self._candidates_heading)
         left_layout.addWidget(self._candidates_heading)
 
@@ -873,7 +877,7 @@ class TransitionStateExplorerWidget(QWidget):
             resize_to_contents_columns=(2, 3),
             stretch_last_section=False,
             accessible_name="Candidate loci",
-            parent=left_pane,
+            parent=self._candidates_pane,
         )
         set_header_tooltips(self._candidates_table, _CANDIDATE_HEADER_TOOLTIPS)
         distribute_spare_column_width(self._candidates_table, {0: 3, 1: 2})
@@ -883,7 +887,9 @@ class TransitionStateExplorerWidget(QWidget):
         self._candidates_table.itemSelectionChanged.connect(self._on_candidate_selection_changed)
         left_layout.addWidget(self._candidates_table, 1)
 
-        self._candidates_empty_label = make_empty_state_label(_EMPTY_HOPS_MESSAGE, parent=left_pane)
+        self._candidates_empty_label = make_empty_state_label(
+            _EMPTY_HOPS_MESSAGE, parent=self._candidates_pane
+        )
         left_layout.addWidget(self._candidates_empty_label, 1)
 
         self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
@@ -900,11 +906,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._right_splitter.setStretchFactor(1, 2)
         self._right_splitter.setSizes([240, 165])
 
-        self._main_splitter.addWidget(left_pane)
+        self._main_splitter.addWidget(self._candidates_pane)
         self._main_splitter.addWidget(self._right_splitter)
         self._main_splitter.setStretchFactor(0, 2)
         self._main_splitter.setStretchFactor(1, 3)
-        self._main_splitter.setSizes([380, 720])
+        self._main_splitter.setSizes([380, 520])
+        self._sync_candidates_pane_minimum_width()
         layout.addWidget(self._main_splitter, 1)
 
         # Interactive locus controls + action buttons
@@ -1291,6 +1298,7 @@ class TransitionStateExplorerWidget(QWidget):
             self._structure = self._default_structure
             self._uep_field = self._default_uep_field
             self._active_hop_key = ""
+            self._discovering_hop_key = ""
             self._raw_start_frac = None
             self._raw_end_frac = None
             self._active_start_frac = None
@@ -1300,6 +1308,63 @@ class TransitionStateExplorerWidget(QWidget):
             )
             self._hop_summary_label.setText("")
             self.set_candidates(())
+
+    def set_hop_candidates(
+        self,
+        hop_key: str,
+        candidates: Sequence[TransitionStateCandidate],
+        *,
+        selected_index: int = 0,
+        uep_field: UepField | None = None,
+        update_uep_field: bool = False,
+    ) -> None:
+        """Update the candidate loci for ``hop_key`` and refresh if it is currently selected."""
+
+        candidate_tuple = tuple(candidates)
+        for index, hop in enumerate(self._hops):
+            if hop.key == hop_key:
+                updated_hop = replace(hop, candidates=candidate_tuple)
+                if update_uep_field:
+                    updated_hop = replace(updated_hop, uep_field=uep_field)
+                self._hops[index] = updated_hop
+                break
+        if update_uep_field:
+            self._default_uep_field = uep_field
+        if self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        if hop_key == self._active_hop_key:
+            same_candidates = len(self._candidates) == len(candidate_tuple) and all(
+                existing is incoming
+                for existing, incoming in zip(self._candidates, candidate_tuple, strict=True)
+            )
+            effective_uep = (
+                self._resolve_hop_uep_field(self._active_hop())
+                if update_uep_field
+                else self._uep_field
+            )
+            if same_candidates and (
+                selected_index == 0 or selected_index == self._active_candidate_index
+            ):
+                if update_uep_field and effective_uep is not self._uep_field:
+                    self.set_uep_field(uep_field)
+                self._refresh_empty_states()
+                return
+            self.set_candidates(
+                candidate_tuple,
+                uep_field=uep_field,
+                update_uep_field=update_uep_field,
+                selected_index=selected_index,
+            )
+
+    def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
+        """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""
+
+        if discovering:
+            self._discovering_hop_key = hop_key
+        elif self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        if hop_key == self._active_hop_key:
+            self._refresh_empty_states()
 
     def set_candidates(
         self,
@@ -1405,6 +1470,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         self._clear_edit_session()
+        self._discovering_hop_key = ""
         self._uep_value_cache.clear()
         self._default_structure = None
         self._default_uep_field = None
@@ -1436,9 +1502,11 @@ class TransitionStateExplorerWidget(QWidget):
         ):
             self._drawn_palette = current_palette()
             self._refresh_theme_visuals()
+            self._sync_candidates_pane_minimum_width()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._sync_candidates_pane_minimum_width()
         reopened = self._closed
         self._closed = False
         if self._tab_order_dirty:
@@ -1602,15 +1670,34 @@ class TransitionStateExplorerWidget(QWidget):
                 for col, text in enumerate(values):
                     set_workflow_table_item(self._candidates_table, row_index, col, text)
             self._candidates_table.resizeRowsToContents()
+        self._sync_candidates_pane_minimum_width()
+
+    def _sync_candidates_pane_minimum_width(self) -> None:
+        """Protect the candidate table's four columns from horizontal clipping inside the splitter."""
+
+        if not hasattr(self, "_candidates_pane"):
+            return
+        natural = table_natural_width(self._candidates_table)
+        target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        if self._candidates_pane.minimumWidth() != target:
+            self._candidates_pane.setMinimumWidth(target)
 
     def _refresh_empty_states(self) -> None:
         has_hops = bool(self._hops) or bool(self._candidates)
         has_candidates = bool(self._candidates)
+        is_discovering = bool(
+            self._discovering_hop_key
+            and self._discovering_hop_key == self._active_hop_key
+            and not has_candidates
+        )
         self._candidates_table.setVisible(has_candidates)
         self._candidates_empty_label.setVisible(not has_candidates)
-        self._candidates_empty_label.setText(
-            _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
-        )
+        if is_discovering:
+            self._candidates_empty_label.setText(_DISCOVERING_CANDIDATES_MESSAGE)
+        else:
+            self._candidates_empty_label.setText(
+                _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
+            )
 
     def _on_candidate_selection_changed(self) -> None:
         selected_rows = sorted({index.row() for index in self._candidates_table.selectedIndexes()})

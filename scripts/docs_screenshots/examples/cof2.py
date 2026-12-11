@@ -1420,6 +1420,16 @@ def open_atom_phases(window: MainWindow) -> None:
     open_magnetic_structure_manager(window)
 
 
+def show_energy_barriers_paths(page: Any) -> None:
+    """Show the Paths & barriers tab with its generated hop selected and framed."""
+
+    page.show_paths_tab()
+    if page._sources_table.rowCount() > 0:
+        page._sources_table.selectRow(0)
+        settle(QApplication.instance())
+    frame_viewers(page)
+
+
 SCENES: dict[str, Scene] = {
     # Getting started and setup.
     "project_home": Scene(results_project, None, Window()),
@@ -1701,7 +1711,9 @@ SCENES: dict[str, Scene] = {
     ),
     # Energy barriers.
     "energy_barriers_page": Scene(
-        results_project, "energy_barriers", Page("_energy_barriers_view", (1100, 740))
+        results_project,
+        "energy_barriers",
+        Page("_energy_barriers_view", (1160, 776), prepare=show_energy_barriers_paths),
     ),
     # The relaxation importer.
     "relaxation_import_dialog": Scene(

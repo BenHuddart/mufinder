@@ -10,10 +10,6 @@ reads the pinned records, and resolves each pinned site to the relaxed
 :class:`~mufinder.domain.models.MuonSite` that
 quantum corrections and energy barriers start from, through the same
 eligibility rules as :func:`~mufinder.services.source_candidates.eligible_quantum_source_candidates`.
-
-It also owns the per-workflow "Show every relaxed site" choice: the downstream
-workflows list the pinned sites by default and every eligible relaxed site when
-that choice is on.
 """
 
 from __future__ import annotations
@@ -48,21 +44,6 @@ from mufinder.services.source_candidates import (
 
 #: Charge states the summary keeps a panel (and a snapshot) for, in display order.
 SUMMARY_CHARGE_STATES = (POSITIVE_MUON_CHARGE_STATE, MUONIUM_CHARGE_STATE)
-
-#: ``ui_state`` key of the per-workflow "Show every relaxed site" choices.
-SHOW_EVERY_RELAXED_SITE_KEY = "downstream_show_every_relaxed_site"
-
-#: Workflow identifiers of the downstream pages that read the summary.
-QUANTUM_CORRECTIONS_SCOPE = "quantum_corrections"
-HYPERFINE_COUPLING_SCOPE = "hyperfine_coupling"
-ENERGY_BARRIERS_SCOPE = "energy_barriers"
-MAGNETIC_FIELDS_SCOPE = "magnetic_fields"
-
-#: Notice a downstream page shows when no charge state has a pin.
-NO_PINNED_SITES_NOTICE = (
-    "No muon sites are pinned to the Muon Sites summary yet. Pin the distinct "
-    "sites from a clustered analysis, or show every relaxed site."
-)
 
 
 @dataclass(frozen=True, slots=True)
@@ -734,22 +715,21 @@ def relaxed_site_names(
 ) -> dict[str, str]:
     """Return the name of every eligible relaxed site, by source key.
 
-    Without ``hop``, as Hyperfine Coupling and Quantum Corrections name it: its
-    stopping-site record's name (``"4a · site 2"``, or the name given in the
-    Site catalogue; see
-    :func:`~mufinder.services.stopping_sites.site_record_names`). With ``hop``,
-    as Energy Barriers names a path's end: :func:`relaxed_site_name`, a pinned
-    site taking the name a hop gives it. The Journal writes with these names.
+    Each site takes its stopping-site record's name (``"4a · site 2"``, or the
+    name given in the Site catalogue; see
+    :func:`~mufinder.services.stopping_sites.site_record_names`), falling back
+    to :func:`relaxed_site_name` when no record exists yet. ``hop`` is accepted
+    for backwards compatibility and uses the same stopping-site record names.
+    The Journal writes with these names.
     """
 
+    del hop
     if candidates is None:
         candidates = eligible_quantum_source_candidates(document)
-    if not hop:
-        # Deferred: ``stopping_sites`` imports this module.
-        from mufinder.services.stopping_sites import site_record_names
+    # Deferred: ``stopping_sites`` imports this module.
+    from mufinder.services.stopping_sites import site_record_names
 
-        return site_record_names(document, candidates)
-    return pinned_source_selection(document, candidates).site_names_by_key(candidates, hop=True)
+    return site_record_names(document, candidates)
 
 
 def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> list[PinnedMuonSite]:
@@ -872,141 +852,6 @@ def pinned_sites_by_representative(
     return pinned
 
 
-# --- "Show every relaxed site" --------------------------------------------------
-
-
-def show_every_relaxed_site(document: ProjectDocument | None, workflow: str) -> bool:
-    """Return whether ``workflow`` lists every eligible relaxed site (default off)."""
-
-    if document is None:
-        return False
-    raw = document.ui_state.get(SHOW_EVERY_RELAXED_SITE_KEY)
-    return bool(raw.get(workflow, False)) if isinstance(raw, Mapping) else False
-
-
-def set_show_every_relaxed_site(
-    document: ProjectDocument | None, workflow: str, enabled: bool
-) -> None:
-    """Store ``workflow``'s "Show every relaxed site" choice in the project."""
-
-    if document is None:
-        return
-    raw = document.ui_state.get(SHOW_EVERY_RELAXED_SITE_KEY)
-    choices = dict(raw) if isinstance(raw, Mapping) else {}
-    choices[workflow] = bool(enabled)
-    document.ui_state[SHOW_EVERY_RELAXED_SITE_KEY] = choices
-
-
-def pinned_sites_notice(selection: PinnedSourceSelection, charge_states: Sequence[str]) -> str:
-    """Return the notice a downstream page shows above its pinned-site list.
-
-    Empty when every charge state in ``charge_states`` (those with eligible
-    relaxed sites) has a pin and every pinned site resolves.
-    """
-
-    missing = [
-        state
-        for state in SUMMARY_CHARGE_STATES
-        if state in charge_states and state not in selection.pinned_charge_states
-    ]
-    parts: list[str] = []
-    if not selection.pinned_charge_states:
-        parts.append(NO_PINNED_SITES_NOTICE)
-    elif missing:
-        labels = " or ".join(muon_charge_state_label(state) for state in missing)
-        parts.append(f"No {labels} sites are pinned; show every relaxed site to include them.")
-    if selection.unresolved:
-        count = len(selection.unresolved)
-        state = (
-            "site is no longer an eligible relaxed site (its relaxation was"
-            if count == 1
-            else "sites are no longer eligible relaxed sites (their relaxations were"
-        )
-        parts.append(
-            f"{count} pinned {state} started again or removed); re-pin the analysis to refresh the summary."
-        )
-    return " ".join(parts)
-
-
-@dataclass(frozen=True, slots=True)
-class DownstreamSiteScope:
-    """Which relaxed sites one downstream workflow lists, and why.
-
-    By default the workflow lists the pinned sites (``selection``) plus any
-    source it already tracks, so a configured or submitted row never vanishes;
-    with ``show_every_site`` it lists every eligible relaxed site.
-    """
-
-    show_every_site: bool
-    selection: PinnedSourceSelection
-    notice: str
-
-    def scoped_candidates(
-        self,
-        candidates: Sequence[QuantumSourceCandidate],
-        *,
-        keep_keys: Sequence[str] = (),
-    ) -> list[QuantumSourceCandidate]:
-        """Return the listed sources: pinned ones first, then kept extras."""
-
-        if self.show_every_site:
-            return list(candidates)
-        eligible = {candidate.key for candidate in candidates}
-        pinned = [
-            source.candidate
-            for source in self.selection.sources
-            if source.candidate.key in eligible
-        ]
-        pinned_keys = {candidate.key for candidate in pinned}
-        keep = set(keep_keys)
-        extras = [
-            candidate
-            for candidate in candidates
-            if candidate.key in keep and candidate.key not in pinned_keys
-        ]
-        return pinned + extras
-
-    def pinned_label(self, key: str) -> str:
-        """Return ``key``'s summary label while pinned sites are listed, else ``""``."""
-
-        if self.show_every_site:
-            return ""
-        return self.selection.labels_by_key().get(key, "")
-
-    def pinned_site_label(self, key: str) -> str:
-        """Return the name a hop gives pinned site ``key``, else ``""``; the same in both lists."""
-
-        return self.selection.site_labels_by_key().get(key, "")
-
-    def site_name(self, candidate: QuantumSourceCandidate) -> str:
-        """Return :func:`relaxed_site_name` of ``candidate`` as this page lists it."""
-
-        return relaxed_site_name(candidate, self.pinned_label(candidate.key))
-
-    def hop_site_name(self, candidate: QuantumSourceCandidate) -> str:
-        """Return :func:`relaxed_site_name` of ``candidate`` as a hop on this page names it."""
-
-        return relaxed_site_name(candidate, self.pinned_site_label(candidate.key))
-
-
-def downstream_site_scope(
-    document: ProjectDocument | None,
-    workflow: str,
-    candidates: Sequence[QuantumSourceCandidate] | None = None,
-) -> DownstreamSiteScope:
-    """Return ``workflow``'s site scope over ``candidates`` (default: every eligible site)."""
-
-    if candidates is None:
-        candidates = eligible_quantum_source_candidates(document)
-    selection = pinned_source_selection(document, candidates)
-    charge_states = {_candidate_charge_state(candidate) for candidate in candidates}
-    return DownstreamSiteScope(
-        show_every_site=show_every_relaxed_site(document, workflow),
-        selection=selection,
-        notice=pinned_sites_notice(selection, [state for state in charge_states if state]),
-    )
-
-
 # --- helpers ----------------------------------------------------------------------
 
 
@@ -1015,15 +860,7 @@ def _candidate_charge_state(candidate: QuantumSourceCandidate) -> str | None:
 
 
 __all__ = [
-    "DownstreamSiteScope",
-    "downstream_site_scope",
-    "ENERGY_BARRIERS_SCOPE",
-    "HYPERFINE_COUPLING_SCOPE",
-    "MAGNETIC_FIELDS_SCOPE",
     "MuonSitesEmptyState",
-    "NO_PINNED_SITES_NOTICE",
-    "QUANTUM_CORRECTIONS_SCOPE",
-    "SHOW_EVERY_RELAXED_SITE_KEY",
     "SUMMARY_CHARGE_STATES",
     "PinnedMuonSite",
     "PinnedQuantumSource",
@@ -1046,10 +883,7 @@ __all__ = [
     "pinned_sites_by_representative",
     "pinned_muon_sites",
     "pinned_source_selection",
-    "pinned_sites_notice",
     "ranked_distinct_sites",
-    "set_show_every_relaxed_site",
-    "show_every_relaxed_site",
     "store_muon_sites_summary_snapshot",
     "unpin_muon_sites",
     "validated_muon_sites_summary_snapshot",

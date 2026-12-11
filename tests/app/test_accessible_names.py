@@ -155,6 +155,7 @@ def _show_quantum_rows(window) -> None:
 
 def _show_energy_barrier_rows(window) -> None:
     view = window._energy_barriers_view
+    view.show_paths_tab()
     view.set_sources(
         [EnergyBarrierSourceRow("mu1-mu2", "mu1 → mu2", "1.0 Å", "completed", band_key="neb-1")]
     )

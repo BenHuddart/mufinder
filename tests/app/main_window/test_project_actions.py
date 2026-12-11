@@ -633,7 +633,7 @@ def _seed_downstream_views_project(window, tmp_path: Path, name: str):
         window._quantum_corrections_controller,
         [c.key for c in window._quantum_corrections_controller.candidates()],
     )
-    window._energy_barriers_controller.set_show_every_site(True)
+    window._energy_barriers_controller.select_endpoints(candidate.key, candidate.key)
     service.save_project(doc)
 
     window._refresh_ui_after_project_change()
@@ -657,14 +657,15 @@ def test_clearing_document_clears_downstream_views_and_closes_quantum_analysis_d
     assert len(window._hyperfine_coupling_view._source_rows) == 1
     assert len(window._quantum_corrections_view._source_rows) == 1
     assert window._energy_barriers_view is not None
-    assert len(window._energy_barriers_view._endpoint_rows) == 1
+    selected_endpoints = window._energy_barriers_view.selected_endpoint_keys()
+    assert selected_endpoints[0] and selected_endpoints[0] == selected_endpoints[1]
 
     window._document = None
     window._refresh_jobs_table()
 
     assert window._hyperfine_coupling_view._source_rows == []
     assert window._quantum_corrections_view._source_rows == []
-    assert window._energy_barriers_view._endpoint_rows == []
+    assert window._energy_barriers_view.selected_endpoint_keys() == ("", "")
     assert window._energy_barriers_view._source_rows == []
     assert window._quantum_corrections_controller.analysis_dialog(result.id) is None
     assert not dialog.isVisible()
@@ -710,7 +711,7 @@ def test_switching_project_refreshes_downstream_views_and_closes_analysis_dialog
     assert window._hyperfine_coupling_view._source_rows == []
     assert window._quantum_corrections_view._source_rows == []
     assert window._energy_barriers_view is not None
-    assert window._energy_barriers_view._endpoint_rows == []
+    assert window._energy_barriers_view.selected_endpoint_keys() == ("", "")
     assert window._energy_barriers_view._source_rows == []
     # Both open analysis dialogs from Project A were closed, and Project B's ui_state is clean.
     assert window._quantum_corrections_controller.analysis_dialog(result_a.id) is None

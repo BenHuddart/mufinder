@@ -60,6 +60,7 @@ CITED_DOIS: dict[str, tuple[str, ...]] = {
         "10.1103/PhysRevB.111.054440",
         "10.1016/0304-8853(83)90058-6",
     ),
+    "user_guide/energy_barriers.rst": ("10.1103/PhysRevB.108.224301",),
     "user_guide/overview.rst": ("10.1016/j.cpc.2022.108488",),
     "user_guide/hyperfine_coupling.rst": (
         "10.1039/d4dd00314d",
