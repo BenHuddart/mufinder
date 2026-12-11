@@ -226,6 +226,18 @@ def _template_editor(ctx):
     )
 
 
+def _detect_variables(ctx):
+    from mufinder.app.detect_variables_dialog import DetectVariablesDialog
+    from mufinder.services.script_template_detect import detect_template_variables
+
+    return DetectVariablesDialog(
+        detect_template_variables(
+            "#!/bin/bash\n#SBATCH -n 8 -t 1:00:00\nsrun -n 8 castep.mpi quartz\n"
+            "cp quartz.castep /tmp/\n"
+        )
+    )
+
+
 def _magnetic_texture(ctx):
     from tests.app.test_table_keyboard import _magnetic_texture_dialog
 
@@ -785,6 +797,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ConvergenceExaminerDialog": _convergence_examiner,
     "ConvergenceExaminerDialog (narrow)": _convergence_examiner_narrow,
     "CutoffRangeDialog": _cutoff_range,
+    "DetectVariablesDialog": _detect_variables,
     "DipolarTensorDialog": _dipolar_tensor,
     "DisplacementAnalysisDialog": _displacement_analysis,
     "FailedJobDialog": _failed_job,

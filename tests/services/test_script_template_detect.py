@@ -484,10 +484,20 @@ def test_crlf_lines_are_detected_and_kept() -> None:
         (3, "castep.mpi"),
         (3, "relax"),
     ]
-    assert suggestions[0].line_before == "#SBATCH -n 8"
+    assert suggestions[0].line_before == "#SBATCH -n 8\r"
     assert apply_suggestions(script, suggestions) == (
         "#!/bin/bash\r\n#SBATCH -n {{num_processes}}\r\n"
         "srun -n {{num_processes}} {{castep_executable}} {{seed_name}}\r\n"
+    )
+
+
+def test_lines_are_counted_at_newlines_only() -> None:
+    script = "#!/bin/bash\n# page\x0cbreak\n#SBATCH -n 8\n"
+    [suggestion] = detect_template_variables(script)
+
+    assert (suggestion.line, suggestion.original) == (3, "8")
+    assert apply_suggestions(script, [suggestion]) == (
+        "#!/bin/bash\n# page\x0cbreak\n#SBATCH -n {{num_processes}}\n"
     )
 
 

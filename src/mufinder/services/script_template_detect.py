@@ -42,6 +42,7 @@ import re
 from mufinder.services.script_template import (
     DOLLAR_TEMPLATE_VARIABLES,
     find_template_variables,
+    template_text_lines,
     template_variable,
 )
 
@@ -68,7 +69,9 @@ class SuggestionConfidence(Enum):
 class TemplateSuggestion:
     """One hard-coded value that could become a ``{{name}}`` variable.
 
-    ``line`` counts from 1, as :func:`str.splitlines` splits the script;
+    ``line`` counts from 1, with lines split at ``\\n`` only, as
+    :func:`~mufinder.services.script_template.template_text_lines` and the
+    editor count them;
     ``start`` and ``end`` are the columns of ``original`` on that line.
     ``line_before`` is the whole line and ``line_after`` the line with only
     this suggestion applied.
@@ -464,7 +467,7 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
     applying all of them leaves nothing for a second detection to find.
     """
 
-    lines = text.splitlines()
+    lines = template_text_lines(text)
     assigned = _assigned_names(lines)
     primary: list[_Found] = []
     # Run-line values and ``cd`` paths: one job value each, compared below.
@@ -548,8 +551,8 @@ def apply_suggestions(text: str, suggestions: Iterable[TemplateSuggestion]) -> s
     detected on other text) or two suggestions overlap.
     """
 
-    pieces = text.splitlines(keepends=True)
-    contents = [piece.splitlines()[0] for piece in pieces]
+    pieces = template_text_lines(text, keepends=True)
+    contents = [piece.removesuffix("\n") for piece in pieces]
     by_line: dict[int, list[TemplateSuggestion]] = {}
     for suggestion in suggestions:
         index = suggestion.line - 1

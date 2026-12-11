@@ -15,7 +15,11 @@ from mufinder.app import theme as theme_module
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
 from mufinder.domain.cluster import ClusterQueue
 from tests.support.cluster_profiles import template_profile
-from mufinder.services.script_template import TemplateEdit, builtin_template_text
+from mufinder.services.script_template import (
+    TemplateEdit,
+    builtin_template_text,
+    validate_template_text,
+)
 
 _SLURM_START = builtin_template_text("builtin:slurm-basic", cluster_name="Cluster")
 _PLAIN = "#!/bin/bash\n#SBATCH -t {{walltime}}\n\n{{castep_command}}\n"
@@ -707,3 +711,147 @@ def test_a_queue_previews_with_its_overrides(make_dialog) -> None:
     assert "#SBATCH --mem-per-cpu=7680M" in preview
     assert "srun -n 128 castep.mpi Si_relax" in preview
     assert dialog._reset_button.text() == "Reset to profile template"
+
+
+# ----------------------------------------------------------- detecting variables
+
+_PASTED = (
+    "#!/bin/bash\n"
+    "#SBATCH --job-name=quartz_relax\n"
+    "#SBATCH --ntasks=64 --time=24:00:00\n"
+    "#SBATCH --account=demo\n"
+    "\n"
+    "module load castep\n"
+    "cd /work/demo/quartz_relax\n"
+    "srun -n 64 castep.mpi quartz_relax\n"
+    'echo "quartz_relax done"\n'
+)
+
+
+def _review_with(monkeypatch: pytest.MonkeyPatch, tick=None, accept: bool = True) -> list:  # noqa: ANN001
+    """Answer the review dialog: tick boxes with ``tick(dialog)``, then Apply or Cancel."""
+
+    shown: list = []
+
+    def exec_(review) -> int:  # noqa: ANN001
+        shown.append(review)
+        if tick is not None:
+            tick(review)
+        return int(review.DialogCode.Accepted if accept else review.DialogCode.Rejected)
+
+    monkeypatch.setattr(editor_module.DetectVariablesDialog, "exec", exec_)
+    return shown
+
+
+def test_detect_variables_lists_each_suggestion_with_its_preselection(
+    make_dialog, monkeypatch
+) -> None:  # noqa: ANN001
+    dialog = make_dialog(text=_PASTED)
+    shown = _review_with(monkeypatch, accept=False)
+
+    dialog._detect_button.click()
+
+    (review,) = shown
+    rows = [
+        (s.line, s.original, s.variable, box.isChecked())
+        for s, box in zip(review.suggestions(), review.check_boxes(), strict=True)
+    ]
+    assert rows == [
+        (2, "quartz_relax", "job_name", True),
+        (3, "64", "num_processes", True),
+        (3, "24:00:00", "walltime", True),
+        (7, "/work/demo/quartz_relax", "working_directory", True),
+        (8, "64", "num_processes", True),
+        (8, "castep.mpi", "castep_executable", True),
+        (8, "quartz_relax", "seed_name", True),
+        (9, "quartz_relax", "seed_name", False),
+    ]
+    # Cancel changes nothing.
+    assert dialog.template_text() == _PASTED
+
+
+def test_applying_a_subset_is_one_undo_step(make_dialog, monkeypatch) -> None:  # noqa: ANN001
+    dialog = make_dialog(text=_PASTED)
+
+    def tick(review) -> None:  # noqa: ANN001
+        review._select_none.click()
+        for s, box in zip(review.suggestions(), review.check_boxes(), strict=True):
+            box.setChecked(s.variable in {"walltime", "seed_name"} and s.preselected)
+
+    _review_with(monkeypatch, tick)
+    dialog._detect_button.click()
+
+    assert dialog.template_text() == _PASTED.replace("24:00:00", "{{walltime}}").replace(
+        "castep.mpi quartz_relax", "castep.mpi {{seed_name}}"
+    )
+    assert not any(m.startswith("Error") for m in dialog.messages())
+    dialog.editor().undo()
+    assert dialog.template_text() == _PASTED
+
+
+def test_detect_variables_with_nothing_found_says_so(make_dialog, monkeypatch) -> None:  # noqa: ANN001
+    told: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        editor_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: told.append((title, text)),
+    )
+    shown = _review_with(monkeypatch)
+    dialog = make_dialog(text=_PLAIN)
+
+    dialog._detect_button.click()
+
+    assert told == [("Detect variables", "No values to replace were found.")]
+    assert shown == []
+    assert dialog.template_text() == _PLAIN
+
+
+def test_a_loaded_name_template_offers_detection_and_converts_to_a_valid_template(
+    make_dialog, monkeypatch, tmp_path
+) -> None:  # noqa: ANN001
+    script = tmp_path / "old.sh"
+    script.write_text(
+        "#!/bin/bash\n#SBATCH -J $job_name\n#SBATCH -n $num_processes\n"
+        "#SBATCH -t ${walltime}\n\ncd $working_directory\n$castep_command\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(script), ""))
+    _confirm(monkeypatch, True)
+    dialog = make_dialog(text=_PLAIN)
+    shown = _review_with(monkeypatch)
+
+    dialog._load_button.click()
+
+    # The review list does not open by itself; a note leads to it.
+    assert shown == []
+    assert "Note: This script has values MuFinder can fill in." in dialog.messages()
+    (offer,) = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Detect variables…"
+    ]
+    offer.click()
+
+    assert len(shown) == 1
+    assert validate_template_text(dialog.template_text()) == []
+    assert dialog.template_text() == (
+        "#!/bin/bash\n#SBATCH -J {{job_name}}\n#SBATCH -n {{num_processes}}\n"
+        "#SBATCH -t {{walltime}}\n\ncd {{working_directory}}\n{{castep_command}}\n"
+    )
+    assert _ok(dialog).isEnabled()
+    assert not any("can fill in" in m for m in dialog.messages())
+
+
+def test_a_loaded_file_with_nothing_to_detect_gets_no_note(
+    make_dialog, monkeypatch, tmp_path
+) -> None:  # noqa: ANN001
+    script = tmp_path / "done.sh"
+    script.write_text(_PLAIN, encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(script), ""))
+    _confirm(monkeypatch, True)
+    dialog = make_dialog(text="#!/bin/bash\n{{castep_command}}\n")
+
+    dialog._load_button.click()
+
+    assert dialog.template_text() == _PLAIN
+    assert not any("can fill in" in m for m in dialog.messages())

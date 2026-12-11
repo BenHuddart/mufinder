@@ -1365,8 +1365,12 @@ defined by two of these modules, and a pinned count may only fall.
        that differ between lines, and a ``$name`` in single quotes or a
        trailing comment start unticked. Comment lines other than
        ``#SBATCH``, existing ``{{…}}`` and other shell variables are left
-       alone. ``apply_suggestions`` applies the ticked ones; applying all of
-       them leaves nothing for a second detection to find.
+       alone. Lines are counted as ``template_text_lines`` counts them.
+       ``apply_suggestions`` applies the ticked ones; applying all of them
+       leaves nothing for a second detection to find. The template editor's
+       ``Detect variables…`` shows the suggestions in the review list of
+       ``app/detect_variables_dialog.py`` and applies the ticked ones as
+       ``TemplateEdit`` changes, one undo step.
    * - ``mufinder.services.shell_templates``
      - Shell scripts MuFinder sends to a cluster, kept as templates in
        ``mufinder/assets/shell/`` and rendered by ``render_shell_template``:

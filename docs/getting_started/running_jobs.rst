@@ -1258,9 +1258,71 @@ line.
   it would discard other text.
 - ``Load from file…`` replaces the text with a file's, asking first when it
   would discard other text. A ``$name`` template file is loaded as written, so
-  its variables show as errors until they are rewritten as ``{{name}}``.
+  its variables show as errors until they are rewritten as ``{{name}}``. When
+  the loaded file has values MuFinder can fill in, a ``Note`` says so with a
+  ``Detect variables…`` button (see `Detecting variables`_).
 - ``Cancel``, Escape or closing the window with changes asks first, with
   ``Keep editing`` as the safe choice.
+
+Detecting variables
+"""""""""""""""""""
+
+.. figure:: ../_generated/screenshots/detect_variables_dialog.webp
+   :alt: The Detect variables dialog listing changes line by line, each with
+         a tick box, the line before and after the change and the reason,
+         with the seed name in an echo line left unticked.
+
+   ``Detect variables…`` on a pasted job script.
+
+``Detect variables…`` in the editor's toolbar reads the template text for
+values written into it that MuFinder can fill in, and lists each as a change to
+a ``{{name}}`` variable. Nothing changes until ``Apply``. When there is nothing
+to change it says ``No values to replace were found.``
+
+It looks for:
+
+- In ``#SBATCH`` lines, the values of ``-J``/``--job-name`` (``{{job_name}}``),
+  ``-n``/``--ntasks`` (``{{num_processes}}``), ``-N``/``--nodes``
+  (``{{num_nodes}}``), ``--ntasks-per-node`` (``{{cores_per_node}}``),
+  ``-t``/``--time`` (``{{walltime}}``), ``-p``/``--partition``
+  (``{{queue}}``) and ``--mem-per-cpu`` (``{{mem_per_cpu}}``), written with
+  ``=`` or a space, several to a line.
+- Each line that runs CASTEP (a program named ``castep`` or
+  ``castep.<suffix>``, with or without a folder, run directly or through
+  ``srun``, ``mpirun`` or ``mpiexec``): the ``-n``, ``-np`` or ``--ntasks``
+  count, the program (``{{castep_executable}}``) and the seed name after it
+  (``{{seed_name}}``).
+- ``cd`` to an absolute path on a line of its own (``{{working_directory}}``).
+- The seed name of a CASTEP line wherever else it stands as a word on a
+  command line, such as an ``echo`` or a ``cp``.
+- The ``$name`` variables of a template file (``$job_name``,
+  ``${walltime}`` and the others listed above), each as its ``{{name}}``, so
+  a ``$name`` file loaded into the editor converts in one step. A name the
+  script sets itself (``seed_name=…``, ``for seed_name in …``) is its own
+  shell variable and is left alone.
+
+It leaves alone comment lines other than ``#SBATCH``, other ``#SBATCH``
+options (account, QoS, output files, mail, ``--mem``, ``--cpus-per-task``),
+module loads and exports, values already written as ``{{name}}``, counts and
+paths written as shell variables (``$SLURM_NTASKS``, ``cd
+$SLURM_SUBMIT_DIR``), and relative paths.
+
+Each row has a tick box, the line number, the line before and after its own
+change (the replaced value and the variable tinted as in the editor) and why it
+is suggested. Two changes on one line are two rows. Rows start ticked when the
+change is safe to make as it stands. These start unticked, for you to check:
+
+- the seed name found outside the CASTEP line;
+- a partition or memory value on an ``#SBATCH`` line with other options, since
+  the whole line is left out when no queue or memory is chosen;
+- CASTEP lines that disagree (a serial set-up run before the parallel one), and
+  ``cd`` lines to different folders, since each variable has one value per job;
+- a ``$name`` inside single quotes or after a ``#`` comment.
+
+``Select all`` and ``Select none`` tick or clear every row. ``Apply N changes``
+(the default button) makes the ticked changes as one step that Undo takes back;
+with no row ticked it is unavailable. ``Cancel`` or Escape changes nothing. The
+changes are stored only when the editor's ``OK`` is clicked.
 
 Passwords and the system keyring
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

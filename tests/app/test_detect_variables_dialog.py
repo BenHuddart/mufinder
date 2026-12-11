@@ -1,0 +1,116 @@
+"""Tests for the review list of detected template variables."""
+
+from __future__ import annotations
+
+import pytest
+from PySide6.QtGui import QTextDocument
+from PySide6.QtWidgets import QApplication
+
+from mufinder.app import theme as theme_module
+from mufinder.app.detect_variables_dialog import DetectVariablesDialog
+from mufinder.services.script_template_detect import detect_template_variables
+
+_SCRIPT = (
+    "#!/bin/bash\n#SBATCH -n 8 -t 1:00:00\nsrun -n 8 castep.mpi quartz\ncp quartz.castep /tmp/\n"
+)
+
+
+@pytest.fixture
+def make_review(qapp):  # noqa: ANN001, ANN201
+    dialogs: list[DetectVariablesDialog] = []
+
+    def make(script: str = _SCRIPT) -> DetectVariablesDialog:
+        dialog = DetectVariablesDialog(detect_template_variables(script))
+        dialogs.append(dialog)
+        return dialog
+
+    yield make
+    for dialog in dialogs:
+        dialog.hide()
+        dialog.deleteLater()
+    QApplication.processEvents()
+
+
+def _plain(rich: str) -> str:
+    document = QTextDocument()
+    document.setHtml(rich)
+    return document.toPlainText()
+
+
+def test_each_suggestion_is_a_row_ticked_from_its_preselection(make_review) -> None:  # noqa: ANN001
+    dialog = make_review()
+
+    assert dialog.windowTitle() == "Detect variables"
+    assert [box.isChecked() for box in dialog.check_boxes()] == [
+        s.preselected for s in dialog.suggestions()
+    ]
+    assert [box.isChecked() for box in dialog.check_boxes()] == [
+        True,
+        True,
+        True,
+        True,
+        True,
+        False,
+    ]
+    assert dialog.check_boxes()[0].accessibleName() == "Line 2: 8 → {{num_processes}}"
+    assert dialog.check_boxes()[0].toolTip() == "-n sets the number of processes."
+
+
+def test_two_changes_on_one_line_are_separate_rows_each_showing_its_own(make_review) -> None:  # noqa: ANN001
+    dialog = make_review()
+
+    first, second = [_plain(label.text()) for label in dialog._changes[:2]]
+    assert first == "#SBATCH -n 8 -t 1:00:00 → #SBATCH -n {{num_processes}} -t 1:00:00"
+    assert second == "#SBATCH -n 8 -t 1:00:00 → #SBATCH -n 8 -t {{walltime}}"
+
+
+def test_the_changed_parts_take_the_editor_tints(make_review) -> None:  # noqa: ANN001
+    dialog = make_review()
+    colours = theme_module.template_editor_colours()
+
+    text = dialog._changes[0].text()
+    assert f'background-color:{colours.value_fill}">8<' in text
+    assert f'background-color:{colours.variable_fill}">{{{{num_processes}}}}<' in text
+
+
+def test_select_all_none_and_the_apply_count(make_review) -> None:  # noqa: ANN001
+    dialog = make_review()
+    apply = dialog.apply_button()
+
+    assert apply.text() == "Apply 5 changes"
+    assert apply.isDefault()
+    dialog._select_all.click()
+    assert apply.text() == "Apply 6 changes"
+    assert len(dialog.chosen_suggestions()) == 6
+
+    dialog._select_none.click()
+    assert apply.text() == "Apply"
+    assert not apply.isEnabled()
+    dialog.accept()
+    assert dialog.result() != dialog.DialogCode.Accepted
+
+    dialog.check_boxes()[1].setChecked(True)
+    assert apply.text() == "Apply 1 change"
+    assert [s.variable for s in dialog.chosen_suggestions()] == ["walltime"]
+
+
+def test_a_long_list_scrolls(make_review) -> None:  # noqa: ANN001
+    script = "#!/bin/bash\n" + "".join(f"#SBATCH -J job{n}\n" for n in range(40))
+    dialog = make_review(script)
+    dialog.show()
+    QApplication.processEvents()
+
+    assert len(dialog.check_boxes()) == 40
+    assert dialog._area.verticalScrollBar().maximum() > 0
+    assert dialog.height() < 800
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_the_review_builds_in_both_themes(make_review, restore_app_theme, mode: str) -> None:  # noqa: ANN001
+    theme_module.apply_theme(restore_app_theme, mode)
+    dialog = make_review()
+    dialog.show()
+
+    assert not dialog.grab().isNull()
+    colours = theme_module.template_editor_colours()
+    assert colours.variable_fill in dialog._changes[0].text()

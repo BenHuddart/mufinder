@@ -6,12 +6,13 @@ splitter: the variables a template can use, the template itself and a
 preview of the script, line for line beside the template. The messages under
 them say what stops the text being used, what it may have missed and which
 lines the preview left out. Everything they compute comes from
-``mufinder.services.script_template``.
+``mufinder.services.script_template``; ``Detect variables…`` offers the
+changes ``mufinder.services.script_template_detect`` finds in a review list.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 
@@ -48,6 +49,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.detect_variables_dialog import DetectVariablesDialog
 from mufinder.app.file_dialogs import RememberedFileDialogs
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
@@ -77,6 +79,7 @@ from mufinder.services.script_template import (
     template_variable,
     validate_template_text,
 )
+from mufinder.services.script_template_detect import detect_template_variables
 
 #: The settings context the template file dialog remembers its folder under.
 TEMPLATE_FILE_CONTEXT = "cluster_job_template"
@@ -521,6 +524,8 @@ class _Message:
     text: str
     fix_label: str = ""
     fix: TemplateEdit | None = None
+    #: What the message's button does when it is not an edit.
+    action: Callable[[], None] | None = None
 
 
 _KIND_LABELS = {"error": "Error", "warning": "Warning", "note": "Note"}
@@ -562,6 +567,9 @@ class TemplateEditorDialog(QDialog):
         # Set when discarding the changes needs no question (the docs renderer).
         self._discard_confirmed = False
         self._syncing_scroll = False
+        # Set when a loaded file has values detection can find, until the
+        # review list is opened or the text is reset.
+        self._offer_detection = False
 
         self.setWindowTitle("Job script template")
         self.setMinimumSize(_MINIMUM_SIZE)
@@ -608,6 +616,11 @@ class TemplateEditorDialog(QDialog):
         self._reset_button = QPushButton(reset_label, self)
         self._reset_button.setToolTip("Put back the template this editor started from.")
         toolbar.addWidget(self._reset_button)
+        self._detect_button = QPushButton("Detect variables…", self)
+        self._detect_button.setToolTip(
+            "Find values in the script that MuFinder can fill in, and choose which to replace."
+        )
+        toolbar.addWidget(self._detect_button)
         toolbar.addStretch(1)
         self._variables_toggle = QPushButton(self)
         self._variables_toggle.setCheckable(True)
@@ -698,6 +711,7 @@ class TemplateEditorDialog(QDialog):
     def _connect_signals(self) -> None:
         self._load_button.clicked.connect(self._load_from_file)
         self._reset_button.clicked.connect(self._reset)
+        self._detect_button.clicked.connect(self.detect_variables)
         self._variables_toggle.toggled.connect(self._variables_column.setVisible)
         self._variables_toggle.toggled.connect(self._name_variables_toggle)
         self._columns.splitterMoved.connect(
@@ -743,6 +757,30 @@ class TemplateEditorDialog(QDialog):
         if not self._had_text and text == self._starting_text:
             return ""
         return text
+
+    def detect_variables(self) -> None:
+        """Offer the values detection finds as ``{{name}}`` changes, applied if ticked.
+
+        With nothing found it says so and changes nothing. The ticked changes
+        are one step Undo takes back.
+        """
+
+        self._offer_detection = False
+        suggestions = detect_template_variables(self.template_text())
+        if not suggestions:
+            self.refresh()
+            QMessageBox.information(self, "Detect variables", "No values to replace were found.")
+            return
+        review = DetectVariablesDialog(suggestions, self)
+        try:
+            accepted = review.exec() == QDialog.DialogCode.Accepted
+            chosen = review.chosen_suggestions()
+        finally:
+            review.deleteLater()
+        if accepted and chosen:
+            self.apply_edits([TemplateEdit(s.line, s.start, s.end, s.replacement) for s in chosen])
+        else:
+            self.refresh()
 
     def add_toolbar_button(self, button: QPushButton) -> None:
         """Put ``button`` in the toolbar after the editor's own text buttons."""
@@ -849,6 +887,16 @@ class TemplateEditorDialog(QDialog):
             for number, line in enumerate(self._preview.lines(), start=1)
             if line.omitted
         ]
+        if self._offer_detection and detect_template_variables(text):
+            messages.append(
+                _Message(
+                    "note",
+                    0,
+                    "This script has values MuFinder can fill in.",
+                    "Detect variables…",
+                    action=self.detect_variables,
+                )
+            )
         return tuple(messages)
 
     def _show_messages(self, messages: tuple[_Message, ...]) -> None:
@@ -896,6 +944,11 @@ class TemplateEditorDialog(QDialog):
             fix.setToolTip("Change the template as this warning suggests.")
             fix.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
             row_layout.addWidget(fix)
+        elif message.action is not None:
+            act = QPushButton(message.fix_label, row)
+            act.setToolTip("Review the values MuFinder can fill in.")
+            act.clicked.connect(lambda *_, action=message.action: action())
+            row_layout.addWidget(act)
         return row
 
     def _apply_fix(self, label: str) -> None:
@@ -933,6 +986,7 @@ class TemplateEditorDialog(QDialog):
             accept_label=self._reset_button.text(),
         ):
             return
+        self._offer_detection = False
         self._editor.replace_text(self._starting_text)
         self.refresh()
 
@@ -959,7 +1013,9 @@ class TemplateEditorDialog(QDialog):
                 self, "Template not loaded", f"MuFinder could not read {path}:\n{exc}"
             )
             return
-        self._editor.setPlainText(text.replace("\r\n", "\n").replace("\r", "\n"))
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        self._editor.setPlainText(text)
+        self._offer_detection = bool(detect_template_variables(text))
         self.refresh()
 
     # ---------------------------------------------------------------- close
