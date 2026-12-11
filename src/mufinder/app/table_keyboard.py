@@ -299,6 +299,46 @@ def _child_stops(child: QWidget, by_layout: bool) -> list[QWidget]:
     return _stops_in(child, by_layout=by_layout)
 
 
+def next_in_focus_chain(widget: QWidget) -> QWidget:
+    """The widget after ``widget`` in the focus chain.
+
+    Read the chain through this and :func:`previous_in_focus_chain`, never
+    through the ``QWidget`` methods: PySide records the widget such a method
+    returns as owned by the one asked, and the two are seldom parent and child.
+    Deleting the one asked then invalidates every reference Python holds to a
+    Qt-made object beneath the other, such as a custom layout's items.
+    """
+
+    return _owned_by_its_parent(widget.nextInFocusChain())
+
+
+def previous_in_focus_chain(widget: QWidget) -> QWidget:
+    """The widget before ``widget`` in the focus chain; see :func:`next_in_focus_chain`."""
+
+    return _owned_by_its_parent(widget.previousInFocusChain())
+
+
+def _owned_by_its_parent(widget: QWidget) -> QWidget:
+    """Have PySide record ``widget`` as owned by its parent widget again.
+
+    Setting the parent a widget already has changes nothing in Qt, and PySide
+    records that parent as the owner. A parent Qt made has no lasting Python
+    object until it is owned in turn, so it is given its own parent first. A
+    window Qt made keeps the owner it has: taking it back would hand its
+    lifetime to Python.
+    """
+
+    parent = widget.parentWidget()
+    if parent is None:
+        if shiboken6.createdByPython(widget):
+            widget.setParent(None)
+        return widget
+    if not shiboken6.createdByPython(parent):
+        _owned_by_its_parent(parent)
+    widget.setParent(parent)
+    return widget
+
+
 def _own_order(panel: QWidget, by_layout: bool) -> list[QWidget]:
     """``panel``'s stops in the order its focus chain has them now, found within
     ``_CHAIN_STEPS`` widgets of each other; one not found comes after the others."""
@@ -307,7 +347,7 @@ def _own_order(panel: QWidget, by_layout: bool) -> list[QWidget]:
     ordered: list[QWidget] = []
     widget, passed = panel, 0
     while len(ordered) < len(stops) and passed < _CHAIN_STEPS:
-        widget = widget.nextInFocusChain()
+        widget = next_in_focus_chain(widget)
         if widget is panel:
             break
         if widget in stops and widget not in ordered:
@@ -368,7 +408,7 @@ def _first_in_focus_chain(window: QWidget, stops: list[QWidget]) -> QWidget:
         )
 
     first = None
-    widget = window.nextInFocusChain()
+    widget = next_in_focus_chain(window)
     for _ in range(_CHAIN_STEPS):
         if widget is window:
             break
@@ -376,7 +416,7 @@ def _first_in_focus_chain(window: QWidget, stops: list[QWidget]) -> QWidget:
             if opens_on(widget):
                 return widget
             first = first or widget
-        widget = widget.nextInFocusChain()
+        widget = next_in_focus_chain(widget)
     return next((stop for stop in stops if opens_on(stop)), first or stops[0])
 
 
@@ -386,7 +426,7 @@ def _focusable_before(widget: QWidget, root: QWidget) -> QWidget | None:
     Only a widget that can take focus can be put before another in the chain.
     """
 
-    previous = widget.previousInFocusChain()
+    previous = previous_in_focus_chain(widget)
     for _ in range(_CHAIN_STEPS):
         if previous is widget:
             break
@@ -394,7 +434,7 @@ def _focusable_before(widget: QWidget, root: QWidget) -> QWidget | None:
             previous is root or root.isAncestorOf(previous)
         ):
             return previous
-        previous = previous.previousInFocusChain()
+        previous = previous_in_focus_chain(previous)
     return None
 
 

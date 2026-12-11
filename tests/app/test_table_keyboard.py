@@ -13,7 +13,7 @@ import re
 from uuid import uuid4
 
 import pytest
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QInputMethodEvent, QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
@@ -38,8 +38,12 @@ from mufinder.app.table_keyboard import (
     TabStopTable,
     keep_own_tab_order,
     keep_tab_on_chosen_option,
+    next_in_focus_chain,
+    previous_in_focus_chain,
+    set_screen_tab_order,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table
+from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.science.magnetic_structure import MagneticStructureModel
 from mufinder.services.project_service import ProjectService
 from tests.support.magnetic_field_sites import feo_host_structure
@@ -1885,3 +1889,58 @@ def test_screen_order_faults_merges_cyclic_seam_without_hiding_mid_walk_jumps(qa
         assert faults != []
     finally:
         dialog.close()
+
+
+def _window_with_a_wrapping_row_after_a_button(
+    qapp,
+) -> tuple[QWidget, QPushButton, QWidget, WrappingRowLayout]:
+    """A window holding a button, then a pane whose wrapping row holds two more."""
+
+    window = QWidget()
+    window_layout = QVBoxLayout(window)
+    leading = QPushButton("Leading")
+    window_layout.addWidget(leading)
+    pane = QWidget()
+    pane_layout = QVBoxLayout(pane)
+    row = WrappingRowLayout()
+    row.addWidget(QPushButton("Second"))
+    row.addWidget(QPushButton("Third"))
+    pane_layout.addLayout(row)
+    window_layout.addWidget(pane)
+    window.show()
+    qapp.processEvents()
+    return window, leading, pane, row
+
+
+def _delete_now(qapp, widget: QWidget) -> None:
+    widget.deleteLater()
+    qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
+
+
+def test_deleting_a_control_before_a_part_leaves_the_parts_layouts_usable(qapp) -> None:
+    window, leading, pane, row = _window_with_a_wrapping_row_after_a_button(qapp)
+    try:
+        # Ordering the part reads the window's focus chain up to the part.
+        set_screen_tab_order(pane)
+        _delete_now(qapp, leading)
+
+        # A layout item the deleted button was taken to own raised
+        # "Internal C++ object already deleted" here.
+        assert row.sizeHint().isValid()
+        assert row.heightForWidth(400) > 0
+    finally:
+        window.close()
+
+
+def test_a_step_along_the_focus_chain_leaves_each_widget_with_its_own_parent(qapp) -> None:
+    window, leading, pane, row = _window_with_a_wrapping_row_after_a_button(qapp)
+    try:
+        assert next_in_focus_chain(leading) is pane
+        assert previous_in_focus_chain(pane) is leading
+        assert previous_in_focus_chain(leading) is window
+        _delete_now(qapp, leading)
+
+        assert pane.parentWidget() is window
+        assert row.sizeHint().isValid()
+    finally:
+        window.close()

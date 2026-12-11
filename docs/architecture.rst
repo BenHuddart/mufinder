@@ -3944,6 +3944,15 @@ given the control Tab reaches after it (``followed_by``) and goes just before it
 Finding the control a window opens on walks at most 200 steps of its focus
 chain, so a main window's whole chain is never walked.
 
+Code that reads the focus chain steps along it with ``next_in_focus_chain`` and
+``previous_in_focus_chain`` (``mufinder.app.table_keyboard``), never with
+``QWidget.nextInFocusChain`` or ``QWidget.previousInFocusChain``. PySide records
+the widget either method returns as owned by the widget asked. Deleting the
+widget asked then invalidates every Python reference to a Qt-made object under
+the other, such as the items a ``WrappingRowLayout`` holds, which raise
+"Internal C++ object already deleted" when next used. The helpers put the
+returned widget back under its own parent.
+
 Dialogs write no Tab-order code. ``install_screen_tab_order``, installed by
 ``mufinder.main`` once the main window is shown (and by the documentation
 screenshot renderer), orders every dialog of a

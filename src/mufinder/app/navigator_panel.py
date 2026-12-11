@@ -21,6 +21,7 @@ from PySide6.QtWidgets import QApplication, QSplitter, QWidget
 
 from mufinder.app.project_navigator import ProjectNavigator
 from mufinder.app.settings_values import read_bool_setting
+from mufinder.app.table_keyboard import next_in_focus_chain
 
 #: Where the width the user dragged the navigator to is remembered between runs.
 WIDTH_SETTINGS_KEY = "ui/project_navigator_width"
@@ -125,7 +126,7 @@ class NavigatorPanel(QObject):
         """
 
         window = self._page_area.window()
-        widget = window.nextInFocusChain()
+        widget = next_in_focus_chain(window)
         while widget is not window:
             if (
                 self._page_area.isAncestorOf(widget)
@@ -135,7 +136,7 @@ class NavigatorPanel(QObject):
             ):
                 widget.setFocus(Qt.FocusReason.OtherFocusReason)
                 return
-            widget = widget.nextInFocusChain()
+            widget = next_in_focus_chain(widget)
 
     def saved_width(self) -> int:
         """Return the saved width, or the default when none is saved or it is unusable."""
