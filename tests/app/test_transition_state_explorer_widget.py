@@ -215,6 +215,7 @@ def explorer(qapp):
     widget.show()
     qapp.processEvents()
     yield widget
+    widget.shutdown()
     widget.close()
     apply_theme(qapp, THEME_LIGHT)
 
@@ -861,6 +862,387 @@ def test_uep_profile_and_snap_run_off_gui_thread_and_discard_stale_results(explo
     )
 
 
+def test_oblique_plane_fractional_edit_does_not_jump_again_on_commit(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    # Oblique 2D mirror plane x + y = 1.0 (normal (1, 1, 0)/sqrt(2)) through (0.5, 0.5, 0.25).
+    inv_sqrt2 = 1.0 / np.sqrt(2.0)
+    oblique_locus = SymmetryLocus(
+        dimension=2,
+        fractional_position=(0.5, 0.5, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 1.25),
+        distance_ang=0.0,
+        basis_cartesian=np.array([[inv_sqrt2, -inv_sqrt2, 0.0], [0.0, 0.0, 1.0]], dtype=float),
+        constraint_normals_cartesian=np.array([[inv_sqrt2, inv_sqrt2, 0.0]], dtype=float),
+        operation_count=2,
+    )
+    oblique_cand = TransitionStateCandidate(
+        start_fractional=(0.25, 0.25, 0.25),
+        end_fractional=(0.75, 0.75, 0.25),
+        fractional_position=(0.5, 0.5, 0.25),
+        unwrapped_fractional_position=(0.5, 0.5, 0.25),
+        cartesian_position_ang=(2.5, 2.5, 1.25),
+        locus=oblique_locus,
+        locus_dimension=2,
+        symmetry_constraint_count=1,
+        stabilizer_order=2,
+        exchanges_endpoints=True,
+        wyckoff_label="8j",
+        site_symmetry_symbol="m",
+        clearance_ang=1.5,
+        path_length_ang=3.5,
+        reaction_coordinate=0.5,
+        lateral_offset_ang=0.0,
+        source="symmetry_locus",
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-oblique",
+                label="oblique mirror",
+                start_fractional=(0.25, 0.25, 0.25),
+                end_fractional=(0.75, 0.75, 0.25),
+                structure=host,
+                candidates=(oblique_cand,),
+            )
+        ]
+    )
+    open_and_take_focus(explorer)
+    explorer._frac_edits[0].setFocus()
+    qapp.processEvents()
+
+    # Typing x=0.7 projects (0.7, 0.5, 0.25) onto x+y=1 -> (0.6, 0.4, 0.25).
+    explorer._frac_edits[0].setText("0.7")
+    qapp.processEvents()
+    preview_pos = explorer.active_candidate_state().unwrapped_fractional_position
+    assert preview_pos == pytest.approx((0.6, 0.4, 0.25), abs=1e-5)
+
+    # Pressing Enter / committing MUST NOT project the mixed (0.7, 0.4, 0.25) a second time!
+    explorer._frac_edits[0].editingFinished.emit()
+    qapp.processEvents()
+    committed_pos = explorer.active_candidate_state().unwrapped_fractional_position
+    assert committed_pos == pytest.approx((0.6, 0.4, 0.25), abs=1e-5)
+    assert explorer._frac_edits[0].value() == pytest.approx(0.6, abs=1e-5)
+    assert explorer._frac_edits[1].value() == pytest.approx(0.4, abs=1e-5)
+
+
+def test_switching_candidate_dimensions_discards_stale_focused_edit(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-switch",
+                label="switch dim",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=_all_dimension_candidates(),
+            )
+        ]
+    )
+    explorer._candidates_table.selectRow(1)  # 1D line
+    open_and_take_focus(explorer)
+    explorer._u_edit.setFocus()
+    explorer._u_edit.setText("0.6")
+    qapp.processEvents()
+    assert explorer._u_edit.hasFocus()
+
+    # Switching from focused 1D offset edit to 0D fixed point must discard stale focusOut edit.
+    explorer._candidates_table.selectRow(0)
+    qapp.processEvents()
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate.locus_dimension == 0
+    assert state.fractional_position == pytest.approx((0.5, 0.5, 0.25), abs=1e-6)
+    assert not explorer._u_edit.isVisible()
+    assert not explorer._u_edit.hasFocus()
+
+
+def test_updating_defaults_preserves_active_hop_overrides(explorer, qapp) -> None:
+    host_override = _cubic_host(6.5)
+    host_default = _cubic_host(5.0)
+    host_new_default = _cubic_host(4.2)
+    uep_override: Any = _AnalyticUepField(np.diag([6.5, 6.5, 6.5]), lambda r: float(r[1]))
+    uep_new_default: Any = _AnalyticUepField(np.diag([4.2, 4.2, 4.2]), lambda r: float(r[0]))
+
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-override",
+                label="override hop",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host_override,
+                candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+                uep_field=uep_override,
+            ),
+            ExplorerHopOption(
+                key="hop-default",
+                label="default hop",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=None,
+                candidates=(),
+                uep_field=None,
+            ),
+        ],
+        selected_key="hop-override",
+        structure=host_default,
+    )
+    assert pump_until(lambda: not explorer.is_uep_busy())
+
+    # Updating defaults while active hop has explicit overrides must preserve those overrides!
+    explorer.set_structure(host_new_default)
+    explorer.set_uep_field(uep_new_default)
+    qapp.processEvents()
+    assert explorer._structure is host_override
+    assert explorer.viewer._structure is host_override
+    assert explorer._uep_field is uep_override
+
+    # Switching to the hop without overrides picks up the updated defaults.
+    explorer._hop_combo.setCurrentIndex(1)
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert explorer._structure is host_new_default
+    assert explorer.viewer._structure is host_new_default
+    assert explorer._uep_field is uep_new_default
+
+
+def test_direct_hop_reunwraps_endpoints_when_lattice_arrives_later(explorer, qapp) -> None:
+    # Hop arrives BEFORE structure is set.
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-late-lattice",
+                label="late lattice hop",
+                start_fractional=(0.9, 0.5, 0.5),
+                end_fractional=(0.1, 0.5, 0.5),
+                structure=None,
+                candidates=(),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    host = _cubic_host(5.0)
+    explorer.set_structure(host)
+    qapp.processEvents()
+
+    # Unwrapped endpoint must be (1.1, 0.5, 0.5) -> Cartesian (5.5, 2.5, 2.5) in both 3D & plot!
+    assert np.allclose(explorer._active_end_frac, (1.1, 0.5, 0.5))
+    sphere_positions = explorer.viewer._point_overlay_specs[0].positions
+    assert sphere_positions[0] == pytest.approx([4.5, 2.5, 2.5], abs=1e-6)
+    assert sphere_positions[1] == pytest.approx([5.5, 2.5, 2.5], abs=1e-6)
+    assert explorer.profile_plot._clearance_profile is not None
+    assert explorer.profile_plot._clearance_profile.distances_ang[-1] == pytest.approx(
+        1.0, abs=1e-6
+    )
+
+
+def test_save_preserves_uep_value_while_profile_in_flight_and_after_commit(explorer, qapp) -> None:
+    host = _cubic_host(5.0)
+    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m")
+    release_profile = threading.Event()
+
+    class _SlowProfileUepField(_AnalyticUepField):
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            pts = np.asarray(points, dtype=float).reshape(-1, 3)
+            # Only block the 51-point profile evaluation; 1-point save evaluation stays instant.
+            if len(pts) > 1:
+                release_profile.wait(timeout=2.0)
+            return super().potential(pts)
+
+    uep_field: Any = _SlowProfileUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: 0.25 + 0.1 * (r[0] - 2.5) ** 2,
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-save-uep",
+                label="save uep",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(plane_cand,),
+                uep_field=uep_field,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Save immediately while the 51-point UEP profile worker is still blocked!
+    saved: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(saved.append)
+    explorer._save_ts_button.click()
+    assert len(saved) == 1
+    assert saved[0].uep_potential_ev == pytest.approx(0.25, abs=1e-6)
+
+    release_profile.set()
+    assert pump_until(lambda: not explorer.is_uep_busy())
+
+    # No-op editingFinished preserves cached uep_potential_ev.
+    explorer._frac_edits[0].editingFinished.emit()
+    qapp.processEvents()
+    assert explorer.active_candidate_state().uep_potential_ev == pytest.approx(0.25, abs=1e-6)
+
+
+def test_uep_worker_failure_clears_busy_state_and_bounds_concurrent_snaps(
+    explorer, qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _cubic_host(5.0)
+    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.40), wyckoff="8j", sym="m")
+
+    # 1. Unexpected worker error must still clear busy flags and re-enable Snap to UEP.
+    class _FailingUepField(_AnalyticUepField):
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            raise RuntimeError("synthetic UEP failure")
+
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-fail",
+                label="fail uep",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(plane_cand,),
+                uep_field=_FailingUepField(np.diag([5.0, 5.0, 5.0]), lambda r: 0.0),
+            )
+        ]
+    )
+    assert pump_until(lambda: not explorer.is_uep_busy())
+
+    explorer._snap_uep_button.click()
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert explorer._snap_uep_button.isEnabled()
+    assert explorer._snap_uep_button.text() == "Snap to UEP"
+
+    # 2. Repeated cancel + snap bursts bound concurrent snap workers to 1 and hold zero Qt refs.
+    lock = threading.Lock()
+    active_snaps = 0
+    max_concurrent_snaps = 0
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    thread_args_seen: list[tuple[Any, ...]] = []
+    real_thread = threading.Thread
+
+    def _recording_thread(*args, **kwargs):
+        thread_args_seen.append((kwargs.get("target"), kwargs.get("args", ())))
+        return real_thread(*args, **kwargs)
+
+    monkeypatch.setattr(threading, "Thread", _recording_thread)
+
+    class _CountingSnapUepField(_AnalyticUepField):
+        def potential(self, points: object) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+            nonlocal active_snaps, max_concurrent_snaps
+            if threading.current_thread().name == "mufinder-ts-uep-snap":
+                with lock:
+                    active_snaps += 1
+                    max_concurrent_snaps = max(max_concurrent_snaps, active_snaps)
+                try:
+                    if not first_entered.is_set():
+                        first_entered.set()
+                        release_first.wait(timeout=2.0)
+                    return super().potential(points)
+                finally:
+                    with lock:
+                        active_snaps -= 1
+            return super().potential(points)
+
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-bound",
+                label="bound snaps",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(plane_cand,),
+                uep_field=_CountingSnapUepField(
+                    np.diag([5.0, 5.0, 5.0]),
+                    lambda r: -((r[1] - 2.5) ** 2) + (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+                ),
+            )
+        ]
+    )
+    assert pump_until(lambda: not explorer.is_uep_busy())
+
+    # Snap 1 starts and blocks; slider cancels it; Snap 2 queues behind it; slider cancels Snap 2;
+    # Snap 3 replaces pending Snap 2 -> still only ONE worker in flight!
+    explorer._snap_uep_button.click()
+    assert first_entered.wait(timeout=2.0)
+    explorer._u_slider.setValue(200)
+    explorer._snap_uep_button.click()
+    explorer._u_slider.setValue(-200)
+    explorer._snap_uep_button.click()
+    qapp.processEvents()
+    assert max_concurrent_snaps == 1
+
+    release_first.set()
+    assert pump_until(lambda: not explorer.is_uep_busy())
+    assert max_concurrent_snaps == 1
+    assert explorer.active_candidate_state().cartesian_position_ang == pytest.approx(
+        (2.5, 2.5, 1.5), abs=0.05
+    )
+
+    # Confirm NO worker thread ever received a Qt widget or bound method of the widget!
+    for target, t_args in thread_args_seen:
+        assert getattr(target, "__self__", None) is None
+        for arg in t_args:
+            assert not isinstance(arg, QWidget)
+
+
+def test_reopening_explorer_keeps_3d_viewer_usable_and_plot_precedes_listener(
+    explorer, qapp
+) -> None:
+    host = _cubic_host(5.0)
+    uep_field: Any = _AnalyticUepField(
+        np.diag([5.0, 5.0, 5.0]),
+        lambda r: (r[0] - 2.5) ** 2 + (r[2] - 1.5) ** 2,
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-reopen",
+                label="reopen hop",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=host,
+                candidates=(_all_dimension_candidates()[2],),
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    # Closing and reopening the same widget keeps the 3D viewer alive and interactive.
+    explorer.close()
+    qapp.processEvents()
+    assert not explorer.viewer._shutting_down
+
+    explorer.show()
+    qapp.processEvents()
+    assert explorer.viewer.has_structure()
+    actors_after_reopen = list(explorer.viewer._pyvista_point_overlay_actors)
+    assert len(actors_after_reopen) == 2
+    explorer._u_slider.setValue(350)
+    qapp.processEvents()
+    assert explorer.viewer._pyvista_point_overlay_actors == actors_after_reopen
+
+    # Synchronous listener clearing UEP on candidate_state_changed must NOT be overwritten by the
+    # completing profile plot!
+    cleared = False
+
+    def _clear_uep_on_resolved(state: ExplorerCandidateState) -> None:
+        nonlocal cleared
+        if not cleared and state.uep_potential_ev is not None:
+            cleared = True
+            explorer.set_uep_field(None)
+
+    explorer.candidate_state_changed.connect(_clear_uep_on_resolved)
+    explorer.set_uep_field(uep_field)
+    assert pump_until(lambda: cleared and not explorer.is_uep_busy())
+    assert explorer.profile_plot.uep_axes is None
+
+
 def test_profile_preserves_displayed_via_image_without_periodic_folding(explorer, qapp) -> None:
     host = _cubic_host(5.0)
     start = (0.0, 0.0, 0.0)
@@ -1132,5 +1514,6 @@ def test_accessible_names_and_clean_layout_fit(
                     assert bottom_right.x() <= widget_rect.right() + 1
                     assert bottom_right.y() <= widget_rect.bottom() + 1
     finally:
+        widget.shutdown()
         widget.close()
         apply_theme(qapp, THEME_LIGHT)

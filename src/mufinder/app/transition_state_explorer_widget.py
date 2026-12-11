@@ -16,7 +16,6 @@ from typing import Any
 
 from matplotlib.axes import Axes
 import numpy as np
-import shiboken6
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
@@ -99,6 +98,8 @@ _PLANE_BORDER_ALPHA = 0.55
 _MIN_SAVED_ROWS = 2
 _MAX_SAVED_ROWS = 4
 _UEP_PROFILE_DEBOUNCE_MS = 35
+_WORKER_POLL_INTERVAL_MS = 15
+_UEP_CACHE_MAX_SIZE = 64
 _SNAP_UEP_LABEL = "Snap to UEP"
 _SNAP_UEP_BUSY_LABEL = "Snapping to UEP…"
 
@@ -332,6 +333,16 @@ class _UepProfileRequest:
     coords_ang: tuple[float, ...] = ()
     anchor_cartesian: tuple[float, float, float] | None = None
     precomputed_uep_ev: float | None = None
+    uep_cache_key: tuple[Any, ...] | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _UepSnapRequest:
+    generation: int
+    candidate: TransitionStateCandidate
+    structure: Structure
+    uep_field: UepField
+    anchor_cartesian: tuple[float, float, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,6 +353,106 @@ class _UepProfileResult:
     ts_clearance_ang: float | None
     ts_uep_ev: float | None
     ts_uep_mev: float | None
+    uep_cache_key: tuple[Any, ...] | None = None
+
+
+class _WorkerMailbox:
+    """Plain-Python thread-safe result mailbox holding zero Qt objects."""
+
+    __slots__ = ("_items", "_lock")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: list[tuple[int, object]] = []
+
+    def put(self, generation: int, payload: object) -> None:
+        with self._lock:
+            self._items.append((generation, payload))
+
+    def drain(self) -> list[tuple[int, object]]:
+        with self._lock:
+            items = list(self._items)
+            self._items.clear()
+            return items
+
+
+def _uep_profile_worker_entry(request: _UepProfileRequest, mailbox: _WorkerMailbox) -> None:
+    """Compute UEP hop profile and active-point potential off the GUI thread."""
+
+    result: _UepProfileResult | None = None
+    try:
+        abs_profile = hop_uep_profile(
+            request.uep_field,
+            request.start_fractional,
+            request.end_fractional,
+            lattice_vectors=request.structure.lattice_vectors,
+            via_fractional=request.via_fractional,
+            n_points=_PROFILE_SAMPLE_POINTS,
+            relative_to_start=False,
+            preserve_via_image=True,
+        )
+        uep_profile: HopProfile | None = None
+        ts_uep_ev = request.precomputed_uep_ev
+        ts_uep_mev: float | None = None
+        if abs_profile.values:
+            start_uep_ev = abs_profile.values[0]
+            uep_profile = HopProfile(
+                reaction_coordinates=abs_profile.reaction_coordinates,
+                distances_ang=abs_profile.distances_ang,
+                fractional_positions=abs_profile.fractional_positions,
+                cartesian_positions_ang=abs_profile.cartesian_positions_ang,
+                values=tuple(v - start_uep_ev for v in abs_profile.values),
+                unit=abs_profile.unit,
+            )
+            if (
+                ts_uep_ev is None
+                and request.candidate is not None
+                and request.anchor_cartesian is not None
+            ):
+                point_eval = evaluate_locus_position(
+                    request.candidate.locus,
+                    request.coords_ang,
+                    request.structure,
+                    anchor_cartesian_ang=request.anchor_cartesian,
+                    start_fractional=request.start_fractional,
+                    end_fractional=request.end_fractional,
+                    uep_field=request.uep_field,
+                )
+                ts_uep_ev = point_eval.uep_potential_ev
+            if ts_uep_ev is not None and math.isfinite(ts_uep_ev):
+                ts_uep_mev = (ts_uep_ev - start_uep_ev) * MEV_PER_EV
+        result = _UepProfileResult(
+            clearance_profile=request.clearance_profile,
+            uep_profile=uep_profile,
+            s_ts=request.s_ts,
+            ts_clearance_ang=request.ts_clearance_ang,
+            ts_uep_ev=ts_uep_ev,
+            ts_uep_mev=ts_uep_mev,
+            uep_cache_key=request.uep_cache_key,
+        )
+    except Exception:  # noqa: BLE001 - guarantee worker completion clears busy state on any failure
+        result = None
+    finally:
+        mailbox.put(request.generation, result)
+
+
+def _uep_snap_worker_entry(request: _UepSnapRequest, mailbox: _WorkerMailbox) -> None:
+    """Run ``snap_locus_to_uep_optimum`` off the GUI thread without holding Qt references."""
+
+    evaluation: LocusEvaluation | None = None
+    try:
+        evaluation = snap_locus_to_uep_optimum(
+            request.candidate.locus,
+            request.structure,
+            request.uep_field,
+            start_fractional=request.candidate.start_fractional,
+            end_fractional=request.candidate.end_fractional,
+            anchor_cartesian_ang=request.anchor_cartesian,
+        )
+    except Exception:  # noqa: BLE001 - guarantee worker completion clears busy state on any failure
+        evaluation = None
+    finally:
+        mailbox.put(request.generation, evaluation)
 
 
 def _clip_line_to_box(
@@ -629,8 +740,6 @@ class TransitionStateExplorerWidget(QWidget):
     nudge_off_ridge_requested = Signal(str)
     open_site_catalogue_requested = Signal()
     remove_transition_state_requested = Signal(str)
-    _uep_profile_ready = Signal(int, object)
-    _uep_snap_ready = Signal(int, object)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -646,6 +755,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._saved_rows: list[SavedTransitionStateRow] = []
 
         self._active_hop_key: str = ""
+        self._raw_start_frac: tuple[float, float, float] | None = None
+        self._raw_end_frac: tuple[float, float, float] | None = None
         self._active_start_frac: np.ndarray | None = None
         self._active_end_frac: np.ndarray | None = None
         self._active_candidate_index: int = -1
@@ -658,19 +769,29 @@ class TransitionStateExplorerWidget(QWidget):
         self._tab_order_dirty = True
         self._drawn_palette = current_palette()
         self._closed = False
+        self._refreshing_controls = False
+        self._frac_edit_session: tuple[int, tuple[float, float, float]] | None = None
+        self._last_frac_preview_input: tuple[float, float, float] | None = None
+        self._uep_value_cache: dict[tuple[Any, ...], float] = {}
 
         self._uep_profile_generation = 0
         self._uep_profile_in_flight = False
         self._uep_profile_pending: _UepProfileRequest | None = None
+        self._uep_profile_mailbox = _WorkerMailbox()
         self._uep_debounce_timer = QTimer(self)
         self._uep_debounce_timer.setSingleShot(True)
         self._uep_debounce_timer.setInterval(_UEP_PROFILE_DEBOUNCE_MS)
         self._uep_debounce_timer.timeout.connect(self._dispatch_pending_uep_profile)
-        self._uep_profile_ready.connect(self._on_uep_profile_ready)
 
         self._uep_snap_generation = 0
         self._uep_snap_busy = False
-        self._uep_snap_ready.connect(self._on_uep_snap_ready)
+        self._uep_snap_in_flight = False
+        self._uep_snap_pending: _UepSnapRequest | None = None
+        self._uep_snap_mailbox = _WorkerMailbox()
+
+        self._worker_poll_timer = QTimer(self)
+        self._worker_poll_timer.setInterval(_WORKER_POLL_INTERVAL_MS)
+        self._worker_poll_timer.timeout.connect(self._poll_worker_mailboxes)
 
         root = QVBoxLayout(self)
         root.setContentsMargins(card_margins())
@@ -874,7 +995,7 @@ class TransitionStateExplorerWidget(QWidget):
         frac_layout.addWidget(frac_label)
 
         self._frac_edits: list[DecimalLineEdit] = []
-        for axis in ("x", "y", "z"):
+        for axis_index, axis in enumerate(("x", "y", "z")):
             edit = DecimalLineEdit(
                 self._frac_group,
                 minimum=-10.0,
@@ -888,8 +1009,12 @@ class TransitionStateExplorerWidget(QWidget):
                 f"Fractional coordinate {axis} of the active transition-state position."
             )
             edit.set_width_for_values("0.0000", "-1.00000")
-            edit.valueChanged.connect(self._on_fractional_edit_changed)
-            edit.editingFinished.connect(self._on_fractional_editing_finished)
+            edit.valueChanged.connect(
+                lambda value, idx=axis_index: self._on_fractional_edit_changed(idx, value)
+            )
+            edit.editingFinished.connect(
+                lambda idx=axis_index: self._on_fractional_editing_finished(idx)
+            )
             frac_layout.addWidget(edit)
             self._frac_edits.append(edit)
         inputs_layout.addWidget(self._frac_group)
@@ -1048,31 +1173,59 @@ class TransitionStateExplorerWidget(QWidget):
 
         return bool(
             self._uep_snap_busy
+            or self._uep_snap_in_flight
+            or self._uep_snap_pending is not None
             or self._uep_profile_in_flight
             or self._uep_profile_pending is not None
             or self._uep_debounce_timer.isActive()
         )
 
-    def set_structure(self, structure: Structure | None) -> None:
-        """Set the default host or supercell structure displayed in the 3D explorer."""
+    def _active_hop(self) -> ExplorerHopOption | None:
+        index = self._hop_combo.currentIndex()
+        if 0 <= index < len(self._hops) and self._hops[index].key == self._active_hop_key:
+            return self._hops[index]
+        return None
 
-        self._cancel_pending_uep_snap()
+    def _resolve_hop_structure(self, hop: ExplorerHopOption | None) -> Structure | None:
+        if hop is not None and hop.structure is not None:
+            return hop.structure
+        return self._default_structure
+
+    def _resolve_hop_uep_field(self, hop: ExplorerHopOption | None) -> UepField | None:
+        if hop is not None and hop.uep_field is not None:
+            return hop.uep_field
+        return self._default_uep_field
+
+    def set_structure(self, structure: Structure | None) -> None:
+        """Set the default host or supercell structure displayed when a hop has no override."""
+
         self._default_structure = structure
-        self._structure = structure
-        self._sync_viewer_structure()
-        if self._active_candidate_index >= 0 and self._active_candidate_index < len(
-            self._candidates
+        effective = self._resolve_hop_structure(self._active_hop())
+        if (
+            effective is self._structure
+            and _structure_signature(effective) == self._viewer_structure_sig
         ):
+            return
+        self._cancel_pending_uep_snap()
+        self._structure = effective
+        self._resolve_active_endpoints()
+        self._update_hop_summary_label(self._active_hop())
+        self._sync_viewer_structure()
+        if 0 <= self._active_candidate_index < len(self._candidates):
             self._select_candidate_index(self._active_candidate_index, preserve_coords=True)
         else:
             self._render_hop_without_candidate()
 
     def set_uep_field(self, uep_field: UepField | None) -> None:
-        """Attach or clear the default UEP field used for live profiles and UEP snapping."""
+        """Attach or clear the default UEP field used when a hop has no UEP override."""
 
-        self._cancel_pending_uep_snap()
         self._default_uep_field = uep_field
-        self._uep_field = uep_field
+        effective = self._resolve_hop_uep_field(self._active_hop())
+        if effective is self._uep_field:
+            self._update_locus_action_states()
+            return
+        self._cancel_pending_uep_snap()
+        self._uep_field = effective
         if self._active_state is not None and self._structure is not None:
             self._evaluate_and_apply(
                 self._active_coords_ang,
@@ -1105,10 +1258,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._hops = list(hops)
         if structure is not None:
             self._default_structure = structure
-            self._structure = structure
         if update_uep_field or uep_field is not None:
             self._default_uep_field = uep_field
-            self._uep_field = uep_field
 
         target_key = selected_key.strip() or self._active_hop_key
         with QSignalBlocker(self._hop_combo):
@@ -1132,6 +1283,8 @@ class TransitionStateExplorerWidget(QWidget):
             self._structure = self._default_structure
             self._uep_field = self._default_uep_field
             self._active_hop_key = ""
+            self._raw_start_frac = None
+            self._raw_end_frac = None
             self._active_start_frac = None
             self._active_end_frac = None
             self._hop_combo.setToolTip(
@@ -1243,6 +1396,8 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
+        self._clear_edit_session()
+        self._uep_value_cache.clear()
         self._default_structure = None
         self._default_uep_field = None
         self._structure = None
@@ -1250,6 +1405,15 @@ class TransitionStateExplorerWidget(QWidget):
         self.set_hops(())
         self._sync_viewer_structure()
         self.set_saved_transition_states(())
+
+    def shutdown(self) -> None:
+        """Explicitly tear down background timers and the embedded 3D viewer on disposal."""
+
+        self._closed = True
+        self._cancel_pending_uep_snap()
+        self._invalidate_uep_profile_requests()
+        self._worker_poll_timer.stop()
+        self._shutdown_viewer()
 
     # ------------------------------------------------------------------
     # Qt lifecycle & theme events
@@ -1267,16 +1431,26 @@ class TransitionStateExplorerWidget(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        reopened = self._closed
         self._closed = False
         if self._tab_order_dirty:
             self._tab_order_dirty = False
             set_screen_tab_order(self)
+        if self._uep_profile_in_flight or self._uep_snap_in_flight:
+            self._ensure_worker_poll_timer()
+        if reopened:
+            if self._active_state is not None:
+                self._render_full_overlays_for_active_candidate()
+                self._refresh_profile_plot(debounce_uep=False)
+            elif self._active_start_frac is not None and self._active_end_frac is not None:
+                self._render_hop_without_candidate()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        # Do not shut down AtomicStructureViewer on close so re-showing the explorer keeps
+        # the 3D scene live; callers dispose explicitly via shutdown().
         self._closed = True
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
-        self._shutdown_viewer()
         super().closeEvent(event)
 
     def _shutdown_viewer(self) -> None:
@@ -1309,19 +1483,31 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _apply_selected_hop(self, hop: ExplorerHopOption, *, emit_signal: bool) -> None:
         self._cancel_pending_uep_snap()
+        self._clear_edit_session()
         changed = hop.key != self._active_hop_key
         self._active_hop_key = hop.key
         self._hop_combo.setToolTip(hop.label)
 
-        self._structure = hop.structure if hop.structure is not None else self._default_structure
-        self._uep_field = hop.uep_field if hop.uep_field is not None else self._default_uep_field
+        self._structure = self._resolve_hop_structure(hop)
+        self._uep_field = self._resolve_hop_uep_field(hop)
 
         self._set_active_endpoints(hop.start_fractional, hop.end_fractional)
+        self._update_hop_summary_label(hop)
+
+        self.set_candidates(hop.candidates)
+        if emit_signal and changed:
+            self.hop_changed.emit(hop.key)
+
+    def _update_hop_summary_label(self, hop: ExplorerHopOption | None) -> None:
+        if hop is None:
+            self._hop_summary_label.setText("")
+            return
         length_ang = hop.length_ang
         if (
             length_ang is None
             and self._structure is not None
             and self._active_start_frac is not None
+            and self._active_end_frac is not None
         ):
             lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
             length_ang = float(
@@ -1331,22 +1517,29 @@ class TransitionStateExplorerWidget(QWidget):
             f"Chord {length_ang:.2f} Å" if length_ang is not None else ""
         )
 
-        self.set_candidates(hop.candidates)
-        if emit_signal and changed:
-            self.hop_changed.emit(hop.key)
-
     def _set_active_endpoints(
         self,
         start_fractional: Sequence[float],
         end_fractional: Sequence[float],
     ) -> None:
+        start_arr = np.asarray(start_fractional, dtype=float).reshape(3)
+        end_arr = np.asarray(end_fractional, dtype=float).reshape(3)
+        self._raw_start_frac = (float(start_arr[0]), float(start_arr[1]), float(start_arr[2]))
+        self._raw_end_frac = (float(end_arr[0]), float(end_arr[1]), float(end_arr[2]))
+        self._resolve_active_endpoints()
+
+    def _resolve_active_endpoints(self) -> None:
+        if self._raw_start_frac is None or self._raw_end_frac is None:
+            self._active_start_frac = None
+            self._active_end_frac = None
+            return
         if self._structure is not None:
             self._active_start_frac, self._active_end_frac = unwrapped_hop_endpoints(
-                start_fractional, end_fractional, self._structure.lattice_vectors
+                self._raw_start_frac, self._raw_end_frac, self._structure.lattice_vectors
             )
         else:
-            self._active_start_frac = np.asarray(start_fractional, dtype=float).reshape(3)
-            self._active_end_frac = np.asarray(end_fractional, dtype=float).reshape(3)
+            self._active_start_frac = np.asarray(self._raw_start_frac, dtype=float)
+            self._active_end_frac = np.asarray(self._raw_end_frac, dtype=float)
 
     def _candidate_metrics_text(
         self,
@@ -1419,8 +1612,18 @@ class TransitionStateExplorerWidget(QWidget):
         if 0 <= row_index < len(self._candidates) and row_index != self._active_candidate_index:
             self._select_candidate_index(row_index, preserve_coords=False)
 
+    def _clear_edit_session(self) -> None:
+        self._frac_edit_session = None
+        self._last_frac_preview_input = None
+
+    def _clear_locus_editor_focus(self) -> None:
+        for editor in (self._u_edit, self._v_edit, *self._frac_edits):
+            if editor.hasFocus():
+                editor.clearFocus()
+
     def _select_candidate_index(self, index: int, *, preserve_coords: bool) -> None:
         self._cancel_pending_uep_snap()
+        self._clear_edit_session()
         previous_index = self._active_candidate_index
         if 0 <= previous_index < len(self._candidates) and previous_index != index:
             self._restore_candidate_row_metrics(previous_index)
@@ -1434,8 +1637,13 @@ class TransitionStateExplorerWidget(QWidget):
         if not preserve_coords or len(self._active_coords_ang) != dim:
             self._active_coords_ang = (0.0,) * dim
 
-        self._configure_slider_bounds(candidate)
-        self._sync_locus_controls_for_mode(dim)
+        self._refreshing_controls = True
+        try:
+            self._clear_locus_editor_focus()
+            self._configure_slider_bounds(candidate)
+            self._sync_locus_controls_for_mode(dim)
+        finally:
+            self._refreshing_controls = False
         self._sync_viewer_structure()
 
         if self._structure is not None:
@@ -1478,13 +1686,20 @@ class TransitionStateExplorerWidget(QWidget):
         changed = dimension != self._locus_ui_mode
         self._locus_ui_mode = dimension
 
-        self._locus_inputs_row.setVisible(dimension is not None)
-        self._fixed_readout_label.setVisible(dimension == 0)
-        self._u_group.setVisible(dimension in (1, 2))
-        self._v_group.setVisible(dimension == 2)
-        self._frac_group.setVisible(dimension in (1, 2, 3))
-        if dimension is None:
-            self._metrics_label.setText("")
+        was_refreshing = self._refreshing_controls
+        self._refreshing_controls = True
+        try:
+            self._clear_edit_session()
+            self._clear_locus_editor_focus()
+            self._locus_inputs_row.setVisible(dimension is not None)
+            self._fixed_readout_label.setVisible(dimension == 0)
+            self._u_group.setVisible(dimension in (1, 2))
+            self._v_group.setVisible(dimension == 2)
+            self._frac_group.setVisible(dimension in (1, 2, 3))
+            if dimension is None:
+                self._metrics_label.setText("")
+        finally:
+            self._refreshing_controls = was_refreshing
 
         self._update_locus_action_states()
         if changed:
@@ -1546,8 +1761,9 @@ class TransitionStateExplorerWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _on_slider_changed(self, _value: int) -> None:
-        if self._active_state is None or self._structure is None:
+        if self._refreshing_controls or self._active_state is None or self._structure is None:
             return
+        self._clear_edit_session()
         self._cancel_pending_uep_snap()
         dim = int(self._active_state.candidate.locus_dimension)
         if dim == 1:
@@ -1562,9 +1778,15 @@ class TransitionStateExplorerWidget(QWidget):
         self._evaluate_and_apply(coords, force_edits=True, in_place=True, debounce_uep=True)
 
     def _on_locus_offset_edit_changed(self, _value: float) -> None:
+        if self._refreshing_controls:
+            return
+        self._clear_edit_session()
         self._apply_locus_offset_edits(force_edits=False, debounce_uep=True)
 
     def _on_locus_offset_editing_finished(self) -> None:
+        if self._refreshing_controls:
+            return
+        self._clear_edit_session()
         self._apply_locus_offset_edits(force_edits=True, debounce_uep=False)
 
     def _apply_locus_offset_edits(self, *, force_edits: bool, debounce_uep: bool) -> None:
@@ -1582,13 +1804,85 @@ class TransitionStateExplorerWidget(QWidget):
             coords, force_edits=force_edits, in_place=True, debounce_uep=debounce_uep
         )
 
-    def _on_fractional_edit_changed(self, _value: float) -> None:
-        self._apply_fractional_edits(force_edits=False, debounce_uep=True)
+    def _on_fractional_edit_changed(self, axis_index: int, _value: float) -> None:
+        if (
+            self._refreshing_controls
+            or self._active_state is None
+            or self._structure is None
+            or self._active_anchor_cart is None
+        ):
+            return
+        if self._frac_edits[axis_index].hasFocus():
+            if self._frac_edit_session is None or self._frac_edit_session[0] != axis_index:
+                self._frac_edit_session = (
+                    axis_index,
+                    self._active_state.unwrapped_fractional_position,
+                )
+            baseline = list(self._frac_edit_session[1])
+            baseline[axis_index] = self._frac_edits[axis_index].value()
+            f_target = (float(baseline[0]), float(baseline[1]), float(baseline[2]))
+        else:
+            self._frac_edit_session = None
+            f_target = (
+                float(self._frac_edits[0].value()),
+                float(self._frac_edits[1].value()),
+                float(self._frac_edits[2].value()),
+            )
+        self._last_frac_preview_input = f_target
+        self._project_and_apply_fractional(f_target, force_edits=False, debounce_uep=True)
 
-    def _on_fractional_editing_finished(self) -> None:
-        self._apply_fractional_edits(force_edits=True, debounce_uep=False)
+    def _on_fractional_editing_finished(self, axis_index: int) -> None:
+        if (
+            self._refreshing_controls
+            or self._active_state is None
+            or self._structure is None
+            or self._active_anchor_cart is None
+        ):
+            return
+        if self._frac_edit_session is not None and self._frac_edit_session[0] == axis_index:
+            baseline = list(self._frac_edit_session[1])
+            baseline[axis_index] = self._frac_edits[axis_index].value()
+            f_target = (float(baseline[0]), float(baseline[1]), float(baseline[2]))
+            self._frac_edit_session = None
+        else:
+            f_target = (
+                float(self._frac_edits[0].value()),
+                float(self._frac_edits[1].value()),
+                float(self._frac_edits[2].value()),
+            )
 
-    def _apply_fractional_edits(self, *, force_edits: bool, debounce_uep: bool) -> None:
+        if self._last_frac_preview_input is not None and np.allclose(
+            f_target, self._last_frac_preview_input, rtol=0.0, atol=1e-12
+        ):
+            # The typed input was already projected during live editing; snap displayed text to
+            # the committed projected point without moving it a second time.
+            self._last_frac_preview_input = None
+            self._force_refresh_fractional_edits(self._active_state.unwrapped_fractional_position)
+            if self._uep_debounce_timer.isActive():
+                self._uep_debounce_timer.stop()
+                self._dispatch_pending_uep_profile()
+            return
+
+        self._last_frac_preview_input = None
+        self._project_and_apply_fractional(f_target, force_edits=True, debounce_uep=False)
+
+    def _force_refresh_fractional_edits(self, coordinates: Sequence[float]) -> None:
+        was_refreshing = self._refreshing_controls
+        self._refreshing_controls = True
+        try:
+            for edit, coord in zip(self._frac_edits, coordinates, strict=True):
+                with QSignalBlocker(edit):
+                    edit.refresh_value(float(coord), force=True)
+        finally:
+            self._refreshing_controls = was_refreshing
+
+    def _project_and_apply_fractional(
+        self,
+        target_fractional: tuple[float, float, float],
+        *,
+        force_edits: bool,
+        debounce_uep: bool,
+    ) -> None:
         if (
             self._active_state is None
             or self._structure is None
@@ -1602,7 +1896,7 @@ class TransitionStateExplorerWidget(QWidget):
             return
 
         lattice = lattice_matrix(self._structure.lattice_vectors, error=EnergyBarrierError)
-        f_target = np.array([edit.value() for edit in self._frac_edits], dtype=float)
+        f_target = np.asarray(target_fractional, dtype=float)
         if not np.all(np.isfinite(f_target)):
             return
 
@@ -1622,6 +1916,7 @@ class TransitionStateExplorerWidget(QWidget):
             or self._active_anchor_cart is None
         ):
             return
+        self._clear_edit_session()
         self._cancel_pending_uep_snap()
         candidate = self._active_state.candidate
         try:
@@ -1649,51 +1944,69 @@ class TransitionStateExplorerWidget(QWidget):
         candidate = self._active_state.candidate
         if int(candidate.locus_dimension) <= 0:
             return
+        self._clear_edit_session()
         self._uep_snap_generation += 1
         generation = self._uep_snap_generation
         self._uep_snap_busy = True
         self._update_locus_action_states()
 
-        structure = self._structure
-        uep_field = self._uep_field
-        anchor_cart = self._active_anchor_cart.copy()
+        anchor_tuple = (
+            float(self._active_anchor_cart[0]),
+            float(self._active_anchor_cart[1]),
+            float(self._active_anchor_cart[2]),
+        )
+        self._uep_snap_pending = _UepSnapRequest(
+            generation=generation,
+            candidate=candidate,
+            structure=self._structure,
+            uep_field=self._uep_field,
+            anchor_cartesian=anchor_tuple,
+        )
+        if not self._uep_snap_in_flight:
+            self._dispatch_pending_uep_snap()
 
-        def _worker() -> None:
-            try:
-                evaluation: LocusEvaluation | None = snap_locus_to_uep_optimum(
-                    candidate.locus,
-                    structure,
-                    uep_field,
-                    start_fractional=candidate.start_fractional,
-                    end_fractional=candidate.end_fractional,
-                    anchor_cartesian_ang=anchor_cart,
-                )
-            except EnergyBarrierError:
-                evaluation = None
-            if shiboken6.isValid(self):
-                try:
-                    self._uep_snap_ready.emit(generation, evaluation)
-                except RuntimeError:
-                    pass
-
-        threading.Thread(target=_worker, name="mufinder-ts-uep-snap", daemon=True).start()
+    def _dispatch_pending_uep_snap(self) -> None:
+        request = self._uep_snap_pending
+        self._uep_snap_pending = None
+        if (
+            self._closed
+            or request is None
+            or request.generation != self._uep_snap_generation
+            or self._uep_snap_in_flight
+        ):
+            return
+        self._uep_snap_in_flight = True
+        self._ensure_worker_poll_timer()
+        threading.Thread(
+            target=_uep_snap_worker_entry,
+            args=(request, self._uep_snap_mailbox),
+            name="mufinder-ts-uep-snap",
+            daemon=True,
+        ).start()
 
     def _on_uep_snap_ready(self, generation: int, evaluation: object) -> None:
-        if self._closed or generation != self._uep_snap_generation:
-            return
-        self._uep_snap_busy = False
-        if isinstance(evaluation, LocusEvaluation):
-            self._apply_evaluation(
-                evaluation,
-                force_edits=True,
-                in_place=True,
-                debounce_uep=False,
-            )
-        else:
-            self._update_locus_action_states()
+        self._uep_snap_in_flight = False
+        if not self._closed and generation == self._uep_snap_generation:
+            self._uep_snap_busy = False
+            if isinstance(evaluation, LocusEvaluation):
+                if evaluation.uep_potential_ev is not None:
+                    cache_key = self._uep_cache_key_for(evaluation.unwrapped_fractional_position)
+                    if cache_key is not None:
+                        self._remember_uep_value(cache_key, evaluation.uep_potential_ev)
+                self._apply_evaluation(
+                    evaluation,
+                    force_edits=True,
+                    in_place=True,
+                    debounce_uep=False,
+                )
+            else:
+                self._update_locus_action_states()
+        if not self._closed and self._uep_snap_pending is not None:
+            self._dispatch_pending_uep_snap()
 
     def _cancel_pending_uep_snap(self) -> None:
         self._uep_snap_generation += 1
+        self._uep_snap_pending = None
         if self._uep_snap_busy:
             self._uep_snap_busy = False
             self._update_locus_action_states()
@@ -1702,6 +2015,18 @@ class TransitionStateExplorerWidget(QWidget):
         self._uep_profile_generation += 1
         self._uep_profile_pending = None
         self._uep_debounce_timer.stop()
+
+    def _ensure_worker_poll_timer(self) -> None:
+        if not self._worker_poll_timer.isActive():
+            self._worker_poll_timer.start()
+
+    def _poll_worker_mailboxes(self) -> None:
+        for generation, payload in self._uep_profile_mailbox.drain():
+            self._on_uep_profile_ready(generation, payload)
+        for generation, payload in self._uep_snap_mailbox.drain():
+            self._on_uep_snap_ready(generation, payload)
+        if not self._uep_profile_in_flight and not self._uep_snap_in_flight:
+            self._worker_poll_timer.stop()
 
     def _schedule_uep_profile_request(
         self,
@@ -1729,71 +2054,13 @@ class TransitionStateExplorerWidget(QWidget):
         ):
             return
         self._uep_profile_in_flight = True
+        self._ensure_worker_poll_timer()
         threading.Thread(
-            target=self._run_uep_profile_worker,
-            args=(request,),
+            target=_uep_profile_worker_entry,
+            args=(request, self._uep_profile_mailbox),
             name="mufinder-ts-uep-profile",
             daemon=True,
         ).start()
-
-    def _run_uep_profile_worker(self, request: _UepProfileRequest) -> None:
-        result: _UepProfileResult | None = None
-        try:
-            abs_profile = hop_uep_profile(
-                request.uep_field,
-                request.start_fractional,
-                request.end_fractional,
-                lattice_vectors=request.structure.lattice_vectors,
-                via_fractional=request.via_fractional,
-                n_points=_PROFILE_SAMPLE_POINTS,
-                relative_to_start=False,
-                preserve_via_image=True,
-            )
-            uep_profile: HopProfile | None = None
-            ts_uep_ev = request.precomputed_uep_ev
-            ts_uep_mev: float | None = None
-            if abs_profile.values:
-                start_uep_ev = abs_profile.values[0]
-                uep_profile = HopProfile(
-                    reaction_coordinates=abs_profile.reaction_coordinates,
-                    distances_ang=abs_profile.distances_ang,
-                    fractional_positions=abs_profile.fractional_positions,
-                    cartesian_positions_ang=abs_profile.cartesian_positions_ang,
-                    values=tuple(v - start_uep_ev for v in abs_profile.values),
-                    unit=abs_profile.unit,
-                )
-                if (
-                    ts_uep_ev is None
-                    and request.candidate is not None
-                    and request.anchor_cartesian is not None
-                ):
-                    point_eval = evaluate_locus_position(
-                        request.candidate.locus,
-                        request.coords_ang,
-                        request.structure,
-                        anchor_cartesian_ang=request.anchor_cartesian,
-                        start_fractional=request.start_fractional,
-                        end_fractional=request.end_fractional,
-                        uep_field=request.uep_field,
-                    )
-                    ts_uep_ev = point_eval.uep_potential_ev
-                if ts_uep_ev is not None and math.isfinite(ts_uep_ev):
-                    ts_uep_mev = (ts_uep_ev - start_uep_ev) * MEV_PER_EV
-            result = _UepProfileResult(
-                clearance_profile=request.clearance_profile,
-                uep_profile=uep_profile,
-                s_ts=request.s_ts,
-                ts_clearance_ang=request.ts_clearance_ang,
-                ts_uep_ev=ts_uep_ev,
-                ts_uep_mev=ts_uep_mev,
-            )
-        except EnergyBarrierError:
-            result = None
-        if shiboken6.isValid(self):
-            try:
-                self._uep_profile_ready.emit(request.generation, result)
-            except RuntimeError:
-                pass
 
     def _on_uep_profile_ready(self, generation: int, result: object) -> None:
         self._uep_profile_in_flight = False
@@ -1802,13 +2069,11 @@ class TransitionStateExplorerWidget(QWidget):
             and generation == self._uep_profile_generation
             and isinstance(result, _UepProfileResult)
         ):
-            if self._active_state is not None and result.ts_uep_ev is not None:
-                if self._active_state.uep_potential_ev != result.ts_uep_ev:
-                    self._active_state = replace(
-                        self._active_state, uep_potential_ev=result.ts_uep_ev
-                    )
-                    self._refresh_metrics_label(self._active_state)
-                    self.candidate_state_changed.emit(self._active_state)
+            if result.uep_cache_key is not None and result.ts_uep_ev is not None:
+                self._remember_uep_value(result.uep_cache_key, result.ts_uep_ev)
+
+            # Apply the completed plot BEFORE notifying listeners so a synchronous listener that
+            # changes hops or clears the UEP field is never overwritten by this older profile.
             self._profile_plot.set_profiles(
                 result.clearance_profile,
                 uep_profile=result.uep_profile,
@@ -1816,14 +2081,72 @@ class TransitionStateExplorerWidget(QWidget):
                 ts_clearance_ang=result.ts_clearance_ang,
                 ts_uep_mev=result.ts_uep_mev,
             )
+            if self._active_state is not None and result.ts_uep_ev is not None:
+                if self._active_state.uep_potential_ev != result.ts_uep_ev:
+                    self._active_state = replace(
+                        self._active_state, uep_potential_ev=result.ts_uep_ev
+                    )
+                    self._refresh_metrics_label(self._active_state)
+                    self.candidate_state_changed.emit(self._active_state)
         if not self._closed and self._uep_profile_pending is not None:
             self._dispatch_pending_uep_profile()
+
+    def _uep_cache_key_for(
+        self,
+        unwrapped_fractional: Sequence[float],
+    ) -> tuple[Any, ...] | None:
+        if self._uep_field is None or self._structure is None:
+            return None
+        return (
+            id(self._uep_field),
+            _structure_signature(self._structure),
+            tuple(round(float(v), 8) for v in unwrapped_fractional),
+        )
+
+    def _remember_uep_value(self, key: tuple[Any, ...], value_ev: float) -> None:
+        if not math.isfinite(value_ev):
+            return
+        if len(self._uep_value_cache) >= _UEP_CACHE_MAX_SIZE and key not in self._uep_value_cache:
+            oldest = next(iter(self._uep_value_cache))
+            del self._uep_value_cache[oldest]
+        self._uep_value_cache[key] = float(value_ev)
 
     def _on_save_transition_state(self) -> None:
         state = self._active_state
         if state is None:
             return
         cand = state.candidate
+        uep_potential_ev = state.uep_potential_ev
+        if (
+            uep_potential_ev is None
+            and self._uep_field is not None
+            and self._structure is not None
+            and self._active_anchor_cart is not None
+        ):
+            cache_key = self._uep_cache_key_for(state.unwrapped_fractional_position)
+            if cache_key is not None and cache_key in self._uep_value_cache:
+                uep_potential_ev = self._uep_value_cache[cache_key]
+            else:
+                try:
+                    point_eval = evaluate_locus_position(
+                        cand.locus,
+                        state.locus_coordinates_ang,
+                        self._structure,
+                        anchor_cartesian_ang=self._active_anchor_cart,
+                        start_fractional=cand.start_fractional,
+                        end_fractional=cand.end_fractional,
+                        uep_field=self._uep_field,
+                    )
+                    uep_potential_ev = point_eval.uep_potential_ev
+                    if cache_key is not None and uep_potential_ev is not None:
+                        self._remember_uep_value(cache_key, uep_potential_ev)
+                except Exception:  # noqa: BLE001 - still emit save payload if UEP fails
+                    uep_potential_ev = None
+            if uep_potential_ev is not None:
+                state = replace(state, uep_potential_ev=uep_potential_ev)
+                self._active_state = state
+                self._refresh_metrics_label(state)
+
         normals = tuple(
             (float(row[0]), float(row[1]), float(row[2]))
             for row in np.asarray(cand.locus.constraint_normals_cartesian, dtype=float).reshape(
@@ -1844,7 +2167,7 @@ class TransitionStateExplorerWidget(QWidget):
             site_symmetry_symbol=cand.site_symmetry_symbol,
             source=cand.source,
             clearance_ang=float(state.clearance_ang),
-            uep_potential_ev=state.uep_potential_ev,
+            uep_potential_ev=uep_potential_ev,
             hop_angle_deg=state.hop_angle_deg,
             exchanges_endpoints=bool(cand.exchanges_endpoints),
             stabilizer_order=int(cand.stabilizer_order),
@@ -1917,6 +2240,13 @@ class TransitionStateExplorerWidget(QWidget):
         angle = _hop_bend_angle_deg(evaluation.cartesian_position_ang, r_start, r_end)
 
         self._active_coords_ang = tuple(float(v) for v in evaluation.coordinates_ang)
+        uep_ev = evaluation.uep_potential_ev
+        cache_key = self._uep_cache_key_for(evaluation.unwrapped_fractional_position)
+        if uep_ev is None and cache_key is not None and cache_key in self._uep_value_cache:
+            uep_ev = self._uep_value_cache[cache_key]
+        elif uep_ev is not None and cache_key is not None:
+            self._remember_uep_value(cache_key, uep_ev)
+
         state = ExplorerCandidateState(
             hop_key=self._active_hop_key,
             candidate_index=self._active_candidate_index,
@@ -1926,7 +2256,7 @@ class TransitionStateExplorerWidget(QWidget):
             unwrapped_fractional_position=evaluation.unwrapped_fractional_position,
             cartesian_position_ang=evaluation.cartesian_position_ang,
             clearance_ang=float(evaluation.clearance_ang),
-            uep_potential_ev=evaluation.uep_potential_ev,
+            uep_potential_ev=uep_ev,
             hop_angle_deg=angle,
             path_length_ang=evaluation.path_length_ang,
             reaction_coordinate=evaluation.reaction_coordinate,
@@ -1935,34 +2265,39 @@ class TransitionStateExplorerWidget(QWidget):
         self._active_state = state
 
         # Sync numeric controls without re-triggering signal loops.
-        dim = int(candidate.locus_dimension)
-        if dim == 0:
-            fx, fy, fz = state.fractional_position
-            self._fixed_readout_label.setText(f"Fixed point: ({fx:.4f}, {fy:.4f}, {fz:.4f})")
-        if dim >= 1 and dim <= 2:
-            self._sync_slider_and_edit(
-                axis=0,
-                value=self._active_coords_ang[0],
-                slider=self._u_slider,
-                edit=self._u_edit,
-                force_edit=force_edits,
-            )
-        if dim == 2:
-            self._sync_slider_and_edit(
-                axis=1,
-                value=self._active_coords_ang[1],
-                slider=self._v_slider,
-                edit=self._v_edit,
-                force_edit=force_edits,
-            )
-        if dim in (1, 2, 3):
-            # Display unwrapped coordinates so editing one axis preserves explicit periodic images
-            # on the other axes without folding them back into [0, 1).
-            for edit, coord in zip(
-                self._frac_edits, state.unwrapped_fractional_position, strict=True
-            ):
-                with QSignalBlocker(edit):
-                    edit.refresh_value(coord, force=force_edits)
+        was_refreshing = self._refreshing_controls
+        self._refreshing_controls = True
+        try:
+            dim = int(candidate.locus_dimension)
+            if dim == 0:
+                fx, fy, fz = state.fractional_position
+                self._fixed_readout_label.setText(f"Fixed point: ({fx:.4f}, {fy:.4f}, {fz:.4f})")
+            if dim >= 1 and dim <= 2:
+                self._sync_slider_and_edit(
+                    axis=0,
+                    value=self._active_coords_ang[0],
+                    slider=self._u_slider,
+                    edit=self._u_edit,
+                    force_edit=force_edits,
+                )
+            if dim == 2:
+                self._sync_slider_and_edit(
+                    axis=1,
+                    value=self._active_coords_ang[1],
+                    slider=self._v_slider,
+                    edit=self._v_edit,
+                    force_edit=force_edits,
+                )
+            if dim in (1, 2, 3):
+                # Display unwrapped coordinates so editing one axis preserves explicit periodic
+                # images on the other axes without folding them back into [0, 1).
+                for edit, coord in zip(
+                    self._frac_edits, state.unwrapped_fractional_position, strict=True
+                ):
+                    with QSignalBlocker(edit):
+                        edit.refresh_value(coord, force=force_edits)
+        finally:
+            self._refreshing_controls = was_refreshing
 
         # Update active candidate table row metrics & summary label.
         clearance_text = (
@@ -2035,6 +2370,7 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _render_hop_without_candidate(self) -> None:
         self._invalidate_uep_profile_requests()
+        self._resolve_active_endpoints()
         self._sync_viewer_structure()
         if self._structure is None:
             self._profile_plot.clear_profile()
@@ -2311,6 +2647,7 @@ class TransitionStateExplorerWidget(QWidget):
                     coords_ang=state.locus_coordinates_ang,
                     anchor_cartesian=anchor_tuple,
                     precomputed_uep_ev=state.uep_potential_ev,
+                    uep_cache_key=self._uep_cache_key_for(state.unwrapped_fractional_position),
                 ),
                 debounce=debounce_uep,
             )
