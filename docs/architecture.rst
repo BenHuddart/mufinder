@@ -1340,6 +1340,20 @@ defined by two of these modules, and a pinned count may only fall.
        lines, and ``render_job_script``, which picks between the two. The
        setup dialog, the submission dialog's partition hint and keyword
        generation call these rather than reading a template themselves.
+   * - ``mufinder.services.script_template_detect``
+     - Finding the hard-coded values in a pasted or loaded SLURM job script
+       that should become ``{{name}}`` variables
+       (``detect_template_variables``): the values of the ``#SBATCH`` job
+       name, task, node, tasks-per-node, time, partition and
+       ``--mem-per-cpu`` options, the process count, CASTEP binary and seed
+       name of each line that runs CASTEP, ``cd`` to an absolute path, and
+       ``$name`` variables of the older template form. Each
+       ``TemplateSuggestion`` carries its span, the variable, a reason, the
+       line before and after, and whether it starts ticked; a seed name found
+       elsewhere on a command line starts unticked. Comment lines other than
+       ``#SBATCH``, existing ``{{…}}`` and other shell variables are left
+       alone. ``apply_suggestions`` applies the ticked ones; applying all of
+       them leaves nothing for a second detection to find.
    * - ``mufinder.services.shell_templates``
      - Shell scripts MuFinder sends to a cluster, kept as templates in
        ``mufinder/assets/shell/`` and rendered by ``render_shell_template``:

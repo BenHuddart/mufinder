@@ -1,0 +1,461 @@
+"""Find the values in a SLURM job script that should be template variables.
+
+:func:`detect_template_variables` reads a pasted or loaded job script and
+suggests where a hard-coded value should become a ``{{name}}`` variable from
+:data:`~mufinder.services.script_template.TEMPLATE_VARIABLES`. Nothing is
+changed until :func:`apply_suggestions` is given the suggestions the user
+ticked. What is looked at:
+
+- ``#SBATCH`` lines: the values of ``-J``/``--job-name``, ``-n``/``--ntasks``,
+  ``-N``/``--nodes``, ``--ntasks-per-node``, ``-t``/``--time``,
+  ``-p``/``--partition`` and ``--mem-per-cpu``. Long options take ``=`` or a
+  space, short options a space. Every other option is left alone.
+- Run lines: a command line whose program, run directly or through ``srun``,
+  ``mpirun`` or ``mpiexec``, is a CASTEP binary (a word whose base name starts
+  with ``castep``). The launcher's ``-n``/``-np``/``--ntasks`` count, the binary
+  and the seed name after it are suggested.
+- ``cd`` to an absolute path on a line of its own.
+- A seed name from a run line, wherever else it stands as a whole word on a
+  command line. These are offered unticked.
+- ``$name`` and ``${name}`` for the eight variables ``$name`` templates are
+  filled with, unless the script assigns that name itself.
+
+Comment lines other than ``#SBATCH`` are never changed, nor is anything
+already inside ``{{…}}`` or written as another shell variable.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass
+from enum import Enum
+import posixpath
+import re
+
+from mufinder.services.script_template import find_template_variables
+
+__all__ = [
+    "SuggestionConfidence",
+    "TemplateSuggestion",
+    "apply_suggestions",
+    "detect_template_variables",
+]
+
+
+class SuggestionConfidence(Enum):
+    """How sure detection is about a suggestion.
+
+    ``HIGH`` suggestions (``#SBATCH`` values, run lines, ``cd``, ``$name``)
+    start ticked; ``LOW`` ones (a seed name found elsewhere) start unticked.
+    """
+
+    HIGH = "high"
+    LOW = "low"
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateSuggestion:
+    """One hard-coded value that could become a ``{{name}}`` variable.
+
+    ``line`` counts from 1, as :func:`str.splitlines` splits the script;
+    ``start`` and ``end`` are the columns of ``original`` on that line.
+    ``line_before`` is the whole line and ``line_after`` the line with only
+    this suggestion applied.
+    """
+
+    line: int
+    start: int
+    end: int
+    original: str
+    replacement: str
+    variable: str
+    reason: str
+    line_before: str
+    line_after: str
+    confidence: SuggestionConfidence
+
+    @property
+    def preselected(self) -> bool:
+        """Whether a review list should start with this suggestion ticked."""
+
+        return self.confidence is SuggestionConfidence.HIGH
+
+
+# ``#SBATCH`` option → variable. Only these standard ``sbatch`` options are read.
+_SBATCH_LONG_OPTIONS = {
+    "--job-name": "job_name",
+    "--ntasks": "num_processes",
+    "--nodes": "num_nodes",
+    "--ntasks-per-node": "cores_per_node",
+    "--time": "walltime",
+    "--partition": "queue",
+    "--mem-per-cpu": "mem_per_cpu",
+}
+_SBATCH_SHORT_OPTIONS = {
+    "-J": "job_name",
+    "-n": "num_processes",
+    "-N": "num_nodes",
+    "-t": "walltime",
+    "-p": "queue",
+}
+_SBATCH_REASONS = {
+    "job_name": "sets the job name.",
+    "num_processes": "sets the number of processes.",
+    "num_nodes": "sets the number of nodes.",
+    "cores_per_node": "sets the processes on each node.",
+    "walltime": "sets the walltime.",
+    "queue": "sets the partition.",
+    "mem_per_cpu": "sets the memory per CPU.",
+}
+
+_LAUNCHERS = frozenset({"srun", "mpirun", "mpiexec"})
+_LAUNCHER_COUNT_OPTIONS = frozenset({"-n", "-np", "--ntasks"})
+
+#: The variables a ``$name`` template is filled with (decision 7 converts them).
+_DOLLAR_NAMES = (
+    "job_name",
+    "num_processes",
+    "num_nodes",
+    "cores_per_node",
+    "walltime",
+    "working_directory",
+    "seed_name",
+    "castep_command",
+)
+
+_SBATCH_RE = re.compile(r"^(\s*)#SBATCH(?=\s|$)")
+_TOKEN_RE = re.compile(r"\S+")
+_CD_RE = re.compile(r"^\s*cd\s+(\S+)\s*$")
+_SEED_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
+_DOLLAR_RE = re.compile(
+    r"(?<!\$)\$(?:\{(" + "|".join(_DOLLAR_NAMES) + r")\}|(" + "|".join(_DOLLAR_NAMES) + r")\b)"
+)
+
+
+@dataclass(frozen=True, slots=True)
+class _Token:
+    text: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Found:
+    """A suggestion before its line context is attached."""
+
+    line: int
+    start: int
+    end: int
+    variable: str
+    reason: str
+    confidence: SuggestionConfidence = SuggestionConfidence.HIGH
+
+
+def _tokens(line: str, offset: int = 0) -> list[_Token]:
+    return [
+        _Token(match.group(), match.start() + offset, match.end() + offset)
+        for match in _TOKEN_RE.finditer(line[offset:])
+    ]
+
+
+def _plain_value(text: str) -> str | None:
+    """The value a token holds, or ``None`` when it is not a plain literal.
+
+    A token wrapped in one pair of matching quotes holds what is inside them.
+    A token with any other quote, a shell variable, braces or nothing in it
+    is not plain.
+    """
+
+    if len(text) >= 2 and text[0] in "\"'" and text[-1] == text[0]:
+        text = text[1:-1]
+    if not text or any(mark in text for mark in "\"'$`{}"):
+        return None
+    return text
+
+
+def _is_comment(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _sbatch_suggestions(number: int, line: str) -> list[_Found]:
+    match = _SBATCH_RE.match(line)
+    if match is None:
+        return []
+    tokens = _tokens(line, match.end())
+    found: list[_Found] = []
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.text.startswith("#"):
+            break
+        option, equals, value = token.text.partition("=")
+        if option.startswith("--") and option in _SBATCH_LONG_OPTIONS:
+            variable = _SBATCH_LONG_OPTIONS[option]
+        elif not equals and option in _SBATCH_SHORT_OPTIONS:
+            variable = _SBATCH_SHORT_OPTIONS[option]
+        else:
+            continue
+        if equals:
+            start, end = token.start + len(option) + 1, token.end
+        elif index < len(tokens) and not tokens[index].text.startswith(("-", "#")):
+            start, end = tokens[index].start, tokens[index].end
+            index += 1
+        else:
+            continue
+        if _plain_value(line[start:end]) is None:
+            continue
+        found.append(_Found(number, start, end, variable, f"{option} {_SBATCH_REASONS[variable]}"))
+    return found
+
+
+def _is_castep_binary(text: str) -> bool:
+    value = _plain_value(text)
+    return value is not None and posixpath.basename(value).startswith("castep")
+
+
+def _runs_binary(text: str) -> bool:
+    """Whether a word is the program a run line starts: a CASTEP binary or its variable."""
+
+    return _is_castep_binary(text) or text == "{{castep_executable}}"
+
+
+def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | None]:
+    """Suggestions on a line that runs CASTEP, and the hard-coded seed it names."""
+
+    tokens = _tokens(line)
+    if not tokens:
+        return [], None
+    found: list[_Found] = []
+    launcher = posixpath.basename(tokens[0].text)
+    if launcher in _LAUNCHERS:
+        binary_index = next(
+            (index for index, token in enumerate(tokens[1:], start=1) if _runs_binary(token.text)),
+            None,
+        )
+        if binary_index is None:
+            return [], None
+        found.extend(_launcher_count(number, line, tokens[1:binary_index], launcher))
+    elif _runs_binary(tokens[0].text):
+        binary_index = 0
+    else:
+        return [], None
+    binary = tokens[binary_index]
+    if _is_castep_binary(binary.text):
+        name = posixpath.basename(_plain_value(binary.text) or "")
+        found.append(
+            _Found(
+                number,
+                binary.start,
+                binary.end,
+                "castep_executable",
+                f"{name} is the CASTEP program this line runs.",
+            )
+        )
+    seed: str | None = None
+    for token in tokens[binary_index + 1 :]:
+        if token.text.startswith("-"):
+            continue
+        if _SEED_RE.match(token.text):
+            seed = token.text
+            found.append(
+                _Found(
+                    number,
+                    token.start,
+                    token.end,
+                    "seed_name",
+                    f"{seed} is the seed name CASTEP runs with.",
+                )
+            )
+        break
+    return found, seed
+
+
+def _launcher_count(number: int, line: str, options: list[_Token], launcher: str) -> list[_Found]:
+    for index, token in enumerate(options):
+        option, equals, _value = token.text.partition("=")
+        if option not in _LAUNCHER_COUNT_OPTIONS or (equals and option != "--ntasks"):
+            continue
+        if equals:
+            start, end = token.start + len(option) + 1, token.end
+        elif index + 1 < len(options):
+            start, end = options[index + 1].start, options[index + 1].end
+        else:
+            continue
+        if not line[start:end].isdigit():
+            return []
+        return [
+            _Found(
+                number,
+                start,
+                end,
+                "num_processes",
+                f"{option} sets the number of processes {launcher} starts.",
+            )
+        ]
+    return []
+
+
+def _cd_suggestion(number: int, line: str) -> list[_Found]:
+    match = _CD_RE.match(line)
+    if match is None:
+        return []
+    path = _plain_value(match.group(1))
+    if path is None or not path.startswith("/"):
+        return []
+    return [
+        _Found(
+            number,
+            match.start(1),
+            match.end(1),
+            "working_directory",
+            "cd moves into the job's directory.",
+        )
+    ]
+
+
+def _assigned_names(lines: list[str]) -> set[str]:
+    """The ``$name`` variables the script sets itself, as shell variables."""
+
+    assigned: set[str] = set()
+    for line in lines:
+        if _is_comment(line):
+            continue
+        for name in _DOLLAR_NAMES:
+            if re.search(rf"(?:^|[\s;])(?:export\s+|local\s+|readonly\s+)?{name}=", line):
+                assigned.add(name)
+    return assigned
+
+
+def _dollar_suggestions(number: int, line: str, assigned: set[str]) -> list[_Found]:
+    found: list[_Found] = []
+    for match in _DOLLAR_RE.finditer(line):
+        name = match.group(1) or match.group(2)
+        if name in assigned:
+            continue
+        found.append(
+            _Found(
+                number,
+                match.start(),
+                match.end(),
+                name,
+                f"{match.group()} is the $name form of {{{{{name}}}}}.",
+            )
+        )
+    return found
+
+
+def _seed_cross_checks(number: int, line: str, seed: str) -> list[_Found]:
+    pattern = re.compile(rf"(?<![\w$-]){re.escape(seed)}(?![\w-])")
+    return [
+        _Found(
+            number,
+            match.start(),
+            match.end(),
+            "seed_name",
+            f"{seed} is the seed name on the CASTEP line.",
+            SuggestionConfidence.LOW,
+        )
+        for match in pattern.finditer(line)
+    ]
+
+
+def _overlaps(start: int, end: int, spans: Iterable[tuple[int, int]]) -> bool:
+    return any(start < other_end and other_start < end for other_start, other_end in spans)
+
+
+def detect_template_variables(text: str) -> list[TemplateSuggestion]:
+    """Suggest where ``text`` should use ``{{name}}`` variables, in reading order.
+
+    The suggestions never overlap, never touch an existing ``{{…}}``, and
+    applying all of them leaves nothing for a second detection to find.
+    """
+
+    lines = text.splitlines()
+    assigned = _assigned_names(lines)
+    primary: list[_Found] = []
+    seeds: list[str] = []
+    for number, line in enumerate(lines, start=1):
+        if _SBATCH_RE.match(line):
+            primary.extend(_sbatch_suggestions(number, line))
+            primary.extend(_dollar_suggestions(number, line, assigned))
+            continue
+        if _is_comment(line):
+            continue
+        run_found, seed = _run_line_suggestions(number, line)
+        primary.extend(run_found)
+        if seed is not None and seed not in seeds:
+            seeds.append(seed)
+        primary.extend(_cd_suggestion(number, line))
+        primary.extend(_dollar_suggestions(number, line, assigned))
+
+    taken: dict[int, list[tuple[int, int]]] = {}
+    for number, line in enumerate(lines, start=1):
+        taken[number] = [(use.start, use.end) for use in find_template_variables(line)]
+    accepted: list[_Found] = []
+    for item in primary:
+        if not _overlaps(item.start, item.end, taken[item.line]):
+            accepted.append(item)
+            taken[item.line].append((item.start, item.end))
+    for seed in seeds:
+        for number, line in enumerate(lines, start=1):
+            if _is_comment(line):
+                continue
+            for item in _seed_cross_checks(number, line, seed):
+                if not _overlaps(item.start, item.end, taken[number]):
+                    accepted.append(item)
+                    taken[number].append((item.start, item.end))
+
+    accepted.sort(key=lambda item: (item.line, item.start))
+    suggestions: list[TemplateSuggestion] = []
+    for item in accepted:
+        line = lines[item.line - 1]
+        replacement = f"{{{{{item.variable}}}}}"
+        suggestions.append(
+            TemplateSuggestion(
+                line=item.line,
+                start=item.start,
+                end=item.end,
+                original=line[item.start : item.end],
+                replacement=replacement,
+                variable=item.variable,
+                reason=item.reason,
+                line_before=line,
+                line_after=line[: item.start] + replacement + line[item.end :],
+                confidence=item.confidence,
+            )
+        )
+    return suggestions
+
+
+def apply_suggestions(text: str, suggestions: Iterable[TemplateSuggestion]) -> str:
+    """Return ``text`` with each of ``suggestions`` applied; line endings are kept.
+
+    Raises ``ValueError`` when a suggestion does not match ``text`` (it was
+    detected on other text) or two suggestions overlap.
+    """
+
+    pieces = text.splitlines(keepends=True)
+    contents = [piece.splitlines()[0] for piece in pieces]
+    by_line: dict[int, list[TemplateSuggestion]] = {}
+    for suggestion in suggestions:
+        index = suggestion.line - 1
+        if not 0 <= index < len(contents) or (
+            contents[index][suggestion.start : suggestion.end] != suggestion.original
+        ):
+            raise ValueError(
+                f"The suggestion for line {suggestion.line} does not match the script."
+            )
+        by_line.setdefault(index, []).append(suggestion)
+    for index, line_suggestions in by_line.items():
+        line_suggestions.sort(key=lambda suggestion: suggestion.start)
+        for left, right in zip(line_suggestions, line_suggestions[1:], strict=False):
+            if right.start < left.end:
+                raise ValueError(f"Two suggestions overlap on line {left.line}.")
+        content = contents[index]
+        for suggestion in reversed(line_suggestions):
+            content = (
+                content[: suggestion.start] + suggestion.replacement + content[suggestion.end :]
+            )
+        pieces[index] = content + pieces[index][len(contents[index]) :]
+    return "".join(pieces)
