@@ -762,7 +762,7 @@ def test_submission_hint_says_when_the_template_sets_the_partition(qapp, tmp_pat
         cluster_configs=[_psi_config(template_script_path=str(template))],
     )
 
-    assert "sets its own partition" in dialog._queue_hint.text()
+    assert "sets its own partition" in dialog._queue_warning.text()
     dialog.close()
 
 
@@ -782,11 +782,16 @@ def test_queue_hint_reads_the_template_text(qapp, text: str, hinted: bool) -> No
         ],
     )
 
-    assert ("sets its own partition" in dialog._queue_hint.text()) is hinted
+    assert ("sets its own partition" in dialog._queue_warning.text()) is hinted
     dialog.close()
 
 
-def test_queue_hint_says_what_the_template_text_does_not_use(qapp) -> None:
+def _form_row(dialog: ClusterSubmissionDialog, widget) -> int:  # noqa: ANN001
+    row, _role = dialog._form.getWidgetPosition(widget)
+    return row
+
+
+def test_template_warnings_sit_under_their_own_fields(qapp) -> None:
     plain = "#!/bin/bash\n{{castep_command}}\n"
     dialog = ClusterSubmissionDialog(
         job_labels=["job_a"], cluster_configs=[_psi_config(template_script_text=plain)]
@@ -794,13 +799,85 @@ def test_queue_hint_says_what_the_template_text_does_not_use(qapp) -> None:
 
     # The default queue requests memory, so both are unused.
     assert dialog._mem_per_cpu_check.isChecked()
-    assert dialog._queue_hint.text().endswith(
-        "The job script template does not use the chosen queue. "
+    assert dialog._queue_warning.text() == "The job script template does not use the chosen queue."
+    assert dialog._memory_warning.text() == (
         "The job script template does not use the memory request."
     )
+    assert "does not use" not in dialog._queue_hint.text()
+    assert _form_row(dialog, dialog._queue_warning) == _form_row(dialog, dialog._queue_combo) + 1
+    assert (
+        _form_row(dialog, dialog._memory_warning) == _form_row(dialog, dialog._mem_per_cpu_edit) + 1
+    )
+    for warning in (dialog._queue_warning, dialog._memory_warning):
+        assert warning.objectName() == "warningText"
+        assert warning.wordWrap()
+    assert dialog._queue_combo.accessibleDescription() == dialog._queue_warning.text()
+    # The editable combo's text field is what takes focus, so it carries the warning too.
+    assert dialog._queue_combo.lineEdit().accessibleDescription() == dialog._queue_warning.text()
+    assert dialog._mem_per_cpu_edit.accessibleDescription() == dialog._memory_warning.text()
+    assert dialog._memory_warning.accessibleName() == "Memory per CPU warning"
+
+    # Unticking memory hides only the memory warning.
     dialog._mem_per_cpu_check.setChecked(False)
-    assert "memory request" not in dialog._queue_hint.text()
-    assert "does not use the chosen queue" in dialog._queue_hint.text()
+    assert dialog._memory_warning.isHidden() and dialog._memory_warning.text() == ""
+    assert not dialog._queue_warning.isHidden()
+    assert dialog._mem_per_cpu_edit.accessibleDescription() == ""
+    dialog._mem_per_cpu_check.setChecked(True)
+    assert not dialog._memory_warning.isHidden()
+    dialog.close()
+
+
+def test_template_warnings_follow_the_cluster_and_queue(qapp) -> None:
+    plain = "#!/bin/bash\n{{castep_command}}\n"
+    uses = (
+        "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "{{castep_command}}\n"
+    )
+    ignoring = _psi_config(name="ignoring", template_script_text=plain)
+    using = _psi_config(name="using", template_script_text=uses)
+    redwood = replace(
+        _psi_config(name="queued", template_script_text=plain), queue_system="addqueue"
+    )
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[ignoring, using, redwood]
+    )
+    assert not dialog._queue_warning.isHidden()
+
+    dialog._cluster_combo.setCurrentText("using")
+    assert dialog._queue_warning.isHidden() and dialog._memory_warning.isHidden()
+    assert dialog._queue_combo.lineEdit().accessibleDescription() == ""
+
+    # An addqueue cluster has no script, so neither warning shows.
+    dialog._cluster_combo.setCurrentText("queued")
+    assert dialog._queue_warning.isHidden() and dialog._memory_warning.isHidden()
+
+    dialog._cluster_combo.setCurrentText("ignoring")
+    assert not dialog._queue_warning.isHidden()
+    # No queue chosen: the queue warning goes, the memory one stays.
+    dialog._queue_combo.setEditText("")
+    assert dialog._queue_warning.isHidden()
+    assert not dialog._memory_warning.isHidden()
+    dialog.close()
+
+
+def test_both_warnings_and_a_wrapped_hint_fit_at_the_minimum_size(text_scale) -> None:  # noqa: ANN001
+    plain = "#!/bin/bash\n{{castep_command}}\n"
+    config = _psi_config(template_script_text=plain)
+    config = replace(
+        config,
+        queues=tuple(
+            replace(queue, max_walltime="7-00:00:00 (ask the cluster team for longer runs)")
+            for queue in config.queues
+        ),
+    )
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+
+    _shown_at_minimum_size(dialog)
+
+    for label in (dialog._queue_hint, dialog._queue_warning, dialog._memory_warning):
+        assert label.isVisible(), label.accessibleName()
+    assert dialog._queue_hint.height() > dialog._queue_hint.fontMetrics().lineSpacing() * 1.5
+    _assert_laid_out_in_full(dialog)
     dialog.close()
 
 
@@ -817,7 +894,7 @@ def test_queue_hint_is_quiet_when_the_template_text_uses_queue_and_memory(qapp, 
         job_labels=["job_a"], cluster_configs=[_psi_config(template_script_text=text)]
     )
 
-    assert "does not use" not in dialog._queue_hint.text()
+    assert dialog._queue_warning.isHidden() and dialog._memory_warning.isHidden()
     dialog.close()
 
 
@@ -1541,7 +1618,7 @@ def test_a_hint_back_on_one_line_gives_its_height_back(qapp, tmp_path) -> None: 
     one_line = pick("hourly")
     assert dialog._queue_hint.text() == "Maximum walltime on this queue: 01:00:00."
     assert pick("daily") > one_line
-    assert "sets its own partition" in dialog._queue_hint.text()
+    assert "sets its own partition" in dialog._queue_warning.text()
 
     assert pick("hourly") == one_line
     dialog.close()

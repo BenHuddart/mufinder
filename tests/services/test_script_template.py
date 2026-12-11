@@ -16,10 +16,12 @@ from mufinder.services.script_template import (
     TemplateEdit,
     TemplateSpan,
     builtin_template_text,
+    close_template_variable,
     is_comment_line,
     omitted_line_reason,
     preview_template_lines,
     preview_template_values,
+    SubmissionTemplateNotes,
     submission_template_notes,
     template_line_spans,
     template_text_advice,
@@ -746,6 +748,43 @@ def test_validate_template_text_reports_each_problem_by_line() -> None:
 
 
 @pytest.mark.parametrize(
+    ("typed", "offered"),
+    [
+        ("walltme", "walltime"),
+        ("jobname", "job_name"),
+        ("Walltime", "walltime"),
+        ("castep_comand", "castep_command"),
+        ("num_procs", "num_processes"),
+        ("nodes", None),
+        ("foo", None),
+        ("seed", None),
+    ],
+)
+def test_close_template_variable_offers_the_one_close_name(typed: str, offered) -> None:  # noqa: ANN001
+    assert close_template_variable(typed) == offered
+
+
+def test_close_template_variable_offers_nothing_when_two_names_are_close() -> None:
+    # Equally close, and both close though not equally.
+    assert close_template_variable("alpha_x", ("alpha_a", "alpha_b")) is None
+    assert close_template_variable("alpha_ab", ("alpha_a", "alpha_b", "alpha_abc")) is None
+    assert close_template_variable("alpha_ab", ("alpha_abc", "omega")) == "alpha_abc"
+
+
+def test_a_mistyped_variable_carries_the_edit_to_its_close_name() -> None:
+    text = "#!/bin/bash\n#SBATCH -t {{walltme}} -J {{ jobnme }}\n#SBATCH -N {{nodes}}\n{{castep_command}}\n"
+
+    problems = validate_template_text(text)
+
+    assert [(p.line, p.fix_label, p.fix) for p in problems] == [
+        (2, "Use {{walltime}}", TemplateEdit(2, 11, 22, "{{walltime}}")),
+        (2, "Use {{job_name}}", TemplateEdit(2, 26, 38, "{{job_name}}")),
+        (3, "", None),
+    ]
+    assert problems[0].message == "{{walltme}} is not a template variable."
+
+
+@pytest.mark.parametrize(
     "text",
     [
         "#!/bin/bash\n{{castep_command}}\n",
@@ -1037,37 +1076,69 @@ def test_template_text_advice_warns_of_an_optional_variable_off_an_sbatch_line()
     assert template_text_advice("   \n") == []
 
 
-def test_submission_template_notes_name_the_choices_the_text_ignores() -> None:
+def test_submission_template_notes_name_the_choices_the_template_ignores(tmp_path) -> None:  # noqa: ANN001
     plain = "#!/bin/bash\n{{castep_command}}\n"
     config = template_profile(template_script_text=plain)
+    none = SubmissionTemplateNotes()
 
-    assert submission_template_notes(config, queue_name="compute", memory_requested=True) == [
-        "The job script template does not use the chosen queue.",
-        "The job script template does not use the memory request.",
-    ]
-    assert submission_template_notes(config, queue_name="", memory_requested=False) == []
+    assert submission_template_notes(
+        config, queue_name="compute", memory_requested=True
+    ) == SubmissionTemplateNotes(
+        queue="The job script template does not use the chosen queue.",
+        memory="The job script template does not use the memory request.",
+    )
+    assert submission_template_notes(
+        config, queue_name="", memory_requested=True
+    ) == SubmissionTemplateNotes(memory="The job script template does not use the memory request.")
+    assert submission_template_notes(config, queue_name="", memory_requested=False) == none
     covered = template_profile(
         template_script_text="#!/bin/bash\n#SBATCH -p x\n#SBATCH --mem=4G\n{{castep_command}}\n"
     )
-    assert submission_template_notes(covered, queue_name="compute", memory_requested=True) == []
+    assert submission_template_notes(
+        covered, queue_name="compute", memory_requested=True
+    ) == SubmissionTemplateNotes(
+        queue="The job script template sets its own partition, which takes precedence."
+    )
     uses = template_profile(
         template_script_text=(
             "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
             "{{castep_command}}\n"
         )
     )
-    assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == []
-    # Files and built-ins get the lines written in; addqueue uses no script.
+    assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == none
+    # A file naming a partition wins over the queue; files get the memory line written in.
+    fixed = tmp_path / "fixed.sh"
+    fixed.write_text("#!/bin/bash\n#SBATCH -p fixed\n$castep_command\n", encoding="utf-8")
+    assert submission_template_notes(
+        template_profile(template_script_path=str(fixed)),
+        queue_name="compute",
+        memory_requested=True,
+    ) == SubmissionTemplateNotes(
+        queue="The job script template sets its own partition, which takes precedence."
+    )
     assert (
         submission_template_notes(template_profile(), queue_name="compute", memory_requested=True)
-        == []
+        == none
     )
+    # addqueue uses no script.
     assert (
         submission_template_notes(
             replace(config, queue_system="addqueue"), queue_name="compute", memory_requested=True
         )
-        == []
+        == none
     )
+
+
+def test_a_partition_line_sbatch_does_not_read_is_not_said_to_take_precedence() -> None:
+    late = "#!/bin/bash\n{{castep_command}}\n#SBATCH -p fixed\n"
+    config = template_profile(template_script_text=late)
+
+    assert not template_sets_partition(
+        "", cluster_name="Alpha", queue_system="slurm", template_script_text=late
+    )
+    assert submission_template_notes(
+        config, queue_name="compute", memory_requested=False
+    ) == SubmissionTemplateNotes(queue="The job script template does not use the chosen queue.")
 
 
 def test_template_text_advice_moves_a_shared_option_to_a_line_of_its_own() -> None:

@@ -6,12 +6,13 @@ splitter: the variables a template can use, the template itself and a
 preview of the script, line for line beside the template. The messages under
 them say what stops the text being used, what it may have missed and which
 lines the preview left out. Everything they compute comes from
-``mufinder.services.script_template``.
+``mufinder.services.script_template``; ``Detect variables…`` offers the
+changes ``mufinder.services.script_template_detect`` finds in a review list.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import re
 
@@ -33,6 +34,7 @@ from PySide6.QtWidgets import (
     QCompleter,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -40,6 +42,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QToolTip,
@@ -48,6 +51,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app import workflow_table_utils
+from mufinder.app.detect_variables_dialog import DetectVariablesDialog
 from mufinder.app.file_dialogs import RememberedFileDialogs
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
@@ -74,9 +78,11 @@ from mufinder.services.script_template import (
     read_template_file,
     template_line_spans,
     template_text_advice,
+    template_text_lines,
     template_variable,
     validate_template_text,
 )
+from mufinder.services.script_template_detect import detect_template_variables
 
 #: The settings context the template file dialog remembers its folder under.
 TEMPLATE_FILE_CONTEXT = "cluster_job_template"
@@ -521,9 +527,78 @@ class _Message:
     text: str
     fix_label: str = ""
     fix: TemplateEdit | None = None
+    #: What the message's button does when it is not an edit.
+    action: Callable[[], None] | None = None
 
 
 _KIND_LABELS = {"error": "Error", "warning": "Warning", "note": "Note"}
+
+
+def _fixes(text: str) -> list[tuple[str, TemplateEdit]]:
+    """Every fix the messages offer for ``text``, with its label, in message order."""
+
+    return [
+        (message.fix_label, message.fix)
+        for message in (*validate_template_text(text), *template_text_advice(text))
+        if message.fix is not None
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class _FixTarget:
+    """What a message's fix changes: found again in text edited since it was shown.
+
+    ``line_text`` is the fix's line as it read then; ``twin`` counts the
+    earlier fixes with the same label, line text and edit, and ``twins``
+    all of them.
+    """
+
+    label: str
+    edit: TemplateEdit
+    line_text: str
+    twin: int
+    twins: int
+
+    def _matches(self, label: str, edit: TemplateEdit, lines: list[str]) -> bool:
+        return (
+            label == self.label
+            and (edit.start, edit.end, edit.text)
+            == (self.edit.start, self.edit.end, self.edit.text)
+            and 0 < edit.line <= len(lines)
+            and lines[edit.line - 1] == self.line_text
+        )
+
+    def find(self, text: str) -> TemplateEdit | None:
+        """The fix in ``text``: on the same line if it still reads the same, else by its text.
+
+        A fix found only by its line's text is used when as many such fixes
+        remain as were shown, so none of them was fixed by hand meanwhile.
+        """
+
+        lines = template_text_lines(text)
+        alike = [edit for label, edit in _fixes(text) if self._matches(label, edit, lines)]
+        for edit in alike:
+            if edit.line == self.edit.line:
+                return edit
+        return alike[self.twin] if len(alike) == self.twins else None
+
+
+def _fix_targets(text: str, messages: Sequence[_Message]) -> dict[int, _FixTarget]:
+    """Name what each message's fix changes in ``text``, by the message's row."""
+
+    lines = template_text_lines(text)
+    keys: dict[int, tuple[str, int, int, str, str]] = {}
+    for row, message in enumerate(messages):
+        fix = message.fix
+        if fix is not None and 0 < fix.line <= len(lines):
+            keys[row] = (message.fix_label, fix.start, fix.end, fix.text, lines[fix.line - 1])
+    targets: dict[int, _FixTarget] = {}
+    for row, key in keys.items():
+        same = [other for other, other_key in keys.items() if other_key == key]
+        fix = messages[row].fix
+        assert fix is not None
+        targets[row] = _FixTarget(key[0], fix, key[4], same.index(row), len(same))
+    return targets
 
 
 class TemplateEditorDialog(QDialog):
@@ -562,6 +637,9 @@ class TemplateEditorDialog(QDialog):
         # Set when discarding the changes needs no question (the docs renderer).
         self._discard_confirmed = False
         self._syncing_scroll = False
+        # Set when a loaded file has values detection can find, until the
+        # review list is opened or the text is reset.
+        self._offer_detection = False
 
         self.setWindowTitle("Job script template")
         self.setMinimumSize(_MINIMUM_SIZE)
@@ -608,6 +686,11 @@ class TemplateEditorDialog(QDialog):
         self._reset_button = QPushButton(reset_label, self)
         self._reset_button.setToolTip("Put back the template this editor started from.")
         toolbar.addWidget(self._reset_button)
+        self._detect_button = QPushButton("Detect variables…", self)
+        self._detect_button.setToolTip(
+            "Find values in the script that MuFinder can fill in, and choose which to replace."
+        )
+        toolbar.addWidget(self._detect_button)
         toolbar.addStretch(1)
         self._variables_toggle = QPushButton(self)
         self._variables_toggle.setCheckable(True)
@@ -691,13 +774,15 @@ class TemplateEditorDialog(QDialog):
         self._messages_layout.setContentsMargins(0, 0, 0, 0)
         self._messages_area.setWidget(self._messages_widget)
         row_height = self._load_button.sizeHint().height() + SPACING.xs
-        self._messages_area.setMinimumHeight(row_height * _MESSAGE_ROWS[0])
-        self._messages_area.setMaximumHeight(row_height * _MESSAGE_ROWS[1])
+        self._messages_rows_height = (row_height * _MESSAGE_ROWS[0], row_height * _MESSAGE_ROWS[1])
+        self._messages_area.setMinimumHeight(self._messages_rows_height[0])
+        self._messages_area.setMaximumHeight(self._messages_rows_height[1])
         return self._messages_area
 
     def _connect_signals(self) -> None:
         self._load_button.clicked.connect(self._load_from_file)
         self._reset_button.clicked.connect(self._reset)
+        self._detect_button.clicked.connect(self.detect_variables)
         self._variables_toggle.toggled.connect(self._variables_column.setVisible)
         self._variables_toggle.toggled.connect(self._name_variables_toggle)
         self._columns.splitterMoved.connect(
@@ -743,6 +828,30 @@ class TemplateEditorDialog(QDialog):
         if not self._had_text and text == self._starting_text:
             return ""
         return text
+
+    def detect_variables(self) -> None:
+        """Offer the values detection finds as ``{{name}}`` changes, applied if ticked.
+
+        With nothing found it says so and changes nothing. The ticked changes
+        are one step Undo takes back.
+        """
+
+        self._offer_detection = False
+        suggestions = detect_template_variables(self.template_text())
+        if not suggestions:
+            self.refresh()
+            QMessageBox.information(self, "Detect variables", "No values to replace were found.")
+            return
+        review = DetectVariablesDialog(suggestions, self)
+        try:
+            accepted = review.exec() == QDialog.DialogCode.Accepted
+            chosen = review.chosen_suggestions()
+        finally:
+            review.deleteLater()
+        if accepted and chosen:
+            self.apply_edits([TemplateEdit(s.line, s.start, s.end, s.replacement) for s in chosen])
+        else:
+            self.refresh()
 
     def add_toolbar_button(self, button: QPushButton) -> None:
         """Put ``button`` in the toolbar after the editor's own text buttons."""
@@ -834,8 +943,20 @@ class TemplateEditorDialog(QDialog):
     # ------------------------------------------------------------- messages
 
     def _collect_messages(self, text: str) -> tuple[_Message, ...]:
-        messages = [
-            _Message("error", problem.line, problem.message)
+        messages: list[_Message] = []
+        # The way into detection comes first, so it shows without scrolling.
+        if self._offer_detection and detect_template_variables(text):
+            messages.append(
+                _Message(
+                    "note",
+                    0,
+                    "This script has values MuFinder can fill in.",
+                    "Detect variables…",
+                    action=self.detect_variables,
+                )
+            )
+        messages += [
+            _Message("error", problem.line, problem.message, problem.fix_label, problem.fix)
             for problem in validate_template_text(text)
         ]
         messages += [
@@ -865,53 +986,118 @@ class TemplateEditorDialog(QDialog):
                 # Hidden at once, so Tab skips it until it is deleted.
                 row.hide()
                 row.deleteLater()
-        for message in messages:
-            self._messages_layout.addWidget(self._message_row(message))
-        if not messages:
+        if messages:
+            # One grid for every row, so the texts start in one column whether
+            # or not a row has a ``Line N`` button.
+            table = QWidget(self._messages_widget)
+            grid = QGridLayout(table)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setColumnStretch(2, 1)
+            targets = _fix_targets(self.template_text(), messages)
+            for row, message in enumerate(messages):
+                self._add_message_row(grid, row, message, target=targets.get(row))
+            self._messages_layout.addWidget(table)
+        else:
             empty = QLabel("No problems found.", self._messages_widget)
             style_hint_text(empty)
             self._messages_layout.addWidget(empty)
         self._messages_layout.addStretch(1)
+        self._fit_messages_height()
+        # Rows added to a shown dialog show only once events run; measure again then.
+        QTimer.singleShot(0, self, self._fit_messages_height)
         set_screen_tab_order(self)
 
-    def _message_row(self, message: _Message) -> QWidget:
-        row = QWidget(self._messages_widget)
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        kind = QLabel(_KIND_LABELS[message.kind], row)
+    def _fit_messages_height(self) -> None:
+        """Make the messages tall enough for every row, up to the most rows.
+
+        Rows are measured as laid out (a ``Line N`` button makes a row
+        taller), so the last one is not cut off where the list need not
+        scroll.
+        """
+
+        least, most = self._messages_rows_height
+        # Polished first, so the rows measure with their styled fonts and padding.
+        for widget in self._messages_widget.findChildren(QWidget):
+            widget.ensurePolished()
+        self._messages_layout.invalidate()
+        self._messages_layout.activate()
+        content = self._messages_widget.sizeHint().height()
+        if self._messages:
+            most = max(most, round(content / len(self._messages) * _MESSAGE_ROWS[1]))
+        self._messages_area.setMaximumHeight(most)
+        self._messages_area.setMinimumHeight(max(least, min(most, content)))
+
+    def _add_message_row(
+        self,
+        grid: QGridLayout,
+        row: int,
+        message: _Message,
+        *,
+        target: _FixTarget | None = None,
+    ) -> None:
+        """Lay out one message: kind, ``Line N`` button, text and its button, in columns.
+
+        ``target`` names the text the message's fix changes, so its button
+        makes this message's own fix.
+        """
+
+        parent = grid.parentWidget()
+        kind = QLabel(_KIND_LABELS[message.kind], parent)
         {"error": style_error_text, "warning": style_warning_text, "note": style_hint_text}[
             message.kind
         ](kind)
-        row_layout.addWidget(kind)
+        grid.addWidget(kind, row, 0)
         if message.line:
-            go = QPushButton(f"Line {message.line}", row)
+            go = QPushButton(f"Line {message.line}", parent)
             go.setToolTip(f"Move the cursor to line {message.line}.")
             go.clicked.connect(lambda *_, line=message.line: self._editor.go_to_line(line))
-            row_layout.addWidget(go)
-        text = QLabel(message.text, row)
+            grid.addWidget(go, row, 1)
+        # Text and its button share the text column: the button follows the
+        # text, and the spare width goes after the button. The text grows to
+        # one line when there is room and wraps when there is not.
+        line = QHBoxLayout()
+        text = QLabel(message.text, parent)
+        text.setTextFormat(Qt.TextFormat.PlainText)
         text.setWordWrap(True)
-        row_layout.addWidget(text, 1)
+        text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        frame = text.contentsMargins()
+        text.setMaximumWidth(
+            text.fontMetrics().horizontalAdvance(message.text)
+            + frame.left()
+            + frame.right()
+            + 2 * text.margin()
+            + 2
+        )
+        line.addWidget(text, 1)
+        button: QPushButton | None = None
         if message.fix is not None:
-            fix = QPushButton(message.fix_label, row)
-            fix.setToolTip("Change the template as this warning suggests.")
-            fix.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
-            row_layout.addWidget(fix)
-        return row
+            button = QPushButton(message.fix_label, parent)
+            button.setToolTip(
+                f"Change the template as this {_KIND_LABELS[message.kind].lower()} suggests."
+            )
+            button.clicked.connect(lambda *_, target=target: self._apply_fix(target))
+        elif message.action is not None:
+            button = QPushButton(message.fix_label, parent)
+            button.setToolTip("Review the values MuFinder can fill in.")
+            button.clicked.connect(lambda *_, action=message.action: action())
+        if button is not None:
+            line.addWidget(button)
+        line.addStretch(0)
+        grid.addLayout(line, row, 2)
 
-    def _apply_fix(self, label: str) -> None:
-        """Make the fix named ``label``, worked out from the text as it is now.
+    def _apply_fix(self, target: _FixTarget | None) -> None:
+        """Make the fix ``target`` names, worked out from the text as it is now.
 
-        The messages lag typing by the refresh delay, so a fix shown for
-        older text is recomputed; one that no longer applies only refreshes.
+        The messages lag typing by the refresh delay, so the fix is found
+        again: on its own line if that line is unchanged, else by its line's
+        text when lines typed above have moved it. A fix that can no longer
+        be told apart from the others only refreshes.
         """
 
-        fixes = {
-            advice.fix_label: advice.fix
-            for advice in template_text_advice(self.template_text())
-            if advice.fix is not None
-        }
-        if label in fixes:
-            self.apply_edits([fixes[label]])
+        text = self.template_text()
+        fix = None if target is None else target.find(text)
+        if fix is not None:
+            self.apply_edits([fix])
         else:
             self.refresh()
 
@@ -933,6 +1119,7 @@ class TemplateEditorDialog(QDialog):
             accept_label=self._reset_button.text(),
         ):
             return
+        self._offer_detection = False
         self._editor.replace_text(self._starting_text)
         self.refresh()
 
@@ -959,7 +1146,9 @@ class TemplateEditorDialog(QDialog):
                 self, "Template not loaded", f"MuFinder could not read {path}:\n{exc}"
             )
             return
-        self._editor.setPlainText(text.replace("\r\n", "\n").replace("\r", "\n"))
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+        self._editor.setPlainText(text)
+        self._offer_detection = bool(detect_template_variables(text))
         self.refresh()
 
     # ---------------------------------------------------------------- close

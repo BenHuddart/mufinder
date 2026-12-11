@@ -15,7 +15,11 @@ from mufinder.app import theme as theme_module
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
 from mufinder.domain.cluster import ClusterQueue
 from tests.support.cluster_profiles import template_profile
-from mufinder.services.script_template import TemplateEdit, builtin_template_text
+from mufinder.services.script_template import (
+    TemplateEdit,
+    builtin_template_text,
+    validate_template_text,
+)
 
 _SLURM_START = builtin_template_text("builtin:slurm-basic", cluster_name="Cluster")
 _PLAIN = "#!/bin/bash\n#SBATCH -t {{walltime}}\n\n{{castep_command}}\n"
@@ -524,6 +528,89 @@ def test_a_fix_clicked_before_the_refresh_uses_the_text_as_it_is(make_dialog) ->
     assert lines[5] == "#SBATCH -p {{queue}}"
 
 
+def test_a_mistyped_variable_gets_a_use_button_for_its_close_name(make_dialog) -> None:
+    text = (
+        "#!/bin/bash\n#SBATCH -t {{walltme}}\n#SBATCH -J {{walltme}}\n#SBATCH -N {{nodes}}\n"
+        "{{castep_comand}}\n"
+    )
+    dialog = make_dialog(text=text)
+    dialog.show()
+    QApplication.processEvents()
+
+    walltime = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    assert len(walltime) == 2
+    assert walltime[0].toolTip() == "Change the template as this error suggests."
+    # {{nodes}} is not close to one name, so its error has no button.
+    assert not [b for b in dialog._messages_widget.findChildren(QPushButton) if "nodes" in b.text()]
+
+    # Each button changes its own occurrence and only that {{…}}.
+    walltime[1].click()
+    assert dialog.template_text().split("\n")[1:3] == [
+        "#SBATCH -t {{walltme}}",
+        "#SBATCH -J {{walltime}}",
+    ]
+    QApplication.processEvents()
+    _button(dialog, "Use {{castep_command}}").click()
+    assert dialog.template_text().split("\n")[4] == "{{castep_command}}"
+    QApplication.processEvents()
+    _button(dialog, "Use {{walltime}}").click()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltime}}"
+    assert [m for m in dialog.messages() if m.startswith("Error")] == [
+        "Error: Line 4: {{nodes}} is not a template variable."
+    ]
+
+    # One undo step a fix.
+    dialog.editor().undo()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltme}}"
+    assert dialog.template_text().split("\n")[4] == "{{castep_command}}"
+
+
+def test_a_typo_fixed_by_hand_leaves_the_other_typos_button_alone(make_dialog) -> None:
+    text = "#!/bin/bash\n#SBATCH -t {{walltme}}\n#SBATCH -t {{walltme}}\n{{castep_command}}\n"
+    dialog = make_dialog(text=text)
+    dialog.show()
+    QApplication.processEvents()
+    first, _second = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    # Fix line 2 by hand; the buttons still show until the refresh.
+    cursor = dialog.editor().textCursor()
+    block = dialog.editor().document().findBlockByNumber(1)
+    cursor.setPosition(block.position() + block.text().index("walltme") + len("wallt"))
+    cursor.insertText("i")
+    assert dialog._refresh_timer.isActive()
+
+    first.click()
+
+    assert dialog.template_text().split("\n")[1:3] == [
+        "#SBATCH -t {{walltime}}",
+        "#SBATCH -t {{walltme}}",
+    ]
+
+
+def test_two_typos_on_one_line_each_fix_their_own(make_dialog) -> None:
+    dialog = make_dialog(
+        text="#!/bin/bash\n#SBATCH -t {{walltme}} {{walltim}}\n{{castep_command}}\n"
+    )
+    dialog.show()
+    QApplication.processEvents()
+
+    buttons = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    assert len(buttons) == 2
+    buttons[1].click()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltme}} {{walltime}}"
+
+
 def test_closing_the_editor_stops_a_pending_refresh(make_dialog) -> None:
     dialog = make_dialog(text=_PLAIN)
     dialog.editor().replace_text(_PLAIN + "echo\n")
@@ -707,3 +794,204 @@ def test_a_queue_previews_with_its_overrides(make_dialog) -> None:
     assert "#SBATCH --mem-per-cpu=7680M" in preview
     assert "srun -n 128 castep.mpi Si_relax" in preview
     assert dialog._reset_button.text() == "Reset to profile template"
+
+
+# ----------------------------------------------------------- detecting variables
+
+_PASTED = (
+    "#!/bin/bash\n"
+    "#SBATCH --job-name=quartz_relax\n"
+    "#SBATCH --ntasks=64 --time=24:00:00\n"
+    "#SBATCH --account=demo\n"
+    "\n"
+    "module load castep\n"
+    "cd /work/demo/quartz_relax\n"
+    "srun -n 64 castep.mpi quartz_relax\n"
+    'echo "quartz_relax done"\n'
+)
+
+
+def _review_with(monkeypatch: pytest.MonkeyPatch, tick=None, accept: bool = True) -> list:  # noqa: ANN001
+    """Answer the review dialog: tick boxes with ``tick(dialog)``, then click Apply or Cancel."""
+
+    shown: list = []
+
+    def exec_(review) -> int:  # noqa: ANN001
+        shown.append(review)
+        review.show()
+        if tick is not None:
+            tick(review)
+        if accept:
+            review.apply_button().click()
+        else:
+            review._button_box.button(QDialogButtonBox.StandardButton.Cancel).click()
+        return review.result()
+
+    monkeypatch.setattr(editor_module.DetectVariablesDialog, "exec", exec_)
+    return shown
+
+
+def test_detect_variables_lists_each_suggestion_with_its_preselection(
+    make_dialog, monkeypatch
+) -> None:  # noqa: ANN001
+    dialog = make_dialog(text=_PASTED)
+    shown = _review_with(monkeypatch, accept=False)
+
+    dialog._detect_button.click()
+
+    (review,) = shown
+    rows = [
+        (s.line, s.original, s.variable, box.isChecked())
+        for s, box in zip(review.suggestions(), review.check_boxes(), strict=True)
+    ]
+    assert rows == [
+        (2, "quartz_relax", "job_name", True),
+        (3, "64", "num_processes", True),
+        (3, "24:00:00", "walltime", True),
+        (7, "/work/demo/quartz_relax", "working_directory", True),
+        (8, "64", "num_processes", True),
+        (8, "castep.mpi", "castep_executable", True),
+        (8, "quartz_relax", "seed_name", True),
+        (9, "quartz_relax", "seed_name", False),
+    ]
+    # Cancel changes nothing.
+    assert dialog.template_text() == _PASTED
+
+
+def test_applying_a_subset_is_one_undo_step(make_dialog, monkeypatch) -> None:  # noqa: ANN001
+    dialog = make_dialog(text=_PASTED)
+
+    def tick(review) -> None:  # noqa: ANN001
+        review._select_none.click()
+        for s, box in zip(review.suggestions(), review.check_boxes(), strict=True):
+            box.setChecked(s.variable in {"walltime", "seed_name"} and s.preselected)
+
+    _review_with(monkeypatch, tick)
+    dialog._detect_button.click()
+
+    assert dialog.template_text() == _PASTED.replace("24:00:00", "{{walltime}}").replace(
+        "castep.mpi quartz_relax", "castep.mpi {{seed_name}}"
+    )
+    assert not any(m.startswith("Error") for m in dialog.messages())
+    dialog.editor().undo()
+    assert dialog.template_text() == _PASTED
+
+
+def test_detect_variables_with_nothing_found_says_so(make_dialog, monkeypatch) -> None:  # noqa: ANN001
+    told: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        editor_module.QMessageBox,
+        "information",
+        lambda _parent, title, text: told.append((title, text)),
+    )
+    shown = _review_with(monkeypatch)
+    dialog = make_dialog(text=_PLAIN)
+
+    dialog._detect_button.click()
+
+    assert told == [("Detect variables", "No values to replace were found.")]
+    assert shown == []
+    assert dialog.template_text() == _PLAIN
+
+
+def test_a_loaded_name_template_offers_detection_and_converts_to_a_valid_template(
+    make_dialog, monkeypatch, tmp_path
+) -> None:  # noqa: ANN001
+    script = tmp_path / "old.sh"
+    script.write_text(
+        "#!/bin/bash\n#SBATCH -J $job_name\n#SBATCH -n $num_processes\n"
+        "#SBATCH -t ${walltime}\n\ncd $working_directory\n$castep_command\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(script), ""))
+    _confirm(monkeypatch, True)
+    dialog = make_dialog(text=_PLAIN)
+    shown = _review_with(monkeypatch)
+
+    dialog._load_button.click()
+
+    # The review list does not open by itself; a note leads to it, first in the list.
+    assert shown == []
+    assert dialog.messages()[0] == "Note: This script has values MuFinder can fill in."
+    assert any(m.startswith("Error") for m in dialog.messages()[1:])
+    (offer,) = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Detect variables…"
+    ]
+    offer.click()
+
+    assert len(shown) == 1
+    assert validate_template_text(dialog.template_text()) == []
+    assert dialog.template_text() == (
+        "#!/bin/bash\n#SBATCH -J {{job_name}}\n#SBATCH -n {{num_processes}}\n"
+        "#SBATCH -t {{walltime}}\n\ncd {{working_directory}}\n{{castep_command}}\n"
+    )
+    assert _ok(dialog).isEnabled()
+    assert not any("can fill in" in m for m in dialog.messages())
+
+
+def test_a_loaded_file_with_nothing_to_detect_gets_no_note(
+    make_dialog, monkeypatch, tmp_path
+) -> None:  # noqa: ANN001
+    script = tmp_path / "done.sh"
+    script.write_text(_PLAIN, encoding="utf-8")
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *_a, **_k: (str(script), ""))
+    _confirm(monkeypatch, True)
+    dialog = make_dialog(text="#!/bin/bash\n{{castep_command}}\n")
+
+    dialog._load_button.click()
+
+    assert dialog.template_text() == _PLAIN
+    assert not any("can fill in" in m for m in dialog.messages())
+
+
+def test_message_texts_start_in_one_column_with_or_without_a_line_button(make_dialog) -> None:
+    # An error with a line, a warning without one, and one with a line and a fix.
+    dialog = make_dialog(text="#!/bin/bash\n#SBATCH -p {{queue}} -t 1:00\necho {{oops}}\n")
+    dialog.resize(1100, 640)
+    dialog.show()
+    QApplication.processEvents()
+
+    labels = [
+        label
+        for label in dialog._messages_widget.findChildren(editor_module.QLabel)
+        if label.isVisibleTo(dialog) and label.wordWrap()
+    ]
+    lines = {
+        b.text()
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text().startswith("Line")
+    }
+    assert len(labels) >= 2 and lines and len(lines) < len(labels)
+    assert len({label.mapTo(dialog, label.rect().topLeft()).x() for label in labels}) == 1
+
+
+@pytest.mark.parametrize("width", [1100, 800])
+def test_a_message_button_follows_its_text(make_dialog, width: int) -> None:
+    # A hard-coded partition (Use {{queue}}) and no memory line (Add memory line).
+    dialog = make_dialog(text="#!/bin/bash\n#SBATCH -p compute\n{{castep_command}}\n")
+    dialog.resize(width, 640)
+    dialog.show()
+    QApplication.processEvents()
+
+    rows = 0
+    for label in ("Use {{queue}}", "Add memory line"):
+        (button,) = [
+            b for b in dialog._messages_widget.findChildren(QPushButton) if b.text() == label
+        ]
+        (text,) = [
+            t
+            for t in dialog._messages_widget.findChildren(editor_module.QLabel)
+            if t.wordWrap()
+            and t.isVisibleTo(dialog)
+            and abs(t.geometry().center().y() - button.geometry().center().y()) < t.height()
+        ]
+        left = button.mapTo(dialog, button.rect().topLeft()).x()
+        right = text.mapTo(dialog, text.rect().topRight()).x()
+        if width == 1100:
+            assert 0 <= left - right <= 3 * theme_module.SPACING.md
+        assert left > right
+        assert button.mapTo(dialog, button.rect().topRight()).x() < dialog.width()
+        rows += 1
+    assert rows == 2

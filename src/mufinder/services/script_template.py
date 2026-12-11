@@ -11,8 +11,9 @@ says where they go with ``{{queue}}`` and ``{{mem_per_cpu}}``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
+from difflib import SequenceMatcher
 from math import ceil, isfinite
 from pathlib import Path
 import posixpath
@@ -166,13 +167,14 @@ TEMPLATE_VARIABLES: tuple[TemplateVariable, ...] = (
 )
 
 _TEMPLATE_VARIABLES_BY_NAME = {variable.name: variable for variable in TEMPLATE_VARIABLES}
+TEMPLATE_VARIABLE_NAMES = tuple(variable.name for variable in TEMPLATE_VARIABLES)
 
 #: ``{{ name }}`` with optional spaces inside the braces. Anything between the
 #: braces is captured, so an unknown or empty name can be reported.
 _TEXT_VARIABLE_RE = re.compile(r"\{\{\s*([^{}\n]*?)\s*\}\}")
 _RUNS_CASTEP_NAMES = frozenset({"castep_command", "seed_name"})
 #: The variables ``$name`` file and built-in templates are filled with.
-_DOLLAR_TEMPLATE_VARIABLES = (
+DOLLAR_TEMPLATE_VARIABLES = (
     "job_name",
     "num_processes",
     "num_nodes",
@@ -210,14 +212,31 @@ class TemplateVariableUse:
 
 
 @dataclass(frozen=True, slots=True)
+class TemplateEdit:
+    """A change to template text: replace columns ``start`` to ``end`` of ``line``.
+
+    ``line`` counts from 1. ``start == end`` inserts ``text``; ``text`` may
+    hold ``\\n`` to add lines.
+    """
+
+    line: int
+    start: int
+    end: int
+    text: str
+
+
+@dataclass(frozen=True, slots=True)
 class TemplateProblem:
     """Something that stops a template text being used.
 
-    ``line`` counts from 1; ``0`` means the template as a whole.
+    ``line`` counts from 1; ``0`` means the template as a whole. ``fix`` is
+    the edit the error's button makes, labelled ``fix_label``.
     """
 
     line: int
     message: str
+    fix_label: str = ""
+    fix: TemplateEdit | None = None
 
     def __str__(self) -> str:
         return f"Line {self.line}: {self.message}" if self.line else self.message
@@ -276,8 +295,35 @@ def _runs_castep(line: str) -> bool:
     )
 
 
+#: How alike a mistyped name and a catalogue name must be (``SequenceMatcher``
+#: ratio) for the name to be offered in its place.
+_CLOSE_NAME_CUTOFF = 0.8
+
+
+def close_template_variable(name: str, names: Iterable[str] | None = None) -> str | None:
+    """Return the one catalogue name close to ``name``, or ``None``.
+
+    ``name`` is compared without regard to case, with ``SequenceMatcher``'s
+    ratio, against ``names`` (the catalogue by default). A name is offered
+    only when it alone reaches ``_CLOSE_NAME_CUTOFF``; two or more close
+    names, or none, offer nothing.
+    """
+
+    typed = name.strip().lower()
+    close = [
+        candidate
+        for candidate in (TEMPLATE_VARIABLE_NAMES if names is None else names)
+        if SequenceMatcher(None, typed, candidate.lower()).ratio() >= _CLOSE_NAME_CUTOFF
+    ]
+    return close[0] if len(close) == 1 else None
+
+
 def _variable_problems(text: str) -> list[TemplateProblem]:
-    """Unknown or empty ``{{…}}`` names and unclosed ``{{``, line by line."""
+    """Unknown or empty ``{{…}}`` names and unclosed ``{{``, line by line.
+
+    An unknown name close to one catalogue name carries the edit that puts
+    that name in its place.
+    """
 
     problems: list[TemplateProblem] = []
     for number, line in enumerate(template_text_lines(text), start=1):
@@ -286,9 +332,20 @@ def _variable_problems(text: str) -> list[TemplateProblem]:
             if not name:
                 problems.append(TemplateProblem(number, "{{}} names no variable."))
             elif name not in _TEMPLATE_VARIABLES_BY_NAME:
-                problems.append(
-                    TemplateProblem(number, f"{{{{{name}}}}} is not a template variable.")
-                )
+                message = f"{{{{{name}}}}} is not a template variable."
+                close = close_template_variable(name)
+                if close is None:
+                    problems.append(TemplateProblem(number, message))
+                else:
+                    written = f"{{{{{close}}}}}"
+                    problems.append(
+                        TemplateProblem(
+                            number,
+                            message,
+                            f"Use {written}",
+                            TemplateEdit(number, match.start(), match.end(), written),
+                        )
+                    )
         if "{{" in _TEXT_VARIABLE_RE.sub("", line):
             problems.append(TemplateProblem(number, "{{ is not closed with }}."))
     return problems
@@ -548,7 +605,8 @@ def template_sets_partition(
     Such a template wins over the queue chosen for a submission, so the dialogs
     use this to say the choice will not reach the script. A template that
     cannot be read sets nothing. Template text sets one when an ``#SBATCH``
-    line names a partition and no partition line uses ``{{queue}}``.
+    line ``sbatch`` reads (before the first command) names a partition and no
+    such partition line uses ``{{queue}}``.
     """
 
     if queue_system.strip().lower() != "slurm":
@@ -556,7 +614,7 @@ def template_sets_partition(
     if template_script_text.strip():
         partition_lines = [
             line
-            for line in template_text_lines(template_script_text)
+            for _number, line in _active_directives(template_script_text)
             if _SBATCH_PARTITION_LINE_RE.match(line)
         ]
         uses_queue = any(
@@ -575,7 +633,7 @@ def template_sets_partition(
     return any(_SBATCH_PARTITION_LINE_RE.match(line) for line in template.template.splitlines())
 
 
-def _header_length(lines: list[str]) -> int:
+def sbatch_header_length(lines: list[str]) -> int:
     """How many leading lines are blank or comments: where ``sbatch`` reads directives."""
 
     for index, line in enumerate(lines):
@@ -590,7 +648,7 @@ def _active_directives(text: str) -> list[tuple[int, str]]:
     lines = template_text_lines(text)
     return [
         (number, line)
-        for number, line in enumerate(lines[: _header_length(lines)], start=1)
+        for number, line in enumerate(lines[: sbatch_header_length(lines)], start=1)
         if _SBATCH_LINE_RE.match(line)
     ]
 
@@ -605,7 +663,7 @@ def _directive_insert_index(lines: list[str], *, header_only: bool = False) -> i
     """
 
     insert_at = 0
-    searched = lines[: _header_length(lines)] if header_only else lines
+    searched = lines[: sbatch_header_length(lines)] if header_only else lines
     for index, line in enumerate(searched):
         if _SBATCH_LINE_RE.match(line):
             insert_at = index + 1
@@ -847,9 +905,7 @@ def render_job_script(
     # ``$name`` templates keep the eight variables they have always had, with
     # the working directory as it is, so a file renders as it did.
     values["working_directory"] = remote_dir
-    script = populate_template(
-        template, {name: values[name] for name in _DOLLAR_TEMPLATE_VARIABLES}
-    )
+    script = populate_template(template, {name: values[name] for name in DOLLAR_TEMPLATE_VARIABLES})
     is_slurm = queue_system.strip().lower() == "slurm"
     if not is_slurm:
         return script
@@ -1036,20 +1092,6 @@ def preview_template_values(config: ClusterConfig, queue_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
-class TemplateEdit:
-    """A change to template text: replace columns ``start`` to ``end`` of ``line``.
-
-    ``line`` counts from 1. ``start == end`` inserts ``text``; ``text`` may
-    hold ``\\n`` to add lines.
-    """
-
-    line: int
-    start: int
-    end: int
-    text: str
-
-
-@dataclass(frozen=True, slots=True)
 class TemplateAdvice:
     """A warning about template text that never stops it being used.
 
@@ -1153,7 +1195,7 @@ def _variable_advice(
     moves to a line of its own, so leaving it out keeps the other options.
     """
 
-    for number, line in enumerate(lines[: _header_length(lines)], start=1):
+    for number, line in enumerate(lines[: sbatch_header_length(lines)], start=1):
         if not _SBATCH_LINE_RE.match(line):
             continue
         match = next(
@@ -1213,25 +1255,50 @@ def template_text_ignores_memory(text: str) -> bool:
     return not _directives_request(text, "mem_per_cpu", _SBATCH_MEMORY_LINE_RE)
 
 
-def submission_template_notes(
-    config: ClusterConfig, *, queue_name: str, memory_requested: bool
-) -> list[str]:
-    """Say what of a submission's choices the queue's template text leaves unused.
+@dataclass(frozen=True, slots=True)
+class SubmissionTemplateNotes:
+    """What the submission dialog warns about a queue's job script template.
 
-    Only template text is read: a file or built-in has the partition and
-    memory lines written in. The queue is unused when the text neither names
-    a partition nor uses ``{{queue}}``; the memory request when one is asked
-    for and the text has no memory line and no ``{{mem_per_cpu}}``.
+    ``queue`` is about the chosen queue, ``memory`` about the memory
+    request; ``""`` means nothing to say.
     """
 
-    if config.queue_system.strip().lower() != "slurm":
-        return []
-    text = config.for_queue(queue_name).template_script_text
-    if not text.strip():
-        return []
-    notes: list[str] = []
-    if queue_name.strip() and template_text_ignores_queue(text):
-        notes.append("The job script template does not use the chosen queue.")
-    if memory_requested and template_text_ignores_memory(text):
-        notes.append("The job script template does not use the memory request.")
-    return notes
+    queue: str = ""
+    memory: str = ""
+
+
+def submission_template_notes(
+    config: ClusterConfig, *, queue_name: str, memory_requested: bool
+) -> SubmissionTemplateNotes:
+    """Say what of a submission's choices the queue's template leaves unused.
+
+    The queue: a template (file, built-in or text) that names a partition of
+    its own wins over the chosen queue; template text that neither names a
+    partition nor uses ``{{queue}}`` drops it. The memory request: template
+    text with no memory line and no ``{{mem_per_cpu}}`` drops it, when one is
+    asked for. A file or built-in has the memory line written in. Only SLURM
+    profiles have a script.
+    """
+
+    if config.queue_system.strip().lower() != "slurm" or not queue_name.strip():
+        queue_note = ""
+    else:
+        queue_config = config.for_queue(queue_name)
+        text = queue_config.template_script_text
+        if template_sets_partition(
+            queue_config.template_script_path,
+            cluster_name=config.name,
+            queue_system=config.queue_system,
+            template_script_text=text,
+        ):
+            queue_note = "The job script template sets its own partition, which takes precedence."
+        elif text.strip() and template_text_ignores_queue(text):
+            queue_note = "The job script template does not use the chosen queue."
+        else:
+            queue_note = ""
+    memory_note = ""
+    if config.queue_system.strip().lower() == "slurm" and memory_requested:
+        text = config.for_queue(queue_name).template_script_text
+        if text.strip() and template_text_ignores_memory(text):
+            memory_note = "The job script template does not use the memory request."
+    return SubmissionTemplateNotes(queue=queue_note, memory=memory_note)

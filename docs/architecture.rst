@@ -1342,10 +1342,35 @@ defined by two of these modules, and a pinned count may only fall.
        ``preview_template_values``, ``omitted_line_reason``), and the
        warnings with the edits their buttons make (``template_text_advice``,
        ``TemplateEdit``, placed by the same rule as a spliced directive).
-       ``submission_template_notes`` gives the submission dialog's notes on
-       a queue and memory request the template text does not use. The
+       ``submission_template_notes`` gives the submission dialog's warnings,
+       one about the queue (a template that sets its own partition, or text
+       that does not use the chosen queue) and one about the memory request
+       (``SubmissionTemplateNotes``). The
        setup dialog, the editor, the submission dialog's hints and keyword
        generation call these rather than reading a template themselves.
+   * - ``mufinder.services.script_template_detect``
+     - Finding the hard-coded values in a pasted or loaded SLURM job script
+       that should become ``{{name}}`` variables
+       (``detect_template_variables``): the values of the ``#SBATCH`` job
+       name, task, node, tasks-per-node, time, partition and
+       ``--mem-per-cpu`` options, the process count, CASTEP binary and seed
+       name of each line that runs CASTEP, ``cd`` to an absolute path, and
+       ``$name`` variables of the older template form. Each
+       ``TemplateSuggestion`` carries its span, the variable, a reason, the
+       line before and after, and whether it starts ticked. A seed name found
+       elsewhere on a command line, a partition or memory value sharing its
+       ``#SBATCH`` line with another option, an ``#SBATCH`` line after the
+       first command (``sbatch_header_length``), run-line values or ``cd``
+       paths that differ between lines, and a ``$name`` in single quotes,
+       after a backslash or in a trailing comment start unticked.
+       Here-document bodies are skipped. Comment lines other than
+       ``#SBATCH``, existing ``{{…}}`` and other shell variables are left
+       alone. Lines are counted as ``template_text_lines`` counts them.
+       ``apply_suggestions`` applies the ticked ones; applying all of them
+       leaves nothing for a second detection to find. The template editor's
+       ``Detect variables…`` shows the suggestions in the review list of
+       ``app/detect_variables_dialog.py`` and applies the ticked ones as
+       ``TemplateEdit`` changes, one undo step.
    * - ``mufinder.services.shell_templates``
      - Shell scripts MuFinder sends to a cluster, kept as templates in
        ``mufinder/assets/shell/`` and rendered by ``render_shell_template``:

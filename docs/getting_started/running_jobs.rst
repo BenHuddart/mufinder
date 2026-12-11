@@ -170,12 +170,16 @@ the cluster's scheduler.
   ``--partition`` (as the built-in SCARF template does), so a hand-written
   partition wins. Template text (see `Job script templates`_) gets neither
   line written in: it places them itself with ``{{queue}}`` and
-  ``{{mem_per_cpu}}``. Under ``Queue`` the dialog says when the queue's
-  template text does not use the chosen queue (no ``#SBATCH`` line names a
-  partition or uses ``{{queue}}``), and, with ``Memory per CPU (GB)`` ticked,
-  when it does not use the memory request (no ``#SBATCH`` line requests memory
-  or uses ``{{mem_per_cpu}}``). Only ``#SBATCH`` lines before the script's
-  first command count, as ``sbatch`` reads no later ones.
+  ``{{mem_per_cpu}}``. A warning, in the warning colour on its own line
+  directly under ``Queue or partition``, says when the queue's template sets
+  its own partition, which takes precedence, or when its template text does
+  not use the chosen queue (no ``#SBATCH`` line names a partition or uses
+  ``{{queue}}``). The queue's walltime limit stays a plain hint under it. A
+  second warning, directly under ``Memory per CPU (GB)`` and only while that
+  box is ticked, says when the template text does not use the memory request
+  (no ``#SBATCH`` line requests memory or uses ``{{mem_per_cpu}}``). Neither
+  shows for an ``addqueue`` cluster. Only ``#SBATCH`` lines before the
+  script's first command count, as ``sbatch`` reads no later ones.
 - The job template's job name is the job's CASTEP seed name, so a SLURM
   queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
@@ -1153,8 +1157,9 @@ queue's own template, file or text, is used instead of the profile's. Click
   built-in template, it gets no ``#SBATCH -p`` or ``#SBATCH --mem-per-cpu``
   line written in, so a template that should follow the chosen queue and
   memory uses ``{{queue}}`` and ``{{mem_per_cpu}}``. A template that names a
-  partition itself and never uses ``{{queue}}`` makes the submission dialog
-  say that the template sets its own partition.
+  partition itself on an ``#SBATCH`` line before the first command, and never
+  uses ``{{queue}}`` there, makes the submission dialog say that the template
+  sets its own partition.
 - Anything else in the script is left as written, including shell variables
   such as ``$SLURM_JOB_ID``.
 - ``{{working_directory}}`` and ``{{castep_executable}}`` are shell-quoted
@@ -1226,7 +1231,11 @@ underneath:
 The messages list, by kind:
 
 - ``Error``: what stops the template being used, as ``OK`` would refuse it
-  (above). ``OK`` is unavailable while there is one.
+  (above). ``OK`` is unavailable while there is one. A ``{{…}}`` that is not
+  a template variable but is close to exactly one (``{{walltme}}``) has a
+  button, ``Use {{walltime}}``, that puts that variable in its place; each
+  such mistake gets its own button. A name close to none (``{{nodes}}``), or
+  to more than one, has no button.
 - ``Warning``: no ``#SBATCH`` line before the first command uses
   ``{{queue}}``, or none uses ``{{mem_per_cpu}}`` (``sbatch`` reads no later
   ``#SBATCH`` line). Each has a button: ``Add queue line`` and ``Add memory
@@ -1258,9 +1267,80 @@ line.
   it would discard other text.
 - ``Load from file…`` replaces the text with a file's, asking first when it
   would discard other text. A ``$name`` template file is loaded as written, so
-  its variables show as errors until they are rewritten as ``{{name}}``.
+  its variables show as errors until they are rewritten as ``{{name}}``. When
+  the loaded file has values MuFinder can fill in, a ``Note`` at the top of the
+  messages says so with a ``Detect variables…`` button (see `Detecting
+  variables`_).
 - ``Cancel``, Escape or closing the window with changes asks first, with
   ``Keep editing`` as the safe choice.
+
+Detecting variables
+"""""""""""""""""""
+
+.. figure:: ../_generated/screenshots/detect_variables_dialog.webp
+   :alt: The Detect variables dialog listing changes line by line, each with
+         a tick box, the line as written above the changed line and the reason,
+         with the seed name in an echo line left unticked.
+
+   ``Detect variables…`` on a pasted job script.
+
+``Detect variables…`` in the editor's toolbar reads the template text for
+values written into it that MuFinder can fill in, and lists each as a change to
+a ``{{name}}`` variable. Nothing changes until ``Apply``. When there is nothing
+to change it says ``No values to replace were found.``
+
+It looks for:
+
+- In ``#SBATCH`` lines, the values of ``-J``/``--job-name`` (``{{job_name}}``),
+  ``-n``/``--ntasks`` (``{{num_processes}}``), ``-N``/``--nodes``
+  (``{{num_nodes}}``), ``--ntasks-per-node`` (``{{cores_per_node}}``),
+  ``-t``/``--time`` (``{{walltime}}``), ``-p``/``--partition``
+  (``{{queue}}``) and ``--mem-per-cpu`` (``{{mem_per_cpu}}``), written with
+  ``=`` or a space, several to a line.
+- Each line that runs CASTEP (a program named ``castep`` or
+  ``castep.<suffix>``, with or without a folder, run directly or through
+  ``srun``, ``mpirun`` or ``mpiexec``): the ``-n``, ``-np`` or ``--ntasks``
+  count, the program (``{{castep_executable}}``) and the seed name after it
+  (``{{seed_name}}``).
+- ``cd`` to an absolute path on a line of its own (``{{working_directory}}``).
+- The seed name of a CASTEP line wherever else it stands as a word on a
+  command line, such as an ``echo`` or a ``cp``.
+- The ``$name`` variables of a template file (``$job_name``,
+  ``${walltime}`` and the others listed above), each as its ``{{name}}``, so
+  a ``$name`` file loaded into the editor converts in one step. A name the
+  script sets itself (``seed_name=…``, ``for seed_name in …``) is its own
+  shell variable and is left alone.
+
+It leaves alone comment lines other than ``#SBATCH``, other ``#SBATCH``
+options (account, QoS, output files, mail, ``--mem``, ``--cpus-per-task``),
+module loads and exports, values already written as ``{{name}}``, counts and
+paths written as shell variables (``$SLURM_NTASKS``, ``cd
+$SLURM_SUBMIT_DIR``), relative paths, and the body of a here-document
+(``cat > file <<EOF`` … ``EOF``), which is text, not commands the job runs.
+
+Each row has a tick box, the line number, the line as written with the line
+after its own change directly beneath it, and why it is suggested. Both lines
+are in a fixed-width font and start in one column, so the replaced value sits
+above its ``{{name}}``; the value and the variable are tinted as in the
+editor. The dialog opens wide enough to show a line of up to 100 characters
+whole, as far as the screen allows; a longer line scrolls sideways. Two changes on one line are two rows. Rows start ticked when the
+change is safe to make as it stands. These start unticked, for you to check:
+
+- the seed name found outside the CASTEP line;
+- a partition or memory value on an ``#SBATCH`` line with other options, since
+  the whole line is left out when no queue or memory is chosen;
+- CASTEP lines that disagree (a serial set-up run before the parallel one,
+  including one already written with variables), and ``cd`` lines to different
+  folders, since each variable has one value per job;
+- an ``#SBATCH`` line after the script's first command, which ``sbatch`` does
+  not read;
+- a ``$name`` inside single quotes, after a backslash or after a ``#`` comment.
+
+``Select all`` and ``Select none`` tick or clear every row. ``Apply N changes``
+(the default button) makes the ticked changes as one step that Undo takes back;
+with no row ticked it is unavailable. The dialog opens with ``Apply`` focused,
+so Enter applies the ticked rows at once. ``Cancel`` or Escape changes nothing. The
+changes are stored only when the editor's ``OK`` is clicked.
 
 Passwords and the system keyring
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

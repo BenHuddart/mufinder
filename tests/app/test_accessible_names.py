@@ -425,6 +425,23 @@ def test_the_cluster_setup_dialog_and_template_editor_name_every_control(qapp, t
         setup.close()
 
 
+def test_the_detect_variables_dialog_names_every_control(qapp) -> None:
+    from mufinder.app.detect_variables_dialog import DetectVariablesDialog
+    from mufinder.services.script_template_detect import detect_template_variables
+
+    dialog = DetectVariablesDialog(
+        detect_template_variables("#!/bin/bash\n#SBATCH -n 8\nsrun -n 8 castep.mpi quartz\n")
+    )
+    dialog.show()
+    qapp.processEvents()
+    try:
+        assert unnamed_controls(dialog, buddy_addresses(dialog)) == []
+        assert dialog._area.accessibleName() == "Suggested changes"
+    finally:
+        dialog.hide()
+        dialog.deleteLater()
+
+
 def test_the_quantum_analysis_dialog_names_every_control(qapp, tmp_path, monkeypatch) -> None:
     from mufinder.app.quantum_analysis_dialog import (
         MuonCouplingPairDialog,

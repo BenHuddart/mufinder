@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 import time
 from typing import TypeVar
 
 from PySide6.QtCore import QEvent, QItemSelectionModel, QPoint, QRect, QRectF, Qt
-from PySide6.QtGui import QContextMenuEvent, QKeyEvent
+from PySide6.QtGui import QAccessible, QContextMenuEvent, QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QAbstractItemView,
     QApplication,
     QDialogButtonBox,
     QLabel,
@@ -391,3 +393,30 @@ def assert_tab_leaves_table(table, *, presses: int = 12) -> list[QWidget]:
     focus = press_key(Qt.Key.Key_Tab, Qt.KeyboardModifier.ShiftModifier)
     assert not _inside(focus), f"Shift+Tab stayed in {table.accessibleName()!r}"
     return stops[:-1]
+
+
+@contextmanager
+def accessibility_active() -> Iterator[None]:
+    """Run with Qt accessibility on, as a desktop with a screen reader bridge has it.
+
+    Accessibility updates make an item view lay out its rows at once, so a
+    view given a current row before it is shown and polished keeps the bare
+    font height between rows. Offscreen runs have it off unless set here.
+    """
+
+    was_active = QAccessible.isActive()
+    QAccessible.setActive(True)
+    try:
+        yield
+    finally:
+        QAccessible.setActive(was_active)
+
+
+def assert_rows_laid_out_at_their_height(view: QAbstractItemView, rows: int) -> None:
+    """Each row starts right after the one above and is as tall as its size hint."""
+
+    rects = [view.visualRect(view.model().index(row, 0)) for row in range(rows)]
+    for row, rect in enumerate(rects):
+        assert rect.height() == view.sizeHintForRow(row), (row, rect, view.sizeHintForRow(row))
+        if row:
+            assert rect.top() == rects[row - 1].bottom() + 1, (row, rects)

@@ -1106,6 +1106,32 @@ def open_template_editor(window: MainWindow) -> None:
     window._open_cluster_setup_dialog()
 
 
+#: A made-up job script pasted into the editor, for the detection review list.
+PASTED_JOB_SCRIPT = """#!/bin/bash
+#SBATCH --job-name=quartz_relax
+#SBATCH --ntasks=64 --time=24:00:00
+#SBATCH --partition=compute
+#SBATCH --account=demo
+
+module load castep
+cd /work/demo/quartz_relax
+srun -n 64 /apps/castep/bin/castep.mpi quartz_relax
+echo "quartz_relax finished"
+"""
+
+
+def open_detect_variables(window: MainWindow) -> None:
+    """Paste a job script into the template editor and click ``Detect variables…``."""
+
+    def detect(editor: QWidget) -> None:
+        editor.editor().replace_text(PASTED_JOB_SCRIPT)
+        editor.refresh()
+        editor._detect_button.click()
+
+    when_modal("TemplateEditorDialog", detect)
+    open_template_editor(window)
+
+
 def select_walltime_variable(dialog: QWidget) -> None:
     """Select ``{{walltime}}`` in the variable list, so its uses are tinted."""
 
@@ -1496,6 +1522,11 @@ SCENES: dict[str, Scene] = {
             size=(1100, 640),
             prepare=select_walltime_variable,
         ),
+    ),
+    "detect_variables_dialog": Scene(
+        fixture_project,
+        None,
+        Dialog(open_detect_variables, kind="DetectVariablesDialog", size=(900, 600)),
     ),
     "local_submission_dialog": Scene(
         fixture_project,
