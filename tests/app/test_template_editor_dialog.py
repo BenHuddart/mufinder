@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QEvent, QSettings, Qt
+from PySide6.QtCore import QDeadlineTimer, QEvent, QSettings, Qt
 from PySide6.QtGui import QColor, QHelpEvent, QTextCharFormat
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QPushButton, QToolTip
@@ -214,6 +214,14 @@ def test_typing_double_braces_offers_completion(make_dialog) -> None:
     QTest.keyClicks(editor, " {{zzz")
     assert not completer.popup().isVisible()
 
+    # Completing inside an existing name replaces the whole name.
+    editor.replace_text("#SBATCH -t {{walltime}}")
+    cursor = editor.textCursor()
+    cursor.setPosition(len("#SBATCH -t {{wall"))
+    editor.setTextCursor(cursor)
+    editor.insert_completion("walltime")
+    assert dialog.template_text() == "#SBATCH -t {{walltime}}"
+
 
 def test_completion_is_dropped_once_the_caret_leaves_the_braces(make_dialog) -> None:
     dialog = make_dialog(text="#!/bin/bash\n")
@@ -347,7 +355,10 @@ def test_preview_follows_typing_after_a_pause_and_marks_unknown_variables(
 
     assert dialog.preview().toPlainText() != dialog.template_text()
     assert dialog._refresh_timer.isActive()
-    QTest.qWait(editor_module._REFRESH_DELAY_MS + 100)
+    deadline = QDeadlineTimer(5000)
+    while dialog._refresh_timer.isActive() and not deadline.hasExpired():
+        QTest.qWait(20)
+    assert not dialog._refresh_timer.isActive()
     assert dialog.preview().toPlainText().split("\n")[4] == "echo {{nope}}"
     ((start, length, fmt),) = _formats(dialog.preview(), 5)
     assert (start, length) == (5, 8)
@@ -364,6 +375,26 @@ def test_template_and_preview_scroll_together(make_dialog) -> None:
     assert dialog.preview().verticalScrollBar().value() == 60
     dialog.preview().verticalScrollBar().setValue(25)
     assert dialog.editor().verticalScrollBar().value() == 25
+
+
+def test_a_wide_line_in_one_pane_gives_both_a_horizontal_bar(make_dialog) -> None:
+    text = "#!/bin/bash\n" + "".join(f"echo {n}\n" for n in range(200))
+    dialog = make_dialog(text=text)
+    dialog.resize(1100, 640)
+    dialog.show()
+    QApplication.processEvents()
+    editor, preview = dialog.editor(), dialog.preview()
+    assert not editor.horizontalScrollBar().isVisible()
+
+    # Only the preview is too wide: the filled-in value is far longer.
+    dialog._values = {**dialog._values, "seed_name": "x" * 400}
+    editor.replace_text(text + "echo {{seed_name}}\n")
+    dialog.refresh()
+    QApplication.processEvents()
+
+    assert editor.horizontalScrollBar().isVisible()
+    assert preview.horizontalScrollBar().isVisible()
+    assert editor.verticalScrollBar().maximum() == preview.verticalScrollBar().maximum()
 
 
 def test_refreshing_the_preview_keeps_the_editor_where_it_is(make_dialog) -> None:

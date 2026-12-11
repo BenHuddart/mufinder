@@ -171,9 +171,11 @@ the cluster's scheduler.
   partition wins. Template text (see `Job script templates`_) gets neither
   line written in: it places them itself with ``{{queue}}`` and
   ``{{mem_per_cpu}}``. Under ``Queue`` the dialog says when the queue's
-  template text does not use the chosen queue (it neither names a partition nor
-  uses ``{{queue}}``), and, with ``Memory per CPU (GB)`` ticked, when it does
-  not use the memory request (no memory line and no ``{{mem_per_cpu}}``).
+  template text does not use the chosen queue (no ``#SBATCH`` line names a
+  partition or uses ``{{queue}}``), and, with ``Memory per CPU (GB)`` ticked,
+  when it does not use the memory request (no ``#SBATCH`` line requests memory
+  or uses ``{{mem_per_cpu}}``). Only ``#SBATCH`` lines before the script's
+  first command count, as ``sbatch`` reads no later ones.
 - The job template's job name is the job's CASTEP seed name, so a SLURM
   queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
@@ -1225,14 +1227,17 @@ The messages list, by kind:
 
 - ``Error``: what stops the template being used, as ``OK`` would refuse it
   (above). ``OK`` is unavailable while there is one.
-- ``Warning``: the template does not use ``{{queue}}``, or does not use
-  ``{{mem_per_cpu}}``. Each has a button: ``Add queue line`` and ``Add memory
+- ``Warning``: no ``#SBATCH`` line before the first command uses
+  ``{{queue}}``, or none uses ``{{mem_per_cpu}}`` (``sbatch`` reads no later
+  ``#SBATCH`` line). Each has a button: ``Add queue line`` and ``Add memory
   line`` insert ``#SBATCH -p {{queue}}`` or ``#SBATCH
-  --mem-per-cpu={{mem_per_cpu}}`` after the last ``#SBATCH`` line (after the
-  ``#!`` line when there is none). Where the template already names a
+  --mem-per-cpu={{mem_per_cpu}}`` after the last of those ``#SBATCH`` lines
+  (after the ``#!`` line when there is none). Where one of them already names a
   partition or a memory request, the button is ``Use {{queue}}`` or ``Use
   {{mem_per_cpu}}`` and puts the variable in its place (a ``--mem`` or
-  ``--mem-per-gpu`` request becomes ``--mem-per-cpu={{mem_per_cpu}}``). A
+  ``--mem-per-gpu`` request becomes ``--mem-per-cpu={{mem_per_cpu}}``); when
+  that option shares its line with others, it moves to a line of its own, so
+  leaving it out keeps the rest. A
   warning also marks an optional variable on a line that is not an ``#SBATCH``
   line, since the whole line goes when it has no value. Warnings never stop
   ``OK``.

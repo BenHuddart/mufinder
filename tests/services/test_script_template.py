@@ -23,6 +23,8 @@ from mufinder.services.script_template import (
     submission_template_notes,
     template_line_spans,
     template_text_advice,
+    template_text_ignores_memory,
+    template_text_ignores_queue,
     TemplateTextError,
     TemplateVariableUse,
     fill_template_text,
@@ -1092,21 +1094,22 @@ def test_template_text_advice_skips_options_inside_quotes() -> None:
 
 def test_template_text_advice_only_reads_directives_before_the_first_command() -> None:
     text = (
-        "#!/bin/bash\n#SBATCH -n 4\nmodule load CASTEP\n#SBATCH -p late\n"
-        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+        "#!/bin/bash\n#SBATCH -n 4\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "module load CASTEP\n#SBATCH -p late\n{{castep_command}}\n"
     )
 
     (advice,) = template_text_advice(text)
 
     assert (advice.line, advice.fix_label) == (0, "Add queue line")
-    assert _apply(text, advice.fix).split("\n")[1:4] == [
+    assert _apply(text, advice.fix).split("\n")[1:5] == [
         "#SBATCH -n 4",
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}",
         "#SBATCH -p {{queue}}",
         "module load CASTEP",
     ]
-    # Rendering a $name template places a spliced line in the header the same way.
+    # Rendering a $name template file still places a spliced line after its last one.
     assert insert_partition_directive("#!/bin/bash\n#SBATCH -n 4\necho\n#SBATCH -J x\n", "q") == (
-        "#!/bin/bash\n#SBATCH -n 4\n#SBATCH -p q\necho\n#SBATCH -J x\n"
+        "#!/bin/bash\n#SBATCH -n 4\necho\n#SBATCH -J x\n#SBATCH -p q\n"
     )
 
 
@@ -1122,3 +1125,31 @@ def test_template_text_advice_counts_lines_as_the_editor_does() -> None:
 def test_format_mem_per_cpu_ignores_values_that_are_not_finite() -> None:
     assert format_mem_per_cpu(float("nan")) == ""
     assert format_mem_per_cpu(float("inf")) == ""
+
+
+def test_template_text_advice_replaces_a_quoted_memory_request() -> None:
+    text = '#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem="4G"\n{{castep_command}}\n'
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.fix_label == "Use {{mem_per_cpu}}"
+    assert _apply(text, advice.fix).split("\n")[2] == "#SBATCH --mem-per-cpu={{mem_per_cpu}}"
+
+
+def test_variables_only_in_ignored_directives_count_as_unused() -> None:
+    text = (
+        "#!/bin/bash\nmodule load CASTEP\n#SBATCH -p {{queue}}\n"
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    )
+
+    assert [advice.fix_label for advice in template_text_advice(text)] == [
+        "Add queue line",
+        "Add memory line",
+    ]
+    assert template_text_ignores_queue(text)
+    assert template_text_ignores_memory(text)
+    assert not template_text_ignores_queue("#!/bin/bash\n#SBATCH -p {{queue}}\necho\n")
+
+
+def test_format_mem_per_cpu_ignores_values_too_large_to_convert() -> None:
+    assert format_mem_per_cpu(1e308) == ""

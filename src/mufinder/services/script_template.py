@@ -484,6 +484,8 @@ def format_mem_per_cpu(mem_per_cpu_gb: float | None) -> str:
         return ""
     if not isfinite(value) or value <= 0:
         return ""
+    if not isfinite(value * 1024):
+        return ""
     megabytes = int(round(value * 1024))
     if megabytes <= 0:
         return ""
@@ -564,15 +566,29 @@ def _header_length(lines: list[str]) -> int:
     return len(lines)
 
 
-def _directive_insert_index(lines: list[str]) -> int:
+def _active_directives(text: str) -> list[tuple[int, str]]:
+    """The ``#SBATCH`` lines ``sbatch`` reads, before the first command, by number."""
+
+    lines = text.split("\n")
+    return [
+        (number, line)
+        for number, line in enumerate(lines[: _header_length(lines)], start=1)
+        if _SBATCH_LINE_RE.match(line)
+    ]
+
+
+def _directive_insert_index(lines: list[str], *, header_only: bool = False) -> int:
     """Where a new ``#SBATCH`` line goes: the index of the line it goes before.
 
-    After the last ``#SBATCH`` line before the first command (``sbatch``
-    ignores any later one), else after a ``#!`` first line, else first.
+    After the last ``#SBATCH`` line, else after a ``#!`` first line, else
+    first. With ``header_only`` (the editor's fixes), only lines before the
+    first command count, since ``sbatch`` ignores any later directive;
+    rendering a template file keeps placing lines after its last one.
     """
 
     insert_at = 0
-    for index, line in enumerate(lines[: _header_length(lines)]):
+    searched = lines[: _header_length(lines)] if header_only else lines
+    for index, line in enumerate(searched):
         if _SBATCH_LINE_RE.match(line):
             insert_at = index + 1
     if insert_at == 0 and lines and lines[0].startswith("#!"):
@@ -834,13 +850,15 @@ PREVIEW_WORKING_DIRECTORY = "/path/to/jobs"
 #: Why a line using an optional variable is left out, by variable.
 _OMITTED_REASONS = {"queue": "no queue chosen", "mem_per_cpu": "no memory request"}
 
+#: An option value: quoted, or unquoted up to the next space, but no variable.
+_OPTION_VALUE = r"""(?P<value>"[^"{}]*"|'[^'{}]*'|[^\s{}'"]\S*)"""
 #: A hard-coded partition option on an ``#SBATCH`` line, from the space before it.
 _PARTITION_OPTION_RE = re.compile(
-    r"\s(?P<option>(?:-p\s*|--partition(?:=|\s+))(?P<value>[^\s{}'\"]\S*))"
+    r"\s(?P<option>(?:-p\s*|--partition(?:=|\s+))" + _OPTION_VALUE + ")"
 )
 #: A hard-coded memory option on an ``#SBATCH`` line, from the space before it.
 _MEMORY_OPTION_RE = re.compile(
-    r"\s(?P<option>--mem(?:-per-cpu|-per-gpu)?(?:=|\s+)(?P<value>[^\s{}'\"]\S*))"
+    r"\s(?P<option>--mem(?:-per-cpu|-per-gpu)?(?:=|\s+)" + _OPTION_VALUE + ")"
 )
 
 
@@ -1048,7 +1066,9 @@ def template_text_advice(text: str) -> list[TemplateAdvice]:
         for number, line in enumerate(lines, start=1)
         for use in find_template_variables(line)
     ]
-    used = {use.name for use in uses}
+    # Only a directive sbatch reads puts the queue or memory into the request.
+    active = {number for number, _line in _active_directives(text)}
+    used = {use.name for use in uses if use.line in active}
     advice: list[TemplateAdvice] = []
     if "queue" not in used:
         advice.append(
@@ -1132,7 +1152,7 @@ def _variable_advice(
         else:
             edit = TemplateEdit(number, match.start(), len(line), f"{after}\n{directive}")
         return TemplateAdvice(number, message, use_label, edit)
-    insert_at = _directive_insert_index(lines)
+    insert_at = _directive_insert_index(lines, header_only=True)
     if insert_at == 0:
         edit = TemplateEdit(1, 0, 0, f"{directive}\n")
     else:
@@ -1154,20 +1174,25 @@ def _outside_quotes(line: str, position: int) -> bool:
     return not quote
 
 
-def template_text_ignores_queue(text: str) -> bool:
-    """Whether template text neither names a partition nor uses ``{{queue}}``."""
+def _directives_request(text: str, name: str, pattern: re.Pattern[str]) -> bool:
+    """Whether a directive ``sbatch`` reads uses ``{{name}}`` or matches ``pattern``."""
 
-    if any(use.name == "queue" for use in find_template_variables(text)):
-        return False
-    return not any(_SBATCH_PARTITION_LINE_RE.match(line) for line in text.splitlines())
+    return any(
+        pattern.match(line) or any(use.name == name for use in find_template_variables(line))
+        for _number, line in _active_directives(text)
+    )
+
+
+def template_text_ignores_queue(text: str) -> bool:
+    """Whether no directive ``sbatch`` reads names a partition or uses ``{{queue}}``."""
+
+    return not _directives_request(text, "queue", _SBATCH_PARTITION_LINE_RE)
 
 
 def template_text_ignores_memory(text: str) -> bool:
-    """Whether template text neither requests memory nor uses ``{{mem_per_cpu}}``."""
+    """Whether no directive ``sbatch`` reads requests memory or uses ``{{mem_per_cpu}}``."""
 
-    if any(use.name == "mem_per_cpu" for use in find_template_variables(text)):
-        return False
-    return not any(_SBATCH_MEMORY_LINE_RE.match(line) for line in text.splitlines())
+    return not _directives_request(text, "mem_per_cpu", _SBATCH_MEMORY_LINE_RE)
 
 
 def submission_template_notes(

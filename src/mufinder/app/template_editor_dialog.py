@@ -93,6 +93,7 @@ _MESSAGE_ROWS = (2, 4)
 #: ``{{`` and the part of a name typed after it, just before the cursor.
 _COMPLETION_PREFIX_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]*)$")
 _CLOSING_BRACES_RE = re.compile(r"^\s*\}\}")
+_NAME_REST_RE = re.compile(r"[A-Za-z0-9_]*")
 
 
 def _qt_index(text: str, index: int) -> int:
@@ -145,6 +146,7 @@ class TemplateTextView(QPlainTextEdit):
         super().__init__(parent)
         self.setFont(QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont))
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setTabChangesFocus(True)
         self._line_numbers = _LineNumbers(self)
         self.blockCountChanged.connect(lambda *_: self._fit_line_numbers())
@@ -393,11 +395,13 @@ class TemplateEditor(TemplateTextView):
         cursor = self.textCursor()
         text = cursor.block().text()
         after = text[_python_index(text, cursor.positionInBlock()) :]
+        # Completing inside a name replaces all of it, not just the part before the caret.
+        rest = _NAME_REST_RE.match(after).group()
+        position = cursor.position()
         cursor.beginEditBlock()
-        cursor.movePosition(
-            QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix)
-        )
-        closed = bool(_CLOSING_BRACES_RE.match(after))
+        cursor.setPosition(position - len(prefix))
+        cursor.setPosition(position + len(rest), QTextCursor.MoveMode.KeepAnchor)
+        closed = bool(_CLOSING_BRACES_RE.match(after[len(rest) :]))
         cursor.insertText(name if closed else f"{name}}}}}")
         cursor.endEditBlock()
         self.setTextCursor(cursor)
@@ -699,6 +703,10 @@ class TemplateEditorDialog(QDialog):
         self._preview.verticalScrollBar().valueChanged.connect(
             lambda value: self._sync_scroll(self._editor, value)
         )
+        for view in (self._editor, self._preview):
+            view.horizontalScrollBar().rangeChanged.connect(
+                lambda *_: self._match_horizontal_bars()
+            )
         self._button_box.accepted.connect(self.accept)
         self._button_box.rejected.connect(self.reject)
 
@@ -981,6 +989,22 @@ class TemplateEditorDialog(QDialog):
             other.verticalScrollBar().setValue(value)
         finally:
             self._syncing_scroll = False
+
+    def _match_horizontal_bars(self) -> None:
+        """Show a horizontal scroll bar on both panes when either is too wide.
+
+        The panes then have viewports of the same height, so their vertical
+        ranges agree and the last lines stay side by side.
+        """
+
+        views = (self._editor, self._preview)
+        wide = any(view.horizontalScrollBar().maximum() > 0 for view in views)
+        policy = (
+            Qt.ScrollBarPolicy.ScrollBarAlwaysOn if wide else Qt.ScrollBarPolicy.ScrollBarAlwaysOff
+        )
+        for view in views:
+            if view.horizontalScrollBarPolicy() != policy:
+                view.setHorizontalScrollBarPolicy(policy)
 
     def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
