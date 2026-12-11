@@ -146,7 +146,7 @@ Compatibility ledger
        (``PolarisationSettings.from_json`` /
        ``from_json_with_warnings``);
        ``mufinder.services.polarisation_simulations``;
-       ``mufinder.services.journal`` (``_polarisation_simulated_entry``);
+       ``mufinder.services.journal.findings`` (``_polarisation_simulated_entry``);
        ``muon_polarisation`` ``Result`` records and ``polarisation_simulated``
        provenance records
      - ``PolarisationSettings`` describes the experiment in the laboratory
@@ -1406,7 +1406,7 @@ Compatibility ledger
      - ``MuonSite.properties`` of sites made from UEP sites;
        ``GenerationRun.parameters["grouping"]``; ``uep_minima_found`` provenance.
        Read by ``mufinder.services.generation_runs``
-       (``_UEP_CLUSTERING_NAMES``) and ``mufinder.services.journal``
+       (``_UEP_CLUSTERING_NAMES``) and ``mufinder.services.journal.findings``
        (``_UEP_GROUPING_TEXT``)
      - Sites generated from an older clustering keep the source job, cluster
        index, member index and clustering settings they recorded, and those are
