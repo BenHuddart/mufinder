@@ -465,3 +465,90 @@ def test_template_sets_partition(tmp_path: Path) -> None:
         template_sets_partition(str(with_partition), cluster_name="x", queue_system="addqueue")
         is False
     )
+
+
+# The exact scripts the built-in templates and a ``$name`` file template render
+# today. Template text stored in a profile must never change these.
+_PINNED_GENERIC_SLURM = """#!/bin/bash
+
+#SBATCH -J job1
+#SBATCH -n 8
+#SBATCH -N 2
+#SBATCH --ntasks-per-node=4
+#SBATCH -t 01:00:00
+#SBATCH -p daily
+#SBATCH --mem-per-cpu=7680M
+
+cd /remote/job1
+
+srun -n 8 castep.mpi job1
+"""
+
+_PINNED_SCARF = """#!/bin/bash
+
+#SBATCH -J job1
+#SBATCH -n 8
+#SBATCH -p scarf
+#SBATCH -t 01:00:00
+#SBATCH --mem-per-cpu=4G
+
+module load CASTEP
+cd /remote/job1
+
+srun -n 8 castep.mpi job1
+"""
+
+_DOLLAR_FILE_TEMPLATE = """#!/bin/bash
+#SBATCH --job-name=${job_name}
+#SBATCH --ntasks=$num_processes
+#SBATCH --nodes=$num_nodes
+#SBATCH --time=$walltime
+module load castep
+cd $working_directory
+echo "$$SLURM_JOB_ID $unknown_name {{seed_name}}"
+$castep_command
+"""
+
+_PINNED_DOLLAR_FILE = """#!/bin/bash
+#SBATCH --job-name=job1
+#SBATCH --ntasks=8
+#SBATCH --nodes=2
+#SBATCH --time=01:00:00
+#SBATCH -p daily
+#SBATCH --mem-per-cpu=4G
+module load castep
+cd /remote/job1
+echo "$SLURM_JOB_ID $unknown_name {{seed_name}}"
+srun -n 8 castep.mpi job1
+"""
+
+
+def test_built_in_and_file_templates_render_byte_for_byte(tmp_path: Path) -> None:
+    file_template = tmp_path / "site.sh"
+    file_template.write_text(_DOLLAR_FILE_TEMPLATE, encoding="utf-8")
+
+    assert (
+        render_job_script(**_render_kwargs(), mem_per_cpu_gb=7.5, queue_name="daily")
+        == _PINNED_GENERIC_SLURM
+    )
+    assert (
+        render_job_script(
+            **_render_kwargs(cluster_name="SCARF"), mem_per_cpu_gb=4.0, queue_name="daily"
+        )
+        == _PINNED_SCARF
+    )
+    assert (
+        render_job_script(
+            **_render_kwargs(template_script_path=str(file_template)),
+            mem_per_cpu_gb=4.0,
+            queue_name="daily",
+        )
+        == _PINNED_DOLLAR_FILE
+    )
+    assert render_job_script(
+        **_render_kwargs(template_script_path=str(file_template), queue_system="pbs"),
+        mem_per_cpu_gb=4.0,
+        queue_name="daily",
+    ) == _PINNED_DOLLAR_FILE.replace("#SBATCH -p daily\n#SBATCH --mem-per-cpu=4G\n", "").replace(
+        "srun -n 8", "mpirun -np 8"
+    )
