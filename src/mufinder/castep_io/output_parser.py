@@ -157,6 +157,7 @@ _FORCE_UNIT_TO_EV_PER_A: dict[str, float] = {
     "ev/bohr": 1.0 / BOHR_RADIUS_ANGSTROM,
     "ev/a0": 1.0 / BOHR_RADIUS_ANGSTROM,
     "mev/bohr": 1.0 / (MEV_PER_EV * BOHR_RADIUS_ANGSTROM),
+    "h/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
     "ha/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
     "hartree/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
     "eh/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
@@ -178,6 +179,20 @@ _FORCE_UNIT_TO_EV_PER_A: dict[str, float] = {
     "n": METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
     "nn": 1e-9 * METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
 }
+
+
+def force_unit_to_ev_per_a(unit: str | None) -> float | None:
+    """Return the multiplicative factor converting ``unit`` to eV/Å, or ``None`` if unknown.
+
+    ``None`` or blank returns ``1.0`` (CASTEP's default force unit, eV/Å).
+    """
+
+    if unit is None or not unit.strip():
+        return 1.0
+    normalized = "".join(unit.strip().lower().split())
+    return _FORCE_UNIT_TO_EV_PER_A.get(normalized)
+
+
 _STRESS_BLOCK_HEADER_RE = re.compile(r"\**.*\bStress\s+Tensor\b\s*\**", re.IGNORECASE)
 
 

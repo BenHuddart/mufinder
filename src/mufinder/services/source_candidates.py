@@ -3900,8 +3900,12 @@ def completed_muon_relaxation_sources(
         fractional = None
         if isinstance(result.data, dict):
             fractional = coerce_fractional_triplet(
-                result.data.get("muon_final_fractional_position_host")
+                result.data.get("muon_final_fractional_position_host_frame")
             )
+            if fractional is None:
+                fractional = coerce_fractional_triplet(
+                    result.data.get("muon_final_fractional_position_host")
+                )
         if fractional is None:
             fractional = host_muon_position_from_relaxed_structure(structure, entry)
         if fractional is None:

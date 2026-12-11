@@ -126,6 +126,7 @@ def _parse_cell_input_file(
     cell_path: Path,
     *,
     drop_cell_blocks: Collection[str] = (),
+    drop_cell_scalars: Collection[str] = (),
 ) -> dict[str, object] | None:
     """Parse ``cell_path`` into canonical cell parameter values, or ``None`` on error."""
 
@@ -141,7 +142,9 @@ def _parse_cell_input_file(
         values["kpoint_mp_spacing"] = cell.kpoint_mp_spacing
     values["symmetry_generate"] = bool(cell.symmetry_generate)
     for scalar in cell.scalars:
-        values[canonical_keyword_name("cell", scalar.name)] = scalar.value
+        canonical = canonical_keyword_name("cell", scalar.name)
+        if canonical not in drop_cell_scalars:
+            values[canonical] = scalar.value
     for block in cell.blocks:
         canonical = canonical_keyword_name("cell", block.name)
         if canonical not in drop_cell_blocks:
@@ -235,6 +238,7 @@ class RelaxationController(LabelledRowController):
         self._deps = deps
         self._view = view
         self._handling_form_state = False
+        self._last_configure_ok = True
         # Stat- and catalog-keyed caches for rendered .param/.cell inputs so
         # repeated build_states() calls during dashboard syncs avoid re-parsing
         # disk files while invalidating immediately on rewrite or catalog reload.
@@ -243,7 +247,7 @@ class RelaxationController(LabelledRowController):
             tuple[dict[str, object], frozenset[str]] | None,
         ] = {}
         self._cell_input_cache: dict[
-            tuple[Path, int, int, int, int, tuple[str, ...], tuple[int, int]],
+            tuple[Path, int, int, int, int, tuple[str, ...], tuple[str, ...], tuple[int, int]],
             dict[str, object] | None,
         ] = {}
 
@@ -323,6 +327,24 @@ class RelaxationController(LabelledRowController):
         del row
         return ()
 
+    def _drop_recorded_cell_scalars(self, row: Any) -> tuple[str, ...]:
+        """Return workflow-injected ``.cell`` scalars to omit from recorded parameters."""
+
+        del row
+        return ()
+
+    def _finalize_configured_config(
+        self,
+        document: ProjectDocument,
+        host: Structure,
+        config: Any,
+        expansion: AdapterExpansion,
+    ) -> Any:
+        """Hook allowing subclasses to attach resolved expansion metadata onto ``config``."""
+
+        del document, host, expansion
+        return config
+
     def _fallback_recorded_row_parameters(self, row: Any) -> dict[str, object]:
         """Return only the parameters explicitly stored on ``row`` when disk inputs are absent.
 
@@ -389,6 +411,7 @@ class RelaxationController(LabelledRowController):
         cell_path: Path,
         *,
         drop_cell_blocks: tuple[str, ...] = (),
+        drop_cell_scalars: tuple[str, ...] = (),
     ) -> dict[str, object] | None:
         st = _stat_regular_file(cell_path)
         if st is None:
@@ -400,11 +423,14 @@ class RelaxationController(LabelledRowController):
             st.st_size,
             st.st_ino,
             drop_cell_blocks,
+            drop_cell_scalars,
             _catalog_fingerprint("cell"),
         )
         if cache_key not in self._cell_input_cache:
             self._cell_input_cache[cache_key] = _parse_cell_input_file(
-                cell_path, drop_cell_blocks=drop_cell_blocks
+                cell_path,
+                drop_cell_blocks=drop_cell_blocks,
+                drop_cell_scalars=drop_cell_scalars,
             )
         cached = self._cell_input_cache[cache_key]
         return dict(cached) if cached is not None else None
@@ -444,6 +470,7 @@ class RelaxationController(LabelledRowController):
                 cell_values = self._read_cached_cell_inputs(
                     output_dir / f"{seed}.cell",
                     drop_cell_blocks=self._drop_recorded_cell_blocks(row),
+                    drop_cell_scalars=self._drop_recorded_cell_scalars(row),
                 )
 
         if param_values is not None and cell_values is not None and not param_errors:
@@ -514,29 +541,49 @@ class RelaxationController(LabelledRowController):
             return None
         return self._expand_for_host(document, host, config)
 
-    def configure(self, config: Any) -> None:
+    def _mark_configure_failed(self) -> bool:
+        self._last_configure_ok = False
+        note_failed = getattr(self._view, "note_configure_failed", None)
+        if callable(note_failed):
+            note_failed()
+        return False
+
+    def pre_submit_check(self, keys: list[object]) -> bool:
+        """Refuse submission immediately after a failed :meth:`configure` call."""
+
+        del keys
+        if not self._last_configure_ok:
+            self._last_configure_ok = True
+            return False
+        return True
+
+    def configure(self, config: Any) -> bool:
         """Validate ``config`` against the workflow's source structure and store it as active.
 
         A ``config`` the active definition already stores for the same host
         registers nothing (:meth:`store_configuration`). Any row whose stored
         job on ``host`` is ``ACTIVE`` keeps its stored definition row so
-        diverged draft edits never drop its binding across a rebuild.
+        diverged draft edits never drop its binding across a rebuild. Returns
+        ``True`` when configuration succeeded and ``False`` if validation or
+        prerequisites failed.
         """
 
+        self._last_configure_ok = False
         document = self._context.document()
         if document is None:
             self._context.show_info("No project", "Create or open a project first.")
-            return
+            return self._mark_configure_failed()
         host = self.source_structure()
         if host is None:
             self._context.show_warning("No host structure", self.no_host_message)
-            return
+            return self._mark_configure_failed()
         config = self._preserve_active_rows_for_configure(host, config)
         try:
             expansion = self._expand_for_host(document, host, config)
         except (ValueError, StructureBridgeError) as exc:
             self._context.show_warning(self.setup_invalid_title, str(exc))
-            return
+            return self._mark_configure_failed()
+        config = self._finalize_configured_config(document, host, config, expansion)
         self._deps.note_kpoint_adjustments(expansion)
 
         output_root = document.project_root / "files" / self.output_folder
@@ -546,6 +593,7 @@ class RelaxationController(LabelledRowController):
             output_directory=output_root,
             register=self._register_definition_callable(),
         )
+        self._last_configure_ok = True
         self.refresh_view()
         self._after_rows_changed()
         self._deps.refresh_journal_view()
@@ -553,6 +601,7 @@ class RelaxationController(LabelledRowController):
             f"Configured {plural(len(config.rows), self.configured_job_noun)}; "
             "input files will be generated on submission"
         )
+        return True
 
     def store_form_state(self, state: dict) -> None:
         """Persist ``state`` in ``document.ui_state`` and refresh the page's row states."""

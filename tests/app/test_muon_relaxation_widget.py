@@ -2707,3 +2707,881 @@ def test_the_confirmation_names_no_grouping_for_an_imported_row_the_removal_leav
     assert [prompt["detail"] for prompt in confirmed_destructive_actions] == [""]
     assert removed == [["positivemuon:Staged Site"]]
     widget.close()
+
+
+def _cubic_si_host():
+    from mufinder.domain.models import Structure
+
+    return Structure(
+        label="sc_si",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+
+
+def test_muon_constraint_dialog_single_row_updates_live_summary_and_persists(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox, QLabel
+
+    from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "Mirror Site", "fractional_position": [0.5, 0.23, 0.17]},
+            {
+                "id": str(uuid4()),
+                "label": "General Site",
+                "fractional_position": [0.13, 0.29, 0.41],
+            },
+        ]
+    )
+
+    try:
+        # 1. Configure 2D mirror-plane site as "Constrain to symmetry element".
+        seen_single: dict[str, object] = {}
+
+        def _configure_mirror(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            assert combo is not None and isinstance(summary, QLabel)
+            assert combo.accessibleName() == "Muon constraint"
+            assert [combo.itemText(i) for i in range(combo.count())] == [
+                "Free",
+                "Constrain to symmetry element",
+                "Fix muon position",
+            ]
+            # Shared CASTEP parameter order stays intact.
+            assert list(dialog._displayed_names())[:4] == [
+                "basis_precision",
+                "cut_off_energy",
+                "elec_energy_tol",
+                "kpoint_mp_grid",
+            ]
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            seen_single["summary"] = summary.text()
+            seen_single["object_name"] = summary.objectName()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_configure_mirror, accept=True)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+        assert "2D plane" in str(seen_single["summary"])
+        assert "1 constraint" in str(seen_single["summary"])
+        assert seen_single["object_name"] == "hintText"
+
+        # Table displays compact badge & tooltip without altering row label text.
+        label_item = widget._table.item(0, widget._LABEL_COLUMN)
+        assert label_item is not None
+        assert label_item.text() == "Mirror Site"
+        assert label_item.data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        assert label_item.icon().isNull()
+        assert "Constrain to symmetry element" in label_item.toolTip()
+        assert widget._table.cellWidget(0, widget._CONFIGURE_COLUMN).text() == "Configured…"
+
+        # 2. Configure general 3D site: symmetry shows warning, then select fixed.
+        seen_3d: dict[str, object] = {}
+
+        def _configure_general(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            assert combo is not None and isinstance(summary, QLabel)
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            seen_3d["sym_summary"] = summary.text()
+            seen_3d["sym_style"] = summary.objectName()
+            combo.setCurrentIndex(combo.findData("fixed"))
+            seen_3d["fix_summary"] = summary.text()
+            seen_3d["fix_style"] = summary.objectName()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_configure_general, accept=True)
+        click_button(widget._table.cellWidget(1, widget._CONFIGURE_COLUMN))
+
+        assert "General 3D position" in str(seen_3d["sym_summary"])
+        assert seen_3d["sym_style"] == "warningText"
+        assert "Fixed muon position" in str(seen_3d["fix_summary"])
+        assert seen_3d["fix_style"] == "hintText"
+        assert widget._table.item(1, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Fix"
+
+        # Round-trip through collect_state -> set_form_state preserves constraints.
+        state = widget.collect_state()
+        assert state["rows"][0]["muon_constraint"] == "symmetry"
+        assert state["rows"][0]["workflow_owns_ionic_constraints"] is True
+        assert state["rows"][1]["muon_constraint"] == "fixed"
+
+        restored = MuonRelaxationWidget()
+        try:
+            restored.set_host_structure(_cubic_si_host())
+            restored.set_form_state(state)
+            config = restored.build_config_for_rows(
+                list(restored._row_entries()), use_recorded=False
+            )
+            assert config.rows[0].muon_constraint == "symmetry"
+            assert config.rows[0].workflow_owns_ionic_constraints is True
+            assert len(config.rows[0].constraint_normals_cartesian) == 1
+            assert config.rows[1].muon_constraint == "fixed"
+            assert (
+                restored._table.item(0, restored._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE)
+                == "Sym 2D"
+            )
+            assert (
+                restored._table.item(1, restored._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE)
+                == "Fix"
+            )
+        finally:
+            restored.close()
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_batch_mixed_and_read_only_inspect(qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "Site Free", "fractional_position": [0.13, 0.29, 0.41]},
+            {
+                "id": str(uuid4()),
+                "label": "Site Fixed",
+                "fractional_position": [0.23, 0.39, 0.41],
+                "muon_constraint": "fixed",
+                "workflow_owns_ionic_constraints": True,
+            },
+        ]
+    )
+    try:
+        # Batch edit with mixed modes leaves each row intact when untouched.
+        select_table_rows(widget._table, (0, 1))
+        mixed_seen: list[object] = []
+
+        def _leave_mixed(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            assert combo is not None
+            mixed_seen.append((combo.currentText(), combo.currentData()))
+
+        answer_parameter_dialogs(monkeypatch, on_open=_leave_mixed, accept=True)
+        widget._batch_configure_button.click()
+
+        assert mixed_seen == [("Mixed (keep each row)", None)]
+        rows = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False).rows
+        assert [row.muon_constraint for row in rows] == ["free", "fixed"]
+
+        # Read-only Inspect on a completed constrained row disables the combo and locks keywords.
+        widget.set_runtime_states(
+            {
+                "positivemuon:Site Fixed": RelaxationRunState(
+                    status="completed",
+                    ran_muon_constraint="fixed",
+                    ran_constraint_locus_summary="Fixed muon position (3 constraints; host centroid anchored)",
+                )
+            }
+        )
+        inspect_state: dict[str, object] = {}
+
+        def _check_inspect(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            assert combo is not None
+            inspect_state["enabled"] = combo.isEnabled()
+            inspect_state["mode"] = combo.currentData()
+            inspect_state["locked_keys"] = set(dialog._locked_values.keys())
+
+        answer_parameter_dialogs(monkeypatch, on_open=_check_inspect, accept=True)
+        click_button(widget._table.cellWidget(1, widget._CONFIGURE_COLUMN))
+
+        assert inspect_state["enabled"] is False
+        assert inspect_state["mode"] == "fixed"
+        assert {"fix_com", "ionic_constraints"} <= inspect_state["locked_keys"]
+        assert widget._table.item(1, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Fix"
+    finally:
+        widget.close()
+
+
+def test_muon_relaxation_tooltips_show_pre_constraint_force_na_and_excursion(qapp) -> None:
+    widget = MuonRelaxationWidget()
+    widget.add_staged_sites(
+        [
+            {
+                "id": str(uuid4()),
+                "label": "Force Site",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "constraint_locus_summary": "2D plane (6f · m, 1 constraint)",
+                "workflow_owns_ionic_constraints": True,
+            },
+            {
+                "id": str(uuid4()),
+                "label": "Consd Only",
+                "fractional_position": [0.13, 0.29, 0.41],
+                "muon_constraint": "fixed",
+                "constraint_locus_summary": "Fixed muon position (3 constraints; host centroid anchored)",
+                "workflow_owns_ionic_constraints": True,
+            },
+        ]
+    )
+    try:
+        widget.set_runtime_states(
+            {
+                "positivemuon:Force Site": RelaxationRunState(
+                    status="completed",
+                    final_fractional_position=(0.5, 0.25, 0.17),
+                    unconstrained_muon_force_eV_per_A=0.085,
+                    geom_force_tol_eV_per_A=0.05,
+                    muon_excursion_ang=0.142,
+                    host_centroid_shift_ang=0.310,
+                    max_host_displacement_ang=0.075,
+                    ran_muon_constraint="symmetry",
+                    ran_constraint_locus_summary="2D plane (6f · m, 1 constraint)",
+                ),
+                "positivemuon:Consd Only": RelaxationRunState(
+                    status="completed",
+                    final_fractional_position=(0.13, 0.29, 0.41),
+                    unconstrained_muon_force_eV_per_A=None,
+                    geom_force_tol_eV_per_A=0.05,
+                    ran_muon_constraint="fixed",
+                    ran_constraint_locus_summary="Fixed muon position (3 constraints; host centroid anchored)",
+                ),
+            }
+        )
+
+        tip0 = widget._table.item(0, widget._STATUS_COLUMN).toolTip()
+        assert "Pre-constraint |F_μ|: 0.0850 eV/Å (exceeds tolerance 0.05 eV/Å)" in tip0
+        assert "Host-frame muon excursion: 0.142 Å" in tip0
+        assert "Host centroid shift: 0.310 Å" in tip0
+        assert "Max host displacement: 0.075 Å" in tip0
+        assert "2D plane (6f · m, 1 constraint)" in tip0
+
+        tip1 = widget._table.item(1, widget._STATUS_COLUMN).toolTip()
+        assert "Pre-constraint |F_μ|: n/a" in tip1
+
+        # Supercell change invalidates stale anchor fingerprint on a draft row.
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Draft Sym",
+                    "fractional_position": [0.5, 0.23, 0.17],
+                    "muon_constraint": "symmetry",
+                    "constraint_anchor_fingerprint": "0123456789abcdef",
+                    "workflow_owns_ionic_constraints": True,
+                }
+            ]
+        )
+        draft_row_id = widget._row_id_at(2)
+        assert widget._row_constraint_fingerprints[draft_row_id] == "0123456789abcdef"
+        widget.set_row_supercell(draft_row_id, ((2, 0, 0), (0, 2, 0), (0, 0, 2)))
+        assert draft_row_id not in widget._row_constraint_fingerprints
+    finally:
+        widget.close()
+
+
+def test_set_row_supercell_refreshes_symmetry_locus_from_new_matrix(qapp) -> None:
+    from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {
+                "id": str(uuid4()),
+                "label": "Mirror",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "constraint_normals_cartesian": [[1.0, 0.0, 0.0]],
+                "constraint_locus_summary": "2D plane (6f · m, 1 constraint)",
+                "constraint_anchor_fingerprint": "deadbeef01234567",
+                "workflow_owns_ionic_constraints": True,
+            }
+        ]
+    )
+    try:
+        row_id = widget._row_id_at(0)
+        assert row_id is not None
+        assert (
+            widget._table.item(0, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        )
+
+        # Sheared supercell ((2,1,0),(1,2,0),(0,0,1)) breaks the x=0.5 mirror plane.
+        sheared = ((2, 1, 0), (1, 2, 0), (0, 0, 1))
+        widget.set_row_supercell(row_id, sheared)
+        assert row_id not in widget._row_constraint_fingerprints
+        assert "General 3D position" in widget._row_constraint_summaries[row_id]
+        assert widget._row_constraint_normals.get(row_id, ()) == ()
+        assert widget._row_owns_ionic_constraints.get(row_id, False) is False
+
+        # Switching back to unit cell immediately recomputes the 2D mirror plane from None.
+        widget.set_row_supercell(row_id, None)
+        assert "2D plane" in widget._row_constraint_summaries[row_id]
+        assert len(widget._row_constraint_normals[row_id]) == 1
+        assert widget._row_owns_ionic_constraints[row_id] is True
+        assert (
+            widget._table.item(0, widget._LABEL_COLUMN).data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        )
+    finally:
+        widget.close()
+
+
+def test_add_staged_sites_respects_explicit_unit_cell_over_last_supercell(qapp) -> None:
+    from mufinder.app.adapter_common import IDENTITY_SUPERCELL
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    two_by_two = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    try:
+        # First row sets last_supercell_matrix to 2x2x2.
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Super Site",
+                    "fractional_position": [0.5, 0.5, 0.5],
+                    "supercell_matrix": [list(row) for row in two_by_two],
+                }
+            ]
+        )
+        assert widget.default_supercell_matrix() == two_by_two
+
+        # Omitting "supercell_matrix" inherits 2x2x2.
+        widget.add_staged_sites(
+            [{"id": str(uuid4()), "label": "Inherited", "fractional_position": [0.25, 0.25, 0.25]}]
+        )
+        # Explicit None or identity matrix keeps unit cell (None) instead of inheriting 2x2x2.
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(uuid4()),
+                    "label": "Explicit None",
+                    "fractional_position": [0.1, 0.2, 0.3],
+                    "supercell_matrix": None,
+                },
+                {
+                    "id": str(uuid4()),
+                    "label": "Explicit Identity",
+                    "fractional_position": [0.2, 0.3, 0.4],
+                    "supercell_matrix": [list(row) for row in IDENTITY_SUPERCELL],
+                },
+            ]
+        )
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        matrices = {row.label: row.supercell_matrix for row in config.rows}
+        assert matrices["Super Site"] == two_by_two
+        assert matrices["Inherited"] == two_by_two
+        assert matrices["Explicit None"] is None
+        assert matrices["Explicit Identity"] is None
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_uses_shared_runner_and_fast_preview_on_batch_accept(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox
+
+    import mufinder.app.relaxation_adapter as adapter_mod
+    import mufinder.app.workflow_row_widget as row_widget_mod
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    monkeypatch.setattr(
+        adapter_mod,
+        "symmetrize_structure_to_operations",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            AssertionError("UI Configure accept must not run full-structure orbit averaging")
+        ),
+    )
+
+    seen_requests: list[object] = []
+    real_runner = row_widget_mod.run_row_parameter_dialog
+
+    def _spy_runner(request, **kwargs):
+        seen_requests.append(request)
+        return real_runner(request, **kwargs)
+
+    monkeypatch.setattr(row_widget_mod, "run_row_parameter_dialog", _spy_runner)
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": f"Octa {i}", "fractional_position": [0.5, 0.5, 0.5]}
+            for i in range(4)
+        ]
+    )
+    try:
+        select_table_rows(widget._table, (0, 1, 2, 3))
+
+        def _pick_symmetry(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            assert combo is not None
+            combo.setCurrentIndex(combo.findData("symmetry"))
+
+        answer_parameter_dialogs(monkeypatch, on_open=_pick_symmetry, accept=True)
+        widget._batch_configure_button.click()
+
+        assert len(seen_requests) == 1
+        assert getattr(seen_requests[0], "attach_extras", None) is not None
+        assert getattr(seen_requests[0], "snapshot_extras", None) is not None
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        assert all(row.muon_constraint == "symmetry" for row in config.rows)
+        assert all(len(row.constraint_normals_cartesian) == 3 for row in config.rows)
+        assert all(row.workflow_owns_ionic_constraints is True for row in config.rows)
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_disables_ok_on_invalid_symmetry_and_blocks_run(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox, QDialogButtonBox
+
+    import mufinder.app.muon_relaxation_widget as widget_mod
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    warnings: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        widget_mod.QMessageBox,
+        "warning",
+        lambda _parent, title, text, *_args: warnings.append((str(title), str(text))),
+    )
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "General", "fractional_position": [0.13, 0.29, 0.41]},
+            {
+                "id": str(uuid4()),
+                "label": "Mirror",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "workflow_owns_ionic_constraints": True,
+            },
+        ]
+    )
+    try:
+        # 1. Selecting "Constrain to symmetry element" on a 3D site disables OK until fixed.
+        ok_states: list[bool] = []
+
+        def _check_ok_toggle(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            ok_states.append(ok_btn.isEnabled())
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            ok_states.append(ok_btn.isEnabled())
+            combo.setCurrentIndex(combo.findData("fixed"))
+            ok_states.append(ok_btn.isEnabled())
+
+        answer_parameter_dialogs(monkeypatch, on_open=_check_ok_toggle, accept=False)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+        assert ok_states == [True, False, True]
+
+        # 2. If a previously valid symmetry row becomes 3D via a sheared supercell, Run warns
+        # and emits neither configure_requested nor submit_local_requested.
+        row_id = widget._row_id_at(1)
+        assert row_id is not None
+        widget.set_row_supercell(row_id, ((2, 1, 0), (1, 2, 0), (0, 0, 1)))
+
+        configured: list[object] = []
+        submitted: list[object] = []
+        widget.configure_requested.connect(configured.append)
+        widget.submit_local_requested.connect(submitted.append)
+
+        widget._table.selectRow(1)
+        widget._run_local_button.click()
+
+        assert len(warnings) == 1
+        assert warnings[0][0] == "Muon relaxation setup invalid"
+        assert "general 3D position" in warnings[0][1]
+        assert configured == []
+        assert submitted == []
+
+        # 3. Even when configure_requested IS emitted and fails synchronously via
+        # note_configure_failed(), submit_local_requested is NOT emitted.
+        widget.set_row_supercell(row_id, None)
+        warnings.clear()
+        widget.configure_requested.disconnect(configured.append)
+        widget.configure_requested.connect(
+            lambda cfg: (configured.append(cfg), widget.note_configure_failed())
+        )
+        widget._run_local_button.click()
+        assert len(configured) == 1
+        assert submitted == []
+    finally:
+        widget.close()
+
+
+def test_muon_constraint_dialog_refreshes_locus_preview_when_spin_polarized_changes(
+    qapp, monkeypatch
+) -> None:
+    from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLabel
+
+    from mufinder.domain.models import Structure
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    afm_host = Structure(
+        label="afm_fe",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 8.0]],
+        species=["Fe", "Fe"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.0, 0.0, 0.5]],
+        properties={"atomic_spins": [2.0, -2.0]},
+    )
+
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(afm_host)
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "AFM A", "fractional_position": [0.13, 0.29, 0.25]},
+            {
+                "id": str(uuid4()),
+                "label": "AFM B",
+                "fractional_position": [0.13, 0.29, 0.25],
+                "parameter_values": {"spin_polarized": False},
+            },
+        ],
+        charge_states=(MUONIUM_CHARGE_STATE,),
+    )
+    mu_table = widget._tables_by_charge_state[MUONIUM_CHARGE_STATE]
+    widget._charge_tabs.setCurrentWidget(mu_table)
+    try:
+        # 1. Single row: muonium defaults spin_polarized=True -> spin-flipping mirror rejected,
+        # then toggling spin_polarized=False live updates summary and re-enables OK!
+        single_seen: dict[str, object] = {}
+
+        def _toggle_single_spin(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and isinstance(summary, QLabel) and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            spin_editor = dialog._rows["spin_polarized"].editor
+            assert spin_editor is not None
+
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            single_seen["before_text"] = summary.text()
+            single_seen["before_style"] = summary.objectName()
+            single_seen["before_ok"] = ok_btn.isEnabled()
+
+            spin_editor.set_value(False)
+            single_seen["after_text"] = summary.text()
+            single_seen["after_style"] = summary.objectName()
+            single_seen["after_ok"] = ok_btn.isEnabled()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_toggle_single_spin, accept=True)
+        click_button(mu_table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+        assert "spin-flipping" in str(single_seen["before_text"])
+        assert single_seen["before_style"] == "warningText"
+        assert single_seen["before_ok"] is False
+        assert "2D plane" in str(single_seen["after_text"])
+        assert single_seen["after_style"] == "hintText"
+        assert single_seen["after_ok"] is True
+
+        # 2. Mixed selection: row 0 (now spin_polarized=False) + row 1 -> set row 0 back to True
+        # so selection is mixed on spin_polarized, verify batch summary updates live!
+        row0_id = widget._row_id_at(0, table=mu_table)
+        assert row0_id is not None
+        widget._row_parameter_values[row0_id] = {"spin_polarized": True}
+        select_table_rows(mu_table, (0, 1))
+        batch_seen: dict[str, object] = {}
+
+        def _toggle_mixed_spin(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and isinstance(summary, QLabel) and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            spin_editor = dialog._rows["spin_polarized"].editor
+            assert spin_editor is not None
+
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            batch_seen["mixed_text"] = summary.text()
+            batch_seen["mixed_style"] = summary.objectName()
+            batch_seen["mixed_ok"] = ok_btn.isEnabled()
+
+            spin_editor.set_value(False)
+            batch_seen["resolved_text"] = summary.text()
+            batch_seen["resolved_style"] = summary.objectName()
+            batch_seen["resolved_ok"] = ok_btn.isEnabled()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_toggle_mixed_spin, accept=False)
+        widget._batch_configure_button.click()
+
+        assert "1 selected row lies" in str(batch_seen["mixed_text"])
+        assert batch_seen["mixed_style"] == "warningText"
+        assert batch_seen["mixed_ok"] is False
+        assert "All 2 selected rows" in str(batch_seen["resolved_text"])
+        assert batch_seen["resolved_style"] == "hintText"
+        assert batch_seen["resolved_ok"] is True
+    finally:
+        widget.close()
+
+
+def test_constraint_label_delegate_renders_native_width_pills_without_widening_free_rows(
+    qapp,
+) -> None:
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QColor, QPainter, QPixmap
+    from PySide6.QtWidgets import QStyleOptionViewItem
+
+    from mufinder.app.muon_relaxation_widget import (
+        CONSTRAINT_INDICATOR_ROLE,
+        _ConstraintLabelDelegate,
+        _constraint_badge_size,
+    )
+    from mufinder.app.theme import apply_theme, current_palette
+    from mufinder.app.workflow_table_utils import PaddedCellDelegate
+
+    previous_mode = current_palette().mode
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {"id": str(uuid4()), "label": "Site A", "fractional_position": [0.13, 0.29, 0.41]},
+            {
+                "id": str(uuid4()),
+                "label": "Site A",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "constraint_normals_cartesian": [[1.0, 0.0, 0.0]],
+                "constraint_locus_summary": "2D plane (6f · m, 1 constraint)",
+                "workflow_owns_ionic_constraints": True,
+            },
+            {
+                "id": str(uuid4()),
+                "label": "Site A",
+                "fractional_position": [0.25, 0.25, 0.25],
+                "muon_constraint": "fixed",
+                "constraint_normals_cartesian": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                "constraint_locus_summary": "Fixed muon position (3 constraints; host centroid anchored)",
+                "workflow_owns_ionic_constraints": True,
+            },
+        ]
+    )
+    try:
+        for table in widget._all_tables():
+            assert isinstance(
+                table.itemDelegateForColumn(widget._LABEL_COLUMN), _ConstraintLabelDelegate
+            )
+
+        table = widget._table
+        delegate = table.itemDelegateForColumn(widget._LABEL_COLUMN)
+        assert isinstance(delegate, _ConstraintLabelDelegate)
+        baseline_delegate = PaddedCellDelegate(table)
+
+        opt = QStyleOptionViewItem()
+        opt.font = table.font()
+        opt.widget = table
+
+        idx_free = table.model().index(0, widget._LABEL_COLUMN)
+        idx_sym = table.model().index(1, widget._LABEL_COLUMN)
+        idx_fix = table.model().index(2, widget._LABEL_COLUMN)
+        assert idx_free.data(CONSTRAINT_INDICATOR_ROLE) == ""
+        assert idx_sym.data(CONSTRAINT_INDICATOR_ROLE) == "Sym 2D"
+        assert idx_fix.data(CONSTRAINT_INDICATOR_ROLE) == "Fix"
+
+        # Free rows add zero width over PaddedCellDelegate so baseline table width is unchanged.
+        assert delegate.sizeHint(opt, idx_free) == baseline_delegate.sizeHint(opt, idx_free)
+        sym_badge = _constraint_badge_size("Sym 2D", opt.font)
+        fix_badge = _constraint_badge_size("Fix", opt.font)
+        assert sym_badge.width() >= 40
+        assert fix_badge.width() >= 26
+        assert (
+            delegate.sizeHint(opt, idx_sym).width()
+            == baseline_delegate.sizeHint(opt, idx_sym).width()
+            + sym_badge.width()
+            + delegate._BADGE_GAP
+            + delegate._BADGE_RIGHT_MARGIN
+        )
+
+        # Painting produces real accent-coloured pill pixels in both Light and Dark themes.
+        for mode in ("light", "dark"):
+            apply_theme(qapp, mode)
+            accent = QColor(current_palette().accent)
+            pixmap = QPixmap(220, 32)
+            pixmap.fill(QColor(current_palette().bg_surface))
+            paint_opt = QStyleOptionViewItem()
+            paint_opt.font = table.font()
+            paint_opt.widget = table
+            paint_opt.palette = table.palette()
+            paint_opt.rect = QRect(0, 0, 220, 32)
+            painter = QPainter(pixmap)
+            delegate.paint(painter, paint_opt, idx_sym)
+            painter.end()
+
+            image = pixmap.toImage()
+            accent_pixels = 0
+            for x in range(220 - sym_badge.width() - delegate._BADGE_RIGHT_MARGIN - 2, 220):
+                for y in range(32):
+                    px = image.pixelColor(x, y)
+                    if (
+                        abs(px.red() - accent.red())
+                        + abs(px.green() - accent.green())
+                        + abs(px.blue() - accent.blue())
+                        < 45
+                    ):
+                        accent_pixels += 1
+            assert accent_pixels >= 40
+    finally:
+        apply_theme(qapp, previous_mode)
+        widget.close()
+
+
+def test_constraint_dialog_repolishes_warning_label_color_on_live_switch(qapp, monkeypatch) -> None:
+    from PySide6.QtWidgets import QComboBox, QDialogButtonBox, QLabel
+
+    from mufinder.app.theme import apply_theme, current_palette
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    previous_mode = current_palette().mode
+    apply_theme(qapp, "light")
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [{"id": str(uuid4()), "label": "General 3D", "fractional_position": [0.13, 0.29, 0.41]}]
+    )
+    seen: dict[str, object] = {}
+    try:
+
+        def _toggle(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            summary = getattr(dialog, "_muon_constraint_summary_label", None)
+            buttons = dialog.findChild(QDialogButtonBox)
+            assert combo is not None and isinstance(summary, QLabel) and buttons is not None
+            ok_btn = buttons.button(QDialogButtonBox.StandardButton.Ok)
+            assert ok_btn is not None
+            dialog.show()
+            qapp.processEvents()
+
+            seen["initial_name"] = summary.objectName()
+            seen["initial_color"] = summary.palette().color(summary.foregroundRole()).name()
+
+            combo.setCurrentIndex(combo.findData("symmetry"))
+            qapp.processEvents()
+            seen["warn_name"] = summary.objectName()
+            seen["warn_color"] = summary.palette().color(summary.foregroundRole()).name()
+            seen["warn_bold"] = summary.font().bold()
+            seen["warn_ok"] = ok_btn.isEnabled()
+
+            combo.setCurrentIndex(combo.findData("free"))
+            qapp.processEvents()
+            seen["back_name"] = summary.objectName()
+            seen["back_color"] = summary.palette().color(summary.foregroundRole()).name()
+            seen["back_ok"] = ok_btn.isEnabled()
+
+        answer_parameter_dialogs(monkeypatch, on_open=_toggle, accept=False)
+        click_button(widget._table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+        palette = current_palette()
+        assert seen["initial_name"] == "hintText"
+        assert str(seen["initial_color"]).casefold() == palette.text_muted.casefold()
+        assert seen["warn_name"] == "warningText"
+        assert str(seen["warn_color"]).casefold() == palette.warning.casefold()
+        assert seen["warn_bold"] is True
+        assert seen["warn_ok"] is False
+        assert seen["back_name"] == "hintText"
+        assert str(seen["back_color"]).casefold() == palette.text_muted.casefold()
+        assert seen["back_ok"] is True
+    finally:
+        apply_theme(qapp, previous_mode)
+        widget.close()
+
+
+def test_constraint_row_tooltips_never_duplicate_and_clear_on_revert_to_free(
+    qapp, monkeypatch
+) -> None:
+    from types import SimpleNamespace
+    from PySide6.QtWidgets import QComboBox
+
+    from mufinder.app.muon_relaxation_widget import CONSTRAINT_INDICATOR_ROLE
+    from tests.support.job_tables import answer_parameter_dialogs, block_modal_dialogs
+
+    block_modal_dialogs(monkeypatch)
+    widget = MuonRelaxationWidget()
+    widget.set_host_structure(_cubic_si_host())
+    widget.add_staged_sites(
+        [
+            {
+                "id": str(uuid4()),
+                "label": "Mirror 2D",
+                "fractional_position": [0.5, 0.23, 0.17],
+                "muon_constraint": "symmetry",
+                "constraint_normals_cartesian": [[1.0, 0.0, 0.0]],
+                "constraint_locus_summary": "2D plane (6f · m, 1 constraint)",
+                "workflow_owns_ionic_constraints": True,
+            }
+        ]
+    )
+    try:
+        table = widget._table
+        label_item = table.item(0, widget._LABEL_COLUMN)
+        status_item = table.item(0, widget._STATUS_COLUMN)
+        assert label_item is not None and status_item is not None
+
+        # 1. Draft constrained state: exactly one "Muon constraint:" line in both tooltips.
+        assert label_item.toolTip().count("Muon constraint:") == 1
+        assert status_item.toolTip().count("Muon constraint:") == 1
+
+        # 2. Transition draft -> completed with force & excursion diagnostics: still exactly one!
+        widget.set_runtime_states(
+            {
+                "positivemuon:Mirror 2D": SimpleNamespace(
+                    status="completed",
+                    total_energy=-100.25,
+                    final_fractional_position=(0.5, 0.24, 0.18),
+                    supercell_matrix=None,
+                    parameter_values={},
+                    added_advanced=(),
+                    muon_constraint="symmetry",
+                    constraint_locus_summary="2D plane (6f · m, 1 constraint)",
+                    unconstrained_muon_force_eV_per_A=0.085,
+                    geom_force_tol_eV_per_A=0.05,
+                    muon_excursion_ang=0.142,
+                    host_centroid_shift_ang=0.310,
+                    max_host_displacement_ang=0.075,
+                )
+            }
+        )
+        assert label_item.toolTip().count("Muon constraint:") == 1
+        assert status_item.toolTip().count("Muon constraint:") == 1
+        assert "Pre-constraint |F_μ|: 0.0850 eV/Å" in label_item.toolTip()
+        assert "Pre-constraint |F_μ|: 0.0850 eV/Å" in status_item.toolTip()
+        assert "Host-frame muon excursion: 0.142 Å" in status_item.toolTip()
+        assert "Job label is locked" in label_item.toolTip()
+
+        # 3. Clear runtime state back to draft and revert constraint to "free": stale lines vanish!
+        widget.set_runtime_states({})
+        assert label_item.toolTip().count("Muon constraint:") == 1
+        assert status_item.toolTip().count("Muon constraint:") == 1
+        assert "Pre-constraint |F_μ|" not in status_item.toolTip()
+
+        def _set_free(dialog) -> None:
+            combo = dialog.findChild(QComboBox, "muonConstraintCombo")
+            assert combo is not None
+            combo.setCurrentIndex(combo.findData("free"))
+
+        answer_parameter_dialogs(monkeypatch, on_open=_set_free, accept=True)
+        click_button(table.cellWidget(0, widget._CONFIGURE_COLUMN))
+
+        assert label_item.data(CONSTRAINT_INDICATOR_ROLE) == ""
+        assert label_item.toolTip() == ""
+        assert status_item.toolTip() == ""
+    finally:
+        widget.close()

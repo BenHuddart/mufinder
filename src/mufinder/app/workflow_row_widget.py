@@ -69,6 +69,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.action_errors import guard_action, run_guarded_action
 from mufinder.app.export_dialogs import STRUCTURE_FORMATS, JobFilesMenu, export_relaxed_structure
 from mufinder.app.adapter_common import coerce_supercell_matrix
+from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.project_defaults_widget import ProjectDefaultsStrip
 from mufinder.app.relaxation_types import SupercellMatrix
 from mufinder.app.selection_snapshot import (
@@ -379,6 +380,7 @@ class RowTableWidget(QWidget):
         self._rows_by_label_cache: dict[int, dict[str, list[int]]] | None = None
         self._parameter_species_options: tuple[str, ...] = ()
         self._selection_feedbacks: list[SelectionFeedback] = []
+        self._configure_failed: bool = False
 
         self.project_defaults_strip = ProjectDefaultsStrip()
         self._kpoint_message = QLabel("")
@@ -1196,6 +1198,21 @@ class RowTableWidget(QWidget):
         super().changeEvent(event)
         if is_theme_change_event(event):
             self._reapply_row_status_colors()
+            self._on_theme_reapplied()
+
+    def _on_theme_reapplied(self) -> None:
+        """Hook called after a palette/theme change refreshes status colours."""
+
+    def _row_is_configured(self, row_id: int) -> bool:
+        """Return whether ``row_id`` carries non-default row configuration."""
+
+        return bool(self._row_parameter_values.get(row_id, {}))
+
+    def _row_configure_tooltip_suffix(self, row_id: int, *, runtime: Any, status: str) -> str:
+        """Return extra tooltip lines appended to a row's Configure button, or ``""``."""
+
+        del row_id, runtime, status
+        return ""
 
     def _reapply_row_status_colors(self) -> None:
         """Colour every Status cell across all tables with the current palette."""
@@ -1314,11 +1331,15 @@ class RowTableWidget(QWidget):
             style_workflow_configure_button(
                 configure_button,
                 workflow_label="CASTEP",
-                configured=bool(self._row_parameter_values.get(row_id, {})),
+                configured=self._row_is_configured(row_id),
                 locked=locked,
                 noun=self._CONFIGURE_NOUN,
                 used=True,
             )
+            extra_tip = self._row_configure_tooltip_suffix(row_id, runtime=runtime, status=status)
+            if extra_tip:
+                base_tip = configure_button.toolTip().strip()
+                configure_button.setToolTip(f"{base_tip}\n{extra_tip}" if base_tip else extra_tip)
 
     def _kpoint_tooltip(self, row_id: int, *, runtime: Any = _UNSET_RUNTIME) -> str:
         """Name the grid the project's k-point default gives a row, when it is rescaled."""
@@ -1919,33 +1940,73 @@ class RowTableWidget(QWidget):
 
         return shared_parameter_values(self._row_default_overrides(row_id) for row_id in row_ids)
 
+    def _has_parameter_dialog_extras(self, row_ids: tuple[int, ...]) -> bool:
+        """Return whether this workflow attaches extra controls to the row ParameterDialog."""
+
+        del row_ids
+        return False
+
+    def _attach_parameter_dialog_extras(
+        self,
+        dialog: ParameterDialog,
+        row_ids: tuple[int, ...],
+        *,
+        read_only: bool,
+    ) -> Any:
+        """Attach workflow-specific controls to ``dialog`` and return an opaque handle."""
+
+        del dialog, row_ids, read_only
+        return None
+
+    def _apply_parameter_dialog_extras(self, handle: Any, row_ids: tuple[int, ...]) -> None:
+        """Apply workflow-specific controls from ``handle`` after ``dialog`` is accepted."""
+
+        del handle, row_ids
+
+    def _snapshot_parameter_dialog_extras(self, handle: Any) -> Any:
+        """Read widget values out of ``handle`` before ``dialog.deleteLater()``."""
+
+        return handle
+
     def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
         names = self._dialog_row_names(row_ids)
-        result = run_row_parameter_dialog(
-            RowParameterRequest(
-                specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
-                workflow_stage=self._WORKFLOW_STAGE,
-                subject=self._DIALOG_SUBJECT,
-                values=self._common_params_for_rows(row_ids),
-                row_values={row_id: self._effective_params_for_row(row_id) for row_id in row_ids},
-                row_advanced={row_id: self._added_advanced_for_row(row_id) for row_id in row_ids},
-                sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
-                locked_values=self._dialog_locked_values(row_ids),
-                read_only=self._row_parameters_locked(row_ids),
-                intro_text=self._dialog_intro_text(names),
-                intro_full_text=self._dialog_intro_text(names, every=True),
-                species_options=self._parameter_species_options,
-                row_default_overrides={
-                    row_id: self._row_default_overrides(row_id) for row_id in row_ids
-                },
+        read_only = self._row_parameters_locked(row_ids)
+        has_extras = self._has_parameter_dialog_extras(row_ids)
+        request = RowParameterRequest(
+            specs=with_parameter_defaults(self._specs, self._dialog_default_overrides(row_ids)),
+            workflow_stage=self._WORKFLOW_STAGE,
+            subject=self._DIALOG_SUBJECT,
+            values=self._common_params_for_rows(row_ids),
+            row_values={row_id: self._effective_params_for_row(row_id) for row_id in row_ids},
+            row_advanced={row_id: self._added_advanced_for_row(row_id) for row_id in row_ids},
+            sanitize=lambda values: sanitize_parameter_mapping(values, self._specs_by_name),
+            locked_values=self._dialog_locked_values(row_ids),
+            read_only=read_only,
+            intro_text=self._dialog_intro_text(names),
+            intro_full_text=self._dialog_intro_text(names, every=True),
+            species_options=self._parameter_species_options,
+            row_default_overrides={
+                row_id: self._row_default_overrides(row_id) for row_id in row_ids
+            },
+            attach_extras=(
+                (
+                    lambda dialog: self._attach_parameter_dialog_extras(
+                        dialog, row_ids, read_only=read_only
+                    )
+                )
+                if has_extras
+                else None
             ),
-            parent=self,
+            snapshot_extras=(self._snapshot_parameter_dialog_extras if has_extras else None),
         )
+        result = run_row_parameter_dialog(request, parent=self)
         if result is None:
             return
         for row_id, values in result.row_values.items():
             self._row_parameter_values[row_id] = self._stored_row_values(row_id, values)
             self._row_added_advanced[row_id] = result.row_advanced[row_id]
+        if result.extras is not None:
+            self._apply_parameter_dialog_extras(result.extras, row_ids)
         self._refresh_all_rows()
         self._emit_state()
 
@@ -2070,6 +2131,11 @@ class RowTableWidget(QWidget):
     def _run_cluster_selected_rows(self) -> None:
         self._submit_selected_rows(self.submit_cluster_requested)
 
+    def note_configure_failed(self) -> None:
+        """Record that the synchronous ``configure_requested`` handler rejected the config."""
+
+        self._configure_failed = True
+
     def _submit_selected_rows(self, signal: Any) -> None:
         keys = self._selected_or_all_keys()
         config = self._build_config_or_warn(target_keys=keys)
@@ -2078,7 +2144,10 @@ class RowTableWidget(QWidget):
         if not keys:
             QMessageBox.information(self, "No jobs selected", "Select one or more rows first.")
             return
+        self._configure_failed = False
         self.configure_requested.emit(config)
+        if self._configure_failed:
+            return
         signal.emit(keys)
         self._emit_state()
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Generic, TypeVar
+from typing import Any, Generic, TypeVar
 
 from PySide6.QtWidgets import (
     QDialog,
@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.param_dialog import ParameterDialog, WorkflowTableRow
+from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.workflow_config_codecs import MAX_FARM_COUNT
 from mufinder.app.workflow_parameters import (
     kpoint_exclusive_hint,
@@ -140,6 +141,8 @@ class RowParameterRequest(Generic[RowKeyT]):
     intro_full_text: str | None = None
     species_options: Sequence[str] = ()
     row_default_overrides: Mapping[RowKeyT, Mapping[str, object]] = field(default_factory=dict)
+    attach_extras: Callable[[ParameterDialog], Any] | None = None
+    snapshot_extras: Callable[[Any], Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -149,13 +152,16 @@ class RowParameterResult(Generic[RowKeyT]):
     ``values`` and ``advanced_names`` are what the dialog returned, sanitised.
     ``row_values`` and ``row_advanced`` apply them to each row: a parameter that
     differed between the rows and was left untouched keeps each row's own value
-    and advanced-name visibility.
+    and advanced-name visibility. ``extras`` carries the snapshot returned by
+    ``RowParameterRequest.snapshot_extras`` (or ``attach_extras``), or ``None``
+    when the request attached no extra workflow controls.
     """
 
     values: dict[str, object]
     advanced_names: frozenset[str]
     row_values: dict[RowKeyT, dict[str, object]]
     row_advanced: dict[RowKeyT, set[str]]
+    extras: Any = None
 
 
 def _dialog_reset_names(dialog: object) -> frozenset[str]:
@@ -198,12 +204,21 @@ def run_row_parameter_dialog(
         )
         if request.intro_full_text not in (None, request.intro_text):
             dialog.set_intro_full_text(request.intro_full_text)
+        extras_handle: Any = None
+        if request.attach_extras is not None:
+            extras_handle = request.attach_extras(dialog)
+            set_screen_tab_order(dialog)
         if dialog.exec() != QDialog.DialogCode.Accepted or request.read_only:
             return None
         values = request.sanitize(dialog.collect_values())
         advanced = frozenset(dialog.advanced_names())
         untouched = dialog.untouched_mixed_names()
         reset = _dialog_reset_names(dialog)
+        extras = (
+            request.snapshot_extras(extras_handle)
+            if request.snapshot_extras is not None
+            else extras_handle
+        )
     finally:
         # The dialog is a child of ``parent``; without this every open would
         # stay alive under it, editors and all.
@@ -234,6 +249,7 @@ def run_row_parameter_dialog(
             key: merge_batch_advanced(advanced, request.row_advanced.get(key, ()), untouched)
             for key in request.row_values
         },
+        extras=extras,
     )
 
 

@@ -852,3 +852,113 @@ def test_analysis_note_shows_warning_above_parameter_changes_and_omits_when_empt
         assert not warned.isVisible()
     finally:
         warned.close()
+
+
+def test_constraint_note_shows_locked_summary_above_checkpoint_and_wraps_cleanly(qapp) -> None:
+    note = (
+        "Muon constraint: Constrain to symmetry element — 2D plane (6f · m, 1 constraint). "
+        "Constraint normals and symmetrised seed geometry are locked when continuing a "
+        "checkpoint; configure a fresh run to change Muon constraint."
+    )
+    plain = _make_dialog()
+    try:
+        assert plain._constraint_note_label is None
+    finally:
+        plain.close()
+
+    constrained = _make_dialog(constraint_note=note)
+    try:
+        assert constrained._constraint_note_label is not None
+        assert constrained._constraint_note_label.text().replace(ZERO_WIDTH_SPACE, "") == note
+        assert constrained._constraint_note_label.accessibleName() == "Muon constraint"
+        root = constrained.layout()
+        assert root is not None
+        assert root.indexOf(constrained._constraint_note_label) < root.indexOf(
+            constrained._checkpoint_label
+        )
+        assert cut_lines_at_the_shortest(constrained) == []
+        assert hidden_row_controls_at_least_width(constrained) == []
+    finally:
+        constrained.close()
+
+
+def test_locked_constraint_keywords_are_excluded_from_edited_parameters(qapp) -> None:
+    locked = {
+        "task": "GEOMETRYOPTIMIZATION",
+        "fix_com": "FALSE (managed by Muon constraint)",
+        "ionic_constraints": "Managed by Muon constraint",
+    }
+    dialog = _make_dialog(
+        locked_values=locked,
+        parameter_values={
+            "basis_precision": "FINE",
+            "geom_max_iter": 300,
+            "fix_com": False,
+        },
+        constraint_note=(
+            "Muon constraint: Fix muon position — locked when continuing a checkpoint; "
+            "configure a fresh run to change Muon constraint."
+        ),
+    )
+    try:
+        values, _advanced = dialog.edited_parameters()
+        assert "fix_com" not in values
+        assert "ionic_constraints" not in values
+        assert "task" not in values
+        assert values["geom_max_iter"] == 300
+    finally:
+        dialog.close()
+
+
+def test_locked_spin_polarized_preserves_seeded_false_value_in_edits_and_render(qapp) -> None:
+    rendered_calls: list[dict[str, object]] = []
+
+    def _capture_render(values: dict[str, object], _advanced: tuple[str, ...]) -> JobInputTexts:
+        rendered_calls.append(dict(values))
+        spin_text = "FALSE" if values.get("spin_polarized") is False else "TRUE"
+        return JobInputTexts(
+            cell="",
+            param=(
+                f"GEOM_MAX_ITER : {values.get('geom_max_iter', 300)}\n"
+                f"SPIN_POLARIZED : {spin_text}\n"
+            ),
+        )
+
+    kept = JobInputTexts(cell="", param="GEOM_MAX_ITER : 300\nSPIN_POLARIZED : FALSE\n")
+    specs = [*_continue_specs(), spin_polarized_spec("muon_relaxation")]
+    dialog = _make_dialog(
+        specs=specs,
+        locked_values={
+            "task": "GEOMETRYOPTIMIZATION",
+            "fix_com": "FALSE (managed by Muon constraint)",
+            "ionic_constraints": "Managed by Muon constraint",
+            "spin_polarized": "FALSE (locked by Muon constraint)",
+        },
+        parameter_values={
+            "basis_precision": "FINE",
+            "geom_max_iter": 300,
+            "spin_polarized": False,
+            "fix_com": False,
+        },
+        old_inputs=kept,
+        kept_inputs=kept,
+        render_inputs=_capture_render,
+        constraint_note=(
+            "Muon constraint: Constrain to symmetry element — locked when continuing a checkpoint."
+        ),
+    )
+    try:
+        assert "spin_polarized" not in dialog._rows
+        assert dialog._locked_values["spin_polarized"] == "FALSE (locked by Muon constraint)"
+        dialog._rows["geom_max_iter"].editor.set_value(500)
+
+        values, _advanced = dialog.edited_parameters()
+        assert values["spin_polarized"] is False
+        assert values["geom_max_iter"] == 500
+        assert "fix_com" not in values
+        assert "ionic_constraints" not in values
+        assert rendered_calls
+        assert rendered_calls[-1]["spin_polarized"] is False
+        assert _diff_rows(dialog) == [(".param", "GEOM_MAX_ITER", "Changed", "300 → 500")]
+    finally:
+        dialog.close()

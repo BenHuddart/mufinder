@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 from uuid import UUID
 
 
@@ -13,6 +13,39 @@ SupercellMatrix: TypeAlias = tuple[
     tuple[int, int, int],
     tuple[int, int, int],
 ]
+
+MuonConstraintMode: TypeAlias = Literal["free", "symmetry", "fixed"]
+
+VALID_MUON_CONSTRAINTS: tuple[MuonConstraintMode, ...] = ("free", "symmetry", "fixed")
+
+MUON_CONSTRAINT_LABELS: dict[MuonConstraintMode, str] = {
+    "free": "Free",
+    "symmetry": "Constrain to symmetry element",
+    "fixed": "Fix muon position",
+}
+
+
+def constraint_continue_note(mode: MuonConstraintMode, locus_summary: str) -> str:
+    """Return the read-only constraint lock notice shown in ``Continue relaxation``."""
+
+    label = MUON_CONSTRAINT_LABELS.get(mode, mode)
+    if mode == "free":
+        return (
+            f"Muon constraint: {label} — locked when continuing a checkpoint; "
+            "configure a fresh run to change Muon constraint."
+        )
+    summary = locus_summary.strip()
+    if summary:
+        return (
+            f"Muon constraint: {label} — {summary}. Constraint normals and symmetrised "
+            "seed geometry are locked when continuing a checkpoint; configure a fresh run "
+            "to change Muon constraint."
+        )
+    return (
+        f"Muon constraint: {label}. Constraint normals and symmetrised seed geometry "
+        "are locked when continuing a checkpoint; configure a fresh run to change "
+        "Muon constraint."
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +95,28 @@ class MuonRelaxationRow:
     #: Groups rows ingested by one import, so they can be reported and removed
     #: together. ``None`` on a natively staged row.
     import_batch_id: UUID | None = None
+    #: Constrained-relaxation mode: ``"free"`` (equilibrium relaxation),
+    #: ``"symmetry"`` (projected onto the site's 0D/1D/2D symmetry locus with
+    #: orbit-averaged host coordinates), or ``"fixed"`` (all three muon
+    #: Cartesian coordinates fixed with host-centroid anchor).
+    muon_constraint: MuonConstraintMode = "free"
+    #: Orthonormal Cartesian constraint normals (1 to 3 unit vectors) resolved
+    #: for a constrained row, preserved verbatim across ``Continue…``.
+    constraint_normals_cartesian: tuple[tuple[float, float, float], ...] = ()
+    #: Short human-readable summary of the resolved constraint locus (e.g.
+    #: ``"2D plane (8j · m, 1 constraint)"``), persisted for read-only display.
+    constraint_locus_summary: str = ""
+    #: Deterministic fingerprint of the symmetrised seed geometry and constraint
+    #: normals used to generate this row's constrained ``.cell`` inputs.
+    constraint_anchor_fingerprint: str | None = None
+    #: ``True`` when the workflow itself emitted ``IONIC_CONSTRAINTS`` (and
+    #: ``FIX_COM : FALSE``) for this row; ``False`` on ``"free"`` or imported
+    #: rows so user-authored ``IONIC_CONSTRAINTS`` are never dropped on readback.
+    workflow_owns_ionic_constraints: bool = False
+    #: Optional pre-built muonated supercell ``Structure`` id (for example an
+    #: NEB peak or off-ridge nudged transition-state seed) that overrides
+    #: assembling from pristine host atoms + ``initial_fractional_position``.
+    seed_structure_id: UUID | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,3 +153,22 @@ class RelaxationRunState:
     ran_supercell_matrix: SupercellMatrix | None = None
     ran_parameters: Mapping[str, object] | None = None
     ran_added_advanced: tuple[str, ...] = ()
+    #: Pre-constraint ``|F_mu|`` in eV/Å parsed from CASTEP's unconstr. force
+    #: table (``None`` when absent or when only ``(cons'd)`` forces were printed).
+    unconstrained_muon_force_eV_per_A: float | None = None
+    #: Effective ``GEOM_FORCE_TOL`` in eV/Å for comparing against ``|F_mu|``.
+    geom_force_tol_eV_per_A: float | None = None
+    #: Relaxed muon fractional coordinate in the drift-removed pristine host frame.
+    host_frame_muon_fractional: tuple[float, float, float] | None = None
+    #: Unweighted host-ion centroid shift in host fractional coordinates.
+    host_centroid_shift_fractional: tuple[float, float, float] | None = None
+    #: Cartesian norm of the unweighted host-ion centroid shift in Å.
+    host_centroid_shift_ang: float | None = None
+    #: Nearest-image Cartesian muon displacement in Å in the drift-removed host frame.
+    muon_excursion_ang: float | None = None
+    #: Maximum host-ion displacement magnitude in Å after removing rigid cell drift.
+    max_host_displacement_ang: float | None = None
+    #: Constraint mode that the locked/completed job actually ran with.
+    ran_muon_constraint: MuonConstraintMode | None = None
+    #: Persisted locus summary for the locked/completed job.
+    ran_constraint_locus_summary: str = ""

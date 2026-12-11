@@ -486,7 +486,9 @@ Running the relaxations
    their dialog opens with ``Spin Polarized`` set to ``True``; setting it to
    ``False`` turns spin polarisation off for that row. Positive-muon rows
    default to ``Unspecified`` (omitted from the ``.param`` file so CASTEP's
-   default applies).
+   default applies). You can also choose a ``Muon constraint`` mode in the same
+   dialog for symmetry-constrained or fixed-muon relaxations (see
+   `Constrained muon relaxations`_).
 3. **Run the rows.** Submit them locally or on a cluster with the run buttons
    (:doc:`/getting_started/running_jobs`). A running relaxation shows its
    geometry-optimisation progress.
@@ -500,6 +502,61 @@ Running the relaxations
    selection`` to group and compare them (see
    :doc:`/user_guide/structural_relaxation_analysis`). The button stays
    disabled until at least one selected row on the active tab has completed.
+
+.. _constrained-muon-relaxations:
+
+Constrained muon relaxations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each row's parameter dialog (``Configure…`` or ``Configure selected
+parameters…``) includes a ``Muon constraint`` drop-down above the CASTEP
+parameter table, together with a live locus summary for the selected row or
+rows:
+
+- **Free** *(default)* — unconstrained equilibrium relaxation. Both the muon
+  and the host lattice relax freely, and any user-authored ``IONIC_CONSTRAINTS``
+  or ``FIX_COM`` settings on the row are kept unchanged.
+- **Constrain to symmetry element** — restricts the muon to its host-supercell
+  symmetry locus (a ``0D`` point, ``1D`` line, or ``2D`` plane) while allowing
+  the muon to move freely along that element and the host ions to relax around
+  it. MuFinder detects the supercell's stabiliser operations at the site,
+  preserving collinear host magnetic moments when present and refusing global
+  spin-flipping operations for spin-polarised open-shell muonium. It
+  orbit-averages both host and muon coordinates onto the retained symmetry
+  subgroup, emits 1 to 3 orthonormal Cartesian linear ``IONIC_CONSTRAINTS`` on
+  ``H:mu`` plus three unweighted host-centroid anchor constraints, and sets
+  ``FIX_COM : FALSE``. General ``3D`` positions (0 symmetry constraints, or
+  sites whose magnetic/spin symmetry leaves no stabilising element) are rejected
+  with a message recommending ``Fix muon position`` or ``Free``.
+- **Fix muon position** — fixes all three Cartesian coordinates of ``H:mu``
+  while letting the surrounding host ions relax, accompanied by the same three
+  unweighted host-centroid anchor constraints and ``FIX_COM : FALSE``. This is
+  useful for probing transition-state candidates or energy landscapes at
+  general ``3D`` positions.
+
+Constrained rows show a compact indicator badge beside the row label
+(``Sym 0D``, ``Sym 1D``, ``Sym 2D``, or ``Fix``) and display the constraint mode
+and locus summary in their tooltips. When a constrained relaxation completes,
+MuFinder records and displays two diagnostics in the row tooltips (and passes
+them on to downstream workflows):
+
+- **Pre-constraint residual force** :math:`|F_\mu|` **(eV/Å)** — parsed from
+  CASTEP's unconstrained force table and compared against the run's effective
+  ``GEOM_FORCE_TOL``. When CASTEP prints only ``(cons'd)`` projected force
+  components, MuFinder records no value and displays ``n/a`` rather than
+  mistaking a projected zero for a stationary point.
+- **Host-frame excursion diagnostics** — the relaxed muon position is referenced
+  to the unweighted host-ion centroid so any rigid cell drift under
+  ``FIX_COM : FALSE`` is separated from physical muon motion. Tooltips report
+  the host-frame muon excursion, host centroid shift, and maximum host-ion
+  displacement in Å.
+
+**Constraint lock in Continue relaxation…** Continuing a terminal
+relaxation from a checkpoint via ``Continue relaxation…`` locks
+``Muon constraint`` (and locks ``FIX_COM`` and ``IONIC_CONSTRAINTS`` on
+workflow-constrained rows) so the stored constraint normals and symmetrised
+seed geometry stay intact across parameter edits. To change ``Muon constraint``,
+configure a fresh run instead.
 
 .. _muon-relaxation-row-removal:
 

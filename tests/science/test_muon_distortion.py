@@ -535,3 +535,91 @@ def test_auto_frame_removes_sub_rms_rigid_drift_when_local_ligand_relaxation_is_
     # Bulk ions retain near-zero displacement (median << 0.0787 A) and muon aligns to 4c.
     assert np.median(np.linalg.norm(mapped.displacements, axis=1)) < 0.005
     assert nearest_image_distance(mapped.muon_fractional, site_4c, lattice) < 0.015
+
+
+def test_analyze_host_frame_muon_geometry_pairs_once_and_matches_components(monkeypatch) -> None:
+    import mufinder.science.muon_distortion as md
+
+    host = Structure(
+        label="cubic_si",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si"],
+        fractional_positions=[[0.0, 0.0, 0.0]],
+    )
+    # 2x1x1 supercell with rigid drift (+0.10 host frac along a = +0.40 Å) and
+    # balanced host relaxation (+-0.015 along c = +-0.06 Å).
+    relaxed = Structure(
+        label="relaxed_2x1x1",
+        lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "Si", "H:mu"],
+        fractional_positions=[
+            [0.05, 0.0, 0.015],
+            [0.55, 0.0, 0.985],
+            [0.30, 0.2875, 0.25],
+        ],
+    )
+
+    pair_calls = 0
+    real_pair = md._pair_host_only
+
+    def _counting_pair(*args, **kwargs):
+        nonlocal pair_calls
+        pair_calls += 1
+        return real_pair(*args, **kwargs)
+
+    monkeypatch.setattr(md, "_pair_host_only", _counting_pair)
+
+    geom = md.analyze_host_frame_muon_geometry(host, relaxed)
+    assert pair_calls == 1
+    assert geom.supercell_matrix == ((2, 0, 0), (0, 1, 0), (0, 0, 1))
+    assert geom.host_centroid_shift_fractional == pytest.approx((0.10, 0.0, 0.0), abs=1e-6)
+    assert geom.host_centroid_shift_ang == pytest.approx(0.40, abs=1e-5)
+    assert geom.host_frame_muon_fractional == pytest.approx((0.5, 0.2875, 0.25), abs=1e-6)
+    assert geom.max_host_displacement_ang == pytest.approx(0.06, abs=1e-5)
+
+    # Results match individual helpers and map_muon_distortion.
+    mapped = md.map_muon_distortion(
+        host, relaxed, geom.host_frame_muon_fractional, coordinate_frame="host"
+    )
+    assert geom.max_host_displacement_ang == pytest.approx(
+        float(np.max(np.linalg.norm(mapped.displacements, axis=1))), abs=1e-8
+    )
+
+
+def test_supercell_host_centroid_shift_handles_rigid_drift_exceeding_half_host_cell() -> None:
+    import mufinder.science.muon_distortion as md
+
+    # 2x1x1 supercell (a_host = 4.0 Å, a_super = 8.0 Å). Rigid drift of +0.30 supercell frac
+    # equals +0.60 a_host (> 0.5 a_host!), which aliases in primitive-host fractional coordinates.
+    seed = Structure(
+        label="seed_2x1x1",
+        lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Co", "F", "Co", "F", "H:mu"],
+        fractional_positions=[
+            [0.00, 0.0, 0.0],
+            [0.15, 0.3, 0.0],
+            [0.50, 0.0, 0.0],
+            [0.65, 0.3, 0.0],
+            [0.25, 0.5, 0.5],
+        ],
+    )
+    # Species-grouped -out.cell shifted by +0.30 supercell frac + balanced +-0.01 along c.
+    relaxed = Structure(
+        label="out_2x1x1",
+        lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Co", "Co", "F", "F", "H:mu"],
+        fractional_positions=[
+            [0.30, 0.0, 0.01],
+            [0.80, 0.0, 0.99],
+            [0.45, 0.3, 0.01],
+            [0.95, 0.3, 0.99],
+            [0.55, 0.5, 0.5],
+        ],
+    )
+
+    shift_super = md.supercell_host_centroid_shift_fractional(seed, relaxed)
+    assert shift_super == pytest.approx((0.30, 0.0, 0.0), abs=1e-8)
+    corrected_muon = np.asarray(relaxed.fractional_positions[-1]) - np.asarray(shift_super)
+    assert nearest_image_distance(
+        seed.fractional_positions[-1], corrected_muon, relaxed.lattice_vectors
+    ) == pytest.approx(0.0, abs=1e-8)
