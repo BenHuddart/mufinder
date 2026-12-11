@@ -16,6 +16,7 @@
   "journal_expanded_card": 0.9,
   "castep_setup_dialog": 1.2,
   "cluster_setup_dialog": 1.1,
+  "template_editor_dialog": 0.8,
   "local_submission_dialog": 1.0,
   "job_dashboard": 2.1,
   "job_dashboard_collapsed": 2.1,
