@@ -154,6 +154,61 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             id="option-value-is-not-the-binary",
         ),
         pytest.param(
+            "srun --output /scratch/castep.out -n 4 castep.mpi quartz\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "quartz", "seed_name", True),
+            ],
+            id="option-value-named-like-castep-is-not-the-binary",
+        ),
+        pytest.param(
+            "srun -n 4 castep.mpi quartz>quartz.log 2>&1\ncastep.mpi 2>err\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "quartz", "seed_name", True),
+                (1, "quartz", "seed_name", False),
+                (2, "castep.mpi", "castep_executable", True),
+            ],
+            id="seed-next-to-a-redirection",
+        ),
+        pytest.param(
+            "srun -n 1 castep.mpi quartz\nsrun -n $SLURM_NTASKS castep.mpi quartz\n",
+            [
+                (1, "1", "num_processes", False),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "quartz", "seed_name", True),
+                (2, "castep.mpi", "castep_executable", True),
+                (2, "quartz", "seed_name", True),
+            ],
+            id="literal-count-disagreeing-with-a-shell-count-starts-unticked",
+        ),
+        pytest.param(
+            "srun -n 4 {{ castep_executable }} quartz\n",
+            [(1, "4", "num_processes", True), (1, "quartz", "seed_name", True)],
+            id="templated-binary-with-spaces-in-the-braces",
+        ),
+        pytest.param(
+            "srun -n 4 castep.mpi seed_name\nseed_name=local\necho ${!seed_name} seed_name\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "seed_name", "seed_name", True),
+                (3, "seed_name", "seed_name", False),
+            ],
+            id="seed-cross-check-skips-shell-variable-names",
+        ),
+        pytest.param(
+            "srun -n 4 castep.mpi quartz  # quartz run\n",
+            [
+                (1, "4", "num_processes", True),
+                (1, "castep.mpi", "castep_executable", True),
+                (1, "quartz", "seed_name", True),
+            ],
+            id="seed-cross-check-skips-a-trailing-comment",
+        ),
+        pytest.param(
             "srun --chdir /work/castep_runs -n 4 castep.mpi relax\n",
             [
                 (1, "4", "num_processes", True),
@@ -223,12 +278,22 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
         ),
         pytest.param(
             "cd /work/demo/run1\ncd $SLURM_SUBMIT_DIR\ncd run2\ncd ${HOME}/run3\n"
-            'cd "/scratch/demo run"\ncd /work/demo && ls\ncd /scratch/run||exit\n',
-            [
-                (1, "/work/demo/run1", "working_directory", True),
-                (5, '"/scratch/demo run"', "working_directory", True),
-            ],
+            "cd /work/demo && ls\ncd /scratch/run||exit\n",
+            [(1, "/work/demo/run1", "working_directory", True)],
             id="cd-absolute-only",
+        ),
+        pytest.param(
+            'cd "/scratch/demo run"\n',
+            [(1, '"/scratch/demo run"', "working_directory", True)],
+            id="cd-quoted-path-with-a-space",
+        ),
+        pytest.param(
+            "cd /project/shared\ncp input.cell /scratch/job/\ncd /scratch/job\n",
+            [
+                (1, "/project/shared", "working_directory", False),
+                (3, "/scratch/job", "working_directory", False),
+            ],
+            id="cd-lines-that-disagree-start-unticked",
         ),
         pytest.param(
             "cd '/work/demo/run1'\n",
@@ -266,6 +331,16 @@ def _found(text: str) -> list[tuple[int, str, str, bool]]:
             id="quoted-working-directory-takes-its-quotes",
         ),
         pytest.param(
+            "cd \"$working_directory/sub\"\nprintf '%s\\n' '$seed_name'\necho $job_name # $walltime\n",
+            [
+                (1, "$working_directory", "working_directory", False),
+                (2, "$seed_name", "seed_name", False),
+                (3, "$job_name", "job_name", True),
+                (3, "$walltime", "walltime", False),
+            ],
+            id="dollar-name-in-literal-shell-text-starts-unticked",
+        ),
+        pytest.param(
             "#!/bin/bash\n#SBATCH -J {{job_name}}\n#SBATCH -n {{num_processes}}\n"
             "#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
             "cd {{working_directory}}\n"
@@ -300,6 +375,12 @@ def test_detect_template_variables_finds_expected_values(
     script: str, expected: list[tuple[int, str, str, bool]]
 ) -> None:
     assert _found(script) == expected
+
+
+def test_long_cd_line_with_a_comment_is_quick() -> None:
+    line = "cd /" + "/".join(["a"] * 40) + " # enter scratch\n"
+
+    assert detect_template_variables(line * 50) == []
 
 
 def test_suggestion_carries_span_reason_and_both_lines() -> None:

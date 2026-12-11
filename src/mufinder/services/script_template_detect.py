@@ -15,14 +15,17 @@ ticked. What is looked at:
 - Run lines: a command line whose program, run directly or through ``srun``,
   ``mpirun`` or ``mpiexec``, is a CASTEP binary (base name ``castep`` or
   ``castep.<suffix>``). The launcher's ``-n``/``-np``/``--ntasks`` count, the
-  binary and the seed name after it are suggested. When run lines disagree on
-  one of these, its suggestions start unticked.
-- ``cd`` to an absolute path on a line of its own.
+  binary and the seed name after it are suggested. A word straight after a
+  launcher option is taken for the binary only when no other word is. When
+  run lines disagree on one of these (a count written as a shell variable
+  counts), its suggestions start unticked.
+- ``cd`` to an absolute path on a line of its own; different paths start
+  unticked.
 - A seed name from a run line, wherever else it stands as a whole word on a
   command line. These are offered unticked.
 - ``$name`` and ``${name}`` for the eight variables ``$name`` templates are
   filled with, unless the script assigns that name itself (``name=`` or
-  ``for name``).
+  ``for name``). One in single quotes or a trailing comment starts unticked.
 
 Comment lines other than ``#SBATCH`` are never changed, nor is anything
 already inside ``{{…}}`` or written as another shell variable.
@@ -123,7 +126,7 @@ _DOLLAR_NAMES = "|".join(DOLLAR_TEMPLATE_VARIABLES)
 
 _SBATCH_RE = re.compile(r"^(\s*)#SBATCH(?=\s|$)")
 #: A shell word: quoted parts stay inside it, so ``--comment="a -p b"`` is one word.
-_WORD = r"""(?:[^\s"']+|"[^"]*"|'[^']*')+"""
+_WORD = r"""(?:[^\s"']|"[^"]*"|'[^']*')+"""
 _TOKEN_RE = re.compile(_WORD)
 _CD_RE = re.compile(rf"^\s*cd\s+({_WORD})\s*$")
 _SEED_RE = re.compile(r"^[A-Za-z0-9_.+-]+$")
@@ -147,13 +150,46 @@ class _Found:
     variable: str
     reason: str
     confidence: SuggestionConfidence = SuggestionConfidence.HIGH
+    #: ``False`` for a value written as a shell variable: it is never
+    #: suggested, but run lines are still compared with it.
+    literal: bool = True
 
 
 def _tokens(line: str, offset: int = 0) -> list[_Token]:
+    """The shell words of ``line`` from ``offset``; a ``{{ name }}`` is one word."""
+
+    masked = list(line)
+    for use in find_template_variables(line):
+        for index in range(use.start, use.end):
+            if masked[index].isspace():
+                masked[index] = "_"
     return [
-        _Token(match.group(), match.start() + offset, match.end() + offset)
-        for match in _TOKEN_RE.finditer(line[offset:])
+        _Token(
+            line[match.start() + offset : match.end() + offset],
+            *(position + offset for position in match.span()),
+        )
+        for match in _TOKEN_RE.finditer("".join(masked)[offset:])
     ]
+
+
+def _shell_context(line: str, position: int, begin: int = 0) -> str | None:
+    """Whether ``position`` is inside ``'…'``, ``"…"`` or a trailing comment.
+
+    Returns ``"single"``, ``"double"``, ``"comment"`` or ``None``. Scanning
+    starts at ``begin``, so an ``#SBATCH`` prefix is not a comment.
+    """
+
+    quote: str | None = None
+    for index in range(begin, position):
+        char = line[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and (index == begin or line[index - 1].isspace()):
+            return "comment"
+    return {"'": "single", '"': "double"}.get(quote or "")
 
 
 def _plain_value(text: str) -> str | None:
@@ -237,7 +273,13 @@ def _is_castep_binary(text: str) -> bool:
 def _runs_binary(text: str) -> bool:
     """Whether a word is the program a run line starts: a CASTEP binary or its variable."""
 
-    return _is_castep_binary(text) or text == "{{castep_executable}}"
+    return _is_castep_binary(text) or "".join(text.split()) == "{{castep_executable}}"
+
+
+def _is_bare_option(text: str) -> bool:
+    """Whether a launcher word is an option that may take the next word as its value."""
+
+    return text.startswith("-") and "=" not in text
 
 
 def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | None]:
@@ -249,12 +291,17 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
     found: list[_Found] = []
     launcher = posixpath.basename(tokens[0].text)
     if launcher in _LAUNCHERS:
-        binary_index = next(
-            (index for index, token in enumerate(tokens[1:], start=1) if _runs_binary(token.text)),
-            None,
-        )
-        if binary_index is None:
+        candidates = [
+            index for index, token in enumerate(tokens[1:], start=1) if _runs_binary(token.text)
+        ]
+        if not candidates:
             return [], None
+        # ``--output /scratch/castep.out`` names a file, not the program: prefer
+        # a candidate that is not the word after an option.
+        binary_index = next(
+            (index for index in candidates if not _is_bare_option(tokens[index - 1].text)),
+            candidates[0],
+        )
         found.extend(_launcher_count(number, line, tokens[1:binary_index], launcher))
     elif _runs_binary(tokens[0].text):
         binary_index = 0
@@ -276,14 +323,18 @@ def _run_line_suggestions(number: int, line: str) -> tuple[list[_Found], str | N
     for token in tokens[binary_index + 1 :]:
         if token.text.startswith("-"):
             continue
-        value = _plain_value(token.text)
+        # ``quartz>quartz.log``: the seed ends where a shell operator starts.
+        text = re.split(r"[<>|;&]", token.text, maxsplit=1)[0]
+        if text != token.text and text.isdigit():
+            break
+        value = _plain_value(text)
         if value is not None and _SEED_RE.match(value):
             seed = value
             found.append(
                 _Found(
                     number,
                     token.start,
-                    token.end,
+                    token.start + len(text),
                     "seed_name",
                     f"{seed} is the seed name CASTEP runs with.",
                 )
@@ -303,8 +354,6 @@ def _launcher_count(number: int, line: str, options: list[_Token], launcher: str
             start, end = options[index + 1].start, options[index + 1].end
         else:
             continue
-        if not line[start:end].isdigit():
-            return []
         return [
             _Found(
                 number,
@@ -312,6 +361,7 @@ def _launcher_count(number: int, line: str, options: list[_Token], launcher: str
                 end,
                 "num_processes",
                 f"{option} sets the number of processes {launcher} starts.",
+                literal=line[start:end].isdigit(),
             )
         ]
     return []
@@ -351,17 +401,29 @@ def _assigned_names(lines: list[str]) -> set[str]:
     return assigned
 
 
-def _dollar_suggestions(number: int, line: str, assigned: set[str]) -> list[_Found]:
+def _dollar_suggestions(number: int, line: str, assigned: set[str], begin: int = 0) -> list[_Found]:
     found: list[_Found] = []
     for match in _DOLLAR_RE.finditer(line):
         name = match.group(1) or match.group(2)
         if name in assigned:
             continue
         start, end = match.start(), match.end()
+        context = _shell_context(line, start, begin)
+        # In single quotes or a trailing comment a pasted shell script means
+        # the text literally, so the change is offered unticked.
+        confidence = (
+            SuggestionConfidence.LOW
+            if context in {"single", "comment"}
+            else SuggestionConfidence.HIGH
+        )
         # ``{{working_directory}}`` is filled already shell-quoted, so the
-        # double quotes round ``"$working_directory"`` go with it.
-        if name == "working_directory" and line[start - 1 : start] == line[end : end + 1] == '"':
-            start, end = start - 1, end + 1
+        # double quotes round ``"$working_directory"`` go with it; inside a
+        # longer double-quoted word the quoting would break, so it is unticked.
+        if name == "working_directory" and context == "double":
+            if line[start - 1 : start] == line[end : end + 1] == '"':
+                start, end = start - 1, end + 1
+            else:
+                confidence = SuggestionConfidence.LOW
         found.append(
             _Found(
                 number,
@@ -369,13 +431,14 @@ def _dollar_suggestions(number: int, line: str, assigned: set[str]) -> list[_Fou
                 end,
                 name,
                 f"{match.group()} is the $name form of {{{{{name}}}}}.",
+                confidence,
             )
         )
     return found
 
 
 def _seed_cross_checks(number: int, line: str, seed: str) -> list[_Found]:
-    pattern = re.compile(rf"(?<![\w${{-]){re.escape(seed)}(?![\w-])")
+    pattern = re.compile(rf"(?<![\w${{!-]){re.escape(seed)}(?![\w=-])")
     return [
         _Found(
             number,
@@ -386,6 +449,7 @@ def _seed_cross_checks(number: int, line: str, seed: str) -> list[_Found]:
             SuggestionConfidence.LOW,
         )
         for match in pattern.finditer(line)
+        if _shell_context(line, match.start()) != "comment"
     ]
 
 
@@ -403,26 +467,29 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
     lines = text.splitlines()
     assigned = _assigned_names(lines)
     primary: list[_Found] = []
-    run_found_all: list[_Found] = []
+    # Run-line values and ``cd`` paths: one job value each, compared below.
+    grouped: list[_Found] = []
     seeds: list[str] = []
     for number, line in enumerate(lines, start=1):
-        if _SBATCH_RE.match(line):
+        sbatch = _SBATCH_RE.match(line)
+        if sbatch:
             primary.extend(_sbatch_suggestions(number, line))
-            primary.extend(_dollar_suggestions(number, line, assigned))
+            primary.extend(_dollar_suggestions(number, line, assigned, sbatch.end()))
             continue
         if _is_comment(line):
             continue
         run_found, seed = _run_line_suggestions(number, line)
-        run_found_all.extend(run_found)
+        grouped.extend(run_found)
         if seed is not None and seed not in seeds:
             seeds.append(seed)
-        primary.extend(_cd_suggestion(number, line))
+        grouped.extend(_cd_suggestion(number, line))
         primary.extend(_dollar_suggestions(number, line, assigned))
 
-    # Run lines that disagree (a serial set-up step before the parallel run)
-    # cannot all take the job's one value, so their values start unticked.
+    # Run lines that disagree (a serial set-up step before the parallel run),
+    # or ``cd`` lines to different directories, cannot all take the job's one
+    # value, so their values start unticked.
     originals: dict[str, set[str]] = {}
-    for item in run_found_all:
+    for item in grouped:
         originals.setdefault(item.variable, set()).add(
             lines[item.line - 1][item.start : item.end].strip("\"'")
         )
@@ -430,7 +497,8 @@ def detect_template_variables(text: str) -> list[TemplateSuggestion]:
         replace(item, confidence=SuggestionConfidence.LOW)
         if len(originals[item.variable]) > 1
         else item
-        for item in run_found_all
+        for item in grouped
+        if item.literal
     )
     primary.sort(key=lambda item: (item.line, item.start))
 
