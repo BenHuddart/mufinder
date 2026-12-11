@@ -1833,7 +1833,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if document is None or resolved_candidate is None:
             return False
         if newest_by_job is None:
-            newest_by_job, _standalone = self.newest_results(document)
+            if self._scoped_newest_by_job is not None:
+                newest_by_job = self._scoped_newest_by_job
+            else:
+                newest_by_job, _standalone = self.newest_results(document)
         result = newest_by_job.get(job.id)
         return (
             phonon_result_source_state(resolved_candidate, definition, job, result)
@@ -1872,16 +1875,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                         else RelaxationRunState(status="ready")
                     )
                     continue
-                edited = job.calc_type == QUANTUM_PHONON_CALC_TYPE and (
-                    super().completed_row_is_edited(definition, candidate.key, job)
-                    or self._source_geometry_changed_since_run(
-                        definition,
-                        candidate.key,
-                        job,
-                        candidate=candidate,
-                        newest_by_job=resolved_newest,
-                    )
-                )
+                edited = self.completed_row_is_edited(definition, candidate.key, job)
                 states[candidate.key] = RelaxationRunState(
                     status=EDITED_ROW_STATUS if edited else effective_row_status(job),
                     job_id=job.id,

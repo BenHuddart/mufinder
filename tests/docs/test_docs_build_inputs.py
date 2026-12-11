@@ -82,10 +82,14 @@ CITED_DOIS: dict[str, tuple[str, ...]] = {
         "10.1080/001075199181521",
         "10.1109/TSMC.1979.4310076",
     ),
-    "user_guide/quantum_corrections.rst": ("10.1038/s42005-023-01260-7",),
+    "user_guide/quantum_corrections.rst": (
+        "10.1038/s42005-023-01260-7",
+        "10.1103/PhysRevB.108.224301",
+    ),
     "user_guide/quantum_corrections_theory.rst": (
         "10.1038/s42005-023-01260-7",
         "10.6084/m9.figshare.23203037.v1",
+        "10.1103/PhysRevB.108.224301",
         "10.1103/PhysRevB.111.054440",
         "10.1107/S0567740874004067",
     ),
