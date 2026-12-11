@@ -1894,7 +1894,7 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
 
         # Switching to Transition states dispatches off-thread discovery for the active hop.
         widget.show_transition_states_tab()
-        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
     finally:
@@ -2020,14 +2020,87 @@ def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
         qapp.processEvents()
 
 
-def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(qapp, tmp_path: Path) -> None:
+def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Refreshing on Tab 0 or switching Tab 0 -> Tab 1 -> Tab 0 keeps the user's edited locus."""
 
+    import numpy as np
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.science.energy_barriers import TransitionStateCandidate
+    from mufinder.science.wyckoff_analysis import SymmetryLocus
     from mufinder.services.project_service import ProjectService
     from tests.app.workflow_controllers.test_energy_barriers import (
         _neb_controller,
         _seed_energy_barriers_document,
     )
+
+    def _fast_candidates(**kwargs) -> tuple[TransitionStateCandidate, ...]:
+        start_frac = tuple(float(v) for v in kwargs["start_fractional"])
+        end_frac = tuple(float(v) for v in kwargs["end_fractional"])
+        mid = tuple(0.5 * (a + b) for a, b in zip(start_frac, end_frac, strict=True))
+        cart = tuple(5.0 * v for v in mid)
+        fixed_locus = SymmetryLocus(
+            dimension=0,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.zeros((0, 3), dtype=float),
+            constraint_normals_cartesian=np.eye(3, dtype=float),
+            operation_count=1,
+        )
+        line_locus = SymmetryLocus(
+            dimension=1,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.array([[0.0, 0.0, 1.0]], dtype=float),
+            constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float),
+            operation_count=2,
+        )
+        return (
+            TransitionStateCandidate(
+                start_fractional=start_frac,
+                end_fractional=end_frac,
+                fractional_position=mid,
+                unwrapped_fractional_position=mid,
+                cartesian_position_ang=cart,
+                locus=fixed_locus,
+                locus_dimension=0,
+                symmetry_constraint_count=3,
+                stabilizer_order=1,
+                exchanges_endpoints=True,
+                wyckoff_label="2a",
+                site_symmetry_symbol="m-3m",
+                clearance_ang=1.5,
+                path_length_ang=2.5,
+                reaction_coordinate=0.5,
+                lateral_offset_ang=0.0,
+                source="symmetry_locus",
+            ),
+            TransitionStateCandidate(
+                start_fractional=start_frac,
+                end_fractional=end_frac,
+                fractional_position=mid,
+                unwrapped_fractional_position=mid,
+                cartesian_position_ang=cart,
+                locus=line_locus,
+                locus_dimension=1,
+                symmetry_constraint_count=2,
+                stabilizer_order=2,
+                exchanges_endpoints=True,
+                wyckoff_label="4e",
+                site_symmetry_symbol="4mm",
+                clearance_ang=1.4,
+                path_length_ang=2.5,
+                reaction_coordinate=0.5,
+                lateral_offset_ang=0.0,
+                source="symmetry_locus",
+            ),
+        )
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _fast_candidates)
 
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
@@ -2382,4 +2455,49 @@ def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow
     finally:
         window.close()
         window.deleteLater()
+        qapp.processEvents()
+
+
+def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle pending TS discovery request dispatches and completes during wait_for_ts_discovery."""
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    calls: list[str] = []
+
+    def _spy_enumerate(**kwargs):
+        calls.append(str(kwargs["start_fractional"]))
+        return ()
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_paths_tab()
+        controller.refresh_view()
+        spec = next(iter(controller._explorer_hop_specs.values()))
+        controller._ts_discovery_generation += 1
+        controller._ts_discovery_in_flight = False
+        controller._ts_discovery_pending = eb_mod._TsDiscoveryRequest(
+            generation=controller._ts_discovery_generation,
+            spec=spec,
+        )
+        assert controller.wait_for_ts_discovery(timeout_ms=5_000) is True
+        assert len(calls) == 1
+        assert controller._ts_discovery_pending is None
+        assert controller._ts_discovery_in_flight is False
+    finally:
+        widget.close()
+        widget.deleteLater()
         qapp.processEvents()

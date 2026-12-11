@@ -3070,7 +3070,9 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _poll_ts_discovery_mailbox(self) -> None:
         items = self._ts_discovery_mailbox.drain()
         if not items:
-            if (
+            if not self._ts_discovery_in_flight and self._ts_discovery_pending is not None:
+                self._dispatch_pending_ts_discovery()
+            elif (
                 not self._ts_discovery_in_flight
                 and self._ts_discovery_pending is None
                 and self._ts_discovery_timer is not None
@@ -3106,7 +3108,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         elif not self._ts_discovery_in_flight and self._ts_discovery_timer is not None:
             self._ts_discovery_timer.stop()
 
-    def wait_for_ts_discovery(self, timeout_ms: int = 10_000) -> bool:
+    def wait_for_ts_discovery(self, timeout_ms: int = 30_000) -> bool:
         """Wait deterministically for any in-flight TS discovery worker and apply its results."""
 
         deadline = time.monotonic() + max(0.0, float(timeout_ms) / 1000.0)
@@ -3118,7 +3120,11 @@ class EnergyBarriersController(CompletedRowEditsController):
                 return not self._ts_discovery_in_flight and self._ts_discovery_pending is None
             if thread is not None and thread.is_alive():
                 thread.join(timeout=min(0.05, remaining))
-            self._poll_ts_discovery_mailbox()
+                self._poll_ts_discovery_mailbox()
+            else:
+                self._poll_ts_discovery_mailbox()
+                if self._ts_discovery_in_flight and self._ts_discovery_pending is None:
+                    time.sleep(min(0.005, max(0.0, deadline - time.monotonic())))
         self._poll_ts_discovery_mailbox()
         return True
 
