@@ -2615,6 +2615,16 @@ def test_energy_barriers_stale_endpoint_and_stale_saddle_blocked_from_submission
     controller.submit(["source-key"], target="local")
     assert local.calls == []
 
+    # Row status uses the compact "stale endpoint" badge while tooltip and Selected path keep the full reason.
+    stale_row = next(row for row in controller._path_rows() if row.key == "source-key")
+    assert stale_row.status == "stale endpoint"
+    assert stale_row.stale is True
+    assert "Reclassified as a transition state." in stale_row.stale_reason
+    assert "Reclassified as a transition state." in stale_row.tooltip
+    preview = controller.path_preview("source-key")
+    assert preview is not None
+    assert "Reclassified as a transition state." in preview.notes
+
 
 def test_nudge_off_ridge_requires_current_hessian_while_open_modes_stays_available(
     tmp_path: Path,

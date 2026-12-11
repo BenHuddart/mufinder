@@ -2187,3 +2187,199 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
         widget.close()
         widget.deleteLater()
         qapp.processEvents()
+
+
+@pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
+def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow(
+    qapp, restore_app_theme, tmp_path: Path, theme_mode: str
+) -> None:
+    """Both tabs fit inside MainWindow at 1160×776 with sidebar and Job Dashboard open."""
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from mufinder.domain.models import Structure
+    from mufinder.science.energy_barriers import enumerate_transition_state_candidates
+    from mufinder.services.project_service import ProjectService
+
+    project_dir = tmp_path / f"eb_fit_{theme_mode}"
+    ProjectService().create_project(project_dir, "GdRu2Si2 Energy Barriers")
+
+    host = Structure(
+        lattice_vectors=((4.16, 0.0, 0.0), (0.0, 4.16, 0.0), (0.0, 0.0, 9.61)),
+        species=("Gd", "Gd", "Ru", "Ru", "Ru", "Ru", "Si", "Si", "Si", "Si"),
+        fractional_positions=(
+            (0.0, 0.0, 0.0),
+            (0.5, 0.5, 0.5),
+            (0.0, 0.5, 0.25),
+            (0.5, 0.0, 0.25),
+            (0.5, 0.0, 0.75),
+            (0.0, 0.5, 0.75),
+            (0.0, 0.0, 0.37),
+            (0.0, 0.0, 0.63),
+            (0.5, 0.5, 0.87),
+            (0.5, 0.5, 0.13),
+        ),
+    )
+    reactant = Structure(
+        lattice_vectors=host.lattice_vectors,
+        species=host.species + ("H:mu",),
+        fractional_positions=host.fractional_positions + ((0.0, 0.0, 0.2),),
+    )
+    product = Structure(
+        lattice_vectors=host.lattice_vectors,
+        species=host.species + ("H:mu",),
+        fractional_positions=host.fractional_positions + ((0.5, 0.0, 0.2),),
+    )
+    candidates = list(
+        enumerate_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+            start_fractional=(0.0, 0.0, 0.2),
+            end_fractional=(0.5, 0.0, 0.2),
+        )
+    )
+    while len(candidates) < 50:
+        candidates.extend(candidates)
+    candidates = candidates[:50]
+
+    window = MainWindow()
+    try:
+        assert window.open_project(project_dir) is True
+        apply_theme(qapp, theme_mode)
+        window.resize(1160, 776)
+        window.show()
+        for _ in range(4):
+            qapp.processEvents()
+        assert window.show_page("energy_barriers") is True
+        for _ in range(4):
+            qapp.processEvents()
+
+        eb = window._energy_barriers_view
+        assert eb is not None
+        eb.set_path_symmetry_note("Paths use the crystal symmetry.")
+
+        # Tab 1: 50 Candidate loci fit without horizontal scrolling or clipping Angle.
+        eb.show_transition_states_tab()
+        eb.transition_state_explorer.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-1",
+                    label="Site 1 → Site 1 along [1 -1 0] (2.08 Å)",
+                    start_fractional=(0.0, 0.0, 0.2),
+                    end_fractional=(0.5, 0.0, 0.2),
+                    length_ang=2.08,
+                    structure=host,
+                    candidates=tuple(candidates),
+                )
+            ]
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        cand_table = eb.transition_state_explorer._candidates_table
+        assert cand_table.rowCount() == 50
+        assert cand_table.horizontalScrollBar().maximum() == 0
+        total_cand_width = sum(cand_table.columnWidth(c) for c in range(cand_table.columnCount()))
+        assert total_cand_width <= cand_table.viewport().width()
+
+        # Tab 2: Completed 42-image NEB band with Job Dashboard open fits stepper + Selected atom.
+        eb.show_paths_tab()
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key=f"p{index}",
+                    hop="Site 1 → Site 2 along [1 0.72 -0.31]",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="495 meV",
+                    barrier_forward_zpe="–",
+                    barrier_reverse="213 meV",
+                    band_key=f"band-{index}",
+                    configured=True,
+                )
+                for index in range(6)
+            ]
+        )
+        image_rows = [
+            EnergyBarrierPreviewImageRow(
+                label=f"Image {index + 1}",
+                distance=f"{index * 0.05:.3f} Å",
+                energy=f"{index * 5} meV",
+                distance_value=index * 0.05,
+                energy_value=index * 0.005,
+            )
+            for index in range(42)
+        ]
+        eb.set_neb_preview(
+            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
+            image_rows=image_rows,
+            structures=[host] * 42,
+        )
+        for _ in range(4):
+            qapp.processEvents()
+
+        min_hint = window.minimumSizeHint()
+        assert min_hint.width() <= 1050
+        assert min_hint.height() <= 600
+        assert eb._paths_scroll.verticalScrollBar().maximum() == 0
+        viewport = eb._paths_scroll.viewport()
+        stepper_bottom = eb._preview_position_label.mapTo(
+            viewport, eb._preview_position_label.rect().bottomRight()
+        ).y()
+        assert stepper_bottom <= viewport.rect().bottom()
+        assert eb._preview_viewer is not None
+        selected_bottom = eb._preview_viewer._selection_label.mapTo(
+            viewport, eb._preview_viewer._selection_label.rect().bottomRight()
+        ).y()
+        assert selected_bottom <= viewport.rect().bottom()
+
+        # Showing provenance notes keeps the paths table compact (3 rows, never expanding to 5).
+        eb.set_neb_preview(
+            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
+            image_rows=image_rows,
+            structures=[host] * 42,
+            notes="Linked saddle TS mirror is stale: Reclassified as a stopping site.",
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        assert eb._paths_tab.height() <= 520
+
+        # Stale endpoint uses compact badge so Parameters and x columns fit with zero overflow.
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key="p-stale",
+                    hop="8g · TS 1 → 8g · TS 1",
+                    path_length="2.944 Å",
+                    status="stale endpoint",
+                    saddle_seed="TS mirror (stale)",
+                    stale=True,
+                    stale_reason="Reclassified as a transition state.",
+                    tooltip="Stale path: Reclassified as a transition state.",
+                ),
+                EnergyBarrierSourceRow(
+                    key="p-done",
+                    hop="8g · TS 1 → Site 2 along [1 0.72 -0.31]",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="495 meV",
+                    barrier_reverse="213 meV",
+                    configured=True,
+                ),
+            ]
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        paths_table = eb._sources_table
+        assert paths_table.horizontalScrollBar().maximum() == 0
+        assert (
+            paths_table.item(0, eb._SOURCE_STATUS_COLUMN).foreground().color().name()
+            == current_palette().warning.lower()
+        )
+        assert "Reclassified as a transition state." in paths_table.item(0, 0).toolTip()
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()

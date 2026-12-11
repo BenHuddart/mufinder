@@ -45,7 +45,6 @@ from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
     arrow_icon,
-    card_margins,
     controls_scroll_area,
     current_palette,
     form_spacing,
@@ -711,9 +710,21 @@ class EnergyBarriersWidget(SourceTableWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.xs)
 
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(form_spacing())
         title = QLabel("Energy Barriers")
         style_section_title(title)
-        layout.addWidget(title)
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        self._path_symmetry_note = ElidingLabel("", self)
+        style_hint_text(self._path_symmetry_note)
+        self._path_symmetry_note.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._path_symmetry_note.setVisible(False)
+        title_row.addWidget(self._path_symmetry_note, 1)
+        layout.addLayout(title_row)
 
         subtitle = QLabel(
             "Explore symmetry-guided transition states, validate saddle modes, and compute "
@@ -735,8 +746,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._explorer_scroll.setWidget(self._transition_state_explorer)
         self._tabs.addTab(self._explorer_scroll, "Transition states")
 
-        self._paths_tab = self._build_paths_tab()
-        self._tabs.addTab(self._paths_tab, "Paths && barriers")
+        self._paths_scroll = controls_scroll_area(self._tabs)
+        self._paths_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._paths_tab = self._build_paths_tab(self._paths_scroll)
+        self._paths_scroll.setWidget(self._paths_tab)
+        self._tabs.addTab(self._paths_scroll, "Paths && barriers")
         layout.addWidget(self._tabs, 1)
 
         self.clear_neb_preview()
@@ -759,7 +773,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def show_paths_tab(self) -> None:
         """Switch to the ``Paths & barriers`` tab."""
 
-        self._tabs.setCurrentWidget(self._paths_tab)
+        self._tabs.setCurrentWidget(self._paths_scroll)
 
     def active_tab_index(self) -> int:
         """Return the currently active tab index (0: Transition states, 1: Paths & barriers)."""
@@ -857,18 +871,12 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._generate_paths_button.clicked.connect(self._emit_generate_paths)
         endpoints_row.addWidget(self._generate_paths_button)
         header.addLayout(endpoints_row)
-
-        self._path_symmetry_note = QLabel("", self)
-        self._path_symmetry_note.setWordWrap(True)
-        style_hint_text(self._path_symmetry_note)
-        self._path_symmetry_note.setVisible(False)
-        header.addWidget(self._path_symmetry_note)
         return header
 
-    def _build_paths_tab(self) -> QWidget:
-        tab = QWidget(self._tabs)
+    def _build_paths_tab(self, parent: QWidget | None = None) -> QWidget:
+        tab = QWidget(parent or self._tabs)
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(0, SPACING.xs, 0, 0)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
         tab_layout.setSpacing(SPACING.xs)
         tab_layout.addWidget(self._build_paths_group())
         tab_layout.addWidget(self._build_inspector_group(), 1)
@@ -877,7 +885,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _build_paths_group(self) -> QGroupBox:
         self._sources_group = QGroupBox("Paths", self)
         sources_layout = QVBoxLayout(self._sources_group)
-        sources_layout.setContentsMargins(card_margins())
+        sources_layout.setContentsMargins(0, 0, 0, 0)
         sources_layout.setSpacing(SPACING.xs)
         self._sources_table = create_workflow_table(
             tuple(header for header, _tip in _PATH_COLUMNS),
@@ -982,17 +990,15 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _build_inspector_group(self) -> QGroupBox:
         group = QGroupBox("Selected path", self)
         inspector_layout = QVBoxLayout(group)
-        inspector_layout.setContentsMargins(card_margins())
+        inspector_layout.setContentsMargins(0, 0, 0, 0)
         inspector_layout.setSpacing(SPACING.xs)
 
         header = QHBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(form_spacing())
-        self._preview_title = QLabel(_NO_PATH_SELECTED_TITLE, group)
-        self._preview_title.setWordWrap(True)
+        self._preview_title = ElidingLabel(_NO_PATH_SELECTED_TITLE, group)
         header.addWidget(self._preview_title, 1)
-        self._preview_summary = QLabel("", group)
-        self._preview_summary.setWordWrap(True)
+        self._preview_summary = ElidingLabel("", group)
         style_hint_text(self._preview_summary)
         header.addWidget(self._preview_summary, 1)
         self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, group)
@@ -1007,8 +1013,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         header.addWidget(self._popout_viewer_button)
         inspector_layout.addLayout(header)
 
-        self._preview_notes = QLabel("", group)
-        self._preview_notes.setWordWrap(True)
+        self._preview_notes = ElidingLabel("", group)
         style_hint_text(self._preview_notes)
         self._preview_notes.setVisible(False)
         inspector_layout.addWidget(self._preview_notes)
@@ -1048,7 +1053,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_splitter.addWidget(self._preview_viewer_placeholder)
         self._preview_splitter.setStretchFactor(0, 0)
         self._preview_splitter.setStretchFactor(1, 1)
-        self._preview_splitter.setSizes([420, 620])
+        self._preview_splitter.setSizes([380, 520])
         inspector_layout.addWidget(self._preview_splitter, 1)
         return group
 
@@ -1099,6 +1104,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Show which symmetry groups the generated paths; hidden when ``text`` is empty."""
 
         self._path_symmetry_note.setText(text)
+        self._path_symmetry_note.setToolTip(text)
         self._path_symmetry_note.setVisible(bool(text))
 
     def set_sources(self, rows: list[EnergyBarrierSourceRow]) -> None:
@@ -1189,7 +1195,11 @@ class EnergyBarriersWidget(SourceTableWidget):
                     for column in range(table.columnCount()):
                         item = table.item(row_index, column)
                         if item is not None:
-                            item.setForeground(muted_text_brush())
+                            item.setForeground(
+                                warning_brush
+                                if column == self._SOURCE_STATUS_COLUMN
+                                else muted_text_brush()
+                            )
                     continue
                 for column in range(table.columnCount()):
                     item = table.item(row_index, column)
@@ -1358,7 +1368,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_title.setText(title)
         self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
         self._preview_summary.setText(summary)
+        self._preview_summary.setToolTip(summary)
         self._preview_notes.setText(notes)
+        self._preview_notes.setToolTip(notes)
         self._preview_notes.setVisible(bool(notes))
         self._popout_viewer_button.setEnabled(True)
         start = tuple(float(value) for value in start_cartesian)
@@ -1450,6 +1462,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_title.setText(title)
         self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
         self._preview_notes.setText(notes)
+        self._preview_notes.setToolTip(notes)
         self._preview_notes.setVisible(bool(notes))
         self._preview_rows = list(image_rows)
         self._preview_path_name = path_name
@@ -1469,7 +1482,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_title.setText(text)
         self._preview_title.setToolTip(text)
         self._preview_summary.setText("")
+        self._preview_summary.setToolTip("")
         self._preview_notes.setText("")
+        self._preview_notes.setToolTip("")
         self._preview_notes.setVisible(False)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         # A title says why a selected path shows nothing, so the empty area adds no text.
@@ -1675,7 +1690,9 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         row = self._preview_rows[clamped]
         structure = self._preview_structures[clamped]
-        self._preview_summary.setText(f"{row.distance} along the band  ·  E − E₀ {row.energy}")
+        summary_text = f"{row.distance} along the band  ·  E − E₀ {row.energy}"
+        self._preview_summary.setText(summary_text)
+        self._preview_summary.setToolTip(summary_text)
         self._profile_plot.set_selected_index(clamped)
         self._preview_position_label.setText(f"Image {clamped + 1} / {len(self._preview_rows)}")
         self._preview_prev_button.setEnabled(clamped > 0)

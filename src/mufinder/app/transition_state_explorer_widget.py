@@ -61,6 +61,7 @@ from mufinder.app.workflow_table_utils import (
     fit_table_height_to_rows,
     set_header_tooltips,
     set_workflow_table_item,
+    table_natural_width,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
 from mufinder.domain.constants import MEV_PER_EV
@@ -97,6 +98,7 @@ _PLANE_SURFACE_ALPHA = 0.24
 _PLANE_BORDER_ALPHA = 0.55
 _MIN_SAVED_ROWS = 2
 _MAX_SAVED_ROWS = 4
+_CANDIDATES_PANE_MAX_MIN_WIDTH = 420
 _UEP_PROFILE_DEBOUNCE_MS = 35
 _WORKER_POLL_INTERVAL_MS = 15
 _UEP_CACHE_MAX_SIZE = 64
@@ -860,12 +862,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._main_splitter = _ExplorerSplitter(Qt.Orientation.Horizontal, self._explorer_group)
         self._main_splitter.setChildrenCollapsible(False)
 
-        left_pane = QWidget(self._main_splitter)
-        left_layout = QVBoxLayout(left_pane)
+        self._candidates_pane = QWidget(self._main_splitter)
+        left_layout = QVBoxLayout(self._candidates_pane)
         left_layout.setContentsMargins(0, 0, 0, 0)
         left_layout.setSpacing(SPACING.xs)
 
-        self._candidates_heading = QLabel("Candidate loci", left_pane)
+        self._candidates_heading = QLabel("Candidate loci", self._candidates_pane)
         style_hint_text(self._candidates_heading)
         left_layout.addWidget(self._candidates_heading)
 
@@ -875,7 +877,7 @@ class TransitionStateExplorerWidget(QWidget):
             resize_to_contents_columns=(2, 3),
             stretch_last_section=False,
             accessible_name="Candidate loci",
-            parent=left_pane,
+            parent=self._candidates_pane,
         )
         set_header_tooltips(self._candidates_table, _CANDIDATE_HEADER_TOOLTIPS)
         distribute_spare_column_width(self._candidates_table, {0: 3, 1: 2})
@@ -885,7 +887,9 @@ class TransitionStateExplorerWidget(QWidget):
         self._candidates_table.itemSelectionChanged.connect(self._on_candidate_selection_changed)
         left_layout.addWidget(self._candidates_table, 1)
 
-        self._candidates_empty_label = make_empty_state_label(_EMPTY_HOPS_MESSAGE, parent=left_pane)
+        self._candidates_empty_label = make_empty_state_label(
+            _EMPTY_HOPS_MESSAGE, parent=self._candidates_pane
+        )
         left_layout.addWidget(self._candidates_empty_label, 1)
 
         self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
@@ -902,11 +906,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._right_splitter.setStretchFactor(1, 2)
         self._right_splitter.setSizes([240, 165])
 
-        self._main_splitter.addWidget(left_pane)
+        self._main_splitter.addWidget(self._candidates_pane)
         self._main_splitter.addWidget(self._right_splitter)
         self._main_splitter.setStretchFactor(0, 2)
         self._main_splitter.setStretchFactor(1, 3)
-        self._main_splitter.setSizes([380, 720])
+        self._main_splitter.setSizes([380, 520])
+        self._sync_candidates_pane_minimum_width()
         layout.addWidget(self._main_splitter, 1)
 
         # Interactive locus controls + action buttons
@@ -1497,9 +1502,11 @@ class TransitionStateExplorerWidget(QWidget):
         ):
             self._drawn_palette = current_palette()
             self._refresh_theme_visuals()
+            self._sync_candidates_pane_minimum_width()
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._sync_candidates_pane_minimum_width()
         reopened = self._closed
         self._closed = False
         if self._tab_order_dirty:
@@ -1663,6 +1670,17 @@ class TransitionStateExplorerWidget(QWidget):
                 for col, text in enumerate(values):
                     set_workflow_table_item(self._candidates_table, row_index, col, text)
             self._candidates_table.resizeRowsToContents()
+        self._sync_candidates_pane_minimum_width()
+
+    def _sync_candidates_pane_minimum_width(self) -> None:
+        """Protect the candidate table's four columns from horizontal clipping inside the splitter."""
+
+        if not hasattr(self, "_candidates_pane"):
+            return
+        natural = table_natural_width(self._candidates_table)
+        target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        if self._candidates_pane.minimumWidth() != target:
+            self._candidates_pane.setMinimumWidth(target)
 
     def _refresh_empty_states(self) -> None:
         has_hops = bool(self._hops) or bool(self._candidates)

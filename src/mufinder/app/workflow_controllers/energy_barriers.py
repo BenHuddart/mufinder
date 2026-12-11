@@ -1609,12 +1609,27 @@ class EnergyBarriersController(CompletedRowEditsController):
             charge_state_label_for_job(candidate.reactant.job),
             "pristine supercell",
         ]
+        raw_source = next(
+            (
+                source
+                for source in energy_barrier_generated_sources(document)
+                if str(source.get("key", "")).strip() == key
+            ),
+            {},
+        )
+        endpoint_stale_reason = (
+            ""
+            if self.job_for_neb_source_key(definition, key) is not None
+            else energy_barrier_source_stale_reason(document, raw_source)
+        )
+        if endpoint_stale_reason:
+            notes_parts.append(f"Stale endpoint: {endpoint_stale_reason}")
         if saddle_record is not None:
             if saddle_stale_reason:
                 notes_parts.append(
                     f"Linked saddle '{saddle_record.name}' is stale: {saddle_stale_reason}"
                 )
-            else:
+            elif not endpoint_stale_reason:
                 barrier_summary = evaluate_path_barriers(
                     document,
                     reactant=candidate.reactant,
@@ -3444,7 +3459,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if distinct_live_note:
             tooltip_lines.append(distinct_live_note)
         can_promote_peak = False
-        inspector_rev_parts: list[str] = [saddle_seed_text, status_text]
+        inspector_rev_parts: list[str] = [saddle_seed_text]
 
         images = self._band_images(band.result) if band is not None else None
         if images is not None:
@@ -3455,11 +3470,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                 can_promote_peak = False
 
         if endpoint_stale_reason:
-            status_text = endpoint_stale_reason
+            status_text = "stale endpoint"
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
         elif saddle_stale_reason and band is None:
             status_text = "stale saddle"
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
+        inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
 
         summary: PathBarrierSummary | None = None
         if candidate is not None and not endpoint_stale_reason:
