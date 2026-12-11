@@ -42,6 +42,8 @@ from mufinder.services.script_template import (
     template_sets_partition,
     template_variable,
     validate_template_text,
+    render_template_text,
+    template_text_lines,
 )
 
 
@@ -1153,3 +1155,25 @@ def test_variables_only_in_ignored_directives_count_as_unused() -> None:
 
 def test_format_mem_per_cpu_ignores_values_too_large_to_convert() -> None:
     assert format_mem_per_cpu(1e308) == ""
+
+
+def test_template_text_lines_break_only_at_newlines() -> None:
+    # A form feed (or \v, \x1c,  ) is a line break to str.splitlines,
+    # but not to the editor: validation, rendering and the preview agree.
+    text = "#!/bin/bash\n# a\fb {{queue}}\n{{castep_command}}\n"
+
+    assert template_text_lines(text) == [
+        "#!/bin/bash",
+        "# a\fb {{queue}}",
+        "{{castep_command}}",
+        "",
+    ]
+    assert "".join(template_text_lines(text, keepends=True)) == text
+    assert [use.line for use in find_template_variables(text)] == [2, 3]
+    assert validate_template_text("#!/bin/bash\n# a\f{{bad}}\n{{castep_command}}\n")[0].line == 2
+
+    values = {"queue": "", "castep_command": "srun castep.mpi Si"}
+    # The whole line 2 is left out, not just the part after the form feed.
+    assert render_template_text(text, values) == "#!/bin/bash\nsrun castep.mpi Si\n"
+    preview = preview_template_lines(text, values)
+    assert [line.omitted for line in preview[:3]] == [(), ("queue",), ()]

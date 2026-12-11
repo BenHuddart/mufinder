@@ -1201,8 +1201,8 @@ underneath:
   ``optional`` or ``used``; hovering one shows its description and an example.
   Double-click a variable, press Enter on it or click ``Insert at cursor`` to
   write ``{{name}}`` at the cursor, in place of any selected text. Selecting a
-  variable tints its uses in the template. ``Show variables`` in the toolbar
-  hides the list and brings it back.
+  variable tints its uses in the template. ``Hide variables`` in the toolbar
+  hides the list; it then reads ``Show variables`` and brings the list back.
 - ``Template`` is the text, in a fixed-width font with line numbers. Long lines
   scroll sideways rather than wrap. Known variables are tinted, a ``{{…}}``
   that names no variable (or a ``{{`` left open) is underlined in the error

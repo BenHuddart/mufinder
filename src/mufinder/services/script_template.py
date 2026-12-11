@@ -234,11 +234,27 @@ class TemplateTextError(ValueError):
         )
 
 
+def template_text_lines(text: str, *, keepends: bool = False) -> list[str]:
+    """Split template text into lines at ``\n`` only, as the editor shows them.
+
+    Validation, rendering, the preview and the editor's advice all count
+    lines this way, so a form feed or other separator ``str.splitlines``
+    breaks at stays inside its line. ``keepends`` keeps each ``\n``; a
+    final empty line is dropped then, so joining gives ``text`` back.
+    """
+
+    lines = text.split("\n")
+    if not keepends:
+        return lines
+    kept = [f"{line}\n" for line in lines[:-1]]
+    return [*kept, lines[-1]] if lines[-1] else kept
+
+
 def find_template_variables(text: str) -> list[TemplateVariableUse]:
     """Return every ``{{…}}`` in ``text``, known or not, in reading order."""
 
     uses: list[TemplateVariableUse] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(template_text_lines(text), start=1):
         for match in _TEXT_VARIABLE_RE.finditer(line):
             uses.append(
                 TemplateVariableUse(
@@ -264,7 +280,7 @@ def _variable_problems(text: str) -> list[TemplateProblem]:
     """Unknown or empty ``{{…}}`` names and unclosed ``{{``, line by line."""
 
     problems: list[TemplateProblem] = []
-    for number, line in enumerate(text.splitlines(), start=1):
+    for number, line in enumerate(template_text_lines(text), start=1):
         for match in _TEXT_VARIABLE_RE.finditer(line):
             name = match.group(1)
             if not name:
@@ -296,7 +312,7 @@ def validate_template_text(text: str) -> list[TemplateProblem]:
             )
         )
     problems.extend(_variable_problems(text))
-    if not any(_runs_castep(line) for line in text.splitlines()):
+    if not any(_runs_castep(line) for line in template_text_lines(text)):
         problems.append(
             TemplateProblem(
                 0,
@@ -338,7 +354,7 @@ def fill_template_text(text: str, values: Mapping[str, str | None]) -> FilledTem
         raise TemplateTextError(problems)
     kept: list[str] = []
     omitted: list[OmittedLine] = []
-    for number, line in enumerate(text.splitlines(keepends=True), start=1):
+    for number, line in enumerate(template_text_lines(text, keepends=True), start=1):
         names = [match.group(1) for match in _TEXT_VARIABLE_RE.finditer(line)]
         empty_optional = tuple(
             name
@@ -379,7 +395,9 @@ def _omitted_run_problems(text: str, filled: FilledTemplate) -> list[TemplatePro
     """A problem for each CASTEP line left out, when every one of them is."""
 
     run_lines = {
-        number for number, line in enumerate(text.splitlines(), start=1) if _runs_castep(line)
+        number
+        for number, line in enumerate(template_text_lines(text), start=1)
+        if _runs_castep(line)
     }
     omitted_runs = [omitted for omitted in filled.omitted if omitted.line in run_lines]
     if not run_lines or len(omitted_runs) < len(run_lines):
@@ -538,7 +556,7 @@ def template_sets_partition(
     if template_script_text.strip():
         partition_lines = [
             line
-            for line in template_script_text.splitlines()
+            for line in template_text_lines(template_script_text)
             if _SBATCH_PARTITION_LINE_RE.match(line)
         ]
         uses_queue = any(
@@ -569,7 +587,7 @@ def _header_length(lines: list[str]) -> int:
 def _active_directives(text: str) -> list[tuple[int, str]]:
     """The ``#SBATCH`` lines ``sbatch`` reads, before the first command, by number."""
 
-    lines = text.split("\n")
+    lines = template_text_lines(text)
     return [
         (number, line)
         for number, line in enumerate(lines[: _header_length(lines)], start=1)
@@ -938,7 +956,7 @@ def preview_template_lines(text: str, values: Mapping[str, str | None]) -> list[
     """
 
     lines: list[PreviewLine] = []
-    for line in text.split("\n"):
+    for line in template_text_lines(text):
         names = [match.group(1) for match in _TEXT_VARIABLE_RE.finditer(line)]
         omitted = tuple(
             name
@@ -1060,7 +1078,7 @@ def template_text_advice(text: str) -> list[TemplateAdvice]:
 
     if not text.strip():
         return []
-    lines = text.split("\n")
+    lines = template_text_lines(text)
     uses = [
         replace(use, line=number)
         for number, line in enumerate(lines, start=1)

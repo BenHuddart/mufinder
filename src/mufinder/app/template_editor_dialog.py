@@ -564,7 +564,6 @@ class TemplateEditorDialog(QDialog):
         self._syncing_scroll = False
 
         self.setWindowTitle("Job script template")
-        self.setSizeGripEnabled(True)
         self.setMinimumSize(_MINIMUM_SIZE)
         self.resize(_DEFAULT_SIZE)
 
@@ -610,10 +609,11 @@ class TemplateEditorDialog(QDialog):
         self._reset_button.setToolTip("Put back the template this editor started from.")
         toolbar.addWidget(self._reset_button)
         toolbar.addStretch(1)
-        self._variables_toggle = QPushButton("Show variables", self)
+        self._variables_toggle = QPushButton(self)
         self._variables_toggle.setCheckable(True)
         self._variables_toggle.setChecked(True)
         self._variables_toggle.setToolTip("Show or hide the list of template variables.")
+        self._name_variables_toggle(True)
         toolbar.addWidget(self._variables_toggle)
         return toolbar
 
@@ -653,10 +653,12 @@ class TemplateEditorDialog(QDialog):
         self._editor.setAccessibleName("Template")
         column_layout.addWidget(self._editor, 1)
         # Captions go under the panes, so the two panes' lines start level.
-        hint = QLabel("Type {{ to choose a variable; hover one to see its value.", column)
-        hint.setWordWrap(True)
-        style_hint_text(hint)
-        column_layout.addWidget(hint)
+        self._template_hint = QLabel(
+            "Type {{ to choose a variable; hover one to see its value.", column
+        )
+        self._template_hint.setWordWrap(True)
+        style_hint_text(self._template_hint)
+        column_layout.addWidget(self._template_hint)
         return column
 
     def _build_preview_column(self) -> QWidget:
@@ -671,8 +673,15 @@ class TemplateEditorDialog(QDialog):
         return column
 
     def _caption(self) -> str:
-        queue = f"the queue {self._queue_name}" if self._queue_name else "no queue"
-        return f"The profile's defaults on {queue}, for the seed {PREVIEW_SEED_NAME}."
+        queue = f"on the queue {self._queue_name}" if self._queue_name else "and no queue"
+        return f"Rendered with this profile's defaults {queue}, for the seed {PREVIEW_SEED_NAME}."
+
+    def _name_variables_toggle(self, shown: bool) -> None:
+        """Name the toggle by what a click does: hide the list when it shows."""
+
+        text = "Hide variables" if shown else "Show variables"
+        self._variables_toggle.setText(text)
+        self._variables_toggle.setAccessibleName(text)
 
     def _build_messages(self) -> QWidget:
         self._messages_area = controls_scroll_area(self)
@@ -690,6 +699,7 @@ class TemplateEditorDialog(QDialog):
         self._load_button.clicked.connect(self._load_from_file)
         self._reset_button.clicked.connect(self._reset)
         self._variables_toggle.toggled.connect(self._variables_column.setVisible)
+        self._variables_toggle.toggled.connect(self._name_variables_toggle)
         self._columns.splitterMoved.connect(
             lambda *_: self._variables_toggle.setChecked(self._columns.sizes()[0] > 0)
         )
@@ -707,6 +717,9 @@ class TemplateEditorDialog(QDialog):
             view.horizontalScrollBar().rangeChanged.connect(
                 lambda *_: self._match_horizontal_bars()
             )
+        self._captions = (self._template_hint, self._preview_caption)
+        for caption in self._captions:
+            caption.installEventFilter(self)
         self._button_box.accepted.connect(self.accept)
         self._button_box.rejected.connect(self.reject)
 
@@ -804,6 +817,9 @@ class TemplateEditorDialog(QDialog):
             self._editor.insert_variable(name)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: ANN001, N802 - Qt API naming.
+        # Watched from before the captions exist, for the variable list's keys.
+        if watched in getattr(self, "_captions", ()) and event.type() == QEvent.Type.Resize:
+            self._match_caption_heights()
         # Enter in the variable list inserts the variable rather than pressing OK.
         if (
             watched is self._variables_list
@@ -989,6 +1005,30 @@ class TemplateEditorDialog(QDialog):
             other.verticalScrollBar().setValue(value)
         finally:
             self._syncing_scroll = False
+
+    def _match_caption_heights(self) -> None:
+        """Give the captions under both panes one height, so the panes stay level.
+
+        A caption that wraps to more lines than the other would make its
+        pane shorter, and the two panes' scroll ranges would then differ.
+        """
+
+        # A label's height for a width counts its own minimum, so measure the text.
+        height = max(
+            caption.fontMetrics()
+            .boundingRect(
+                QRect(0, 0, max(caption.contentsRect().width(), 1), 100_000),
+                Qt.TextFlag.TextWordWrap,
+                caption.text(),
+            )
+            .height()
+            + caption.height()
+            - caption.contentsRect().height()
+            for caption in self._captions
+        )
+        for caption in self._captions:
+            if caption.minimumHeight() != height:
+                caption.setMinimumHeight(height)
 
     def _match_horizontal_bars(self) -> None:
         """Show a horizontal scroll bar on both panes when either is too wide.

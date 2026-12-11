@@ -74,6 +74,22 @@ def test_editor_starts_from_the_starting_text_and_stores_nothing_untouched(make_
     assert dialog.stored_text() == _PLAIN
 
 
+@pytest.mark.parametrize("size", [(1100, 640), (1000, 560), (800, 480)])
+def test_the_buttons_keep_the_dialog_margin_at_every_size(make_dialog, size) -> None:  # noqa: ANN001
+    dialog = make_dialog()
+    dialog.resize(*size)
+    dialog.show()
+    QApplication.processEvents()
+
+    # No size grip sits under Cancel, and Cancel keeps the left margin on the right.
+    assert not dialog.isSizeGripEnabled()
+    cancel = dialog._button_box.button(QDialogButtonBox.StandardButton.Cancel)
+    right = dialog.width() - cancel.mapTo(dialog, cancel.rect().bottomRight()).x() - 1
+    left = dialog._load_button.mapTo(dialog, dialog._load_button.rect().topLeft()).x()
+    assert right == left > 0
+    assert cancel.mapTo(dialog, cancel.rect().bottomRight()).y() < dialog.height()
+
+
 def test_editor_keeps_stored_text_even_when_it_is_the_starting_text(make_dialog) -> None:
     dialog = make_dialog(text=_SLURM_START)
 
@@ -90,11 +106,11 @@ def test_editor_names_its_controls_and_sets_the_queue_caption(make_dialog) -> No
     assert dialog.editor().accessibleName() == "Template"
     assert dialog.preview().accessibleName() == "Preview"
     assert dialog._variables_list.accessibleName() == "Variables"
-    assert "on the queue compute" in dialog._preview_caption.text()
-    assert (
-        make_dialog(config=template_profile(default_queue_name=""))
-        ._preview_caption.text()
-        .startswith("The profile's defaults on no queue")
+    assert dialog._preview_caption.text() == (
+        "Rendered with this profile's defaults on the queue compute, for the seed Si_relax."
+    )
+    assert make_dialog(config=template_profile(default_queue_name=""))._preview_caption.text() == (
+        "Rendered with this profile's defaults and no queue, for the seed Si_relax."
     )
 
 
@@ -319,10 +335,14 @@ def test_the_variables_column_can_be_hidden(make_dialog) -> None:
     dialog = make_dialog()
     dialog.show()
 
-    dialog._variables_toggle.click()
+    toggle = dialog._variables_toggle
+    assert (toggle.text(), toggle.accessibleName()) == ("Hide variables", "Hide variables")
+    toggle.click()
     assert not dialog._variables_column.isVisible()
-    dialog._variables_toggle.click()
+    assert (toggle.text(), toggle.accessibleName()) == ("Show variables", "Show variables")
+    toggle.click()
     assert dialog._variables_column.isVisible()
+    assert toggle.text() == "Hide variables"
 
 
 # -------------------------------------------------------------------- preview
@@ -375,6 +395,17 @@ def test_template_and_preview_scroll_together(make_dialog) -> None:
     assert dialog.preview().verticalScrollBar().value() == 60
     dialog.preview().verticalScrollBar().setValue(25)
     assert dialog.editor().verticalScrollBar().value() == 25
+
+
+@pytest.mark.parametrize("size", [(1100, 640), (800, 480)])
+def test_the_panes_stay_level_when_one_caption_wraps(make_dialog, size) -> None:  # noqa: ANN001
+    dialog = make_dialog()
+    dialog.resize(*size)
+    dialog.show()
+    QApplication.processEvents()
+
+    assert dialog._template_hint.height() == dialog._preview_caption.height()
+    assert dialog.editor().height() == dialog.preview().height()
 
 
 def test_a_wide_line_in_one_pane_gives_both_a_horizontal_bar(make_dialog) -> None:
