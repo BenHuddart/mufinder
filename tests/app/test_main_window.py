@@ -38,11 +38,6 @@ from mufinder.app.main_window import MainWindow
 from mufinder.app.project_navigator import PROJECT_HOME_ROUTE
 from tests.support.main_window import answer_new_project, select_route
 from tests.support.muon_sites import add_relaxed_muon_site, choose_page_sites
-from mufinder.services.muon_sites_summary import (
-    ENERGY_BARRIERS_SCOPE,
-    QUANTUM_CORRECTIONS_SCOPE,
-    set_show_every_relaxed_site,
-)
 from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.castep_io.ts_parser import TransitionStateImage, TransitionStatePath
@@ -509,7 +504,12 @@ def test_main_window_routes_to_quantum_view_and_construction_placeholders(
 
     assert window._main_stack.currentWidget() is window._energy_barriers_view
     assert window._energy_barriers_view.accessibleName() == "Energy Barriers workflow"
-    assert window._energy_barriers_view.findChildren(QTabWidget) == []
+    tabs = window._energy_barriers_view.findChildren(QTabWidget)
+    assert len(tabs) == 1
+    assert [tabs[0].tabText(i).replace("&&", "&") for i in range(tabs[0].count())] == [
+        "Transition states",
+        "Paths & barriers",
+    ]
     window.close()
 
 
@@ -3187,9 +3187,9 @@ def test_main_window_records_neb_result_and_loads_preview(
 
     assert window._energy_barriers_view._profile_plot.point_count() == 3
     assert window._energy_barriers_view._preview_position_label.text() == "Image 1 / 3"
-    assert results_table.item(0, 4).text() == "200 meV"
-    assert results_table.item(0, 5).text() == "100 meV"
-    assert results_table.item(0, 6).text() == "+100 meV"
+    assert results_table.item(0, 5).text() == "200 meV"
+    assert results_table.item(0, 6).text() == "–"
+    assert results_table.item(0, 7).text() == "100 meV"
     window._energy_barriers_view._preview_next_button.click()
     assert window._energy_barriers_view._preview_position_label.text() == "Image 2 / 3"
 
@@ -3912,8 +3912,6 @@ def test_main_window_quantum_sources_show_energy_relative_to_comparable_minimum(
     service = ProjectService()
     doc = service.create_project(tmp_path / "quantum_relative_energy.mufinder", "Quantum dE")
     window._document = doc
-    set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
-    set_show_every_relaxed_site(doc, ENERGY_BARRIERS_SCOPE, True)
     positive = "castep_positivemuon_relaxation"
     low = add_relaxed_muon_site(
         doc, label="low", charge_calc_type=positive, species=["Si", "H:mu"], total_energy=-100.0

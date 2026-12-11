@@ -17,20 +17,16 @@ from collections.abc import Iterable, Sequence
 
 from mufinder.domain.models import Job
 from mufinder.science.energy_barriers import hop_cartesian_vector, hop_direction_label
-from mufinder.services.muon_sites_summary import (
-    ENERGY_BARRIERS_SCOPE,
-    DownstreamSiteScope,
-    downstream_site_scope,
-)
 from mufinder.services.project_document import ProjectDocument
 from mufinder.services.source_candidates import (
     EnergyBarrierSourceCandidate,
     QuantumSourceCandidate,
     charge_state_for_job,
     charge_state_label_for_job,
+    eligible_energy_barrier_endpoint_candidates,
     eligible_energy_barrier_source_candidates,
-    eligible_quantum_source_candidates,
 )
+from mufinder.services.stopping_sites import site_record_names
 
 
 def more_than_one_charge_state(candidates: Iterable[QuantumSourceCandidate]) -> bool:
@@ -63,31 +59,38 @@ def _hop_direction(document: ProjectDocument, candidate: EnergyBarrierSourceCand
 def energy_barrier_hop_names(
     document: ProjectDocument | None,
     candidates: Sequence[EnergyBarrierSourceCandidate] | None = None,
-    scope: DownstreamSiteScope | None = None,
 ) -> dict[str, str]:
     """Return each eligible path's name by its key, as the Energy Barriers page gives it.
 
-    The endpoints use the endpoint pickers' site labels. Paths that would share
-    a name also give the hop direction when it tells them apart. ``candidates``
-    and ``scope`` default to the page's own: every eligible generated path and
-    the Energy Barriers site scope.
+    Endpoints are named directly from their :class:`~mufinder.domain.models.StoppingSite`
+    records (falling back to the relaxed site's label when no record exists).
+    Paths that would share a name also give the hop direction when it tells them
+    apart. ``candidates`` defaults to every eligible generated path.
     """
 
     if document is None:
         return {}
     if candidates is None:
         candidates = eligible_energy_barrier_source_candidates(document)
-    if scope is None:
-        scope = downstream_site_scope(document, ENERGY_BARRIERS_SCOPE)
+    if not candidates:
+        return {}
+    endpoints = eligible_energy_barrier_endpoint_candidates(document)
+    all_site_candidates: dict[str, QuantumSourceCandidate] = {
+        candidate.key: candidate for candidate in endpoints
+    }
+    for candidate in candidates:
+        all_site_candidates.setdefault(candidate.reactant.key, candidate.reactant)
+        all_site_candidates.setdefault(candidate.product.key, candidate.product)
+    site_names = site_record_names(document, list(all_site_candidates.values()))
     show_charge = more_than_one_charge_state(
         [
-            *scope.scoped_candidates(eligible_quantum_source_candidates(document)),
+            *endpoints,
             *(candidate.reactant for candidate in candidates),
         ]
     )
     names = {
         candidate.key: charged_label(
-            f"{scope.hop_site_name(candidate.reactant)} → {scope.hop_site_name(candidate.product)}",
+            f"{site_names[candidate.reactant.key]} → {site_names[candidate.product.key]}",
             candidate.reactant.job,
             show_charge,
         )

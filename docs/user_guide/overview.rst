@@ -318,10 +318,10 @@ fitted Wyckoff labels, analyses the host displacements around a site, and
 exports the relaxed positions as CIF. ``Pin to summary`` copies a workspace's
 distinct sites to the ``Muon Sites`` summary page, which shows one card per
 charge state with a ranked site table, a 3D preview, links back into the
-analysis, and CIF export of the pinned sites. Quantum Corrections and Energy
-Barriers list the pinned sites by default, with a ``Show every relaxed site``
-option for the full list; Magnetic Fields adds relaxed and UEP sites directly
-from the shared Site catalogue.
+analysis, and CIF export of the pinned sites. Downstream workflows (Hyperfine
+Coupling, Magnetic Fields, Quantum Corrections and Energy Barriers) pick sites
+from the shared Site catalogue, where pinned sites appear with their summary
+names alongside unpinned relaxed sites, UEP estimates and transition states.
 
 See :doc:`/user_guide/structural_relaxation_analysis`.
 :doc:`/user_guide/examples/cof2` clusters its relaxations into three sites,
@@ -425,14 +425,20 @@ energies of two sites with a barrier.
 Energy Barriers
 ~~~~~~~~~~~~~~~
 
-``Energy Barriers`` takes an ordered pair of relaxed muon sites, generates the
-symmetry-distinct paths between them (including same-site hops, with an
-optional maximum length), and builds a climbing-image NEB job for each chosen
-path from the two relaxed endpoints. Paths can be previewed in the pristine
-supercell, configured per row (including CASTEP task farming), and inspected
-once complete: a results table lists forward and reverse barriers and ``ΔE``,
-and an inspector scrubs the reaction profile with a linked
-structure viewer.
+``Energy Barriers`` provides a two-tab workspace (``Transition states`` and
+``Paths & barriers``) beneath shared Site catalogue endpoint pickers and
+symmetry-distinct hop generation (including same-site hops with an optional
+maximum length). On ``Transition states``, an interactive 3D explorer discovers
+symmetry loci and corridor saddle candidates along a hop, previews clearance
+and optional UEP profiles, saves transition states to the Site catalogue, and
+hands them directly to ``Muon Sites > Relaxations`` and ``Quantum Corrections``
+(Muon-only Hessian) to verify first-order saddle modes, nudge off higher-order
+ridges, or reclassify false saddles. On ``Paths & barriers``, paths can link a
+shared transition state (reporting direct classical and zero-point-corrected
+``Fwd + ΔZPE`` barriers once relaxed, and seeding ``POSITIONS_FRAC_INTERMEDIATE``)
+or run climbing-image NEB from ``Auto (IDPP)``, with per-row configuration and
+task farming, an interactive reaction-profile inspector with linked 3D viewer,
+and promotion of completed NEB peaks to transition states.
 
 See :doc:`/user_guide/energy_barriers`. :doc:`/user_guide/examples/gdru2si2`
 follows a real nudged elastic band between two muon sites and compares its

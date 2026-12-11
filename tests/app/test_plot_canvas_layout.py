@@ -316,6 +316,7 @@ def _energy_barriers_page(
     dialog = QDialog()
     page = EnergyBarriersWidget(dialog)
     QVBoxLayout(dialog).addWidget(page)
+    page.show_paths_tab()
     page.set_neb_preview(
         title="Site 1 → site 2",
         image_rows=rows,

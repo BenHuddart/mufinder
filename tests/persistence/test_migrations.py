@@ -437,6 +437,7 @@ def test_schema_3_inline_dipolar_tensor_is_converted_after_becoming_a_record() -
 
 def test_retired_ui_state_keys_are_dropped_and_reported() -> None:
     assert "polarisation_form" in RETIRED_UI_STATE_KEYS
+    assert "downstream_show_every_relaxed_site" in RETIRED_UI_STATE_KEYS
     ui_state: dict[str, object] = {key: 1.0 for key in RETIRED_UI_STATE_KEYS}
     ui_state["convergence_form"] = {"kept": True}
 

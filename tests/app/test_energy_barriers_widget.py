@@ -75,38 +75,68 @@ def _completed_row(key: str = "path-a", hop: str = "A → B", **fields) -> Energ
 
 def _path_table_cells(widget: EnergyBarriersWidget, row: int) -> list[str]:
     table = widget._sources_table
-    return [table.item(row, column).text() for column in range(table.columnCount())]
+    return [table.item(row, column).text() for column in range(8)]
 
 
-def test_energy_barriers_page_is_one_page_with_barriers_in_the_path_table(qapp) -> None:
+def test_energy_barriers_page_has_two_tabs_and_ten_column_paths_table(qapp) -> None:
     widget = EnergyBarriersWidget()
     table = widget._sources_table
-    assert widget.findChildren(QTabWidget) == []
+    tabs = widget.findChildren(QTabWidget)
+    assert len(tabs) == 1
+    assert [tabs[0].tabText(i).replace("&&", "&") for i in range(tabs[0].count())] == [
+        "Transition states",
+        "Paths & barriers",
+    ]
+    assert tabs[0].tabText(1) == "Paths && barriers"
     assert [table.horizontalHeaderItem(index).text() for index in range(table.columnCount())] == [
         "Hop",
         "Length",
+        "Saddle / seed",
         "Farms",
         "Status",
         "Forward",
+        "Fwd + ΔZPE",
         "Reverse",
-        "ΔE",
+        "Parameters",
+        "",
     ]
 
-    widget.set_sources([_path_row("path-b"), _completed_row(farms="4")])
+    widget.set_sources(
+        [
+            _path_row("path-b"),
+            _completed_row(
+                farms="4",
+                saddle_seed="TS 1 (relaxed)",
+                barrier_forward_zpe="432 meV",
+            ),
+        ]
+    )
 
     assert widget._sources_group.title() == "Paths (2)"
-    assert _path_table_cells(widget, 0) == ["A → B", "1.2 Å", "Off", "ready", "–", "–", "–"]
+    assert _path_table_cells(widget, 0) == [
+        "A → B",
+        "1.2 Å",
+        "Auto (IDPP)",
+        "Off",
+        "ready",
+        "–",
+        "–",
+        "–",
+    ]
     assert _path_table_cells(widget, 1) == [
         "A → B",
         "1.2 Å",
+        "TS 1 (relaxed)",
         "4",
         "completed",
         "495 meV",
+        "432 meV",
         "213 meV",
-        "+283 meV",
     ]
-    assert table.item(1, 3).foreground().color().name() == status_brush("completed").color().name()
+    assert table.item(1, 4).foreground().color().name() == status_brush("completed").color().name()
     assert "/projects/neb_job/neb_job.ts" in table.item(1, 0).toolTip()
+    assert table.cellWidget(0, 8) is not None
+    assert table.cellWidget(0, 9) is not None
     widget.close()
 
 
@@ -127,16 +157,14 @@ def test_energy_barriers_configure_button_acts_on_the_selection(qapp) -> None:
 
 def test_energy_barriers_widget_emits_generate_paths_with_max_length(qapp) -> None:
     widget = EnergyBarriersWidget()
-    widget.set_endpoint_options(
-        [
-            EnergyBarrierEndpointRow("site-a", "A"),
-            EnergyBarrierEndpointRow("site-b", "B (+100 meV)"),
-        ],
-        reactant_key="site-a",
-        product_key="site-b",
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("site-a", "A"),
+        product=EnergyBarrierEndpointRow("site-b", "B (+100 meV)"),
         max_path_length_text="2.5",
+        has_eligible_endpoints=True,
     )
-    assert widget._product_combo.currentText() == "B (+100 meV)"
+    assert widget._reactant_label.text() == "A"
+    assert widget._product_label.text() == "B (+100 meV)"
 
     generated: list[tuple[str, str, str]] = []
     widget.generate_paths_requested.connect(
@@ -175,6 +203,7 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
 
@@ -220,6 +249,7 @@ def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
     widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c", "path-d")])
 
     def keep_the_first(keys) -> None:
@@ -358,6 +388,7 @@ def _viewer_with_its_real_size_hint(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _show_band_at_default_size(qapp, widget: EnergyBarriersWidget, height: int = 674) -> None:
+    widget.show_paths_tab()
     widget.set_neb_preview(
         title="A → B  ·  3 images",
         image_rows=_sample_preview_rows(),
@@ -379,14 +410,17 @@ def test_energy_barriers_table_holds_three_rows_beside_a_real_viewer(
 ) -> None:
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(3)])
-    _show_band_at_default_size(qapp, widget, height)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(3)])
+        _show_band_at_default_size(qapp, widget, height)
 
-    table = widget._sources_table
-    assert table.verticalScrollBar().maximum() == 0
-    assert _rows_shown_without_scrolling(table) == 3
-    widget.hide()
-    widget.close()
+        table = widget._sources_table
+        assert table.verticalScrollBar().maximum() == 0
+        assert _rows_shown_without_scrolling(table) == 3
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scrolls(
@@ -394,20 +428,23 @@ def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scro
 ) -> None:
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-    _show_band_at_default_size(qapp, widget)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
+        _show_band_at_default_size(qapp, widget)
 
-    table = widget._sources_table
-    assert _rows_shown_without_scrolling(table) >= 3
-    assert table.verticalScrollBar().maximum() > 0
+        table = widget._sources_table
+        assert _rows_shown_without_scrolling(table) >= 3
+        assert table.verticalScrollBar().maximum() > 0
 
-    widget.resize(1089, 900)
-    qapp.processEvents()
+        widget.resize(1089, 900)
+        qapp.processEvents()
 
-    assert _rows_shown_without_scrolling(table) == 5
-    assert table.verticalScrollBar().maximum() > 0
-    widget.hide()
-    widget.close()
+        assert _rows_shown_without_scrolling(table) == 5
+        assert table.verticalScrollBar().maximum() > 0
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_page_fits_the_default_window(
@@ -417,15 +454,20 @@ def test_energy_barriers_page_fits_the_default_window(
 
     _viewer_with_its_real_size_hint(monkeypatch)
     widget = EnergyBarriersWidget()
-    widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-    _show_band_at_default_size(qapp, widget)
+    try:
+        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
+        _show_band_at_default_size(qapp, widget)
 
-    minimum = widget.minimumSizeHint()
-    assert minimum.width() <= 1089
-    assert minimum.height() <= 674
-    assert widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
-    widget.hide()
-    widget.close()
+        minimum = widget.minimumSizeHint()
+        assert minimum.width() <= 1089
+        assert minimum.height() <= 674
+        assert (
+            widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
+        )
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
 
 
 def test_energy_barriers_placeholder_defers_to_the_title_that_says_why(qapp) -> None:
@@ -1127,9 +1169,9 @@ def test_energy_barriers_widget_shows_task_farm_column(qapp) -> None:
         ]
     )
 
-    assert widget._sources_table.item(0, 2).text() == "3"
+    assert widget._sources_table.item(0, 3).text() == "3"
     # Farming defaults to off, and reads as such rather than as a bare "1".
-    assert widget._sources_table.item(1, 2).text() == "Off"
+    assert widget._sources_table.item(1, 3).text() == "Off"
 
 
 def _neb_source(key: str, status: str) -> EnergyBarrierSourceRow:
@@ -1285,6 +1327,8 @@ def test_energy_barriers_run_all_when_nothing_selected_and_shared_menu(
         "Inspect failure",
         "Configure…",
         "Remove",
+        "Choose saddle / seed…",
+        "Save peak as transition state",
         "Open containing folder",
         "Export inputs/outputs…",
     ]
@@ -1577,3 +1621,883 @@ def test_export_profile_names_the_path_as_the_page_does_when_exporting(
     assert dialog.asked[0][1] == "16m_site_2_16m_site_2_along_c_profile.dat"
     assert "# Path: 16m · site 2 → 16m · site 2 along c" in target.read_text(encoding="utf-8")
     widget.close()
+
+
+def test_energy_barriers_endpoint_pickers_emit_change_signals_and_toggle_generate(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    changes: list[str] = []
+    widget.change_reactant_requested.connect(lambda: changes.append("reactant"))
+    widget.change_product_requested.connect(lambda: changes.append("product"))
+
+    widget.set_endpoints(
+        reactant=None,
+        product=None,
+        has_project=False,
+        has_eligible_endpoints=False,
+    )
+    assert not widget._change_reactant_button.isEnabled()
+    assert not widget._change_product_button.isEnabled()
+    assert not widget._generate_paths_button.isEnabled()
+
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
+        product=EnergyBarrierEndpointRow("s2", "8g · site 2"),
+        has_project=True,
+        has_eligible_endpoints=True,
+    )
+    assert widget._change_reactant_button.isEnabled()
+    assert widget._change_product_button.isEnabled()
+    assert widget._generate_paths_button.isEnabled()
+    widget._change_reactant_button.click()
+    widget._change_product_button.click()
+    assert changes == ["reactant", "product"]
+    widget.close()
+
+
+def test_energy_barriers_select_rows_for_keys_switches_to_paths_tab(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    assert widget.active_tab_index() == 0
+
+    assert widget.select_rows_for_keys(["path-b"]) is True
+    assert widget.active_tab_index() == 1
+    assert widget.selected_source_keys() == ["path-b"]
+    widget.close()
+
+
+def test_energy_barriers_linked_saddle_row_keeps_configure_unlocked_and_shows_zpe(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources(
+        [
+            EnergyBarrierSourceRow(
+                key="path-linked",
+                hop="A → B",
+                path_length="1.5 Å",
+                status="linked saddle",
+                saddle_seed="TS 1 (relaxed)",
+                barrier_forward="120 meV",
+                barrier_forward_zpe="-18 meV*",
+                barrier_reverse="90 meV",
+                tooltip="Reverse + ΔZPE: -48 meV*\n* Mixed phonon scope.",
+                configured=False,
+            )
+        ]
+    )
+    table = widget._sources_table
+    assert _path_table_cells(widget, 0) == [
+        "A → B",
+        "1.5 Å",
+        "TS 1 (relaxed)",
+        "Off",
+        "linked saddle",
+        "120 meV",
+        "-18 meV*",
+        "90 meV",
+    ]
+    assert table.item(0, 4).foreground().color().name() == current_palette().accent.lower()
+    assert "Reverse + ΔZPE: -48 meV*" in table.item(0, 0).toolTip()
+    assert "* Mixed phonon scope." in table.item(0, 0).toolTip()
+
+    configured: list[list[str]] = []
+    widget.configure_result_requested.connect(configured.append)
+    configure_button = table.cellWidget(0, 8)
+    assert configure_button.text() == "Configure…"
+    assert configure_button.isEnabled()
+    configure_button.click()
+    assert configured == [["path-linked"]]
+    assert widget._submit_neb_local_button.isEnabled()
+    widget.close()
+
+
+def test_energy_barriers_choose_saddle_and_save_peak_buttons_and_stale_rows(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources(
+        [
+            _completed_row("path-peak", can_promote_peak=True),
+            _path_row("path-running", status="running"),
+            _path_row("path-stale", stale=True, stale_reason="Endpoint reclassified."),
+            _path_row(
+                "path-stale-saddle",
+                status="ready",
+                saddle_seed="TS 2 (reclassified)",
+                saddle_stale=True,
+                tooltip="Linked saddle was reclassified.",
+            ),
+        ]
+    )
+    chosen: list[list[str]] = []
+    promoted: list[str] = []
+    widget.choose_saddle_requested.connect(chosen.append)
+    widget.save_peak_requested.connect(promoted.append)
+
+    table = widget._sources_table
+    assert not table.cellWidget(2, 8).isEnabled()
+    assert "Endpoint reclassified." in table.item(2, 0).toolTip()
+    assert "Linked saddle was reclassified." in table.item(3, 0).toolTip()
+    assert table.item(3, 2).foreground().color().name() == current_palette().warning.lower()
+
+    table.selectRow(0)
+    assert widget._choose_saddle_button.isEnabled()
+    assert widget._save_peak_button.isEnabled()
+    widget._choose_saddle_button.click()
+    widget._save_peak_button.click()
+    assert chosen == [["path-peak"]]
+    assert promoted == ["path-peak"]
+
+    table.selectRow(1)
+    assert not widget._choose_saddle_button.isEnabled()
+    assert not widget._save_peak_button.isEnabled()
+
+    table.selectRow(2)
+    assert not widget._choose_saddle_button.isEnabled()
+    assert not widget._batch_configure_button.isEnabled()
+    assert not widget._submit_neb_local_button.isEnabled()
+
+    table.selectRow(3)
+    assert widget._choose_saddle_button.isEnabled()
+    assert not widget._submit_neb_local_button.isEnabled()
+    widget.close()
+
+
+def test_energy_barriers_per_row_remove_button_confirms_and_removes(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+
+    remove_btn = widget._sources_table.cellWidget(1, 9)
+    assert remove_btn is not None
+    assert remove_btn.accessibleName().startswith("Remove ")
+    remove_btn.click()
+
+    assert removed == [["path-b"]]
+    assert [row.key for row in widget._source_rows] == ["path-a"]
+    widget.close()
+
+
+def test_energy_barriers_path_preview_renders_saddle_marker_and_notes(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_path_preview(
+        title="A → B",
+        summary="1.5 Å  ·  positive muon",
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(1.5, 0.0, 0.0),
+        saddle_cartesian=(0.75, 0.1, 0.0),
+        notes="Imaginary mode vs hop tangent: 8.4° (aligned).",
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    assert len(viewer._point_overlay_specs) == 3
+    assert any(spec.shape == "diamond" for spec in viewer._point_overlay_specs)
+    assert not widget._preview_notes.isHidden()
+    assert "8.4°" in widget._preview_notes.text()
+    widget.close()
+
+
+def test_energy_barriers_backspace_in_max_length_does_not_remove_paths(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
+    )
+    widget = EnergyBarriersWidget()
+    widget.show_paths_tab()
+    widget.set_sources([_path_row("path-a"), _path_row("path-b")])
+    removed = _remove_through_controller(widget)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    widget._max_path_length_input.setText("2.5")
+    widget._max_path_length_input.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(widget._max_path_length_input, Qt.Key.Key_Backspace)
+
+    assert removed == []
+    assert widget._max_path_length_input.text() == "2."
+    assert widget._sources_table.rowCount() == 2
+    widget.close()
+
+
+@pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
+def test_energy_barriers_both_tabs_fit_1160x776_cleanly(
+    qapp, restore_app_theme, theme_mode: str
+) -> None:
+    from PySide6.QtWidgets import QPushButton
+    from tests.support.accessible_names import buddy_addresses, unnamed_controls
+
+    apply_theme(qapp, theme_mode)
+    widget = EnergyBarriersWidget()
+    widget.set_endpoints(
+        reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
+        product=EnergyBarrierEndpointRow("s2", "8g · site 2"),
+        max_path_length_text="3.0",
+        has_eligible_endpoints=True,
+    )
+    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
+    widget.set_sources(
+        [
+            _path_row("path-1", saddle_seed="TS 1 (relaxed)", status="linked saddle"),
+            _completed_row("path-2", barrier_forward_zpe="430 meV", can_promote_peak=True),
+        ]
+    )
+    widget.resize(1160, 776)
+    widget.show()
+    qapp.processEvents()
+
+    try:
+        for switch in (widget.show_transition_states_tab, widget.show_paths_tab):
+            switch()
+            qapp.processEvents()
+            assert unnamed_controls(widget, buddy_addresses(widget)) == []
+            rect = widget.rect()
+            for button in widget.findChildren(QPushButton):
+                if not button.isVisible():
+                    continue
+                tl = button.mapTo(widget, button.rect().topLeft())
+                br = button.mapTo(widget, button.rect().bottomRight())
+                assert tl.x() >= rect.left() and br.x() <= rect.right() + 1
+                assert tl.y() >= rect.top() and br.y() <= rect.bottom() + 1
+    finally:
+        widget.close()
+
+
+def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
+    qapp, tmp_path: Path
+) -> None:
+    """Interactive Qt views discover only the selected hop off-thread and settle via wait_for_ts_discovery."""
+
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+    from mufinder.services.project_service import ProjectService
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        # Start on Paths & barriers: no discovery runs.
+        widget.show_paths_tab()
+        controller.refresh_view()
+        assert widget.transition_state_explorer._candidates_table.rowCount() == 0
+
+        # Switching to Transition states dispatches off-thread discovery for the active hop.
+        widget.show_transition_states_tab()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing the hop list while discovery is in flight keeps polling until the new hop runs."""
+
+    import threading
+    import time
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    seen_ends: list[tuple[float, float, float]] = []
+    import numpy as np
+    from mufinder.science.energy_barriers import TransitionStateCandidate
+    from mufinder.science.wyckoff_analysis import SymmetryLocus
+
+    def _fast_candidate(start_frac, end_frac) -> TransitionStateCandidate:
+        mid = tuple(0.5 * (float(a) + float(b)) for a, b in zip(start_frac, end_frac, strict=True))
+        cart = tuple(5.0 * v for v in mid)
+        locus = SymmetryLocus(
+            dimension=0,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.zeros((0, 3), dtype=float),
+            constraint_normals_cartesian=np.eye(3, dtype=float),
+            operation_count=1,
+        )
+        return TransitionStateCandidate(
+            start_fractional=start_frac,
+            end_fractional=end_frac,
+            fractional_position=mid,
+            unwrapped_fractional_position=mid,
+            cartesian_position_ang=cart,
+            locus=locus,
+            locus_dimension=0,
+            symmetry_constraint_count=3,
+            stabilizer_order=1,
+            exchanges_endpoints=True,
+            wyckoff_label="2a",
+            site_symmetry_symbol="m-3m",
+            clearance_ang=1.5,
+            path_length_ang=2.5,
+            reaction_coordinate=0.5,
+            lateral_offset_ang=0.0,
+            source="symmetry_locus",
+        )
+
+    def _blocking_enumerate(**kwargs):
+        start_frac = tuple(float(v) for v in kwargs["start_fractional"])
+        end_frac = tuple(float(v) for v in kwargs["end_fractional"])
+        seen_ends.append(end_frac)
+        if len(seen_ends) == 1:
+            first_started.set()
+            release_first.wait(timeout=5.0)
+        return (_fast_candidate(start_frac, end_frac),)
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _blocking_enumerate)
+
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert first_started.wait(timeout=5.0) is True
+
+        # Change the hop list while the first worker is still blocked in flight.
+        updated_source = {
+            **source,
+            "key": "source-key-updated",
+            "path_start_fractional": [0.25, 0.25, 0.25],
+            "path_end_fractional": [0.25, 0.75, 0.25],
+        }
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [updated_source]
+        definition.parameters["configuration"]["sources"] = [updated_source]
+        controller.refresh_view()
+
+        # Timer must stay active so the invalidated worker drains and dispatches the new hop.
+        assert controller._ts_discovery_timer is not None
+        assert controller._ts_discovery_timer.isActive() is True
+
+        release_first.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if (
+                not controller._ts_discovery_in_flight
+                and controller._ts_discovery_pending is None
+                and len(seen_ends) >= 2
+                and widget.transition_state_explorer._candidates_table.rowCount() >= 1
+            ):
+                break
+            time.sleep(0.01)
+
+        assert len(seen_ends) == 2
+        assert seen_ends[1] == pytest.approx((0.25, 0.75, 0.25))
+        assert widget.transition_state_explorer.selected_hop_key() == "source-key-updated"
+        assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+    finally:
+        release_first.set()
+        controller.wait_for_ts_discovery(timeout_ms=5_000)
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refreshing on Tab 0 or switching Tab 0 -> Tab 1 -> Tab 0 keeps the user's edited locus."""
+
+    import numpy as np
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.science.energy_barriers import TransitionStateCandidate
+    from mufinder.science.wyckoff_analysis import SymmetryLocus
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    def _fast_candidates(**kwargs) -> tuple[TransitionStateCandidate, ...]:
+        start_frac = tuple(float(v) for v in kwargs["start_fractional"])
+        end_frac = tuple(float(v) for v in kwargs["end_fractional"])
+        mid = tuple(0.5 * (a + b) for a, b in zip(start_frac, end_frac, strict=True))
+        cart = tuple(5.0 * v for v in mid)
+        fixed_locus = SymmetryLocus(
+            dimension=0,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.zeros((0, 3), dtype=float),
+            constraint_normals_cartesian=np.eye(3, dtype=float),
+            operation_count=1,
+        )
+        line_locus = SymmetryLocus(
+            dimension=1,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.array([[0.0, 0.0, 1.0]], dtype=float),
+            constraint_normals_cartesian=np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float),
+            operation_count=2,
+        )
+        return (
+            TransitionStateCandidate(
+                start_fractional=start_frac,
+                end_fractional=end_frac,
+                fractional_position=mid,
+                unwrapped_fractional_position=mid,
+                cartesian_position_ang=cart,
+                locus=fixed_locus,
+                locus_dimension=0,
+                symmetry_constraint_count=3,
+                stabilizer_order=1,
+                exchanges_endpoints=True,
+                wyckoff_label="2a",
+                site_symmetry_symbol="m-3m",
+                clearance_ang=1.5,
+                path_length_ang=2.5,
+                reaction_coordinate=0.5,
+                lateral_offset_ang=0.0,
+                source="symmetry_locus",
+            ),
+            TransitionStateCandidate(
+                start_fractional=start_frac,
+                end_fractional=end_frac,
+                fractional_position=mid,
+                unwrapped_fractional_position=mid,
+                cartesian_position_ang=cart,
+                locus=line_locus,
+                locus_dimension=1,
+                symmetry_constraint_count=2,
+                stabilizer_order=2,
+                exchanges_endpoints=True,
+                wyckoff_label="4e",
+                site_symmetry_symbol="4mm",
+                clearance_ang=1.4,
+                path_length_ang=2.5,
+                reaction_coordinate=0.5,
+                lateral_offset_ang=0.0,
+                source="symmetry_locus",
+            ),
+        )
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _fast_candidates)
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+
+        explorer = widget.transition_state_explorer
+        movable_index = next(
+            idx for idx, cand in enumerate(explorer._candidates) if cand.locus_dimension >= 1
+        )
+        explorer._candidates_table.selectRow(movable_index)
+        qapp.processEvents()
+        initial_state = explorer.active_candidate_state()
+        assert initial_state is not None
+
+        # Edit the locus coordinate away from its initial value.
+        if explorer._candidates[movable_index].locus_dimension in (1, 2):
+            explorer._u_slider.setValue(explorer._u_slider.value() + 25)
+        else:
+            explorer._frac_edits[0].setValue(initial_state.fractional_position[0] + 0.05)
+        qapp.processEvents()
+        edited_state = explorer.active_candidate_state()
+        assert edited_state is not None
+        assert edited_state.fractional_position != initial_state.fractional_position
+
+        # Refreshing while staying on Tab 0 preserves both row selection and edited coordinates.
+        controller.refresh_view()
+        qapp.processEvents()
+        after_refresh = explorer.active_candidate_state()
+        assert after_refresh is not None
+        assert explorer._active_candidate_index == movable_index
+        assert after_refresh.fractional_position == pytest.approx(edited_state.fractional_position)
+
+        # Switching to Paths & barriers and back to Transition states also preserves the edits.
+        widget.show_paths_tab()
+        qapp.processEvents()
+        widget.show_transition_states_tab()
+        qapp.processEvents()
+        after_tab_roundtrip = explorer.active_candidate_state()
+        assert after_tab_roundtrip is not None
+        assert explorer._active_candidate_index == movable_index
+        assert after_tab_roundtrip.fractional_position == pytest.approx(
+            edited_state.fractional_position
+        )
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """refresh_view must not parse UEP density on the UI thread; worker loads and caches it."""
+
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.domain.enums import JobStatus, WorkflowStage
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.domain.workflows import UEP_SOURCE_CALC_TYPE
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    host_id = document.project.host_structure_id
+
+    uep_dir = tmp_path / "uep_deferred"
+    uep_dir.mkdir()
+    (uep_dir / "uep.den_fmt").write_text("dummy", encoding="utf-8")
+    (uep_dir / "uep.castep").write_text("dummy", encoding="utf-8")
+    uep_job = service.add_job(
+        document,
+        label="uep",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type=UEP_SOURCE_CALC_TYPE,
+    )
+    uep_job.status = JobStatus.COMPLETED
+    uep_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source_set",
+        input_structure_ids=[host_id],
+        parameters={"job_ids_by_label": {"uep": str(uep_job.id)}},
+    )
+    document.calculations[uep_def.id] = uep_def
+
+    load_calls: list[tuple[int, Path]] = []
+    sentinel_field = object()
+    seen_fields: list[object] = []
+
+    def _spy_load_uep_source(*, den_fmt_path, **_kwargs):
+        load_calls.append((threading.get_ident(), Path(den_fmt_path)))
+        return object()
+
+    def _spy_uep_field(_source):
+        return sentinel_field
+
+    def _spy_enumerate(**kwargs):
+        seen_fields.append(kwargs.get("uep_field"))
+        return ()
+
+    monkeypatch.setattr(eb_mod, "load_uep_source", _spy_load_uep_source)
+    monkeypatch.setattr(eb_mod, "UepField", _spy_uep_field)
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+
+    ui_thread_id = threading.get_ident()
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: widget,
+        job_output_directory=lambda job: (
+            uep_dir if job.id == uep_job.id else output_root / job.label
+        ),
+    )
+    controller.bind_view(widget)
+    try:
+        # 1. On Tab 1 (Paths & barriers): zero UEP file parsing during refresh_view.
+        widget.show_paths_tab()
+        controller.refresh_view()
+        assert load_calls == []
+
+        # 2. On Tab 0 with zero hops: still zero UEP file parsing.
+        saved_sources = list(document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"])
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
+        controller.refresh_view()
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert load_calls == []
+
+        # 3. Restore a hop on Tab 0: UEP loads off the UI thread inside the discovery worker.
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = saved_sources
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+        assert len(load_calls) == 1
+        assert load_calls[0][0] != ui_thread_id
+        assert seen_fields == [sentinel_field]
+        assert widget.transition_state_explorer._uep_field is sentinel_field
+
+        # 4. Subsequent refreshes hit the UEP cache (no second disk parse).
+        controller.refresh_view()
+        assert len(load_calls) == 1
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
+def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow(
+    qapp, restore_app_theme, tmp_path: Path, theme_mode: str
+) -> None:
+    """Both tabs fit inside MainWindow at 1160×776 with sidebar and Job Dashboard open."""
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from mufinder.domain.models import Structure
+    from mufinder.science.energy_barriers import enumerate_transition_state_candidates
+    from mufinder.services.project_service import ProjectService
+
+    project_dir = tmp_path / f"eb_fit_{theme_mode}"
+    ProjectService().create_project(project_dir, "GdRu2Si2 Energy Barriers")
+
+    host = Structure(
+        lattice_vectors=((4.16, 0.0, 0.0), (0.0, 4.16, 0.0), (0.0, 0.0, 9.61)),
+        species=("Gd", "Gd", "Ru", "Ru", "Ru", "Ru", "Si", "Si", "Si", "Si"),
+        fractional_positions=(
+            (0.0, 0.0, 0.0),
+            (0.5, 0.5, 0.5),
+            (0.0, 0.5, 0.25),
+            (0.5, 0.0, 0.25),
+            (0.5, 0.0, 0.75),
+            (0.0, 0.5, 0.75),
+            (0.0, 0.0, 0.37),
+            (0.0, 0.0, 0.63),
+            (0.5, 0.5, 0.87),
+            (0.5, 0.5, 0.13),
+        ),
+    )
+    reactant = Structure(
+        lattice_vectors=host.lattice_vectors,
+        species=host.species + ("H:mu",),
+        fractional_positions=host.fractional_positions + ((0.0, 0.0, 0.2),),
+    )
+    product = Structure(
+        lattice_vectors=host.lattice_vectors,
+        species=host.species + ("H:mu",),
+        fractional_positions=host.fractional_positions + ((0.5, 0.0, 0.2),),
+    )
+    candidates = list(
+        enumerate_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=reactant,
+            product_structure=product,
+            start_fractional=(0.0, 0.0, 0.2),
+            end_fractional=(0.5, 0.0, 0.2),
+        )
+    )
+    while len(candidates) < 50:
+        candidates.extend(candidates)
+    candidates = candidates[:50]
+
+    window = MainWindow()
+    try:
+        assert window.open_project(project_dir) is True
+        apply_theme(qapp, theme_mode)
+        window.resize(1160, 776)
+        window.show()
+        for _ in range(4):
+            qapp.processEvents()
+        assert window.show_page("energy_barriers") is True
+        for _ in range(4):
+            qapp.processEvents()
+
+        eb = window._energy_barriers_view
+        assert eb is not None
+        eb.set_path_symmetry_note("Paths use the crystal symmetry.")
+
+        # Tab 1: 50 Candidate loci fit without horizontal scrolling or clipping Angle.
+        eb.show_transition_states_tab()
+        eb.transition_state_explorer.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-1",
+                    label="Site 1 → Site 1 along [1 -1 0] (2.08 Å)",
+                    start_fractional=(0.0, 0.0, 0.2),
+                    end_fractional=(0.5, 0.0, 0.2),
+                    length_ang=2.08,
+                    structure=host,
+                    candidates=tuple(candidates),
+                )
+            ]
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        cand_table = eb.transition_state_explorer._candidates_table
+        assert cand_table.rowCount() == 50
+        assert cand_table.horizontalScrollBar().maximum() == 0
+        total_cand_width = sum(cand_table.columnWidth(c) for c in range(cand_table.columnCount()))
+        assert total_cand_width <= cand_table.viewport().width()
+
+        # Tab 2: Completed 42-image NEB band with Job Dashboard open fits stepper + Selected atom.
+        eb.show_paths_tab()
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key=f"p{index}",
+                    hop="Site 1 → Site 2 along [1 0.72 -0.31]",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="495 meV",
+                    barrier_forward_zpe="–",
+                    barrier_reverse="213 meV",
+                    band_key=f"band-{index}",
+                    configured=True,
+                )
+                for index in range(6)
+            ]
+        )
+        image_rows = [
+            EnergyBarrierPreviewImageRow(
+                label=f"Image {index + 1}",
+                distance=f"{index * 0.05:.3f} Å",
+                energy=f"{index * 5} meV",
+                distance_value=index * 0.05,
+                energy_value=index * 0.005,
+            )
+            for index in range(42)
+        ]
+        eb.set_neb_preview(
+            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
+            image_rows=image_rows,
+            structures=[host] * 42,
+        )
+        for _ in range(4):
+            qapp.processEvents()
+
+        min_hint = window.minimumSizeHint()
+        assert min_hint.width() <= 1050
+        assert min_hint.height() <= 600
+        assert eb._paths_scroll.verticalScrollBar().maximum() == 0
+        viewport = eb._paths_scroll.viewport()
+        stepper_bottom = eb._preview_position_label.mapTo(
+            viewport, eb._preview_position_label.rect().bottomRight()
+        ).y()
+        assert stepper_bottom <= viewport.rect().bottom()
+        assert eb._preview_viewer is not None
+        selected_bottom = eb._preview_viewer._selection_label.mapTo(
+            viewport, eb._preview_viewer._selection_label.rect().bottomRight()
+        ).y()
+        assert selected_bottom <= viewport.rect().bottom()
+
+        # Showing provenance notes keeps the paths table compact (3 rows, never expanding to 5).
+        eb.set_neb_preview(
+            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
+            image_rows=image_rows,
+            structures=[host] * 42,
+            notes="Linked saddle TS mirror is stale: Reclassified as a stopping site.",
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        assert eb._paths_tab.height() <= 520
+
+        # Stale endpoint uses compact badge so Parameters and x columns fit with zero overflow.
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key="p-stale",
+                    hop="8g · TS 1 → 8g · TS 1",
+                    path_length="2.944 Å",
+                    status="stale endpoint",
+                    saddle_seed="TS mirror (stale)",
+                    stale=True,
+                    stale_reason="Reclassified as a transition state.",
+                    tooltip="Stale path: Reclassified as a transition state.",
+                ),
+                EnergyBarrierSourceRow(
+                    key="p-done",
+                    hop="8g · TS 1 → Site 2 along [1 0.72 -0.31]",
+                    path_length="1.719 Å",
+                    status="completed",
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="495 meV",
+                    barrier_reverse="213 meV",
+                    configured=True,
+                ),
+            ]
+        )
+        for _ in range(4):
+            qapp.processEvents()
+        paths_table = eb._sources_table
+        assert paths_table.horizontalScrollBar().maximum() == 0
+        assert (
+            paths_table.item(0, eb._SOURCE_STATUS_COLUMN).foreground().color().name()
+            == current_palette().warning.lower()
+        )
+        assert "Reclassified as a transition state." in paths_table.item(0, 0).toolTip()
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An idle pending TS discovery request dispatches and completes during wait_for_ts_discovery."""
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    calls: list[str] = []
+
+    def _spy_enumerate(**kwargs):
+        calls.append(str(kwargs["start_fractional"]))
+        return ()
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_paths_tab()
+        controller.refresh_view()
+        spec = next(iter(controller._explorer_hop_specs.values()))
+        controller._ts_discovery_generation += 1
+        controller._ts_discovery_in_flight = False
+        controller._ts_discovery_pending = eb_mod._TsDiscoveryRequest(
+            generation=controller._ts_discovery_generation,
+            spec=spec,
+        )
+        assert controller.wait_for_ts_discovery(timeout_ms=5_000) is True
+        assert len(calls) == 1
+        assert controller._ts_discovery_pending is None
+        assert controller._ts_discovery_in_flight is False
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()

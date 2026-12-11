@@ -10,23 +10,27 @@ from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseButton, MouseEvent
 from matplotlib.lines import Line2D
 import numpy as np
-from PySide6.QtCore import QEvent, QSize, Qt, Signal
-from PySide6.QtGui import QCursor
+from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QComboBox,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
+    QTabWidget,
     QToolButton,
     QToolTip,
     QVBoxLayout,
     QWidget,
 )
 
+from mufinder.app.action_errors import run_guarded_action
+from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.text_editing import refresh_line_edit
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
 from mufinder.app.export_dialogs import (
@@ -36,36 +40,55 @@ from mufinder.app.export_dialogs import (
     write_export,
     report_export_saved,
 )
-from mufinder.app.pinned_sites_scope import PinnedSitesScopeBar
 from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
+from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
-    STRUCTURE_OVERLAY_COLOURS,
+    SPACING,
     arrow_icon,
-    card_margins,
+    controls_scroll_area,
     current_palette,
     form_spacing,
     is_theme_change_event,
+    muted_text_brush,
     page_margins,
     plot_series_colours,
+    status_brush,
+    structure_overlay_colours,
     style_hint_text,
     style_plot_axes,
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.selection_snapshot import focus_table_after_removal
+from mufinder.app.selection_snapshot import (
+    SelectionSnapshotToolButton,
+    focus_table_after_removal,
+    resolve_target_keys,
+)
+from mufinder.app.transition_state_explorer_widget import TransitionStateExplorerWidget
 from mufinder.app.workflow_row_widget import (
     RowRemover,
+    STALE_ROW_STATUS,
     SourceTableWidget,
     confirm_removal_with_jobs,
 )
+from mufinder.app.workflow_submission import ACTIVE_WORKFLOW_ROW_STATUSES
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
     REMOVE_SELECTED_TEXT,
+    RowMenuAction,
     SelectionFeedback,
+    apply_padded_table_rows,
     bind_delete_shortcuts,
+    cancelled_jobs_text,
     create_workflow_table,
+    distribute_spare_column_width,
     fit_table_height_to_rows,
     format_energy_mev,
+    name_row_control,
+    set_header_tooltips,
+    style_workflow_configure_button,
+    submitted_jobs_text,
+    workflow_row_has_submitted_job,
 )
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
@@ -83,10 +106,9 @@ from mufinder.services.tabular_export import (
 # smaller number with the inspector at its minimum.
 _MAX_VISIBLE_PATH_ROWS = 5
 _MIN_HELD_PATH_ROWS = 3
-# The endpoint selectors keep this many characters of a label on narrow pages; the
-# open list shows every label in full.
-_ENDPOINT_COMBO_MIN_CHARACTERS = 14
 
+_NO_ENDPOINT_SELECTED_TEXT = "None selected"
+_NO_ENDPOINTS_AVAILABLE_TEXT = "No relaxed stopping sites yet"
 _NO_PATH_SELECTED_TITLE = "No path selected"
 _SELECT_A_PATH_HINT = "Select a path to see its hop, or its band once it has run."
 _EXPORT_PROFILE_TEXT = "Export profile…"
@@ -94,6 +116,31 @@ _EXPORT_PROFILE_TOOLTIP = (
     "Save the reaction profile of the band shown, one row per image, as a .dat or .csv file."
 )
 _EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a path whose band has finished to export its profile."
+_AUTO_IDPP_TEXT = "Auto (IDPP)"
+_LINKED_SADDLE_STATUS = "linked saddle"
+_SADDLE_REMOVE_COLUMN_WIDTH = 34
+
+_PATH_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("Hop", "Initial and final equilibrium stopping sites and hop direction"),
+    ("Length", "Straight-line distance between the unwrapped hop endpoints in Å"),
+    (
+        "Saddle / seed",
+        "Linked transition state for direct barriers and NEB seeding, or Auto (IDPP)",
+    ),
+    ("Farms", "Configured CASTEP task farms (Off when farming is disabled)"),
+    (
+        "Status",
+        "NEB job status, or linked saddle when direct barriers come from a relaxed transition state",
+    ),
+    ("Forward", "Classical forward barrier in meV"),
+    (
+        "Fwd + ΔZPE",
+        "Zero-point-corrected forward barrier (ΔE_cl + ZPE_TS − ZPE_IS) in meV; * marks provenance notes",
+    ),
+    ("Reverse", "Classical reverse barrier in meV"),
+    ("Parameters", "Configure or inspect NEB parameters for this path"),
+    ("", "Remove this path and any NEB job it has from Energy Barriers"),
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,20 +153,31 @@ class EnergyBarrierEndpointRow:
 
 @dataclass(frozen=True, slots=True)
 class EnergyBarrierSourceRow:
-    """One hop in the path table, with its barriers once its NEB band has finished."""
+    """One hop in the Paths table, with its linked saddle / seed and barriers."""
 
     key: str
     hop: str
     path_length: str
     status: str
+    saddle_seed: str = _AUTO_IDPP_TEXT
     #: Configured CASTEP task-farm count, rendered as "Off" when farming is disabled.
     farms: str = "Off"
     barrier_forward: str = NO_VALUE_TEXT
+    barrier_forward_zpe: str = NO_VALUE_TEXT
     barrier_reverse: str = NO_VALUE_TEXT
     delta_energy: str = NO_VALUE_TEXT
     #: Id of the finished NEB result; the inspector shows its band instead of the hop.
     band_key: str = ""
     transition_state_file: str = ""
+    configured: bool = False
+    stale: bool = False
+    stale_reason: str = ""
+    saddle_stale: bool = False
+    has_linked_saddle: bool = False
+    can_promote_peak: bool = False
+    has_job: bool = False
+    tooltip: str = ""
+    inspector_revision: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -585,29 +643,38 @@ class _InspectorSplitter(QSplitter):
 
 
 class EnergyBarriersWidget(SourceTableWidget):
-    """One page: choose endpoints, list the hops and their barriers, inspect the selected hop.
+    """Two-tab Energy Barriers workspace: Transition states and Paths & barriers.
 
-    The path table and its targeting come from :class:`SourceTableWidget`; this
-    widget adds the endpoint pair that generates paths, path removal and the
-    inspector, which follows the table selection: the hop in the pristine supercell
-    before a band has finished, the band's profile and images after.
+    Above the tabs sit the shared Site catalogue endpoint pickers (``Initial`` and
+    ``Final``), maximum path length, ``Generate paths`` and symmetry note. Tab 1
+    embeds :class:`TransitionStateExplorerWidget` for 3D symmetry-guided saddle
+    discovery and hand-offs; Tab 2 holds the ``Paths`` job table (backed by
+    :class:`SourceTableWidget`), ``Selected path`` inspector, and NEB submission
+    bar.
     """
 
-    endpoint_selection_changed = Signal(str, str)
-    show_every_site_toggled = Signal(bool)
-    open_muon_sites_requested = Signal()
+    change_reactant_requested = Signal()
+    change_product_requested = Signal()
     generate_paths_requested = Signal(str, str, str)
     cancel_requested = Signal(object)
     inspect_failed_requested = Signal(object)
     configure_result_requested = Signal(object)
     submit_neb_local_requested = Signal(list)
     submit_neb_cluster_requested = Signal(list)
+    choose_saddle_requested = Signal(list)
+    save_peak_requested = Signal(str)
+    active_tab_changed = Signal(int)
+    disposing = Signal()
     #: The path the inspector should show; empty when no row is selected.
     path_selected = Signal(str)
 
-    # Path table columns: hop, length, farms, status, forward, reverse, delta E.
-    _SOURCE_STATUS_COLUMN = 3
-    _SOURCE_CONFIGURE_COLUMN = None
+    # Path table columns:
+    # 0 Hop, 1 Length, 2 Saddle / seed, 3 Farms, 4 Status,
+    # 5 Forward, 6 Fwd + ΔZPE, 7 Reverse, 8 Parameters, 9 Remove (x).
+    _SADDLE_COLUMN = 2
+    _SOURCE_STATUS_COLUMN = 4
+    _SOURCE_CONFIGURE_COLUMN = 8
+    _SOURCE_REMOVE_COLUMN = 9
     _SOURCE_WORKFLOW_LABEL = "Energy Barriers"
     _CONFIGURE_SIGNAL = "configure_result_requested"
     _SUBMIT_LOCAL_SIGNAL = "submit_neb_local_requested"
@@ -616,12 +683,15 @@ class EnergyBarriersWidget(SourceTableWidget):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Energy Barriers workflow")
-        self._endpoint_rows: list[EnergyBarrierEndpointRow] = []
+        self._reactant_key: str = ""
+        self._product_key: str = ""
+        self._has_project: bool = False
+        self._has_eligible_endpoints: bool = False
         self._source_rows: list[EnergyBarrierSourceRow]
         # Flush-path guard: set_sources skips an unchanged rebuild.
         self._source_rows_valid = False
-        # What the inspector was last asked to show: (path key, band key, hop name).
-        self._inspected: tuple[str, str, str] = ("", "", "")
+        # What the inspector was last asked to show.
+        self._inspected: tuple[str, ...] = ("", "", "", "", "", "")
         self._preview_structures: list[Structure] = []
         self._preview_rows: list[EnergyBarrierPreviewImageRow] = []
         # Where the shown band's name and provenance come from, for its profile export.
@@ -629,6 +699,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_provenance: Callable[[], ExportProvenance] = ExportProvenance
         self._preview_index = 0
         self._preview_reset_pending = True
+        self._tab_order_dirty = True
         #: Removes paths with their jobs (:meth:`set_row_remover`).
         self._row_remover: RowRemover | None = None
         self._preview_viewer: AtomicStructureViewer | None = None
@@ -637,108 +708,266 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
-        layout.setSpacing(form_spacing())
+        layout.setSpacing(SPACING.xs)
 
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(form_spacing())
         title = QLabel("Energy Barriers")
         style_section_title(title)
-        layout.addWidget(title)
+        title_row.addWidget(title)
+        title_row.addStretch(1)
+        self._path_symmetry_note = ElidingLabel("", self)
+        style_hint_text(self._path_symmetry_note)
+        self._path_symmetry_note.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self._path_symmetry_note.setVisible(False)
+        title_row.addWidget(self._path_symmetry_note, 1)
+        layout.addLayout(title_row)
 
-        subtitle = QLabel("Run a nudged elastic band between two relaxed muon sites.")
+        subtitle = QLabel(
+            "Explore symmetry-guided transition states, validate saddle modes, and compute "
+            "classical and ZPE-corrected barriers."
+        )
         subtitle.setWordWrap(True)
         style_section_subtitle(subtitle)
         layout.addWidget(subtitle)
 
-        layout.addLayout(self._build_endpoint_row())
+        layout.addLayout(self._build_shared_header())
 
-        scope_row = QHBoxLayout()
-        scope_row.setSpacing(form_spacing())
-        self._site_scope = PinnedSitesScopeBar(self)
-        self._site_scope.show_every_site_toggled.connect(self.show_every_site_toggled)
-        self._site_scope.open_muon_sites_requested.connect(self.open_muon_sites_requested)
-        scope_row.addWidget(self._site_scope, 1)
-        self._path_symmetry_note = QLabel("", self)
-        self._path_symmetry_note.setWordWrap(True)
-        style_hint_text(self._path_symmetry_note)
-        self._path_symmetry_note.setVisible(False)
-        scope_row.addWidget(self._path_symmetry_note, 1)
-        layout.addLayout(scope_row)
+        self._tabs = QTabWidget(self)
+        self._tabs.setAccessibleName("Energy Barriers tabs")
+        self._tabs.currentChanged.connect(self._on_tab_changed)
 
-        layout.addWidget(self._build_paths_group())
-        layout.addWidget(self._build_inspector_group(), 1)
+        self._explorer_scroll = controls_scroll_area(self._tabs)
+        self._explorer_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._transition_state_explorer = TransitionStateExplorerWidget(self._explorer_scroll)
+        self._explorer_scroll.setWidget(self._transition_state_explorer)
+        self._tabs.addTab(self._explorer_scroll, "Transition states")
+
+        self._paths_scroll = controls_scroll_area(self._tabs)
+        self._paths_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._paths_tab = self._build_paths_tab(self._paths_scroll)
+        self._paths_scroll.setWidget(self._paths_tab)
+        self._tabs.addTab(self._paths_scroll, "Paths && barriers")
+        layout.addWidget(self._tabs, 1)
 
         self.clear_neb_preview()
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
-            self, self._delete_selected_sources
+            self._paths_tab, self._delete_selected_sources, action="removing paths"
         )
+        self._update_actions()
 
-    def _build_endpoint_row(self) -> QHBoxLayout:
-        row = QHBoxLayout()
-        row.setSpacing(form_spacing())
-        row.addWidget(QLabel("Endpoints", self))
-        self._reactant_combo = self._endpoint_combo("Initial endpoint")
-        row.addWidget(self._reactant_combo, 1)
-        row.addWidget(QLabel("→", self))
-        self._product_combo = self._endpoint_combo("Final endpoint")
-        row.addWidget(self._product_combo, 1)
-        row.addSpacing(8)
-        row.addWidget(QLabel("Max length", self))
+    @property
+    def transition_state_explorer(self) -> TransitionStateExplorerWidget:
+        """The embedded Transition states tab explorer widget."""
+
+        return self._transition_state_explorer
+
+    def show_transition_states_tab(self) -> None:
+        """Switch to the ``Transition states`` tab."""
+
+        self._tabs.setCurrentWidget(self._explorer_scroll)
+
+    def show_paths_tab(self) -> None:
+        """Switch to the ``Paths & barriers`` tab."""
+
+        self._tabs.setCurrentWidget(self._paths_scroll)
+
+    def active_tab_index(self) -> int:
+        """Return the currently active tab index (0: Transition states, 1: Paths & barriers)."""
+
+        return self._tabs.currentIndex()
+
+    def select_rows_for_keys(self, keys: Sequence[object]) -> bool:
+        """Select the path rows ``keys`` name on ``Paths & barriers``, switching tabs if found."""
+
+        found = any(row.key in keys for row in self._source_rows)
+        if found:
+            self.show_paths_tab()
+        return super().select_rows_for_keys(keys)
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self.isVisible():
+            set_screen_tab_order(self)
+        else:
+            self._tab_order_dirty = True
+        self.active_tab_changed.emit(index)
+
+    def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().showEvent(event)
+        if self._tab_order_dirty:
+            self._tab_order_dirty = False
+            set_screen_tab_order(self)
+
+    def _build_shared_header(self) -> QVBoxLayout:
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(SPACING.xs)
+
+        endpoints_row = QHBoxLayout()
+        endpoints_row.setContentsMargins(0, 0, 0, 0)
+        endpoints_row.setSpacing(form_spacing())
+
+        endpoints_row.addWidget(QLabel("Initial:", self))
+        self._reactant_label = ElidingLabel(_NO_ENDPOINTS_AVAILABLE_TEXT, self)
+        self._reactant_label.setAccessibleName("Initial endpoint")
+        self._reactant_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        endpoints_row.addWidget(self._reactant_label)
+        self._change_reactant_button = QPushButton("Change…", self)
+        self._change_reactant_button.setAccessibleName("Change initial endpoint")
+        self._change_reactant_button.setToolTip(
+            "Choose the initial equilibrium stopping site from the Site catalogue."
+        )
+        self._change_reactant_button.clicked.connect(
+            lambda: run_guarded_action(
+                "choosing the initial endpoint",
+                self.change_reactant_requested.emit,
+                parent=self,
+            )
+        )
+        endpoints_row.addWidget(self._change_reactant_button)
+
+        endpoints_row.addWidget(QLabel("→", self))
+
+        endpoints_row.addWidget(QLabel("Final:", self))
+        self._product_label = ElidingLabel(_NO_ENDPOINTS_AVAILABLE_TEXT, self)
+        self._product_label.setAccessibleName("Final endpoint")
+        self._product_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        endpoints_row.addWidget(self._product_label)
+        self._change_product_button = QPushButton("Change…", self)
+        self._change_product_button.setAccessibleName("Change final endpoint")
+        self._change_product_button.setToolTip(
+            "Choose the final equilibrium stopping site from the Site catalogue."
+        )
+        self._change_product_button.clicked.connect(
+            lambda: run_guarded_action(
+                "choosing the final endpoint",
+                self.change_product_requested.emit,
+                parent=self,
+            )
+        )
+        endpoints_row.addWidget(self._change_product_button)
+        endpoints_row.addStretch(1)
+
+        max_length_label = QLabel("Max length", self)
+        endpoints_row.addWidget(max_length_label)
         self._max_path_length_input = QLineEdit(self)
         self._max_path_length_input.setPlaceholderText("Auto")
         self._max_path_length_input.setClearButtonEnabled(True)
-        self._max_path_length_input.setMaximumWidth(self.fontMetrics().horizontalAdvance("0" * 12))
+        for clear_button in self._max_path_length_input.findChildren(QToolButton):
+            clear_button.setAccessibleName("Clear maximum path length")
+        self._max_path_length_input.setMaximumWidth(self.fontMetrics().horizontalAdvance("0" * 10))
         self._max_path_length_input.setAccessibleName("Maximum path length in Å")
         self._max_path_length_input.setToolTip(
             "Optional maximum path length in Å. Leave blank to use MuFinder's automatic cutoff."
         )
-        row.addWidget(self._max_path_length_input)
-        row.addWidget(QLabel("Å", self))
+        max_length_label.setBuddy(self._max_path_length_input)
+        endpoints_row.addWidget(self._max_path_length_input)
+        endpoints_row.addWidget(QLabel("Å", self))
         self._generate_paths_button = QPushButton("Generate paths", self)
+        self._generate_paths_button.setAccessibleName("Generate paths")
         self._generate_paths_button.clicked.connect(self._emit_generate_paths)
-        row.addWidget(self._generate_paths_button)
-        return row
+        endpoints_row.addWidget(self._generate_paths_button)
+        header.addLayout(endpoints_row)
+        return header
 
-    def _endpoint_combo(self, accessible_name: str) -> QComboBox:
-        combo = QComboBox(self)
-        combo.setAccessibleName(accessible_name)
-        combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-        combo.setMinimumContentsLength(_ENDPOINT_COMBO_MIN_CHARACTERS)
-        combo.currentIndexChanged.connect(self._emit_endpoint_selection_changed)
-        return combo
+    def _build_paths_tab(self, parent: QWidget | None = None) -> QWidget:
+        tab = QWidget(parent or self._tabs)
+        tab_layout = QVBoxLayout(tab)
+        tab_layout.setContentsMargins(0, 0, 0, 0)
+        tab_layout.setSpacing(SPACING.xs)
+        tab_layout.addWidget(self._build_paths_group())
+        tab_layout.addWidget(self._build_inspector_group(), 1)
+        return tab
 
     def _build_paths_group(self) -> QGroupBox:
         self._sources_group = QGroupBox("Paths", self)
         sources_layout = QVBoxLayout(self._sources_group)
-        sources_layout.setContentsMargins(card_margins())
-        sources_layout.setSpacing(form_spacing())
+        sources_layout.setContentsMargins(0, 0, 0, 0)
+        sources_layout.setSpacing(SPACING.xs)
         self._sources_table = create_workflow_table(
-            ("Hop", "Length", "Farms", "Status", "Forward", "Reverse", "ΔE"),
-            resize_to_contents_columns=(1, 2, 3, 4, 5, 6),
+            tuple(header for header, _tip in _PATH_COLUMNS),
+            default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
             accessible_name="Paths",
             prefer_maximum_height=True,
+            parent=self._sources_group,
         )
+        apply_padded_table_rows(self._sources_table)
+        header = self._sources_table.horizontalHeader()
+        header.setSectionResizeMode(self._SOURCE_REMOVE_COLUMN, QHeaderView.ResizeMode.Fixed)
+        self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, _SADDLE_REMOVE_COLUMN_WIDTH)
+        set_header_tooltips(
+            self._sources_table,
+            {header_text: tip for header_text, tip in _PATH_COLUMNS if header_text and tip},
+        )
+        remove_header = self._sources_table.horizontalHeaderItem(self._SOURCE_REMOVE_COLUMN)
+        if remove_header is not None:
+            remove_header.setToolTip(_PATH_COLUMNS[self._SOURCE_REMOVE_COLUMN][1])
+        distribute_spare_column_width(self._sources_table, {0: 3, self._SADDLE_COLUMN: 2})
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._on_path_selection_changed)
         self._sources_table.setToolTip(
-            "Right-click selected rows to run, cancel, inspect, configure, or remove them."
+            "Right-click selected rows to run, cancel, inspect, configure, choose a saddle, or remove them."
         )
-        self._bind_source_row_menu(remove=lambda _rows: self._delete_selected_sources())
+        self._bind_source_row_menu(
+            remove=lambda _rows: self._delete_selected_sources(),
+            extra_actions=(
+                RowMenuAction(
+                    "Choose saddle / seed…",
+                    lambda keys: self._keys_can_choose_saddle([str(key) for key in keys]),
+                    lambda keys: self._emit_choose_saddle([str(key) for key in keys]),
+                    tooltip_for=lambda keys: (
+                        ""
+                        if self._keys_can_choose_saddle([str(key) for key in keys])
+                        else "Select a generated path whose NEB job is not active."
+                    ),
+                ),
+                RowMenuAction(
+                    "Save peak as transition state",
+                    lambda keys: len(keys) == 1 and self._key_can_promote_peak(str(keys[0])),
+                    lambda keys: self.save_peak_requested.emit(str(keys[0])),
+                    tooltip_for=lambda keys: (
+                        ""
+                        if len(keys) == 1 and self._key_can_promote_peak(str(keys[0]))
+                        else "Available for a single completed NEB band with a strict interior peak."
+                    ),
+                ),
+            ),
+        )
         sources_layout.addWidget(self._sources_table)
 
         actions = QHBoxLayout()
+        actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(form_spacing())
-        self._batch_configure_button = QPushButton("Configure…")
-        self._remove_sources_button = QPushButton(REMOVE_SELECTED_TEXT)
-        self._selection_count_label = QLabel("")
+        self._choose_saddle_button = QPushButton("Choose saddle / seed…", self._sources_group)
+        self._choose_saddle_button.setAccessibleName("Choose saddle or seed")
+        self._choose_saddle_button.clicked.connect(
+            lambda: run_guarded_action(
+                "choosing a saddle or NEB seed",
+                lambda: self._emit_choose_saddle(self.selected_source_keys()),
+                parent=self,
+            )
+        )
+        self._save_peak_button = QPushButton("Save peak as transition state", self._sources_group)
+        self._save_peak_button.setAccessibleName("Save peak as transition state")
+        self._save_peak_button.clicked.connect(self._emit_save_peak)
+        self._selection_count_label = QLabel("", self._sources_group)
         style_hint_text(self._selection_count_label)
-        # SelectionFeedback sets the run buttons' text ("Run All ..." / "Run
-        # Selected ...") and enables Remove Selected from the selection.
-        self._submit_neb_local_button = QPushButton()
-        self._submit_neb_cluster_button = QPushButton()
-        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
+        self._remove_sources_button = QPushButton(REMOVE_SELECTED_TEXT, self._sources_group)
         self._remove_sources_button.clicked.connect(self._delete_selected_sources)
+        self._batch_configure_button = QPushButton("Configure…", self._sources_group)
+        self._batch_configure_button.clicked.connect(self._emit_batch_configure)
+
+        self._submit_neb_local_button = QPushButton(self._sources_group)
+        self._submit_neb_cluster_button = QPushButton(self._sources_group)
         self._submit_neb_local_button.clicked.connect(self._emit_submit_local)
         self._submit_neb_cluster_button.clicked.connect(self._emit_submit_cluster)
+
+        actions.addWidget(self._choose_saddle_button)
+        actions.addWidget(self._save_peak_button)
         actions.addWidget(self._batch_configure_button)
         actions.addWidget(self._submit_neb_local_button)
         actions.addWidget(self._submit_neb_cluster_button)
@@ -746,6 +975,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         actions.addStretch(1)
         actions.addWidget(self._selection_count_label)
         sources_layout.addLayout(actions)
+
         self._sources_feedback = SelectionFeedback(
             self._sources_table,
             count_label=self._selection_count_label,
@@ -760,16 +990,15 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _build_inspector_group(self) -> QGroupBox:
         group = QGroupBox("Selected path", self)
         inspector_layout = QVBoxLayout(group)
-        inspector_layout.setContentsMargins(card_margins())
-        inspector_layout.setSpacing(form_spacing())
+        inspector_layout.setContentsMargins(0, 0, 0, 0)
+        inspector_layout.setSpacing(SPACING.xs)
 
         header = QHBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(form_spacing())
-        self._preview_title = QLabel(_NO_PATH_SELECTED_TITLE, group)
-        self._preview_title.setWordWrap(True)
+        self._preview_title = ElidingLabel(_NO_PATH_SELECTED_TITLE, group)
         header.addWidget(self._preview_title, 1)
-        self._preview_summary = QLabel("", group)
-        self._preview_summary.setWordWrap(True)
+        self._preview_summary = ElidingLabel("", group)
         style_hint_text(self._preview_summary)
         header.addWidget(self._preview_summary, 1)
         self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, group)
@@ -784,13 +1013,18 @@ class EnergyBarriersWidget(SourceTableWidget):
         header.addWidget(self._popout_viewer_button)
         inspector_layout.addLayout(header)
 
+        self._preview_notes = ElidingLabel("", group)
+        style_hint_text(self._preview_notes)
+        self._preview_notes.setVisible(False)
+        inspector_layout.addWidget(self._preview_notes)
+
         self._preview_splitter = _InspectorSplitter(Qt.Orientation.Horizontal, group)
         self._preview_splitter.setChildrenCollapsible(False)
         # The band's profile and image stepper; hidden while no band is shown.
         self._band_controls = QWidget(self._preview_splitter)
         controls_layout = QVBoxLayout(self._band_controls)
         controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(form_spacing())
+        controls_layout.setSpacing(SPACING.xs)
 
         self._profile_plot = _BandProfilePlot(self._band_controls)
         self._profile_plot.point_selected.connect(self._apply_preview_index)
@@ -819,59 +1053,59 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_splitter.addWidget(self._preview_viewer_placeholder)
         self._preview_splitter.setStretchFactor(0, 0)
         self._preview_splitter.setStretchFactor(1, 1)
-        self._preview_splitter.setSizes([420, 620])
+        self._preview_splitter.setSizes([380, 520])
         inspector_layout.addWidget(self._preview_splitter, 1)
         return group
 
-    def set_endpoint_options(
+    def set_endpoints(
         self,
-        rows: list[EnergyBarrierEndpointRow],
         *,
-        reactant_key: str = "",
-        product_key: str = "",
+        reactant: EnergyBarrierEndpointRow | None,
+        product: EnergyBarrierEndpointRow | None,
+        has_project: bool = True,
+        has_eligible_endpoints: bool | None = None,
         max_path_length_text: str = "",
         preserve_edits: bool = False,
     ) -> None:
-        self._endpoint_rows = list(rows)
-        reactant_key = reactant_key.strip()
-        product_key = product_key.strip()
-        current_reactant = reactant_key or self.selected_endpoint_keys()[0]
-        current_product = product_key or self.selected_endpoint_keys()[1]
+        """Show the selected initial and final equilibrium stopping sites."""
+
+        self._has_project = bool(has_project)
+        self._has_eligible_endpoints = (
+            bool(reactant is not None or product is not None)
+            if has_eligible_endpoints is None
+            else bool(has_eligible_endpoints)
+        )
+        self._reactant_key = reactant.key.strip() if reactant is not None else ""
+        self._product_key = product.key.strip() if product is not None else ""
+
+        empty_text = (
+            _NO_ENDPOINT_SELECTED_TEXT
+            if self._has_eligible_endpoints
+            else _NO_ENDPOINTS_AVAILABLE_TEXT
+        )
+        reactant_text = reactant.label if reactant is not None else empty_text
+        product_text = product.label if product is not None else empty_text
+        self._reactant_label.setText(reactant_text)
+        self._reactant_label.setToolTip(reactant_text)
+        self._product_label.setText(product_text)
+        self._product_label.setToolTip(product_text)
+
         refresh_line_edit(
             self._max_path_length_input,
             max_path_length_text.strip(),
             force=not preserve_edits,
             commit_on_finish=False,
         )
-
-        self._reactant_combo.blockSignals(True)
-        self._product_combo.blockSignals(True)
-        self._reactant_combo.clear()
-        self._product_combo.clear()
-        for row in rows:
-            self._reactant_combo.addItem(row.label, row.key)
-            self._product_combo.addItem(row.label, row.key)
-
-        self._set_combo_key(self._reactant_combo, current_reactant, fallback_index=0)
-        if len(rows) >= 2:
-            fallback_index = 1 if self._reactant_combo.currentIndex() == 0 else 0
-        else:
-            fallback_index = 0
-        self._set_combo_key(self._product_combo, current_product, fallback_index=fallback_index)
-        self._reactant_combo.blockSignals(False)
-        self._product_combo.blockSignals(False)
+        self._change_reactant_button.setEnabled(self._has_project)
+        self._change_product_button.setEnabled(self._has_project)
         self._update_actions()
 
     def set_path_symmetry_note(self, text: str) -> None:
         """Show which symmetry groups the generated paths; hidden when ``text`` is empty."""
 
         self._path_symmetry_note.setText(text)
+        self._path_symmetry_note.setToolTip(text)
         self._path_symmetry_note.setVisible(bool(text))
-
-    def set_site_scope(self, *, show_every_site: bool, notice: str = "") -> None:
-        """Show whether the endpoints list every relaxed site, and the pinned-sites notice."""
-
-        self._site_scope.set_state(show_every_site=show_every_site, notice=notice)
 
     def set_sources(self, rows: list[EnergyBarrierSourceRow]) -> None:
         """Show ``rows``, keeping the selected paths; unchanged rows skip the rebuild."""
@@ -891,26 +1125,181 @@ class EnergyBarriersWidget(SourceTableWidget):
         return (
             row.hop,
             row.path_length,
+            row.saddle_seed,
             row.farms,
             row.status,
             row.barrier_forward,
+            row.barrier_forward_zpe,
             row.barrier_reverse,
-            row.delta_energy,
         )
 
     def create_source_row_cells(self, row_index: int, row: EnergyBarrierSourceRow) -> None:
-        if not row.transition_state_file:
-            return
-        tooltip = f"Trajectory file: {row.transition_state_file}"
-        for column in range(self._sources_table.columnCount()):
-            item = self._sources_table.item(row_index, column)
+        table = self._sources_table
+        tooltip = _path_row_tooltip(row)
+        for column in range(table.columnCount()):
+            item = table.item(row_index, column)
             if item is not None:
                 item.setToolTip(tooltip)
 
+        configure_button = table.cellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN)
+        if isinstance(configure_button, QPushButton):
+            if row.stale:
+                configure_button.setEnabled(False)
+                configure_button.setToolTip(
+                    row.stale_reason or "This path's endpoints are stale and cannot be configured."
+                )
+            elif row.status.strip().lower() == _LINKED_SADDLE_STATUS:
+                style_workflow_configure_button(
+                    configure_button,
+                    workflow_label=self._SOURCE_WORKFLOW_LABEL,
+                    configured=row.configured,
+                    locked=False,
+                )
+            elif row.saddle_stale:
+                style_workflow_configure_button(
+                    configure_button,
+                    workflow_label=self._SOURCE_WORKFLOW_LABEL,
+                    configured=row.configured,
+                    locked=False,
+                )
+        self._create_path_remove_button(row_index, row)
+
+    def _create_path_remove_button(self, row_index: int, row: EnergyBarrierSourceRow) -> None:
+        table = self._sources_table
+        remove_button = SelectionSnapshotToolButton(table)
+        remove_button.selection_snapshot_key = row.key
+        remove_button.setText("x")
+        remove_button.setAutoRaise(True)
+        name_row_control(remove_button, "Remove", self.source_row_label(row), row=row_index)
+        remove_button.setToolTip("Remove this path and any NEB job it has from Energy Barriers.")
+        remove_button.clicked.connect(
+            lambda _checked=False, btn=remove_button, key=row.key: run_guarded_action(
+                "removing paths", self._on_path_remove_button_clicked, btn, key, parent=self
+            )
+        )
+        table.setCellWidget(row_index, self._SOURCE_REMOVE_COLUMN, remove_button)
+
+    def source_row_is_configurable(self, row: EnergyBarrierSourceRow) -> bool:
+        return bool(row.key and not row.stale)
+
+    def reapply_source_row_colors(self) -> None:
+        table = getattr(self, "_sources_table", None)
+        if table is None:
+            return
+        palette = current_palette()
+        linked_brush = QBrush(QColor(palette.accent))
+        warning_brush = QBrush(QColor(palette.warning))
+        with QSignalBlocker(table):
+            for row_index, row in enumerate(getattr(self, "_source_rows", ())):
+                if row.stale:
+                    for column in range(table.columnCount()):
+                        item = table.item(row_index, column)
+                        if item is not None:
+                            item.setForeground(
+                                warning_brush
+                                if column == self._SOURCE_STATUS_COLUMN
+                                else muted_text_brush()
+                            )
+                    continue
+                for column in range(table.columnCount()):
+                    item = table.item(row_index, column)
+                    if item is None:
+                        continue
+                    if column == self._SOURCE_STATUS_COLUMN:
+                        if row.status.strip().lower() == _LINKED_SADDLE_STATUS:
+                            item.setForeground(linked_brush)
+                        elif row.saddle_stale:
+                            item.setForeground(warning_brush)
+                        else:
+                            item.setForeground(status_brush(row.status))
+                    elif column == self._SADDLE_COLUMN and row.saddle_stale:
+                        item.setForeground(warning_brush)
+                    else:
+                        item.setForeground(QBrush())
+
+    def _source_row_status(self, row: int) -> str:
+        if 0 <= row < len(self._source_rows):
+            entry = self._source_rows[row]
+            if entry.stale or entry.saddle_stale:
+                return STALE_ROW_STATUS
+            if entry.status.strip().lower() == _LINKED_SADDLE_STATUS:
+                return "ready"
+        return super()._source_row_status(row)
+
+    def _configure_menu_rule(self) -> dict[str, Any]:
+        return {
+            "configurable_row": lambda row: (
+                0 <= row < len(self._source_rows) and not self._source_rows[row].stale
+            ),
+            "not_configurable_reason": lambda _rows: (
+                "Stale paths whose endpoints were reclassified cannot be configured."
+            ),
+        }
+
+    def _row_by_key(self, key: str) -> EnergyBarrierSourceRow | None:
+        for row in self._source_rows:
+            if row.key == key:
+                return row
+        return None
+
+    def _keys_can_choose_saddle(self, keys: Sequence[str]) -> bool:
+        matched = [row for key in keys if (row := self._row_by_key(key)) is not None]
+        if not matched:
+            return False
+        return any(
+            not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+            for row in matched
+        )
+
+    def _key_can_promote_peak(self, key: str) -> bool:
+        row = self._row_by_key(key)
+        return bool(row is not None and row.can_promote_peak)
+
+    def _emit_choose_saddle(self, keys: Sequence[str]) -> None:
+        eligible = [
+            key
+            for key in dict.fromkeys(keys)
+            if (row := self._row_by_key(key)) is not None
+            and not row.stale
+            and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+        ]
+        if eligible:
+            self.choose_saddle_requested.emit(eligible)
+
+    def _emit_save_peak(self) -> None:
+        selected = self._selected_source_rows()
+        if len(selected) == 1 and selected[0].can_promote_peak:
+            run_guarded_action(
+                "saving NEB peak as a transition state",
+                lambda: self.save_peak_requested.emit(selected[0].key),
+                parent=self,
+            )
+
     def refresh_source_actions(self, selected_rows: Sequence[EnergyBarrierSourceRow]) -> None:
         reactant_key, product_key = self.selected_endpoint_keys()
-        can_generate = bool(reactant_key and product_key and len(self._endpoint_rows) >= 1)
+        can_generate = bool(reactant_key and product_key)
         self._generate_paths_button.setEnabled(can_generate)
+        if selected_rows and all(row.stale for row in selected_rows):
+            self._batch_configure_button.setEnabled(False)
+
+        can_choose = any(
+            not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+            for row in selected_rows
+        )
+        self._choose_saddle_button.setEnabled(can_choose)
+        self._choose_saddle_button.setToolTip(
+            "Link a transition state for direct barriers and NEB seeding, or reset to Auto (IDPP)."
+            if can_choose
+            else "Select one or more non-active paths to choose a saddle or NEB seed."
+        )
+
+        can_promote = len(selected_rows) == 1 and bool(selected_rows[0].can_promote_peak)
+        self._save_peak_button.setEnabled(can_promote)
+        self._save_peak_button.setToolTip(
+            "Save this completed NEB band's interior peak image as a transition state in the Site catalogue."
+            if can_promote
+            else "Select one completed NEB band with a strict interior energy maximum."
+        )
 
     def _select_source_keys(self, keys: set[str]) -> None:
         """Select the rows ``keys`` name without announcing it, then refresh the actions."""
@@ -943,12 +1332,21 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._update_inspected_path()
 
     def _update_inspected_path(self) -> None:
-        """Ask for the first selected path when it, its band or its name changed."""
+        """Ask for the first selected path when it, its band, saddle or barriers changed."""
 
         selected = self._selected_source_rows()
-        inspected = (
-            (selected[0].key, selected[0].band_key, selected[0].hop) if selected else ("", "", "")
-        )
+        if selected:
+            row = selected[0]
+            inspected: tuple[str, ...] = (
+                row.key,
+                row.band_key,
+                row.hop,
+                row.saddle_seed,
+                row.barrier_forward_zpe,
+                row.inspector_revision,
+            )
+        else:
+            inspected = ("", "", "", "", "", "")
         if inspected != self._inspected:
             self._inspected = inspected
             self.path_selected.emit(inspected[0])
@@ -961,45 +1359,85 @@ class EnergyBarriersWidget(SourceTableWidget):
         structure: Structure,
         start_cartesian: Sequence[float],
         end_cartesian: Sequence[float],
+        saddle_cartesian: Sequence[float] | None = None,
+        notes: str = "",
     ) -> None:
-        """Show a hop that has no band: the pristine supercell with the hop arrow."""
+        """Show a hop that has no band: the pristine supercell with the hop arrow (and optional saddle)."""
 
         self._clear_band()
         self._preview_title.setText(title)
+        self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
         self._preview_summary.setText(summary)
+        self._preview_summary.setToolTip(summary)
+        self._preview_notes.setText(notes)
+        self._preview_notes.setToolTip(notes)
+        self._preview_notes.setVisible(bool(notes))
         self._popout_viewer_button.setEnabled(True)
         start = tuple(float(value) for value in start_cartesian)
         end = tuple(float(value) for value in end_cartesian)
+        overlays = structure_overlay_colours()
+        points: list[dict[str, Any]] = [
+            {
+                "positions": [start],
+                "colors": [overlays.path_start],
+                "radii": [0.28],
+                "shape": "sphere",
+            },
+            {
+                "positions": [end],
+                "colors": [overlays.path_end],
+                "radii": [0.28],
+                "shape": "sphere",
+            },
+        ]
+        lines: list[dict[str, Any]] = []
+        if saddle_cartesian is not None:
+            saddle = tuple(float(value) for value in saddle_cartesian)
+            points.append(
+                {
+                    "positions": [saddle],
+                    "colors": [overlays.transition_state_marker],
+                    "radii": [0.32],
+                    "shape": "diamond",
+                }
+            )
+            lines.append(
+                {
+                    "start": start,
+                    "end": saddle,
+                    "color": overlays.path_arrow,
+                    "width": 6.5,
+                    "alpha": 0.92,
+                    "arrow": True,
+                }
+            )
+            lines.append(
+                {
+                    "start": saddle,
+                    "end": end,
+                    "color": overlays.path_arrow,
+                    "width": 6.5,
+                    "alpha": 0.92,
+                    "arrow": True,
+                }
+            )
+        else:
+            lines.append(
+                {
+                    "start": start,
+                    "end": end,
+                    "color": overlays.path_arrow,
+                    "width": 7.0,
+                    "alpha": 0.92,
+                    "arrow": True,
+                }
+            )
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
             viewer.set_structure(structure)
             viewer.select_atoms([])
-            viewer.set_point_overlays(
-                [
-                    {
-                        "positions": [start],
-                        "colors": [STRUCTURE_OVERLAY_COLOURS.path_start],
-                        "radii": [0.28],
-                    },
-                    {
-                        "positions": [end],
-                        "colors": [STRUCTURE_OVERLAY_COLOURS.path_end],
-                        "radii": [0.28],
-                    },
-                ]
-            )
-            viewer.set_line_overlays(
-                [
-                    {
-                        "start": start,
-                        "end": end,
-                        "color": STRUCTURE_OVERLAY_COLOURS.path_arrow,
-                        "width": 7.0,
-                        "alpha": 0.92,
-                        "arrow": True,
-                    }
-                ]
-            )
+            viewer.set_point_overlays(points)
+            viewer.set_line_overlays(lines)
 
     def set_neb_preview(
         self,
@@ -1010,6 +1448,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         selected_index: int = 0,
         path_name: Callable[[], str] = str,
         provenance: Callable[[], ExportProvenance] = ExportProvenance,
+        notes: str = "",
     ) -> None:
         """Show a finished band: its profile, image stepper and images in the viewer.
 
@@ -1021,6 +1460,10 @@ class EnergyBarriersWidget(SourceTableWidget):
             self.clear_neb_preview(title=title)
             return
         self._preview_title.setText(title)
+        self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
+        self._preview_notes.setText(notes)
+        self._preview_notes.setToolTip(notes)
+        self._preview_notes.setVisible(bool(notes))
         self._preview_rows = list(image_rows)
         self._preview_path_name = path_name
         self._preview_provenance = provenance
@@ -1035,8 +1478,14 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Empty the inspector; ``title`` says why when a path is selected."""
 
         self._clear_band()
-        self._preview_title.setText(title or _NO_PATH_SELECTED_TITLE)
+        text = title or _NO_PATH_SELECTED_TITLE
+        self._preview_title.setText(text)
+        self._preview_title.setToolTip(text)
         self._preview_summary.setText("")
+        self._preview_summary.setToolTip("")
+        self._preview_notes.setText("")
+        self._preview_notes.setToolTip("")
+        self._preview_notes.setVisible(False)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         # A title says why a selected path shows nothing, so the empty area adds no text.
         empty_message = "" if title else _SELECT_A_PATH_HINT
@@ -1098,17 +1547,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         report_export_saved(self, path)
 
     def selected_endpoint_keys(self) -> tuple[str, str]:
-        reactant = self._reactant_combo.currentData()
-        product = self._product_combo.currentData()
-        return (
-            str(reactant) if isinstance(reactant, str) else "",
-            str(product) if isinstance(product, str) else "",
-        )
-
-    def _emit_endpoint_selection_changed(self) -> None:
-        reactant_key, product_key = self.selected_endpoint_keys()
-        self.endpoint_selection_changed.emit(reactant_key, product_key)
-        self._update_actions()
+        return (self._reactant_key, self._product_key)
 
     def _emit_generate_paths(self) -> None:
         reactant_key, product_key = self.selected_endpoint_keys()
@@ -1117,16 +1556,99 @@ class EnergyBarriersWidget(SourceTableWidget):
         )
 
     def set_row_remover(self, remover: RowRemover) -> None:
-        """Remove paths through ``remover`` (the controller's ``remove_keys``).
-
-        A confirmed removal's paths stay listed and their keys, in table order,
-        go to ``remover.remove_keys``, which redraws the table once paths went;
-        a removal cancelled at a question leaves the table untouched. The
-        confirmation says how many jobs the removal cancels
-        (``remover.cancelled_job_count``).
-        """
+        """Remove paths through ``remover`` (the controller's ``remove_keys``)."""
 
         self._row_remover = remover
+
+    def _path_removal_statuses(
+        self, matched: Sequence[tuple[int, EnergyBarrierSourceRow]]
+    ) -> list[str]:
+        return [
+            "ready"
+            if row.stale or row.saddle_stale or row.status.strip().lower() == _LINKED_SADDLE_STATUS
+            else self._source_row_status(index)
+            for index, row in matched
+        ]
+
+    def _confirm_path_removal(self, keys: Sequence[str]) -> bool:
+        remover = self._row_remover
+        if remover is None:
+            return False
+        rows_by_key = {row.key: (index, row) for index, row in enumerate(self._source_rows)}
+        matched = [rows_by_key[key] for key in keys if key in rows_by_key]
+        if not matched:
+            return False
+        return confirm_removal_with_jobs(
+            self,
+            len(matched),
+            self._path_removal_statuses(matched),
+            remover.cancelled_job_count(keys),
+            noun=("path", "paths"),
+            submitted_jobs=remover.submitted_job_count(keys),
+        )
+
+    def _path_removal_consequence(self, keys: Sequence[str]) -> str:
+        remover = self._row_remover
+        if remover is None:
+            return ""
+        rows_by_key = {row.key: (index, row) for index, row in enumerate(self._source_rows)}
+        matched = [rows_by_key[key] for key in keys if key in rows_by_key]
+        if not matched:
+            return ""
+        statuses = self._path_removal_statuses(matched)
+        cancelling = remover.cancelled_job_count(keys)
+        submitted_jobs = remover.submitted_job_count(keys)
+        displayed_submitted = max(
+            cancelling
+            + sum(
+                workflow_row_has_submitted_job(status)
+                and status not in ACTIVE_WORKFLOW_ROW_STATUSES
+                for status in statuses
+            ),
+            sum(workflow_row_has_submitted_job(status) for status in statuses),
+        )
+        parts = [cancelled_jobs_text(cancelling)]
+        settled = max(submitted_jobs, displayed_submitted) - cancelling
+        if settled > 0:
+            parts.append(submitted_jobs_text(settled))
+        said = " ".join(part for part in parts if part)
+        return said[:1].lower() + said[1:] if said else ""
+
+    def _execute_path_removal(self, keys: Sequence[str]) -> None:
+        remover = self._row_remover
+        if remover is None:
+            return
+        rows_by_key = {row.key: index for index, row in enumerate(self._source_rows)}
+        targets = [(rows_by_key[key], key) for key in dict.fromkeys(keys) if key in rows_by_key]
+        if not targets:
+            return
+        target_keys = [key for _row, key in targets]
+        remover.remove_keys(target_keys)
+        remaining = {row.key for row in self._source_rows}
+        gone = [row for row, key in targets if key not in remaining]
+        if gone:
+            focus_table_after_removal(self._sources_table, gone[0])
+
+    def _on_path_remove_button_clicked(self, button: SelectionSnapshotToolButton, key: str) -> None:
+        if self._row_remover is None:
+            return
+        snapshot_keys = [
+            row_key
+            for row in button.selection_snapshot_rows
+            if (row_key := self._source_key_at_row(row)) is not None
+        ]
+        target_keys = resolve_target_keys(
+            button,
+            clicked_key=key,
+            snapshot_keys=snapshot_keys,
+            eligibility=lambda candidate: any(row.key == candidate for row in self._source_rows),
+            parent=self,
+            action="Remove",
+            confirm_unprompted=lambda: self._confirm_path_removal([key]),
+            consequence=self._path_removal_consequence,
+        )
+        if target_keys:
+            self._execute_path_removal(target_keys)
 
     def _delete_selected_sources(self) -> None:
         """Remove the selected paths after confirming, then put the focus on the table."""
@@ -1141,21 +1663,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         keys = [self._source_rows[row].key for row in selected_rows]
         if remover is None or not keys:
             return
-        if not confirm_removal_with_jobs(
-            self,
-            len(keys),
-            [self._source_row_status(row) for row in selected_rows],
-            remover.cancelled_job_count(keys),
-            noun=("path", "paths"),
-            submitted_jobs=remover.submitted_job_count(keys),
-        ):
+        if not self._confirm_path_removal(keys):
             return
-        remover.remove_keys(keys)
-        remaining = {row.key for row in self._source_rows}
-        # The first path that went: a path whose files could not be updated stays.
-        gone = [row for row, key in zip(selected_rows, keys, strict=True) if key not in remaining]
-        if gone:
-            focus_table_after_removal(table, gone[0])
+        self._execute_path_removal(keys)
 
     def _step_preview(self, delta: int) -> None:
         if self._preview_rows:
@@ -1180,7 +1690,9 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         row = self._preview_rows[clamped]
         structure = self._preview_structures[clamped]
-        self._preview_summary.setText(f"{row.distance} along the band  ·  E − E₀ {row.energy}")
+        summary_text = f"{row.distance} along the band  ·  E − E₀ {row.energy}"
+        self._preview_summary.setText(summary_text)
+        self._preview_summary.setToolTip(summary_text)
         self._profile_plot.set_selected_index(clamped)
         self._preview_position_label.setText(f"Image {clamped + 1} / {len(self._preview_rows)}")
         self._preview_prev_button.setEnabled(clamped > 0)
@@ -1200,8 +1712,15 @@ class EnergyBarriersWidget(SourceTableWidget):
             # Scrubbing along one band: move the atoms, keep camera and zoom.
             preview_viewer.update_structure_geometry_preserving_view(structure)
 
-    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+    def shutdown(self) -> None:
+        """Tear down embedded 3D viewers and explorer background timers."""
+
+        self.disposing.emit()
+        self._transition_state_explorer.shutdown()
         self._shutdown_preview_viewer()
+
+    def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        self.shutdown()
         super().closeEvent(event)
 
     def _ensure_preview_viewer(self) -> AtomicStructureViewer:
@@ -1271,16 +1790,20 @@ class EnergyBarriersWidget(SourceTableWidget):
             pass
         self._preview_viewer = None
 
-    @staticmethod
-    def _set_combo_key(combo: QComboBox, key: str, *, fallback_index: int) -> None:
-        if key:
-            for index in range(combo.count()):
-                data = combo.itemData(index)
-                if isinstance(data, str) and data == key:
-                    combo.setCurrentIndex(index)
-                    return
-        if combo.count():
-            combo.setCurrentIndex(max(0, min(fallback_index, combo.count() - 1)))
+
+def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
+    """Return the multi-line tooltip for one row of the ``Paths`` table."""
+
+    if row.tooltip:
+        return row.tooltip
+    lines: list[str] = []
+    if row.stale_reason:
+        lines.append(row.stale_reason)
+    if row.delta_energy and row.delta_energy != NO_VALUE_TEXT:
+        lines.append(f"Endpoint ΔE: {row.delta_energy}")
+    if row.transition_state_file:
+        lines.append(f"Trajectory file: {row.transition_state_file}")
+    return "\n".join(lines)
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:
