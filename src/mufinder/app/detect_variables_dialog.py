@@ -2,8 +2,8 @@
 
 ``DetectVariablesDialog`` shows the suggestions of
 :func:`mufinder.services.script_template_detect.detect_template_variables`,
-one row each: a tick box, the line, the line before and after the change and
-why. The template editor opens it from ``Detect variables…`` and applies the
+one row each: a tick box, the line, the line before the change above the line
+after it, and why. The template editor opens it from ``Detect variables…`` and applies the
 ticked rows itself, so the dialog changes no text.
 """
 
@@ -35,9 +35,13 @@ from mufinder.app.theme import (
 from mufinder.domain.text import plural
 from mufinder.services.script_template_detect import TemplateSuggestion
 
-#: The dialog's starting width and the most rows it shows before scrolling.
+#: The dialog's narrowest starting width and the most rows it shows before scrolling.
 _DEFAULT_WIDTH = 860
 _SHOWN_ROWS = 8
+#: The fewest rows the list keeps room for at the dialog's smallest.
+_LEAST_ROWS = 3
+#: The longest line, in characters, the dialog widens to show without scrolling sideways.
+_WIDEST_SHOWN_LINE = 100
 
 
 def _tinted(text: str, colour: str) -> str:
@@ -45,10 +49,12 @@ def _tinted(text: str, colour: str) -> str:
 
 
 def change_html(suggestion: TemplateSuggestion) -> str:
-    """The line before and after ``suggestion`` as rich text, the changed parts tinted.
+    """The line before ``suggestion`` above the line after, as rich text, the changed parts tinted.
 
-    The replaced value gets the preview's filled-in tint and ``{{name}}`` the
-    editor's variable tint, so the review reads like the editor beside it.
+    Both lines are kept as written and start in one column, so in a fixed
+    font the replaced value sits above its ``{{name}}``. The value gets the
+    preview's filled-in tint and ``{{name}}`` the editor's variable tint, so
+    the review reads like the editor beside it.
     """
 
     colours = template_editor_colours()
@@ -63,7 +69,8 @@ def change_html(suggestion: TemplateSuggestion) -> str:
         + _tinted(suggestion.replacement, colours.variable_fill)
         + html.escape(line[end:])
     )
-    return f'<span style="white-space:pre">{before} → {after}</span>'
+    paragraph = '<p style="margin:0; white-space:pre">{}</p>'
+    return paragraph.format(before) + paragraph.format(after)
 
 
 class DetectVariablesDialog(QDialog):
@@ -155,14 +162,60 @@ class DetectVariablesDialog(QDialog):
         )
 
     def _fit_size(self, rows: QWidget) -> None:
-        """Start wide enough for typical lines and tall enough for a few rows."""
+        """Start wide enough for the lines and tall enough for up to ``_SHOWN_ROWS`` rows.
 
-        shown = min(len(self._suggestions), _SHOWN_ROWS)
-        row_height = rows.sizeHint().height() // max(1, len(self._suggestions))
+        The width shows every row whose line is at most ``_WIDEST_SHOWN_LINE``
+        characters without a sideways scroll, never narrower than
+        ``_DEFAULT_WIDTH`` and no wider than the screen.
+        """
+
+        # Polished first, so the rows measure in their styled fonts.
+        for widget in (self, *self.findChildren(QWidget)):
+            widget.ensurePolished()
+        rows.layout().invalidate()
+        rows.layout().activate()
+        content = rows.sizeHint().height()
+        row_height = content // max(1, len(self._suggestions))
         # Room for the sideways bar a long line brings, so it covers no row.
         frame = self._area.frameWidth() * 2 + self._area.horizontalScrollBar().sizeHint().height()
-        self._area.setMinimumHeight(min(rows.sizeHint().height(), row_height * shown) + frame)
-        self.resize(max(_DEFAULT_WIDTH, self.sizeHint().width()), self.sizeHint().height())
+        least = min(content, row_height * _LEAST_ROWS) + frame
+        self._area.setMinimumHeight(least)
+        width = self._starting_width(rows)
+        height = (
+            self.sizeHint().height()
+            - self._area.sizeHint().height()
+            + min(content, row_height * _SHOWN_ROWS)
+            + frame
+        )
+        screen = self.screen()
+        if screen is not None:
+            width = min(width, screen.availableGeometry().width())
+            height = min(height, screen.availableGeometry().height())
+        self.resize(width, max(height, self.minimumSizeHint().height()))
+
+    def _starting_width(self, rows: QWidget) -> int:
+        """The width that shows rows for lines up to ``_WIDEST_SHOWN_LINE`` characters whole."""
+
+        # Each row as laid out, scaled down when the script's line is longer
+        # than ``_WIDEST_SHOWN_LINE``: the label is measured, as the rich text
+        # sets it wider than the font's own advance. A row whose line fits is
+        # shown whole, its longer ``{{name}}`` line included.
+        widths = [change.sizeHint().width() for change in self._changes]
+        shown = [
+            width * min(1.0, _WIDEST_SHOWN_LINE / max(1, len(suggestion.line_before.rstrip("\r"))))
+            for width, suggestion in zip(widths, self._suggestions, strict=True)
+        ]
+        excess = max(widths, default=0) - round(max(shown, default=0))
+        margins = self.layout().contentsMargins()
+        wanted = (
+            rows.sizeHint().width()
+            - max(0, excess)
+            + self._area.frameWidth() * 2
+            + self._area.verticalScrollBar().sizeHint().width()
+            + margins.left()
+            + margins.right()
+        )
+        return max(_DEFAULT_WIDTH, self.sizeHint().width(), wanted)
 
     # --------------------------------------------------------------- public
 

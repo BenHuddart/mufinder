@@ -1516,7 +1516,7 @@ SCENES: dict[str, Scene] = {
     "detect_variables_dialog": Scene(
         fixture_project,
         None,
-        Dialog(open_detect_variables, kind="DetectVariablesDialog", size=(900, 500)),
+        Dialog(open_detect_variables, kind="DetectVariablesDialog", size=(900, 600)),
     ),
     "local_submission_dialog": Scene(
         fixture_project,

@@ -1278,7 +1278,7 @@ Detecting variables
 
 .. figure:: ../_generated/screenshots/detect_variables_dialog.webp
    :alt: The Detect variables dialog listing changes line by line, each with
-         a tick box, the line before and after the change and the reason,
+         a tick box, the line as written above the changed line and the reason,
          with the seed name in an echo line left unticked.
 
    ``Detect variables…`` on a pasted job script.
@@ -1317,9 +1317,12 @@ paths written as shell variables (``$SLURM_NTASKS``, ``cd
 $SLURM_SUBMIT_DIR``), relative paths, and the body of a here-document
 (``cat > file <<EOF`` … ``EOF``), which is text, not commands the job runs.
 
-Each row has a tick box, the line number, the line before and after its own
-change (the replaced value and the variable tinted as in the editor) and why it
-is suggested. Two changes on one line are two rows. Rows start ticked when the
+Each row has a tick box, the line number, the line as written with the line
+after its own change directly beneath it, and why it is suggested. Both lines
+are in a fixed-width font and start in one column, so the replaced value sits
+above its ``{{name}}``; the value and the variable are tinted as in the
+editor. The dialog opens wide enough to show a line of up to 100 characters
+whole, as far as the screen allows; a longer line scrolls sideways. Two changes on one line are two rows. Rows start ticked when the
 change is safe to make as it stands. These start unticked, for you to check:
 
 - the seed name found outside the CASTEP line;

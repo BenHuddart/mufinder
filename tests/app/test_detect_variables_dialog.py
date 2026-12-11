@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QTextDocument
+from PySide6.QtGui import QFontDatabase, QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -62,8 +62,51 @@ def test_two_changes_on_one_line_are_separate_rows_each_showing_its_own(make_rev
     dialog = make_review()
 
     first, second = [_plain(label.text()) for label in dialog._changes[:2]]
-    assert first == "#SBATCH -n 8 -t 1:00:00 → #SBATCH -n {{num_processes}} -t 1:00:00"
-    assert second == "#SBATCH -n 8 -t 1:00:00 → #SBATCH -n 8 -t {{walltime}}"
+    assert first == "#SBATCH -n 8 -t 1:00:00\n#SBATCH -n {{num_processes}} -t 1:00:00"
+    assert second == "#SBATCH -n 8 -t 1:00:00\n#SBATCH -n 8 -t {{walltime}}"
+
+
+def test_the_line_before_sits_above_the_line_after_with_the_value_over_its_name(
+    make_review,  # noqa: ANN001
+) -> None:
+    dialog = make_review()
+    dialog.show()
+    QApplication.processEvents()
+
+    fixed = QFontDatabase.SystemFont.FixedFont
+    for suggestion, label in zip(dialog.suggestions(), dialog._changes, strict=True):
+        before, after = _plain(label.text()).split("\n")
+        assert before.index(suggestion.original, suggestion.start) == suggestion.start
+        assert after.index(suggestion.replacement) == suggestion.start
+        assert "→" not in label.text()
+        assert label.font().family() == QFontDatabase.systemFont(fixed).family()
+        # Two lines high, both starting at the label's left edge.
+        assert label.sizeHint().height() >= 2 * label.fontMetrics().lineSpacing()
+
+
+def test_a_100_character_run_line_fits_the_starting_width(make_review) -> None:  # noqa: ANN001
+    run = (
+        "srun --cpu-bind=cores --distribution=block:block --hint=nomultithread "
+        "-n 64 castep.mpi quartz_relax_"
+    )
+    assert len(run) == 100
+    dialog = make_review(f"#!/bin/bash\n#SBATCH -n 64\n{run}\n")
+    dialog.show()
+    QApplication.processEvents()
+    # The dialog starts no wider than the screen; the test screen is narrow.
+    assert dialog.width() <= dialog.screen().availableGeometry().width()
+
+    dialog.resize(dialog._starting_width(dialog._area.widget()), dialog.height())
+    QApplication.processEvents()
+    assert dialog._area.horizontalScrollBar().maximum() == 0
+
+
+def test_a_line_past_the_widest_shown_scrolls_sideways_rather_than_widening(make_review) -> None:  # noqa: ANN001
+    dialog = make_review(f"#!/bin/bash\n#SBATCH -J {'x' * 300}\n")
+    rows = dialog._area.widget()
+    cap = dialog._changes[0].fontMetrics().horizontalAdvance("0" * 100)
+
+    assert dialog._starting_width(rows) < cap + 400
 
 
 def test_the_changed_parts_take_the_editor_tints(make_review) -> None:  # noqa: ANN001
