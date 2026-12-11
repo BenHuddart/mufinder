@@ -846,6 +846,60 @@ def test_fail_job_keeps_an_explicit_reason(tmp_path: Path) -> None:
     assert job.end_reason == EndReason.SUBMISSION
 
 
+def test_fail_job_diagnoses_phonon_residual_force_refusal_without_overmatching_geometry_errors(
+    tmp_path: Path,
+) -> None:
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+
+    service, document = _document(tmp_path)
+    controller = _controller(document=document, service=service, output_dir=tmp_path)
+
+    # 1. Direct residual-force message on a phonon job is enriched.
+    job_direct = _local_running_job(service, document, "ts_phonon_direct")
+    job_direct.calc_type = QUANTUM_PHONON_CALC_TYPE
+    run_direct = _tracked_run(controller, document, job_direct, "running")
+    controller.fail_job(
+        job_direct.id,
+        "Error: structure is not relaxed and residual forces exceed tolerance.",
+    )
+    assert "because of residual forces" in (job_direct.error_message or "")
+    assert "Relax the structure before re-running the phonon calculation." in (
+        job_direct.error_message or ""
+    )
+    assert run_direct.warnings and "because of residual forces" in run_direct.warnings[-1]
+
+    # 2. Residual-force refusal only present in CASTEP .err file is diagnosed from evidence.
+    job_err = _local_running_job(service, document, "ts_phonon_err")
+    job_err.calc_type = QUANTUM_PHONON_CALC_TYPE
+    run_err = _tracked_run(controller, document, job_err, "running")
+    err_file = tmp_path / "ts_phonon_err.0001.err"
+    err_file.write_text(
+        "Error: Non-zero forces on atoms during finite-displacement phonon calculation.\n",
+        encoding="utf-8",
+    )
+    controller.fail_job(job_err.id, "CASTEP exited with status 1")
+    assert "because of residual forces" in (job_err.error_message or "")
+    assert "Non-zero forces on atoms" in (job_err.error_message or "")
+    assert run_err.warnings and "because of residual forces" in run_err.warnings[-1]
+    err_file.unlink()
+
+    # 3. Generic geometry syntax error, unrelaxed file paths, and bare "residual forces" text
+    #    must NOT be misclassified as a residual-force refusal.
+    for idx, non_refusal in enumerate(
+        (
+            "Error: Invalid geometry block syntax in cell file.",
+            "Could not open /work/unrelaxed/site_phonon.cell",
+            "Failed to parse residual forces column in output.",
+        )
+    ):
+        job_other = _local_running_job(service, document, f"ts_phonon_other_{idx}")
+        job_other.calc_type = QUANTUM_PHONON_CALC_TYPE
+        run_other = _tracked_run(controller, document, job_other, "running")
+        controller.fail_job(job_other.id, non_refusal)
+        assert job_other.error_message == non_refusal
+        assert run_other.warnings == [non_refusal]
+
+
 # ---------------------------------------------------------------------------
 # Monitor-metadata stamping (job-lifecycle hardening, rec #2).
 # ---------------------------------------------------------------------------

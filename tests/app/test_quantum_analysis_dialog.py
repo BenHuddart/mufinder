@@ -1373,3 +1373,101 @@ def _incomplete_toy():
     return replace(
         calculation, qpoints=(replace(gamma, eigenvectors=gamma.eigenvectors * 0.5),)
     ), matrix
+
+
+def _saddle_phonon_path(tmp_path: Path) -> Path:
+    from mufinder.domain.constants import MUON_MASS_AMU
+    from tests.support.phonon_fixtures import (
+        phonon_calculation_from_dynamical_matrix,
+        uncoupled_muon_dynamical_matrix,
+    )
+
+    # One imaginary muon mode at -420 cm^-1 (eigenvalue = -420^2) and two positive modes.
+    muon_block = np.diag([-(420.0**2), 1800.0**2, 2400.0**2])
+    matrix = uncoupled_muon_dynamical_matrix(muon_block, (250.0,), muon_atom=1)
+    calculation = phonon_calculation_from_dynamical_matrix(
+        matrix,
+        lattice_vectors=((5.0, 0.0, 0.0), (0.0, 5.0, 0.0), (0.0, 0.0, 5.0)),
+        species=("Si", "H:mu"),
+        fractional_positions=((0.0, 0.0, 0.0), (0.25, 0.25, 0.25)),
+        masses_amu=(28.0855, MUON_MASS_AMU),
+    )
+    path = tmp_path / "ts_saddle.phonon"
+    path.write_text(phonon_calculation_text(calculation), encoding="utf-8")
+    return path
+
+
+def test_imaginary_mode_shows_indicator_warning_colour_and_animates_smoothly(
+    restore_app_theme, tmp_path: Path
+) -> None:
+    qapp = restore_app_theme
+    apply_theme(qapp, THEME_LIGHT)
+    phonon_path = _saddle_phonon_path(tmp_path)
+    dialog = QuantumPhononAnalysisDialog(
+        phonon_path=str(phonon_path),
+        site_label="TS 1, positive muon",
+        result_data={"phonon_scope": "full_cell"},
+    )
+    dialog.show()
+    qapp.processEvents()
+    try:
+        # Lowest-frequency muon mode is the imaginary mode (-420 cm^-1), selected by default.
+        selected_mode = dialog._selected_phonon_mode()
+        assert selected_mode is not None
+        assert selected_mode.frequency_cm == pytest.approx(-420.0, abs=0.5)
+        assert not dialog._imaginary_mode_label.isHidden()
+        assert "Imaginary mode (420.0i cm⁻¹)" in dialog._imaginary_mode_label.text()
+
+        # Negative frequency cell uses palette warning colour and follows theme switches.
+        imag_row = dialog._selected_phonon_mode_row()
+        assert imag_row is not None
+        freq_item = dialog._phonon_mode_table.item(imag_row, 1)
+        assert freq_item.foreground().color().name() == QColor(current_palette().warning).name()
+        apply_theme(qapp, THEME_DARK)
+        qapp.processEvents()
+        assert freq_item.foreground().color().name() == QColor(current_palette().warning).name()
+
+        # Playing animation and showing vectors work smoothly along real_mode_displacements.
+        dialog._phonon_animation_timer.setInterval(60_000)
+        dialog._phonon_show_vectors_checkbox.setChecked(True)
+        dialog._phonon_play_button.click()
+        dialog._phonon_phase_radians = pi / 2.0
+        dialog._refresh_phonon_mode_view()
+        displaced = dialog._phonon_viewer._structure
+        assert displaced is not None
+        muon_frac = np.asarray(displaced.fractional_positions[dialog._muon_atom_index], dtype=float)
+        assert np.all(np.isfinite(muon_frac))
+        assert not np.allclose(muon_frac, [0.25, 0.25, 0.25])
+        assert dialog._phonon_vectors_have_overlays
+
+        # Selecting a positive frequency mode hides the imaginary-mode indicator.
+        positive_row = next(
+            idx for idx, row in enumerate(dialog._phonon_mode_rows) if row.frequency_cm > 0.0
+        )
+        dialog._phonon_mode_table.selectRow(positive_row)
+        qapp.processEvents()
+        assert dialog._imaginary_mode_label.isHidden()
+    finally:
+        dialog.close()
+
+
+def test_muon_coupling_tab_shows_frozen_host_notice_for_muon_only_runs(
+    qapp, tmp_path: Path
+) -> None:
+    phonon_path = _saddle_phonon_path(tmp_path)
+    dialog = QuantumPhononAnalysisDialog(
+        phonon_path=str(phonon_path),
+        site_label="TS 1, positive muon",
+        result_data={"phonon_scope": "muon_only", "w1_entanglement_witness": None},
+    )
+    try:
+        _show_tab(dialog, "Muon coupling")
+        qapp.processEvents()
+        assert dialog._neighbour_table is None
+        notice = dialog._frozen_host_coupling_label.text()
+        assert "Host lattice ions were held fixed" in notice
+        assert "Muon only" in notice
+        assert "w1" in notice
+        assert "Full cell" in notice
+    finally:
+        dialog.close()

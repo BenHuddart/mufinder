@@ -575,3 +575,56 @@ def test_submission_sends_equal_placement_only_to_addqueue(
     ).items
 
     assert item.submission.processes_per_node == expected
+
+
+def test_moved_job_gets_fresh_remote_target_and_never_deletes_old_remote_directory() -> None:
+    from mufinder.domain.enums import JobStatus
+
+    completed_moved = make_job(
+        "phonon_moved",
+        status=JobStatus.COMPLETED,
+        execution_target="alpha",
+        remote_directory="/remote/work/old_seed",
+        remote_job_id="777",
+    )
+    defined_moved = make_job(
+        "phonon_defined_moved",
+        status=JobStatus.DEFINED,
+        execution_target="alpha",
+        remote_directory="/remote/work/old_defined",
+    )
+
+    target_plan = plan_remote_targets(
+        [completed_moved, defined_moved],
+        cluster_name="alpha",
+        working_directory="/remote/work",
+        seed_name_by_job={
+            completed_moved.id: "fresh_seed_1",
+            defined_moved.id: "fresh_seed_2",
+        },
+        remote_job_directory=_remote_job_directory,
+        fresh_start_job_ids={completed_moved.id},
+        continue_job_ids={defined_moved.id},
+        moved_job_ids={completed_moved.id, defined_moved.id},
+    )
+
+    assert [t.remote_target for t in target_plan.targets] == [
+        "/remote/work/fresh_seed_1",
+        "/remote/work/fresh_seed_2",
+    ]
+    assert all(not t.fresh_delete for t in target_plan.targets)
+    assert all(not t.allow_existing_remote_directory for t in target_plan.targets)
+    assert all(t.previous_remote_job_id == "" for t in target_plan.targets)
+
+    plan, calls = _drive(
+        [completed_moved],
+        seed_name_by_job={completed_moved.id: "fresh_seed_1"},
+        fresh_start_job_ids={completed_moved.id},
+        moved_job_ids={completed_moved.id},
+    )
+
+    assert calls["check"] == [[(completed_moved.id, "/remote/work/fresh_seed_1")]]
+    (item,) = plan.items
+    assert item.submission.remote_target == "/remote/work/fresh_seed_1"
+    assert item.remote_dir_to_delete is None
+    assert item.delete_only_if_finished is None

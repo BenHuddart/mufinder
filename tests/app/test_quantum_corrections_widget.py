@@ -40,11 +40,13 @@ from tests.support.row_menu import (
     trigger,
 )
 
-_STATUS_COLUMN = 2
-_ZPE_COLUMN = 4
-_CORRECTED_COLUMN = 5
-_CONFIGURE_COLUMN = 9
-_REMOVE_COLUMN = 10
+_MODE_COLUMN = 2
+_STATUS_COLUMN = 3
+_ZPE_COLUMN = 5
+_CORRECTED_COLUMN = 6
+_HESSIAN_COLUMN = 9
+_CONFIGURE_COLUMN = 11
+_REMOVE_COLUMN = 12
 
 
 def _row(index: int = 0, status: str = "ready", **fields) -> QuantumSourceRow:
@@ -117,32 +119,39 @@ def test_unified_table_lists_a_site_with_its_result_and_a_dash_without(qapp) -> 
     assert [table.horizontalHeaderItem(column).text() for column in range(table.columnCount())] == [
         "Site",
         "Charge",
+        "Mode",
         "Status",
         "ΔE (eV)",
         "ZPE (eV)",
         "Δ(E + ZPE) (eV)",
         "Widths (Å)",
         "w1",
+        "Hessian",
         "Farms",
         "Parameters",
         "",
     ]
+    assert table.isColumnHidden(_HESSIAN_COLUMN)
     assert _text_cells(widget, 0) == [
         "8g · site 1",
         "positive muon",
+        "Full cell",
         "completed",
         "0.000",
         "0.558",
         "0.000",
         "0.36 0.21 0.18",
         "-0.008",
+        "–",
         "1",
     ]
     assert _text_cells(widget, 1) == [
         "16m · site 2",
         "positive muon",
+        "Full cell",
         "ready",
         "+0.257",
+        "–",
         "–",
         "–",
         "–",
@@ -170,10 +179,11 @@ def test_column_resize_modes_distribute_spare_width_and_fix_remove_column(qapp) 
     table = widget._sources_table
     header = table.horizontalHeader()
 
-    # distribute_spare_column_width owns cols 0 (Site) and 6 (Widths) in Fixed mode.
+    # distribute_spare_column_width owns cols 0 (Site), 7 (Widths), and 9 (Hessian) in Fixed mode.
     assert header.sectionResizeMode(0) == QHeaderView.ResizeMode.Fixed
-    assert header.sectionResizeMode(6) == QHeaderView.ResizeMode.Fixed
-    for column in (1, 2, 3, 4, 5, 7, 8, 9):
+    assert header.sectionResizeMode(7) == QHeaderView.ResizeMode.Fixed
+    assert header.sectionResizeMode(_HESSIAN_COLUMN) == QHeaderView.ResizeMode.Fixed
+    for column in (1, 2, 3, 4, 5, 6, 8, 10, 11):
         assert header.sectionResizeMode(column) == QHeaderView.ResizeMode.ResizeToContents
     assert header.sectionResizeMode(_REMOVE_COLUMN) == QHeaderView.ResizeMode.Fixed
     assert table.columnWidth(_REMOVE_COLUMN) == max(34, header.minimumSectionSize())
@@ -186,9 +196,10 @@ def test_displacements_source_job_and_modes_move_to_the_row_tooltip(qapp) -> Non
 
     for column in range(_CONFIGURE_COLUMN):
         assert table.item(0, column).toolTip() == (
-            "Displacements: 9\nSource job: relax_0\nMuon modes (cm⁻¹): 1136.3, 3225.0, 4632.8"
+            "Mode: Full cell\nDisplacements: 9\nSource job: relax_0\n"
+            "Muon modes (cm⁻¹): 1136.3, 3225.0, 4632.8"
         )
-    assert table.item(1, 0).toolTip() == "Displacements: 9\nSource job: relax_1"
+    assert table.item(1, 0).toolTip() == "Mode: Full cell\nDisplacements: 9\nSource job: relax_1"
 
 
 def test_page_uses_standard_header_and_phonon_and_run_jobs_groupboxes(qapp) -> None:
@@ -653,3 +664,85 @@ def test_tab_order_follows_visual_layout(qapp) -> None:
             break
     assert seen == expected
     widget.close()
+
+
+def test_hessian_column_shows_for_transition_states_with_themed_verdicts_and_no_overflow(
+    qapp,
+) -> None:
+    theme.apply_theme(qapp, theme.THEME_LIGHT)
+    widget = QuantumCorrectionsWidget()
+    widget.resize(1160, 776)
+    widget.show()
+    try:
+        # Equilibrium-only rows hide the Hessian column.
+        widget.set_sources([_completed(0, label="8g · site 1")])
+        QApplication.processEvents()
+        table = widget._sources_table
+        assert table.isColumnHidden(_HESSIAN_COLUMN)
+        assert table.horizontalScrollBar().maximum() == 0
+
+        # Adding transition-state rows reveals Mode + Hessian verdicts without horizontal overflow.
+        widget.set_sources(
+            [
+                _completed(0, label="8g · site 1", mode="Full cell"),
+                _completed(
+                    1,
+                    label="TS 1",
+                    mode="Muon only",
+                    witness="–",
+                    hessian="1 imag (muon)",
+                    hessian_warning=False,
+                    is_transition_state=True,
+                ),
+                _completed(
+                    2,
+                    label="TS 2",
+                    mode="Muon only",
+                    witness="–",
+                    hessian="1 imag (unrelaxed estimate)",
+                    hessian_warning=True,
+                    is_transition_state=True,
+                ),
+                _completed(
+                    3,
+                    label="TS 3",
+                    mode="Full cell",
+                    hessian="2 imag ⚠",
+                    hessian_warning=True,
+                    is_transition_state=True,
+                ),
+            ]
+        )
+        QApplication.processEvents()
+        assert not table.isColumnHidden(_HESSIAN_COLUMN)
+        assert table.item(1, _MODE_COLUMN).text() == "Muon only"
+        assert table.item(1, _HESSIAN_COLUMN).text() == "1 imag (muon)"
+        assert table.item(2, _HESSIAN_COLUMN).text() == "1 imag (unrelaxed estimate)"
+        assert table.item(3, _HESSIAN_COLUMN).text() == "2 imag ⚠"
+        assert "Mode: Muon only" in table.item(1, 0).toolTip()
+        assert "Hessian: 1 imag (muon)" in table.item(1, 0).toolTip()
+
+        palette = theme.current_palette()
+        assert (
+            table.item(1, _HESSIAN_COLUMN).foreground().color().name()
+            == QColor(palette.success).name()
+        )
+        assert (
+            table.item(2, _HESSIAN_COLUMN).foreground().color().name()
+            == QColor(palette.warning).name()
+        )
+        assert (
+            table.item(3, _HESSIAN_COLUMN).foreground().color().name()
+            == QColor(palette.warning).name()
+        )
+        assert table.horizontalScrollBar().maximum() == 0
+
+        # Theme switch re-applies palette-derived Hessian foregrounds.
+        table.item(1, _HESSIAN_COLUMN).setForeground(QBrush(QColor("#111111")))
+        widget.changeEvent(QEvent(QEvent.Type.PaletteChange))
+        assert (
+            table.item(1, _HESSIAN_COLUMN).foreground().color().name()
+            == QColor(palette.success).name()
+        )
+    finally:
+        widget.close()

@@ -41,6 +41,12 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.magnetic_properties import (
+    atomic_spins_from_structure,
+    collinear_spins_from_structure,
+    has_nonzero_spins,
+    propagation_vector_from_structure,
+)
 from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS, stage_spec
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -55,6 +61,7 @@ from mufinder.domain.models import (
     site_transition_state_charges,
 )
 from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
+from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     MuonPath,
@@ -67,6 +74,7 @@ from mufinder.science.lattice import (
     nearest_image_distance_matrix,
     wrap_fractional,
 )
+from mufinder.science.muon_distortion import pair_seed_host_ions_to_base
 from mufinder.science.quantum_phonons import NON_POSITIVE_MUON_MODES_WARNING
 from mufinder.science.relaxation_analysis import (
     RelaxedMuonSite,
@@ -75,6 +83,7 @@ from mufinder.science.relaxation_analysis import (
 )
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
+    species_element_symbol,
     spglib_cell,
     symmetry_operations,
 )
@@ -881,6 +890,161 @@ def _parsed_int_supercell_matrix(raw: object) -> tuple[tuple[int, int, int], ...
     return tuple(rows)
 
 
+_IDENTITY_SUPERCELL: tuple[tuple[int, int, int], ...] = (
+    (1, 0, 0),
+    (0, 1, 0),
+    (0, 0, 1),
+)
+
+
+def _is_identity_matrix(matrix: tuple[tuple[int, int, int], ...] | None) -> bool:
+    return matrix is None or matrix == _IDENTITY_SUPERCELL
+
+
+def _effective_host_spins(structure: Structure) -> list[float] | None:
+    """Return validated per-atom spins for ``structure``, honouring zeroed ``supercell_asset``."""
+
+    collinear = collinear_spins_from_structure(structure)
+    if collinear is not None:
+        return [float(value) for value in collinear] if has_nonzero_spins(collinear) else None
+    if isinstance(structure.properties.get("supercell_asset"), dict):
+        return None
+    fallback = atomic_spins_from_structure(structure)
+    if (
+        fallback is not None
+        and len(fallback) == len(structure.species)
+        and has_nonzero_spins(fallback)
+    ):
+        return [float(value) for value in fallback]
+    return None
+
+
+def _seed_species_key(label: str, *, preserve_split_tags: bool) -> str:
+    text = str(label).strip()
+    if preserve_split_tags and ":" in text:
+        head, tail = text.split(":", 1)
+        element = species_element_symbol(head)
+        prefix = element.casefold() if element is not None else head.strip().casefold()
+        return f"{prefix}:{tail.strip().casefold()}"
+    element = species_element_symbol(text)
+    return element.casefold() if element is not None else text.casefold()
+
+
+def _attach_host_spins_to_seed_structure(
+    target_seed: Structure,
+    host: Structure | None,
+    stored_matrix: tuple[tuple[int, int, int], ...] | None,
+) -> Structure:
+    """Propagate magnetic host spins onto a spinless ``seed_structure`` by minimum-image pairing.
+
+    CASTEP ``.ts`` files omit atomic spins and group atoms by species, so
+    promoted NEB peaks carry ``properties={}``. Mapping expanded host spins
+    geometrically onto ``target_seed`` preserves its exact atom order (keeping
+    ``structure_geometry_fingerprint`` invariant) while assigning each host
+    sublattice its true moment and ``0.0`` to the muon.
+    """
+
+    if host is None:
+        return target_seed
+    # Preserve any nonzero spins already carried by target_seed, or explicitly zeroed supercell_assets.
+    seed_collinear = collinear_spins_from_structure(target_seed)
+    if seed_collinear is not None:
+        if has_nonzero_spins(seed_collinear) or isinstance(
+            target_seed.properties.get("supercell_asset"), dict
+        ):
+            return target_seed
+    elif not isinstance(target_seed.properties.get("supercell_asset"), dict):
+        seed_fallback = atomic_spins_from_structure(target_seed)
+        if seed_fallback is not None and has_nonzero_spins(seed_fallback):
+            return target_seed
+
+    host_spins = _effective_host_spins(host)
+    if host_spins is None:
+        return target_seed
+    if len(target_seed.species) != len(target_seed.fractional_positions):
+        return target_seed
+
+    host_lat = np.asarray(host.lattice_vectors, dtype=float)
+    seed_lat = np.asarray(target_seed.lattice_vectors, dtype=float)
+    if host_lat.shape != (3, 3) or seed_lat.shape != (3, 3):
+        return target_seed
+
+    matrix_int: tuple[tuple[int, int, int], ...] | None = None
+    if stored_matrix is not None:
+        cand = np.asarray(stored_matrix, dtype=float)
+        if np.allclose(cand @ host_lat, seed_lat, atol=1e-3):
+            matrix_int = stored_matrix
+    if matrix_int is None:
+        try:
+            cand_float = np.rint(seed_lat @ np.linalg.inv(host_lat))
+        except np.linalg.LinAlgError:
+            return target_seed
+        det = int(round(float(np.linalg.det(cand_float))))
+        if det > 0 and np.allclose(cand_float @ host_lat, seed_lat, atol=1e-3):
+            matrix_int = tuple(
+                tuple(int(v) for v in row) for row in cand_float.astype(int).tolist()
+            )
+    if matrix_int is None:
+        return target_seed
+
+    if _is_identity_matrix(matrix_int):
+        base = host
+        expanded_host_spins = list(host_spins)
+    else:
+        try:
+            base, expanded_spins = build_supercell_structure(
+                host,
+                [list(row) for row in matrix_int],
+                atomic_spins=host_spins,
+                propagation_vector=propagation_vector_from_structure(host),
+            )
+        except (ValueError, KeyError):
+            return target_seed
+        expanded_host_spins = [float(value) for value in expanded_spins]
+    if not has_nonzero_spins(expanded_host_spins):
+        return target_seed
+
+    muon_indices = [idx for idx, sp in enumerate(target_seed.species) if is_muon_label(sp)]
+    host_indices = [idx for idx in range(len(target_seed.species)) if idx not in muon_indices]
+    if not host_indices or len(host_indices) != len(base.species):
+        return target_seed
+
+    seed_host_keys = [
+        _seed_species_key(target_seed.species[idx], preserve_split_tags=True)
+        for idx in host_indices
+    ]
+    base_keys = [_seed_species_key(sp, preserve_split_tags=True) for sp in base.species]
+    if Counter(seed_host_keys) != Counter(base_keys):
+        seed_host_keys = [
+            _seed_species_key(target_seed.species[idx], preserve_split_tags=False)
+            for idx in host_indices
+        ]
+        base_keys = [_seed_species_key(sp, preserve_split_tags=False) for sp in base.species]
+        if Counter(seed_host_keys) != Counter(base_keys):
+            return target_seed
+
+    seed_host_positions = np.asarray(
+        [target_seed.fractional_positions[idx] for idx in host_indices], dtype=float
+    ).reshape(-1, 3)
+    base_positions = np.asarray(base.fractional_positions, dtype=float).reshape(-1, 3)
+    base_lat = np.asarray(base.lattice_vectors, dtype=float)
+    seed_for_base, _shift = pair_seed_host_ions_to_base(
+        seed_host_positions,
+        seed_host_keys,
+        base_positions,
+        base_keys,
+        base_lat,
+    )
+
+    mapped_spins = [0.0] * len(target_seed.species)
+    for base_idx, seed_local_idx in enumerate(seed_for_base):
+        mapped_spins[host_indices[seed_local_idx]] = float(expanded_host_spins[base_idx])
+    return replace(
+        target_seed,
+        properties={**dict(target_seed.properties), "atomic_spins": mapped_spins},
+    )
+
+
 def _unrelaxed_transition_state_structure(
     document: ProjectDocument,
     site: MuonSite,
@@ -906,6 +1070,7 @@ def _unrelaxed_transition_state_structure(
     seed_id = uuid_from_source(meta, "seed_structure_id")
     seed_structure = document.structures.get(seed_id) if seed_id is not None else None
     if seed_structure is not None and "H:mu" in seed_structure.species:
+        target_seed = seed_structure
         seed_site_frac = float_triplet_or_none(meta.get("seed_site_fractional"))
         # Only compare against site coordinates when no other charge state holds
         # site.relaxation_run_id; otherwise seed_structure already holds this charge state's geometry.
@@ -952,11 +1117,9 @@ def _unrelaxed_transition_state_structure(
                         float(shifted[1]),
                         float(shifted[2]),
                     ]
-                    shifted_structure = replace(
-                        seed_structure, fractional_positions=updated_positions
-                    )
-                    return shifted_structure, seed_structure.id, stored_matrix
-        return seed_structure, seed_structure.id, stored_matrix
+                    target_seed = replace(seed_structure, fractional_positions=updated_positions)
+        target_seed = _attach_host_spins_to_seed_structure(target_seed, host, stored_matrix)
+        return target_seed, seed_structure.id, stored_matrix
 
     if host is None:
         return None, None, stored_matrix
@@ -979,8 +1142,23 @@ def _unrelaxed_transition_state_structure(
         site_frac = float_triplet_or_none(site.initial_fractional_position)
     if site_frac is None:
         return None, None, stored_matrix
-    if stored_matrix is not None:
-        base, _spins = build_supercell_structure(host, [list(row) for row in stored_matrix])
+    effective_host_spins = _effective_host_spins(host)
+    if not _is_identity_matrix(stored_matrix):
+        assert stored_matrix is not None
+        try:
+            base, expanded_spins = build_supercell_structure(
+                host,
+                [list(row) for row in stored_matrix],
+                atomic_spins=effective_host_spins,
+                propagation_vector=propagation_vector_from_structure(host),
+            )
+        except (ValueError, KeyError):
+            return None, None, stored_matrix
+        base_spins = (
+            [float(value) for value in expanded_spins]
+            if effective_host_spins is not None and has_nonzero_spins(expanded_spins)
+            else None
+        )
         muon_super = wrap_fractional(
             np.asarray(site_frac, dtype=float)
             @ np.linalg.inv(np.asarray(stored_matrix, dtype=float)),
@@ -988,10 +1166,14 @@ def _unrelaxed_transition_state_structure(
         )
     else:
         base = host
+        base_spins = effective_host_spins
         muon_super = wrap_fractional(np.asarray(site_frac, dtype=float), snap_tolerance=1e-9)
     species = [*base.species, "H:mu"]
     positions = [[float(c) for c in row] for row in base.fractional_positions]
     positions.append([float(muon_super[0]), float(muon_super[1]), float(muon_super[2])])
+    built_properties: dict[str, object] = (
+        {"atomic_spins": [*base_spins, 0.0]} if base_spins is not None else {}
+    )
     built = Structure(
         id=base.id,
         label=f"{site.label} (unrelaxed transition state)"
@@ -1002,6 +1184,7 @@ def _unrelaxed_transition_state_structure(
         fractional_positions=positions,
         origin="transition_state_unrelaxed",
         parent_structure_id=host.id,
+        properties=built_properties,
     )
     return built, None, stored_matrix
 
@@ -1389,15 +1572,24 @@ def quantum_seed_name_for_key(
 def serialize_quantum_sources(
     document: ProjectDocument | None,
     keys: Iterable[str | UUID],
+    *,
+    include_unrelaxed_transition_states: bool = False,
 ) -> list[dict[str, object]]:
     """Return the stored ``sources`` entries of the eligible sources ``keys`` name.
 
     A key is a source key (a bare site id names the site's own relaxation);
-    repeated keys are stored once.
+    repeated keys are stored once. With ``include_unrelaxed_transition_states``,
+    unrelaxed transition-state candidates are serialized alongside relaxed
+    stopping sites using ``source_relaxation_run_id = None`` and their geometry
+    fingerprint.
     """
 
     # Read once for the batch: each lookup would otherwise list every candidate again.
-    candidates = eligible_quantum_source_candidates(document)
+    candidates: Sequence[PhononSourceCandidate] = (
+        eligible_phonon_source_candidates(document, include_unrelaxed_transition_states=True)
+        if include_unrelaxed_transition_states
+        else eligible_quantum_source_candidates(document)
+    )
     by_key = {candidate.key: candidate for candidate in candidates}
     labels = quantum_source_labels_by_key(candidates)
     serialized: list[dict[str, object]] = []
@@ -1405,17 +1597,46 @@ def serialize_quantum_sources(
         candidate = by_key.get(key)
         if candidate is None:
             continue
-        serialized.append(
-            {
-                "key": candidate.key,
-                "site_id": str(candidate.site.id),
-                "source_relaxation_run_id": str(candidate.run.id),
-                "source_relaxation_job_id": str(candidate.job.id),
-                "relaxed_structure_id": str(candidate.structure.id),
-                "label": labels.get(candidate.key, "site"),
-                "charge_state": charge_state_for_job(candidate.job),
-            }
-        )
+        if isinstance(candidate, UnrelaxedTransitionStateSource):
+            struct_id: UUID | None = None
+            if document is not None:
+                if (
+                    candidate.seed_structure_id is not None
+                    and candidate.seed_structure_id in document.structures
+                ):
+                    struct_id = candidate.seed_structure_id
+                elif (
+                    candidate.site.source_structure_id is not None
+                    and candidate.site.source_structure_id in document.structures
+                ):
+                    struct_id = candidate.site.source_structure_id
+                else:
+                    struct_id = document.project.host_structure_id
+            serialized.append(
+                {
+                    "key": candidate.key,
+                    "site_id": str(candidate.site.id),
+                    "source_relaxation_run_id": None,
+                    "source_relaxation_job_id": None,
+                    "relaxed_structure_id": str(struct_id) if struct_id is not None else None,
+                    "label": labels.get(candidate.key, "site"),
+                    "charge_state": candidate.charge_state,
+                    "is_unrelaxed_transition_state": True,
+                    "geometry_fingerprint": candidate.geometry_fingerprint,
+                }
+            )
+        else:
+            serialized.append(
+                {
+                    "key": candidate.key,
+                    "site_id": str(candidate.site.id),
+                    "source_relaxation_run_id": str(candidate.run.id),
+                    "source_relaxation_job_id": str(candidate.job.id),
+                    "relaxed_structure_id": str(candidate.structure.id),
+                    "label": labels.get(candidate.key, "site"),
+                    "charge_state": charge_state_for_job(candidate.job),
+                }
+            )
     return serialized
 
 

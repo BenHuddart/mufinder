@@ -228,6 +228,53 @@ For GdRu₂Si₂ (:doc:`/user_guide/examples/gdru2si2`) site 2 gives 132, 249 an
 272 meV, the 249 meV axis along :math:`[1\,\bar{1}\,0]`, the direction along which
 the paper quotes 0.25 eV.
 
+.. _quantum-corrections-muon-only-hessian:
+
+Partial (muon-only) Hessian and transition-state curvature
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+When the goal is to verify whether a candidate transition state is a first-order
+saddle point—or to estimate its transverse muon zero-point energy at the saddle
+for zero-point-corrected diffusion barriers (Ito, Higemoto, and Shimomura 2023)—a
+full-cell phonon run (:math:`3N` displacements) is often more expensive than
+needed for initial screening. In ``Muon only`` mode, MuFinder holds every host
+lattice ion fixed via ``%BLOCK IONIC_CONSTRAINTS`` with ``FIX_COM : FALSE`` and
+``PHONON_SUM_RULE_METHOD : NONE``, so CASTEP displaces only the muon (3
+displacements) and directly builds the 3 × 3 local muon dynamical matrix
+:math:`D(0) = \Phi_{\mu\mu} / m_\mu`.
+
+The eigenvalues :math:`\omega_k^2` of this 3-DOF subspace give the local
+curvatures along the muon's three principal axes:
+
+- **Equilibrium minimum** (Morse index 0): three positive frequencies
+  (:math:`\omega_k^2 > 0`).
+- **First-order saddle point** (Morse index 1): one imaginary frequency
+  (:math:`\omega_1^2 < 0`) along the unstable reaction coordinate and two
+  positive transverse frequencies whose sum
+  :math:`\mathrm{ZPE}_\mathrm{TS} = \tfrac{1}{2}\hbar(\omega_2 + \omega_3)`
+  enters the zero-point-corrected barrier
+  :math:`\Delta E_\mathrm{eff} = \Delta E_\mathrm{cl} + \mathrm{ZPE}_\mathrm{TS} - \mathrm{ZPE}_\mathrm{IS}`
+  (Ito, Higemoto, and Shimomura 2023).
+- **Higher-order saddle / ridge** (Morse index ≥ 2): two or more imaginary
+  modes; the geometry sits on a ridge rather than a first-order saddle.
+
+Two physical boundaries apply to ``Muon only`` runs and are reflected directly
+in MuFinder's verdicts:
+
+1. **Frozen-host scope.** Because host ions do not move, muon–host entanglement
+   (:math:`w_1`, :math:`w_2`) is not evaluated—MuFinder displays ``–`` for
+   ``w1`` and an informative frozen-host notice on ``Muon coupling`` rather than
+   reporting zero—and host-lattice instabilities are not probed. Confirming a
+   full-cell saddle point or evaluating host coupling requires ``Full cell``
+   mode on a relaxed structure.
+2. **Stationarity.** A Hessian classifies a saddle point only at a stationary
+   point where the unconstrained muon force :math:`|\mathbf{F}_\mu|` vanishes
+   within tolerance. A ``Muon only`` run on an unrelaxed transition state is
+   therefore flagged as an approximate rigid-host pre-screen estimate, and a
+   relaxed run whose residual force exceeds tolerance is flagged as
+   non-stationary. Modes within :math:`|\nu| \le 5\,\text{cm}^{-1}` are flagged
+   as near-zero because their curvature sign is numerically ambiguous.
+
 .. _quantum-corrections-adiabatic:
 
 Single-particle adiabatic limits
@@ -519,5 +566,7 @@ References
   G. Balakrishnan and T. Lancaster, *Field-orientation-dependent magnetic
   phases in GdRu₂Si₂ probed with muon-spin spectroscopy*, Phys. Rev. B **111**,
   054440 (2025), DOI: ``10.1103/PhysRevB.111.054440``.
+- T. U. Ito, W. Higemoto, and K. Shimomura, Phys. Rev. B **108**, 224301 (2023),
+  DOI: ``10.1103/PhysRevB.108.224301``.
 - J. A. Venables and C. A. English, *Electron diffraction and the structure of
   α-N₂*, Acta Cryst. B **30**, 929 (1974), DOI: ``10.1107/S0567740874004067``.

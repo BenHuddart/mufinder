@@ -40,12 +40,14 @@ hooks :meth:`RelaxedSiteSourceController.result_for_id`,
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Protocol
 from uuid import UUID
 
 from mufinder.castep_io.input_diff import JobInputTexts
+from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import CalculationDefinition, Job, Result
 from mufinder.domain.text import plural
@@ -55,10 +57,13 @@ from mufinder.services.source_candidates import (
     JOB_ROW_PREFIX,
     RESULT_ROW_PREFIX,
     SELECTED_SOURCES_KEY,
-    QuantumSourceCandidate,
-    charge_state_label_for_job,
+    PhononSourceCandidate,
+    UnrelaxedTransitionStateSource,
+    eligible_phonon_source_candidates,
     eligible_quantum_source_candidates,
     orphan_result_site_label,
+    phonon_source_candidate_by_key,
+    phonon_source_charge_state,
     quantum_source_candidate_by_key,
     relaxed_site_job_keys,
     remove_selected_sources,
@@ -69,6 +74,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.services.stopping_sites import (
     RelaxedSiteRow,
+    SiteSelectionAcceptedKinds,
     SiteSelectionRequest,
     keys_leaving_catalogue_for_rows,
     reconcile_stopping_sites,
@@ -137,6 +143,20 @@ def mixed_hosts_message(host_labels: Sequence[str]) -> str:
     )
 
 
+def _candidate_charge_label(candidate: PhononSourceCandidate) -> str:
+    charge_state = phonon_source_charge_state(candidate)
+    return muon_charge_state_label(charge_state) if charge_state is not None else ""
+
+
+def _candidate_input_structure_id(
+    document: ProjectDocument, candidate: PhononSourceCandidate
+) -> UUID | None:
+    if isinstance(candidate, UnrelaxedTransitionStateSource):
+        seed_id = candidate.seed_structure_id
+        return seed_id if seed_id is not None and seed_id in document.structures else None
+    return candidate.structure.id
+
+
 class RelaxedSiteSourceController(CompletedRowEditsController):
     """A workflow with one row, and one job, per eligible relaxed muon site."""
 
@@ -147,6 +167,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
     page_title: str = ""
     #: The Site catalogue's title when it opens to choose sites for the page.
     site_selection_prompt: str = ""
+    #: Whether the workflow opts into unrelaxed transition states (for muon-only
+    #: Hessian pre-screening); stays ``False`` for Hyperfine Coupling.
+    include_unrelaxed_transition_states: bool = False
+    #: Which site kinds ``Add sites…`` accepts in the Site catalogue.
+    site_selection_accepted_kinds: SiteSelectionAcceptedKinds = "stopping_sites"
+    #: Whether ``Add sites…`` allows selecting unrelaxed transition-state rows.
+    site_selection_allow_unrelaxed: bool = False
     #: Whether the page lists read-only historical/orphaned ``result:<id>`` rows.
     #: When ``False``, :meth:`jobs_for_keys` and :meth:`key_for_job` keep the
     #: cross-definition lookup over all workflow definitions.
@@ -167,6 +194,21 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self._deps = deps
         self._view = view
         self._orphan_removal_bindings: dict[str, tuple[UUID, str]] = {}
+        self._scoped_candidates_by_key: dict[str, PhononSourceCandidate] | None = None
+
+    @contextmanager
+    def _using_candidates(
+        self, candidates: Sequence[PhononSourceCandidate]
+    ) -> Iterator[dict[str, PhononSourceCandidate]]:
+        """Reuse ``candidates`` for key lookups within a single refresh or batch pass."""
+
+        previous = self._scoped_candidates_by_key
+        mapping = {candidate.key: candidate for candidate in candidates}
+        self._scoped_candidates_by_key = mapping
+        try:
+            yield mapping
+        finally:
+            self._scoped_candidates_by_key = previous
 
     # --- workflow hooks ---
 
@@ -270,30 +312,53 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
     # --- listing the sources ---
 
-    def candidates(self) -> list[QuantumSourceCandidate]:
-        """Return the eligible relaxed muon sources, in table order."""
+    def candidates(self) -> list[PhononSourceCandidate]:
+        """Return the eligible muon sources, in table order."""
 
-        return eligible_quantum_source_candidates(self._context.document())
+        document = self._context.document()
+        if self.include_unrelaxed_transition_states:
+            return eligible_phonon_source_candidates(
+                document, include_unrelaxed_transition_states=True
+            )
+        return list(eligible_quantum_source_candidates(document))
 
-    def candidate_by_key(self, key: str) -> QuantumSourceCandidate | None:
+    def candidate_by_key(self, key: str) -> PhononSourceCandidate | None:
         """Return the eligible source row ``key`` names, if any."""
 
-        return quantum_source_candidate_by_key(self._context.document(), key)
+        if self._scoped_candidates_by_key is not None:
+            return self._scoped_candidates_by_key.get(key)
+        document = self._context.document()
+        if self.include_unrelaxed_transition_states:
+            return phonon_source_candidate_by_key(
+                document, key, include_unrelaxed_transition_states=True
+            )
+        return quantum_source_candidate_by_key(document, key)
 
     def row_exists(self, key: str) -> bool:
         """Return whether ``key`` names an eligible source."""
 
         return self.candidate_by_key(key) is not None
 
-    def row_source_stamp(self, key: str) -> object:
-        """Return the run of row ``key``'s source relaxation, ``None`` without an eligible source."""
+    def _resolve_candidate(self, key: str) -> PhononSourceCandidate | None:
+        """Return candidate ``key`` from the active batch scope if set, else look it up."""
 
-        candidate = self.candidate_by_key(key)
-        return None if candidate is None else candidate.run.id
+        if self._scoped_candidates_by_key is not None:
+            return self._scoped_candidates_by_key.get(key)
+        return self.candidate_by_key(key)
+
+    def row_source_stamp(self, key: str) -> object:
+        """Return the run or geometry stamp of row ``key``'s source, ``None`` without one."""
+
+        candidate = self._resolve_candidate(key)
+        if candidate is None:
+            return None
+        if isinstance(candidate, UnrelaxedTransitionStateSource):
+            return (None, candidate.geometry_fingerprint)
+        return candidate.run.id
 
     def listed_rows(
         self,
-        candidates: Sequence[QuantumSourceCandidate] | None = None,
+        candidates: Sequence[PhononSourceCandidate] | None = None,
         definition: CalculationDefinition | None = None,
     ) -> list[RelaxedSiteRow]:
         """Return the rows the page lists, in table order: the one listing method.
@@ -325,8 +390,13 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             return
         request = SiteSelectionRequest(
             prompt=self.site_selection_prompt,
-            reason=relaxed_site_selection_reason(document),
+            reason=relaxed_site_selection_reason(
+                document,
+                include_unrelaxed_transition_states=self.include_unrelaxed_transition_states,
+            ),
             on_page=frozenset(row.key for row in self.listed_rows()),
+            accepted_kinds=self.site_selection_accepted_kinds,
+            allow_unrelaxed=self.site_selection_allow_unrelaxed,
         )
         choice = muon_sites_dialog.choose_sites(
             document,
@@ -408,6 +478,17 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
 
     # --- storing the sources on the definition ---
 
+    def _serialize_sources(
+        self, document: ProjectDocument, keys: Sequence[str]
+    ) -> list[dict[str, object]]:
+        """Serialize ``keys`` for ``definition.parameters['configuration']['sources']``."""
+
+        return serialize_quantum_sources(
+            document,
+            keys,
+            include_unrelaxed_transition_states=self.include_unrelaxed_transition_states,
+        )
+
     def ensure_definition(
         self, source_keys: Sequence[str], *, hold_record: bool = False
     ) -> CalculationDefinition | None:
@@ -427,14 +508,19 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             return None
         definition = self.active_definition()
         if definition is None:
+            input_structure_ids = list(
+                dict.fromkeys(
+                    struct_id
+                    for candidate in candidates
+                    if (struct_id := _candidate_input_structure_id(document, candidate)) is not None
+                )
+            )
             return self.register_definition(
                 document,
-                input_structure_ids=list(
-                    dict.fromkeys(candidate.structure.id for candidate in candidates)
-                ),
+                input_structure_ids=input_structure_ids,
                 input_site_ids=list(dict.fromkeys(candidate.site.id for candidate in candidates)),
                 parameters={
-                    "sources": serialize_quantum_sources(
+                    "sources": self._serialize_sources(
                         document, [candidate.key for candidate in candidates]
                     ),
                     SELECTED_SOURCES_KEY: [candidate.key for candidate in candidates],
@@ -451,7 +537,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         self,
         document: ProjectDocument,
         definition: CalculationDefinition,
-        candidates: Sequence[QuantumSourceCandidate],
+        candidates: Sequence[PhononSourceCandidate],
     ) -> None:
         """Add ``candidates``' structures, sites and sources to ``definition``.
 
@@ -461,14 +547,15 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         """
 
         for candidate in candidates:
-            if candidate.structure.id not in definition.input_structure_ids:
-                definition.input_structure_ids.append(candidate.structure.id)
+            struct_id = _candidate_input_structure_id(document, candidate)
+            if struct_id is not None and struct_id not in definition.input_structure_ids:
+                definition.input_structure_ids.append(struct_id)
             if candidate.site.id not in definition.input_site_ids:
                 definition.input_site_ids.append(candidate.site.id)
         config = definition.parameters.setdefault("configuration", {})
         if isinstance(config, dict):
             previous = config.get("sources")
-            sources = serialize_quantum_sources(
+            sources = self._serialize_sources(
                 document,
                 [
                     *self.stored_source_keys(config, definition),
@@ -568,7 +655,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             placeholder = placeholder.capitalize()
         return f"{placeholder} ({charge})" if charge else placeholder
 
-    def site_names(self, candidates: Sequence[QuantumSourceCandidate]) -> list[str]:
+    def site_names(self, candidates: Sequence[PhononSourceCandidate]) -> list[str]:
         """Return how a list names each of ``candidates``' rows: its site, then its charge state.
 
         ``'8g · site 1' (positive muon)``, as the Site and Charge columns give
@@ -585,7 +672,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
         return names
 
     def _sites_and_charges(
-        self, candidates: Sequence[QuantumSourceCandidate]
+        self, candidates: Sequence[PhononSourceCandidate]
     ) -> list[tuple[int | None, str, str]]:
         """Return each candidate's visible table index (or ``None``), site name and charge label."""
 
@@ -600,7 +687,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             (
                 row_by_key.get(candidate.key),
                 names.get(candidate.key) or other_names.get(candidate.key, ""),
-                charge_state_label_for_job(candidate.job),
+                _candidate_charge_label(candidate),
             )
             for candidate in candidates
         ]
@@ -650,14 +737,27 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             return True
         service = self._context.project_service
         hosts = service.hosts_of_relaxed_sites(
-            document, [(candidate.structure.id, candidate.site.id) for candidate in candidates]
+            document,
+            [
+                (
+                    _candidate_input_structure_id(document, candidate) or candidate.structure.id,
+                    candidate.site.id,
+                )
+                for candidate in candidates
+            ],
         )
         if len(hosts) > 1:
             self._context.show_info(
                 MIXED_HOSTS_TITLE, mixed_hosts_message([host.label for host in hosts])
             )
             return False
-        structure_ids = list(dict.fromkeys(candidate.structure.id for candidate in candidates))
+        structure_ids = list(
+            dict.fromkeys(
+                struct_id
+                for candidate in candidates
+                if (struct_id := _candidate_input_structure_id(document, candidate)) is not None
+            )
+        )
         site_ids = list(dict.fromkeys(candidate.site.id for candidate in candidates))
         if not confirm_active_host(
             service,
@@ -900,7 +1000,7 @@ class RelaxedSiteSourceController(CompletedRowEditsController):
             candidate = candidate_by_key.get(key)
             if candidate is not None:
                 label = listed_names.get(key) or names.get(key, "")
-                charge = charge_state_label_for_job(candidate.job)
+                charge = _candidate_charge_label(candidate)
                 row_index = row_index_by_key.get(key)
                 if label.strip():
                     name = label.strip()

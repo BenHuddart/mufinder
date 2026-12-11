@@ -500,7 +500,21 @@ class JobsController(QObject):
             if (controller := owning_controller(controllers, job)) is not None
             for companion in controller.directory_companions(job)
         }
-        return self._job_file_cleanup.directory_ownership_refusals(jobs, shared_with=companions)
+        moved = [job for job in jobs if self._job_has_planned_move(job.id)]
+        unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
+        refusals: dict[UUID, str] = {}
+        if unmoved:
+            refusals.update(
+                self._job_file_cleanup.directory_ownership_refusals(unmoved, shared_with=companions)
+            )
+        if moved:
+            # A moved job submits into a fresh remote folder and never deletes its old one.
+            refusals.update(
+                self._job_file_cleanup.directory_ownership_refusals(
+                    moved, shared_with=companions, check_remote=False
+                )
+            )
+        return refusals
 
     def _clear_outputs_for_fresh_start(self, jobs: Sequence[Job]) -> tuple[list[Job], list[str]]:
         """Empty each job's local output directory, keeping its ``.cell``/``.param``.
@@ -835,8 +849,11 @@ class JobsController(QObject):
         fresh_start_job_ids: Collection[UUID] = (),
         run_again: RunAgainPlan | None = None,
         on_accepted: OnAccepted | None = None,
-    ) -> None:
+    ) -> int:
         """Submit ``jobs`` to the local runner after the local submission dialog.
+
+        Returns the number of jobs actually submitted (``0`` when the dialog is
+        cancelled, setup checks fail, or no job starts).
 
         A workflow row's submission passes ``on_accepted`` (and ``run_again``
         when it runs ended jobs again). Once the dialog is accepted that call
@@ -852,7 +869,7 @@ class JobsController(QObject):
         if run_again is not None and on_accepted is None:
             raise ValueError("a run-again plan is applied by the submission's on_accepted step")
         if self._document is None or not jobs:
-            return
+            return 0
 
         allowed_statuses = set(eligible_statuses or {JobStatus.DEFINED})
         running_again = run_again.job_ids if run_again is not None else frozenset()
@@ -868,15 +885,15 @@ class JobsController(QObject):
                 "No eligible jobs",
                 no_eligible_message,
             )
-            return
+            return 0
         eligible_jobs = self.without_jobs_in_another_jobs_folder(eligible_jobs)
         if not eligible_jobs:
-            return
+            return 0
 
         if not self._castep_executable_ready():
-            return
+            return 0
         if not self._deps.keyword_catalog_guard().confirm_submission():
-            return
+            return 0
 
         setup = load_castep_setup(self._settings)
         dialog = LocalSubmissionDialog(
@@ -888,7 +905,7 @@ class JobsController(QObject):
             parent=self._parent(),
         )
         if dialog.exec() != dialog.DialogCode.Accepted:
-            return
+            return 0
 
         config = dialog.config()
         if setup.mpirun_path and on_accepted is None:
@@ -907,7 +924,7 @@ class JobsController(QObject):
                 eligible_jobs = [job for job in eligible_jobs if job.id not in not_cleaned]
                 self._warn_previous_output_not_cleared(cleanup_errors)
                 if not eligible_jobs:
-                    return
+                    return 0
         if on_accepted is not None:
             accepted = on_accepted(
                 eligible_jobs,
@@ -915,12 +932,12 @@ class JobsController(QObject):
                 self._clear_outputs_for_fresh_start,
             )
             if accepted is None:
-                return
+                return 0
             if accepted.errors:
                 self._warn_previous_output_not_cleared(accepted.errors)
             eligible_jobs = accepted.jobs
             if not eligible_jobs:
-                return
+                return 0
             if setup.mpirun_path:
                 remember_local_cores(self._document.ui_state, config.num_cores)
             self._refresh_all_workflow_views()
@@ -966,6 +983,7 @@ class JobsController(QObject):
                 else f"Submitted {plural(outcome.submitted_count, 'local job')}"
             )
             self._deps.status_bar().showMessage(self._deps.with_kpoint_status_note(message))
+        return outcome.submitted_count
 
     def _warn_previous_output_not_cleared(self, errors: Sequence[str]) -> None:
         show_detailed_warning(
@@ -987,8 +1005,11 @@ class JobsController(QObject):
         fresh_start_job_ids: Collection[UUID] = (),
         run_again: RunAgainPlan | None = None,
         on_accepted: OnAccepted | None = None,
-    ) -> None:
+    ) -> int:
         """Submit ``jobs`` to a cluster chosen in the cluster submission dialog.
+
+        Returns the number of jobs actually submitted (``0`` when the dialog is
+        cancelled, connection fails, or no job starts).
 
         The decisions live in ``services.cluster_submission_planner``; this
         method shows the dialog, connects, asks the overwrite prompts the plan
@@ -1016,7 +1037,7 @@ class JobsController(QObject):
         if run_again is not None and on_accepted is None:
             raise ValueError("a run-again plan is applied by the submission's on_accepted step")
         if self._document is None or not jobs:
-            return
+            return 0
 
         allowed_statuses = set(eligible_statuses or {JobStatus.DEFINED})
         running_again = run_again.job_ids if run_again is not None else frozenset()
@@ -1028,31 +1049,32 @@ class JobsController(QObject):
         ]
         if not eligible_jobs:
             QMessageBox.information(self._parent(), "No eligible jobs", no_eligible_message)
-            return
+            return 0
         eligible_jobs = self.without_jobs_in_another_jobs_folder(eligible_jobs)
         if not eligible_jobs:
-            return
+            return 0
 
         chosen = self._choose_cluster_submission(
             eligible_jobs, default_cluster_name, remember=on_accepted is None
         )
         if chosen is None:
-            return
+            return 0
         submission, selected_cluster, dialog_credentials = chosen
 
         screened = self._screen_cluster_submission_jobs(eligible_jobs, selected_cluster)
         if screened is None:
-            return
+            return 0
         eligible_jobs, seed_name_by_job = screened
 
         if not self._connect_for_cluster_submission(selected_cluster, dialog_credentials):
-            return
+            return 0
 
         start_again = set(fresh_start_job_ids)
         if run_again is not None:
             start_again |= run_again.start_again_job_ids
+        moved_job_ids = {job.id for job in eligible_jobs if self._job_has_planned_move(job.id)}
         eligible_jobs, refused_restarts = self._without_previous_runs_alive(
-            eligible_jobs, start_again, selected_cluster.name
+            eligible_jobs, start_again - moved_job_ids, selected_cluster.name
         )
 
         # The existence check runs on the worker thread; every prompt is answered
@@ -1076,6 +1098,7 @@ class JobsController(QObject):
             ),
             fresh_start_job_ids=start_again,
             continue_job_ids=run_again.continue_job_ids if run_again is not None else (),
+            moved_job_ids=moved_job_ids,
         )
         failed_submit = refused_restarts + list(plan.failed)
         if on_accepted is not None:
@@ -1095,7 +1118,7 @@ class JobsController(QObject):
                         cluster_name=selected_cluster.name,
                         success_message=success_message,
                     )
-                    return
+                    return 0
                 failed_submit.extend(accepted.errors)
                 kept = {job.id for job in accepted.jobs}
                 plan = replace(
@@ -1124,6 +1147,7 @@ class JobsController(QObject):
             cluster_name=selected_cluster.name,
             success_message=success_message,
         )
+        return len(submitted_jobs)
 
     def _castep_executable_ready(self) -> bool:
         """Return whether a local CASTEP executable is configured, offering Setup > CASTEP."""
@@ -2174,6 +2198,14 @@ class JobsController(QObject):
 
         return self._checkpoint_probes([job])[job.id]
 
+    def _job_has_planned_move(self, job_id: UUID) -> bool:
+        """Return whether a workflow controller planned a fresh seed directory for ``job_id``."""
+
+        return any(
+            controller.planned_folder(job_id) is not None
+            for controller in self._deps.workflow_controllers()
+        )
+
     def _checkpoint_probes(self, jobs: Sequence[Job]) -> dict[UUID, CheckpointProbeResult]:
         """Probe several jobs' ``{seed}.check`` files, with one remote round trip.
 
@@ -2185,6 +2217,10 @@ class JobsController(QObject):
         probes: dict[UUID, CheckpointProbeResult] = {}
         remote_paths: dict[UUID, str] = {}
         for job in jobs:
+            if self._job_has_planned_move(job.id):
+                # A planned move targets an empty fresh seed directory with no checkpoint.
+                probes[job.id] = CheckpointProbeResult.absent()
+                continue
             seed_name = self._deps.job_seed_name(job)
             if (job.execution_target or "").strip().casefold() == "local":
                 output_dir = self._deps.job_output_directory(job)

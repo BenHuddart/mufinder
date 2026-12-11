@@ -50,6 +50,8 @@ from mufinder.services.job_monitoring import (
     awaits_cluster_answer,
 )
 from mufinder.services.project_service import ProjectDocument, ProjectService
+from mufinder.services.quantum_results import format_phonon_residual_force_failure
+from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 
 LOGGER = logging.getLogger(__name__)
 
@@ -737,9 +739,21 @@ class JobExecutionController:
         if job is None:
             return LifecycleUpdate()
 
+        diagnosis = (
+            self.diagnose_failure(job, message)
+            if (reason is None or job.calc_type == QUANTUM_PHONON_CALC_TYPE)
+            else None
+        )
+        if job.calc_type == QUANTUM_PHONON_CALC_TYPE:
+            diagnosed = format_phonon_residual_force_failure(message)
+            if diagnosed is None and diagnosis is not None and diagnosis.evidence:
+                diagnosed = format_phonon_residual_force_failure(diagnosis.evidence)
+            if diagnosed is not None:
+                message = diagnosed
+
         if job.status == JobStatus.ACTIVE:
             if reason is None:
-                reason = self.diagnose_failure(job, message).reason or EndReason.UNKNOWN
+                reason = (diagnosis.reason if diagnosis is not None else None) or EndReason.UNKNOWN
             self._project_service.end_job(job, reason, message)
 
         if is_cluster_job(job):

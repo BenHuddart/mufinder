@@ -2201,3 +2201,51 @@ def test_submit_bounds_overlong_imported_labels_including_muonium_and_collisions
     assert len(suffixed) <= MAX_JOB_NAME_LENGTH
     validate_job_folder_name(suffixed)
     assert (output_root / suffixed / f"{suffixed}.cell").is_file()
+
+
+def test_hyperfine_stays_strictly_relaxed_equilibrium_stopping_sites_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Quantum Corrections opts into transition states; Hyperfine Coupling must stay equilibrium-only."""
+
+    from mufinder.app import muon_sites_dialog
+    from mufinder.app.muon_sites_dialog import SiteChoice
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.domain.models import SITE_KIND_TRANSITION_STATE, set_site_kind_for_charge
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+    )
+
+    document, controller, _view, eq_key, _output_root = _setup(tmp_path)
+    host = host_structure()
+    ProjectService().add_structure(document, host)
+    document.project.host_structure_id = host.id
+    for struct in document.structures.values():
+        if struct.id != host.id:
+            struct.parent_structure_id = host.id
+    for site in document.sites.values():
+        site.source_structure_id = host.id
+
+    relaxed_ts = add_relaxed_muon_site(document, label="TS_relaxed", species=("Fe", "Fe", "H:mu"))
+    relaxed_ts.source_structure_id = host.id
+    set_site_kind_for_charge(relaxed_ts, POSITIVE_MUON_CHARGE_STATE, SITE_KIND_TRANSITION_STATE)
+    unrelaxed_ts = create_transition_state_site(document, (0.5, 0.25, 0.25), label="TS_unrelaxed")
+    reconcile_stopping_sites(document)
+
+    # Unrelaxed transition states never enter Hyperfine's candidates.
+    candidate_keys = {cand.key for cand in controller.candidates()}
+    assert eq_key in candidate_keys
+    assert unrelaxed_ts.source_key not in candidate_keys
+
+    # Add sites… opens the Site catalogue restricted strictly to relaxed equilibrium stopping sites.
+    captured_requests = []
+    monkeypatch.setattr(
+        muon_sites_dialog,
+        "choose_sites",
+        lambda _doc, request, **_kwargs: (captured_requests.append(request), SiteChoice(()))[1],
+    )
+    controller.add_sites()
+    assert len(captured_requests) == 1
+    assert captured_requests[0].accepted_kinds == "stopping_sites"
+    assert captured_requests[0].allow_unrelaxed is False

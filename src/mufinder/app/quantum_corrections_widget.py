@@ -5,9 +5,11 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QPushButton, QWidget
 
+from mufinder.app.theme import current_palette
 from mufinder.app.workflow_row_widget import RelaxedSiteSourceTableWidget
 from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, marked_result_value
 from mufinder.services.quantum_results import WARNING_MARK
@@ -22,8 +24,14 @@ SITE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Site", "The site's name, as the Site catalogue gives it; rename it there"),
     ("Charge", "Charge state of the source relaxation: positive muon or muonium"),
     (
+        "Mode",
+        "Phonon scope: Full cell displaces every ion; Muon only holds host ions fixed "
+        "(3 displacements)",
+    ),
+    (
         "Status",
-        "Status of the row's current job; edited when its parameters changed since its result",
+        "Status of the row's current job; edited when its parameters or source geometry "
+        "changed since its result",
     ),
     (
         "ΔE (eV)",
@@ -39,7 +47,16 @@ SITE_COLUMNS: tuple[tuple[str, str], ...] = (
         "and set the zero only if every ranked site is flagged)",
     ),
     ("Widths (Å)", "Zero-point width of the muon along each of its three modes"),
-    ("w1", "Mode-mixing witness: 0 when the muon's motion stays in its three modes, down to −3"),
+    (
+        "w1",
+        "Mode-mixing witness: 0 when the muon's motion stays in its three modes, down to −3 "
+        "(– for Muon only runs)",
+    ),
+    (
+        "Hessian",
+        "Transition-state saddle-point curvature verdict at Γ (Morse index, scope and "
+        "stationarity check)",
+    ),
     ("Farms", "Task farms the phonon job runs with"),
     (
         "Parameters",
@@ -92,6 +109,10 @@ class QuantumSourceRow:
     removable: bool = True
     leaves_catalogue: bool = False
     has_job: bool | None = None
+    mode: str = "Full cell"
+    hessian: str = ""
+    hessian_warning: bool = False
+    is_transition_state: bool = False
 
 
 class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
@@ -104,9 +125,10 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
     inspect_failed_requested = Signal(object)
     analysis_requested = Signal(str)
 
-    _SOURCE_STATUS_COLUMN = 2
-    _SOURCE_CONFIGURE_COLUMN = 9
-    _SOURCE_REMOVE_COLUMN = 10
+    _SOURCE_STATUS_COLUMN = 3
+    _HESSIAN_COLUMN = 9
+    _SOURCE_CONFIGURE_COLUMN = 11
+    _SOURCE_REMOVE_COLUMN = 12
     _ALLOWS_JOB_REMOVAL = True
     _SOURCE_WORKFLOW_LABEL = "Quantum Corrections"
     _CONFIGURE_SIGNAL = "configure_requested"
@@ -127,7 +149,7 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             ),
             jobs_group_title="Phonon Jobs",
             columns=SITE_COLUMNS,
-            flex_column_weights={0: 2, 6: 2},
+            flex_column_weights={0: 2, 7: 1, 9: 2},
             primary_action_factory=self._make_open_analysis_button,
         )
 
@@ -137,17 +159,24 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
         self._open_analysis_button = button
         return button
 
+    def _set_source_rows(self, rows: Sequence[QuantumSourceRow]) -> None:
+        show_hessian = any(row.is_transition_state or bool(row.hessian) for row in rows)
+        self._sources_table.setColumnHidden(self._HESSIAN_COLUMN, not show_hessian)
+        super()._set_source_rows(rows)
+
     def source_row_values(self, row: QuantumSourceRow) -> tuple[str, ...]:
         zpe = marked_result_value(row.zpe, row.warnings)
         return (
             row.label,
             row.charge_state,
+            row.mode,
             row.status,
             row.relative_energy,
             f"{zpe} ({row.zpe_mark})" if row.zpe_mark else zpe,
             marked_result_value(row.corrected_energy, row.warnings),
             row.widths,
             row.witness,
+            row.hessian or NO_VALUE_TEXT,
             row.num_farms_display,
         )
 
@@ -158,6 +187,22 @@ class QuantumCorrectionsWidget(RelaxedSiteSourceTableWidget):
             item = self._sources_table.item(row_index, column)
             if item is not None:
                 item.setToolTip(tooltip)
+
+    def _reapply_source_status_colors(self) -> None:
+        super()._reapply_source_status_colors()
+        table = getattr(self, "_sources_table", None)
+        if table is None:
+            return
+        palette = current_palette()
+        warning_brush = QBrush(QColor(palette.warning))
+        success_brush = QBrush(QColor(palette.success))
+        with QSignalBlocker(table):
+            for row_index, row in enumerate(getattr(self, "_source_rows", ())):
+                if row.stale or not row.hessian or row.hessian == NO_VALUE_TEXT:
+                    continue
+                item = table.item(row_index, self._HESSIAN_COLUMN)
+                if item is not None:
+                    item.setForeground(warning_brush if row.hessian_warning else success_brush)
 
     def refresh_source_actions(self, selected_rows: Sequence[QuantumSourceRow]) -> None:
         super().refresh_source_actions(selected_rows)
@@ -186,6 +231,10 @@ def _row_tooltip(row: QuantumSourceRow) -> str:
         "No eligible site stands behind this result" in note for note in row.notes
     ):
         lines.append(ORPHAN_ROW_NOTE)
+    if row.mode:
+        lines.append(f"Mode: {row.mode}")
+    if row.hessian and row.hessian != NO_VALUE_TEXT:
+        lines.append(f"Hessian: {row.hessian}")
     if row.displacements:
         lines.append(f"Displacements: {row.displacements}")
     if row.source_job:

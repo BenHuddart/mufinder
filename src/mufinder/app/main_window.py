@@ -176,6 +176,7 @@ from mufinder.app.workflow_controllers import (
     controller_for_stage,
     dedupe_jobs,
     job_folder,
+    job_seed,
 )
 from mufinder.app.cluster_controller import ClusterController
 from mufinder.services.job_execution_controller import (
@@ -192,10 +193,7 @@ from mufinder.services.job_file_cleanup import (
     JobCleanupOutcome,
     JobFileCleanup,
 )
-from mufinder.services.job_paths import (
-    definition_output_directory,
-    job_seed_name,
-)
+from mufinder.services.job_paths import definition_output_directory
 from mufinder.services.job_results import (
     max_force_for_job,
     max_stress_for_job,
@@ -2257,7 +2255,7 @@ class MainWindow(QMainWindow):
         )
 
     def _job_seed_name(self, job: Job) -> str:
-        return job_seed_name(job, self._job_output_directory)
+        return job_seed(getattr(self, "_workflow_controllers", ()), job, self._job_output_directory)
 
     def _on_load_structure_requested(self) -> None:
         if self._document is None:

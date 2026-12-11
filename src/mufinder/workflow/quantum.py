@@ -159,6 +159,60 @@ def quantum_source_eligibility(
     return QuantumSourceEligibility(True)
 
 
+def muon_only_override_errors(
+    cell_overrides: CellTemplate | None,
+    param_overrides: ParamTemplate | None,
+    *,
+    cell_layers: Sequence[CellTemplate | None] | None = None,
+    owner: str = "Quantum Corrections (muon_only scope)",
+) -> list[str]:
+    """Return every conflict between overrides and ``muon_only`` partial-Hessian mode.
+
+    Each controlled keyword is checked via the shared workflow guards so dialog
+    validation and job expansion enforce identical rules and report every
+    conflicting override at once.
+    """
+
+    effective_layers = cell_layers if cell_layers is not None else (cell_overrides,)
+    checks = (
+        lambda: refuse_controlled_cell_overrides(
+            cell_overrides, ("ionic_constraints",), owner=owner
+        ),
+        lambda: refuse_controlled_cell_overrides(cell_overrides, ("fix_com",), owner=owner),
+        lambda: refuse_position_block_overrides(effective_layers, owner=owner),
+        lambda: refuse_effective_fix_all_ions(effective_layers, owner=owner),
+        lambda: refuse_controlled_param_overrides(
+            param_overrides, ("phonon_sum_rule_method",), owner=owner
+        ),
+    )
+    errors: list[str] = []
+    for check in checks:
+        try:
+            check()
+        except ValueError as exc:
+            errors.append(str(exc))
+    return errors
+
+
+def validate_muon_only_overrides(
+    cell_overrides: CellTemplate | None,
+    param_overrides: ParamTemplate | None,
+    *,
+    cell_layers: Sequence[CellTemplate | None] | None = None,
+    owner: str = "Quantum Corrections (muon_only scope)",
+) -> None:
+    """Raise ``ValueError`` when any override conflicts with ``muon_only`` partial-Hessian mode."""
+
+    errors = muon_only_override_errors(
+        cell_overrides,
+        param_overrides,
+        cell_layers=cell_layers,
+        owner=owner,
+    )
+    if errors:
+        raise ValueError(errors[0])
+
+
 def expand_quantum_phonon_jobs(
     *,
     jobs: Sequence[QuantumPhononJobConfig],
@@ -206,14 +260,6 @@ def expand_quantum_phonon_jobs(
         _refuse_phonon_method_override(config.param_overrides)
         if config.scope == "muon_only":
             owner = "Quantum Corrections (muon_only scope)"
-            refuse_controlled_cell_overrides(
-                config.cell_overrides, ("ionic_constraints", "fix_com"), owner=owner
-            )
-            refuse_controlled_cell_overrides(
-                clean_user_overrides.cell if clean_user_overrides is not None else None,
-                ("ionic_constraints", "fix_com"),
-                owner=owner,
-            )
             cell_layers = (
                 clean_global_defaults.cell if clean_global_defaults is not None else None,
                 clean_workflow_defaults.cell if clean_workflow_defaults is not None else None,
@@ -221,16 +267,19 @@ def expand_quantum_phonon_jobs(
                 config.cell_overrides,
                 clean_user_overrides.cell if clean_user_overrides is not None else None,
             )
-            refuse_position_block_overrides(cell_layers, owner=owner)
-            refuse_effective_fix_all_ions(cell_layers, owner=owner)
-            refuse_controlled_param_overrides(
-                config.param_overrides, ("phonon_sum_rule_method",), owner=owner
-            )
-            refuse_controlled_param_overrides(
-                clean_user_overrides.param if clean_user_overrides is not None else None,
-                ("phonon_sum_rule_method",),
+            validate_muon_only_overrides(
+                config.cell_overrides,
+                config.param_overrides,
+                cell_layers=cell_layers,
                 owner=owner,
             )
+            if clean_user_overrides is not None:
+                validate_muon_only_overrides(
+                    clean_user_overrides.cell,
+                    clean_user_overrides.param,
+                    cell_layers=(),
+                    owner=owner,
+                )
 
         structure = config.source.structure
         if is_muonium(config.source.charge_state):

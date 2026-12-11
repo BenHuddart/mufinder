@@ -2571,3 +2571,171 @@ def test_main_window_missing_username_opens_the_cluster_profile(
     setup_action.trigger()
     assert opened == ["SCARF", None]
     window.close()
+
+
+def test_quantum_planned_move_uses_fresh_remote_dir_and_skips_old_checkpoint_probe(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A phonon job moved to a fresh seed gets a fresh remote folder and leaves the old one alone."""
+
+    from mufinder.app.workflow_config_codecs import (
+        row_settings_payload,
+        store_workflow_row_configuration,
+        workflow_row_configuration,
+    )
+    from tests.support.main_window import stage_quantum_row
+
+    window = main_window
+    service = window._project_service
+    doc = service.create_project(tmp_path / "quantum_move.mufinder", "QuantumMove")
+    window._document = doc
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc, label="siteMove")
+    site_key = candidate.key
+    qc = window._quantum_corrections_controller
+
+    # Materialize a Full cell phonon job, complete it on cluster "alpha" with a remote folder.
+    (phonon_job,) = qc.materialize([site_key])
+    definition = qc.active_definition()
+    assert definition is not None
+    old_seed = definition.parameters["job_seed_names_by_label"][site_key]
+    old_local_dir = doc.project_root / "files" / "quantum_corrections" / old_seed
+    (old_local_dir / f"{old_seed}.check").write_text("old local check", encoding="utf-8")
+    phonon_job.status = JobStatus.COMPLETED
+    phonon_job.execution_target = "alpha"
+    phonon_job.remote_directory = f"/remote/work/{old_seed}"
+    phonon_job.remote_job_id = "555"
+    run = CalculationRun(job_id=phonon_job.id, status=JobStatus.COMPLETED)
+    doc.runs[run.id] = run
+    res = Result(
+        calculation_run_id=run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"phonon_scope": "full_cell", "muon_zpe_total_eV": 0.4},
+    )
+    doc.results[res.id] = res
+    run.result_id = res.id
+
+    # Switch ONLY Mode (Full cell -> Muon only), so resubmission plans a move to a fresh seed.
+    params, advanced, extras = workflow_row_configuration(definition, site_key)
+    store_workflow_row_configuration(
+        definition,
+        site_key,
+        row_settings_payload(params, advanced, {**dict(extras), "phonon_scope": "muon_only"}),
+    )
+
+    alpha = dataclasses.replace(CONTINUATION_CLUSTER, name="alpha", hostname="alpha.example")
+
+    class _FakeDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 1
+
+        def config(self):
+            return SimpleNamespace(
+                cluster_name="alpha",
+                working_directory="/remote/work",
+                username="alice",
+                num_processes=16,
+                walltime="01:00:00",
+            )
+
+        def password(self) -> str:
+            return ""
+
+    probed_remote: list[object] = []
+    monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", _FakeDialog)
+    monkeypatch.setattr(main_window_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(
+        jobs_controller_module, "load_cluster_config", lambda _settings, _name: alpha
+    )
+    monkeypatch.setattr(window._keyword_catalog_guard, "confirm_submission", lambda: True)
+    monkeypatch.setattr(main_window_module.QApplication, "processEvents", lambda: None)
+    monkeypatch.setattr(
+        window._cluster_runner._runner,
+        "remote_files_exist",
+        lambda paths: probed_remote.extend(paths) or {},
+        raising=False,
+    )
+    recorded = patch_continuation_cluster_runner(monkeypatch, window, directory_exists=False)
+    warnings: list[object] = []
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "show_detailed_warning",
+        lambda *args, **kwargs: warnings.append((args[1:], kwargs)),
+    )
+    monkeypatch.setattr(
+        main_window_module.QMessageBox, "information", lambda *_args, **_kwargs: None
+    )
+
+    qc.submit([site_key], target="cluster")
+
+    assert warnings == []
+    new_seed = definition.parameters["job_seed_names_by_label"][site_key]
+    assert new_seed != old_seed
+    assert probed_remote == []
+    assert recorded["deleted"] == []
+    assert recorded["checked"] == [f"/remote/work/{new_seed}"]
+    assert [call["remote_directory"] for call in recorded["submitted"]] == [
+        f"/remote/work/{new_seed}"
+    ]
+    assert (old_local_dir / f"{old_seed}.check").read_text(encoding="utf-8") == "old local check"
+    assert (
+        doc.project_root / "files" / "quantum_corrections" / new_seed / f"{new_seed}.param"
+    ).is_file()
+    window.close()
+
+
+def test_ensure_and_run_muon_hessian_returns_false_when_final_submission_dialog_cancelled(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding #3: cancelling the final local or cluster submission dialog reports False."""
+
+    from tests.support.main_window import stage_quantum_row
+
+    window = main_window
+    service = window._project_service
+    doc = service.create_project(tmp_path / "quantum_cancel.mufinder", "QuantumCancel")
+    window._document = doc
+    _definition, candidate, _singlepoint = stage_quantum_row(window, service, doc, label="siteC")
+    qc = window._quantum_corrections_controller
+
+    class _CancelLocalDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    class _CancelClusterDialog:
+        DialogCode = SimpleNamespace(Accepted=1)
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def exec(self) -> int:
+            return 0
+
+    alpha = dataclasses.replace(CONTINUATION_CLUSTER, name="alpha", hostname="alpha.example")
+    monkeypatch.setattr(jobs_controller_module, "LocalSubmissionDialog", _CancelLocalDialog)
+    monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", _CancelClusterDialog)
+    monkeypatch.setattr(main_window_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(jobs_controller_module, "load_cluster_configs", lambda _settings: [alpha])
+    monkeypatch.setattr(
+        jobs_controller_module, "load_cluster_config", lambda _settings, _name: alpha
+    )
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_castep_setup",
+        lambda _settings: SimpleNamespace(executable_path="/usr/bin/castep", mpirun_path=""),
+    )
+    monkeypatch.setattr(window._keyword_catalog_guard, "confirm_submission", lambda: True)
+
+    assert qc.ensure_and_run_muon_hessian(candidate.key, target="local") is False
+    assert qc.ensure_and_run_muon_hessian(candidate.key, target="cluster") is False
+    window.close()

@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
@@ -27,6 +28,7 @@ from mufinder.science.lattice import (
     nearest_image_delta,
     nearest_image_delta_matrix,
     nearest_image_deltas,
+    nearest_image_distance_matrix,
     wrap_fractional,
 )
 from mufinder.science.spglib_compat import (
@@ -913,3 +915,96 @@ def _check_one_to_one(
 def _same_fractional(left: np.ndarray, right: np.ndarray, tolerance: float) -> bool:
     delta = np.asarray(left, dtype=float) - np.asarray(right, dtype=float)
     return bool(np.all(np.abs(delta - np.round(delta)) <= float(tolerance)))
+
+
+def pair_seed_host_ions_to_base(
+    seed_host_positions: np.ndarray,
+    seed_host_keys: Sequence[str],
+    base_positions: np.ndarray,
+    base_keys: Sequence[str],
+    base_lattice: np.ndarray,
+) -> tuple[list[int], np.ndarray]:
+    """Return ``(seed_for_base, shift_super)`` pairing seed host ions onto ``base`` in supercell frame.
+
+    Uses rare-species trial shifts (identical in spirit to ``_pair_host_only``)
+    and per-species Hungarian assignment so species-grouped CASTEP ``.ts`` or
+    ``-out.cell`` structures with arbitrary rigid host drift map 1-to-1 onto
+    ``base``'s canonical atom order and origin.
+    """
+
+    n_host = len(base_keys)
+    base_by_key: dict[str, list[int]] = {}
+    seed_by_key: dict[str, list[int]] = {}
+    for idx, key in enumerate(base_keys):
+        base_by_key.setdefault(key, []).append(idx)
+    for idx, key in enumerate(seed_host_keys):
+        seed_by_key.setdefault(key, []).append(idx)
+
+    rare_key = min(base_by_key, key=lambda key: len(base_by_key[key]))
+    ref_seed = seed_by_key[rare_key][0]
+    trial_shifts: list[np.ndarray] = [np.zeros(3, dtype=float)]
+    for base_idx in base_by_key[rare_key]:
+        candidate = np.asarray(
+            nearest_image_delta(
+                seed_host_positions[ref_seed], base_positions[base_idx], base_lattice
+            ),
+            dtype=float,
+        )
+        if not any(np.allclose(candidate, existing, atol=1e-9) for existing in trial_shifts):
+            trial_shifts.append(candidate)
+
+    zero = np.zeros(3, dtype=float)
+    trials: list[tuple[float, float, list[int], np.ndarray]] = []
+    for tau in trial_shifts:
+        shift = tau.copy()
+        seed_for_base = [0] * n_host
+        for _ in range(3):
+            for key, b_indices in base_by_key.items():
+                s_indices = seed_by_key[key]
+                b_arr = np.asarray(b_indices, dtype=int)
+                s_arr = np.asarray(s_indices, dtype=int)
+                if len(b_indices) == 1:
+                    seed_for_base[b_indices[0]] = s_indices[0]
+                    continue
+                costs = nearest_image_distance_matrix(
+                    seed_host_positions[s_arr] - shift, base_positions[b_arr], base_lattice
+                )
+                row_ids, col_ids = linear_sum_assignment(costs)
+                for row_id, col_id in zip(row_ids, col_ids, strict=True):
+                    seed_for_base[b_indices[int(col_id)]] = s_indices[int(row_id)]
+            deltas = np.asarray(
+                [
+                    nearest_image_delta(
+                        seed_host_positions[seed_for_base[b_idx]] - shift,
+                        base_positions[b_idx],
+                        base_lattice,
+                    )
+                    for b_idx in range(n_host)
+                ],
+                dtype=float,
+            )
+            shift = np.asarray(
+                nearest_image_delta(shift + np.mean(deltas, axis=0), zero, base_lattice),
+                dtype=float,
+            )
+        final_deltas = np.asarray(
+            [
+                nearest_image_delta(
+                    seed_host_positions[seed_for_base[b_idx]] - shift,
+                    base_positions[b_idx],
+                    base_lattice,
+                )
+                for b_idx in range(n_host)
+            ],
+            dtype=float,
+        )
+        rms_ang = float(np.sqrt(np.mean(np.sum((final_deltas @ base_lattice) ** 2, axis=1))))
+        shift_norm_ang = float(np.linalg.norm(shift @ base_lattice))
+        trials.append((rms_ang, shift_norm_ang, list(seed_for_base), shift))
+
+    min_rms = min(item[0] for item in trials)
+    best = min(
+        (item for item in trials if item[0] <= min_rms + 1e-3),
+        key=lambda item: (item[1], item[0]),
+    )
+    return best[2], best[3]

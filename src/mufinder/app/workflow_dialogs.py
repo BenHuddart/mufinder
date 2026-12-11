@@ -7,13 +7,15 @@ from dataclasses import dataclass, field
 from typing import Any, Generic, TypeVar
 
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
-    QLabel,
     QHBoxLayout,
+    QLabel,
     QSpinBox,
     QWidget,
 )
 
+from mufinder.app.adapter_common import build_workflow_settings_template
 from mufinder.app.param_dialog import ParameterDialog, WorkflowTableRow
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.workflow_config_codecs import MAX_FARM_COUNT
@@ -28,6 +30,8 @@ from mufinder.app.workflow_table_utils import blank_row_name
 from mufinder.castep_io.schema import KeywordSpec
 from mufinder.domain.text import plural
 from mufinder.science.energy_barriers import NebFarmDistribution, neb_farm_distribution
+from mufinder.services.quantum_results import PHONON_SCOPE_FULL_CELL, PHONON_SCOPE_MUON_ONLY
+from mufinder.workflow.quantum import muon_only_override_errors
 
 #: Row key of a workflow table: a row id, a cutoff energy or a k-point grid.
 RowKeyT = TypeVar("RowKeyT", bound=Hashable)
@@ -68,6 +72,13 @@ DialogT = TypeVar("DialogT", bound=ParameterDialog)
 
 #: The label of the farm-count control (``NUM_FARMS``) on every dialog that sets it.
 FARM_COUNT_LABEL = "Farms"
+
+#: The label and choices of the Quantum Corrections phonon-mode control.
+PHONON_SCOPE_LABEL = "Mode"
+PHONON_SCOPE_FULL_CELL_LABEL = "Full cell"
+PHONON_SCOPE_MUON_ONLY_LABEL = "Muon only"
+PHONON_SCOPE_MIXED_LABEL = "Mixed"
+UNRELAXED_FULL_CELL_TOOLTIP = "A full-cell phonon calculation requires a relaxed structure."
 
 
 #: The most farms the NEB farm hint lists one by one; past it the hint counts them.
@@ -342,13 +353,18 @@ def run_source_configure_dialog(
 
 
 class QuantumCorrectionsConfigDialog(ParameterDialog):
-    """Parameter dialog for Quantum Corrections rows: task locked to PHONON, plus a farm count."""
+    """Parameter dialog for Quantum Corrections rows: task locked to PHONON, Mode and farm count."""
 
     def __init__(
         self,
         *,
         specs: list[KeywordSpec],
         num_farms: int = 1,
+        phonon_scope: str = PHONON_SCOPE_FULL_CELL,
+        phonon_scope_mixed: bool = False,
+        phonon_scope_locked: bool = False,
+        phonon_scope_lock_reason: str = "",
+        row_validator: Callable[[QuantumCorrectionsConfigDialog], list[str]] | None = None,
         intro_text: str | None = None,
         read_only: bool = False,
         species_options: Sequence[str] = (),
@@ -358,6 +374,16 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         mixed_names: Iterable[str] | None = None,
         parent=None,
     ) -> None:
+        self._initial_phonon_scope = (
+            PHONON_SCOPE_MUON_ONLY
+            if phonon_scope == PHONON_SCOPE_MUON_ONLY
+            else PHONON_SCOPE_FULL_CELL
+        )
+        self._phonon_scope_locked = bool(phonon_scope_locked)
+        self._phonon_scope_lock_reason = phonon_scope_lock_reason.strip()
+        self._phonon_scope_mixed = bool(phonon_scope_mixed)
+        self._phonon_scope_edited = False
+        self._row_validator = row_validator
         super().__init__(
             specs=specs,
             workflow_stage="quantum_corrections",
@@ -390,6 +416,53 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         assert root is not None
         root.insertLayout(2, farms_row)
 
+        self._phonon_scope_combo.setEnabled(not read_only and not self._phonon_scope_locked)
+        if self._phonon_scope_locked:
+            lock_tooltip = self._phonon_scope_lock_reason or UNRELAXED_FULL_CELL_TOOLTIP
+            self._phonon_scope_combo.setToolTip(lock_tooltip)
+            self._phonon_scope_label.setToolTip(lock_tooltip)
+            self._phonon_scope_value.setToolTip(lock_tooltip)
+        self._phonon_scope_combo.currentIndexChanged.connect(self._on_phonon_scope_changed)
+        self._refresh_phonon_scope_hint()
+
+    def _build_workflow_rows(self) -> tuple[WorkflowTableRow, ...]:
+        mode_value = QWidget(self._table_widget)
+        self._phonon_scope_value = mode_value
+        self._phonon_scope_combo = QComboBox(mode_value)
+        self._phonon_scope_combo.setAccessibleName(PHONON_SCOPE_LABEL)
+        if self._phonon_scope_mixed:
+            self._phonon_scope_combo.addItem(PHONON_SCOPE_MIXED_LABEL, None)
+        self._phonon_scope_combo.addItem(PHONON_SCOPE_FULL_CELL_LABEL, PHONON_SCOPE_FULL_CELL)
+        self._phonon_scope_combo.addItem(PHONON_SCOPE_MUON_ONLY_LABEL, PHONON_SCOPE_MUON_ONLY)
+        if self._phonon_scope_mixed:
+            self._phonon_scope_combo.setCurrentIndex(0)
+        else:
+            index = self._phonon_scope_combo.findData(self._initial_phonon_scope)
+            self._phonon_scope_combo.setCurrentIndex(max(0, index))
+
+        mode_label = QLabel(PHONON_SCOPE_LABEL, self._table_widget)
+        mode_label.setBuddy(self._phonon_scope_combo)
+        self._phonon_scope_label = mode_label
+
+        self._phonon_scope_hint = QLabel("", mode_value)
+        self._phonon_scope_hint.setWordWrap(True)
+        mode_layout = QHBoxLayout(mode_value)
+        mode_layout.setContentsMargins(0, 0, 0, 0)
+        mode_layout.addWidget(self._phonon_scope_combo)
+        mode_layout.addWidget(self._phonon_scope_hint, 1)
+
+        return (
+            WorkflowTableRow(
+                after="",
+                label=mode_label,
+                value=mode_value,
+                search_text=(
+                    f"{PHONON_SCOPE_LABEL} {PHONON_SCOPE_FULL_CELL_LABEL} "
+                    f"{PHONON_SCOPE_MUON_ONLY_LABEL} phonon scope partial hessian"
+                ),
+            ),
+        )
+
     def num_farms(self) -> int:
         return max(1, int(self._num_farms_spin.value()))
 
@@ -400,6 +473,63 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
 
     def _mark_num_farms_edited(self) -> None:
         self._num_farms_edited = True
+
+    def phonon_scope(self) -> str | None:
+        """Return the selected phonon mode (``full_cell`` or ``muon_only``), or ``None`` if mixed."""
+
+        data = self._phonon_scope_combo.currentData()
+        return data if isinstance(data, str) else None
+
+    def phonon_scope_edited(self) -> bool:
+        """Return whether the user picked a mode since the dialog opened."""
+
+        return self._phonon_scope_edited and self.phonon_scope() is not None
+
+    def _on_phonon_scope_changed(self) -> None:
+        self._phonon_scope_edited = True
+        self._refresh_phonon_scope_hint()
+
+    def _refresh_phonon_scope_hint(self) -> None:
+        if self._phonon_scope_locked:
+            self._phonon_scope_hint.setText(
+                self._phonon_scope_lock_reason or UNRELAXED_FULL_CELL_TOOLTIP
+            )
+            return
+        scope = self.phonon_scope()
+        if scope == PHONON_SCOPE_MUON_ONLY:
+            self._phonon_scope_hint.setText(
+                "Displaces the muon only (3 displacements, host ions held fixed)."
+            )
+        elif scope == PHONON_SCOPE_FULL_CELL:
+            self._phonon_scope_hint.setText(
+                "Displaces every ion in the supercell for full-cell phonons and host coupling."
+            )
+        else:
+            self._phonon_scope_hint.setText(
+                "Selected sites use different modes; choose one to apply to all."
+            )
+
+    def validate(self) -> list[str]:
+        """Validate parameter values, refusing overrides controlled by Muon only mode."""
+
+        errors = super().validate()
+        if self._row_validator is not None:
+            errors.extend(self._row_validator(self))
+            return errors
+        if self.phonon_scope() == PHONON_SCOPE_MUON_ONLY:
+            try:
+                overrides = build_workflow_settings_template(self.collect_values())
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                errors.extend(
+                    muon_only_override_errors(
+                        overrides.cell,
+                        overrides.param,
+                        owner="Muon only mode",
+                    )
+                )
+        return errors
 
 
 class HyperfineCouplingConfigDialog(ParameterDialog):

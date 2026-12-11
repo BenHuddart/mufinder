@@ -18,9 +18,11 @@ from mufinder.app.workflow_controllers.base import (
     controller_for_stage,
     dedupe_jobs,
     job_folder,
+    job_seed,
     merge_controller_result,
     owning_controller,
     planned_job_entry,
+    planned_job_folder,
     validate_controller_artifacts,
 )
 from mufinder.app.workflow_controllers.analysis_workspaces import (
@@ -110,8 +112,10 @@ __all__ = [
     "controller_for_stage",
     "dedupe_jobs",
     "job_folder",
+    "job_seed",
     "merge_controller_result",
     "owning_controller",
     "planned_job_entry",
+    "planned_job_folder",
     "validate_controller_artifacts",
 ]
