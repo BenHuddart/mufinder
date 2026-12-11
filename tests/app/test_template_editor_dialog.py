@@ -13,26 +13,12 @@ from PySide6.QtWidgets import QApplication, QDialogButtonBox, QFileDialog, QPush
 import mufinder.app.template_editor_dialog as editor_module
 from mufinder.app import theme as theme_module
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
-from mufinder.domain.cluster import ClusterConfig, ClusterQueue
+from mufinder.domain.cluster import ClusterQueue
+from tests.support.cluster_profiles import template_profile
 from mufinder.services.script_template import TemplateEdit, builtin_template_text
 
 _SLURM_START = builtin_template_text("builtin:slurm-basic", cluster_name="Cluster")
 _PLAIN = "#!/bin/bash\n#SBATCH -t {{walltime}}\n\n{{castep_command}}\n"
-
-
-def _config(**fields) -> ClusterConfig:  # noqa: ANN003
-    base = dict(
-        name="Cluster",
-        hostname="login.example.org",
-        username="alice",
-        default_working_directory="/work/{username}",
-        cores_per_node=32,
-        default_walltime="12:00:00",
-        default_queue_name="compute",
-        queues=(ClusterQueue(name="compute"),),
-    )
-    base.update(fields)
-    return ClusterConfig(**base)
 
 
 @pytest.fixture
@@ -41,7 +27,7 @@ def make_dialog(qapp, tmp_path: Path):  # noqa: ANN001, ANN201
 
     def make(text: str = "", starting_text: str = _SLURM_START, **kwargs) -> TemplateEditorDialog:  # noqa: ANN003
         settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
-        kwargs.setdefault("config", _config())
+        kwargs.setdefault("config", template_profile(default_mem_per_cpu_gb=None))
         dialog = TemplateEditorDialog(
             text=text, starting_text=starting_text, settings=settings, **kwargs
         )
@@ -106,7 +92,7 @@ def test_editor_names_its_controls_and_sets_the_queue_caption(make_dialog) -> No
     assert dialog._variables_list.accessibleName() == "Variables"
     assert "on the queue compute" in dialog._preview_caption.text()
     assert (
-        make_dialog(config=_config(default_queue_name=""))
+        make_dialog(config=template_profile(default_queue_name=""))
         ._preview_caption.text()
         .startswith("The profile's defaults on no queue")
     )
@@ -136,18 +122,34 @@ def test_editor_tints_known_and_underlines_unknown_variables(make_dialog) -> Non
     )
 
 
+def test_editor_places_highlights_and_fixes_after_wide_characters(make_dialog) -> None:
+    # An emoji is one Python character but two UTF-16 units in Qt.
+    dialog = make_dialog(text="#!/bin/bash\necho \U0001f600 {{walltime}}\n{{castep_command}}\n")
+
+    ((start, length, _fmt),) = _formats(dialog.editor(), 2)
+    assert (start, length) == (8, 12)
+    dialog.apply_edits([TemplateEdit(2, 7, 19, "{{queue}}")])
+    assert dialog.template_text().split("\n")[1] == "echo \U0001f600 {{queue}}"
+    assert dialog.editor().tooltip_at(2, 8).startswith("Queue ({{queue}})")
+
+
+def test_editor_keeps_no_break_spaces_as_written(make_dialog) -> None:
+    text = "#!/bin/bash\ncd '/work/my\u00a0jobs'\n{{castep_command}}\n"
+    dialog = make_dialog(text=text)
+
+    assert dialog.template_text() == text
+    assert dialog.stored_text() == text
+
+
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
-def test_editor_builds_in_both_themes(make_dialog, qapp, mode: str) -> None:  # noqa: ANN001
-    try:
-        theme_module.apply_theme(qapp, mode)
-        dialog = make_dialog()
-        dialog.show()
-        assert not dialog.grab().isNull()
-        colours = theme_module.template_editor_colours()
-        (fmt,) = [f for _s, _l, f in _formats(dialog.preview(), 3)]
-        assert fmt.background().color() == QColor(colours.value_fill)
-    finally:
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
+def test_editor_builds_in_both_themes(make_dialog, restore_app_theme, mode: str) -> None:  # noqa: ANN001
+    theme_module.apply_theme(restore_app_theme, mode)
+    dialog = make_dialog()
+    dialog.show()
+    assert not dialog.grab().isNull()
+    colours = theme_module.template_editor_colours()
+    (fmt,) = [f for _s, _l, f in _formats(dialog.preview(), 3)]
+    assert fmt.background().color() == QColor(colours.value_fill)
     light = theme_module.template_editor_colours(theme_module.light_palette())
     dark = theme_module.template_editor_colours(theme_module.dark_palette())
     assert light.variable_fill != dark.variable_fill
@@ -211,6 +213,24 @@ def test_typing_double_braces_offers_completion(make_dialog) -> None:
     assert dialog.template_text() == "{{mem_per_cpu}}"
     QTest.keyClicks(editor, " {{zzz")
     assert not completer.popup().isVisible()
+
+
+def test_completion_is_dropped_once_the_caret_leaves_the_braces(make_dialog) -> None:
+    dialog = make_dialog(text="#!/bin/bash\n")
+    dialog.show()
+    editor = dialog.editor()
+    editor.setFocus()
+    editor.moveCursor(editor.textCursor().MoveOperation.End)
+    QTest.keyClicks(editor, "echo {{wall")
+    popup = editor.completer().popup()
+    assert popup.isVisible()
+    assert popup.accessibleName() == "Template variables"
+
+    editor.moveCursor(editor.textCursor().MoveOperation.StartOfBlock)
+
+    assert not popup.isVisible()
+    editor.insert_completion("walltime")
+    assert dialog.template_text() == "#!/bin/bash\necho {{wall"
 
 
 # ------------------------------------------------------------ variables list
@@ -301,7 +321,7 @@ def test_the_variables_column_can_be_hidden(make_dialog) -> None:
 
 
 def test_preview_lines_align_with_the_template_and_strike_out_left_out_lines(make_dialog) -> None:
-    dialog = make_dialog(config=_config(default_mem_per_cpu_gb=None))
+    dialog = make_dialog(config=template_profile(default_mem_per_cpu_gb=None))
     preview = dialog.preview().toPlainText().split("\n")
     template = dialog.template_text().split("\n")
 
@@ -344,6 +364,28 @@ def test_template_and_preview_scroll_together(make_dialog) -> None:
     assert dialog.preview().verticalScrollBar().value() == 60
     dialog.preview().verticalScrollBar().setValue(25)
     assert dialog.editor().verticalScrollBar().value() == 25
+
+
+def test_refreshing_the_preview_keeps_the_editor_where_it_is(make_dialog) -> None:
+    dialog = make_dialog(text=_PLAIN + "".join(f"echo a{n}\n" for n in range(100)))
+    dialog.resize(1100, 640)
+    dialog.show()
+    QApplication.processEvents()
+    editor = dialog.editor()
+    editor.moveCursor(editor.textCursor().MoveOperation.End)
+    editor.ensureCursorVisible()
+    QApplication.processEvents()
+    assert dialog.preview().verticalScrollBar().value() > 0
+    editor.insertPlainText("".join(f"echo {n}\n" for n in range(200)))
+    QApplication.processEvents()
+    editor.ensureCursorVisible()
+    position = editor.verticalScrollBar().value()
+    assert position > 0
+
+    dialog.refresh()
+
+    assert editor.verticalScrollBar().value() == position
+    assert dialog.preview().verticalScrollBar().value() == position
 
 
 # ------------------------------------------------------------------- messages
@@ -403,6 +445,33 @@ def test_a_hard_coded_partition_gets_a_use_queue_button(make_dialog) -> None:
     assert dialog.template_text().split("\n")[4] == "#SBATCH -p {{queue}}"
 
 
+def test_a_fix_clicked_before_the_refresh_uses_the_text_as_it_is(make_dialog) -> None:
+    start = builtin_template_text("builtin:scarf-slurm", cluster_name="SCARF")
+    dialog = make_dialog(starting_text=start)
+    dialog.show()
+    fix = _button(dialog, "Use {{queue}}")
+    cursor = dialog.editor().textCursor()
+    cursor.setPosition(dialog.editor().document().findBlockByNumber(1).position())
+    cursor.insertText("#SBATCH --comment=extra\n")
+    assert dialog._refresh_timer.isActive()
+
+    fix.click()
+
+    lines = dialog.template_text().split("\n")
+    assert lines[1] == "#SBATCH --comment=extra"
+    assert lines[5] == "#SBATCH -p {{queue}}"
+
+
+def test_closing_the_editor_stops_a_pending_refresh(make_dialog) -> None:
+    dialog = make_dialog(text=_PLAIN)
+    dialog.editor().replace_text(_PLAIN + "echo\n")
+    assert dialog._refresh_timer.isActive()
+
+    dialog.done(0)
+
+    assert not dialog._refresh_timer.isActive()
+
+
 def test_an_optional_variable_off_an_sbatch_line_is_warned_about(make_dialog) -> None:
     dialog = make_dialog(text=_SLURM_START + "echo {{queue}}\n")
 
@@ -413,7 +482,7 @@ def test_an_optional_variable_off_an_sbatch_line_is_warned_about(make_dialog) ->
 
 
 def test_a_line_button_moves_the_cursor_to_its_line(make_dialog) -> None:
-    dialog = make_dialog(config=_config(default_mem_per_cpu_gb=None))
+    dialog = make_dialog(config=template_profile(default_mem_per_cpu_gb=None))
     dialog.show()
 
     _button(dialog, "Line 9").click()
@@ -422,7 +491,7 @@ def test_a_line_button_moves_the_cursor_to_its_line(make_dialog) -> None:
 
 
 def test_a_clean_template_says_no_problems_found(make_dialog) -> None:
-    dialog = make_dialog(config=_config(default_mem_per_cpu_gb=4.0))
+    dialog = make_dialog(config=template_profile(default_mem_per_cpu_gb=4.0))
 
     assert dialog.messages() == []
     assert any(
@@ -563,7 +632,7 @@ def test_a_toolbar_button_can_be_added_and_apply_edits_is_one_undo_step(make_dia
 
 
 def test_a_queue_previews_with_its_overrides(make_dialog) -> None:
-    config = _config(
+    config = template_profile(
         queues=(
             ClusterQueue(name="compute"),
             ClusterQueue(name="big", cores_per_node=128, default_mem_per_cpu_gb=7.5),

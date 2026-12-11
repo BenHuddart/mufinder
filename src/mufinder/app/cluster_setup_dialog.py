@@ -334,6 +334,11 @@ class ClusterSetupDialog(QDialog):
             "Use a job script file on this computer. It is read at every submission."
         )
         template_layout.addWidget(self._template_custom_button)
+        self._template_file_button = QPushButton("Use template file", self._template_path_row)
+        self._template_file_button.setToolTip(
+            "Discard the template text and use the file named before it again."
+        )
+        template_layout.addWidget(self._template_file_button)
         self._template_builtin_button = QPushButton("Use built-in", self._template_path_row)
         template_layout.addWidget(self._template_builtin_button)
         self._castep_exec_edit = QLineEdit(tab)
@@ -480,9 +485,10 @@ class ClusterSetupDialog(QDialog):
             "Give the selected queue a job script of its own, edited as text."
         )
         queue_buttons.addWidget(self._edit_queue_template_button)
-        self._clear_queue_template_button = QPushButton("Use profile template", tab)
+        self._clear_queue_template_button = QPushButton("Clear template text", tab)
         self._clear_queue_template_button.setToolTip(
-            "Discard the selected queue's own template text and use the profile's template."
+            "Discard the selected queue's own template text, so it uses the template file "
+            "named before it, or else the profile's template."
         )
         queue_buttons.addWidget(self._clear_queue_template_button)
         tab_layout.addLayout(queue_buttons)
@@ -526,6 +532,7 @@ class ClusterSetupDialog(QDialog):
         self._template_custom_button.clicked.connect(self._browse_template_path)
         self._template_edit_button.clicked.connect(self._edit_template_text)
         self._template_builtin_button.clicked.connect(self._use_builtin_template)
+        self._template_file_button.clicked.connect(self._use_template_file)
         self._add_queue_button.clicked.connect(self._add_queue)
         self._remove_queue_button.clicked.connect(self._remove_queue)
         self._queue_table_shortcuts = bind_delete_shortcuts(
@@ -744,7 +751,19 @@ class ClusterSetupDialog(QDialog):
         self._template_text = ""
         self._set_template_path(self._builtin_template)
 
-    def _confirm_discarding_template_text(self, title: str, action: str) -> bool:
+    def _use_template_file(self) -> None:
+        """Discard the template text, so the template file it was written over is used."""
+
+        if not self._confirm_discarding_template_text(
+            "Use template file",
+            "Use template file",
+            f"The profile uses the template file {self._template_path} again.",
+        ):
+            return
+        self._template_text = ""
+        self._refresh_name_dependent_controls()
+
+    def _confirm_discarding_template_text(self, title: str, action: str, then: str = "") -> bool:
         """Ask before template text is cleared or replaced; no text needs no question."""
 
         if not self._template_text.strip():
@@ -753,7 +772,14 @@ class ClusterSetupDialog(QDialog):
             self,
             title,
             "Discard the template text?",
-            "The profile's custom template text is discarded and cannot be restored.",
+            " ".join(
+                part
+                for part in (
+                    then,
+                    "The profile's custom template text is discarded and cannot be restored.",
+                )
+                if part
+            ),
             accept_label=action,
         )
 
@@ -789,9 +815,12 @@ class ClusterSetupDialog(QDialog):
             queue_name=None,
             reset_label="Reset to built-in",
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._template_text = dialog.stored_text()
-            self._refresh_name_dependent_controls()
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._template_text = dialog.stored_text()
+                self._refresh_name_dependent_controls()
+        finally:
+            dialog.deleteLater()
 
     def _refresh_name_dependent_controls(self) -> None:
         """Keep the username prompt and the built-in template's name with the cluster's."""
@@ -807,6 +836,7 @@ class ClusterSetupDialog(QDialog):
             self._template_path if custom_file and not text.strip() else ""
         )
         self._template_builtin_button.setEnabled(custom_file or bool(text.strip()))
+        self._template_file_button.setVisible(custom_file and bool(text.strip()))
 
     def _set_keyword_mode(self, mode: str) -> None:
         index = self._keyword_mode_combo.findData(mode.strip().lower())
@@ -998,8 +1028,11 @@ class ClusterSetupDialog(QDialog):
             queue_name=name,
             reset_label="Reset to profile template" if profile_text else "Reset to built-in",
         )
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self._set_queue_template_text(row, dialog.stored_text())
+        try:
+            if dialog.exec() == QDialog.DialogCode.Accepted:
+                self._set_queue_template_text(row, dialog.stored_text())
+        finally:
+            dialog.deleteLater()
 
     def _clear_queue_template(self) -> None:
         """Discard the selected queue's own template text, once confirmed."""
@@ -1008,12 +1041,18 @@ class ClusterSetupDialog(QDialog):
         if row < 0 or not self._queue_template_text(row).strip():
             return
         name = self._queue_cell(row, _QUEUE_NAME_COLUMN) or "this queue"
+        path = self._queue_template_path(row)
+        then = (
+            f"The queue uses its template file {path} again."
+            if path
+            else "The queue uses the profile's template again."
+        )
         if not workflow_table_utils.confirm_destructive(
             self,
-            "Use profile template",
+            "Clear template text",
             f"Discard the template text of the queue '{name}'?",
-            "The queue uses the profile's template again. Its text cannot be restored.",
-            accept_label="Use profile template",
+            f"{then} Its text cannot be restored.",
+            accept_label="Clear template text",
         ):
             return
         self._set_queue_template_text(row, "")

@@ -1166,15 +1166,17 @@ queue's own template, file or text, is used instead of the profile's. Click
   no value) fails before anything is sent, and so does one on a queue whose
   template text cannot be used, before any job folder is cleared.
 - ``Use built-in`` and ``Use custom file…`` ask before they discard template
-  text.
+  text. When the profile's text was written over a template file,
+  ``Use template file`` shows beside them: it discards the text, after asking,
+  and the profile uses that file again.
 - A queue can hold template text of its own, which is used instead of the
   profile's. Select the queue on the ``Queues`` tab and click ``Edit queue
   template…``; its editor starts from the profile's template text, or from the
   built-in template when the profile has none, and previews the queue's own
   values. The ``Template script`` cell then reads ``Custom template``, cannot
-  be typed in, and opens the editor on a double-click. ``Use profile template``
+  be typed in, and opens the editor on a double-click. ``Clear template text``
   discards the queue's text, after asking, and the cell shows the file it
-  named before. A queue's text is kept, unused, while the profile uses
+  named before; with no file there, the queue uses the profile's template. A queue's text is kept, unused, while the profile uses
   ``addqueue``.
 - Template files keep the ``$name`` form (``$job_name``, ``$num_processes``,
   ``$num_nodes``, ``$cores_per_node``, ``$walltime``, ``$working_directory``,

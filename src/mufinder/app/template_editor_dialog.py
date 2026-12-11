@@ -95,6 +95,32 @@ _COMPLETION_PREFIX_RE = re.compile(r"\{\{\s*([A-Za-z0-9_]*)$")
 _CLOSING_BRACES_RE = re.compile(r"^\s*\}\}")
 
 
+def _qt_index(text: str, index: int) -> int:
+    """Where Python index ``index`` of ``text`` is in Qt's UTF-16 positions."""
+
+    return len(text[:index].encode("utf-16-le")) // 2
+
+
+def _python_index(text: str, position: int) -> int:
+    """Where Qt's UTF-16 ``position`` in ``text`` is as a Python index."""
+
+    units = 0
+    for index, character in enumerate(text):
+        if units >= position:
+            return index
+        units += 2 if ord(character) > 0xFFFF else 1
+    return len(text)
+
+
+def _set_span_format(
+    highlighter: QSyntaxHighlighter, text: str, start: int, end: int, fmt: QTextCharFormat
+) -> None:
+    """Format Python span ``start``:``end`` of ``text``, in Qt's positions."""
+
+    first = _qt_index(text, start)
+    highlighter.setFormat(first, _qt_index(text, end) - first, fmt)
+
+
 # ----------------------------------------------------------------- text views
 
 
@@ -202,13 +228,13 @@ class _TemplateHighlighter(QSyntaxHighlighter):
     def highlightBlock(self, text: str) -> None:  # noqa: N802 - Qt API naming.
         colours = template_editor_colours()
         if is_comment_line(text):
-            self.setFormat(0, len(text), _format(foreground=colours.comment))
+            _set_span_format(self, text, 0, len(text), _format(foreground=colours.comment))
         for span in template_line_spans(text):
             if span.kind == "variable":
                 fmt = _format(background=colours.variable_fill)
             else:
                 fmt = _format(foreground=colours.unknown, underline=colours.unknown)
-            self.setFormat(span.start, span.end - span.start, fmt)
+            _set_span_format(self, text, span.start, span.end, fmt)
 
 
 class _PreviewHighlighter(QSyntaxHighlighter):
@@ -227,14 +253,14 @@ class _PreviewHighlighter(QSyntaxHighlighter):
         if line.omitted:
             fmt = _format(foreground=colours.omitted)
             fmt.setFontStrikeOut(True)
-            self.setFormat(0, len(text), fmt)
+            _set_span_format(self, text, 0, len(text), fmt)
             return
         for span in line.spans:
             if span.kind == "value":
                 fmt = _format(background=colours.value_fill)
             else:
                 fmt = _format(foreground=colours.unknown, underline=colours.unknown)
-            self.setFormat(span.start, span.end - span.start, fmt)
+            _set_span_format(self, text, span.start, span.end, fmt)
 
 
 class TemplateEditor(TemplateTextView):
@@ -254,6 +280,8 @@ class TemplateEditor(TemplateTextView):
         self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
         self._completer.activated.connect(self.insert_completion)
+        self._completer.popup().setAccessibleName("Template variables")
+        self.cursorPositionChanged.connect(self._close_stale_completion)
 
     def completer(self) -> QCompleter:
         return self._completer
@@ -269,7 +297,7 @@ class TemplateEditor(TemplateTextView):
     # ------------------------------------------------------------- tooltips
 
     def tooltip_at(self, line: int, column: int) -> str:
-        """Describe the ``{{…}}`` at ``column`` of ``line`` (from 1), or ``""``."""
+        """Describe the ``{{…}}`` at character ``column`` of ``line`` (from 1), or ``""``."""
 
         block = self.document().findBlockByNumber(line - 1)
         if not block.isValid():
@@ -297,7 +325,8 @@ class TemplateEditor(TemplateTextView):
     def viewportEvent(self, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
         if event.type() == QEvent.Type.ToolTip:
             cursor = self.cursorForPosition(event.pos())
-            text = self.tooltip_at(cursor.blockNumber() + 1, self._column_under(event.pos()))
+            column = _python_index(cursor.block().text(), self._column_under(event.pos()))
+            text = self.tooltip_at(cursor.blockNumber() + 1, column)
             if text:
                 QToolTip.showText(event.globalPos(), text, self.viewport())
             else:
@@ -306,7 +335,7 @@ class TemplateEditor(TemplateTextView):
         return super().viewportEvent(event)
 
     def _column_under(self, position) -> int:  # noqa: ANN001
-        """The column of the character under ``position``, not the gap nearest it."""
+        """The Qt column of the character under ``position``, not the gap nearest it."""
 
         cursor = self.cursorForPosition(position)
         column = cursor.positionInBlock()
@@ -333,7 +362,8 @@ class TemplateEditor(TemplateTextView):
 
     def _typed_prefix(self) -> str | None:
         cursor = self.textCursor()
-        before = cursor.block().text()[: cursor.positionInBlock()]
+        text = cursor.block().text()
+        before = text[: _python_index(text, cursor.positionInBlock())]
         match = _COMPLETION_PREFIX_RE.search(before)
         return match.group(1) if match else None
 
@@ -355,18 +385,28 @@ class TemplateEditor(TemplateTextView):
     def insert_completion(self, name: str) -> None:
         """Finish the ``{{`` being typed with ``name``, closing it unless it is closed."""
 
-        prefix = self._typed_prefix() or ""
+        prefix = self._typed_prefix()
+        if prefix is None:
+            # The caret has left the ``{{`` the list was offered for.
+            self._completer.popup().hide()
+            return
         cursor = self.textCursor()
+        text = cursor.block().text()
+        after = text[_python_index(text, cursor.positionInBlock()) :]
         cursor.beginEditBlock()
         cursor.movePosition(
             QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, len(prefix)
         )
-        after = cursor.block().text()[cursor.positionInBlock() + len(prefix) :]
         closed = bool(_CLOSING_BRACES_RE.match(after))
         cursor.insertText(name if closed else f"{name}}}}}")
         cursor.endEditBlock()
         self.setTextCursor(cursor)
         self._completer.popup().hide()
+
+    def _close_stale_completion(self) -> None:
+        popup = self._completer.popup()
+        if popup.isVisible() and self._typed_prefix() is None:
+            popup.hide()
 
     # ---------------------------------------------------------------- edits
 
@@ -391,10 +431,10 @@ class TemplateEditor(TemplateTextView):
             block = document.findBlockByNumber(edit.line - 1)
             if not block.isValid():
                 continue
-            cursor.setPosition(block.position() + min(edit.start, block.length() - 1))
+            text = block.text()
+            cursor.setPosition(block.position() + _qt_index(text, edit.start))
             cursor.setPosition(
-                block.position() + min(edit.end, block.length() - 1),
-                QTextCursor.MoveMode.KeepAnchor,
+                block.position() + _qt_index(text, edit.end), QTextCursor.MoveMode.KeepAnchor
             )
             cursor.insertText(edit.text)
             landing = cursor.position()
@@ -417,13 +457,20 @@ class TemplateEditor(TemplateTextView):
         selections: list[QTextEdit.ExtraSelection] = []
         if name:
             fill = QColor(template_editor_colours().use_fill)
-            for use in find_template_variables(self.toPlainText()):
-                if use.name != name:
-                    continue
-                block = self.document().findBlockByNumber(use.line - 1)
+            block = self.document().firstBlock()
+            uses = []
+            while block.isValid():
+                text = block.text()
+                uses += [
+                    (block, _qt_index(text, use.start), _qt_index(text, use.end))
+                    for use in find_template_variables(text)
+                    if use.name == name
+                ]
+                block = block.next()
+            for block, start, end in uses:
                 cursor = QTextCursor(block)
-                cursor.setPosition(block.position() + use.start)
-                cursor.setPosition(block.position() + use.end, QTextCursor.MoveMode.KeepAnchor)
+                cursor.setPosition(block.position() + start)
+                cursor.setPosition(block.position() + end, QTextCursor.MoveMode.KeepAnchor)
                 fmt = QTextCharFormat()
                 fmt.setBackground(fill)
                 selection = QTextEdit.ExtraSelection()
@@ -664,9 +711,9 @@ class TemplateEditorDialog(QDialog):
         return self._preview
 
     def template_text(self) -> str:
-        """The text in the editor now."""
+        """The text in the editor now, with any no-break spaces kept as written."""
 
-        return self._editor.toPlainText()
+        return self._editor.document().toRawText().replace("\u2029", "\n")
 
     def stored_text(self) -> str:
         """The text to store: ``""`` when nothing was stored and the start is untouched."""
@@ -702,8 +749,14 @@ class TemplateEditorDialog(QDialog):
 
         self._refresh_timer.stop()
         text = self.template_text()
-        self._preview.set_lines(preview_template_lines(text, self._values))
-        self._sync_scroll(self._preview, self._editor.verticalScrollBar().value())
+        # Rebuilding the preview scrolls it; that must not scroll the editor.
+        position = self._editor.verticalScrollBar().value()
+        self._syncing_scroll = True
+        try:
+            self._preview.set_lines(preview_template_lines(text, self._values))
+        finally:
+            self._syncing_scroll = False
+        self._sync_scroll(self._preview, position)
         self._refresh_variable_marks(text)
         self._show_messages(self._collect_messages(text))
         self._on_variable_selected()
@@ -817,9 +870,26 @@ class TemplateEditorDialog(QDialog):
         if message.fix is not None:
             fix = QPushButton(message.fix_label, row)
             fix.setToolTip("Change the template as this warning suggests.")
-            fix.clicked.connect(lambda *_, edit=message.fix: self.apply_edits([edit]))
+            fix.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
             row_layout.addWidget(fix)
         return row
+
+    def _apply_fix(self, label: str) -> None:
+        """Make the fix named ``label``, worked out from the text as it is now.
+
+        The messages lag typing by the refresh delay, so a fix shown for
+        older text is recomputed; one that no longer applies only refreshes.
+        """
+
+        fixes = {
+            advice.fix_label: advice.fix
+            for advice in template_text_advice(self.template_text())
+            if advice.fix is not None
+        }
+        if label in fixes:
+            self.apply_edits([fixes[label]])
+        else:
+            self.refresh()
 
     # ----------------------------------------------------------- text sources
 
@@ -875,6 +945,10 @@ class TemplateEditorDialog(QDialog):
             self.refresh()
             return
         super().accept()
+
+    def done(self, result: int) -> None:
+        self._refresh_timer.stop()
+        super().done(result)
 
     def reject(self) -> None:
         # A hidden editor (one being torn down) has no one to ask.

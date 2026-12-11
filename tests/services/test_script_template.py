@@ -8,7 +8,7 @@ from string import Template
 
 import pytest
 
-from mufinder.domain.cluster import ClusterConfig, ClusterQueue
+from tests.support.cluster_profiles import template_profile
 from mufinder.services.script_template import (
     TEMPLATE_VARIABLES,
     OmittedLine,
@@ -911,30 +911,8 @@ def test_omitted_line_reason_names_each_missing_value() -> None:
     assert omitted_line_reason(("queue", "mem_per_cpu")) == "no queue chosen and no memory request"
 
 
-def _profile(**fields) -> ClusterConfig:  # noqa: ANN003
-    base = dict(
-        name="Cluster",
-        hostname="login.example.org",
-        username="alice",
-        default_working_directory="/work/{username}",
-        cores_per_node=32,
-        default_walltime="12:00:00",
-        castep_executable="castep.mpi",
-        default_mem_per_cpu_gb=4.0,
-        default_queue_name="compute",
-        queues=(
-            ClusterQueue(name="compute"),
-            ClusterQueue(
-                name="big", cores_per_node=128, default_walltime="48:00:00", castep_executable="c2"
-            ),
-        ),
-    )
-    base.update(fields)
-    return ClusterConfig(**base)
-
-
 def test_preview_template_values_use_the_profile_defaults() -> None:
-    values = preview_template_values(_profile())
+    values = preview_template_values(template_profile())
 
     assert values == {
         "job_name": "Si_relax",
@@ -953,7 +931,7 @@ def test_preview_template_values_use_the_profile_defaults() -> None:
 
 def test_preview_template_values_follow_a_queue_and_a_missing_username() -> None:
     values = preview_template_values(
-        _profile(username="", default_mem_per_cpu_gb=None), queue_name="big"
+        template_profile(username="", default_mem_per_cpu_gb=None), queue_name="big"
     )
 
     assert values["queue"] == "big"
@@ -962,7 +940,7 @@ def test_preview_template_values_follow_a_queue_and_a_missing_username() -> None
     assert values["castep_executable"] == "c2"
     assert values["mem_per_cpu"] == ""
     assert values["working_directory"] == "/path/to/jobs/Si_relax"
-    assert preview_template_values(_profile(default_queue_name=""), None)["queue"] == ""
+    assert preview_template_values(template_profile(default_queue_name=""), None)["queue"] == ""
 
 
 def _apply(text: str, edit: TemplateEdit) -> str:
@@ -1057,18 +1035,18 @@ def test_template_text_advice_warns_of_an_optional_variable_off_an_sbatch_line()
 
 def test_submission_template_notes_name_the_choices_the_text_ignores() -> None:
     plain = "#!/bin/bash\n{{castep_command}}\n"
-    config = _profile(template_script_text=plain)
+    config = template_profile(template_script_text=plain)
 
     assert submission_template_notes(config, queue_name="compute", memory_requested=True) == [
         "The job script template does not use the chosen queue.",
         "The job script template does not use the memory request.",
     ]
     assert submission_template_notes(config, queue_name="", memory_requested=False) == []
-    covered = _profile(
+    covered = template_profile(
         template_script_text="#!/bin/bash\n#SBATCH -p x\n#SBATCH --mem=4G\n{{castep_command}}\n"
     )
     assert submission_template_notes(covered, queue_name="compute", memory_requested=True) == []
-    uses = _profile(
+    uses = template_profile(
         template_script_text=(
             "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
             "{{castep_command}}\n"
@@ -1076,10 +1054,71 @@ def test_submission_template_notes_name_the_choices_the_text_ignores() -> None:
     )
     assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == []
     # Files and built-ins get the lines written in; addqueue uses no script.
-    assert submission_template_notes(_profile(), queue_name="compute", memory_requested=True) == []
+    assert (
+        submission_template_notes(template_profile(), queue_name="compute", memory_requested=True)
+        == []
+    )
     assert (
         submission_template_notes(
             replace(config, queue_system="addqueue"), queue_name="compute", memory_requested=True
         )
         == []
     )
+
+
+def test_template_text_advice_moves_a_shared_option_to_a_line_of_its_own() -> None:
+    text = "#!/bin/bash\n#SBATCH -J job --mem 4G -t 1:00:00\n#SBATCH -p {{queue}}\n{{castep_command}}\n"
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.fix_label == "Use {{mem_per_cpu}}"
+    assert _apply(text, advice.fix).split("\n")[1:3] == [
+        "#SBATCH -J job -t 1:00:00",
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}",
+    ]
+
+
+def test_template_text_advice_skips_options_inside_quotes() -> None:
+    text = (
+        '#!/bin/bash\n#SBATCH --comment="try -p debug here"\n#SBATCH --partition=compute\n'
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    )
+
+    (advice,) = template_text_advice(text)
+
+    assert advice.line == 3
+    assert _apply(text, advice.fix).split("\n")[2] == "#SBATCH --partition={{queue}}"
+
+
+def test_template_text_advice_only_reads_directives_before_the_first_command() -> None:
+    text = (
+        "#!/bin/bash\n#SBATCH -n 4\nmodule load CASTEP\n#SBATCH -p late\n"
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    )
+
+    (advice,) = template_text_advice(text)
+
+    assert (advice.line, advice.fix_label) == (0, "Add queue line")
+    assert _apply(text, advice.fix).split("\n")[1:4] == [
+        "#SBATCH -n 4",
+        "#SBATCH -p {{queue}}",
+        "module load CASTEP",
+    ]
+    # Rendering a $name template places a spliced line in the header the same way.
+    assert insert_partition_directive("#!/bin/bash\n#SBATCH -n 4\necho\n#SBATCH -J x\n", "q") == (
+        "#!/bin/bash\n#SBATCH -n 4\n#SBATCH -p q\necho\n#SBATCH -J x\n"
+    )
+
+
+def test_template_text_advice_counts_lines_as_the_editor_does() -> None:
+    # A form feed is a line break to splitlines() but not to the editor.
+    text = "#!/bin/bash\n# a\fb\n#SBATCH -p {{queue}}\n#SBATCH --mem=1G\necho {{queue}}\n"
+
+    advice = template_text_advice(text)
+
+    assert [item.line for item in advice] == [4, 5]
+
+
+def test_format_mem_per_cpu_ignores_values_that_are_not_finite() -> None:
+    assert format_mem_per_cpu(float("nan")) == ""
+    assert format_mem_per_cpu(float("inf")) == ""

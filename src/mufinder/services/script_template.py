@@ -12,8 +12,8 @@ says where they go with ``{{queue}}`` and ``{{mem_per_cpu}}``.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
-from math import ceil
+from dataclasses import dataclass, replace
+from math import ceil, isfinite
 from pathlib import Path
 import posixpath
 import re
@@ -482,7 +482,7 @@ def format_mem_per_cpu(mem_per_cpu_gb: float | None) -> str:
         value = float(mem_per_cpu_gb)
     except (TypeError, ValueError):
         return ""
-    if value <= 0:
+    if not isfinite(value) or value <= 0:
         return ""
     megabytes = int(round(value * 1024))
     if megabytes <= 0:
@@ -555,14 +555,24 @@ def template_sets_partition(
     return any(_SBATCH_PARTITION_LINE_RE.match(line) for line in template.template.splitlines())
 
 
+def _header_length(lines: list[str]) -> int:
+    """How many leading lines are blank or comments: where ``sbatch`` reads directives."""
+
+    for index, line in enumerate(lines):
+        if line.strip() and not line.lstrip().startswith("#"):
+            return index
+    return len(lines)
+
+
 def _directive_insert_index(lines: list[str]) -> int:
     """Where a new ``#SBATCH`` line goes: the index of the line it goes before.
 
-    After the last ``#SBATCH`` line, else after a ``#!`` first line, else first.
+    After the last ``#SBATCH`` line before the first command (``sbatch``
+    ignores any later one), else after a ``#!`` first line, else first.
     """
 
     insert_at = 0
-    for index, line in enumerate(lines):
+    for index, line in enumerate(lines[: _header_length(lines)]):
         if _SBATCH_LINE_RE.match(line):
             insert_at = index + 1
     if insert_at == 0 and lines and lines[0].startswith("#!"):
@@ -824,10 +834,14 @@ PREVIEW_WORKING_DIRECTORY = "/path/to/jobs"
 #: Why a line using an optional variable is left out, by variable.
 _OMITTED_REASONS = {"queue": "no queue chosen", "mem_per_cpu": "no memory request"}
 
-#: The value of a hard-coded partition on an ``#SBATCH`` line.
-_PARTITION_VALUE_RE = re.compile(r"\s(?:-p\s*|--partition(?:=|\s+))(?P<value>[^\s{}]\S*)")
-#: A hard-coded memory option and its value on an ``#SBATCH`` line.
-_MEMORY_OPTION_RE = re.compile(r"--mem(?:-per-cpu|-per-gpu)?(?:=|\s+)[^\s{}]\S*")
+#: A hard-coded partition option on an ``#SBATCH`` line, from the space before it.
+_PARTITION_OPTION_RE = re.compile(
+    r"\s(?P<option>(?:-p\s*|--partition(?:=|\s+))(?P<value>[^\s{}'\"]\S*))"
+)
+#: A hard-coded memory option on an ``#SBATCH`` line, from the space before it.
+_MEMORY_OPTION_RE = re.compile(
+    r"\s(?P<option>--mem(?:-per-cpu|-per-gpu)?(?:=|\s+)(?P<value>[^\s{}'\"]\S*))"
+)
 
 
 def is_comment_line(line: str) -> bool:
@@ -1029,14 +1043,19 @@ def template_text_advice(text: str) -> list[TemplateAdvice]:
     if not text.strip():
         return []
     lines = text.split("\n")
-    used = {use.name for use in find_template_variables(text)}
+    uses = [
+        replace(use, line=number)
+        for number, line in enumerate(lines, start=1)
+        for use in find_template_variables(line)
+    ]
+    used = {use.name for use in uses}
     advice: list[TemplateAdvice] = []
     if "queue" not in used:
         advice.append(
             _variable_advice(
                 lines,
-                pattern=_PARTITION_VALUE_RE,
-                line_filter=_SBATCH_PARTITION_LINE_RE,
+                pattern=_PARTITION_OPTION_RE,
+                replace_value=True,
                 replacement="{{queue}}",
                 directive="#SBATCH -p {{queue}}",
                 message="The template does not use {{queue}}, so the chosen queue is not "
@@ -1050,7 +1069,7 @@ def template_text_advice(text: str) -> list[TemplateAdvice]:
             _variable_advice(
                 lines,
                 pattern=_MEMORY_OPTION_RE,
-                line_filter=_SBATCH_MEMORY_LINE_RE,
+                replace_value=False,
                 replacement="--mem-per-cpu={{mem_per_cpu}}",
                 directive="#SBATCH --mem-per-cpu={{mem_per_cpu}}",
                 message="The template does not use {{mem_per_cpu}}, so the memory request "
@@ -1060,7 +1079,7 @@ def template_text_advice(text: str) -> list[TemplateAdvice]:
             )
         )
     seen: set[tuple[int, str]] = set()
-    for use in find_template_variables(text):
+    for use in uses:
         variable = template_variable(use.name)
         if variable is None or not variable.optional or (use.line, use.name) in seen:
             continue
@@ -1081,25 +1100,38 @@ def _variable_advice(
     lines: list[str],
     *,
     pattern: re.Pattern[str],
-    line_filter: re.Pattern[str],
+    replace_value: bool,
     replacement: str,
     directive: str,
     message: str,
     use_label: str,
     add_label: str,
 ) -> TemplateAdvice:
-    """A missing-variable warning: replace a hard-coded value, else add a line."""
+    """A missing-variable warning: replace a hard-coded option, else add a line.
 
-    for number, line in enumerate(lines, start=1):
-        if not line_filter.match(line):
+    Only directives ``sbatch`` reads are looked at, and only options outside
+    quotes. An option alone on its line is changed in place (its value, or
+    the whole option when ``replace_value`` is false); one sharing its line
+    moves to a line of its own, so leaving it out keeps the other options.
+    """
+
+    for number, line in enumerate(lines[: _header_length(lines)], start=1):
+        if not _SBATCH_LINE_RE.match(line):
             continue
-        match = pattern.search(line)
+        match = next(
+            (m for m in pattern.finditer(line) if _outside_quotes(line, m.start("option"))),
+            None,
+        )
         if match is None:
             continue
-        start, end = match.span("value") if "value" in pattern.groupindex else match.span()
-        return TemplateAdvice(
-            number, message, use_label, TemplateEdit(number, start, end, replacement)
-        )
+        before = line[: match.start()].strip()
+        after = line[match.end() :]
+        if before == "#SBATCH" and (not after.strip() or after.lstrip().startswith("#")):
+            start, end = match.span("value" if replace_value else "option")
+            edit = TemplateEdit(number, start, end, replacement)
+        else:
+            edit = TemplateEdit(number, match.start(), len(line), f"{after}\n{directive}")
+        return TemplateAdvice(number, message, use_label, edit)
     insert_at = _directive_insert_index(lines)
     if insert_at == 0:
         edit = TemplateEdit(1, 0, 0, f"{directive}\n")
@@ -1107,6 +1139,19 @@ def _variable_advice(
         end = len(lines[insert_at - 1])
         edit = TemplateEdit(insert_at, end, end, f"\n{directive}")
     return TemplateAdvice(0, message, add_label, edit)
+
+
+def _outside_quotes(line: str, position: int) -> bool:
+    """Whether ``position`` in ``line`` is outside any quoted string."""
+
+    quote = ""
+    for character in line[:position]:
+        if quote:
+            if character == quote:
+                quote = ""
+        elif character in "'\"":
+            quote = character
+    return not quote
 
 
 def template_text_ignores_queue(text: str) -> bool:

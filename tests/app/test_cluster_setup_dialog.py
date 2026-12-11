@@ -490,6 +490,63 @@ def test_cluster_setup_dialog_choosing_a_template_file_clears_template_text(
     dialog.close()
 
 
+def test_cluster_setup_dialog_use_template_file_discards_text_and_keeps_the_file(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _FakeSettings()
+    scarf = load_cluster_config(settings, "SCARF")
+    save_cluster_configs(
+        settings,
+        [
+            replace(
+                scarf, template_script_path="/templates/x.sh", template_script_text=_TEXT_TEMPLATE
+            )
+        ],
+    )
+    asked: list[tuple[str, str]] = []
+
+    def confirm(_parent, title, _text, informative, **_kwargs) -> bool:  # noqa: ANN001
+        asked.append((title, informative))
+        return True
+
+    monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", confirm)
+    dialog = ClusterSetupDialog(settings=settings)
+    dialog.show()
+    assert not dialog._template_file_button.isHidden()
+
+    dialog._template_file_button.click()
+
+    assert asked == [
+        (
+            "Use template file",
+            "The profile uses the template file /templates/x.sh again. The profile's custom "
+            "template text is discarded and cannot be restored.",
+        )
+    ]
+    assert dialog._template_name_label.text() == "x.sh"
+    assert dialog._template_file_button.isHidden()
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+    saved = load_cluster_config(settings, "SCARF")
+    assert (saved.template_script_text, saved.template_script_path) == ("", "/templates/x.sh")
+    dialog.close()
+
+
+def test_cluster_setup_dialog_disposes_of_each_template_editor(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    _edit_template_with(monkeypatch, lambda _editor: None)
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+
+    for _ in range(3):
+        dialog._template_edit_button.click()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert dialog.findChildren(TemplateEditorDialog) == []
+    dialog.close()
+
+
 @pytest.mark.parametrize("button", ["builtin", "custom"])
 def test_cluster_setup_dialog_asks_before_discarding_template_text(
     qapp, monkeypatch: pytest.MonkeyPatch, button: str
@@ -640,10 +697,10 @@ def test_cluster_setup_dialog_double_click_edits_and_a_button_clears_queue_text(
     assert opened[0].template_text() == edited
     assert dialog._queue_template_text(0) == edited
 
-    asked: list[str] = []
+    asked: list[tuple[str, str]] = []
 
-    def confirm(_parent, title, *_args, **_kwargs) -> bool:  # noqa: ANN001
-        asked.append(title)
+    def confirm(_parent, title, _text, informative, **_kwargs) -> bool:  # noqa: ANN001
+        asked.append((title, informative))
         return True
 
     monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", confirm)
@@ -651,7 +708,13 @@ def test_cluster_setup_dialog_double_click_edits_and_a_button_clears_queue_text(
     assert dialog._clear_queue_template_button.isEnabled() is True
     dialog._clear_queue_template_button.click()
 
-    assert asked == ["Use profile template"]
+    # The question names what the queue falls back to: here, its file.
+    assert asked == [
+        (
+            "Clear template text",
+            "The queue uses its template file /old/queue.sh again. Its text cannot be restored.",
+        )
+    ]
     assert dialog._queue_template_text(0) == ""
     cell = dialog._queue_table.item(0, dialog_module._QUEUE_TEMPLATE_COLUMN)
     assert cell.text() == "/old/queue.sh"
