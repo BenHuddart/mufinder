@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -2501,20 +2502,26 @@ def test_routine_entries_are_not_findings() -> None:
 
 
 def test_findings_only_keeps_the_findings_in_order_and_drops_days_without_one() -> None:
+    def local(hour: int, day: int) -> datetime:
+        return datetime(2026, 4, day, hour).astimezone()
+
+    def generation(hour: int, day: int) -> ProvenanceRecord:
+        return dataclasses.replace(generation_record(hour, day=day), timestamp=local(hour, day))
+
     def barrier(hour: int, day: int) -> ProvenanceRecord:
         return ProvenanceRecord(
-            timestamp=_at(hour, day),
+            timestamp=local(hour, day),
             action="barrier_calculated",
             workflow_stage=WorkflowStage.ENERGY_BARRIERS,
             parameters={"start_label": "4c", "end_label": f"T_{hour}", "forward_barrier_eV": 0.3},
         )
 
     records = [
-        generation_record(9, day=20),
+        generation(9, 20),
         barrier(9, 21),
-        generation_record(10, day=21),
+        generation(10, 21),
         barrier(11, 21),
-        generation_record(9, day=22),
+        generation(9, 22),
     ]
     journal = build_journal("Study", records)
 

@@ -459,22 +459,22 @@ class JournalWidget(QWidget):
             if index < len(days) - 1 and len(new_day.entries) != len(day.entries):
                 return False
 
+        # Where a reader scrolled down is, before any card changes above them.
+        anchor = self._scroll_anchor()
         # The page lists days and entries newest first: each day's header, then
         # its entries from the newest.
+        changed: list[QWidget] = []
         position = 0
         for day, new_day in zip(reversed(days), reversed(shown.days[: len(days)])):
             position += 1  # The day header.
             for index in reversed(range(len(day.entries))):
                 if new_day.entries[index] != day.entries[index]:
-                    self._replace_card(position, new_day.entries[index])
+                    changed.append(self._replace_card(position, new_day.entries[index]))
                 position += 1
 
         newest = len(days) - 1
         added_entries = shown.days[newest].entries[len(days[newest].entries) :]
         added_days = shown.days[len(days) :]
-        if not added_entries and not added_days:
-            return True
-        anchor = self._scroll_anchor()
         # The newest day's header is first, so its new entries go right under it.
         inserted: list[QWidget] = []
         for entry in added_entries:
@@ -486,8 +486,8 @@ class JournalWidget(QWidget):
             for entry in day.entries:
                 inserted.append(self._build_entry_card(entry))
                 self._content_layout.insertWidget(1, inserted[-1])
-        if anchor is not None:
-            self._restore_scroll_anchor(anchor[0] + len(inserted), anchor[1], inserted)
+        if anchor is not None and (changed or inserted):
+            self._restore_scroll_anchor(anchor[0] + len(inserted), anchor[1], [*changed, *inserted])
         return True
 
     def _scroll_anchor(self) -> tuple[int, int] | None:
@@ -507,13 +507,16 @@ class JournalWidget(QWidget):
                 return index, widget.y() - value
         return None
 
-    def _restore_scroll_anchor(self, index: int, offset: int, inserted: list[QWidget]) -> None:
-        """Lay out the cards now and scroll so the item at ``index`` sits at ``offset`` again."""
+    def _restore_scroll_anchor(self, index: int, offset: int, added: list[QWidget]) -> None:
+        """Lay out the cards now and scroll so the item at ``index`` sits at ``offset`` again.
+
+        ``added`` are the widgets put in since the anchor was taken, new or replacing others.
+        """
 
         # A layout shows a widget added to it later, and a hidden one takes no
         # room. Then the content lays itself out on its layout request, and the
         # scroll area fits it and its scroll bar on theirs.
-        for widget in inserted:
+        for widget in added:
             widget.show()
         QCoreApplication.sendPostedEvents(self._content, QEvent.Type.LayoutRequest)
         QCoreApplication.sendPostedEvents(self._scroll.viewport(), QEvent.Type.LayoutRequest)
@@ -522,7 +525,7 @@ class JournalWidget(QWidget):
         if widget is not None:
             self._scroll.verticalScrollBar().setValue(widget.y() - offset)
 
-    def _replace_card(self, position: int, entry: JournalEntry) -> None:
+    def _replace_card(self, position: int, entry: JournalEntry) -> _JournalCard:
         old_card = self._content_layout.takeAt(position).widget()
         focus = QApplication.focusWidget()
         had_focus = focus is old_card or (focus is not None and old_card.isAncestorOf(focus))
@@ -536,6 +539,7 @@ class JournalWidget(QWidget):
             # Focus only lands on a shown widget, and the layout shows a new one later.
             card.show()
             card.setFocus()
+        return card
 
     def _rebuild_view(self) -> None:
         self._card_to_reveal = None

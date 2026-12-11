@@ -203,9 +203,12 @@ under ``Not ranked``, and a ``⚠`` marks a site stored with a warning.
 A field or simulation calculated at an unrelaxed UEP site says it is an estimate.
 
 An entry keeps what it was written with: a later recalculation adds a new entry
-rather than changing an old one. Repeating a calculation with identical inputs
-on the same day adds no entry when it gives the same result as the latest entry
-about the same thing, so the last entry about anything is always current.
+rather than changing an old one, so the last entry about anything is always
+current. Repeating a calculation with identical inputs on the same day adds no
+entry when it gives the same result as the latest entry about the same thing.
+Some repeats add no entry on any day: a Magnetic Fields calculation that gives
+the values already stored, and a UEP grouping tolerance that gives the same
+groups.
 
 Site names
 ~~~~~~~~~~

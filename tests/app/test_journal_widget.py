@@ -25,8 +25,22 @@ from PySide6.QtWidgets import (
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
-from tests.support.journal import generation_record as _record
-from tests.support.qt import assert_tab_leaves_table
+from tests.support.journal import generation_record
+from tests.support.qt import assert_tab_leaves_table, open_and_take_focus, press_key
+
+
+def _local(hour: int, day: int = 21) -> datetime:
+    """``hour``:00 on ``day`` April 2026 in local time, so its day header does not hang on the zone."""
+
+    return datetime(2026, 4, day, hour).astimezone()
+
+
+def _record(hour: int, *, day: int = 21, count: int = 2) -> ProvenanceRecord:
+    """A muon-site generation record at ``hour``:00 local time on ``day`` April 2026."""
+
+    return dataclasses.replace(
+        generation_record(hour, day=day, count=count), timestamp=_local(hour, day)
+    )
 
 
 def _cards(widget: JournalWidget) -> list[QFrame]:
@@ -362,6 +376,32 @@ def test_a_reader_scrolled_down_keeps_their_place_when_a_card_is_added(qapp, day
     widget.close()
 
 
+def test_a_reader_keeps_their_place_when_a_batch_card_above_changes_too(qapp) -> None:
+    job_ids = [uuid4(), uuid4()]
+    records = [_record(hour, count=hour) for hour in range(1, 9)]
+    records.append(_job_submission(job_ids))
+    records.append(_job_outcome("job_completed", job_ids[0], hour=10))
+    widget = JournalWidget()
+    widget.resize(800, 300)
+    widget.show()
+    widget.set_records("Reader", records)
+    QCoreApplication.processEvents()
+    batch = next(card for card in _cards(widget) if card.entry.job_rows)
+    batch.set_expanded(True)
+    QCoreApplication.processEvents()
+    card, place = _scrolled_reader(widget)
+    assert batch.y() + batch.height() < widget._scroll.verticalScrollBar().value()
+
+    # The failure updates the batch card above the reader and adds a card on top.
+    records.append(_job_outcome("job_failed", job_ids[1], hour=11))
+    widget.set_records("Reader", records)
+    for _ in range(3):
+        QCoreApplication.processEvents()
+
+    assert card.mapTo(widget._scroll.viewport(), QPoint(0, 0)).y() == place
+    widget.close()
+
+
 def test_a_reader_at_the_top_sees_the_new_card(qapp) -> None:
     records = [_record(hour, count=hour) for hour in range(1, 20)]
     widget = JournalWidget()
@@ -497,7 +537,7 @@ def test_journal_widget_rebuilds_when_the_last_record_was_replaced(qapp) -> None
 
 def _job_submission(job_ids: list) -> ProvenanceRecord:
     return ProvenanceRecord(
-        timestamp=datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+        timestamp=_local(9),
         action="submit_jobs",
         workflow_stage=WorkflowStage.UEP,
         parameters={
@@ -512,7 +552,7 @@ def _job_submission(job_ids: list) -> ProvenanceRecord:
 
 def _job_outcome(action: str, job_id, *, hour: int, day: int = 21) -> ProvenanceRecord:
     return ProvenanceRecord(
-        timestamp=datetime(2026, 4, day, hour, 0, tzinfo=UTC),
+        timestamp=_local(hour, day),
         action=action,
         workflow_stage=WorkflowStage.UEP,
         parameters={"job_label": "uep", "execution_target": "local"},
@@ -603,7 +643,7 @@ def test_a_batch_card_updated_later_keeps_its_place_on_its_launch_day(qapp) -> N
 
 def _finding_record(hour: int, *, day: int = 21) -> ProvenanceRecord:
     return ProvenanceRecord(
-        timestamp=datetime(2026, 4, day, hour, 0, tzinfo=UTC),
+        timestamp=_local(hour, day),
         action="barrier_calculated",
         workflow_stage=WorkflowStage.ENERGY_BARRIERS,
         parameters={"start_label": "4c", "end_label": "T_A", "forward_barrier_eV": 0.31},
@@ -676,10 +716,12 @@ def test_findings_only_updates_in_place_and_stays_on_for_the_session(qapp) -> No
 
 def test_findings_only_sits_before_export_in_the_tab_order(qapp) -> None:
     widget = JournalWidget()
-    widget.show()
     widget.set_records("Tab", [_finding_record(9)])
+    open_and_take_focus(widget)
+    widget._findings_only.setFocus()
+    QCoreApplication.processEvents()
 
-    assert widget._findings_only.nextInFocusChain() is widget._export_button
+    assert press_key(Qt.Key.Key_Tab) is widget._export_button
     widget.close()
 
 
@@ -1056,17 +1098,13 @@ def test_focus_inside_a_replaced_card_stays_on_the_card(qapp) -> None:
 def test_a_card_above_which_one_is_added_stays_expanded_and_focused(qapp) -> None:
     records = [_record(9), _record(10)]
     widget = JournalWidget()
-    widget.show()
-    widget.activateWindow()
     widget.set_records("Stream", records)
-    QCoreApplication.processEvents()
+    open_and_take_focus(widget)
     card = _cards(widget)[1]
     card.set_expanded(True)
     card.setFocus()
     QCoreApplication.processEvents()
-    if QApplication.focusWidget() is not card:
-        widget.close()
-        pytest.skip("this platform gives the window no keyboard focus")
+    assert QApplication.focusWidget() is card
 
     records.append(_record(11))
     widget.set_records("Stream", records)
