@@ -21,9 +21,10 @@ from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 from uuid import UUID
 
-from PySide6.QtCore import QRect, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPen, QPixmap
+from PySide6.QtCore import QModelIndex, QPersistentModelIndex, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QIcon, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QDialogButtonBox,
     QHBoxLayout,
@@ -31,7 +32,10 @@ from PySide6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QStyle,
+    QStyleOptionViewItem,
     QTableWidget,
+    QTableWidgetItem,
     QWidget,
 )
 
@@ -55,7 +59,12 @@ from mufinder.app.relaxation_types import (
     SupercellMatrix,
     constraint_continue_note,
 )
-from mufinder.app.theme import current_palette, style_hint_text, style_warning_text
+from mufinder.app.theme import (
+    adjust_font_size,
+    current_palette,
+    style_hint_text,
+    style_warning_text,
+)
 from mufinder.app.workflow_config_codecs import (
     coerce_constraint_anchor_fingerprint,
     coerce_constraint_normals,
@@ -65,6 +74,7 @@ from mufinder.app.workflow_config_codecs import (
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
+    PaddedCellDelegate,
     selected_table_rows,
     set_workflow_table_item,
 )
@@ -89,6 +99,7 @@ _ANALYSIS_WORKSPACE_DISABLED_TOOLTIP = (
 )
 #: Custom item data role storing the compact constraint badge label (e.g. ``"Sym 2D"`` / ``"Fix"``).
 CONSTRAINT_INDICATOR_ROLE = Qt.ItemDataRole.UserRole + 2
+_DIAGNOSTICS_TOOLTIP_ROLE = Qt.ItemDataRole.UserRole + 3
 
 _FIXED_SUMMARY_TEXT = "Fixed muon position (3 constraints; host centroid anchored)"
 _UNSET_SUPERCELL: Any = object()
@@ -104,36 +115,173 @@ def _constraint_dimension_tag(summary: str, normals: Sequence[Sequence[float]]) 
     return ""
 
 
-def _build_constraint_badge_icon(text: str, base_font: QFont) -> QIcon:
-    """Paint a compact DPR-2 theme-coloured badge icon for a constrained row."""
+def _constraint_badge_font(base_font: QFont) -> QFont:
+    """Return the compact bold font used for constraint pill badges."""
 
-    palette = current_palette()
     badge_font = QFont(base_font)
-    if badge_font.pointSizeF() > 0:
-        badge_font.setPointSizeF(max(7.0, badge_font.pointSizeF() * 0.8))
+    adjust_font_size(badge_font, -2, minimum=9)
     badge_font.setBold(True)
-    metrics = QFontMetrics(badge_font)
-    text_rect = metrics.boundingRect(text)
-    pad_x = 5
-    pad_y = 2
-    width = max(text_rect.width() + 2 * pad_x, 22)
-    height = max(metrics.height() + 2 * pad_y, 16)
-    dpr = 2.0
-    pixmap = QPixmap(int(round(width * dpr)), int(round(height * dpr)))
-    pixmap.setDevicePixelRatio(dpr)
-    pixmap.fill(Qt.GlobalColor.transparent)
+    return badge_font
 
-    painter = QPainter(pixmap)
-    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-    rect = QRect(0, 0, width - 1, height - 1)
-    painter.setBrush(QColor(palette.bg_surface_alt))
-    painter.setPen(QPen(QColor(palette.accent), 1.0))
-    painter.drawRoundedRect(rect, 3.0, 3.0)
-    painter.setFont(badge_font)
-    painter.setPen(QColor(palette.accent))
-    painter.drawText(QRect(0, 0, width, height), Qt.AlignmentFlag.AlignCenter, text)
-    painter.end()
-    return QIcon(pixmap)
+
+def _constraint_badge_size(text: str, base_font: QFont) -> QSize:
+    """Return the logical pixel size of the pill badge for ``text``."""
+
+    metrics = QFontMetrics(_constraint_badge_font(base_font))
+    text_width = max(metrics.horizontalAdvance(text), metrics.boundingRect(text).width())
+    pad_x = 6
+    pad_y = 2
+    width = max(text_width + 2 * pad_x, 26)
+    height = max(metrics.height() + 2 * pad_y, 18)
+    return QSize(width, height)
+
+
+def _apply_item_diagnostics_tooltip(item: QTableWidgetItem, diagnostics_tip: str) -> None:
+    """Attach ``diagnostics_tip`` onto ``item`` while preserving any non-diagnostic base tooltip."""
+
+    previous_diag = item.data(_DIAGNOSTICS_TOOLTIP_ROLE)
+    prev_text = previous_diag if isinstance(previous_diag, str) else ""
+    current_tip = item.toolTip().strip()
+    base_tip = current_tip
+    if prev_text:
+        if current_tip == prev_text:
+            base_tip = ""
+        elif current_tip.endswith(f"\n{prev_text}"):
+            base_tip = current_tip[: -(len(prev_text) + 1)].strip()
+    item.setData(_DIAGNOSTICS_TOOLTIP_ROLE, diagnostics_tip)
+    if base_tip and diagnostics_tip:
+        item.setToolTip(f"{base_tip}\n{diagnostics_tip}")
+    else:
+        item.setToolTip(diagnostics_tip or base_tip)
+
+
+class _ConstraintLabelDelegate(PaddedCellDelegate):
+    """Paints a crisp right-aligned vector pill badge beside constrained row labels.
+
+    Unconstrained (``"free"``) rows delegate straight to :class:`PaddedCellDelegate`
+    so their width, padding and rendering remain unchanged.
+    """
+
+    _BADGE_GAP = 6
+    _BADGE_RIGHT_MARGIN = 6
+    _BADGE_RADIUS = 4.0
+
+    def sizeHint(  # noqa: N802 - Qt API naming.
+        self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex
+    ) -> QSize:
+        base = super().sizeHint(option, index)
+        badge_text = index.data(CONSTRAINT_INDICATOR_ROLE)
+        if not isinstance(badge_text, str) or not badge_text:
+            return base
+        badge_size = _constraint_badge_size(badge_text, option.font)
+        return QSize(
+            base.width() + badge_size.width() + self._BADGE_GAP + self._BADGE_RIGHT_MARGIN,
+            max(base.height(), badge_size.height() + 4),
+        )
+
+    def paint(
+        self,
+        painter: QPainter,
+        option: QStyleOptionViewItem,
+        index: QModelIndex | QPersistentModelIndex,
+    ) -> None:
+        badge_text = index.data(CONSTRAINT_INDICATOR_ROLE)
+        if not isinstance(badge_text, str) or not badge_text:
+            super().paint(painter, option, index)
+            return
+
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        label_text = opt.text
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+
+        bg_opt = QStyleOptionViewItem(opt)
+        bg_opt.text = ""
+        bg_opt.icon = QIcon()
+        bg_opt.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDisplay
+        bg_opt.features &= ~QStyleOptionViewItem.ViewItemFeature.HasDecoration
+        if style is not None:
+            style.drawControl(QStyle.ControlElement.CE_ItemViewItem, bg_opt, painter, widget)
+            text_rect = style.subElementRect(QStyle.SubElement.SE_ItemViewItemText, opt, widget)
+        else:
+            text_rect = QRect(opt.rect)
+
+        if not text_rect.isValid():
+            text_rect = QRect(opt.rect)
+        text_margin = (
+            style.pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin, opt, widget) + 1
+            if style is not None
+            else 3
+        )
+        text_rect = text_rect.adjusted(text_margin, 0, -text_margin, 0)
+
+        badge_font = _constraint_badge_font(opt.font)
+        badge_size = _constraint_badge_size(badge_text, opt.font)
+        badge_w = badge_size.width()
+        badge_h = min(badge_size.height(), max(1, opt.rect.height() - 4))
+        badge_x = opt.rect.right() - self._BADGE_RIGHT_MARGIN - badge_w + 1
+        badge_y = opt.rect.top() + (opt.rect.height() - badge_h) // 2
+        badge_rect = QRect(badge_x, badge_y, badge_w, badge_h)
+
+        available_right = badge_rect.left() - self._BADGE_GAP
+        label_rect = QRect(
+            text_rect.left(),
+            text_rect.top(),
+            max(0, available_right - text_rect.left()),
+            text_rect.height(),
+        )
+
+        painter.save()
+        painter.setClipRect(opt.rect)
+
+        selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+        enabled = bool(opt.state & QStyle.StateFlag.State_Enabled)
+        active = bool(opt.state & QStyle.StateFlag.State_Active)
+        if not enabled:
+            color_group = QPalette.ColorGroup.Disabled
+        elif not active:
+            color_group = QPalette.ColorGroup.Inactive
+        else:
+            color_group = QPalette.ColorGroup.Normal
+
+        if label_rect.width() > 0 and label_text:
+            painter.setFont(opt.font)
+            if selected:
+                text_color = opt.palette.color(color_group, QPalette.ColorRole.HighlightedText)
+            else:
+                text_color = opt.palette.color(color_group, QPalette.ColorRole.Text)
+            painter.setPen(text_color)
+            elided = QFontMetrics(opt.font).elidedText(
+                label_text, Qt.TextElideMode.ElideRight, label_rect.width()
+            )
+            alignment = int(opt.displayAlignment) or int(
+                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            )
+            painter.drawText(label_rect, alignment, elided)
+
+        palette = current_palette()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if selected:
+            pill_fill = QColor(palette.bg_surface)
+            pill_border = QColor(palette.bg_surface)
+            pill_text = QColor(palette.accent)
+        else:
+            pill_fill = QColor(palette.accent)
+            pill_fill.setAlpha(30 if palette.mode == "light" else 48)
+            pill_border = QColor(palette.accent)
+            pill_text = QColor(palette.accent)
+        painter.setBrush(pill_fill)
+        painter.setPen(QPen(pill_border, 1.0))
+        painter.drawRoundedRect(
+            QRectF(badge_rect).adjusted(0.5, 0.5, -0.5, -0.5),
+            self._BADGE_RADIUS,
+            self._BADGE_RADIUS,
+        )
+        painter.setFont(badge_font)
+        painter.setPen(pill_text)
+        painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
+        painter.restore()
 
 
 def _validated_supercell_matrix(value: object) -> SupercellMatrix | None:
@@ -315,7 +463,6 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         self._row_owns_ionic_constraints: dict[int, bool] = {}
         self._row_seed_structure_ids: dict[int, UUID] = {}
         self._host_structure: Structure | None = None
-        self._constraint_icon_cache: dict[tuple[str, str, str, int], QIcon] = {}
         self._active_host_structure_id: str | None = None
         self._active_host_site_ids: frozenset[UUID] | None = None
         self._site_host_ids: dict[str, str] | None = None
@@ -347,6 +494,7 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         for charge_state, tab_label in _CHARGE_STATE_TABS:
             # The coordinate columns sit under a grouped "Initial"/"Final" header.
             table = self._create_table(lambda parent: _GroupedCoordinateHeader(groups, parent))
+            table.setItemDelegateForColumn(self._LABEL_COLUMN, _ConstraintLabelDelegate(table))
             table.setAccessibleName(f"{tab_label} Relaxation Jobs")
             table.horizontalHeader().setAccessibleName(f"{tab_label} Relaxation Job Columns")
             self._tables_by_charge_state[charge_state] = table
@@ -1116,7 +1264,12 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 style_warning_text(summary_label)
             else:
                 style_hint_text(summary_label)
+            label_style = summary_label.style()
+            if label_style is not None:
+                label_style.unpolish(summary_label)
+                label_style.polish(summary_label)
             summary_label.updateGeometry()
+            summary_label.update()
             if ok_button is not None:
                 block_accept = selected == "symmetry" and is_warning
                 ok_button.setEnabled(not block_accept)
@@ -1270,18 +1423,9 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
             set_workflow_table_item(table, row, column, "")
 
     def _on_theme_reapplied(self) -> None:
-        self._constraint_icon_cache.clear()
         self._refresh_all_rows()
-
-    def _constraint_badge_icon(self, badge_text: str, font: QFont) -> QIcon:
-        palette = current_palette()
-        cache_key = (badge_text, palette.accent, palette.bg_surface_alt, font.pointSize())
-        cached = self._constraint_icon_cache.get(cache_key)
-        if cached is not None:
-            return cached
-        icon = _build_constraint_badge_icon(badge_text, font)
-        self._constraint_icon_cache[cache_key] = icon
-        return icon
+        for table in self._all_tables():
+            table.viewport().update()
 
     def _constraint_badge_text(self, row_id: int, *, runtime: Any, locked: bool) -> str:
         mode, summary = self._effective_row_constraint(row_id, runtime=runtime, locked=locked)
@@ -1370,30 +1514,15 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
         label_item = table.item(row, self._LABEL_COLUMN)
         if label_item is not None:
             label_item.setData(CONSTRAINT_INDICATOR_ROLE, badge_text)
-            if badge_text:
-                label_item.setIcon(self._constraint_badge_icon(badge_text, table.font()))
-                label_item.setData(
-                    Qt.ItemDataRole.AccessibleDescriptionRole, diagnostics_tip or badge_text
-                )
-            else:
-                label_item.setIcon(QIcon())
-                label_item.setData(Qt.ItemDataRole.AccessibleDescriptionRole, "")
-            if diagnostics_tip:
-                existing_tip = label_item.toolTip().strip()
-                if diagnostics_tip not in existing_tip:
-                    label_item.setToolTip(
-                        f"{existing_tip}\n{diagnostics_tip}" if existing_tip else diagnostics_tip
-                    )
+            label_item.setData(
+                Qt.ItemDataRole.AccessibleDescriptionRole,
+                (diagnostics_tip or badge_text) if badge_text else "",
+            )
+            _apply_item_diagnostics_tooltip(label_item, diagnostics_tip)
 
         status_item = table.item(row, self._STATUS_COLUMN)
-        if status_item is not None and diagnostics_tip:
-            existing_status_tip = status_item.toolTip().strip()
-            if diagnostics_tip not in existing_status_tip:
-                status_item.setToolTip(
-                    f"{existing_status_tip}\n{diagnostics_tip}"
-                    if existing_status_tip
-                    else diagnostics_tip
-                )
+        if status_item is not None:
+            _apply_item_diagnostics_tooltip(status_item, diagnostics_tip)
 
     def _create_analysis_workspace_from_selection(self) -> None:
         keys = self._selected_keys()
