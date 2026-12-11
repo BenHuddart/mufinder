@@ -13,6 +13,7 @@ from PySide6.QtGui import QKeyEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QFrame,
     QLabel,
     QPushButton,
@@ -29,15 +30,21 @@ from tests.support.qt import assert_tab_leaves_table
 
 
 def _cards(widget: JournalWidget) -> list[QFrame]:
-    return [
-        card
-        for card in widget.findChildren(QFrame, "journalEntryCard")
-        if card.parentWidget() is widget._content
-    ]
+    """The cards in page order, top first."""
+
+    return widget._cards()
 
 
 def _day_headers(widget: JournalWidget) -> list[str]:
-    return [label.text() for label in widget.findChildren(QLabel, "journalDayHeader")]
+    """The day headers in page order, top first."""
+
+    layout = widget._content_layout
+    return [
+        item_widget.text()
+        for index in range(layout.count())
+        if (item_widget := layout.itemAt(index).widget()) is not None
+        and item_widget.objectName() == "journalDayHeader"
+    ]
 
 
 def _layout_order(widget: JournalWidget) -> list[str]:
@@ -115,12 +122,13 @@ def test_journal_widget_renders_day_headers_and_entries(qapp) -> None:
     widget.close()
 
 
-def test_journal_widget_exports_selected_format(
+def test_export_offers_both_file_types_and_writes_the_one_chosen(
     qapp,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     widget = JournalWidget()
+    widget.show()
     widget.set_records(
         "Export Project",
         [
@@ -136,14 +144,20 @@ def test_journal_widget_exports_selected_format(
             )
         ],
     )
-    widget._format_combo.setCurrentIndex(1)
-    output_path = tmp_path / "export.md"
+    assert widget.findChildren(QComboBox) == []
     asked: list[tuple[str, str]] = []
+    chosen = iter(
+        [
+            # A name without a suffix takes the file type picked in the dialog.
+            (str(tmp_path / "export"), "Markdown files (*.md)"),
+            # A typed suffix decides, whichever filter is picked.
+            (str(tmp_path / "typed.txt"), "Markdown files (*.md)"),
+        ]
+    )
 
     def _get_save_file_name(_parent, _title, suggested, filters):
         asked.append((suggested, filters))
-        # A name without a suffix takes the offered one.
-        return str(tmp_path / "export"), "Markdown files (*.md)"
+        return next(chosen)
 
     monkeypatch.setattr(
         "mufinder.app.export_dialogs.QFileDialog.getSaveFileName", _get_save_file_name
@@ -154,14 +168,41 @@ def test_journal_widget_exports_selected_format(
         lambda _parent, title, text: notices.append((title, text)),
     )
 
-    widget._export_journal()
+    widget._export_button.click()
+    widget._export_button.click()
 
-    # Only the chosen layout's file type is offered, so the extension matches the contents.
-    assert asked == [("Export_Project-journal.md", "Markdown files (*.md)")]
-    exported = output_path.read_text(encoding="utf-8")
-    assert "# Export Project Journal" in exported
-    assert "Calculations launched" in exported
-    assert notices == [("Export complete", f"Saved to:\n{output_path}")]
+    both = "Text files (*.txt);;Markdown files (*.md)"
+    assert asked == [("Export_Project-journal.txt", both)] * 2
+    markdown = (tmp_path / "export.md").read_text(encoding="utf-8")
+    assert markdown.startswith("# Export Project Journal")
+    assert "Calculations launched" in markdown
+    text = (tmp_path / "typed.txt").read_text(encoding="utf-8")
+    assert text.startswith("Export Project Journal\n")
+    assert notices == [
+        ("Export complete", f"Saved to:\n{tmp_path / 'export.md'}"),
+        ("Export complete", f"Saved to:\n{tmp_path / 'typed.txt'}"),
+    ]
+    widget.close()
+
+
+def test_export_is_offered_only_with_something_to_export(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    assert not widget._export_button.isEnabled()
+
+    widget.set_records("Empty", [])
+    assert not widget._export_button.isEnabled()
+
+    widget.set_records("Some", [_record(9)])
+    assert widget._export_button.isEnabled()
+    assert widget._export_button.accessibleName() == "Export journal"
+
+    widget._findings_only.setChecked(True)
+    assert not widget._export_button.isEnabled()
+
+    widget.set_records("", [])
+    widget._findings_only.setChecked(False)
+    assert not widget._export_button.isEnabled()
     widget.close()
 
 
@@ -196,14 +237,9 @@ def test_journal_export_reports_a_failed_write(
     widget.set_records("Failing Export", [_record(9)])
     blocker = tmp_path / "not_a_folder"
     blocker.write_text("", encoding="utf-8")
-    asked: list[str] = []
-
-    def _get_save_file_name(_parent, _title, suggested, filters):
-        asked.append(filters)
-        return str(blocker / "export.txt"), "Text files (*.txt)"
-
     monkeypatch.setattr(
-        "mufinder.app.export_dialogs.QFileDialog.getSaveFileName", _get_save_file_name
+        "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
+        lambda *_args: (str(blocker / "export.txt"), "Text files (*.txt)"),
     )
     warnings: list[str] = []
     monkeypatch.setattr(
@@ -213,7 +249,6 @@ def test_journal_export_reports_a_failed_write(
 
     widget._export_journal()
 
-    assert asked == ["Text files (*.txt)"]
     assert warnings == ["Export failed"]
     widget.close()
 
@@ -232,7 +267,25 @@ def test_journal_widget_skips_the_rebuild_when_the_stream_has_not_grown(qapp) ->
     widget.close()
 
 
-def test_journal_widget_appends_one_card_for_a_new_record(qapp) -> None:
+def test_journal_widget_shows_the_newest_day_and_entry_first(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records(
+        "Order", [_record(9, day=21), _record(10, day=21, count=3), _record(9, day=22, count=4)]
+    )
+
+    assert _day_headers(widget) == ["Wednesday 22 April 2026", "Tuesday 21 April 2026"]
+    assert [(card.entry.timestamp.day, card.entry.timestamp.hour) for card in _cards(widget)] == [
+        (22, 9),
+        (21, 10),
+        (21, 9),
+    ]
+    assert _layout_order(widget)[0] == "Wednesday 22 April 2026"
+    assert _layout_order(widget)[2] == "Tuesday 21 April 2026"
+    widget.close()
+
+
+def test_journal_widget_inserts_a_new_record_at_the_top_of_its_day(qapp) -> None:
     records = [_record(9), _record(10)]
     widget = JournalWidget()
     widget.show()
@@ -244,32 +297,87 @@ def test_journal_widget_appends_one_card_for_a_new_record(qapp) -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     after = _cards(widget)
-    assert after[:2] == cards
+    assert after[1:] == cards
     assert len(after) == 3
     assert _day_headers(widget) == ["Tuesday 21 April 2026"]
-    # The appended view matches a fresh build of the same stream.
+    # The updated view matches a fresh build of the same stream.
     fresh = JournalWidget()
     fresh.show()
     fresh.set_records("Stream", list(records))
     assert _layout_order(widget) == _layout_order(fresh)
+    assert after[0].entry.timestamp.hour == 11
     assert _layout_order(widget)[-1] == "stretch"
     fresh.close()
     widget.close()
 
 
-def test_journal_widget_appends_a_day_header_for_a_record_on_a_new_day(qapp) -> None:
+def test_journal_widget_puts_a_new_day_above_the_others(qapp) -> None:
     records = [_record(9)]
     widget = JournalWidget()
     widget.show()
     widget.set_records("Stream", records)
     first_card = _cards(widget)[0]
 
-    records.extend([_record(12, day=22), _record(13, day=22)])
+    records.extend([_record(12, day=22), _record(13, day=22, count=3)])
     widget.set_records("Stream", records)
 
-    assert _cards(widget)[0] is first_card
-    assert _day_headers(widget) == ["Tuesday 21 April 2026", "Wednesday 22 April 2026"]
-    assert len(_cards(widget)) == 3
+    assert _cards(widget)[-1] is first_card
+    assert _day_headers(widget) == ["Wednesday 22 April 2026", "Tuesday 21 April 2026"]
+    fresh = JournalWidget()
+    fresh.show()
+    fresh.set_records("Stream", list(records))
+    assert _layout_order(widget) == _layout_order(fresh)
+    fresh.close()
+    widget.close()
+
+
+def _scrolled_reader(widget: JournalWidget) -> tuple[QWidget, int]:
+    """Scroll half-way down; return the first card in view and its place in the viewport."""
+
+    bar = widget._scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    QCoreApplication.processEvents()
+    viewport = widget._scroll.viewport()
+    card = next(card for card in _cards(widget) if card.mapTo(viewport, QPoint(0, 0)).y() >= 0)
+    return card, card.mapTo(viewport, QPoint(0, 0)).y()
+
+
+@pytest.mark.parametrize("day", [21, 22], ids=["same day", "new day"])
+def test_a_reader_scrolled_down_keeps_their_place_when_a_card_is_added(qapp, day) -> None:
+    records = [_record(hour, count=hour) for hour in range(1, 20)]
+    widget = JournalWidget()
+    widget.resize(800, 300)
+    widget.show()
+    widget.set_records("Reader", records)
+    QCoreApplication.processEvents()
+    card, place = _scrolled_reader(widget)
+    value = widget._scroll.verticalScrollBar().value()
+
+    records.append(_record(21, day=day, count=40))
+    widget.set_records("Reader", records)
+    QCoreApplication.processEvents()
+
+    assert card.mapTo(widget._scroll.viewport(), QPoint(0, 0)).y() == place
+    assert widget._scroll.verticalScrollBar().value() > value
+    widget.close()
+
+
+def test_a_reader_at_the_top_sees_the_new_card(qapp) -> None:
+    records = [_record(hour, count=hour) for hour in range(1, 20)]
+    widget = JournalWidget()
+    widget.resize(800, 300)
+    widget.show()
+    widget.set_records("Reader", records)
+    QCoreApplication.processEvents()
+
+    records.append(_record(21, count=40))
+    widget.set_records("Reader", records)
+    QCoreApplication.processEvents()
+
+    assert widget._scroll.verticalScrollBar().value() == 0
+    newest = _cards(widget)[0]
+    assert newest.entry.timestamp.hour == 21
+    assert newest.visibleRegion().boundingRect().height() > 0
     widget.close()
 
 
@@ -286,7 +394,7 @@ def test_journal_widget_rebuilds_for_an_older_record_or_another_stream(qapp) -> 
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     assert first_card not in _cards(widget)
-    assert _day_headers(widget) == ["Tuesday 21 April 2026", "Wednesday 22 April 2026"]
+    assert _day_headers(widget) == ["Wednesday 22 April 2026", "Tuesday 21 April 2026"]
 
     # Another project's stream of the same length is a different stream.
     cards = _cards(widget)
@@ -382,8 +490,8 @@ def test_journal_widget_rebuilds_when_the_last_record_was_replaced(qapp) -> None
     widget.set_records("Stream", records)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    bodies = [label.text() for label in widget.findChildren(QLabel, "journalEntryBody")]
-    assert bodies[-1] == "Generated 0 muon sites with 'Attach muon to element'."
+    newest = _cards(widget)[0].findChild(QLabel, "journalEntryBody")
+    assert newest.text() == "Generated 0 muon sites with 'Attach muon to element'."
     widget.close()
 
 
@@ -451,7 +559,7 @@ def test_a_failure_and_a_finished_line_append_after_updating_the_batch_card(qapp
     widget.set_records("Stream", records)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
-    assert _day_headers(widget) == ["Tuesday 21 April 2026", "Wednesday 22 April 2026"]
+    assert _day_headers(widget) == ["Wednesday 22 April 2026", "Tuesday 21 April 2026"]
     titles = [label.text() for label in widget.findChildren(QLabel, "journalEntryTitle")]
     assert sorted(titles) == [
         "Calculation failed",
@@ -465,6 +573,135 @@ def test_a_failure_and_a_finished_line_append_after_updating_the_batch_card(qapp
     assert _layout_order(widget) == _layout_order(fresh)
     assert _layout_order(widget)[-1] == "stretch"
     fresh.close()
+    widget.close()
+
+
+def test_a_batch_card_updated_later_keeps_its_place_on_its_launch_day(qapp) -> None:
+    job_ids = [uuid4(), uuid4()]
+    records = [_record(8), _job_submission(job_ids), _record(10), _record(9, day=22)]
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Stream", records)
+    before = _layout_order(widget)
+
+    records.append(_job_outcome("job_completed", job_ids[0], hour=11, day=22))
+    widget.set_records("Stream", records)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    after = _layout_order(widget)
+    batch = next(index for index, text in enumerate(before) if "Calculations launched" in text)
+    assert after[batch].endswith(" · 1 of 2 completed")
+    assert after[:batch] == before[:batch]
+    assert after[batch + 1 :] == before[batch + 1 :]
+    fresh = JournalWidget()
+    fresh.show()
+    fresh.set_records("Stream", list(records))
+    assert after == _layout_order(fresh)
+    fresh.close()
+    widget.close()
+
+
+def _finding_record(hour: int, *, day: int = 21) -> ProvenanceRecord:
+    return ProvenanceRecord(
+        timestamp=datetime(2026, 4, day, hour, 0, tzinfo=UTC),
+        action="barrier_calculated",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        parameters={"start_label": "4c", "end_label": "T_A", "forward_barrier_eV": 0.31},
+    )
+
+
+def test_findings_only_shows_the_findings_and_hides_days_without_one(qapp) -> None:
+    records = [_record(9, day=20), _record(9), _finding_record(10), _record(11)]
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Findings", records)
+    assert widget._findings_only.text() == "Findings only"
+    assert widget._findings_only.accessibleName() == "Findings only"
+    assert not widget._findings_only.isChecked()
+    assert len(_cards(widget)) == 4
+
+    widget._findings_only.setChecked(True)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert _day_headers(widget) == ["Tuesday 21 April 2026"]
+    assert [card.entry.title for card in _cards(widget)] == ["Energy barrier calculated"]
+
+    widget._findings_only.setChecked(False)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert len(_cards(widget)) == 4
+    assert _day_headers(widget) == ["Tuesday 21 April 2026", "Monday 20 April 2026"]
+    widget.close()
+
+
+def test_findings_only_with_no_finding_says_so(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Routine", [_record(9)])
+
+    widget._findings_only.setChecked(True)
+
+    shown = [label.text() for label in widget.findChildren(QLabel) if not label.isHidden()]
+    assert "No findings have been recorded for this project yet." in shown
+    assert "No journal entries have been recorded for this project yet." not in shown
+    assert _cards(widget) == []
+
+    widget._findings_only.setChecked(False)
+    shown = [label.text() for label in widget.findChildren(QLabel) if not label.isHidden()]
+    assert "No findings have been recorded for this project yet." not in shown
+    widget.close()
+
+
+def test_findings_only_updates_in_place_and_stays_on_for_the_session(qapp) -> None:
+    records = [_finding_record(9)]
+    widget = JournalWidget()
+    widget.show()
+    widget._findings_only.setChecked(True)
+    widget.set_records("Stream", records)
+    first = _cards(widget)[0]
+
+    # A routine record adds nothing; a new finding goes on top.
+    records.append(_record(10))
+    widget.set_records("Stream", records)
+    assert _cards(widget) == [first]
+    records.append(_finding_record(11))
+    widget.set_records("Stream", records)
+    assert _cards(widget)[1] is first
+    assert _cards(widget)[0].entry.timestamp.hour == 11
+
+    widget.set_records("Another", [_record(9), _finding_record(10)])
+    assert widget._findings_only.isChecked()
+    assert [card.entry.title for card in _cards(widget)] == ["Energy barrier calculated"]
+    widget.close()
+
+
+def test_findings_only_sits_before_export_in_the_tab_order(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Tab", [_finding_record(9)])
+
+    assert widget._findings_only.nextInFocusChain() is widget._export_button
+    widget.close()
+
+
+def test_export_follows_findings_only(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Findings Export", [_record(9), _finding_record(10)])
+    widget._findings_only.setChecked(True)
+    target = tmp_path / "findings.txt"
+    monkeypatch.setattr(
+        "mufinder.app.export_dialogs.QFileDialog.getSaveFileName",
+        lambda *_args: (str(target), "Text files (*.txt)"),
+    )
+    monkeypatch.setattr("mufinder.app.export_dialogs.QMessageBox.information", lambda *_args: None)
+
+    widget._export_button.click()
+
+    exported = target.read_text(encoding="utf-8")
+    assert "Energy barrier calculated" in exported
+    assert "Muon sites generated" not in exported
     widget.close()
 
 
@@ -775,13 +1012,13 @@ def test_expansion_follows_the_entry_through_a_rebuild_and_not_to_another_projec
     widget = JournalWidget()
     widget.show()
     widget.set_records("Stream", records)
-    _cards(widget)[1].set_expanded(True)
+    _cards(widget)[0].set_expanded(True)
 
-    # An older record moves every card down and rebuilds the view.
+    # An older record changes the days and rebuilds the view.
     records.append(_record(8, day=21))
     widget.set_records("Stream", records)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    assert [card.is_expanded() for card in _cards(widget)] == [False, False, True]
+    assert [card.is_expanded() for card in _cards(widget)] == [True, False, False]
 
     widget.set_records("Other", [_record(10, day=22)])
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
@@ -813,6 +1050,31 @@ def test_focus_inside_a_replaced_card_stays_on_the_card(qapp) -> None:
     QCoreApplication.processEvents()
 
     assert QApplication.focusWidget() is _cards(widget)[0]
+    widget.close()
+
+
+def test_a_card_above_which_one_is_added_stays_expanded_and_focused(qapp) -> None:
+    records = [_record(9), _record(10)]
+    widget = JournalWidget()
+    widget.show()
+    widget.activateWindow()
+    widget.set_records("Stream", records)
+    QCoreApplication.processEvents()
+    card = _cards(widget)[1]
+    card.set_expanded(True)
+    card.setFocus()
+    QCoreApplication.processEvents()
+    if QApplication.focusWidget() is not card:
+        widget.close()
+        pytest.skip("this platform gives the window no keyboard focus")
+
+    records.append(_record(11))
+    widget.set_records("Stream", records)
+    QCoreApplication.processEvents()
+
+    assert _cards(widget)[2] is card
+    assert card.is_expanded()
+    assert QApplication.focusWidget() is card
     widget.close()
 
 
@@ -871,7 +1133,7 @@ def test_open_in_is_hidden_without_a_route_checker_or_a_workflow(qapp) -> None:
     widget = JournalWidget()
     widget.show()
     widget.set_records("Open", [_record(8), no_workflow])
-    with_workflow, without = _cards(widget)
+    without, with_workflow = _cards(widget)
 
     with_workflow.set_expanded(True)
     without.set_expanded(True)

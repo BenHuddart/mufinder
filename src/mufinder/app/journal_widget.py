@@ -6,16 +6,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QComboBox,
+    QCheckBox,
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSizePolicy,
     QTableWidget,
@@ -33,9 +32,12 @@ from mufinder.app.export_dialogs import (
 )
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
+    ROUND_RADIUS,
+    SPACING,
+    card_margins,
     make_empty_state_label,
+    page_margins,
     reading_scroll_area,
-    style_hint_text,
     style_section_title,
 )
 from mufinder.app.workflow_table_utils import create_workflow_table, fill_workflow_table
@@ -47,6 +49,7 @@ from mufinder.services.journal import (
     entry_details,
     entry_meta_text,
     export_journal,
+    findings_only,
     stamp_label,
 )
 from mufinder.domain.models import ProvenanceRecord
@@ -54,7 +57,10 @@ from mufinder.domain.models import ProvenanceRecord
 _COLLAPSED_CHEVRON = "▸"
 _EXPANDED_CHEVRON = "▾"
 #: Left of the title and the lines under it: the stamp dot and the gap after it.
-_TEXT_INDENT = 18
+_TEXT_INDENT = 2 * ROUND_RADIUS.journal_stamp + SPACING.sm
+#: What the page says when it has nothing to show, by whether ``Findings only`` is ticked.
+_NO_ENTRIES_TEXT = "No journal entries have been recorded for this project yet."
+_NO_FINDINGS_TEXT = "No findings have been recorded for this project yet."
 
 
 class _JournalCard(QFrame):
@@ -88,15 +94,15 @@ class _JournalCard(QFrame):
         self._sync_accessible_description()
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 7, 10, 7)
-        layout.setSpacing(2)
+        layout.setContentsMargins(card_margins())
+        layout.setSpacing(SPACING.xs)
 
         self._header = QWidget(self)
         self._header.setObjectName("journalCardHeader")
         self._header.setCursor(Qt.CursorShape.PointingHandCursor)
         header = QHBoxLayout(self._header)
         header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(8)
+        header.setSpacing(SPACING.sm)
 
         stamp = QLabel(self._header)
         stamp.setObjectName("journalStamp")
@@ -185,8 +191,8 @@ class _JournalCard(QFrame):
         block = QWidget(self)
         block.setObjectName("journalEntryDetails")
         layout = QVBoxLayout(block)
-        layout.setContentsMargins(_TEXT_INDENT, 6, 0, 2)
-        layout.setSpacing(6)
+        layout.setContentsMargins(_TEXT_INDENT, SPACING.xs, 0, 0)
+        layout.setSpacing(SPACING.sm)
 
         for text in details.lines:
             layout.addWidget(self._detail_label(text, "journalDetailLine", block))
@@ -252,18 +258,24 @@ class _JournalCard(QFrame):
 
 
 class JournalWidget(QWidget):
-    """Scrollable journal view derived from structured provenance.
+    """Scrollable journal view derived from structured provenance, newest first.
 
-    Each entry is a compact card that expands to its logged details and, when the
-    entry's page exists (see :meth:`set_route_checker`), a link that emits
-    ``open_route_requested``.
+    The newest day is on top and the newest entry first within a day; the
+    service keeps time order and the widget reverses it. Each entry is a
+    compact card that expands to its logged details and, when the entry's page
+    exists (see :meth:`set_route_checker`), a link that emits
+    ``open_route_requested``. ``Findings only`` shows only the findings
+    (:func:`~mufinder.services.journal.findings_only`), for this session; the
+    export follows it.
 
     The provenance stream is append-only, so the widget keeps the stream it last
     built from and its length: a refresh with the same, unchanged stream does
     nothing, and a grown stream touches only the cards it changes (a new record
-    can add a card or update its batch's card). While the widget is hidden
-    (another page of the main stack is shown), ``set_records`` only marks the view
-    stale; it is brought up to date when it is shown.
+    can add a card at the top of its day, a new day on top, or update its
+    batch's card in place). A reader scrolled down keeps their place while cards
+    are added above. While the widget is hidden (another page of the main stack
+    is shown), ``set_records`` only marks the view stale; it is brought up to
+    date when it is shown.
     """
 
     open_route_requested = Signal(str)
@@ -278,6 +290,8 @@ class JournalWidget(QWidget):
         self._reveal_timer.setInterval(0)
         self._reveal_timer.timeout.connect(self._reveal_expanded_card)
         self._journal = JournalDocument(project_name="")
+        # What the page shows: the journal, or its findings only; in time order.
+        self._shown = self._journal
         self._project_name = ""
         self._records: Sequence[ProvenanceRecord] = ()
         self._built_records: Sequence[ProvenanceRecord] | None = None
@@ -286,38 +300,29 @@ class JournalWidget(QWidget):
         self._stale = False
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 18, 18, 18)
-        layout.setSpacing(12)
-
-        title = QLabel("Journal", self)
-        style_section_title(title)
-        layout.addWidget(title)
-
-        self._subtitle = QLabel(
-            "A day-by-day field notebook of the major calculations and workflow milestones recorded in this project.",
-            self,
-        )
-        self._subtitle.setWordWrap(True)
-        style_hint_text(self._subtitle)
-        layout.addWidget(self._subtitle)
+        layout.setContentsMargins(page_margins())
+        layout.setSpacing(SPACING.md)
 
         controls = QHBoxLayout()
         controls.setContentsMargins(0, 0, 0, 0)
-        controls.setSpacing(8)
+        controls.setSpacing(SPACING.sm)
 
-        format_label = QLabel("Export format", self)
-        format_label.setObjectName("journalFormatLabel")
-        controls.addWidget(format_label)
-
-        self._format_combo = QComboBox(self)
-        self._format_combo.addItem("Plain text (.txt)", "text")
-        self._format_combo.addItem("Markdown (.md)", "markdown")
-        format_label.setBuddy(self._format_combo)
-        controls.addWidget(self._format_combo)
-
+        title = QLabel("Journal", self)
+        style_section_title(title)
+        controls.addWidget(title)
         controls.addStretch(1)
 
+        self._findings_only = QCheckBox("Findings only", self)
+        self._findings_only.setAccessibleName("Findings only")
+        self._findings_only.setToolTip(
+            "Show and export only the findings: the results that conclude a step of a study."
+        )
+        self._findings_only.toggled.connect(self._on_findings_only_toggled)
+        controls.addWidget(self._findings_only)
+
         self._export_button = QPushButton("Export…", self)
+        self._export_button.setAccessibleName("Export journal")
+        self._export_button.setEnabled(False)
         self._export_button.clicked.connect(self._export_journal)
         controls.addWidget(self._export_button)
         layout.addLayout(controls)
@@ -330,11 +335,11 @@ class JournalWidget(QWidget):
         self._content.setObjectName("journalContent")
         self._content_layout = QVBoxLayout(self._content)
         self._content_layout.setContentsMargins(0, 0, 0, 0)
-        self._content_layout.setSpacing(12)
+        self._content_layout.setSpacing(SPACING.md)
         self._scroll.setWidget(self._content)
 
         self._empty_label = make_empty_state_label(
-            "No journal entries have been recorded for this project yet.",
+            _NO_ENTRIES_TEXT,
             object_name="journalEmptyState",
             alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop,
             parent=self,
@@ -395,60 +400,127 @@ class JournalWidget(QWidget):
         if same_stream and count == self._built_count:
             if self._journal.project_name != self._project_name:
                 self._journal = replace(self._journal, project_name=self._project_name)
+                self._shown = replace(self._shown, project_name=self._project_name)
             self._refresh_open_buttons()
+            self._sync_export_button()
             return
         journal = build_journal(self._project_name, records)
-        updated = same_stream and self._update_cards(journal)
+        shown = self._filtered(journal)
+        updated = same_stream and self._update_cards(shown)
         self._journal = journal
+        self._shown = shown
         if not updated:
             self._rebuild_view()
         else:
             self._refresh_open_buttons()
         set_screen_tab_order(self)
+        self._sync_export_button()
         self._mark_built(records)
+
+    def _filtered(self, journal: JournalDocument) -> JournalDocument:
+        return findings_only(journal) if self._findings_only.isChecked() else journal
+
+    def _sync_export_button(self) -> None:
+        """Export is offered while there is something on the page to export."""
+
+        self._export_button.setEnabled(bool(self._shown.project_name and self._shown.days))
+
+    def _on_findings_only_toggled(self, _checked: bool) -> None:
+        if self._stale:
+            self._refresh()
+        self._shown = self._filtered(self._journal)
+        self._rebuild_view()
+        set_screen_tab_order(self)
+        self._sync_export_button()
 
     def _mark_built(self, records: Sequence[ProvenanceRecord]) -> None:
         self._built_records = records
         self._built_count = len(records)
         self._built_last = records[-1] if records else None
 
-    def _update_cards(self, journal: JournalDocument) -> bool:
-        """Bring the cards up to ``journal``; ``False`` if that needs a rebuild.
+    def _update_cards(self, shown: JournalDocument) -> bool:
+        """Bring the cards up to ``shown``; ``False`` if that needs a rebuild.
 
         Updating works when the days and entries shown so far keep their places
-        and anything new comes after them. A changed entry replaces its card.
+        and anything new comes after them in time, so it goes above them on the
+        page: at the top of the newest day, or as a new day on top. A changed
+        entry replaces its card where it is.
         """
 
-        days = self._journal.days
+        days = self._shown.days
         if not days:
-            return not journal.days
-        if len(journal.days) < len(days):
+            return not shown.days
+        if len(shown.days) < len(days):
             return False
         for index, day in enumerate(days):
-            new_day = journal.days[index]
+            new_day = shown.days[index]
             if new_day.date_label != day.date_label or len(new_day.entries) < len(day.entries):
                 return False
             if index < len(days) - 1 and len(new_day.entries) != len(day.entries):
                 return False
 
+        # The page lists days and entries newest first: each day's header, then
+        # its entries from the newest.
         position = 0
-        for day, new_day in zip(days, journal.days):
+        for day, new_day in zip(reversed(days), reversed(shown.days[: len(days)])):
             position += 1  # The day header.
-            for entry, new_entry in zip(day.entries, new_day.entries):
-                if new_entry != entry:
-                    self._replace_card(position, new_entry)
+            for index in reversed(range(len(day.entries))):
+                if new_day.entries[index] != day.entries[index]:
+                    self._replace_card(position, new_day.entries[index])
                 position += 1
-        # The trailing stretch stays last; new widgets go in front of it.
-        for entry in journal.days[len(days) - 1].entries[len(days[-1].entries) :]:
-            self._content_layout.insertWidget(position, self._build_entry_card(entry))
-            position += 1
-        for day in journal.days[len(days) :]:
-            self._content_layout.insertWidget(position, self._build_day_header(day.date_label))
-            position += 1
+
+        newest = len(days) - 1
+        added_entries = shown.days[newest].entries[len(days[newest].entries) :]
+        added_days = shown.days[len(days) :]
+        if not added_entries and not added_days:
+            return True
+        anchor = self._scroll_anchor()
+        # The newest day's header is first, so its new entries go right under it.
+        inserted: list[QWidget] = []
+        for entry in added_entries:
+            inserted.append(self._build_entry_card(entry))
+            self._content_layout.insertWidget(1, inserted[-1])
+        for day in added_days:
+            inserted.append(self._build_day_header(day.date_label))
+            self._content_layout.insertWidget(0, inserted[-1])
             for entry in day.entries:
-                self._content_layout.insertWidget(position, self._build_entry_card(entry))
-                position += 1
+                inserted.append(self._build_entry_card(entry))
+                self._content_layout.insertWidget(1, inserted[-1])
+        if anchor is not None:
+            self._restore_scroll_anchor(anchor[0] + len(inserted), anchor[1], inserted)
         return True
+
+    def _scroll_anchor(self) -> tuple[int, int] | None:
+        """The layout index of the first item a reader scrolled down sees, and its offset.
+
+        ``None`` at the top of the page, where new cards are meant to come into
+        view. The newest day's header (index 0) is never the anchor, so every
+        card inserted above it on the page is also above it in the layout.
+        """
+
+        value = self._scroll.verticalScrollBar().value()
+        if value <= 0:
+            return None
+        for index in range(1, self._content_layout.count()):
+            widget = self._content_layout.itemAt(index).widget()
+            if widget is not None and widget.geometry().bottom() >= value:
+                return index, widget.y() - value
+        return None
+
+    def _restore_scroll_anchor(self, index: int, offset: int, inserted: list[QWidget]) -> None:
+        """Lay out the cards now and scroll so the item at ``index`` sits at ``offset`` again."""
+
+        # A layout shows a widget added to it later, and a hidden one takes no
+        # room. Then the content lays itself out on its layout request, and the
+        # scroll area fits it and its scroll bar on theirs.
+        for widget in inserted:
+            widget.show()
+        QCoreApplication.sendPostedEvents(self._content, QEvent.Type.LayoutRequest)
+        QCoreApplication.sendPostedEvents(self._scroll.viewport(), QEvent.Type.LayoutRequest)
+        QCoreApplication.sendPostedEvents(self._scroll, QEvent.Type.LayoutRequest)
+        widget = self._content_layout.itemAt(index).widget()
+        if widget is not None:
+            self._scroll.verticalScrollBar().setValue(widget.y() - offset)
 
     def _replace_card(self, position: int, entry: JournalEntry) -> None:
         old_card = self._content_layout.takeAt(position).widget()
@@ -476,15 +548,18 @@ class JournalWidget(QWidget):
             elif widget is not None:
                 widget.deleteLater()
 
-        if not self._journal.days:
+        if not self._shown.days:
+            self._empty_label.setText(
+                _NO_FINDINGS_TEXT if self._findings_only.isChecked() else _NO_ENTRIES_TEXT
+            )
             self._content_layout.addWidget(self._empty_label)
             self._empty_label.show()
             self._content_layout.addStretch(1)
             return
 
-        for day in self._journal.days:
+        for day in reversed(self._shown.days):
             self._content_layout.addWidget(self._build_day_header(day.date_label))
-            for entry in day.entries:
+            for entry in reversed(day.entries):
                 self._content_layout.addWidget(self._build_entry_card(entry))
 
         self._content_layout.addStretch(1)
@@ -540,30 +615,24 @@ class JournalWidget(QWidget):
         ]
 
     def _export_journal(self) -> None:
+        """Save what the page shows, oldest first, as the file type chosen in the save dialog."""
+
         if self._stale:
             self._refresh()
-        if not self._journal.project_name:
-            QMessageBox.information(
-                self, "No journal", "Open a project before exporting the Journal."
-            )
+        shown = self._shown
+        if not (shown.project_name and shown.days):
             return
-
-        format_name = str(self._format_combo.currentData() or "text")
-        # The selector chooses the layout, so the file type offered is that layout's alone
-        # and the extension always matches the contents.
-        fmt = MARKDOWN_FORMAT if format_name == "markdown" else TEXT_FORMAT
         path = ask_save_path(
             self,
             "Export journal",
-            f"{self._safe_name(self._journal.project_name)}-journal{fmt.suffix}",
-            (fmt,),
+            f"{self._safe_name(shown.project_name)}-journal{TEXT_FORMAT.suffix}",
+            (TEXT_FORMAT, MARKDOWN_FORMAT),
         )
         if path is None:
             return
-
-        journal = self._journal
+        format_name = "markdown" if path.suffix.lower() == MARKDOWN_FORMAT.suffix else "text"
         if not write_export(
-            self, path, lambda target: export_journal(journal, target, format_name=format_name)
+            self, path, lambda target: export_journal(shown, target, format_name=format_name)
         ):
             return
 

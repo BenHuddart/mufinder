@@ -10,7 +10,7 @@ Callers import from this package; its modules split the work:
 - ``configuration``: imports, workflow configurations, adopted defaults and
   comparison tables, with the configuration detail lines.
 - ``sites``: muon-site generation, staging, classification and transition states.
-- ``builder``: ``build_journal`` and the details of an expanded card.
+- ``builder``: ``build_journal``, ``findings_only`` and the details of an expanded card.
 - ``export``: plain-text and Markdown rendering and export.
 """
 
@@ -20,6 +20,7 @@ from mufinder.services.journal.builder import (
     build_journal,
     entry_details,
     entry_meta_text,
+    findings_only,
     recent_entries,
 )
 from mufinder.services.journal.export import (
@@ -54,6 +55,7 @@ __all__ = [
     "entry_details",
     "entry_meta_text",
     "export_journal",
+    "findings_only",
     "recent_entries",
     "render_journal_markdown",
     "render_journal_text",
