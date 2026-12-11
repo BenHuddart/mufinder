@@ -1435,6 +1435,22 @@ defined by two of these modules, and a pinned count may only fall.
        fields, ``polarisation_simulations`` for simulations, this module for UEP
        minima, and ``mufinder.services.job_findings`` for zero-point energies and
        barriers, which ``JobExecutionController`` records as a job completes.
+   * - ``mufinder.services.journal``
+     - The Journal: the day-grouped cards built from provenance records
+       (``build_journal``, ``recent_entries``, ``entry_details``) and their
+       plain-text and Markdown export (``render_journal_text``,
+       ``render_journal_markdown``, ``export_journal``). Callers import from the
+       package. Its modules: ``model`` (``JournalEntry``, ``JournalDocument`` and
+       peers), ``formatting`` (workflow and day labels, parameter readers and the
+       entry every builder starts from), ``jobs`` (job cards and the folding of
+       job outcomes into their submission's batch card), ``findings`` (a card
+       per finding, with its table), ``configuration`` (imports, workflow
+       configurations, adopted defaults, comparison tables and the configuration
+       detail lines), ``sites`` (muon-site generation, staging, classification
+       and transition states), ``builder`` (the action-to-builder tables and
+       ``build_journal``) and ``export``. A new provenance action gets its entry
+       builder in the module of its kind and a row in the ``builder`` tables;
+       an unmapped action renders nothing.
    * - ``mufinder.services.muon_sites_summary``
      - The pinned Muon Sites summary stored in ``Project.muon_sites_summary``
        (``project.json``): each charge state's pin names its analysis
