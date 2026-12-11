@@ -3768,3 +3768,214 @@ def test_serialize_quantum_sources_supports_unrelaxed_transition_states_when_opt
     assert isinstance(unrel_entry["geometry_fingerprint"], str)
     assert unrel_entry["geometry_fingerprint"]
     assert unrel_entry["relaxed_structure_id"] == str(document.project.host_structure_id)
+
+
+def test_promoted_neb_peak_on_afm_cof2_supercell_preserves_sublattice_spins_and_fingerprint(
+    document: ProjectDocument,
+) -> None:
+    """Science review P1: promoted spinless .ts peak inherits AFM host spins geometrically."""
+
+    import numpy as np
+
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.services.source_candidates import (
+        UnrelaxedTransitionStateSource,
+        phonon_source_candidate_by_key,
+        structure_geometry_fingerprint,
+    )
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    # Rutile AFM CoF2 host: Co1 at (0,0,0) (+3), Co2 at (0.5,0.5,0.5) (-3), 4 F atoms (0).
+    a_ang, c_ang = 4.695, 3.18
+    u = 0.306
+    cof2_host = Structure(
+        label="CoF2",
+        lattice_vectors=[[a_ang, 0.0, 0.0], [0.0, a_ang, 0.0], [0.0, 0.0, c_ang]],
+        species=["Co", "Co", "F", "F", "F", "F"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.5],
+            [u, u, 0.0],
+            [1.0 - u, 1.0 - u, 0.0],
+            [0.5 + u, 0.5 - u, 0.5],
+            [0.5 - u, 0.5 + u, 0.5],
+        ],
+        properties={"atomic_spins": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0]},
+    )
+    document.structures[cof2_host.id] = cof2_host
+    document.project.host_structure_id = cof2_host.id
+
+    # Build a 2x1x1 species-grouped CASTEP .ts peak with rigid drift + local distortion.
+    super_lat = np.asarray(
+        [[2.0 * a_ang, 0.0, 0.0], [0.0, a_ang, 0.0], [0.0, 0.0, c_ang]], dtype=float
+    )
+    drift = np.asarray([0.11, -0.07, 0.04], dtype=float)
+    # Species-grouped order intentionally mixes sublattices differently from build_supercell_structure:
+    # [Co2_cell1, Co1_cell0, Co2_cell0, Co1_cell1, F x 8, H:mu]
+    co_specs = [
+        (np.asarray([0.75, 0.5, 0.5]), -3.0),
+        (np.asarray([0.0, 0.0, 0.0]), 3.0),
+        (np.asarray([0.25, 0.5, 0.5]), -3.0),
+        (np.asarray([0.5, 0.0, 0.0]), 3.0),
+    ]
+    f_fracs = [
+        np.asarray([(0.0 + pos[0]) / 2.0, pos[1], pos[2]])
+        for pos in cof2_host.fractional_positions[2:]
+    ] + [
+        np.asarray([(1.0 + pos[0]) / 2.0, pos[1], pos[2]])
+        for pos in cof2_host.fractional_positions[2:]
+    ]
+    # Small local distortion around the muon on one F atom.
+    f_fracs[0] = f_fracs[0] + np.asarray([0.004, -0.003, 0.002])
+    muon_frac = np.asarray([0.25, 0.0, 0.5])
+
+    peak_species = tuple(["Co"] * 4 + ["F"] * 8 + ["H:mu"])
+    peak_fracs = (
+        [np.mod(pos + drift, 1.0) for pos, _spin in co_specs]
+        + [np.mod(pos + drift, 1.0) for pos in f_fracs]
+        + [np.mod(muon_frac + drift, 1.0)]
+    )
+
+    def _ts_img(label: str, rc: float, energy: float) -> TransitionStateImage:
+        carts = tuple(tuple(float(v) for v in (pos @ super_lat).tolist()) for pos in peak_fracs)
+        return TransitionStateImage(
+            label=label,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=energy,
+            lattice_vectors=tuple(tuple(float(v) for v in row) for row in super_lat.tolist()),
+            species=peak_species,
+            cartesian_positions=carts,
+            forces=tuple((0.0, 0.0, 0.0) for _ in peak_species),
+        )
+
+    neb_res = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.35, "image_energies_eV": [-200.0, -199.65, -200.0]},
+    )
+    document.results[neb_res.id] = neb_res
+    promoted = promote_neb_peak_to_transition_state(
+        document,
+        neb_res,
+        images=[
+            _ts_img("REA", 0.0, -200.0),
+            _ts_img("TST", 0.5, -199.65),
+            _ts_img("PRO", 1.0, -200.0),
+        ],
+        label="ts_cof2",
+    )
+    raw_seed = document.structures[UUID(str(promoted.grouping["seed_structure_id"]))]
+    assert "atomic_spins" not in raw_seed.properties
+
+    cand = phonon_source_candidate_by_key(document, promoted.source_key)
+    assert isinstance(cand, UnrelaxedTransitionStateSource)
+    # Exact atom ordering and geometry fingerprint must stay invariant.
+    assert cand.structure.species == raw_seed.species
+    assert structure_geometry_fingerprint(cand.structure) == structure_geometry_fingerprint(
+        raw_seed
+    )
+    mapped = cand.structure.properties.get("atomic_spins")
+    expected_spins = [-3.0, 3.0, -3.0, 3.0] + [0.0] * 8 + [0.0]
+    assert mapped == pytest.approx(expected_spins)
+
+    # Also verify non-zero propagation_vector [0.5, 0, 0] flips the translated cell's Co moments.
+    # Use a small drift (< half a-cell) so the nearest-shift alignment stays in cell 0.
+    cof2_host.properties["propagation_vector"] = [0.5, 0.0, 0.0]
+    cand_k = phonon_source_candidate_by_key(document, promoted.source_key)
+    assert isinstance(cand_k, UnrelaxedTransitionStateSource)
+    mapped_k = cand_k.structure.properties.get("atomic_spins")
+    # Cell 0: Co1 (+3), Co2 (-3); Cell 1 (x+a): Co1' (-3), Co2' (+3).
+    expected_k_spins = [3.0, 3.0, -3.0, -3.0] + [0.0] * 8 + [0.0]
+    assert mapped_k == pytest.approx(expected_k_spins)
+
+
+def test_unrelaxed_ts_handles_split_castep_species_identity_and_supercell_and_spin_precedence(
+    document: ProjectDocument,
+) -> None:
+    """Science review P2: split CASTEP species (Fe:1/Fe:2), malformed spins, and zeroed supercell_asset."""
+
+    from mufinder.services.source_candidates import (
+        UnrelaxedTransitionStateSource,
+        phonon_source_candidate_by_key,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    # 1. Split CASTEP species Fe:1 / Fe:2 with identity AND 2x1x1 supercell must not raise KeyError.
+    split_host = Structure(
+        label="SplitFe",
+        lattice_vectors=[[2.87, 0.0, 0.0], [0.0, 2.87, 0.0], [0.0, 0.0, 2.87]],
+        species=["Fe:1", "Fe:2"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [2.2, -2.2]},
+    )
+    document.structures[split_host.id] = split_host
+    document.project.host_structure_id = split_host.id
+
+    ts_id = create_transition_state_site(
+        document,
+        (0.25, 0.25, 0.0),
+        label="split_id",
+        supercell_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    )
+    cand_id = phonon_source_candidate_by_key(document, ts_id.source_key)
+    assert isinstance(cand_id, UnrelaxedTransitionStateSource)
+    assert cand_id.structure.species == ["Fe:1", "Fe:2", "H:mu"]
+    assert cand_id.structure.properties.get("atomic_spins") == pytest.approx([2.2, -2.2, 0.0])
+
+    ts_sc = create_transition_state_site(
+        document,
+        (0.25, 0.25, 0.0),
+        label="split_sc",
+        supercell_matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+    )
+    cand_sc = phonon_source_candidate_by_key(document, ts_sc.source_key)
+    assert isinstance(cand_sc, UnrelaxedTransitionStateSource)
+    assert cand_sc.structure.species.count("Fe:1") == 2
+    assert cand_sc.structure.species.count("Fe:2") == 2
+    assert cand_sc.structure.species[-1] == "H:mu"
+    assert sorted(round(v, 4) for v in cand_sc.structure.properties["atomic_spins"][:-1]) == [
+        -2.2,
+        -2.2,
+        2.2,
+        2.2,
+    ]
+
+    # Spinless .ts seed with plain "Fe" labels on split-species host still inherits [2.2, -2.2, 0.0].
+    plain_seed = Structure(
+        label="plain_fe_seed",
+        lattice_vectors=[[2.87, 0.0, 0.0], [0.0, 2.87, 0.0], [0.0, 0.0, 2.87]],
+        species=["Fe", "Fe", "H:mu"],
+        fractional_positions=[[0.5, 0.5, 0.5], [0.0, 0.0, 0.0], [0.25, 0.25, 0.0]],
+        origin="neb_peak",
+        properties={},
+    )
+    document.structures[plain_seed.id] = plain_seed
+    ts_plain = create_transition_state_site(
+        document,
+        (0.25, 0.25, 0.0),
+        label="split_plain_seed",
+        seed_structure_id=plain_seed.id,
+        supercell_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    )
+    cand_plain = phonon_source_candidate_by_key(document, ts_plain.source_key)
+    assert isinstance(cand_plain, UnrelaxedTransitionStateSource)
+    assert cand_plain.structure.properties.get("atomic_spins") == pytest.approx([-2.2, 2.2, 0.0])
+
+    # 2. Wrong-length atomic_spins falls back cleanly to valid initial_magnetic_moments.
+    split_host.properties["atomic_spins"] = [9.9]  # malformed length (1 != 2)
+    split_host.properties["initial_magnetic_moments"] = [1.8, -1.8]
+    cand_fallback = phonon_source_candidate_by_key(document, ts_id.source_key)
+    assert isinstance(cand_fallback, UnrelaxedTransitionStateSource)
+    assert cand_fallback.structure.properties.get("atomic_spins") == pytest.approx([1.8, -1.8, 0.0])
+
+    # 3. Explicitly zeroed supercell_asset host MUST NOT fall through to magnetic_structure.
+    split_host.properties["supercell_asset"] = {"version": 1}
+    split_host.properties["atomic_spins"] = [0.0, 0.0]
+    split_host.properties.pop("initial_magnetic_moments", None)
+    split_host.properties["magnetic_structure"] = {
+        "moments": [{"vector": [0.0, 0.0, 3.0]}, {"vector": [0.0, 0.0, -3.0]}]
+    }
+    cand_zeroed = phonon_source_candidate_by_key(document, ts_id.source_key)
+    assert isinstance(cand_zeroed, UnrelaxedTransitionStateSource)
+    assert "atomic_spins" not in cand_zeroed.structure.properties

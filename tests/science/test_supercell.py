@@ -126,3 +126,33 @@ def test_a_cell_that_fits_has_spins_that_repeat_across_its_boundary() -> None:
         wrapped = float(np.cos(2 * np.pi * half[0] * scale))
         assert (wrapped == pytest.approx(spins[0])) is fits
         assert supercell_fits_propagation_vector(matrix, half) is fits
+
+
+def test_build_supercell_structure_preserves_split_castep_species_labels_and_spins() -> None:
+    split_host = Structure(
+        label="afm_fe",
+        lattice_vectors=[[2.87, 0.0, 0.0], [0.0, 2.87, 0.0], [0.0, 0.0, 2.87]],
+        species=["Fe:1", "Fe:2"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        properties={"atomic_spins": [2.2, -2.2]},
+    )
+
+    expanded, spins = build_supercell_structure(
+        split_host,
+        [[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+        atomic_spins=[2.2, -2.2],
+        propagation_vector=[0.5, 0.0, 0.0],
+    )
+
+    assert len(expanded.species) == 4
+    assert expanded.species.count("Fe:1") == 2
+    assert expanded.species.count("Fe:2") == 2
+    # Each translated copy flips sign under k = (0.5, 0, 0).
+    fe1_spins = sorted(
+        round(s, 4) for sp, s in zip(expanded.species, spins, strict=True) if sp == "Fe:1"
+    )
+    fe2_spins = sorted(
+        round(s, 4) for sp, s in zip(expanded.species, spins, strict=True) if sp == "Fe:2"
+    )
+    assert fe1_spins == [-2.2, 2.2]
+    assert fe2_spins == [-2.2, 2.2]

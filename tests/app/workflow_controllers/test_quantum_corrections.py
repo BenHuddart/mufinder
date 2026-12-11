@@ -4695,6 +4695,76 @@ def test_unrelaxed_ts_on_magnetic_host_defaults_spin_polarized_and_writes_host_s
     assert "SPIN=2" in cell_text
     assert "SPIN=-2" in cell_text
 
+    # Also verify a promoted spinless .ts peak on an AFM CoF2 2x1x1 host runs spin-polarized
+    # with the geometrically mapped Co sublattice moments (Science review P1).
+    from mufinder.castep_io.ts_parser import TransitionStateImage
+    from mufinder.services.stopping_sites import promote_neb_peak_to_transition_state
+    from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+
+    a_ang, c_ang, u = 4.695, 3.18, 0.306
+    cof2_host = Structure(
+        label="CoF2",
+        lattice_vectors=[[a_ang, 0.0, 0.0], [0.0, a_ang, 0.0], [0.0, 0.0, c_ang]],
+        species=["Co", "Co", "F", "F", "F", "F"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.5],
+            [u, u, 0.0],
+            [1.0 - u, 1.0 - u, 0.0],
+            [0.5 + u, 0.5 - u, 0.5],
+            [0.5 - u, 0.5 + u, 0.5],
+        ],
+        properties={"atomic_spins": [3.0, -3.0, 0.0, 0.0, 0.0, 0.0]},
+    )
+    document.structures[cof2_host.id] = cof2_host
+    document.project.host_structure_id = cof2_host.id
+    super_lat = np.asarray([[2.0 * a_ang, 0.0, 0.0], [0.0, a_ang, 0.0], [0.0, 0.0, c_ang]])
+    peak_species = tuple(["Co"] * 4 + ["F"] * 8 + ["H:mu"])
+    peak_fracs = [
+        [0.75, 0.5, 0.5],
+        [0.0, 0.0, 0.0],
+        [0.25, 0.5, 0.5],
+        [0.5, 0.0, 0.0],
+        *[
+            [(cell_x + pos[0]) / 2.0, pos[1], pos[2]]
+            for cell_x in (0.0, 1.0)
+            for pos in cof2_host.fractional_positions[2:]
+        ],
+        [0.25, 0.0, 0.5],
+    ]
+    carts = tuple(tuple(float(v) for v in (np.asarray(p) @ super_lat).tolist()) for p in peak_fracs)
+    imgs = [
+        TransitionStateImage(
+            label=lbl,
+            iteration=1,
+            reaction_coordinate=rc,
+            energy=e,
+            lattice_vectors=tuple(tuple(float(v) for v in row) for row in super_lat.tolist()),
+            species=peak_species,
+            cartesian_positions=carts,
+            forces=tuple((0.0, 0.0, 0.0) for _ in peak_species),
+        )
+        for lbl, rc, e in (("REA", 0.0, -200.0), ("TST", 0.5, -199.6), ("PRO", 1.0, -200.0))
+    ]
+    neb_res = Result(
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data={"barrier_height_eV": 0.4, "image_energies_eV": [-200.0, -199.6, -200.0]},
+    )
+    document.results[neb_res.id] = neb_res
+    promoted = promote_neb_peak_to_transition_state(document, neb_res, images=imgs, label="cof2_ts")
+    defn_cof2 = controller.ensure_definition([promoted.source_key])
+    assert defn_cof2 is not None
+    assert (
+        controller.runtime_configuration(defn_cof2, promoted.source_key)["spin_polarized"] is True
+    )
+    controller.materialize([promoted.source_key])
+    cof2_seed = defn_cof2.parameters["job_seed_names_by_label"][promoted.source_key]
+    cof2_param = (output_root / cof2_seed / f"{cof2_seed}.param").read_text(encoding="utf-8")
+    cof2_cell = (output_root / cof2_seed / f"{cof2_seed}.cell").read_text(encoding="utf-8")
+    assert "SPIN_POLARIZED : TRUE" in cof2_param
+    assert cof2_cell.count("SPIN=3") == 2
+    assert cof2_cell.count("SPIN=-3") == 2
+
 
 def test_moving_existing_phonon_job_preserves_shared_legacy_singlepoint_seed(
     tmp_path: Path,

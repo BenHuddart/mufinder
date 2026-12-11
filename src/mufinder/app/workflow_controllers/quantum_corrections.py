@@ -925,22 +925,15 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             if is_muonium(candidate.charge_state):
                 return True
             structure = candidate.structure
-            for raw_spins in (
-                structure.properties.get("atomic_spins"),
-                structure.properties.get("initial_magnetic_moments"),
-                collinear_spins_from_structure(structure),
-                atomic_spins_from_structure(structure),
-            ):
+            collinear = collinear_spins_from_structure(structure)
+            if collinear is not None:
+                return True if has_nonzero_spins(collinear) else None
+            if not isinstance(structure.properties.get("supercell_asset"), dict):
+                fallback = atomic_spins_from_structure(structure)
                 if (
-                    isinstance(raw_spins, Sequence)
-                    and not isinstance(raw_spins, (str, bytes))
-                    and has_nonzero_spins(
-                        [
-                            parsed
-                            for spin in raw_spins
-                            if (parsed := parse_numeric(spin)) is not None
-                        ]
-                    )
+                    fallback is not None
+                    and len(fallback) == len(structure.species)
+                    and has_nonzero_spins(fallback)
                 ):
                     return True
             return None
