@@ -882,3 +882,33 @@ def test_message_texts_start_in_one_column_with_or_without_a_line_button(make_di
     }
     assert len(labels) >= 2 and lines and len(lines) < len(labels)
     assert len({label.mapTo(dialog, label.rect().topLeft()).x() for label in labels}) == 1
+
+
+@pytest.mark.parametrize("width", [1100, 800])
+def test_a_message_button_follows_its_text(make_dialog, width: int) -> None:
+    # A hard-coded partition (Use {{queue}}) and no memory line (Add memory line).
+    dialog = make_dialog(text="#!/bin/bash\n#SBATCH -p compute\n{{castep_command}}\n")
+    dialog.resize(width, 640)
+    dialog.show()
+    QApplication.processEvents()
+
+    rows = 0
+    for label in ("Use {{queue}}", "Add memory line"):
+        (button,) = [
+            b for b in dialog._messages_widget.findChildren(QPushButton) if b.text() == label
+        ]
+        (text,) = [
+            t
+            for t in dialog._messages_widget.findChildren(editor_module.QLabel)
+            if t.wordWrap()
+            and t.isVisibleTo(dialog)
+            and abs(t.geometry().center().y() - button.geometry().center().y()) < t.height()
+        ]
+        left = button.mapTo(dialog, button.rect().topLeft()).x()
+        right = text.mapTo(dialog, text.rect().topRight()).x()
+        if width == 1100:
+            assert 0 <= left - right <= 3 * theme_module.SPACING.md
+        assert left > right
+        assert button.mapTo(dialog, button.rect().topRight()).x() < dialog.width()
+        rows += 1
+    assert rows == 2

@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTextEdit,
     QToolTip,
@@ -705,8 +706,9 @@ class TemplateEditorDialog(QDialog):
         self._messages_layout.setContentsMargins(0, 0, 0, 0)
         self._messages_area.setWidget(self._messages_widget)
         row_height = self._load_button.sizeHint().height() + SPACING.xs
-        self._messages_area.setMinimumHeight(row_height * _MESSAGE_ROWS[0])
-        self._messages_area.setMaximumHeight(row_height * _MESSAGE_ROWS[1])
+        self._messages_rows_height = (row_height * _MESSAGE_ROWS[0], row_height * _MESSAGE_ROWS[1])
+        self._messages_area.setMinimumHeight(self._messages_rows_height[0])
+        self._messages_area.setMaximumHeight(self._messages_rows_height[1])
         return self._messages_area
 
     def _connect_signals(self) -> None:
@@ -931,7 +933,30 @@ class TemplateEditorDialog(QDialog):
             style_hint_text(empty)
             self._messages_layout.addWidget(empty)
         self._messages_layout.addStretch(1)
+        self._fit_messages_height()
+        # Rows added to a shown dialog show only once events run; measure again then.
+        QTimer.singleShot(0, self, self._fit_messages_height)
         set_screen_tab_order(self)
+
+    def _fit_messages_height(self) -> None:
+        """Make the messages tall enough for every row, up to the most rows.
+
+        Rows are measured as laid out (a ``Line N`` button makes a row
+        taller), so the last one is not cut off where the list need not
+        scroll.
+        """
+
+        least, most = self._messages_rows_height
+        # Polished first, so the rows measure with their styled fonts and padding.
+        for widget in self._messages_widget.findChildren(QWidget):
+            widget.ensurePolished()
+        self._messages_layout.invalidate()
+        self._messages_layout.activate()
+        content = self._messages_widget.sizeHint().height()
+        if self._messages:
+            most = max(most, round(content / len(self._messages) * _MESSAGE_ROWS[1]))
+        self._messages_area.setMaximumHeight(most)
+        self._messages_area.setMinimumHeight(max(least, min(most, content)))
 
     def _add_message_row(self, grid: QGridLayout, row: int, message: _Message) -> None:
         """Lay out one message: kind, ``Line N`` button, text and its button, in columns."""
@@ -947,19 +972,36 @@ class TemplateEditorDialog(QDialog):
             go.setToolTip(f"Move the cursor to line {message.line}.")
             go.clicked.connect(lambda *_, line=message.line: self._editor.go_to_line(line))
             grid.addWidget(go, row, 1)
+        # Text and its button share the text column: the button follows the
+        # text, and the spare width goes after the button. The text grows to
+        # one line when there is room and wraps when there is not.
+        line = QHBoxLayout()
         text = QLabel(message.text, parent)
+        text.setTextFormat(Qt.TextFormat.PlainText)
         text.setWordWrap(True)
-        grid.addWidget(text, row, 2)
+        text.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        frame = text.contentsMargins()
+        text.setMaximumWidth(
+            text.fontMetrics().horizontalAdvance(message.text)
+            + frame.left()
+            + frame.right()
+            + 2 * text.margin()
+            + 2
+        )
+        line.addWidget(text, 1)
+        button: QPushButton | None = None
         if message.fix is not None:
-            fix = QPushButton(message.fix_label, parent)
-            fix.setToolTip("Change the template as this warning suggests.")
-            fix.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
-            grid.addWidget(fix, row, 3)
+            button = QPushButton(message.fix_label, parent)
+            button.setToolTip("Change the template as this warning suggests.")
+            button.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
         elif message.action is not None:
-            act = QPushButton(message.fix_label, parent)
-            act.setToolTip("Review the values MuFinder can fill in.")
-            act.clicked.connect(lambda *_, action=message.action: action())
-            grid.addWidget(act, row, 3)
+            button = QPushButton(message.fix_label, parent)
+            button.setToolTip("Review the values MuFinder can fill in.")
+            button.clicked.connect(lambda *_, action=message.action: action())
+        if button is not None:
+            line.addWidget(button)
+        line.addStretch(0)
+        grid.addLayout(line, row, 2)
 
     def _apply_fix(self, label: str) -> None:
         """Make the fix named ``label``, worked out from the text as it is now.
