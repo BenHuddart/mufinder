@@ -1,7 +1,18 @@
-"""Cluster script template helpers."""
+"""Cluster script template helpers.
+
+A SLURM profile's job script comes from one of three places, in this order:
+template text stored in the profile, a template file it names, or a built-in.
+Stored text uses ``{{name}}`` variables from :data:`TEMPLATE_VARIABLES` and is
+rendered by :func:`render_template_text`. Files and built-ins use ``$name``
+(:class:`string.Template`) and get the chosen partition and memory request
+spliced in as ``#SBATCH`` lines; stored text never does, so a text template
+says where they go with ``{{queue}}`` and ``{{mem_per_cpu}}``.
+"""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from dataclasses import dataclass
 from math import ceil
 from pathlib import Path
 import re
@@ -15,6 +26,9 @@ from string import Template
 _SBATCH_LINE_RE = re.compile(r"^\s*#SBATCH\b")
 _SBATCH_MEMORY_LINE_RE = re.compile(r"^\s*#SBATCH\b.*--mem", re.IGNORECASE)
 _SBATCH_PARTITION_LINE_RE = re.compile(r"^\s*#SBATCH\b.*\s(?:-p|--partition\b)")
+
+#: What a profile's template is called when it holds template text.
+CUSTOM_TEMPLATE_LABEL = "Custom template"
 
 _BUILTIN_TEMPLATE_TOKEN_SLURM = "builtin:slurm-basic"
 _BUILTIN_TEMPLATE_TOKEN_SCARF = "builtin:scarf-slurm"
@@ -51,20 +65,377 @@ srun -n $num_processes castep.mpi $seed_name
 }
 
 
-def format_mem_per_cpu_directive(mem_per_cpu_gb: float | None) -> str:
-    """Return the ``#SBATCH`` memory directive for a per-CPU request in GB.
+@dataclass(frozen=True, slots=True)
+class TemplateVariable:
+    """One ``{{name}}`` variable a job script template text can use.
 
-    Returns ``""`` when no positive request is set, so callers can treat "no
-    memory requested" as "emit nothing" and leave scheduler defaults in place.
+    An ``optional`` variable may have no value for a submission; a line that
+    uses it is then left out of the script.
+    """
+
+    name: str
+    label: str
+    description: str
+    example: str
+    optional: bool = False
+
+
+#: Every variable a template text can use, in the order the user guide lists them.
+TEMPLATE_VARIABLES: tuple[TemplateVariable, ...] = (
+    TemplateVariable("job_name", "Job name", "The job's CASTEP seed name.", "Si_relax"),
+    TemplateVariable("seed_name", "Seed name", "The CASTEP seed name.", "Si_relax"),
+    TemplateVariable(
+        "num_processes", "Processes", "The number of MPI processes for the job.", "64"
+    ),
+    TemplateVariable(
+        "num_nodes",
+        "Nodes",
+        "The number of nodes, from the processes and the cores per node.",
+        "2",
+    ),
+    TemplateVariable("cores_per_node", "Cores per node", "The queue's cores per node.", "32"),
+    TemplateVariable("walltime", "Walltime", "The requested walltime.", "24:00:00"),
+    TemplateVariable(
+        "working_directory",
+        "Working directory",
+        "The job's directory on the cluster.",
+        "/work/user/Si_relax",
+    ),
+    TemplateVariable(
+        "castep_executable", "CASTEP executable", "The queue's CASTEP executable.", "castep.mpi"
+    ),
+    TemplateVariable(
+        "castep_command",
+        "CASTEP command",
+        "The command that runs CASTEP on the job's processes.",
+        "srun -n 64 castep.mpi Si_relax",
+    ),
+    TemplateVariable(
+        "queue",
+        "Queue",
+        "The chosen partition. A line using it is left out when no queue is chosen.",
+        "compute",
+        optional=True,
+    ),
+    TemplateVariable(
+        "mem_per_cpu",
+        "Memory per CPU",
+        "The memory request per CPU as SLURM writes it. A line using it is left out "
+        "when no memory is requested.",
+        "4G",
+        optional=True,
+    ),
+)
+
+_TEMPLATE_VARIABLES_BY_NAME = {variable.name: variable for variable in TEMPLATE_VARIABLES}
+
+#: ``{{ name }}`` with optional spaces inside the braces. Anything between the
+#: braces is captured, so an unknown or empty name can be reported.
+_TEXT_VARIABLE_RE = re.compile(r"\{\{\s*([^{}\n]*?)\s*\}\}")
+_RUNS_CASTEP_NAMES = frozenset({"castep_command", "seed_name"})
+#: The variables ``$name`` file and built-in templates are filled with.
+_DOLLAR_TEMPLATE_VARIABLES = (
+    "job_name",
+    "num_processes",
+    "num_nodes",
+    "cores_per_node",
+    "walltime",
+    "working_directory",
+    "seed_name",
+    "castep_command",
+)
+
+
+def template_variable(name: str) -> TemplateVariable | None:
+    """Return the catalogue entry called ``name``, or ``None``."""
+
+    return _TEMPLATE_VARIABLES_BY_NAME.get(name)
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateVariableUse:
+    """One ``{{…}}`` in a template text.
+
+    ``line`` counts from 1; ``start`` and ``end`` are the columns of the
+    opening and just past the closing braces on that line. ``name`` is what
+    the braces hold, which may not be a catalogue name.
+    """
+
+    name: str
+    line: int
+    start: int
+    end: int
+
+    @property
+    def known(self) -> bool:
+        return self.name in _TEMPLATE_VARIABLES_BY_NAME
+
+
+@dataclass(frozen=True, slots=True)
+class TemplateProblem:
+    """Something that stops a template text being used.
+
+    ``line`` counts from 1; ``0`` means the template as a whole.
+    """
+
+    line: int
+    message: str
+
+    def __str__(self) -> str:
+        return f"Line {self.line}: {self.message}" if self.line else self.message
+
+
+class TemplateTextError(ValueError):
+    """A template text that cannot be rendered, with every problem it has."""
+
+    def __init__(self, problems: list[TemplateProblem]) -> None:
+        self.problems = tuple(problems)
+        super().__init__(
+            "The job script template cannot be used: "
+            + " ".join(str(problem) for problem in problems)
+        )
+
+
+def find_template_variables(text: str) -> list[TemplateVariableUse]:
+    """Return every ``{{…}}`` in ``text``, known or not, in reading order."""
+
+    uses: list[TemplateVariableUse] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        for match in _TEXT_VARIABLE_RE.finditer(line):
+            uses.append(
+                TemplateVariableUse(
+                    name=match.group(1), line=number, start=match.start(), end=match.end()
+                )
+            )
+    return uses
+
+
+def _is_comment_line(line: str) -> bool:
+    return line.lstrip().startswith("#")
+
+
+def _runs_castep(line: str) -> bool:
+    """Whether ``line`` is a command using ``{{castep_command}}`` or ``{{seed_name}}``."""
+
+    return not _is_comment_line(line) and any(
+        match.group(1) in _RUNS_CASTEP_NAMES for match in _TEXT_VARIABLE_RE.finditer(line)
+    )
+
+
+def _variable_problems(text: str) -> list[TemplateProblem]:
+    """Unknown or empty ``{{…}}`` names and unclosed ``{{``, line by line."""
+
+    problems: list[TemplateProblem] = []
+    for number, line in enumerate(text.splitlines(), start=1):
+        for match in _TEXT_VARIABLE_RE.finditer(line):
+            name = match.group(1)
+            if not name:
+                problems.append(TemplateProblem(number, "{{}} names no variable."))
+            elif name not in _TEMPLATE_VARIABLES_BY_NAME:
+                problems.append(
+                    TemplateProblem(number, f"{{{{{name}}}}} is not a template variable.")
+                )
+        if "{{" in _TEXT_VARIABLE_RE.sub("", line):
+            problems.append(TemplateProblem(number, "{{ is not closed with }}."))
+    return problems
+
+
+def validate_template_text(text: str) -> list[TemplateProblem]:
+    """Return what stops ``text`` being used as a job script template.
+
+    The first line must start with ``#!`` (``sbatch`` refuses a script that
+    does not), a ``{{…}}`` must name a catalogue variable, every ``{{`` must be
+    closed on its line, and the template must run CASTEP:
+    ``{{castep_command}}`` or ``{{seed_name}}`` on a line that is not a
+    comment. An empty list means the text can be rendered.
+    """
+
+    problems: list[TemplateProblem] = []
+    if text.strip() and not text.startswith("#!"):
+        problems.append(
+            TemplateProblem(
+                1, "A job script must start with #! and its shell, such as #!/bin/bash."
+            )
+        )
+    problems.extend(_variable_problems(text))
+    if not any(_runs_castep(line) for line in text.splitlines()):
+        problems.append(
+            TemplateProblem(
+                0,
+                "The template does not run CASTEP. Use {{castep_command}}, or "
+                "{{seed_name}} on a line that is not a comment.",
+            )
+        )
+    return problems
+
+
+@dataclass(frozen=True, slots=True)
+class OmittedLine:
+    """A template text line left out because its optional variables had no value."""
+
+    line: int
+    variables: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class FilledTemplate:
+    """Template text with its variables filled in, and the lines left out."""
+
+    script: str
+    omitted: tuple[OmittedLine, ...] = ()
+
+
+def fill_template_text(text: str, values: Mapping[str, str | None]) -> FilledTemplate:
+    """Fill every ``{{name}}`` in ``text`` without checking that it runs CASTEP.
+
+    A line using an optional variable whose value is ``None`` or ``""`` is
+    left out and listed in ``omitted``. Raises :class:`TemplateTextError` for an
+    unknown name or an unclosed ``{{``, and ``ValueError`` when a required
+    variable is missing from ``values``. Use :func:`render_template_text` for a
+    whole job script.
+    """
+
+    problems = _variable_problems(text)
+    if problems:
+        raise TemplateTextError(problems)
+    kept: list[str] = []
+    omitted: list[OmittedLine] = []
+    for number, line in enumerate(text.splitlines(keepends=True), start=1):
+        names = [match.group(1) for match in _TEXT_VARIABLE_RE.finditer(line)]
+        empty_optional = tuple(
+            name
+            for name in dict.fromkeys(names)
+            if _TEMPLATE_VARIABLES_BY_NAME[name].optional and not values.get(name)
+        )
+        if empty_optional:
+            omitted.append(OmittedLine(line=number, variables=empty_optional))
+            continue
+        for name in names:
+            if values.get(name) is None and not _TEMPLATE_VARIABLES_BY_NAME[name].optional:
+                raise ValueError(f"No value for the template variable {{{{{name}}}}}.")
+        kept.append(_TEXT_VARIABLE_RE.sub(lambda match: str(values[match.group(1)]), line))
+    return FilledTemplate(script="".join(kept), omitted=tuple(omitted))
+
+
+def render_template_text(text: str, values: Mapping[str, str | None]) -> str:
+    """Render a ``{{name}}`` template text with ``values``.
+
+    A line that uses an optional variable whose value is ``None`` or ``""`` is
+    left out. Nothing else is added: no partition or memory directive is
+    spliced in. Raises :class:`TemplateTextError` naming each problem
+    :func:`validate_template_text` finds, and when every line that runs CASTEP
+    is left out.
+    """
+
+    problems = validate_template_text(text)
+    if problems:
+        raise TemplateTextError(problems)
+    filled = fill_template_text(text, values)
+    problems = _omitted_run_problems(text, filled)
+    if problems:
+        raise TemplateTextError(problems)
+    return filled.script
+
+
+def _omitted_run_problems(text: str, filled: FilledTemplate) -> list[TemplateProblem]:
+    """A problem for each CASTEP line left out, when every one of them is."""
+
+    run_lines = {
+        number for number, line in enumerate(text.splitlines(), start=1) if _runs_castep(line)
+    }
+    omitted_runs = [omitted for omitted in filled.omitted if omitted.line in run_lines]
+    if not run_lines or len(omitted_runs) < len(run_lines):
+        return []
+    return [
+        TemplateProblem(
+            omitted.line,
+            "This line runs CASTEP but is left out because "
+            + " and ".join(f"{{{{{name}}}}}" for name in omitted.variables)
+            + " has no value.",
+        )
+        for omitted in omitted_runs
+    ]
+
+
+def submission_template_problems(
+    text: str, *, queue_name: str = "", mem_per_cpu_gb: float | None = None
+) -> list[TemplateProblem]:
+    """Return what stops ``text`` rendering for a submission on this queue and memory.
+
+    The problems of :func:`validate_template_text`, and then whether the
+    optional values leave out every line that runs CASTEP. The other values
+    do not change which lines are kept, so a submission can be checked before
+    anything is sent.
+    """
+
+    problems = validate_template_text(text)
+    if problems:
+        return problems
+    values: dict[str, str | None] = {
+        variable.name: "x" for variable in TEMPLATE_VARIABLES if not variable.optional
+    }
+    values["queue"] = queue_name.strip()
+    values["mem_per_cpu"] = format_mem_per_cpu(mem_per_cpu_gb)
+    return _omitted_run_problems(text, fill_template_text(text, values))
+
+
+def castep_command(
+    *, queue_system: str, num_processes: int, castep_executable: str, seed_name: str
+) -> str:
+    """Return the command that runs CASTEP: ``srun`` for SLURM, ``mpirun`` otherwise."""
+
+    processes = max(1, int(num_processes))
+    launcher = "srun -n" if queue_system.strip().lower() == "slurm" else "mpirun -np"
+    return f"{launcher} {processes} {shlex.quote(castep_executable)} {seed_name}"
+
+
+def template_variable_values(
+    *,
+    queue_system: str,
+    seed_name: str,
+    num_processes: int,
+    cores_per_node: int,
+    walltime: str,
+    working_directory: str,
+    castep_executable: str,
+    queue_name: str = "",
+    mem_per_cpu_gb: float | None = None,
+) -> dict[str, str]:
+    """Return the value of every catalogue variable for one job.
+
+    ``working_directory`` and ``castep_executable`` are shell-quoted, as they
+    are in ``castep_command``. An optional variable with nothing to say is
+    ``""``.
+    """
+
+    processes = max(1, int(num_processes))
+    cores = max(1, int(cores_per_node))
+    return {
+        "job_name": seed_name,
+        "seed_name": seed_name,
+        "num_processes": str(processes),
+        "num_nodes": str(max(1, int(ceil(processes / cores)))),
+        "cores_per_node": str(cores),
+        "walltime": walltime,
+        "working_directory": shlex.quote(working_directory),
+        "castep_executable": shlex.quote(castep_executable),
+        "castep_command": castep_command(
+            queue_system=queue_system,
+            num_processes=processes,
+            castep_executable=castep_executable,
+            seed_name=seed_name,
+        ),
+        "queue": queue_name.strip(),
+        "mem_per_cpu": format_mem_per_cpu(mem_per_cpu_gb),
+    }
+
+
+def format_mem_per_cpu(mem_per_cpu_gb: float | None) -> str:
+    """Return a per-CPU memory request in GB as SLURM writes it, or ``""`` for none.
 
     SLURM's ``--mem-per-cpu`` takes an integer with an optional unit suffix, so
     ``7.5`` GB cannot be written as ``7.5G``. Whole numbers of gigabytes render
-    as ``G``; anything else is converted to whole megabytes (``7.5`` -> ``7680M``).
-
-    ``--mem-per-cpu`` is per *allocated CPU*, not per task. MuFinder submits
-    pure-MPI CASTEP runs and never sets ``--cpus-per-task``, which SLURM
-    defaults to 1, so one CPU is one MPI rank and this value is the per-rank
-    memory ceiling enforced by the cgroup.
+    as ``G``; anything else is converted to whole megabytes (``7.5`` → ``7680M``).
     """
 
     if mem_per_cpu_gb is None:
@@ -79,8 +450,25 @@ def format_mem_per_cpu_directive(mem_per_cpu_gb: float | None) -> str:
     if megabytes <= 0:
         return ""
     if megabytes % 1024 == 0:
-        return f"#SBATCH --mem-per-cpu={megabytes // 1024}G"
-    return f"#SBATCH --mem-per-cpu={megabytes}M"
+        return f"{megabytes // 1024}G"
+    return f"{megabytes}M"
+
+
+def format_mem_per_cpu_directive(mem_per_cpu_gb: float | None) -> str:
+    """Return the ``#SBATCH`` memory directive for a per-CPU request in GB.
+
+    Returns ``""`` when no positive request is set, so callers can treat "no
+    memory requested" as "emit nothing" and leave scheduler defaults in place.
+    The value is written by :func:`format_mem_per_cpu`.
+
+    ``--mem-per-cpu`` is per *allocated CPU*, not per task. MuFinder submits
+    pure-MPI CASTEP runs and never sets ``--cpus-per-task``, which SLURM
+    defaults to 1, so one CPU is one MPI rank and this value is the per-rank
+    memory ceiling enforced by the cgroup.
+    """
+
+    value = format_mem_per_cpu(mem_per_cpu_gb)
+    return f"#SBATCH --mem-per-cpu={value}" if value else ""
 
 
 def format_partition_directive(queue_name: str) -> str:
@@ -91,17 +479,33 @@ def format_partition_directive(queue_name: str) -> str:
 
 
 def template_sets_partition(
-    template_script_path: str, *, cluster_name: str, queue_system: str
+    template_script_path: str,
+    *,
+    cluster_name: str,
+    queue_system: str,
+    template_script_text: str = "",
 ) -> bool:
     """Return whether the cluster's job template hard-codes a partition.
 
     Such a template wins over the queue chosen for a submission, so the dialogs
     use this to say the choice will not reach the script. A template that
-    cannot be read sets nothing.
+    cannot be read sets nothing. Template text sets one when an ``#SBATCH``
+    line names a partition and no partition line uses ``{{queue}}``.
     """
 
     if queue_system.strip().lower() != "slurm":
         return False
+    if template_script_text.strip():
+        partition_lines = [
+            line
+            for line in template_script_text.splitlines()
+            if _SBATCH_PARTITION_LINE_RE.match(line)
+        ]
+        uses_queue = any(
+            any(use.name == "queue" for use in find_template_variables(line))
+            for line in partition_lines
+        )
+        return bool(partition_lines) and not uses_queue
     try:
         template = load_template_for_cluster(
             template_script_path,
@@ -161,14 +565,19 @@ def insert_partition_directive(script: str, queue_name: str) -> str:
     )
 
 
+def read_template_file(path: Path | str) -> str:
+    """Return the text of a template file; raises ``OSError`` or ``UnicodeDecodeError``."""
+
+    return Path(path).read_text(encoding="utf-8")
+
+
 def load_template(path: Path | str) -> Template:
     """Load a script template from disk."""
 
     token = str(path).strip()
     if token in _BUILTIN_TEMPLATES:
         return Template(_BUILTIN_TEMPLATES[token])
-    content = Path(path).read_text(encoding="utf-8")
-    return Template(content)
+    return Template(read_template_file(path))
 
 
 def is_builtin_template(template_script_path: str) -> bool:
@@ -177,13 +586,18 @@ def is_builtin_template(template_script_path: str) -> bool:
     return template_script_path.strip() in _BUILTIN_TEMPLATE_LABELS
 
 
-def template_display_name(template_script_path: str, *, cluster_name: str) -> str:
+def template_display_name(
+    template_script_path: str, *, cluster_name: str, template_script_text: str = ""
+) -> str:
     """Name the template a SLURM profile uses, as the user knows it.
 
-    A file is shown by its name. An empty setting names the built-in that
-    ``load_template_for_cluster`` falls back to.
+    Template text is :data:`CUSTOM_TEMPLATE_LABEL`. A file is shown by its
+    name. An empty setting names the built-in that ``load_template_for_cluster``
+    falls back to.
     """
 
+    if template_script_text.strip():
+        return CUSTOM_TEMPLATE_LABEL
     configured = template_script_path.strip()
     if configured in _BUILTIN_TEMPLATE_LABELS:
         return _BUILTIN_TEMPLATE_LABELS[configured]
@@ -238,6 +652,7 @@ def render_job_script(
     castep_executable: str,
     mem_per_cpu_gb: float | None = None,
     queue_name: str = "",
+    template_script_text: str = "",
 ) -> str:
     """Render a cluster scheduler submission script from its runtime inputs.
 
@@ -284,36 +699,48 @@ def render_job_script(
     :param queue_name: Optional SLURM partition, emitted as ``#SBATCH -p`` on
         the slurm path only, unless the template already names a partition.
         ``""`` (the default) emits nothing.
+    :param template_script_text: Template text stored in the profile. When it
+        is not blank it is used instead of ``template_script_path`` and rendered
+        by :func:`render_template_text`, with no directive spliced in; it raises
+        :class:`TemplateTextError` when the text cannot be used.
     """
 
+    if template_script_text.strip():
+        return render_template_text(
+            template_script_text,
+            template_variable_values(
+                queue_system=queue_system,
+                seed_name=seed_name,
+                num_processes=num_processes,
+                cores_per_node=cores_per_node,
+                walltime=walltime,
+                working_directory=remote_dir,
+                castep_executable=castep_executable,
+                queue_name=queue_name,
+                mem_per_cpu_gb=mem_per_cpu_gb,
+            ),
+        )
     template = load_template_for_cluster(
         template_script_path,
         cluster_name=cluster_name,
         queue_system=queue_system,
     )
-    nodes = max(1, int(ceil(max(1, int(num_processes)) / max(1, int(cores_per_node)))))
-    is_slurm = queue_system.strip().lower() == "slurm"
-    if is_slurm:
-        command = (
-            f"srun -n {max(1, int(num_processes))} {shlex.quote(castep_executable)} {seed_name}"
-        )
-    else:
-        command = (
-            f"mpirun -np {max(1, int(num_processes))} {shlex.quote(castep_executable)} {seed_name}"
-        )
-    script = populate_template(
-        template,
-        {
-            "job_name": seed_name,
-            "num_processes": str(max(1, int(num_processes))),
-            "num_nodes": str(nodes),
-            "cores_per_node": str(max(1, int(cores_per_node))),
-            "walltime": walltime,
-            "working_directory": remote_dir,
-            "seed_name": seed_name,
-            "castep_command": command,
-        },
+    values = template_variable_values(
+        queue_system=queue_system,
+        seed_name=seed_name,
+        num_processes=num_processes,
+        cores_per_node=cores_per_node,
+        walltime=walltime,
+        working_directory=remote_dir,
+        castep_executable=castep_executable,
     )
+    # ``$name`` templates keep the eight variables they have always had, with
+    # the working directory as it is, so a file renders as it did.
+    values["working_directory"] = remote_dir
+    script = populate_template(
+        template, {name: values[name] for name in _DOLLAR_TEMPLATE_VARIABLES}
+    )
+    is_slurm = queue_system.strip().lower() == "slurm"
     if not is_slurm:
         return script
     script = insert_partition_directive(script, queue_name)

@@ -1239,6 +1239,7 @@ def test_prepare_cluster_submission_expands_retrieval_flags_into_runner_keywords
         "comment": "",
         "processes_per_node": None,
         "castep_executable": "",
+        "template_script_text": "",
         "allow_existing_remote_directory": False,
         **flags.as_kwargs(),
     }

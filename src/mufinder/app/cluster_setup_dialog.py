@@ -6,6 +6,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QListWidget,
     QMessageBox,
+    QPlainTextEdit,
     QPushButton,
     QSpinBox,
     QTableWidgetItem,
@@ -40,7 +42,9 @@ from mufinder.app.cluster_ui_utils import (
     show_detailed_warning,
 )
 from mufinder.app.decimal_input import DecimalLineEdit
+from mufinder.app.file_dialogs import RememberedFileDialogs
 from mufinder.app.theme import (
+    controls_scroll_area,
     style_help_button,
     style_hint_text,
     style_inline_group,
@@ -51,7 +55,13 @@ from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.cluster_setup import load_cluster_configs, save_cluster_configs
 from mufinder.domain.cluster import ClusterConfig, ClusterQueue
 from mufinder.services.cluster_queues import queue_issues, walltime_issue
-from mufinder.services.script_template import is_builtin_template, template_display_name
+from mufinder.services.script_template import (
+    CUSTOM_TEMPLATE_LABEL,
+    is_builtin_template,
+    read_template_file,
+    template_display_name,
+    validate_template_text,
+)
 from mufinder.services.keychain import (
     credential_store_for_display,
     is_glamdring_keychain_supported,
@@ -83,6 +93,10 @@ _QUEUE_HEADERS = (
     "CASTEP executable",
     "Template script",
 )
+#: Lines of template text the Scheduler tab shows without scrolling.
+_TEMPLATE_TEXT_LINES = 8
+_TEMPLATE_FILE_CONTEXT = "cluster_job_template"
+
 _SLURM_MEMORY_HEADER = "Memory per CPU (GB)"
 _ADDQUEUE_MEMORY_HEADER = "Memory per core (GB)"
 
@@ -136,7 +150,11 @@ class ClusterSetupDialog(QDialog):
         self._tabs = QTabWidget(self)
         style_tab_widget(self._tabs)
         self._tabs.addTab(self._build_connection_tab(), "Connection")
-        self._tabs.addTab(self._build_scheduler_tab(), "Scheduler")
+        # The template text makes the Scheduler tab the tallest; it scrolls
+        # rather than holding the whole dialog at its height.
+        self._scheduler_scroll = controls_scroll_area(self._tabs)
+        self._scheduler_scroll.setWidget(self._build_scheduler_tab())
+        self._tabs.addTab(self._scheduler_scroll, "Scheduler")
         self._tabs.addTab(self._build_queues_tab(), "Queues")
         body.addWidget(self._tabs, 1)
 
@@ -313,9 +331,34 @@ class ClusterSetupDialog(QDialog):
         self._template_name_label = QLabel(self._template_path_row)
         template_layout.addWidget(self._template_name_label, 1)
         self._template_custom_button = QPushButton("Use custom file…", self._template_path_row)
+        self._template_custom_button.setToolTip(
+            "Use a job script file on this computer. It is read at every submission."
+        )
         template_layout.addWidget(self._template_custom_button)
+        self._template_load_button = QPushButton("Load from file…", self._template_path_row)
+        self._template_load_button.setToolTip(
+            "Copy a job script from a file into the template text below."
+        )
+        template_layout.addWidget(self._template_load_button)
         self._template_builtin_button = QPushButton("Use built-in", self._template_path_row)
         template_layout.addWidget(self._template_builtin_button)
+        self._template_text_edit = QPlainTextEdit(tab)
+        self._template_text_edit.setAccessibleName("Template text")
+        self._template_text_edit.setPlaceholderText(
+            "Paste a job script with {{variables}}, or leave empty to use the template above."
+        )
+        self._template_text_edit.setToolTip(
+            "The job script MuFinder submits, with {{name}} where a value is filled in. "
+            "It is used instead of a template file."
+        )
+        self._template_text_edit.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        self._template_text_edit.setTabChangesFocus(True)
+        self._template_text_edit.setFont(
+            QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        )
+        self._template_text_edit.setMinimumHeight(
+            self._template_text_edit.fontMetrics().lineSpacing() * _TEMPLATE_TEXT_LINES
+        )
         self._castep_exec_edit = QLineEdit(tab)
         self._castep_exec_edit.setPlaceholderText("castep.mpi")
         self._cores_per_node_spin = QSpinBox(tab)
@@ -343,6 +386,8 @@ class ClusterSetupDialog(QDialog):
         self._cluster_form.addRow("Default remote working directory", self._working_dir_edit)
         self._template_label = QLabel("Template script", tab)
         self._cluster_form.addRow(self._template_label, self._template_path_row)
+        self._template_text_label = QLabel("Template text", tab)
+        self._cluster_form.addRow(self._template_text_label, self._template_text_edit)
         self._cluster_form.addRow("CASTEP executable", self._castep_exec_edit)
         self._cluster_form.addRow("Cores per node", self._cores_per_node_spin)
         self._walltime_label = QLabel("Default walltime", tab)
@@ -490,9 +535,9 @@ class ClusterSetupDialog(QDialog):
         self._jump_key_browse_button.clicked.connect(self._browse_jump_key_path)
         self._keychain_help_button.clicked.connect(self._show_keychain_help)
         self._template_custom_button.clicked.connect(self._browse_template_path)
-        self._template_builtin_button.clicked.connect(
-            lambda: self._set_template_path(self._builtin_template)
-        )
+        self._template_load_button.clicked.connect(self._load_template_text)
+        self._template_builtin_button.clicked.connect(self._use_builtin_template)
+        self._template_text_edit.textChanged.connect(self._refresh_name_dependent_controls)
         self._add_queue_button.clicked.connect(self._add_queue)
         self._remove_queue_button.clicked.connect(self._remove_queue)
         self._queue_table_shortcuts = bind_delete_shortcuts(
@@ -676,6 +721,7 @@ class ClusterSetupDialog(QDialog):
         if is_builtin_template(config.template_script_path):
             self._builtin_templates[config.name] = config.template_script_path
         self._builtin_template = self._builtin_templates.get(config.name, "")
+        self._template_text_edit.setPlainText(config.template_script_text)
         self._set_template_path(config.template_script_path)
         self._castep_exec_edit.setText(config.castep_executable)
         self._default_memory_spin.setValue(
@@ -699,17 +745,41 @@ class ClusterSetupDialog(QDialog):
         self._template_path = path.strip()
         self._refresh_name_dependent_controls()
 
+    def _use_builtin_template(self) -> None:
+        """Go back to the built-in template: no file and no template text."""
+
+        if not self._confirm_discarding_template_text("Use built-in", "Use built-in"):
+            return
+        self._template_text_edit.clear()
+        self._set_template_path(self._builtin_template)
+
+    def _confirm_discarding_template_text(self, title: str, action: str) -> bool:
+        """Ask before template text is cleared or replaced; no text needs no question."""
+
+        if not self._template_text_edit.toPlainText().strip():
+            return True
+        return workflow_table_utils.confirm_destructive(
+            self,
+            title,
+            "Discard the template text?",
+            "The text in the Template text box is replaced and cannot be restored.",
+            accept_label=action,
+        )
+
     def _refresh_name_dependent_controls(self) -> None:
         """Keep the username prompt and the built-in template's name with the cluster's."""
 
         name = self._name_edit.text().strip()
         self._username_edit.setPlaceholderText(f"your {name} username" if name else "your username")
+        text = self._template_text_edit.toPlainText()
         self._template_name_label.setText(
-            template_display_name(self._template_path, cluster_name=name)
+            template_display_name(self._template_path, cluster_name=name, template_script_text=text)
         )
-        custom = bool(self._template_path) and not is_builtin_template(self._template_path)
-        self._template_name_label.setToolTip(self._template_path if custom else "")
-        self._template_builtin_button.setEnabled(custom)
+        custom_file = bool(self._template_path) and not is_builtin_template(self._template_path)
+        self._template_name_label.setToolTip(
+            self._template_path if custom_file and not text.strip() else ""
+        )
+        self._template_builtin_button.setEnabled(custom_file or bool(text.strip()))
 
     def _set_keyword_mode(self, mode: str) -> None:
         index = self._keyword_mode_combo.findData(mode.strip().lower())
@@ -793,6 +863,8 @@ class ClusterSetupDialog(QDialog):
         is_slurm = self._queue_system_combo.currentText().strip().lower() == "slurm"
         self._template_label.setVisible(is_slurm)
         self._template_path_row.setVisible(is_slurm)
+        self._template_text_label.setVisible(is_slurm)
+        self._template_text_edit.setVisible(is_slurm)
         self._default_memory_label.setVisible(is_addqueue)
         self._default_memory_spin.setVisible(is_addqueue)
         self._default_mem_per_cpu_check.setVisible(is_slurm)
@@ -842,13 +914,41 @@ class ClusterSetupDialog(QDialog):
             _QUEUE_EXECUTABLE_COLUMN: queue.castep_executable,
             _QUEUE_TEMPLATE_COLUMN: queue.template_script_path,
         }
+        if queue.template_script_text.strip():
+            values[_QUEUE_TEMPLATE_COLUMN] = CUSTOM_TEMPLATE_LABEL
         for column, text in values.items():
             self._queue_table.setItem(row, column, QTableWidgetItem(text))
+        # The table has no editor for a queue's template text; it rides on the
+        # name cell so a rename or a round trip through the form keeps it, and
+        # its template cell names it and cannot be edited, since the text wins
+        # over any file typed there.
+        self._queue_table.item(row, _QUEUE_NAME_COLUMN).setData(
+            Qt.ItemDataRole.UserRole, queue.template_script_text
+        )
+        if queue.template_script_text.strip():
+            template_item = self._queue_table.item(row, _QUEUE_TEMPLATE_COLUMN)
+            template_item.setFlags(template_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            template_item.setData(Qt.ItemDataRole.UserRole, queue.template_script_path)
+            template_item.setToolTip("This queue has its own template text.")
         return row
 
     def _queue_cell(self, row: int, column: int) -> str:
         item = self._queue_table.item(row, column)
         return item.text().strip() if item is not None else ""
+
+    def _queue_template_path(self, row: int) -> str:
+        """The queue's template file; a cell naming template text keeps the stored path."""
+
+        if self._queue_template_text(row).strip():
+            item = self._queue_table.item(row, _QUEUE_TEMPLATE_COLUMN)
+            path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            return path if isinstance(path, str) else ""
+        return self._queue_cell(row, _QUEUE_TEMPLATE_COLUMN)
+
+    def _queue_template_text(self, row: int) -> str:
+        item = self._queue_table.item(row, _QUEUE_NAME_COLUMN)
+        text = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return text if isinstance(text, str) else ""
 
     def _queue_names_in_table(self) -> list[str]:
         names: list[str] = []
@@ -948,9 +1048,8 @@ class ClusterSetupDialog(QDialog):
                     default_memory_gb=memory if is_addqueue else None,
                     default_mem_per_cpu_gb=None if is_addqueue else memory,
                     castep_executable=self._queue_cell(row, _QUEUE_EXECUTABLE_COLUMN),
-                    template_script_path=""
-                    if is_addqueue
-                    else self._queue_cell(row, _QUEUE_TEMPLATE_COLUMN),
+                    template_script_path="" if is_addqueue else self._queue_template_path(row),
+                    template_script_text=self._queue_template_text(row),
                 )
             )
         issues = queue_issues(queues, profile_walltime=self._walltime_edit.text().strip())
@@ -973,6 +1072,8 @@ class ClusterSetupDialog(QDialog):
             self._jump_key_path_edit.setText(path)
 
     def _browse_template_path(self) -> None:
+        if not self._confirm_discarding_template_text("Use custom file", "Use custom file"):
+            return
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Select submission template",
@@ -980,7 +1081,30 @@ class ClusterSetupDialog(QDialog):
             "Shell Scripts (*.sh);;All Files (*)",
         )
         if path:
+            # A file is the template only without template text, which wins.
+            self._template_text_edit.clear()
             self._set_template_path(path)
+
+    def _load_template_text(self) -> None:
+        """Copy a job script from a file into the template text."""
+
+        if not self._confirm_discarding_template_text("Load from file", "Load from file"):
+            return
+        path, _ = RememberedFileDialogs(self._settings, self).get_open_file_name(
+            "Load job script template",
+            "Shell scripts (*.sh);;All files (*)",
+            _TEMPLATE_FILE_CONTEXT,
+        )
+        if not path:
+            return
+        try:
+            text = read_template_file(path)
+        except (OSError, UnicodeDecodeError) as exc:
+            QMessageBox.warning(
+                self, "Template not loaded", f"MuFinder could not read {path}:\n{exc}"
+            )
+            return
+        self._template_text_edit.setPlainText(text)
 
     def _show_keychain_help(self) -> None:
         QMessageBox.information(
@@ -1030,6 +1154,7 @@ class ClusterSetupDialog(QDialog):
             cores_per_node=self._cores_per_node_spin.value(),
             default_walltime=walltime,
             template_script_path=self._template_path,
+            template_script_text=self._template_text_edit.toPlainText(),
             castep_executable=self._castep_exec_edit.text().strip() or "castep.mpi",
             default_queue_name=default_queue_name,
             default_memory_gb=default_memory_gb,
@@ -1132,6 +1257,13 @@ class ClusterSetupDialog(QDialog):
             walltime_problem = walltime_issue(config.default_walltime)
             if walltime_problem:
                 issues.append(f"Cluster '{config.name}': {walltime_problem}")
+            if config.queue_system.strip().lower() == "slurm" and (
+                config.template_script_text.strip()
+            ):
+                issues.extend(
+                    f"Cluster '{config.name}' template text: {problem}"
+                    for problem in validate_template_text(config.template_script_text)
+                )
         return issues
 
     def _accept_and_save(self) -> None:

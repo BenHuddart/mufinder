@@ -52,6 +52,7 @@ from mufinder.cluster_setup import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.job_artifacts import RetrievalFlags
+from mufinder.services.script_template import submission_template_problems
 from mufinder.services.job_execution_controller import (
     ClusterJobSubmission,
     PreparedClusterSubmission,
@@ -462,6 +463,7 @@ def build_cluster_submissions(
                     if cluster.queue_system.strip().lower() == "addqueue"
                     else None,
                     castep_executable=queue_cluster.castep_executable,
+                    template_script_text=queue_cluster.template_script_text,
                     allow_existing_remote_directory=target.allow_existing_remote_directory,
                     retrieval=retrieval_flags(job),
                 ),
@@ -505,9 +507,26 @@ def plan_cluster_submission(
     it could not (called only when there are any).
 
     ``failed`` lists directory-check errors, then local clean-up errors, then
-    start-again jobs in a protected directory.
+    start-again jobs in a protected directory. Template text on the chosen
+    queue that cannot be used fails every job before any of these steps, so
+    nothing is checked, deleted or cleared for a submission that cannot run.
     """
 
+    queue_name = getattr(submission, "queue_name", "")
+    queue_cluster = cluster.for_queue(queue_name)
+    if queue_cluster.queue_system.strip().lower() != "addqueue" and (
+        queue_cluster.template_script_text.strip()
+    ):
+        problems = submission_template_problems(
+            queue_cluster.template_script_text,
+            queue_name=queue_name,
+            mem_per_cpu_gb=getattr(submission, "mem_per_cpu_gb", None),
+        )
+        if problems:
+            reason = "the job script template cannot be used. " + " ".join(
+                str(problem) for problem in problems
+            )
+            return ClusterSubmissionPlan(failed=[f"- {job.label}: {reason}" for job in jobs])
     target_plan = plan_remote_targets(
         jobs,
         cluster_name=cluster.name,

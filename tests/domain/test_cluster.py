@@ -76,3 +76,34 @@ def test_max_walltime_is_per_queue() -> None:
     assert _PROFILE.max_walltime_for_queue("hourly") == "01:00:00"
     assert _PROFILE.max_walltime_for_queue("general") == ""
     assert _PROFILE.max_walltime_for_queue("unknown") == ""
+
+
+def test_for_queue_resolves_template_text_against_the_queue_template() -> None:
+    profile_text = "{{castep_command}}\n"
+    queue_text = "srun {{seed_name}}\n"
+    profile = ClusterConfig(
+        name="PSI",
+        hostname="login.psi.example",
+        template_script_path="/templates/psi.sh",
+        template_script_text=profile_text,
+        queues=(
+            ClusterQueue(name="plain"),
+            ClusterQueue(name="file", template_script_path="/templates/file.sh"),
+            ClusterQueue(name="text", template_script_text=queue_text),
+            ClusterQueue(name="blank", template_script_text="  \n"),
+        ),
+    )
+
+    # A queue with nothing of its own keeps the profile's text.
+    assert profile.for_queue("plain").template_script_text == profile_text
+    # A queue's own file wins over the profile's text.
+    file_queue = profile.for_queue("file")
+    assert (file_queue.template_script_path, file_queue.template_script_text) == (
+        "/templates/file.sh",
+        "",
+    )
+    # A queue's own text wins over everything.
+    assert profile.for_queue("text").template_script_text == queue_text
+    # Blank text is no override.
+    assert profile.for_queue("blank").template_script_text == profile_text
+    assert profile.for_queue("unlisted").template_script_text == profile_text

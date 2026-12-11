@@ -59,6 +59,9 @@ class ClusterQueue:
     default_mem_per_cpu_gb: float | None = None
     castep_executable: str = ""
     template_script_path: str = ""
+    #: Job script template text with ``{{name}}`` variables. Not blank, it
+    #: wins over ``template_script_path``.
+    template_script_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +104,10 @@ class ClusterConfig:
     #: The compute nodes an addqueue equal-placement request can use. Empty
     #: means MuFinder knows no limit beyond the request's own arithmetic.
     node_groups: tuple[ClusterNodeGroup, ...] = ()
+    #: Job script template text with ``{{name}}`` variables. Not blank, it
+    #: wins over ``template_script_path``. Last, so positional construction
+    #: keeps its meaning.
+    template_script_text: str = ""
 
     def working_directory_for(self, username: str | None = None) -> str:
         """Return the default working directory with ``{username}`` filled in.
@@ -156,6 +163,14 @@ class ClusterConfig:
         queue = self.queue(target)
         if queue is None:
             return replace(self, default_queue_name=target)
+        # A queue's own template, text or file, replaces the profile's whole.
+        template_path = queue.template_script_path.strip() or self.template_script_path
+        if queue.template_script_text.strip():
+            template_text = queue.template_script_text
+        elif queue.template_script_path.strip():
+            template_text = ""
+        else:
+            template_text = self.template_script_text
         return replace(
             self,
             default_queue_name=target,
@@ -172,7 +187,8 @@ class ClusterConfig:
                 else self.default_mem_per_cpu_gb
             ),
             castep_executable=queue.castep_executable.strip() or self.castep_executable,
-            template_script_path=queue.template_script_path.strip() or self.template_script_path,
+            template_script_path=template_path,
+            template_script_text=template_text,
         )
 
     def max_walltime_for_queue(self, name: str) -> str:

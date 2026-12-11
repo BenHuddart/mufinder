@@ -237,18 +237,27 @@ The job runs on the cluster's default queue, with that queue's overrides of
 the template, executable, walltime and memory applied first. On SLURM the
 default queue is added to the script as ``#SBATCH -p``, and its memory per
 CPU as ``#SBATCH --mem-per-cpu``, unless the template already names a
-partition or a memory request.
+partition or a memory request. Template text stored in the profile gets
+neither: its ``{{queue}}`` and ``{{mem_per_cpu}}`` are filled with them
+instead, and template text that cannot be used counts as no template.
 
 - The *run line* is the last command in the template that mentions
-  ``$castep_command`` or ``$seed_name``. Everything above it (scheduler
+  ``$castep_command`` or ``$seed_name``. In template text it is the last
+  command using ``{{castep_command}}``; failing that, the last command using
+  ``{{seed_name}}`` together with ``{{castep_executable}}`` or a word whose
+  base name is ``castep`` or ``castep.<suffix>`` (so ``{{seed_name}}.castep``
+  in a copy does not count); failing that, the last one using
+  ``{{seed_name}}``.
+  Template text is read on SLURM profiles only. Everything above it (scheduler
   directives such as partition and account, ``module load`` lines, other
   environment setup) is kept, with one process, one node, and a one hour
   walltime of its own rather than the cluster's default job walltime (the
   default queue's maximum instead, when that is shorter). The run
   line and anything after it are dropped.
 - The *launcher* is whatever precedes the CASTEP executable on the run line
-  (``srun -n 1``, for example). For ``$castep_command`` it is the launcher
-  MuFinder itself builds for real jobs.
+  (``srun -n 1``, for example). For ``$castep_command`` (or
+  ``{{castep_command}}``) it is the launcher MuFinder itself builds for real
+  jobs.
 - The *executable* is the one the run line names if the template hard-codes it,
   otherwise the cluster's configured CASTEP executable.
 - Inside the job the launcher is used as little as the cluster allows, because

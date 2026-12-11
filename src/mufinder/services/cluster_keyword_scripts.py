@@ -22,8 +22,12 @@ from mufinder.services.script_template import (
     format_mem_per_cpu_directive,
     insert_partition_directive,
     insert_sbatch_directive,
+    fill_template_text,
+    find_template_variables,
     load_template_for_cluster,
     populate_template,
+    template_variable_values,
+    validate_template_text,
 )
 from mufinder.services.shell_templates import render_shell_template
 
@@ -121,6 +125,9 @@ class JobTemplatePlan:
     #: The executable the template runs; may differ from the configured one
     #: when the template hard-codes it.
     executable: str
+    #: Whether the preamble came from template text, which says itself where
+    #: the partition and memory go, so no directive is spliced into it.
+    from_text: bool = False
 
     @property
     def setup_lines(self) -> tuple[str, ...]:
@@ -143,11 +150,14 @@ def job_template_plan(
     """Read the cluster's job template, or return ``None`` if it has none.
 
     The run line is the last command that mentions ``$castep_command`` or
-    ``$seed_name``. Everything above it is kept; it and everything below are
-    dropped, because they act on a calculation that the keyword job does not
-    run.
+    ``$seed_name`` (``{{castep_command}}`` or ``{{seed_name}}`` in template
+    text). Everything above it is kept; it and everything below are dropped,
+    because they act on a calculation that the keyword job does not run.
+    Template text that cannot be used counts as no template.
     """
 
+    if config.template_script_text.strip() and config.queue_system.strip().lower() == "slurm":
+        return _text_template_plan(config, working_directory=working_directory)
     try:
         template = load_template_for_cluster(
             config.template_script_path,
@@ -189,26 +199,127 @@ def job_template_plan(
         # ``render_job_script``), so its launcher is known exactly.
         launcher, executable = default_launcher, configured_executable
     else:
-        try:
-            words = shlex.split(Template(run_line).safe_substitute(variables))
-        except ValueError:
-            words = []
-        index = next(
-            (
-                position
-                for position, word in enumerate(words)
-                if posixpath.basename(word).lower().startswith("castep")
-                or (configured_executable and word == configured_executable)
-            ),
-            None,
+        launcher, executable = _launcher_from_run_line(
+            Template(run_line).safe_substitute(variables), configured_executable, default_launcher
         )
-        if index is None:
-            launcher, executable = default_launcher, configured_executable
-        else:
-            launcher, executable = tuple(words[:index]), words[index]
 
     preamble = populate_template(Template("\n".join(raw_lines[:run_index])), variables).splitlines()
     return JobTemplatePlan(preamble=tuple(preamble), launcher=launcher, executable=executable)
+
+
+def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> JobTemplatePlan | None:
+    """``job_template_plan`` for ``{{name}}`` template text."""
+
+    text = config.template_script_text
+    if validate_template_text(text):
+        return None
+    raw_lines = text.splitlines()
+
+    def last_command_using(names: set[str]) -> int | None:
+        return next(
+            (
+                index
+                for index in range(len(raw_lines) - 1, -1, -1)
+                if not raw_lines[index].lstrip().startswith("#")
+                and any(use.name in names for use in find_template_variables(raw_lines[index]))
+            ),
+            None,
+        )
+
+    # The launch is the last command using ``{{castep_command}}``, or else the
+    # last using ``{{seed_name}}`` with ``{{castep_executable}}`` or a CASTEP
+    # binary (a word whose base name is ``castep`` or ``castep.<suffix>``), so
+    # a later ``cp {{seed_name}}.castep …`` or message is not taken for it.
+    # Only if there is none is the last ``{{seed_name}}`` command used.
+    run_index = last_command_using({"castep_command"})
+    if run_index is None:
+        run_index = next(
+            (
+                index
+                for index in range(len(raw_lines) - 1, -1, -1)
+                if _launches_castep_with_seed(raw_lines[index])
+            ),
+            None,
+        )
+    if run_index is None:
+        run_index = last_command_using({"seed_name"})
+    if run_index is None:
+        return None
+
+    configured_executable = config.castep_executable.strip()
+    values = template_variable_values(
+        queue_system=config.queue_system,
+        seed_name="keywords",
+        num_processes=1,
+        cores_per_node=1,
+        walltime=_keyword_job_walltime(config),
+        working_directory=working_directory or ".",
+        castep_executable=configured_executable,
+        queue_name=config.default_queue_name,
+        mem_per_cpu_gb=config.default_mem_per_cpu_gb,
+    )
+    values["job_name"] = _KEYWORD_JOB_NAME
+    is_slurm = config.queue_system.strip().lower() == "slurm"
+    default_launcher = ("srun", "-n", "1") if is_slurm else ("mpirun", "-np", "1")
+
+    run_line = raw_lines[run_index]
+    if any(use.name == "castep_command" for use in find_template_variables(run_line)):
+        launcher, executable = default_launcher, configured_executable
+    else:
+        launcher, executable = _launcher_from_run_line(
+            fill_template_text(run_line, values).script, configured_executable, default_launcher
+        )
+    preamble = fill_template_text("\n".join(raw_lines[:run_index]), values).script.splitlines()
+    return JobTemplatePlan(
+        preamble=tuple(preamble), launcher=launcher, executable=executable, from_text=True
+    )
+
+
+_CASTEP_BINARY_RE = re.compile(r"^castep(?:\.[^/]+)?$")
+
+
+def _launches_castep_with_seed(line: str) -> bool:
+    """Whether a template text command runs CASTEP on ``{{seed_name}}``.
+
+    It uses ``{{seed_name}}`` and either ``{{castep_executable}}`` or a word
+    whose base name is ``castep`` or ``castep.<suffix>``.
+    """
+
+    if line.lstrip().startswith("#"):
+        return False
+    names = {use.name for use in find_template_variables(line)}
+    if "seed_name" not in names:
+        return False
+    if "castep_executable" in names:
+        return True
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        words = line.split()
+    return any(_CASTEP_BINARY_RE.match(posixpath.basename(word)) for word in words)
+
+
+def _launcher_from_run_line(
+    run_line: str, configured_executable: str, default_launcher: tuple[str, ...]
+) -> tuple[tuple[str, ...], str]:
+    """Split a filled run line into the launcher words and the CASTEP executable."""
+
+    try:
+        words = shlex.split(run_line)
+    except ValueError:
+        words = []
+    index = next(
+        (
+            position
+            for position, word in enumerate(words)
+            if posixpath.basename(word).lower().startswith("castep")
+            or (configured_executable and word == configured_executable)
+        ),
+        None,
+    )
+    if index is None:
+        return default_launcher, configured_executable
+    return tuple(words[:index]), words[index]
 
 
 def login_shell_init(config: ClusterConfig) -> str:
@@ -412,7 +523,7 @@ def scheduler_runner_script(
         executable = config.castep_executable.strip()
 
     preamble_text = "\n".join(preamble)
-    if is_slurm:
+    if is_slurm and (plan is None or not plan.from_text):
         # The keyword job asks for the default queue's partition and memory,
         # as a real job on that queue would; a template line wins for either.
         preamble_text = insert_partition_directive(preamble_text, config.default_queue_name)
