@@ -226,26 +226,21 @@ def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> Job
             None,
         )
 
-    def last_castep_launch() -> int | None:
-        return next(
+    # The launch is the last command using ``{{castep_command}}``, or else the
+    # last using ``{{seed_name}}`` with ``{{castep_executable}}`` or a CASTEP
+    # binary (a word whose base name is ``castep`` or ``castep.<suffix>``), so
+    # a later ``cp {{seed_name}}.castep …`` or message is not taken for it.
+    # Only if there is none is the last ``{{seed_name}}`` command used.
+    run_index = last_command_using({"castep_command"})
+    if run_index is None:
+        run_index = next(
             (
                 index
                 for index in range(len(raw_lines) - 1, -1, -1)
-                if not raw_lines[index].lstrip().startswith("#")
-                and "castep" in raw_lines[index].lower().replace("{{seed_name}}", "")
-                and any(
-                    use.name == "seed_name" for use in find_template_variables(raw_lines[index])
-                )
+                if _launches_castep_with_seed(raw_lines[index])
             ),
             None,
         )
-
-    # ``{{castep_command}}`` is CASTEP itself; a later ``{{seed_name}}`` line
-    # (a message or a clean-up) is not, and must not leave it in the preamble,
-    # so a ``{{seed_name}}`` line naming CASTEP comes before any other.
-    run_index = last_command_using({"castep_command"})
-    if run_index is None:
-        run_index = last_castep_launch()
     if run_index is None:
         run_index = last_command_using({"seed_name"})
     if run_index is None:
@@ -278,6 +273,30 @@ def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> Job
     return JobTemplatePlan(
         preamble=tuple(preamble), launcher=launcher, executable=executable, from_text=True
     )
+
+
+_CASTEP_BINARY_RE = re.compile(r"^castep(?:\.[^/]+)?$")
+
+
+def _launches_castep_with_seed(line: str) -> bool:
+    """Whether a template text command runs CASTEP on ``{{seed_name}}``.
+
+    It uses ``{{seed_name}}`` and either ``{{castep_executable}}`` or a word
+    whose base name is ``castep`` or ``castep.<suffix>``.
+    """
+
+    if line.lstrip().startswith("#"):
+        return False
+    names = {use.name for use in find_template_variables(line)}
+    if "seed_name" not in names:
+        return False
+    if "castep_executable" in names:
+        return True
+    try:
+        words = shlex.split(line)
+    except ValueError:
+        words = line.split()
+    return any(_CASTEP_BINARY_RE.match(posixpath.basename(word)) for word in words)
 
 
 def _launcher_from_run_line(

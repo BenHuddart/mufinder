@@ -665,6 +665,55 @@ def active_toggle_colours(p: MuFinderPalette) -> ActiveToggleColours:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class TemplateEditorColours:
+    """Colours of the job script template editor and its preview.
+
+    ``variable_fill`` tints a known ``{{name}}`` and ``value_fill`` a value the
+    preview filled in; ``unknown`` underlines and colours a ``{{…}}`` that
+    names no variable. ``comment`` is a shell comment, ``omitted`` a preview
+    line left out of the script, and ``use_fill`` the uses of the variable
+    selected in the list. ``line_number`` and ``gutter_fill`` draw the line
+    numbers; ``error``, ``warning`` and ``information`` the messages.
+    """
+
+    variable_fill: str
+    value_fill: str
+    unknown: str
+    comment: str
+    omitted: str
+    use_fill: str
+    line_number: str
+    gutter_fill: str
+    error: str
+    warning: str
+    information: str
+
+
+def template_editor_colours(palette: MuFinderPalette | None = None) -> TemplateEditorColours:
+    """Return the template editor's colours for ``palette``, by default the current one.
+
+    The fills mix a status colour into the editor's surface, so the text
+    over them keeps its own colour and contrast in both themes.
+    """
+
+    p = palette or current_palette()
+    share = 0.30 if p.mode == THEME_DARK else 0.16
+    return TemplateEditorColours(
+        variable_fill=_mixed_colour(p.status_ready, p.bg_surface, share),
+        value_fill=_mixed_colour(p.success, p.bg_surface, share),
+        unknown=p.danger,
+        comment=p.text_muted,
+        omitted=p.text_muted,
+        use_fill=_mixed_colour(p.seal_gold, p.bg_surface, share * 2),
+        line_number=p.text_muted,
+        gutter_fill=p.bg_surface_alt,
+        error=p.danger,
+        warning=p.warning,
+        information=p.text_muted,
+    )
+
+
 _CURRENT_PALETTE: MuFinderPalette = light_palette()
 _TABLE_CORNER_STYLER: "_TableCornerStyler | None" = None
 _FOCUS_RING_TRACKER: "_FocusRingTracker | None" = None
@@ -1629,6 +1678,12 @@ def style_warning_text(label: QLabel) -> None:
     """Tag a label as warning text for theme-based styling."""
 
     label.setObjectName("warningText")
+
+
+def style_error_text(label: QLabel) -> None:
+    """Tag a label as error text for theme-based styling."""
+
+    label.setObjectName("errorText")
 
 
 def make_empty_state_label(
@@ -3115,6 +3170,10 @@ def _label_styles(p: MuFinderPalette, heading_font: str) -> str:
     }}
     QLabel#warningText {{
         color: {p.warning};
+        font-weight: 600;
+    }}
+    QLabel#errorText {{
+        color: {p.danger};
         font-weight: 600;
     }}
     QLabel#homeHeroTitle {{
