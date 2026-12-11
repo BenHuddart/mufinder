@@ -827,9 +827,10 @@ def test_a_loaded_name_template_offers_detection_and_converts_to_a_valid_templat
 
     dialog._load_button.click()
 
-    # The review list does not open by itself; a note leads to it.
+    # The review list does not open by itself; a note leads to it, first in the list.
     assert shown == []
-    assert "Note: This script has values MuFinder can fill in." in dialog.messages()
+    assert dialog.messages()[0] == "Note: This script has values MuFinder can fill in."
+    assert any(m.startswith("Error") for m in dialog.messages()[1:])
     (offer,) = [
         b
         for b in dialog._messages_widget.findChildren(QPushButton)
@@ -860,3 +861,24 @@ def test_a_loaded_file_with_nothing_to_detect_gets_no_note(
 
     assert dialog.template_text() == _PLAIN
     assert not any("can fill in" in m for m in dialog.messages())
+
+
+def test_message_texts_start_in_one_column_with_or_without_a_line_button(make_dialog) -> None:
+    # An error with a line, a warning without one, and one with a line and a fix.
+    dialog = make_dialog(text="#!/bin/bash\n#SBATCH -p {{queue}} -t 1:00\necho {{oops}}\n")
+    dialog.resize(1100, 640)
+    dialog.show()
+    QApplication.processEvents()
+
+    labels = [
+        label
+        for label in dialog._messages_widget.findChildren(editor_module.QLabel)
+        if label.isVisibleTo(dialog) and label.wordWrap()
+    ]
+    lines = {
+        b.text()
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text().startswith("Line")
+    }
+    assert len(labels) >= 2 and lines and len(lines) < len(labels)
+    assert len({label.mapTo(dialog, label.rect().topLeft()).x() for label in labels}) == 1

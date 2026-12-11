@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QTextDocument
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from mufinder.app import theme as theme_module
@@ -114,3 +116,25 @@ def test_the_review_builds_in_both_themes(make_review, restore_app_theme, mode: 
     assert not dialog.grab().isNull()
     colours = theme_module.template_editor_colours()
     assert colours.variable_fill in dialog._changes[0].text()
+
+
+def test_the_review_opens_on_apply_so_enter_applies(make_review) -> None:  # noqa: ANN001
+    dialog = make_review()
+    dialog.show()
+    QApplication.processEvents()
+
+    # Some desktop themes let Enter toggle a focused tick box, so focus starts on Apply.
+    assert dialog.focusWidget() is dialog.apply_button()
+    QTest.keyClick(dialog.focusWidget(), Qt.Key.Key_Return)
+    assert dialog.result() == dialog.DialogCode.Accepted
+    assert len(dialog.chosen_suggestions()) == 5
+
+
+def test_with_nothing_ticked_the_review_opens_on_cancel(make_review) -> None:  # noqa: ANN001
+    # Run lines that disagree: every row starts unticked.
+    dialog = make_review("srun -n 1 castep.serial prep\nsrun -n 64 castep.mpi quartz\n")
+    dialog.show()
+    QApplication.processEvents()
+
+    assert not dialog.apply_button().isEnabled()
+    assert dialog.focusWidget().text() == "Cancel"

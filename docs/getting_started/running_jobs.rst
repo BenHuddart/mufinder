@@ -1259,8 +1259,9 @@ line.
 - ``Load from file…`` replaces the text with a file's, asking first when it
   would discard other text. A ``$name`` template file is loaded as written, so
   its variables show as errors until they are rewritten as ``{{name}}``. When
-  the loaded file has values MuFinder can fill in, a ``Note`` says so with a
-  ``Detect variables…`` button (see `Detecting variables`_).
+  the loaded file has values MuFinder can fill in, a ``Note`` at the top of the
+  messages says so with a ``Detect variables…`` button (see `Detecting
+  variables`_).
 - ``Cancel``, Escape or closing the window with changes asks first, with
   ``Keep editing`` as the safe choice.
 
@@ -1325,7 +1326,8 @@ change is safe to make as it stands. These start unticked, for you to check:
 
 ``Select all`` and ``Select none`` tick or clear every row. ``Apply N changes``
 (the default button) makes the ticked changes as one step that Undo takes back;
-with no row ticked it is unavailable. ``Cancel`` or Escape changes nothing. The
+with no row ticked it is unavailable. The dialog opens with ``Apply`` focused,
+so Enter applies the ticked rows at once. ``Cancel`` or Escape changes nothing. The
 changes are stored only when the editor's ``OK`` is clicked.
 
 Passwords and the system keyring

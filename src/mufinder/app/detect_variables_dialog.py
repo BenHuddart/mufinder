@@ -147,6 +147,12 @@ class DetectVariablesDialog(QDialog):
 
         self._update_apply()
         self._fit_size(rows)
+        # Enter applies straight away: some desktop themes (GTK's) let Enter
+        # toggle a focused tick box, so the dialog opens on Apply instead.
+        cancel = self._button_box.button(QDialogButtonBox.StandardButton.Cancel)
+        (self._apply if self._apply.isEnabled() else cancel).setFocus(
+            Qt.FocusReason.OtherFocusReason
+        )
 
     def _fit_size(self, rows: QWidget) -> None:
         """Start wide enough for typical lines and tall enough for a few rows."""

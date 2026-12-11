@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QCompleter,
     QDialog,
     QDialogButtonBox,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -872,7 +873,19 @@ class TemplateEditorDialog(QDialog):
     # ------------------------------------------------------------- messages
 
     def _collect_messages(self, text: str) -> tuple[_Message, ...]:
-        messages = [
+        messages: list[_Message] = []
+        # The way into detection comes first, so it shows without scrolling.
+        if self._offer_detection and detect_template_variables(text):
+            messages.append(
+                _Message(
+                    "note",
+                    0,
+                    "This script has values MuFinder can fill in.",
+                    "Detect variables…",
+                    action=self.detect_variables,
+                )
+            )
+        messages += [
             _Message("error", problem.line, problem.message)
             for problem in validate_template_text(text)
         ]
@@ -887,16 +900,6 @@ class TemplateEditorDialog(QDialog):
             for number, line in enumerate(self._preview.lines(), start=1)
             if line.omitted
         ]
-        if self._offer_detection and detect_template_variables(text):
-            messages.append(
-                _Message(
-                    "note",
-                    0,
-                    "This script has values MuFinder can fill in.",
-                    "Detect variables…",
-                    action=self.detect_variables,
-                )
-            )
         return tuple(messages)
 
     def _show_messages(self, messages: tuple[_Message, ...]) -> None:
@@ -913,43 +916,50 @@ class TemplateEditorDialog(QDialog):
                 # Hidden at once, so Tab skips it until it is deleted.
                 row.hide()
                 row.deleteLater()
-        for message in messages:
-            self._messages_layout.addWidget(self._message_row(message))
-        if not messages:
+        if messages:
+            # One grid for every row, so the texts start in one column whether
+            # or not a row has a ``Line N`` button.
+            table = QWidget(self._messages_widget)
+            grid = QGridLayout(table)
+            grid.setContentsMargins(0, 0, 0, 0)
+            grid.setColumnStretch(2, 1)
+            for row, message in enumerate(messages):
+                self._add_message_row(grid, row, message)
+            self._messages_layout.addWidget(table)
+        else:
             empty = QLabel("No problems found.", self._messages_widget)
             style_hint_text(empty)
             self._messages_layout.addWidget(empty)
         self._messages_layout.addStretch(1)
         set_screen_tab_order(self)
 
-    def _message_row(self, message: _Message) -> QWidget:
-        row = QWidget(self._messages_widget)
-        row_layout = QHBoxLayout(row)
-        row_layout.setContentsMargins(0, 0, 0, 0)
-        kind = QLabel(_KIND_LABELS[message.kind], row)
+    def _add_message_row(self, grid: QGridLayout, row: int, message: _Message) -> None:
+        """Lay out one message: kind, ``Line N`` button, text and its button, in columns."""
+
+        parent = grid.parentWidget()
+        kind = QLabel(_KIND_LABELS[message.kind], parent)
         {"error": style_error_text, "warning": style_warning_text, "note": style_hint_text}[
             message.kind
         ](kind)
-        row_layout.addWidget(kind)
+        grid.addWidget(kind, row, 0)
         if message.line:
-            go = QPushButton(f"Line {message.line}", row)
+            go = QPushButton(f"Line {message.line}", parent)
             go.setToolTip(f"Move the cursor to line {message.line}.")
             go.clicked.connect(lambda *_, line=message.line: self._editor.go_to_line(line))
-            row_layout.addWidget(go)
-        text = QLabel(message.text, row)
+            grid.addWidget(go, row, 1)
+        text = QLabel(message.text, parent)
         text.setWordWrap(True)
-        row_layout.addWidget(text, 1)
+        grid.addWidget(text, row, 2)
         if message.fix is not None:
-            fix = QPushButton(message.fix_label, row)
+            fix = QPushButton(message.fix_label, parent)
             fix.setToolTip("Change the template as this warning suggests.")
             fix.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
-            row_layout.addWidget(fix)
+            grid.addWidget(fix, row, 3)
         elif message.action is not None:
-            act = QPushButton(message.fix_label, row)
+            act = QPushButton(message.fix_label, parent)
             act.setToolTip("Review the values MuFinder can fill in.")
             act.clicked.connect(lambda *_, action=message.action: action())
-            row_layout.addWidget(act)
-        return row
+            grid.addWidget(act, row, 3)
 
     def _apply_fix(self, label: str) -> None:
         """Make the fix named ``label``, worked out from the text as it is now.
