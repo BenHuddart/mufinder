@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 
 from mufinder.domain.charge_states import (
@@ -11,13 +12,8 @@ from mufinder.domain.charge_states import (
 )
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
-from mufinder.domain.workflows import STAGE_SPECS
+from mufinder.domain.workflows import STAGE_SPECS, NavigatorSection, stage_page_name
 from mufinder.services.journal.model import JournalEntry
-
-
-_WORKFLOW_LABELS: dict[WorkflowStage, str] = {
-    stage: spec.journal_label for stage, spec in STAGE_SPECS.items()
-}
 
 
 _STAMP_LABELS = {
@@ -83,9 +79,20 @@ def _open_label(workflow_stage: WorkflowStage | None) -> str | None:
 
 
 def workflow_label(stage: WorkflowStage) -> str:
-    """Return the name users know the workflow ``stage`` by."""
+    """Name the page of workflow ``stage`` as the navigator does: ``Muon Sites > Relaxations``."""
 
-    return _WORKFLOW_LABELS.get(stage, stage.value.replace("_", " ").title())
+    return stage_page_name(stage)
+
+
+def _on_section_page(entry: JournalEntry, section: NavigatorSection) -> JournalEntry:
+    """``entry`` placed on a navigator section's own page (``Convergence Testing``)."""
+
+    return replace(
+        entry,
+        workflow_label=section.title,
+        route=section.key,
+        open_label=f"Open in {section.title}",
+    )
 
 
 def _workflow_label(workflow_stage: WorkflowStage | None) -> str | None:

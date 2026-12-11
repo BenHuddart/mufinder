@@ -144,7 +144,7 @@ def test_journal_widget_renders_day_headers_and_entries(qapp) -> None:
     assert "Tuesday 21 April 2026" in texts
     assert "Muon sites generated" in texts
     time_text = datetime(2026, 4, 21, 9, 0, tzinfo=UTC).astimezone().strftime("%H:%M")
-    assert f"Muon Sites · {time_text}" in texts
+    assert f"Muon Sites > Generation · {time_text}" in texts
     widget.close()
 
 
@@ -201,7 +201,7 @@ def test_export_offers_both_file_types_and_writes_the_one_chosen(
     assert asked == [("Export_Project-journal.txt", both)] * 2
     markdown = (tmp_path / "export.md").read_text(encoding="utf-8")
     assert markdown.startswith("# Export Project Journal")
-    assert "Calculations launched" in markdown
+    assert "UEP calculation launched" in markdown
     text = (tmp_path / "typed.txt").read_text(encoding="utf-8")
     assert text.startswith("Export Project Journal\n")
     assert notices == [
@@ -659,8 +659,8 @@ def test_a_failure_and_a_finished_line_append_after_updating_the_batch_card(qapp
     titles = [label.text() for label in widget.findChildren(QLabel, "journalEntryTitle")]
     assert sorted(titles) == [
         "Calculation failed",
-        "Calculations launched",
         "Finished: 1 completed, 1 failed",
+        "UEP calculations launched",
     ]
 
     fresh = JournalWidget()
@@ -685,7 +685,7 @@ def test_a_batch_card_updated_later_keeps_its_place_on_its_launch_day(qapp) -> N
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     after = _layout_order(widget)
-    batch = next(index for index, text in enumerate(before) if "Calculations launched" in text)
+    batch = next(index for index, text in enumerate(before) if "UEP calculations launched" in text)
     assert after[batch].endswith(" · 1 of 2 completed")
     assert after[:batch] == before[:batch]
     assert after[batch + 1 :] == before[batch + 1 :]
@@ -1263,7 +1263,7 @@ def test_open_in_emits_the_route_and_hides_for_a_missing_page(qapp) -> None:
     card = _cards(widget)[0]
     card.set_expanded(True)
     button = card.findChild(QPushButton)
-    assert button.text() == "Open in Muon Sites"
+    assert button.text() == "Open in Muon Sites > Generation"
     assert not button.isHidden()
     opened: list[str] = []
     widget.open_route_requested.connect(opened.append)
@@ -1282,8 +1282,8 @@ def test_open_in_emits_the_route_and_hides_for_a_missing_page(qapp) -> None:
 def test_open_in_is_hidden_without_a_route_checker_or_a_workflow(qapp) -> None:
     no_workflow = ProvenanceRecord(
         timestamp=_local(9),
-        action="set_recommended_xc_functional",
-        parameters={"recommended_xc_functional": "PBE"},
+        action="set_active_host_structure",
+        parameters={"new_host_structure_label": "CoF2 relaxed"},
     )
     widget = JournalWidget()
     widget.show()

@@ -462,7 +462,7 @@ def test_journal_open_in_shows_the_workflow_page(main_window, tmp_path: Path) ->
     card = window._journal_view._cards()[-1]
     card.set_expanded(True)
     button = card.findChild(QPushButton)
-    assert button.text() == "Open in Cutoff Convergence"
+    assert button.text() == "Open in Convergence Testing > Cutoff Energy"
     assert not button.isHidden()
 
     button.click()

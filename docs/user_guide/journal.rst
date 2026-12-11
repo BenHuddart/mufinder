@@ -29,8 +29,8 @@ Reading and exporting the Journal
 4. **Expand an entry.** Click a card's top line, or press ``Enter`` or ``Space``
    while it has focus, to show what was logged (see `Expanded cards`_). Do the
    same again to close it.
-5. **Go to the work.** On an expanded card, click ``Open in <workflow>`` to open
-   that workflow's page.
+5. **Go to the work.** On an expanded card, click ``Open in <page>`` to open
+   the page the entry belongs to.
 6. **Export.** Click ``Export…``, choose where to save the file and pick its
    type in the save dialog: ``Text files (*.txt)`` or ``Markdown files (*.md)``.
    A name typed with ``.txt`` or ``.md`` decides the type, and a name typed
@@ -60,8 +60,12 @@ appears at the top of its day; if you have scrolled down, the cards you are
 reading stay where they are.
 
 Each entry is a card of two lines. The first has a stamp dot, the title, the
-workflow if the entry is tied to one (for example ``Cutoff Convergence`` or
-``Muon Relaxations``) and the local time. The second is a one-line summary, cut
+page the entry belongs to, if any, and the local time. A page is named as the
+project navigator names it, after its section when it is inside one
+(``Convergence Testing > Cutoff Energy``, ``Muon Sites > Relaxations``); a
+top-level page has its own name (``Energy Barriers``). The project default XC
+functional belongs to ``Convergence Testing``, and a comparison table to
+``Pristine Relaxation``. The second is a one-line summary, cut
 short with ``…`` when it does not fit; expanding the card shows all of it.
 
 The dot and the card's edge say what kind of entry it is. Holding the pointer
@@ -94,7 +98,8 @@ Expanded cards
 
 .. figure:: ../_generated/screenshots/journal_expanded_card.webp
    :alt: An expanded Journal card for a muon relaxation batch, with the supercell,
-         one row per site, the exact time and an Open in Muon Relaxations button.
+         one row per site, the exact time and an Open in Muon Sites > Relaxations
+         button.
 
    An expanded batch card of the CoF₂ project (:doc:`/user_guide/examples/cof2`).
 
@@ -105,7 +110,8 @@ below, and the exact time with its time zone.
   recorded: spin, functional, cutoff and k-point grid. A parameter left at the
   project default is not in the record, and one that differs between rows is not
   shared, so neither appears. A convergence sweep gives its range, and a row list
-  gives its count and first three names.
+  gives its count and first three names, each as its page shows it (see
+  `Names`_).
 - **Batches** show the parameters their rows share, as above, and one row per
   calculation with its status, ``ΔE (meV)``, ``Max force (eV/Å)`` and warnings.
   ``ΔE`` is relative to the lowest total energy in that batch, whatever the
@@ -117,7 +123,7 @@ below, and the exact time with its time zone.
   and each parameter conflict with how it was resolved.
 - **Findings** show their numbers; see `Findings`_.
 
-``Open in <workflow>`` opens the entry's workflow page, ``Open in Host Structure``
+``Open in <page>`` opens the entry's page, ``Open in Host Structure``
 an imported structure's page, and ``Open in '<table>'`` a comparison table. The
 button is not shown when the page no longer exists, as for a deleted comparison
 table.
@@ -125,8 +131,36 @@ table.
 Batch cards
 ~~~~~~~~~~~
 
-One submission gives one card. It stays on the day the batch was launched and
-says how the batch stands: ``3 of 10 completed`` while jobs are still running,
+One submission gives one card, titled by its workflow:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Workflow
+     - Title
+   * - Cutoff Energy
+     - ``Cutoff convergence launched``
+   * - K-Point Grid
+     - ``K-point convergence launched``
+   * - Pristine Relaxation
+     - ``Pristine relaxation launched``
+   * - UEP
+     - ``UEP calculation launched``
+   * - Muon relaxations
+     - ``Muon relaxations launched: positive muon``
+   * - Hyperfine Coupling
+     - ``Hyperfine calculations launched``
+   * - Quantum Corrections
+     - ``Phonon calculations launched``
+   * - Energy Barriers
+     - ``NEB calculations launched``
+   * - Several workflows in one submission
+     - ``Calculations launched``
+
+The noun is singular for a batch of one job (``Pristine relaxation launched``)
+and plural for more (``Pristine relaxations launched``). The card stays on the
+day the batch was launched and says how the batch stands: ``3 of 10 completed`` while jobs are still running,
 ``10 of 10 completed`` or ``8 completed, 2 failed`` once they have all finished.
 
 - A failed, stopped or cancelled job also keeps its own card, on the day it
@@ -145,7 +179,8 @@ relax_1``, ``muonium relaxation Random Site 1``, ``phonon calculation for
 24d · site 1``, ``hyperfine calculation for 24d · site 1``); a
 calculation whose record names no row, such as a
 convergence point, is named by its job name. A phonon or hyperfine calculation
-names its site as described under `Site names`_. Where it ran is ``this
+names its site, and an NEB calculation its path, as described under `Names`_.
+Where it ran is ``this
 computer`` or the cluster's name, and a generation method is named as the
 ``Generate sites`` method picker names it.
 
@@ -230,10 +265,11 @@ day: a Magnetic Fields calculation that gives the values already stored, and a
 UEP grouping tolerance that gives the same groups. Going back to an earlier
 result adds an entry, and every polarisation simulation has its own.
 
-Site names
-~~~~~~~~~~
+Names
+~~~~~
 
-An entry names a relaxed muon site as the page it comes from shows it:
+An entry names a row as the page it comes from shows it, and a relaxed muon
+site as that page shows it:
 
 - A phonon or hyperfine calculation, a zero-point energy and a hyperfine
   coupling name the site as the Site catalogue does (``24d · site 1``); a site
@@ -246,10 +282,17 @@ An entry names a relaxed muon site as the page it comes from shows it:
 - A phonon or hyperfine calculation and a hyperfine coupling of a site relaxed
   in its second charge state add that charge state (``Manual Site 1
   (muonium)``), so the site's two rows read apart.
+- A Quantum Corrections or Hyperfine Coupling configuration lists its sites by
+  those names, and an Energy Barriers configuration, an NEB batch and its
+  calculations name a path as Energy Barriers names it
+  (``8g · site 1 → 16m · site 2``).
+- A UEP calculation and its batch search are named by their row on the UEP
+  page (``Batch search of source_01``).
 
 An entry keeps the names it was written with: renaming a site in the Site
 catalogue, pinning, re-pinning or regrouping later leaves older entries as
-they read.
+they read. An entry recorded before these names were kept gives the names it
+was recorded with.
 
 What the Journal includes
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -261,8 +304,10 @@ reconstructing what happened during a project, including:
   structure)
 - workflow configuration for convergence, pristine relaxation, UEP, muon
   relaxations (the number of relaxations in each charge state, for example
-  ``Prepared 14 muon relaxations for later submission (7 positive muon,
-  7 muonium).``), Hyperfine Coupling, Quantum Corrections and Energy Barriers
+  ``Prepared 14 muon relaxations (7 positive muon, 7 muonium).``), Hyperfine
+  Coupling, Quantum Corrections and Energy Barriers. A pristine relaxation or
+  UEP configuration says how many calculations it prepared (``UEP configured``,
+  ``Prepared 1 UEP calculation.``)
 - adopted project defaults, including the convergence criterion they met
   (for example ``energy within 0.001 eV/atom and max force within 0.05 eV/Å
   of the finest cutoff``), the functional a cutoff or k-point default was
@@ -279,7 +324,8 @@ reconstructing what happened during a project, including:
 - findings: what a pristine relaxation did to the cell, UEP minima, grouped
   sites, magnetic fields, polarisation simulations, zero-point energies,
   hyperfine couplings and energy barriers (see `Findings`_)
-- calculation submission milestones with each batch's outcome, and continuation
+- calculation submission milestones titled by workflow (see `Batch cards`_),
+  with each batch's outcome, and continuation
   runs. A muon-relaxation batch names its charge state (``Muon relaxations
   launched: muonium``), so a positive-muon run and a muonium run of the same
   sites read differently

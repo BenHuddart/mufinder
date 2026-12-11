@@ -71,7 +71,7 @@ PROPAGATION_FIT_HELP = (
 
 
 def _names(stages: Sequence[WorkflowStage]) -> str:
-    """``Cutoff Convergence``, ``UEP and Muon Sites``, ``A, B and C``."""
+    """``Convergence Testing > Cutoff Energy``, ``UEP and Energy Barriers``, ``A, B and C``."""
 
     labels = [workflow_label(stage) for stage in stages]
     return " and ".join(filter(None, (", ".join(labels[:-1]), labels[-1])))

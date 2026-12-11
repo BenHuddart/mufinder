@@ -168,13 +168,38 @@ def _submit_jobs_entry(record: ProvenanceRecord) -> JournalEntry:
     body = f"Submitted {plural(count, 'job')} to run on {_target_text(record)}"
     body += f": {label_text}." if label_text else "."
 
-    # A batch from several workflows (no workflow stage) keeps the general title.
-    title = (
-        f"Muon relaxations launched: {' and '.join(charges)}"
-        if charges and record.workflow_stage == WorkflowStage.MUON_RELAXATION
-        else "Calculations launched"
-    )
-    return _entry(record, stamp_kind="milestone", title=title, body=body)
+    return _entry(record, stamp_kind="milestone", title=_launch_title(record, count), body=body)
+
+
+#: What a batch of each workflow's jobs is called in its card's title, one job and several.
+_LAUNCH_NOUNS: dict[WorkflowStage, tuple[str, str]] = {
+    WorkflowStage.CONVERGENCE_CUTOFF: ("Cutoff convergence", "Cutoff convergence"),
+    WorkflowStage.CONVERGENCE_KPOINT: ("K-point convergence", "K-point convergence"),
+    WorkflowStage.PRISTINE_RELAXATION: ("Pristine relaxation", "Pristine relaxations"),
+    WorkflowStage.UEP: ("UEP calculation", "UEP calculations"),
+    WorkflowStage.MUON_RELAXATION: ("Muon relaxation", "Muon relaxations"),
+    WorkflowStage.HYPERFINE_COUPLING: ("Hyperfine calculation", "Hyperfine calculations"),
+    WorkflowStage.QUANTUM_CORRECTIONS: ("Phonon calculation", "Phonon calculations"),
+    WorkflowStage.ENERGY_BARRIERS: ("NEB calculation", "NEB calculations"),
+}
+
+
+def _launch_title(record: ProvenanceRecord, count: int) -> str:
+    """A batch card's title: ``Pristine relaxation launched``, ``NEB calculations launched``.
+
+    A muon-relaxation batch names its charge states
+    (``Muon relaxations launched: positive muon``); a batch from several
+    workflows, or from one with no name of its own, is ``Calculations launched``.
+    """
+
+    nouns = _LAUNCH_NOUNS.get(record.workflow_stage) if record.workflow_stage else None
+    if nouns is None:
+        return "Calculations launched"
+    title = f"{nouns[0] if count == 1 else nouns[1]} launched"
+    charges = _submission_charges(record)
+    if charges and record.workflow_stage == WorkflowStage.MUON_RELAXATION:
+        title += f": {' and '.join(charges)}"
+    return title
 
 
 @dataclass(slots=True)

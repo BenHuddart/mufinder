@@ -80,13 +80,13 @@ The ``Name`` column takes the spare width, so the columns reach the table's
 right edge, and hovering over a name that does not fit shows it in full.
 ``Usage`` reads:
 
-- ``Used by Cutoff Convergence`` when configured calculations of a workflow
-  use the cell (a convergence sweep, or configured rows on Pristine
-  Relaxation, UEP or Muon Relaxations that use its matrix on the same source
-  structure), so its matrix can no longer change;
-- ``Selected by K-Point Convergence`` when a workflow's ``Simulation cell`` or
-  any row on Pristine Relaxation, UEP or Muon Relaxations selects this cell
-  for the jobs it configures next;
+- ``Used by Convergence Testing > Cutoff Energy`` when configured calculations
+  of a workflow use the cell (a convergence sweep, or configured rows on
+  Pristine Relaxation, UEP or Muon Sites > Relaxations that use its matrix on
+  the same source structure), so its matrix can no longer change;
+- ``Selected by Convergence Testing > K-Point Grid`` when a workflow's
+  ``Simulation cell`` or any row on Pristine Relaxation, UEP or
+  Muon Sites > Relaxations selects this cell for the jobs it configures next;
 - ``Not selected`` otherwise.
 
 When two or more workflows qualify, the cell gives their number (``Selected

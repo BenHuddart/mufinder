@@ -405,7 +405,9 @@ def test_supercell_editor_asks_before_changing_a_cell_other_workflows_select(
     assert sorted(seen["buttons"]) == ["Cancel", "Change supercell"]
     assert seen["default"] == "Cancel"
     assert seen["escape"] == "Cancel"
-    assert "Cutoff Convergence and K-Point Convergence" in seen["text"]
+    assert (
+        "Convergence Testing > Cutoff Energy and Convergence Testing > K-Point Grid" in seen["text"]
+    )
     assert _stored_matrix(cell) == [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
     dialog.close()
 
@@ -461,8 +463,8 @@ def test_supercell_editor_names_only_the_other_workflows(qapp, tmp_path, monkeyp
     seen = answer_next_message_box(click="Change supercell")
     dialog._save_button.click()
 
-    assert "K-Point Convergence" in seen["text"]
-    assert "Cutoff Convergence" not in seen["text"]
+    assert "Convergence Testing > K-Point Grid" in seen["text"]
+    assert "Convergence Testing > Cutoff Energy" not in seen["text"]
     dialog.close()
 
 
@@ -1321,8 +1323,8 @@ def test_supercell_editor_usage_names_the_workflows(qapp, tmp_path, monkeypatch)
     )
 
     assert _usage(dialog, "Three") == (
-        "Selected by K-Point Convergence",
-        "K-Point Convergence has it selected.",
+        "Selected by Convergence Testing > K-Point Grid",
+        "Convergence Testing > K-Point Grid has it selected.",
     )
     assert _usage(dialog, "Two") == (
         "Not selected",
@@ -1338,7 +1340,7 @@ def test_supercell_editor_usage_counts_several_workflows_and_names_them_in_the_t
 
     assert _usage(dialog, "Three") == (
         "Selected by 2 workflows",
-        "Cutoff Convergence and K-Point Convergence have it selected.",
+        "Convergence Testing > Cutoff Energy and Convergence Testing > K-Point Grid have it selected.",
     )
     dialog.close()
 
@@ -1357,9 +1359,9 @@ def test_supercell_editor_usage_puts_configured_jobs_first(qapp, tmp_path, monke
     )
 
     assert _usage(dialog, "Three") == (
-        "Used by Cutoff Convergence",
-        "Configured calculations of Cutoff Convergence use this supercell, so a changed"
-        " matrix is saved as a copy. K-Point Convergence has it selected.",
+        "Used by Convergence Testing > Cutoff Energy",
+        "Configured calculations of Convergence Testing > Cutoff Energy use this supercell, so a changed"
+        " matrix is saved as a copy. Convergence Testing > K-Point Grid has it selected.",
     )
     dialog.close()
 
@@ -1394,7 +1396,7 @@ def test_supercell_editor_usage_counts_row_workflows_for_selection_and_freezing(
     assert _usage(dialog, "Two") == (
         "Used by Pristine Relaxation",
         "Configured calculations of Pristine Relaxation use this supercell, so a changed"
-        " matrix is saved as a copy. Muon Relaxations has it selected.",
+        " matrix is saved as a copy. Muon Sites > Relaxations has it selected.",
     )
     assert not dialog._delete_button.isEnabled()
 
@@ -1439,7 +1441,7 @@ def test_supercell_editor_shared_edit_prompts_and_updates_row_workflow_forms(
     seen = answer_next_message_box(click="Change supercell")
     dialog._save_button.click()
 
-    assert "Muon Relaxations" in seen["text"]
+    assert "Muon Sites > Relaxations" in seen["text"]
     assert "Pristine Relaxation" not in seen["text"]
     expected = [[4, 0, 0], [0, 3, 0], [0, 0, 3]]
     assert doc.ui_state["pristine_relaxation_form"]["rows"][0]["supercell_matrix"] == expected

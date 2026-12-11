@@ -35,6 +35,8 @@ from mufinder.persistence.migration_save import JOURNAL_NAME
 from mufinder.persistence.migrations import RETIRED_UI_STATE_KEYS, legacy_job_state
 from mufinder.science.magnetic_structure import magnetic_model_for_host
 from mufinder.science.site_generation import SiteGenerationError
+from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
+from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.journal import build_journal, render_journal_text
 from mufinder.services.magnetic_field_results import (
     MAGNETIC_DIPOLAR_TENSOR_RESULT_TYPE,
@@ -57,6 +59,7 @@ from mufinder.services.project_service import (
     definitions_for_stage,
     job_for_mapping_key,
 )
+from tests.support.energy_barriers import seed_energy_barriers_document
 from tests.support.jobs import make_job
 from tests.support.magnetic_fields import collinear_waves_model
 from tests.support.muon_sites import (
@@ -989,6 +992,40 @@ def test_record_job_submission_appends_one_provenance_milestone(tmp_path: Path) 
     ]
 
 
+def test_a_neb_job_and_its_configuration_name_the_path_as_energy_barriers_shows_it(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, output_root = seed_energy_barriers_document(service, tmp_path)
+    hop = energy_barrier_hop_names(document)[source["key"]]
+    configured = service.register_nudged_elastic_band_definition(
+        document,
+        input_structure_ids=[document.project.host_structure_id],
+        input_site_ids=[],
+        parameters={"method": "NEB", "sources": [source]},
+        output_directory=output_root,
+    )
+    job = service.add_job(
+        document,
+        label="barrier_siteA_to_siteB_path1_neb",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+    )
+    configured.parameters["job_ids_by_label"] = {source["key"]: str(job.id)}
+    service.submit_job(job)
+
+    service.record_job_submission(document, jobs=[job], execution_target="local")
+
+    configure, submission = document.provenance[-2:]
+    assert hop == "siteA → siteB"
+    assert configure.parameters["shown_source_names"] == {source["key"]: hop}
+    assert submission.parameters["jobs"][0]["row_label"] == hop
+    configured_card, launched_card = build_journal("Hop", document.provenance).days[0].entries
+    assert configured_card.detail_lines == (f"1 source: {hop}",)
+    assert launched_card.title == "NEB calculation launched"
+    assert [row.label for row in launched_card.job_rows] == [hop]
+
+
 def test_record_job_submission_includes_a_job_already_running(tmp_path: Path) -> None:
     # A job can start before its batch is recorded; the Journal folds its outcome
     # into the batch only if the submission lists it.
@@ -1225,6 +1262,22 @@ def test_a_phonon_job_record_names_its_site_as_quantum_corrections_shows_it(
         .entries[0]
         .body.startswith("Phonon calculation for 24d · site 1 failed on this computer.")
     )
+
+    # The configuration names its sources the same way, and its card shows those names.
+    configured = service.register_quantum_phonon_definition(
+        doc,
+        input_structure_ids=[host.id],
+        input_site_ids=[pinned.id, never_grouped.id],
+        parameters={
+            "sources": [{"key": key, "label": f"label {index}"} for index, key in enumerate(keys)]
+        },
+        output_directory=doc.project_root / "files" / "quantum",
+    )
+    record = doc.provenance[-1]
+    assert record.parameters["calculation_definition_id"] == str(configured.id)
+    assert record.parameters["shown_source_names"] == dict(zip(keys, names, strict=True))
+    (entry,) = build_journal("Configured", [record]).days[0].entries
+    assert entry.detail_lines == (f"3 sources: {', '.join(names)}",)
 
 
 def test_a_hyperfine_job_record_names_its_site_as_hyperfine_coupling_shows_it(
@@ -4889,7 +4942,7 @@ def test_a_relaxed_site_definitions_configured_record_is_rebuilt_as_registration
         hold_record=held.append,
     )
 
-    rebuilt = service.row_configure_record(definition)
+    rebuilt = service.row_configure_record(definition, document)
 
     (original,) = held
     assert document.provenance == []
@@ -4897,6 +4950,8 @@ def test_a_relaxed_site_definitions_configured_record_is_rebuilt_as_registration
     assert rebuilt.description == original.description
     assert rebuilt.parameters == original.parameters
     assert rebuilt.input_entity_ids == original.input_entity_ids
+    # The source is named as the page shows its site, not by its key.
+    assert original.parameters["shown_source_names"] == {str(site.id): "siteA"}
 
 
 @pytest.mark.parametrize(
