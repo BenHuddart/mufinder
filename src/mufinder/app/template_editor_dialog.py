@@ -78,6 +78,7 @@ from mufinder.services.script_template import (
     read_template_file,
     template_line_spans,
     template_text_advice,
+    template_text_lines,
     template_variable,
     validate_template_text,
 )
@@ -533,6 +534,73 @@ class _Message:
 _KIND_LABELS = {"error": "Error", "warning": "Warning", "note": "Note"}
 
 
+def _fixes(text: str) -> list[tuple[str, TemplateEdit]]:
+    """Every fix the messages offer for ``text``, with its label, in message order."""
+
+    return [
+        (message.fix_label, message.fix)
+        for message in (*validate_template_text(text), *template_text_advice(text))
+        if message.fix is not None
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class _FixTarget:
+    """What a message's fix changes: found again in text edited since it was shown.
+
+    ``line_text`` is the fix's line as it read then; ``twin`` counts the
+    earlier fixes with the same label, line text and edit, and ``twins``
+    all of them.
+    """
+
+    label: str
+    edit: TemplateEdit
+    line_text: str
+    twin: int
+    twins: int
+
+    def _matches(self, label: str, edit: TemplateEdit, lines: list[str]) -> bool:
+        return (
+            label == self.label
+            and (edit.start, edit.end, edit.text)
+            == (self.edit.start, self.edit.end, self.edit.text)
+            and 0 < edit.line <= len(lines)
+            and lines[edit.line - 1] == self.line_text
+        )
+
+    def find(self, text: str) -> TemplateEdit | None:
+        """The fix in ``text``: on the same line if it still reads the same, else by its text.
+
+        A fix found only by its line's text is used when as many such fixes
+        remain as were shown, so none of them was fixed by hand meanwhile.
+        """
+
+        lines = template_text_lines(text)
+        alike = [edit for label, edit in _fixes(text) if self._matches(label, edit, lines)]
+        for edit in alike:
+            if edit.line == self.edit.line:
+                return edit
+        return alike[self.twin] if len(alike) == self.twins else None
+
+
+def _fix_targets(text: str, messages: Sequence[_Message]) -> dict[int, _FixTarget]:
+    """Name what each message's fix changes in ``text``, by the message's row."""
+
+    lines = template_text_lines(text)
+    keys: dict[int, tuple[str, int, int, str, str]] = {}
+    for row, message in enumerate(messages):
+        fix = message.fix
+        if fix is not None and 0 < fix.line <= len(lines):
+            keys[row] = (message.fix_label, fix.start, fix.end, fix.text, lines[fix.line - 1])
+    targets: dict[int, _FixTarget] = {}
+    for row, key in keys.items():
+        same = [other for other, other_key in keys.items() if other_key == key]
+        fix = messages[row].fix
+        assert fix is not None
+        targets[row] = _FixTarget(key[0], fix, key[4], same.index(row), len(same))
+    return targets
+
+
 class TemplateEditorDialog(QDialog):
     """Edit a SLURM job script template's text beside a preview of its script.
 
@@ -925,11 +993,9 @@ class TemplateEditorDialog(QDialog):
             grid = QGridLayout(table)
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setColumnStretch(2, 1)
-            seen: dict[str, int] = {}
+            targets = _fix_targets(self.template_text(), messages)
             for row, message in enumerate(messages):
-                label = message.fix_label
-                self._add_message_row(grid, row, message, occurrence=seen.get(label, 0))
-                seen[label] = seen.get(label, 0) + 1
+                self._add_message_row(grid, row, message, target=targets.get(row))
             self._messages_layout.addWidget(table)
         else:
             empty = QLabel("No problems found.", self._messages_widget)
@@ -962,12 +1028,17 @@ class TemplateEditorDialog(QDialog):
         self._messages_area.setMinimumHeight(max(least, min(most, content)))
 
     def _add_message_row(
-        self, grid: QGridLayout, row: int, message: _Message, *, occurrence: int = 0
+        self,
+        grid: QGridLayout,
+        row: int,
+        message: _Message,
+        *,
+        target: _FixTarget | None = None,
     ) -> None:
         """Lay out one message: kind, ``Line N`` button, text and its button, in columns.
 
-        ``occurrence`` counts the earlier messages with the same button
-        label, so the button makes this message's own fix.
+        ``target`` names the text the message's fix changes, so its button
+        makes this message's own fix.
         """
 
         parent = grid.parentWidget()
@@ -1004,8 +1075,7 @@ class TemplateEditorDialog(QDialog):
             button.setToolTip(
                 f"Change the template as this {_KIND_LABELS[message.kind].lower()} suggests."
             )
-            key = (message.fix_label, occurrence)
-            button.clicked.connect(lambda *_, key=key: self._apply_fix(*key))
+            button.clicked.connect(lambda *_, target=target: self._apply_fix(target))
         elif message.action is not None:
             button = QPushButton(message.fix_label, parent)
             button.setToolTip("Review the values MuFinder can fill in.")
@@ -1015,22 +1085,19 @@ class TemplateEditorDialog(QDialog):
         line.addStretch(0)
         grid.addLayout(line, row, 2)
 
-    def _apply_fix(self, label: str, occurrence: int = 0) -> None:
-        """Make the ``occurrence``-th fix labelled ``label``, from the text as it is now.
+    def _apply_fix(self, target: _FixTarget | None) -> None:
+        """Make the fix ``target`` names, worked out from the text as it is now.
 
-        The messages lag typing by the refresh delay, so a fix shown for
-        older text is recomputed (lines typed above it move it down); one
-        that no longer applies only refreshes.
+        The messages lag typing by the refresh delay, so the fix is found
+        again: on its own line if that line is unchanged, else by its line's
+        text when lines typed above have moved it. A fix that can no longer
+        be told apart from the others only refreshes.
         """
 
         text = self.template_text()
-        fixes = [
-            message.fix
-            for message in (*validate_template_text(text), *template_text_advice(text))
-            if message.fix is not None and message.fix_label == label
-        ]
-        if occurrence < len(fixes):
-            self.apply_edits([fixes[occurrence]])
+        fix = None if target is None else target.find(text)
+        if fix is not None:
+            self.apply_edits([fix])
         else:
             self.refresh()
 

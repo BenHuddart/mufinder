@@ -812,6 +812,8 @@ def test_template_warnings_sit_under_their_own_fields(qapp) -> None:
         assert warning.objectName() == "warningText"
         assert warning.wordWrap()
     assert dialog._queue_combo.accessibleDescription() == dialog._queue_warning.text()
+    # The editable combo's text field is what takes focus, so it carries the warning too.
+    assert dialog._queue_combo.lineEdit().accessibleDescription() == dialog._queue_warning.text()
     assert dialog._mem_per_cpu_edit.accessibleDescription() == dialog._memory_warning.text()
     assert dialog._memory_warning.accessibleName() == "Memory per CPU warning"
 
@@ -843,6 +845,7 @@ def test_template_warnings_follow_the_cluster_and_queue(qapp) -> None:
 
     dialog._cluster_combo.setCurrentText("using")
     assert dialog._queue_warning.isHidden() and dialog._memory_warning.isHidden()
+    assert dialog._queue_combo.lineEdit().accessibleDescription() == ""
 
     # An addqueue cluster has no script, so neither warning shows.
     dialog._cluster_combo.setCurrentText("queued")

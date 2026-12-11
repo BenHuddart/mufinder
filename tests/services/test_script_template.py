@@ -1129,6 +1129,18 @@ def test_submission_template_notes_name_the_choices_the_template_ignores(tmp_pat
     )
 
 
+def test_a_partition_line_sbatch_does_not_read_is_not_said_to_take_precedence() -> None:
+    late = "#!/bin/bash\n{{castep_command}}\n#SBATCH -p fixed\n"
+    config = template_profile(template_script_text=late)
+
+    assert not template_sets_partition(
+        "", cluster_name="Alpha", queue_system="slurm", template_script_text=late
+    )
+    assert submission_template_notes(
+        config, queue_name="compute", memory_requested=False
+    ) == SubmissionTemplateNotes(queue="The job script template does not use the chosen queue.")
+
+
 def test_template_text_advice_moves_a_shared_option_to_a_line_of_its_own() -> None:
     text = "#!/bin/bash\n#SBATCH -J job --mem 4G -t 1:00:00\n#SBATCH -p {{queue}}\n{{castep_command}}\n"
 

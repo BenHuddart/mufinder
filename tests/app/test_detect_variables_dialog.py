@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QFontDatabase, QTextDocument
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
@@ -84,29 +84,62 @@ def test_the_line_before_sits_above_the_line_after_with_the_value_over_its_name(
         assert label.sizeHint().height() >= 2 * label.fontMetrics().lineSpacing()
 
 
-def test_a_100_character_run_line_fits_the_starting_width(make_review) -> None:  # noqa: ANN001
-    run = (
-        "srun --cpu-bind=cores --distribution=block:block --hint=nomultithread "
-        "-n 64 castep.mpi quartz_relax_"
-    )
-    assert len(run) == 100
-    dialog = make_review(f"#!/bin/bash\n#SBATCH -n 64\n{run}\n")
+class _Screen:
+    """A screen of a set size, for how wide the dialog opens."""
+
+    def __init__(self, width: int, height: int = 1000) -> None:
+        self._geometry = QRect(0, 0, width, height)
+
+    def availableGeometry(self) -> QRect:  # noqa: N802 - Qt API naming.
+        return self._geometry
+
+
+@pytest.fixture
+def screen_of(monkeypatch: pytest.MonkeyPatch):  # noqa: ANN201
+    def set_width(width: int) -> None:
+        monkeypatch.setattr(DetectVariablesDialog, "screen", lambda _self: _Screen(width))
+
+    return set_width
+
+
+_RUN = (
+    "srun --cpu-bind=cores --distribution=block:block --hint=nomultithread "
+    "-n 64 castep.mpi quartz_relax_"
+)
+
+
+def test_a_100_character_run_line_opens_without_a_sideways_scroll(make_review, screen_of) -> None:  # noqa: ANN001
+    assert len(_RUN) == 100
+    screen_of(1600)
+    dialog = make_review(f"#!/bin/bash\n#SBATCH -n 64\n{_RUN}\n")
     dialog.show()
     QApplication.processEvents()
-    # The dialog starts no wider than the screen; the test screen is narrow.
-    assert dialog.width() <= dialog.screen().availableGeometry().width()
 
-    dialog.resize(dialog._starting_width(dialog._area.widget()), dialog.height())
-    QApplication.processEvents()
+    assert dialog.width() <= 1600
     assert dialog._area.horizontalScrollBar().maximum() == 0
 
 
-def test_a_line_past_the_widest_shown_scrolls_sideways_rather_than_widening(make_review) -> None:  # noqa: ANN001
-    dialog = make_review(f"#!/bin/bash\n#SBATCH -J {'x' * 300}\n")
-    rows = dialog._area.widget()
-    cap = dialog._changes[0].fontMetrics().horizontalAdvance("0" * 100)
+def test_the_dialog_opens_no_wider_than_the_screen(make_review, screen_of) -> None:  # noqa: ANN001
+    screen_of(700)
+    dialog = make_review(f"#!/bin/bash\n#SBATCH -n 64\n{_RUN}\n")
+    dialog.show()
+    QApplication.processEvents()
 
-    assert dialog._starting_width(rows) < cap + 400
+    assert dialog.width() <= 700
+    assert dialog._area.horizontalScrollBar().maximum() > 0
+
+
+def test_a_line_past_the_widest_shown_scrolls_sideways_rather_than_widening(
+    make_review,  # noqa: ANN001
+    screen_of,  # noqa: ANN001
+) -> None:
+    screen_of(4000)
+    dialog = make_review(f"#!/bin/bash\n#SBATCH -J {'x' * 300}\n")
+    dialog.show()
+    QApplication.processEvents()
+
+    assert dialog.width() < 2000
+    assert dialog._area.horizontalScrollBar().maximum() > 0
 
 
 def test_the_changed_parts_take_the_editor_tints(make_review) -> None:  # noqa: ANN001

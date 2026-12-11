@@ -1157,8 +1157,9 @@ queue's own template, file or text, is used instead of the profile's. Click
   built-in template, it gets no ``#SBATCH -p`` or ``#SBATCH --mem-per-cpu``
   line written in, so a template that should follow the chosen queue and
   memory uses ``{{queue}}`` and ``{{mem_per_cpu}}``. A template that names a
-  partition itself and never uses ``{{queue}}`` makes the submission dialog
-  say that the template sets its own partition.
+  partition itself on an ``#SBATCH`` line before the first command, and never
+  uses ``{{queue}}`` there, makes the submission dialog say that the template
+  sets its own partition.
 - Anything else in the script is left as written, including shell variables
   such as ``$SLURM_JOB_ID``.
 - ``{{working_directory}}`` and ``{{castep_executable}}`` are shell-quoted

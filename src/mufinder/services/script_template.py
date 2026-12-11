@@ -605,7 +605,8 @@ def template_sets_partition(
     Such a template wins over the queue chosen for a submission, so the dialogs
     use this to say the choice will not reach the script. A template that
     cannot be read sets nothing. Template text sets one when an ``#SBATCH``
-    line names a partition and no partition line uses ``{{queue}}``.
+    line ``sbatch`` reads (before the first command) names a partition and no
+    such partition line uses ``{{queue}}``.
     """
 
     if queue_system.strip().lower() != "slurm":
@@ -613,7 +614,7 @@ def template_sets_partition(
     if template_script_text.strip():
         partition_lines = [
             line
-            for line in template_text_lines(template_script_text)
+            for _number, line in _active_directives(template_script_text)
             if _SBATCH_PARTITION_LINE_RE.match(line)
         ]
         uses_queue = any(

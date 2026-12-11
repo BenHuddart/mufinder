@@ -569,6 +569,31 @@ def test_a_mistyped_variable_gets_a_use_button_for_its_close_name(make_dialog) -
     assert dialog.template_text().split("\n")[4] == "{{castep_command}}"
 
 
+def test_a_typo_fixed_by_hand_leaves_the_other_typos_button_alone(make_dialog) -> None:
+    text = "#!/bin/bash\n#SBATCH -t {{walltme}}\n#SBATCH -t {{walltme}}\n{{castep_command}}\n"
+    dialog = make_dialog(text=text)
+    dialog.show()
+    QApplication.processEvents()
+    first, _second = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    # Fix line 2 by hand; the buttons still show until the refresh.
+    cursor = dialog.editor().textCursor()
+    block = dialog.editor().document().findBlockByNumber(1)
+    cursor.setPosition(block.position() + block.text().index("walltme") + len("wallt"))
+    cursor.insertText("i")
+    assert dialog._refresh_timer.isActive()
+
+    first.click()
+
+    assert dialog.template_text().split("\n")[1:3] == [
+        "#SBATCH -t {{walltime}}",
+        "#SBATCH -t {{walltme}}",
+    ]
+
+
 def test_two_typos_on_one_line_each_fix_their_own(make_dialog) -> None:
     dialog = make_dialog(
         text="#!/bin/bash\n#SBATCH -t {{walltme}} {{walltim}}\n{{castep_command}}\n"

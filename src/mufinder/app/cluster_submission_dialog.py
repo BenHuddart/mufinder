@@ -525,6 +525,8 @@ class ClusterSubmissionDialog(QDialog):
         self._queue_warning.setText(notes.queue)
         self._form.setRowVisible(self._queue_warning, bool(notes.queue))
         self._queue_combo.setAccessibleDescription(notes.queue)
+        # The editable combo's text field is what takes focus.
+        self._queue_combo.lineEdit().setAccessibleDescription(notes.queue)
         self._memory_warning.setText(notes.memory)
         self._form.setRowVisible(self._memory_warning, bool(notes.memory))
         self._mem_per_cpu_check.setAccessibleDescription(notes.memory)
