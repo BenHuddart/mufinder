@@ -331,22 +331,52 @@ def render_template_text(text: str, values: Mapping[str, str | None]) -> str:
     if problems:
         raise TemplateTextError(problems)
     filled = fill_template_text(text, values)
-    lines = text.splitlines()
-    run_lines = {number for number, line in enumerate(lines, start=1) if _runs_castep(line)}
-    omitted_runs = [omitted for omitted in filled.omitted if omitted.line in run_lines]
-    if len(omitted_runs) == len(run_lines):
-        raise TemplateTextError(
-            [
-                TemplateProblem(
-                    omitted.line,
-                    "This line runs CASTEP but is left out because "
-                    + " and ".join(f"{{{{{name}}}}}" for name in omitted.variables)
-                    + " has no value.",
-                )
-                for omitted in omitted_runs
-            ]
-        )
+    problems = _omitted_run_problems(text, filled)
+    if problems:
+        raise TemplateTextError(problems)
     return filled.script
+
+
+def _omitted_run_problems(text: str, filled: FilledTemplate) -> list[TemplateProblem]:
+    """A problem for each CASTEP line left out, when every one of them is."""
+
+    run_lines = {
+        number for number, line in enumerate(text.splitlines(), start=1) if _runs_castep(line)
+    }
+    omitted_runs = [omitted for omitted in filled.omitted if omitted.line in run_lines]
+    if not run_lines or len(omitted_runs) < len(run_lines):
+        return []
+    return [
+        TemplateProblem(
+            omitted.line,
+            "This line runs CASTEP but is left out because "
+            + " and ".join(f"{{{{{name}}}}}" for name in omitted.variables)
+            + " has no value.",
+        )
+        for omitted in omitted_runs
+    ]
+
+
+def submission_template_problems(
+    text: str, *, queue_name: str = "", mem_per_cpu_gb: float | None = None
+) -> list[TemplateProblem]:
+    """Return what stops ``text`` rendering for a submission on this queue and memory.
+
+    The problems of :func:`validate_template_text`, and then whether the
+    optional values leave out every line that runs CASTEP. The other values
+    do not change which lines are kept, so a submission can be checked before
+    anything is sent.
+    """
+
+    problems = validate_template_text(text)
+    if problems:
+        return problems
+    values: dict[str, str | None] = {
+        variable.name: "x" for variable in TEMPLATE_VARIABLES if not variable.optional
+    }
+    values["queue"] = queue_name.strip()
+    values["mem_per_cpu"] = format_mem_per_cpu(mem_per_cpu_gb)
+    return _omitted_run_problems(text, fill_template_text(text, values))
 
 
 def castep_command(

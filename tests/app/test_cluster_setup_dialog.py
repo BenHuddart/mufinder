@@ -407,12 +407,19 @@ def test_cluster_setup_dialog_loads_template_text_from_a_file(
     # The folder is remembered for the next template.
     assert settings.value("ui/last_dialog_dir_by_context/cluster_job_template") == str(tmp_path)
 
-    # 'Use built-in' clears the text and the file.
+    # 'Use built-in' clears the text and the file, once confirmed.
+    monkeypatch.setattr(
+        dialog_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
+    )
     dialog._template_builtin_button.click()
     assert dialog._template_text_edit.toPlainText() == ""
     assert dialog._template_name_label.text() == "Built-in SCARF template"
-    assert dialog._updated_selected_config().template_script_text == ""
-    assert dialog._updated_selected_config().template_script_path == "builtin:scarf-slurm"
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+    saved = load_cluster_config(settings, "SCARF")
+    assert (saved.template_script_text, saved.template_script_path) == (
+        "",
+        "builtin:scarf-slurm",
+    )
     dialog.close()
 
 

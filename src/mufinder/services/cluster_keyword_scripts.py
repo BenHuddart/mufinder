@@ -226,9 +226,26 @@ def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> Job
             None,
         )
 
+    def last_castep_launch() -> int | None:
+        return next(
+            (
+                index
+                for index in range(len(raw_lines) - 1, -1, -1)
+                if not raw_lines[index].lstrip().startswith("#")
+                and "castep" in raw_lines[index].lower().replace("{{seed_name}}", "")
+                and any(
+                    use.name == "seed_name" for use in find_template_variables(raw_lines[index])
+                )
+            ),
+            None,
+        )
+
     # ``{{castep_command}}`` is CASTEP itself; a later ``{{seed_name}}`` line
-    # (a message or a clean-up) is not, and must not leave it in the preamble.
+    # (a message or a clean-up) is not, and must not leave it in the preamble,
+    # so a ``{{seed_name}}`` line naming CASTEP comes before any other.
     run_index = last_command_using({"castep_command"})
+    if run_index is None:
+        run_index = last_castep_launch()
     if run_index is None:
         run_index = last_command_using({"seed_name"})
     if run_index is None:

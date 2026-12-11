@@ -2108,6 +2108,22 @@ def test_keyword_job_runs_up_to_castep_command_not_a_later_seed_name_line() -> N
     assert plan.preamble == ("#!/bin/bash", "module load X")
 
 
+def test_keyword_job_finds_a_castep_launch_before_a_later_seed_name_message() -> None:
+    config = _scheduler_config(
+        template_script_text=(
+            "#!/bin/bash\nmodule load X\nsrun {{castep_executable}} {{seed_name}}\n"
+            'echo "Finished {{seed_name}}"\n'
+        ),
+        keyword_shell_init="",
+    )
+
+    plan = scripts_module.job_template_plan(config)
+
+    assert plan is not None
+    assert plan.preamble == ("#!/bin/bash", "module load X")
+    assert (plan.launcher, plan.executable) == (("srun",), "castep.mpi")
+
+
 def test_keyword_generation_ignores_template_text_off_slurm() -> None:
     config = _direct_config(
         queue_system="addqueue",

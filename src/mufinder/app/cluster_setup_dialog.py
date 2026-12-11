@@ -1049,7 +1049,7 @@ class ClusterSetupDialog(QDialog):
                     default_mem_per_cpu_gb=None if is_addqueue else memory,
                     castep_executable=self._queue_cell(row, _QUEUE_EXECUTABLE_COLUMN),
                     template_script_path="" if is_addqueue else self._queue_template_path(row),
-                    template_script_text="" if is_addqueue else self._queue_template_text(row),
+                    template_script_text=self._queue_template_text(row),
                 )
             )
         issues = queue_issues(queues, profile_walltime=self._walltime_edit.text().strip())

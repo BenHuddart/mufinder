@@ -1332,7 +1332,9 @@ defined by two of these modules, and a pinned count may only fall.
        (``TEMPLATE_VARIABLES``, ``template_variable``), finding, checking
        and filling the variables of template text stored in a profile
        (``find_template_variables``, ``validate_template_text``,
-       ``fill_template_text``, ``render_template_text``), the values a job
+       ``fill_template_text``, ``render_template_text``,
+       ``submission_template_problems`` for the submission planner's check
+       before any clean-up), the values a job
        gives them (``template_variable_values``), the ``$name`` template
        files and built-ins with their spliced ``#SBATCH`` partition and memory
        lines, and ``render_job_script``, which picks between the two. The

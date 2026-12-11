@@ -1167,7 +1167,8 @@ of the profile's.
   discard template text.
 - A queue can hold template text of its own, which is used instead of the
   profile's. The ``Queues`` tab shows its ``Template script`` cell as ``Custom
-  template`` and does not edit it.
+  template`` and does not edit it. It is kept, unused, while the profile uses
+  ``addqueue``.
 - Template files keep the ``$name`` form (``$job_name``, ``$num_processes``,
   ``$num_nodes``, ``$cores_per_node``, ``$walltime``, ``$working_directory``,
   ``$seed_name``, ``$castep_command``), and their scripts are made as before.

@@ -180,7 +180,8 @@ def _normalise_queue(queue: ClusterQueue, *, queue_system: str) -> ClusterQueue 
 
     A per-CPU memory override is a SLURM directive and a per-core memory
     override an addqueue argument, so each is dropped for the other scheduler,
-    as is a template override for addqueue, which submits without a script.
+    as is a template file override for addqueue, which submits without a
+    script. A queue's template text is kept on addqueue too, unused.
     """
 
     name = queue.name.strip()
@@ -201,7 +202,9 @@ def _normalise_queue(queue: ClusterQueue, *, queue_system: str) -> ClusterQueue 
         default_mem_per_cpu_gb=_positive_float(queue.default_mem_per_cpu_gb) if is_slurm else None,
         castep_executable=str(queue.castep_executable or "").strip(),
         template_script_path=str(queue.template_script_path or "").strip() if is_slurm else "",
-        template_script_text=_template_text(queue.template_script_text) if is_slurm else "",
+        # Kept, unused, on an addqueue profile: the setup dialog cannot
+        # re-enter it after a switch back to SLURM.
+        template_script_text=_template_text(queue.template_script_text),
     )
 
 

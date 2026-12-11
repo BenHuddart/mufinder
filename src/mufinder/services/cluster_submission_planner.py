@@ -52,7 +52,7 @@ from mufinder.cluster_setup import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.job_artifacts import RetrievalFlags
-from mufinder.services.script_template import validate_template_text
+from mufinder.services.script_template import submission_template_problems
 from mufinder.services.job_execution_controller import (
     ClusterJobSubmission,
     PreparedClusterSubmission,
@@ -512,11 +512,16 @@ def plan_cluster_submission(
     nothing is checked, deleted or cleared for a submission that cannot run.
     """
 
-    queue_cluster = cluster.for_queue(getattr(submission, "queue_name", ""))
+    queue_name = getattr(submission, "queue_name", "")
+    queue_cluster = cluster.for_queue(queue_name)
     if queue_cluster.queue_system.strip().lower() != "addqueue" and (
         queue_cluster.template_script_text.strip()
     ):
-        problems = validate_template_text(queue_cluster.template_script_text)
+        problems = submission_template_problems(
+            queue_cluster.template_script_text,
+            queue_name=queue_name,
+            mem_per_cpu_gb=getattr(submission, "mem_per_cpu_gb", None),
+        )
         if problems:
             reason = "the job script template cannot be used. " + " ".join(
                 str(problem) for problem in problems

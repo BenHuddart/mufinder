@@ -680,8 +680,42 @@ def test_unusable_template_text_fails_the_submission_before_any_clean_up() -> No
 
     assert calls == []
     assert plan.items == []
+    assert plan.failed[0].startswith("- a: the job script template cannot be used.")
     assert plan.failed == [
         "- a: the job script template cannot be used. Line 2: {{jobname}} is not a "
         "template variable. The template does not run CASTEP. Use {{castep_command}}, "
         "or {{seed_name}} on a line that is not a comment."
     ]
+
+
+def test_template_text_that_drops_its_castep_line_fails_before_any_clean_up() -> None:
+    job = make_job("a")
+    cluster = replace(
+        CLUSTER, template_script_text="#!/bin/bash\n{{castep_command}} # {{mem_per_cpu}}\n"
+    )
+    calls: list[str] = []
+
+    def plan_for(mem_per_cpu_gb):  # noqa: ANN001, ANN202
+        return plan_cluster_submission(
+            [job],
+            cluster=cluster,
+            submission=_Settings(mem_per_cpu_gb=mem_per_cpu_gb),
+            seed_name_by_job={job.id: "a"},
+            remote_job_directory=_remote_job_directory,
+            output_directory=lambda job: Path("/local") / job.label,
+            retrieval_flags=lambda _job: RetrievalFlags(),
+            check_remote_directories=lambda targets: calls.append("check") or {},
+            ask_overwrite=lambda *_a: "skip",
+            confirm_bulk_delete=lambda _t: False,
+            clear_fresh_outputs=lambda jobs: calls.append("clear") or (jobs, []),
+            fresh_start_job_ids={job.id},
+        )
+
+    refused = plan_for(None)
+    assert calls == []
+    assert refused.failed == [
+        "- a: the job script template cannot be used. Line 2: This line runs CASTEP but "
+        "is left out because {{mem_per_cpu}} has no value."
+    ]
+    assert plan_for(4.0).failed == []
+    assert calls == ["check", "clear"]

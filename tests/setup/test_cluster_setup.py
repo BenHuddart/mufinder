@@ -665,7 +665,9 @@ def test_cluster_setup_drops_queue_overrides_the_scheduler_cannot_use() -> None:
 
     assert loaded is not None
     (queue,) = loaded.queues
-    assert queue == ClusterQueue(name="redwood", default_memory_gb=16.0)
+    assert queue == ClusterQueue(
+        name="redwood", default_memory_gb=16.0, template_script_text="{{castep_command}}\n"
+    )
 
 
 @pytest.mark.parametrize("name", ["Redwood", "redwood", "custom"])
