@@ -670,10 +670,13 @@ CPU (GB)** in the cluster submission dialog, seeded from a SLURM profile's
   only. A template with its own ``--mem``, ``--mem-per-cpu`` or
   ``--mem-per-gpu`` is left alone. It applies on resubmission too, because
   ``run.sh`` is regenerated every time.
+- Template text stored in a profile gets no directive written into it: the
+  value fills its ``{{mem_per_cpu}}`` instead, and a line using
+  ``{{mem_per_cpu}}`` is left out when no memory is requested.
 - ``None`` (every profile's default) writes nothing, so the partition's own
   default holds.
-- :func:`~mufinder.services.script_template.format_mem_per_cpu_directive`
-  writes whole gigabytes as ``6G`` and anything else as whole megabytes
+- :func:`~mufinder.services.script_template.format_mem_per_cpu` writes whole
+  gigabytes as ``6G`` and anything else as whole megabytes
   (``7.5`` becomes ``7680M``), since SLURM rejects fractional gigabytes.
 - MuFinder runs pure-MPI CASTEP and never sets ``--cpus-per-task``, so one CPU
   is one MPI rank and the value is the per-rank ceiling; ``--mem`` (per node)

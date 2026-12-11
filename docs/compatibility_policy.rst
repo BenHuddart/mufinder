@@ -340,6 +340,14 @@ Compatibility ledger
        Redwood profile pointed at another host, have none; a saved empty list
        stays empty.
      - Settings read default. Keep while profiles without the key may be loaded.
+   * - ``template_script_text`` absent from cluster settings and from a
+       ``queues`` entry
+     - ``mufinder.cluster_setup``
+     - A profile or queue saved without the key has no template text and uses
+       its ``template_script_path`` (a ``$name`` file or a built-in) as
+       before. Text is stored with ``\n`` line ends; blank text is stored as
+       ``""`` and is no template text, and a queue entry leaves the key out.
+     - Settings read default. Keep while profiles without the key may be loaded.
    * - ``processes_per_node`` absent from the last cluster submission
      - ``mufinder.app.main_window`` (project ``ui_state``)
      - A last-used submission saved without the key, or with an unreadable

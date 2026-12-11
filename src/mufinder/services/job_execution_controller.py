@@ -236,6 +236,9 @@ class ClusterJobSubmission:
     #: scheduler.
     processes_per_node: int | None = None
     castep_executable: str = ""
+    #: The queue's job script template text; not blank, it wins over
+    #: ``template_script_path``.
+    template_script_text: str = ""
     allow_existing_remote_directory: bool = False
     retrieval: RetrievalFlags = RetrievalFlags()
 

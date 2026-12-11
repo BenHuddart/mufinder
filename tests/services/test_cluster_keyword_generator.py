@@ -2030,3 +2030,78 @@ def test_validate_cluster_keyword_config_fills_the_username_in_the_directory() -
     assert validate_cluster_keyword_config(replace(config, jump_host_enabled=True)) == [
         "Jump host username is required."
     ]
+
+
+def test_keyword_job_reads_a_template_text_preamble_and_launcher() -> None:
+    from mufinder.domain.cluster import ClusterQueue
+
+    text = (
+        "#!/bin/bash\n"
+        "#SBATCH -J {{job_name}}\n"
+        "#SBATCH -t {{walltime}}\n"
+        "#SBATCH -p {{queue}}\n"
+        "#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "module load CASTEP/25\n"
+        "cd {{working_directory}}\n"
+        "site_launch -n {{num_processes}} {{castep_executable}} {{seed_name}}\n"
+        "echo done\n"
+    )
+    config = _scheduler_config(
+        template_script_path="builtin:scarf-slurm",
+        template_script_text=text,
+        keyword_shell_init="",
+        castep_executable="/opt/castep/castep.mpi",
+        default_queue_name="short",
+        queues=(ClusterQueue(name="short", max_walltime="00:30:00"),),
+    )
+
+    plan = scripts_module.job_template_plan(config, working_directory="/r")
+
+    assert plan is not None and plan.from_text
+    assert plan.preamble == (
+        "#!/bin/bash",
+        "#SBATCH -J mufinder-keywords",
+        "#SBATCH -t 00:30:00",
+        "#SBATCH -p short",
+        "module load CASTEP/25",
+        "cd /r",
+    )
+    assert (plan.launcher, plan.executable) == (
+        ("site_launch", "-n", "1"),
+        "/opt/castep/castep.mpi",
+    )
+    assert scripts_module.login_shell_init(config) == "module load CASTEP/25"
+
+    script = scripts_module.scheduler_runner_script(
+        config=config, remote_directory="/r", remote_dump_path="/r/d", remote_log_path="/r/l"
+    )
+    # The text says where the partition goes; nothing is spliced in.
+    assert script.count("#SBATCH -p") == 1
+    assert "--mem-per-cpu" not in script
+    assert "site_launch -n 1" in script
+
+
+def test_keyword_job_uses_the_usual_launcher_for_template_text_castep_command() -> None:
+    config = _scheduler_config(
+        template_script_text="#!/bin/bash\n#SBATCH -A muons\nmodule load X\n{{castep_command}}\n",
+        keyword_shell_init="",
+    )
+
+    plan = scripts_module.job_template_plan(config)
+
+    assert plan is not None
+    assert plan.preamble == ("#!/bin/bash", "#SBATCH -A muons", "module load X")
+    assert (plan.launcher, plan.executable) == (("srun", "-n", "1"), "castep.mpi")
+
+
+def test_keyword_job_ignores_template_text_that_cannot_be_used() -> None:
+    config = _scheduler_config(
+        template_script_text="#!/bin/bash\n#SBATCH -J {{jobname}}\n{{castep_command}}\n",
+        keyword_shell_init="",
+    )
+
+    assert scripts_module.job_template_plan(config) is None
+    script = scripts_module.scheduler_runner_script(
+        config=config, remote_directory="/r", remote_dump_path="/r/d", remote_log_path="/r/l"
+    )
+    assert script.startswith("#!/bin/bash\n#SBATCH -J mufinder-keywords\n")

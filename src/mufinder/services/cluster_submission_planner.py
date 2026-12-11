@@ -462,6 +462,7 @@ def build_cluster_submissions(
                     if cluster.queue_system.strip().lower() == "addqueue"
                     else None,
                     castep_executable=queue_cluster.castep_executable,
+                    template_script_text=queue_cluster.template_script_text,
                     allow_existing_remote_directory=target.allow_existing_remote_directory,
                     retrieval=retrieval_flags(job),
                 ),

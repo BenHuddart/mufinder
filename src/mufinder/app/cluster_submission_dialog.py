@@ -494,6 +494,7 @@ class ClusterSubmissionDialog(QDialog):
                 queue_config.template_script_path,
                 cluster_name=config.name,
                 queue_system=config.queue_system,
+                template_script_text=queue_config.template_script_text,
             ):
                 notes.append(
                     "The job script template sets its own partition, which takes precedence."

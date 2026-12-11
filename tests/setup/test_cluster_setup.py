@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 
 import pytest
 
@@ -579,6 +580,62 @@ def test_cluster_setup_ignores_unreadable_queues(stored: str) -> None:
     assert loaded.queues == ()
 
 
+def test_cluster_setup_roundtrips_template_text_for_profile_and_queue() -> None:
+    from mufinder.domain.cluster import ClusterQueue
+
+    profile_text = "#!/bin/bash\n#SBATCH -p {{queue}}\n  {{castep_command}}\n"
+    queue_text = "#!/bin/bash\nsrun castep.mpi {{seed_name}}\n"
+    settings = _FakeSettings()
+    save_cluster_configs(
+        settings,
+        [
+            _psi_profile(
+                template_script_text=profile_text,
+                queues=(
+                    ClusterQueue(name="daily", template_script_text=queue_text),
+                    ClusterQueue(name="hourly", template_script_text="\r\n  "),
+                ),
+            )
+        ],
+    )
+
+    loaded = load_cluster_config(settings, "PSI")
+
+    assert loaded is not None
+    assert loaded.template_script_text == profile_text
+    assert [queue.template_script_text for queue in loaded.queues] == [queue_text, ""]
+    # Only a queue with text stores the key.
+    stored = json.loads(settings._values["clusters/PSI/queues"])
+    assert ["template_script_text" in entry for entry in stored] == [True, False]
+
+
+def test_cluster_setup_template_text_line_ends_are_normalised() -> None:
+    settings = _FakeSettings()
+    save_cluster_configs(
+        settings, [_psi_profile(template_script_text="#!/bin/bash\r\n{{castep_command}}\r\n")]
+    )
+
+    loaded = load_cluster_config(settings, "PSI")
+
+    assert loaded is not None
+    assert loaded.template_script_text == "#!/bin/bash\n{{castep_command}}\n"
+
+
+def test_cluster_setup_profile_saved_without_template_text_loads_as_before() -> None:
+    settings = _FakeSettings()
+    save_cluster_configs(settings, [_psi_profile(template_script_path="/templates/psi.sh")])
+    # A profile saved before template text existed has no key for it at all,
+    # for the profile or for any queue.
+    del settings._values["clusters/PSI/template_script_text"]
+    assert "template_script_text" not in settings._values["clusters/PSI/queues"]
+
+    loaded = load_cluster_config(settings, "PSI")
+
+    assert loaded is not None
+    assert loaded == _psi_profile(template_script_path="/templates/psi.sh")
+    assert loaded.template_script_text == ""
+
+
 def test_cluster_setup_drops_queue_overrides_the_scheduler_cannot_use() -> None:
     from mufinder.domain.cluster import ClusterQueue
 
@@ -595,6 +652,7 @@ def test_cluster_setup_drops_queue_overrides_the_scheduler_cannot_use() -> None:
                         default_memory_gb=16.0,
                         default_mem_per_cpu_gb=8.0,
                         template_script_path="/templates/x.sh",
+                        template_script_text="{{castep_command}}\n",
                         cores_per_node=0,
                     ),
                     ClusterQueue(name="redwood"),

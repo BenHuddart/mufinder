@@ -1327,6 +1327,17 @@ defined by two of these modules, and a pinned count may only fall.
        failures marked (``retrieve_job_outputs``, ``RetrievalResult``,
        ``retrieve_error_files``). ``ClusterJobRunner`` keeps the signals, the
        tracked-job state and the missing-entry attempt counter.
+   * - ``mufinder.services.script_template``
+     - A SLURM job's ``run.sh``: the ``{{name}}`` variable catalogue
+       (``TEMPLATE_VARIABLES``, ``template_variable``), finding, checking
+       and filling the variables of template text stored in a profile
+       (``find_template_variables``, ``validate_template_text``,
+       ``fill_template_text``, ``render_template_text``), the values a job
+       gives them (``template_variable_values``), the ``$name`` template
+       files and built-ins with their spliced ``#SBATCH`` partition and memory
+       lines, and ``render_job_script``, which picks between the two. The
+       setup dialog, the submission dialog's partition hint and keyword
+       generation call these rather than reading a template themselves.
    * - ``mufinder.services.shell_templates``
      - Shell scripts MuFinder sends to a cluster, kept as templates in
        ``mufinder/assets/shell/`` and rendered by ``render_shell_template``:

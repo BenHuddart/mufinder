@@ -8,6 +8,13 @@ from string import Template
 import pytest
 
 from mufinder.services.script_template import (
+    TEMPLATE_VARIABLES,
+    OmittedLine,
+    TemplateTextError,
+    TemplateVariableUse,
+    fill_template_text,
+    find_template_variables,
+    format_mem_per_cpu,
     format_mem_per_cpu_directive,
     format_partition_directive,
     insert_partition_directive,
@@ -16,7 +23,10 @@ from mufinder.services.script_template import (
     load_template_for_cluster,
     populate_template,
     render_job_script,
+    template_display_name,
     template_sets_partition,
+    template_variable,
+    validate_template_text,
 )
 
 
@@ -505,7 +515,7 @@ _DOLLAR_FILE_TEMPLATE = """#!/bin/bash
 #SBATCH --time=$walltime
 module load castep
 cd $working_directory
-echo "$$SLURM_JOB_ID $unknown_name {{seed_name}}"
+echo "$$SLURM_JOB_ID $unknown_name {{seed_name}} $queue $mem_per_cpu $castep_executable"
 $castep_command
 """
 
@@ -518,7 +528,7 @@ _PINNED_DOLLAR_FILE = """#!/bin/bash
 #SBATCH --mem-per-cpu=4G
 module load castep
 cd /remote/job1
-echo "$SLURM_JOB_ID $unknown_name {{seed_name}}"
+echo "$SLURM_JOB_ID $unknown_name {{seed_name}} $queue $mem_per_cpu $castep_executable"
 srun -n 8 castep.mpi job1
 """
 
@@ -551,4 +561,215 @@ def test_built_in_and_file_templates_render_byte_for_byte(tmp_path: Path) -> Non
         queue_name="daily",
     ) == _PINNED_DOLLAR_FILE.replace("#SBATCH -p daily\n#SBATCH --mem-per-cpu=4G\n", "").replace(
         "srun -n 8", "mpirun -np 8"
+    )
+
+
+_TEXT_TEMPLATE = """#!/bin/bash
+#SBATCH -J {{job_name}}
+#SBATCH -n {{ num_processes }}
+#SBATCH -N {{num_nodes}}
+#SBATCH --ntasks-per-node={{cores_per_node}}
+#SBATCH -t {{walltime}}
+#SBATCH -p {{queue}}
+#SBATCH --mem-per-cpu={{mem_per_cpu}}
+# {{seed_name}} runs below
+module load castep
+cd {{working_directory}}
+echo "$SLURM_JOB_ID $job_name {{castep_executable}}"
+{{castep_command}}
+"""
+
+
+def test_template_variable_catalogue() -> None:
+    names = [variable.name for variable in TEMPLATE_VARIABLES]
+
+    assert names == [
+        "job_name",
+        "seed_name",
+        "num_processes",
+        "num_nodes",
+        "cores_per_node",
+        "walltime",
+        "working_directory",
+        "castep_executable",
+        "castep_command",
+        "queue",
+        "mem_per_cpu",
+    ]
+    assert [variable.name for variable in TEMPLATE_VARIABLES if variable.optional] == [
+        "queue",
+        "mem_per_cpu",
+    ]
+    assert all(
+        variable.label and variable.description.endswith(".") and variable.example
+        for variable in TEMPLATE_VARIABLES
+    )
+    assert template_variable("walltime") is TEMPLATE_VARIABLES[5]
+    assert template_variable("unknown") is None
+
+
+def test_render_job_script_fills_every_variable_of_template_text() -> None:
+    script = render_job_script(
+        **_render_kwargs(
+            template_script_text=_TEXT_TEMPLATE,
+            num_processes=10,
+            castep_executable="/opt/my castep",
+        ),
+        mem_per_cpu_gb=7.5,
+        queue_name=" daily ",
+    )
+
+    assert script == (
+        "#!/bin/bash\n"
+        "#SBATCH -J job1\n"
+        "#SBATCH -n 10\n"
+        "#SBATCH -N 3\n"
+        "#SBATCH --ntasks-per-node=4\n"
+        "#SBATCH -t 01:00:00\n"
+        "#SBATCH -p daily\n"
+        "#SBATCH --mem-per-cpu=7680M\n"
+        "# job1 runs below\n"
+        "module load castep\n"
+        "cd /remote/job1\n"
+        "echo \"$SLURM_JOB_ID $job_name '/opt/my castep'\"\n"
+        "srun -n 10 '/opt/my castep' job1\n"
+    )
+
+
+def test_template_text_wins_over_a_template_file(tmp_path: Path) -> None:
+    file_template = tmp_path / "site.sh"
+    file_template.write_text("#SBATCH -J $job_name\n$castep_command\n", encoding="utf-8")
+
+    script = render_job_script(
+        **_render_kwargs(
+            template_script_path=str(file_template),
+            template_script_text="#!/bin/bash\n{{castep_command}}\n",
+        )
+    )
+
+    assert script == "#!/bin/bash\nsrun -n 8 castep.mpi job1\n"
+
+
+def test_template_text_leaves_out_lines_with_an_empty_optional_variable() -> None:
+    text = "#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+
+    assert render_job_script(**_render_kwargs(template_script_text=text)) == (
+        "srun -n 8 castep.mpi job1\n"
+    )
+    assert render_job_script(
+        **_render_kwargs(template_script_text=text), queue_name="gpu", mem_per_cpu_gb=4.0
+    ) == ("#SBATCH -p gpu\n#SBATCH --mem-per-cpu=4G\nsrun -n 8 castep.mpi job1\n")
+
+    filled = fill_template_text(text, {"queue": "", "mem_per_cpu": None, "castep_command": "x"})
+    assert filled.script == "x\n"
+    assert filled.omitted == (
+        OmittedLine(line=1, variables=("queue",)),
+        OmittedLine(line=2, variables=("mem_per_cpu",)),
+    )
+
+
+def test_template_text_never_gets_directives_spliced_in() -> None:
+    text = "#!/bin/bash\n#SBATCH -J {{job_name}}\n{{castep_command}}\n"
+
+    assert render_job_script(
+        **_render_kwargs(template_script_text=text), queue_name="daily", mem_per_cpu_gb=6.0
+    ) == ("#!/bin/bash\n#SBATCH -J job1\nsrun -n 8 castep.mpi job1\n")
+
+
+def test_validate_template_text_reports_each_problem_by_line() -> None:
+    text = (
+        "#!/bin/bash\n"
+        "#SBATCH -J {{jobname}}\n"
+        "#SBATCH -t {{}}\n"
+        "cd {{working_directory}\n"
+        "# {{castep_command}}\n"
+    )
+
+    problems = validate_template_text(text)
+
+    assert [str(problem) for problem in problems] == [
+        "Line 2: {{jobname}} is not a template variable.",
+        "Line 3: {{}} names no variable.",
+        "Line 4: {{ is not closed with }}.",
+        "The template does not run CASTEP. Use {{castep_command}}, or {{seed_name}} on a "
+        "line that is not a comment.",
+    ]
+    with pytest.raises(TemplateTextError) as raised:
+        render_job_script(**_render_kwargs(template_script_text=text))
+    assert raised.value.problems == tuple(problems)
+    assert "Line 2: {{jobname}} is not a template variable." in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{{castep_command}}\n",
+        "{{ castep_command }}\n",
+        "srun -n {{num_processes}} castep.mpi {{seed_name}}\n",
+        "  mpirun castep {{seed_name}} # run\n",
+    ],
+)
+def test_validate_template_text_accepts_a_template_that_runs_castep(text: str) -> None:
+    assert validate_template_text(text) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "#!/bin/bash\n#SBATCH -J {{seed_name}}\n",
+        "srun castep.mpi job\n",
+        "echo {{job_name}}\n",
+    ],
+)
+def test_validate_template_text_refuses_a_template_that_does_not_run_castep(text: str) -> None:
+    assert [problem.line for problem in validate_template_text(text)] == [0]
+
+
+def test_find_template_variables_gives_each_use_with_its_place() -> None:
+    uses = find_template_variables("a {{queue}} b {{ nope }}\n{{seed_name}}")
+
+    assert uses == [
+        TemplateVariableUse(name="queue", line=1, start=2, end=11),
+        TemplateVariableUse(name="nope", line=1, start=14, end=24),
+        TemplateVariableUse(name="seed_name", line=2, start=0, end=13),
+    ]
+    assert [use.known for use in uses] == [True, False, True]
+
+
+def test_format_mem_per_cpu() -> None:
+    assert format_mem_per_cpu(4.0) == "4G"
+    assert format_mem_per_cpu(7.5) == "7680M"
+    assert format_mem_per_cpu(None) == ""
+    assert format_mem_per_cpu(0) == ""
+
+
+def test_template_sets_partition_for_template_text() -> None:
+    def sets(text: str, queue_system: str = "slurm") -> bool:
+        return template_sets_partition(
+            "", cluster_name="x", queue_system=queue_system, template_script_text=text
+        )
+
+    assert sets("#SBATCH -p gpu\n{{castep_command}}\n") is True
+    assert sets("#SBATCH --partition=gpu\n{{castep_command}}\n") is True
+    assert sets("#SBATCH -p {{queue}}\n{{castep_command}}\n") is False
+    assert sets("#SBATCH -p gpu\n#SBATCH -p {{queue}}\n{{castep_command}}\n") is False
+    assert sets("#SBATCH -J x\n{{castep_command}}\n") is False
+    assert sets("#SBATCH -p gpu\n{{castep_command}}\n", queue_system="addqueue") is False
+    # Text wins over the SCARF built-in, which names its partition.
+    assert (
+        template_sets_partition(
+            "", cluster_name="SCARF", queue_system="slurm", template_script_text="{{seed_name}}"
+        )
+        is False
+    )
+
+
+def test_template_display_name_names_template_text() -> None:
+    assert (
+        template_display_name("/t/site.sh", cluster_name="x", template_script_text="x")
+        == "Custom template"
+    )
+    assert template_display_name("/t/site.sh", cluster_name="x", template_script_text=" ") == (
+        "site.sh"
     )

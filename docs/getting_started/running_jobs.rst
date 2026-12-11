@@ -168,8 +168,10 @@ the cluster's scheduler.
   request an ``#SBATCH --mem-per-cpu`` line. The partition is written into the
   script and left out when the template already names one with ``-p`` or
   ``--partition`` (as the built-in SCARF template does), so a hand-written
-  partition wins.
-- The job template's ``$job_name`` is the job's CASTEP seed name, so a SLURM
+  partition wins. Template text (see `Job script templates`_) gets neither
+  line written in: it places them itself with ``{{queue}}`` and
+  ``{{mem_per_cpu}}``.
+- The job template's job name is the job's CASTEP seed name, so a SLURM
   queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
   job's own name.
@@ -1038,9 +1040,11 @@ stored globally, including built-in SCARF and Redwood presets.
   ``/work4/isis/alice`` for the user ``alice``. The submission dialog leaves the
   directory empty until there is a username.
 - ``Template script`` names the job script a SLURM profile uses: ``Built-in
-  SCARF template``, ``Built-in SLURM template`` or the name of your file. ``Use
-  custom file…`` picks a file and ``Use built-in`` goes back to the built-in
-  template.
+  SCARF template``, ``Built-in SLURM template``, the name of your file, or
+  ``Custom template`` for template text. ``Use custom file…`` picks a file,
+  ``Load from file…`` copies a file into ``Template text``, and ``Use
+  built-in`` clears both and goes back to the built-in template. See `Job
+  script templates`_.
 - ``Generate keywords using`` and ``Keyword shell init (optional)`` on the
   ``Scheduler`` tab set how MuFinder runs CASTEP on this cluster to build the
   keyword catalog (see :doc:`/getting_started/castep_setup`).
@@ -1071,6 +1075,91 @@ stored globally, including built-in SCARF and Redwood presets.
   profile on that host without the setting receives it. The node list is not edited in
   ``Setup > HPC clusters``. ``Cores per node`` stays the pre-filled total, not a
   limit.
+
+Job script templates
+^^^^^^^^^^^^^^^^^^^^
+
+A SLURM profile submits each job with a script made from its template. The
+``Template text`` box on the ``Scheduler`` tab holds a template written out in
+full: paste a job script there, or click ``Load from file…`` to copy one in,
+and write ``{{name}}`` wherever MuFinder fills in a value (spaces inside the
+braces are allowed, as in ``{{ walltime }}``). Template text is used instead
+of a template file, and a queue's own template, file or text, is used instead
+of the profile's.
+
+.. code-block:: bash
+
+   #!/bin/bash
+   #SBATCH -J {{job_name}}
+   #SBATCH -n {{num_processes}}
+   #SBATCH -t {{walltime}}
+   #SBATCH -p {{queue}}
+   #SBATCH --mem-per-cpu={{mem_per_cpu}}
+
+   module load CASTEP
+   cd {{working_directory}}
+   {{castep_command}}
+
+.. list-table:: Template variables
+   :header-rows: 1
+   :widths: 25 55 20
+
+   * - Variable
+     - Filled with
+     - Example
+   * - ``{{job_name}}``
+     - The job's CASTEP seed name.
+     - ``Si_relax``
+   * - ``{{seed_name}}``
+     - The CASTEP seed name.
+     - ``Si_relax``
+   * - ``{{num_processes}}``
+     - The number of MPI processes for the job.
+     - ``64``
+   * - ``{{num_nodes}}``
+     - The number of nodes, from the processes and the cores per node.
+     - ``2``
+   * - ``{{cores_per_node}}``
+     - The queue's cores per node.
+     - ``32``
+   * - ``{{walltime}}``
+     - The requested walltime.
+     - ``24:00:00``
+   * - ``{{working_directory}}``
+     - The job's directory on the cluster.
+     - ``/work/user/Si_relax``
+   * - ``{{castep_executable}}``
+     - The queue's CASTEP executable.
+     - ``castep.mpi``
+   * - ``{{castep_command}}``
+     - The command that runs CASTEP on the job's processes.
+     - ``srun -n 64 castep.mpi Si_relax``
+   * - ``{{queue}}`` (optional)
+     - The chosen partition.
+     - ``compute``
+   * - ``{{mem_per_cpu}}`` (optional)
+     - The memory request per CPU as SLURM writes it.
+     - ``4G`` or ``7680M``
+
+- A line that uses an optional variable with no value is left out of the
+  script: ``#SBATCH -p {{queue}}`` disappears when no queue is chosen, and
+  ``#SBATCH --mem-per-cpu={{mem_per_cpu}}`` when no memory is requested. The
+  stored text itself is never changed.
+- MuFinder adds nothing else to template text. Unlike a template file or a
+  built-in template, it gets no ``#SBATCH -p`` or ``#SBATCH --mem-per-cpu``
+  line written in, so a template that should follow the chosen queue and
+  memory uses ``{{queue}}`` and ``{{mem_per_cpu}}``. A template that names a
+  partition itself and never uses ``{{queue}}`` makes the submission dialog
+  say that the template sets its own partition.
+- Anything else in the script is left as written, including shell variables
+  such as ``$SLURM_JOB_ID``.
+- ``OK`` refuses template text that names a variable not in the table, has a
+  ``{{`` with no ``}}`` on its line, or does not run CASTEP: it must use
+  ``{{castep_command}}``, or ``{{seed_name}}`` on a line that is not a
+  comment. The message names each problem and its line.
+- Template files keep the ``$name`` form (``$job_name``, ``$num_processes``,
+  ``$num_nodes``, ``$cores_per_node``, ``$walltime``, ``$working_directory``,
+  ``$seed_name``, ``$castep_command``), and their scripts are made as before.
 
 Passwords and the system keyring
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

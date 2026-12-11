@@ -1810,3 +1810,43 @@ def test_reports_no_geometry_progress_while_disconnected(qapp, tmp_path: Path) -
     runner.read_geometry_progress([target])
 
     assert reads == [{target.job_id: None}]
+
+
+def test_cluster_runner_submit_renders_template_text(qapp, tmp_path: Path) -> None:
+    runner = ClusterJobRunner()
+    runner._ssh = FakeSSH()
+    runner._scheduler = _FakeScheduler()
+    runner._config = cluster_runner_module.ClusterConfig(
+        name="site", hostname="login.example", queue_system="SLURM"
+    )
+    seed = "conv_ecut_520"
+    common = dict(
+        local_job_dir=_prepare_local_job(tmp_path, seed),
+        seed_name=seed,
+        num_processes=24,
+        walltime="12:00:00",
+        working_directory="/work",
+        template_script_path=str(_template_file(tmp_path)),
+        cores_per_node=24,
+        queue_name="short",
+        mem_per_cpu_gb=4.0,
+    )
+
+    runner.submit(
+        job_id=uuid4(),
+        template_script_text="#!/bin/bash\n#SBATCH -p {{queue}}\n{{castep_command}}\n",
+        **common,
+    )
+
+    content = runner._ssh.remote_files["/work/conv_ecut_520/run.sh"].decode("utf-8")
+    assert content == "#!/bin/bash\n#SBATCH -p short\nsrun -n 24 castep.mpi conv_ecut_520\n"
+
+    # Text that cannot be used fails the submission before any script is sent.
+    runner._ssh = FakeSSH()
+    with pytest.raises(ValueError, match=r"Line 1: \{\{jobname\}\} is not a template variable"):
+        runner.submit(
+            job_id=uuid4(),
+            template_script_text="#SBATCH -J {{jobname}}\n{{castep_command}}\n",
+            **common,
+        )
+    assert not any(str(path).endswith("run.sh") for path in runner._ssh.remote_files)

@@ -628,3 +628,31 @@ def test_moved_job_gets_fresh_remote_target_and_never_deletes_old_remote_directo
     assert item.submission.remote_target == "/remote/work/fresh_seed_1"
     assert item.remote_dir_to_delete is None
     assert item.delete_only_if_finished is None
+
+
+def test_submission_carries_the_queue_template_text() -> None:
+    from mufinder.domain.cluster import ClusterQueue
+
+    job = make_job("a")
+    cluster = replace(
+        CLUSTER,
+        template_script_text="#!/bin/bash\n{{castep_command}}\n",
+        queues=(
+            ClusterQueue(name="short", template_script_text="srun castep {{seed_name}}\n"),
+            ClusterQueue(name="long"),
+        ),
+    )
+
+    def submission_for(queue_name: str):
+        (item,) = build_cluster_submissions(
+            _plan([job]),
+            OverwriteDecisions(),
+            cluster=cluster,
+            submission=_Settings(queue_name=queue_name),
+            retrieval_flags=lambda _job: RetrievalFlags(),
+            output_directory=lambda job: Path("/local") / job.label,
+        ).items
+        return item.submission
+
+    assert submission_for("short").template_script_text == "srun castep {{seed_name}}\n"
+    assert submission_for("long").template_script_text == "#!/bin/bash\n{{castep_command}}\n"

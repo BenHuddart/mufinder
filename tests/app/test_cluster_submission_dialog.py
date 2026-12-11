@@ -766,6 +766,26 @@ def test_submission_hint_says_when_the_template_sets_the_partition(qapp, tmp_pat
     dialog.close()
 
 
+@pytest.mark.parametrize(
+    ("text", "hinted"),
+    [
+        ("#!/bin/bash\n#SBATCH --partition=fixed\n{{castep_command}}\n", True),
+        ("#!/bin/bash\n#SBATCH -p {{queue}}\n{{castep_command}}\n", False),
+    ],
+)
+def test_queue_hint_reads_the_template_text(qapp, text: str, hinted: bool) -> None:
+    # A file naming a partition is ignored: the text wins over it.
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"],
+        cluster_configs=[
+            _psi_config(template_script_path="builtin:scarf-slurm", template_script_text=text)
+        ],
+    )
+
+    assert ("sets its own partition" in dialog._queue_hint.text()) is hinted
+    dialog.close()
+
+
 def test_profile_without_queues_submits_no_slurm_partition(qapp) -> None:
     dialog = ClusterSubmissionDialog(
         job_labels=["job_a"], cluster_configs=_configs(), default_cluster_name="alpha"

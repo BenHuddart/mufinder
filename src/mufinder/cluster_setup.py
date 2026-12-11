@@ -155,6 +155,16 @@ def _normalise_mem_per_cpu_gb(value, *, queue_system: str) -> float | None:  # n
     return parsed if parsed > 0 else None
 
 
+def _template_text(value) -> str:  # noqa: ANN001
+    """Return stored template text with ``\n`` line ends, or ``""`` when blank.
+
+    The text is otherwise kept as written: its spacing is the script's.
+    """
+
+    text = str(value or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.strip() else ""
+
+
 def _positive_float(value) -> float | None:  # noqa: ANN001
     if value in {None, ""}:
         return None
@@ -191,6 +201,7 @@ def _normalise_queue(queue: ClusterQueue, *, queue_system: str) -> ClusterQueue 
         default_mem_per_cpu_gb=_positive_float(queue.default_mem_per_cpu_gb) if is_slurm else None,
         castep_executable=str(queue.castep_executable or "").strip(),
         template_script_path=str(queue.template_script_path or "").strip() if is_slurm else "",
+        template_script_text=_template_text(queue.template_script_text) if is_slurm else "",
     )
 
 
@@ -247,6 +258,7 @@ def _queues_from_settings(raw: object, *, queue_system: str) -> tuple[ClusterQue
                 default_mem_per_cpu_gb=_positive_float(entry.get("default_mem_per_cpu_gb")),
                 castep_executable=str(entry.get("castep_executable", "") or ""),
                 template_script_path=str(entry.get("template_script_path", "") or ""),
+                template_script_text=str(entry.get("template_script_text", "") or ""),
             )
         )
     return _normalise_queues(queues, queue_system=queue_system)
@@ -272,6 +284,8 @@ def _queues_to_settings(queues: tuple[ClusterQueue, ...]) -> str:
             entry["castep_executable"] = queue.castep_executable
         if queue.template_script_path:
             entry["template_script_path"] = queue.template_script_path
+        if queue.template_script_text:
+            entry["template_script_text"] = queue.template_script_text
         entries.append(entry)
     return json.dumps(entries) if entries else ""
 
@@ -553,6 +567,9 @@ def _cluster_from_settings(settings: QSettings, name: str) -> ClusterConfig | No
         template_script_path=str(
             settings.value(f"{prefix}/template_script_path", "", str) or ""
         ).strip(),
+        template_script_text=_template_text(
+            settings.value(f"{prefix}/template_script_text", "", str)
+        ),
         castep_executable=str(
             settings.value(f"{prefix}/castep_executable", _DEFAULT_CASTEP_EXECUTABLE, str)
             or _DEFAULT_CASTEP_EXECUTABLE
@@ -680,6 +697,7 @@ def save_cluster_configs(settings: QSettings, configs: Iterable[ClusterConfig]) 
                 cores_per_node=max(1, int(config.cores_per_node)),
                 default_walltime=default_walltime,
                 template_script_path=config.template_script_path.strip(),
+                template_script_text=_template_text(config.template_script_text),
                 castep_executable=config.castep_executable.strip() or _DEFAULT_CASTEP_EXECUTABLE,
                 default_queue_name=_resolve_default_queue_name(config.default_queue_name, queues),
                 default_memory_gb=default_memory_gb,
@@ -719,6 +737,7 @@ def save_cluster_configs(settings: QSettings, configs: Iterable[ClusterConfig]) 
         settings.setValue(f"{prefix}/cores_per_node", int(config.cores_per_node))
         settings.setValue(f"{prefix}/default_walltime", config.default_walltime)
         settings.setValue(f"{prefix}/template_script_path", config.template_script_path)
+        settings.setValue(f"{prefix}/template_script_text", config.template_script_text)
         settings.setValue(f"{prefix}/castep_executable", config.castep_executable)
         settings.setValue(f"{prefix}/default_queue_name", config.default_queue_name)
         settings.setValue(

@@ -270,6 +270,7 @@ class ClusterJobRunner(QObject):
         comment: str = "",
         processes_per_node: int | None = None,
         castep_executable: str = "",
+        template_script_text: str = "",
         remote_directory: str | None = None,
         allow_existing_remote_directory: bool = False,
         **retrieval: Any,
@@ -285,7 +286,10 @@ class ClusterJobRunner(QObject):
         every submission. ``run.sh`` is regenerated from the current template
         because ``sbatch`` is invoked with no command-line resource flags, so the
         script is the sole carrier of walltime, task count, memory and
-        partition.
+        partition. Non-blank ``template_script_text`` is the template, in place
+        of ``template_script_path``; text that cannot be used raises
+        :class:`~mufinder.services.script_template.TemplateTextError` before
+        the script is uploaded.
 
         ``allow_existing_remote_directory`` is deliberately unread here. It is a
         caller-side marker: the main window uses it to skip the remote-directory
@@ -343,6 +347,7 @@ class ClusterJobRunner(QObject):
                 castep_executable=resolved_castep_executable,
                 mem_per_cpu_gb=mem_per_cpu_gb,
                 queue_name=queue_name,
+                template_script_text=template_script_text,
             )
 
             with tempfile.NamedTemporaryFile(
