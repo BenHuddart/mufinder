@@ -1419,20 +1419,15 @@ def filter_spin_preserving_operations(
     return tuple(kept)
 
 
-def symmetrize_structure_to_operations(
+def _closed_spin_preserving_entries(
     structure: Structure,
     operations: SymmetryOperations | Sequence[tuple[np.ndarray, np.ndarray]],
     *,
     preserve_muon_spin: bool = False,
     spin_relative_tolerance: float = _DEFAULT_SPIN_RELATIVE_TOLERANCE,
-) -> Structure:
-    """Symmetrize ``structure`` by orbit-averaging same-species partners under ``operations``.
-
-    Each host atom is averaged with its symmetry partners modulo lattice translations
-    rather than projected onto the muon's mirror or rotation axis. Stabiliser
-    operations are filtered to preserve collinear host magnetic moments (when present),
-    excluding global spin-flipping operations when ``preserve_muon_spin=True``.
-    """
+    require_common_muon_locus: bool = False,
+) -> list[tuple[tuple[np.ndarray, np.ndarray], list[int]]]:
+    """Filter, close, and prune ``operations`` to the closed subgroup preserved by ``structure``."""
 
     lattice = lattice_matrix(structure.lattice_vectors)
     positions = np.asarray(structure.fractional_positions, dtype=float).reshape(-1, 3)
@@ -1448,14 +1443,12 @@ def symmetrize_structure_to_operations(
         spin_relative_tolerance=spin_relative_tolerance,
     )
     group = _close_operation_group(filtered)
-    if len(muon_indices) == 1 and len(group) > 1:
+    if require_common_muon_locus and len(muon_indices) == 1 and len(group) > 1:
         if project_to_symmetry_locus(positions[muon_indices[0]], group, lattice) is None:
             raise ValueError(
                 "The filtered symmetry operations do not share a common fixed-point locus for the muon."
             )
 
-    # Re-filter closed group against spin constraints and prune to a closed subgroup so
-    # borderline tolerance matches never break orbit partitioning.
     spin_filtered: list[tuple[tuple[np.ndarray, np.ndarray], list[int], float]] = []
     for rotation, translation in group:
         permutation = _pair_atoms_under_operation(
@@ -1482,7 +1475,61 @@ def symmetrize_structure_to_operations(
             continue
         spin_filtered.append(((rotation, translation), permutation, spin_error))
 
-    closed_entries = _prune_to_closed_subgroup(spin_filtered)
+    return _prune_to_closed_subgroup(spin_filtered)
+
+
+def closed_spin_preserving_subgroup(
+    structure: Structure,
+    operations: SymmetryOperations | Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    preserve_muon_spin: bool = False,
+    spin_relative_tolerance: float = _DEFAULT_SPIN_RELATIVE_TOLERANCE,
+) -> tuple[tuple[np.ndarray, np.ndarray], ...]:
+    """Return the exact closed subgroup of ``operations`` preserved by ``structure``.
+
+    Applies :func:`filter_spin_preserving_operations`, closes the candidate
+    group, enforces species-label pairing and collinear host-spin tolerances,
+    and prunes to a closed subgroup containing the identity — matching the
+    exact group used by :func:`symmetrize_structure_to_operations`.
+    """
+
+    entries = _closed_spin_preserving_entries(
+        structure,
+        operations,
+        preserve_muon_spin=preserve_muon_spin,
+        spin_relative_tolerance=spin_relative_tolerance,
+        require_common_muon_locus=False,
+    )
+    return tuple(op for op, _perm in entries)
+
+
+def symmetrize_structure_to_operations(
+    structure: Structure,
+    operations: SymmetryOperations | Sequence[tuple[np.ndarray, np.ndarray]],
+    *,
+    preserve_muon_spin: bool = False,
+    spin_relative_tolerance: float = _DEFAULT_SPIN_RELATIVE_TOLERANCE,
+) -> Structure:
+    """Symmetrize ``structure`` by orbit-averaging same-species partners under ``operations``.
+
+    Each host atom is averaged with its symmetry partners modulo lattice translations
+    rather than projected onto the muon's mirror or rotation axis. Stabiliser
+    operations are filtered to preserve collinear host magnetic moments (when present),
+    excluding global spin-flipping operations when ``preserve_muon_spin=True``.
+    """
+
+    lattice = lattice_matrix(structure.lattice_vectors)
+    positions = np.asarray(structure.fractional_positions, dtype=float).reshape(-1, 3)
+    species_keys = _species_match_keys(structure.species)
+    muon_indices = [index for index, key in enumerate(species_keys) if key == "__muon__"]
+
+    closed_entries = _closed_spin_preserving_entries(
+        structure,
+        operations,
+        preserve_muon_spin=preserve_muon_spin,
+        spin_relative_tolerance=spin_relative_tolerance,
+        require_common_muon_locus=True,
+    )
     valid_group = [op for op, _perm in closed_entries]
     permutations = [perm for _op, perm in closed_entries]
 

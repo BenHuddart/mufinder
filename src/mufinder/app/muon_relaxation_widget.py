@@ -62,7 +62,6 @@ from mufinder.app.workflow_config_codecs import (
     coerce_muon_constraint,
     muon_relaxation_row_key,
 )
-from mufinder.app.workflow_parameters import sanitize_parameter_mapping
 from mufinder.app.workflow_row_widget import RelaxationRowTableWidget, RowEntry
 from mufinder.app.workflow_table_utils import (
     JobTableTabs,
@@ -647,9 +646,11 @@ class MuonRelaxationWidget(RelaxationRowTableWidget):
                 if row_seed_id is not None:
                     self._row_seed_structure_ids[row_id] = row_seed_id
                 if isinstance(raw_params, Mapping) and raw_params:
-                    self._row_parameter_values[row_id] = sanitize_parameter_mapping(
-                        dict(raw_params), self._specs_by_name
+                    stored_params = self._stored_row_values(
+                        row_id, dict(raw_params), record_unset_overrides=False
                     )
+                    if stored_params:
+                        self._row_parameter_values[row_id] = stored_params
                 if isinstance(raw_advanced, (list, tuple, set)):
                     self._row_added_advanced[row_id] = {
                         str(name) for name in raw_advanced if isinstance(name, str)

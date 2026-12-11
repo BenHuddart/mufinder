@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 import hashlib
@@ -10,6 +10,7 @@ import json
 from uuid import UUID
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 
 from mufinder.app.adapter_common import (
     AdapterExpansion,
@@ -72,6 +73,7 @@ from mufinder.science.kpoint_grids import (
 )
 from mufinder.science.lattice import (
     lattice_frac_to_cart,
+    nearest_image_delta,
     nearest_image_distance_matrix,
     wrap_fractional,
 )
@@ -86,6 +88,7 @@ from mufinder.science.spglib_compat import (
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.science.wyckoff_analysis import (
     SymmetryLocus,
+    closed_spin_preserving_subgroup,
     filter_spin_preserving_operations,
     project_to_symmetry_locus,
     symmetrize_structure_to_operations,
@@ -460,6 +463,99 @@ def _build_muon_structure(
     return base, muon_structure
 
 
+def _pair_seed_host_ions_to_base(
+    seed_host_positions: np.ndarray,
+    seed_host_keys: Sequence[str],
+    base_positions: np.ndarray,
+    base_keys: Sequence[str],
+    base_lattice: np.ndarray,
+) -> tuple[list[int], np.ndarray]:
+    """Return ``(seed_for_base, shift_super)`` pairing seed host ions onto ``base`` in supercell frame.
+
+    Uses rare-species trial shifts (identical in spirit to ``_pair_host_only``)
+    and per-species Hungarian assignment so species-grouped CASTEP ``.ts`` or
+    ``-out.cell`` structures with arbitrary rigid host drift map 1-to-1 onto
+    ``base``'s canonical atom order and origin.
+    """
+
+    n_host = len(base_keys)
+    base_by_key: dict[str, list[int]] = {}
+    seed_by_key: dict[str, list[int]] = {}
+    for idx, key in enumerate(base_keys):
+        base_by_key.setdefault(key, []).append(idx)
+    for idx, key in enumerate(seed_host_keys):
+        seed_by_key.setdefault(key, []).append(idx)
+
+    rare_key = min(base_by_key, key=lambda key: len(base_by_key[key]))
+    ref_seed = seed_by_key[rare_key][0]
+    trial_shifts: list[np.ndarray] = [np.zeros(3, dtype=float)]
+    for base_idx in base_by_key[rare_key]:
+        candidate = np.asarray(
+            nearest_image_delta(
+                seed_host_positions[ref_seed], base_positions[base_idx], base_lattice
+            ),
+            dtype=float,
+        )
+        if not any(np.allclose(candidate, existing, atol=1e-9) for existing in trial_shifts):
+            trial_shifts.append(candidate)
+
+    zero = np.zeros(3, dtype=float)
+    trials: list[tuple[float, float, list[int], np.ndarray]] = []
+    for tau in trial_shifts:
+        shift = tau.copy()
+        seed_for_base = [0] * n_host
+        for _ in range(3):
+            for key, b_indices in base_by_key.items():
+                s_indices = seed_by_key[key]
+                b_arr = np.asarray(b_indices, dtype=int)
+                s_arr = np.asarray(s_indices, dtype=int)
+                if len(b_indices) == 1:
+                    seed_for_base[b_indices[0]] = s_indices[0]
+                    continue
+                costs = nearest_image_distance_matrix(
+                    seed_host_positions[s_arr] - shift, base_positions[b_arr], base_lattice
+                )
+                row_ids, col_ids = linear_sum_assignment(costs)
+                for row_id, col_id in zip(row_ids, col_ids, strict=True):
+                    seed_for_base[b_indices[int(col_id)]] = s_indices[int(row_id)]
+            deltas = np.asarray(
+                [
+                    nearest_image_delta(
+                        seed_host_positions[seed_for_base[b_idx]] - shift,
+                        base_positions[b_idx],
+                        base_lattice,
+                    )
+                    for b_idx in range(n_host)
+                ],
+                dtype=float,
+            )
+            shift = np.asarray(
+                nearest_image_delta(shift + np.mean(deltas, axis=0), zero, base_lattice),
+                dtype=float,
+            )
+        final_deltas = np.asarray(
+            [
+                nearest_image_delta(
+                    seed_host_positions[seed_for_base[b_idx]] - shift,
+                    base_positions[b_idx],
+                    base_lattice,
+                )
+                for b_idx in range(n_host)
+            ],
+            dtype=float,
+        )
+        rms_ang = float(np.sqrt(np.mean(np.sum((final_deltas @ base_lattice) ** 2, axis=1))))
+        shift_norm_ang = float(np.linalg.norm(shift @ base_lattice))
+        trials.append((rms_ang, shift_norm_ang, list(seed_for_base), shift))
+
+    min_rms = min(item[0] for item in trials)
+    best = min(
+        (item for item in trials if item[0] <= min_rms + 1e-3),
+        key=lambda item: (item[1], item[0]),
+    )
+    return best[2], best[3]
+
+
 def _muon_structure_from_seed(
     seed_structure: Structure,
     base: Structure,
@@ -470,7 +566,14 @@ def _muon_structure_from_seed(
     initial_fractional_position: tuple[float, float, float],
     charge_state: str,
 ) -> Structure | None:
-    """Normalise a pre-built muonated seed supercell for ``row``, or ``None`` if incompatible."""
+    """Normalise a pre-built muonated seed supercell for ``row``, or ``None`` if incompatible.
+
+    Verifies per-species host composition against ``base``, geometrically pairs
+    host ions onto ``base``'s canonical atom order (preventing spin scrambling
+    on species-grouped CASTEP ``.ts`` / ``-out.cell`` seeds), and removes any
+    unweighted rigid host-centroid shift so the structure aligns with ``base``'s
+    symmetry operations while preserving every internal bond vector.
+    """
 
     if len(seed_structure.species) != len(seed_structure.fractional_positions):
         return None
@@ -485,26 +588,57 @@ def _muon_structure_from_seed(
         return None
     muon_idx = muon_indices[0]
     host_indices = [idx for idx in range(len(seed_structure.species)) if idx != muon_idx]
-    if len(host_indices) != len(base.fractional_positions):
+    if not host_indices or len(host_indices) != len(base.fractional_positions):
         return None
 
-    ordered_species = [str(seed_structure.species[idx]) for idx in host_indices] + ["H:mu"]
-    ordered_positions = [
-        [float(v) for v in seed_structure.fractional_positions[idx]] for idx in host_indices
-    ] + [[float(v) for v in seed_structure.fractional_positions[muon_idx]]]
-    muon_position = tuple(ordered_positions[-1])
+    seed_host_keys = [
+        _canonical_castep_species_key(seed_structure.species[idx]) for idx in host_indices
+    ]
+    base_keys = [_canonical_castep_species_key(sp) for sp in base.species]
+    if Counter(seed_host_keys) != Counter(base_keys):
+        return None
+
+    seed_host_positions = np.asarray(
+        [seed_structure.fractional_positions[idx] for idx in host_indices], dtype=float
+    ).reshape(-1, 3)
+    base_positions = np.asarray(base.fractional_positions, dtype=float).reshape(-1, 3)
+    seed_for_base, shift_super = _pair_seed_host_ions_to_base(
+        seed_host_positions,
+        seed_host_keys,
+        base_positions,
+        base_keys,
+        base_lat,
+    )
+
+    ordered_species = [str(sp) for sp in base.species] + ["H:mu"]
+    ordered_positions: list[list[float]] = []
+    for b_idx in range(len(base.species)):
+        s_local = seed_for_base[b_idx]
+        aligned = wrap_fractional(seed_host_positions[s_local] - shift_super, snap_tolerance=1e-12)
+        ordered_positions.append([float(aligned[0]), float(aligned[1]), float(aligned[2])])
+    seed_muon_pos = np.asarray(seed_structure.fractional_positions[muon_idx], dtype=float).reshape(
+        3
+    )
+    aligned_muon = wrap_fractional(seed_muon_pos - shift_super, snap_tolerance=1e-12)
+    muon_position = (float(aligned_muon[0]), float(aligned_muon[1]), float(aligned_muon[2]))
+    ordered_positions.append([muon_position[0], muon_position[1], muon_position[2]])
 
     canonical_charge = _charge_state_key(charge_state)
     is_muonium = canonical_charge == MUONIUM_CHARGE_STATE
     muon_spin = MUONIUM_MUON_SPIN if is_muonium else 0.0
 
     properties = dict(base.properties)
+    properties.pop("atomic_spins", None)
+    properties.pop("initial_magnetic_moments", None)
     seed_spins = collinear_spins_from_structure(seed_structure)
     effective_host_spins: list[float] | None = None
     if seed_spins is not None and len(seed_spins) == len(seed_structure.species):
-        seed_host_spins = [float(seed_spins[idx]) for idx in host_indices]
-        if has_nonzero_spins(seed_host_spins):
-            effective_host_spins = seed_host_spins
+        mapped_seed_spins = [
+            float(seed_spins[host_indices[seed_for_base[b_idx]]])
+            for b_idx in range(len(base.species))
+        ]
+        if has_nonzero_spins(mapped_seed_spins):
+            effective_host_spins = mapped_seed_spins
     if effective_host_spins is None and host_spins and has_nonzero_spins(host_spins):
         effective_host_spins = list(host_spins)
     if effective_host_spins or is_muonium:
@@ -756,7 +890,13 @@ def _analyze_muon_symmetry_locus(
         max(float(SYMMETRY_TOLERANCE_ANG) * _STABILISER_TOLERANCE_SCALE, 1e-3),
         float(SYMMETRY_TOLERANCE_ANG),
     )
-    has_magnetic_host = has_nonzero_spins(host_spins)
+    muon_struct_spins = collinear_spins_from_structure(muon_structure)
+    muon_host_spins = (
+        muon_struct_spins[:-1]
+        if muon_struct_spins is not None and len(muon_struct_spins) == len(muon_structure.species)
+        else None
+    )
+    has_magnetic_host = has_nonzero_spins(host_spins) or has_nonzero_spins(muon_host_spins)
 
     symmetrized = muon_structure
     final_locus: SymmetryLocus | None = None
@@ -824,14 +964,10 @@ def _analyze_muon_symmetry_locus(
         except ValueError:
             continue
         sym_muon_pos = tuple(float(v) for v in candidate_symmetrized.fractional_positions[-1])
-        surviving_ops = (
-            filter_spin_preserving_operations(
-                candidate_symmetrized,
-                effective_ops,
-                preserve_muon_spin=preserve_muon_spin,
-            )
-            if has_magnetic_host
-            else effective_ops
+        surviving_ops = closed_spin_preserving_subgroup(
+            candidate_symmetrized,
+            effective_ops,
+            preserve_muon_spin=preserve_muon_spin,
         )
         resolved_locus = project_to_symmetry_locus(sym_muon_pos, surviving_ops, supercell_lattice)
         if resolved_locus is None:
@@ -1003,8 +1139,10 @@ def preview_muon_symmetry_locus(
 def spin_polarized_changes_symmetry_locus(
     host_structure: Structure,
     row: MuonRelaxationRow,
+    *,
+    seed_structures: Mapping[UUID, Structure] | None = None,
 ) -> bool:
-    """Return whether toggling ``spin_polarized`` alters ``row``'s symmetry constraint subspace."""
+    """Return whether toggling ``spin_polarized`` alters ``row``'s symmetry constraint subspace or anchor."""
 
     if row.muon_constraint != "symmetry":
         return False
@@ -1037,6 +1175,21 @@ def spin_polarized_changes_symmetry_locus(
         unpol_preview.constraint_normals_cartesian,
     ):
         return True
+    # Even when the muon's normal subspace stays identical (e.g. a 0D point),
+    # toggling spin_polarized on a magnetic host can change the retained host
+    # stabiliser group and thus the orbit-averaged seed anchor fingerprint.
+    if row.workflow_owns_ionic_constraints and row.constraint_anchor_fingerprint is not None:
+        toggled_spin = _spin_polarized_disabled(row.parameter_values)
+        toggled_row = replace(
+            row,
+            parameter_values={**row.parameter_values, "spin_polarized": toggled_spin},
+        )
+        try:
+            resolve_muon_row_constraint(
+                host_structure, toggled_row, seed_structures=seed_structures
+            )
+        except ValueError:
+            return True
     return False
 
 

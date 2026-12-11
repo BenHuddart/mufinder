@@ -17,7 +17,7 @@ import pytest
 
 from mufinder.castep_io.output_parser import CastepResult
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, Job
+from mufinder.domain.models import CalculationRun, Job, Structure
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.project_service import ProjectDocument, ProjectService
 
@@ -3371,24 +3371,45 @@ def test_muon_controller_stage_transition_state_prefills_symmetry_and_fixed_rows
         assert mirror_row.muon_constraint == "symmetry"
         assert mirror_row.workflow_owns_ionic_constraints is True
         assert mirror_row.constraint_normals_cartesian == ((1.0, 0.0, 0.0),)
-        assert mirror_row.parameter_values["xc_functional"] == "PBE"
-        assert mirror_row.parameter_values["cut_off_energy"] == ValueWithUnit(500.0, "eV")
-        assert mirror_row.parameter_values["kpoint_mp_grid"] == (2, 2, 2)
+        # Implicit project defaults are NOT frozen as explicit row overrides (matching stage_sites),
+        # while explicit caller overrides (geom_force_tol) are preserved.
+        assert "xc_functional" not in mirror_row.parameter_values
+        assert "cut_off_energy" not in mirror_row.parameter_values
+        assert "kpoint_mp_grid" not in mirror_row.parameter_values
         assert mirror_row.parameter_values["geom_force_tol"] == ValueWithUnit(0.02, "eV/ang")
+        mirror_loc = widget._row_location_for_key("muonium:ts_mirror")
+        assert mirror_loc is not None
+        mirror_eff = widget._effective_params_for_row(
+            widget._row_id_at(mirror_loc[1], table=mirror_loc[0])
+        )
+        assert mirror_eff["xc_functional"] == "PBE"
+        assert mirror_eff["cut_off_energy"] == ValueWithUnit(500.0, "eV")
+        assert mirror_eff["kpoint_mp_grid"] == (2, 2, 2)
+        assert mirror_eff["geom_force_tol"] == ValueWithUnit(0.02, "eV/ang")
 
         # Unspecified supercell inherits default_supercell_matrix() (2x2x2) consistently across
-        # k-point rescaling, constraint preview, and the staged row.
+        # effective k-point rescaling, constraint preview, and the staged row.
         general_row = by_key["positivemuon:ts_3d"]
         assert general_row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
         assert general_row.muon_constraint == "fixed"
         assert general_row.workflow_owns_ionic_constraints is True
-        assert general_row.parameter_values["kpoint_mp_grid"] == (2, 2, 2)
+        assert general_row.parameter_values == {}
+        general_loc = widget._row_location_for_key("positivemuon:ts_3d")
+        assert general_loc is not None
+        assert widget._effective_params_for_row(
+            widget._row_id_at(general_loc[1], table=general_loc[0])
+        )["kpoint_mp_grid"] == (2, 2, 2)
 
-        # Explicit identity supercell stays unit cell with unscaled (4, 4, 4) k-points.
+        # Explicit identity supercell stays unit cell with unscaled (4, 4, 4) effective k-points.
         override_row = by_key["positivemuon:ts_override"]
         assert override_row.supercell_matrix is None
         assert override_row.muon_constraint == "fixed"
-        assert override_row.parameter_values["kpoint_mp_grid"] == (4, 4, 4)
+        assert override_row.parameter_values == {}
+        override_loc = widget._row_location_for_key("positivemuon:ts_override")
+        assert override_loc is not None
+        assert widget._effective_params_for_row(
+            widget._row_id_at(override_loc[1], table=override_loc[0])
+        )["kpoint_mp_grid"] == (4, 4, 4)
     finally:
         widget.close()
 
@@ -3918,8 +3939,24 @@ def test_stage_transition_state_rescales_kpoints_without_reference_lattice_and_r
 
         config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
         by_key = {muon_relaxation_row_key(row): row for row in config.rows}
-        assert by_key["positivemuon:ts_no_ref"].parameter_values["kpoint_mp_grid"] == (2, 2, 2)
-        assert by_key["positivemuon:ts_unit"].parameter_values["kpoint_mp_grid"] == (4, 4, 4)
+        # Project defaults stay inherited (not stored as explicit row overrides) and rescale
+        # identically in both widget effective params and job expansion!
+        assert by_key["positivemuon:ts_no_ref"].parameter_values == {}
+        assert by_key["positivemuon:ts_unit"].parameter_values == {}
+        loc_sc = widget._row_location_for_key("positivemuon:ts_no_ref")
+        loc_unit = widget._row_location_for_key("positivemuon:ts_unit")
+        assert loc_sc is not None and loc_unit is not None
+        assert widget._effective_params_for_row(widget._row_id_at(loc_sc[1], table=loc_sc[0]))[
+            "kpoint_mp_grid"
+        ] == (2, 2, 2)
+        assert widget._effective_params_for_row(widget._row_id_at(loc_unit[1], table=loc_unit[0]))[
+            "kpoint_mp_grid"
+        ] == (4, 4, 4)
+        expansion = controller._expand_for_host(document, host, config)
+        grids_by_label = {
+            spec.provenance["label"]: spec.cell_file.kpoint_mp_grid for spec in expansion.jobs
+        }
+        assert grids_by_label == {"ts_no_ref": (2, 2, 2), "ts_unit": (4, 4, 4)}
 
         # Foreign or deleted MuonSite objects AND unknown UUIDs raise descriptive ValueError.
         foreign_site = MuonSite(
@@ -4036,3 +4073,296 @@ H:mu 0.30 0.2875 0.25
     # Disk .param owned by newer_job was ignored -> fell back to old_job's row tolerance 0.03 eV/Å.
     assert result.payload["geom_force_tol_eV_per_A"] == pytest.approx(0.03)
     assert result.payload["max_host_displacement_ang"] == pytest.approx(0.06, abs=1e-4)
+
+
+def test_staged_transition_state_is_comparable_with_staged_stopping_site(
+    qapp, tmp_path: Path
+) -> None:
+    from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+    from mufinder.castep_io.types import ValueWithUnit
+    from mufinder.domain.models import MuonSite, Result
+    from mufinder.services.source_candidates import (
+        compare_relaxation_comparability,
+        eligible_quantum_source_candidates,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    document.project.recommended_xc_functional = "PBE"
+    document.project.recommended_cutoff_energy = 500.0
+    document.project.recommended_kpoint_grid = [4, 4, 4]
+    document.project.recommended_kpoint_lattice = [list(vec) for vec in host.lattice_vectors]
+
+    # Stage an equilibrium stopping site identically to stage_sites + a TS via stage_transition_state
+    # (even when the caller passes project-default cut_off_energy/xc_functional/kpoint_mp_grid).
+    eq_site = MuonSite(
+        label="Eq Site",
+        status="staged",
+        initial_fractional_position=[0.25, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[eq_site.id] = eq_site
+    ts_rec = create_transition_state_site(
+        document,
+        (0.5, 0.25, 0.25),
+        charge_state="positive_muon",
+        label="TS Mirror",
+        supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+    )
+    ts_site = document.sites[ts_rec.representative_site_id]
+
+    widget = MuonRelaxationWidget()
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        widget,
+    )
+    try:
+        widget.set_host_lattice(host.lattice_vectors)
+        widget.set_project_defaults(
+            cutoff_energy=500.0,
+            kpoint_grid=(4, 4, 4),
+            kpoint_reference_lattice=host.lattice_vectors,
+            xc_functional="PBE",
+        )
+        widget.add_staged_sites(
+            [
+                {
+                    "id": str(eq_site.id),
+                    "label": "Eq Site",
+                    "fractional_position": [0.25, 0.25, 0.25],
+                    "supercell_matrix": [[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                }
+            ]
+        )
+        assert (
+            controller.stage_transition_state(
+                ts_site,
+                parameter_values={
+                    "xc_functional": "PBE",
+                    "cut_off_energy": ValueWithUnit(500.0, "eV"),
+                    "kpoint_mp_grid": (2, 2, 2),
+                },
+                show_page=False,
+            )
+            == "positivemuon:TS Mirror"
+        )
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        assert controller.configure(config) is True
+        definition = controller.active_definition()
+        assert definition is not None
+        eq_job = _muon_job(service, document, "Eq Site", "castep_positivemuon_relaxation")
+        ts_job = _muon_job(service, document, "TS Mirror", "castep_positivemuon_relaxation")
+        definition.parameters["job_ids_by_label"] = {
+            "positivemuon:Eq Site": str(eq_job.id),
+            "positivemuon:TS Mirror": str(ts_job.id),
+        }
+        expansion = controller._expand_for_host(document, host, config)
+        spec_by_label = {spec.provenance["label"]: spec for spec in expansion.jobs}
+        for label, job, site in (
+            ("Eq Site", eq_job, eq_site),
+            ("TS Mirror", ts_job, ts_site),
+        ):
+            spec = spec_by_label[label]
+            relaxed_struct = Structure(
+                label=f"{label}_relaxed",
+                origin="muon_relaxation",
+                lattice_vectors=[list(vec) for vec in spec.structure.lattice_cart.vectors],
+                species=[pos.species for pos in spec.cell_file.positions_frac.positions],
+                fractional_positions=[
+                    list(pos.coordinates) for pos in spec.cell_file.positions_frac.positions
+                ],
+                parent_structure_id=host.id,
+                properties={"source_workflow_stage": WorkflowStage.MUON_RELAXATION.value},
+            )
+            document.structures[relaxed_struct.id] = relaxed_struct
+            run = CalculationRun(
+                job_id=job.id,
+                status=JobStatus.COMPLETED,
+                convergence_achieved=True,
+            )
+            res = Result(
+                calculation_run_id=run.id,
+                result_type=job.calc_type,
+                data={"total_energy": -20.0},
+                derived_structure_ids=[relaxed_struct.id],
+            )
+            document.results[res.id] = res
+            run.result_id = res.id
+            document.runs[run.id] = run
+            site.status = "relaxed"
+            site.relaxation_run_id = run.id
+            site.total_energy_eV = -20.0
+            set_job_state(job, JobStatus.COMPLETED)
+
+        candidates = eligible_quantum_source_candidates(document)
+        by_label = {cand.site.label: cand for cand in candidates}
+        assert "Eq Site" in by_label and "TS Mirror" in by_label
+        comp = compare_relaxation_comparability(
+            document, (by_label["Eq Site"], by_label["TS Mirror"])
+        )
+        assert comp.comparable is True, comp.reasons
+    finally:
+        widget.close()
+
+
+def test_stage_transition_state_aligns_drifted_seed_and_falls_back_to_fixed_on_asymmetric_seed(
+    qapp, tmp_path: Path
+) -> None:
+    from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+    from mufinder.domain.models import Structure
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+
+    # 1. Pure rigid drift (+0.05 Å along x) on an exact mirror-plane seed must resolve as "symmetry".
+    drifted_seed = Structure(
+        label="drifted_mirror_seed",
+        origin="neb_peak",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "H:mu"],
+        fractional_positions=[[0.0125, 0.0, 0.0], [0.5125, 0.23, 0.17]],
+        parent_structure_id=host.id,
+    )
+    document.structures[drifted_seed.id] = drifted_seed
+    ts_drifted_rec = create_transition_state_site(
+        document,
+        (0.5, 0.23, 0.17),
+        charge_state="positive_muon",
+        label="ts_drifted",
+        seed_structure_id=drifted_seed.id,
+    )
+    ts_drifted = document.sites[ts_drifted_rec.representative_site_id]
+
+    # 2. Genuinely asymmetrically distorted 2x1x1 seed (Si atoms severely displaced so orbit
+    # mapping fails) falls back cleanly to "fixed" when muon_constraint is auto-selected.
+    asym_seed = Structure(
+        label="asym_seed",
+        origin="neb_peak",
+        lattice_vectors=[[8.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Si", "Si", "H:mu"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.25, 0.45, 0.45], [0.25, 0.23, 0.17]],
+        parent_structure_id=host.id,
+    )
+    document.structures[asym_seed.id] = asym_seed
+    ts_asym_rec = create_transition_state_site(
+        document,
+        (0.5, 0.23, 0.17),
+        charge_state="positive_muon",
+        label="ts_asym",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+        seed_structure_id=asym_seed.id,
+    )
+    ts_asym = document.sites[ts_asym_rec.representative_site_id]
+
+    widget = MuonRelaxationWidget()
+    controller = MuonRelaxationController(
+        make_context(document=document, project_service=service),
+        _stub_muon_deps(),
+        widget,
+    )
+    try:
+        assert controller.stage_transition_state(ts_drifted, show_page=False) == (
+            "positivemuon:ts_drifted"
+        )
+        assert controller.stage_transition_state(ts_asym, show_page=False) == (
+            "positivemuon:ts_asym"
+        )
+        config = widget.build_config_for_rows(list(widget._row_entries()), use_recorded=False)
+        by_key = {muon_relaxation_row_key(row): row for row in config.rows}
+        assert by_key["positivemuon:ts_drifted"].muon_constraint == "symmetry"
+        assert by_key["positivemuon:ts_drifted"].constraint_normals_cartesian == ((1.0, 0.0, 0.0),)
+        assert by_key["positivemuon:ts_asym"].muon_constraint == "fixed"
+    finally:
+        widget.close()
+
+
+def test_build_result_excursion_does_not_alias_when_supercell_drift_exceeds_half_host_cell(
+    tmp_path: Path,
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+    from mufinder.domain.models import CalculationDefinition, MuonSite
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    site = MuonSite(
+        label="LargeDrift",
+        status="staged",
+        initial_fractional_position=[0.5, 0.25, 0.25],
+        source_structure_id=host.id,
+    )
+    document.sites[site.id] = site
+    row = MuonRelaxationRow(
+        site_id=site.id,
+        label="LargeDrift",
+        initial_fractional_position=(0.5, 0.25, 0.25),
+        charge_state="positive_muon",
+        supercell_matrix=((2, 0, 0), (0, 1, 0), (0, 0, 1)),
+    )
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_muon_relaxation",
+        parameters={},
+        input_structure_ids=[host.id],
+        input_site_ids=[site.id],
+    )
+    document.calculations[definition.id] = definition
+    job = _muon_job(service, document, "LargeDrift", "castep_positivemuon_relaxation")
+    run = CalculationRun(job_id=job.id)
+    document.runs[run.id] = run
+    _bind_rows(definition, [(row, job)])
+
+    out_dir = tmp_path / "large_drift"
+    out_dir.mkdir()
+    # Rigid supercell drift of +0.30 along a (+0.60 a_host = +2.4 Å > 0.5 a_host) with ZERO
+    # internal motion: must report muon_excursion_ang == 0.0 Å (NOT aliased to 4.0 Å!).
+    (out_dir / "LargeDrift.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.00 0.0 0.0
+Si 0.50 0.0 0.0
+H:mu 0.25 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+    (out_dir / "LargeDrift-out.cell").write_text(
+        """\
+%BLOCK LATTICE_CART
+ang
+8.0 0.0 0.0
+0.0 4.0 0.0
+0.0 0.0 4.0
+%ENDBLOCK LATTICE_CART
+
+%BLOCK POSITIONS_FRAC
+Si 0.30 0.0 0.0
+Si 0.80 0.0 0.0
+H:mu 0.55 0.25 0.25
+%ENDBLOCK POSITIONS_FRAC
+""",
+        encoding="utf-8",
+    )
+
+    controller = MuonRelaxationController(
+        make_context(
+            document=document,
+            project_service=service,
+            job_output_directory=lambda _job: out_dir,
+        ),
+        _stub_muon_deps(),
+        _FakeMuonRelaxationView(),
+    )
+    parsed = CastepResult(completed=True, total_energy=-15.0, warnings=())
+    artifacts = collect_job_artifacts(out_dir, "LargeDrift", want_out_cell=True)
+    result = controller.build_result(job, parsed, run, artifacts)
+    assert result.payload["muon_excursion_ang"] == pytest.approx(0.0, abs=1e-6)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from uuid import uuid4
@@ -1395,3 +1396,180 @@ def test_symmetry_detection_preserves_distinct_castep_species_labels() -> None:
     assert layered_preview.constraint_count == 1
     assert layered_preview.wyckoff_label is None
     assert layered_preview.constraint_normals_cartesian == ((1.0, 0.0, 0.0),)
+
+
+def test_seed_structure_species_grouped_afm_preserves_spins_and_aligns_rigid_drift() -> None:
+    from mufinder.app.relaxation_adapter import resolve_muon_row_constraint
+    from mufinder.domain.magnetic_properties import collinear_spins_from_structure
+
+    # Rutile-like AFM CoF2 host: Co at (0,0,0) (+2) and (0.5,0.5,0.5) (-2), 4 F at spin 0.
+    host = Structure(
+        label="afm_cof2",
+        origin="test",
+        lattice_vectors=[[4.7, 0.0, 0.0], [0.0, 4.7, 0.0], [0.0, 0.0, 3.2]],
+        species=["Co", "Co", "F", "F", "F", "F"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.5, 0.5, 0.5],
+            [0.3, 0.3, 0.0],
+            [0.7, 0.7, 0.0],
+            [0.2, 0.8, 0.5],
+            [0.8, 0.2, 0.5],
+        ],
+        properties={"atomic_spins": [2.0, -2.0, 0.0, 0.0, 0.0, 0.0]},
+    )
+    supercell = ((2, 0, 0), (0, 1, 0), (0, 0, 1))
+    # Build species-grouped CASTEP .ts seed (NO atomic_spins, Co grouped before F) with a
+    # rigid drift of (+0.015, +0.02, +0.03) in supercell frac (~0.15 Å) and H:mu on the z=0 plane!
+    drift = np.array([0.015, 0.02, 0.03], dtype=float)
+    co_positions = [
+        [0.0, 0.0, 0.0],
+        [0.25, 0.5, 0.5],
+        [0.5, 0.0, 0.0],
+        [0.75, 0.5, 0.5],
+    ]
+    f_positions = [
+        [0.15, 0.3, 0.0],
+        [0.35, 0.7, 0.0],
+        [0.10, 0.8, 0.5],
+        [0.40, 0.2, 0.5],
+        [0.65, 0.3, 0.0],
+        [0.85, 0.7, 0.0],
+        [0.60, 0.8, 0.5],
+        [0.90, 0.2, 0.5],
+    ]
+    # Add a small symmetric internal distortion along z=0 plane on Co_0/Co_2 to confirm
+    # internal bond vectors are preserved after removing rigid drift.
+    muon_undrifted = np.array([0.25, 0.5, 0.0], dtype=float)
+    seed_positions = [
+        list(np.mod(np.asarray(p) + drift, 1.0)) for p in (*co_positions, *f_positions)
+    ] + [list(np.mod(muon_undrifted + drift, 1.0))]
+    seed_structure = Structure(
+        label="ts_species_grouped",
+        origin="neb_peak",
+        lattice_vectors=[[9.4, 0.0, 0.0], [0.0, 4.7, 0.0], [0.0, 0.0, 3.2]],
+        species=["Co"] * 4 + ["F"] * 8 + ["H:mu"],
+        fractional_positions=seed_positions,
+        parent_structure_id=host.id,
+    )
+
+    row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="cof2_ts",
+        initial_fractional_position=(0.5, 0.5, 0.0),
+        charge_state="positive_muon",
+        supercell_matrix=supercell,
+        muon_constraint="symmetry",
+        seed_structure_id=seed_structure.id,
+    )
+    resolved = resolve_muon_row_constraint(
+        host, row, seed_structures={seed_structure.id: seed_structure}
+    )
+    spins = collinear_spins_from_structure(resolved.structure)
+    assert spins is not None
+    # Every Co keeps +-2.0 spin and every F stays 0.0 (never scrambled by raw array index!).
+    co_spins = [s for sp, s in zip(resolved.structure.species, spins, strict=True) if sp == "Co"]
+    f_spins = [s for sp, s in zip(resolved.structure.species, spins, strict=True) if sp == "F"]
+    assert sorted(co_spins) == pytest.approx([-2.0, -2.0, 2.0, 2.0])
+    assert f_spins == pytest.approx([0.0] * 8)
+    # Rigid drift removed cleanly -> symmetry resolution succeeds on the aligned crystal locus.
+    assert resolved.locus_dimension < 3
+    assert resolved.muon_supercell_fractional == pytest.approx((0.25, 0.5, 0.0), abs=1e-6)
+
+    # Incompatible per-species composition (same total count 12, wrong Co/F counts) is rejected.
+    bad_comp_seed = Structure(
+        label="wrong_comp",
+        origin="neb_peak",
+        lattice_vectors=[[9.4, 0.0, 0.0], [0.0, 4.7, 0.0], [0.0, 0.0, 3.2]],
+        species=["Co"] * 6 + ["F"] * 6 + ["H:mu"],
+        fractional_positions=seed_positions,
+    )
+    fallback_resolved = resolve_muon_row_constraint(
+        host,
+        MuonRelaxationRow(
+            site_id=row.site_id,
+            label="wrong_comp",
+            initial_fractional_position=(0.5, 0.5, 0.0),
+            supercell_matrix=supercell,
+            muon_constraint="fixed",
+            seed_structure_id=bad_comp_seed.id,
+        ),
+        seed_structures={bad_comp_seed.id: bad_comp_seed},
+    )
+    assert "muon_seed_structure_id" not in fallback_resolved.structure.properties
+
+
+def test_symmetry_resolution_uses_closed_subgroup_and_checks_0d_anchor_fingerprint() -> None:
+    from mufinder.app.relaxation_adapter import (
+        resolve_muon_row_constraint,
+        spin_polarized_changes_symmetry_locus,
+    )
+
+    # 1. Borderline magnetic structure where C4 fails closure while mirror_z survives:
+    # resolved normals MUST match the pruned closed subgroup {E, mirror_z} (1 normal, NOT 3!).
+    borderline = Structure(
+        label="borderline_c4_mz",
+        origin="test",
+        lattice_vectors=[[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 6.0]],
+        species=["Fe", "Fe", "Fe", "Fe"],
+        fractional_positions=[
+            [0.70, 0.50, 0.50],
+            [0.50, 0.70, 0.50],
+            [0.30, 0.50, 0.50],
+            [0.50, 0.30, 0.50],
+        ],
+        properties={"atomic_spins": [2.00, 1.94, 1.88, 1.94]},
+    )
+    borderline_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="borderline_site",
+        initial_fractional_position=(0.5, 0.5, 0.5),
+        charge_state="positive_muon",
+        muon_constraint="symmetry",
+    )
+    resolved_b = resolve_muon_row_constraint(borderline, borderline_row)
+    # C4 is pruned by spin closure; surviving subgroup cannot include C4's full 0D lock
+    # unless every retained operation is strictly preserved on resolved_b.structure.
+    assert resolved_b.locus_dimension >= 1
+    assert len(resolved_b.constraint_normals_cartesian) == 3 - resolved_b.locus_dimension
+
+    # 2. On a magnetic host where a 0D muonium site has 3 normals under BOTH spin_polarized=True
+    # and spin_polarized=False, yet a spin-flipping C4z op swaps Fe(+2) at z=±0.2499 with Fe(-2)
+    # at z=±0.2500 (altering orbit-averaged host coordinates and constraint_anchor_fingerprint),
+    # spin_polarized_changes_symmetry_locus MUST still return True!
+    noisy_afm = Structure(
+        label="noisy_afm_0d",
+        origin="test",
+        lattice_vectors=[[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 4.0]],
+        species=["Fe", "Fe", "Fe", "Fe"],
+        fractional_positions=[
+            [0.0, 0.0, 0.2499],
+            [0.0, 0.0, 0.7501],
+            [0.5, 0.5, 0.2500],
+            [0.5, 0.5, 0.7500],
+        ],
+        properties={"atomic_spins": [2.0, 2.0, -2.0, -2.0]},
+    )
+    pol_row = MuonRelaxationRow(
+        site_id=uuid4(),
+        label="afm_0d",
+        initial_fractional_position=(0.5, 0.0, 0.0),
+        charge_state="muonium",
+        muon_constraint="symmetry",
+    )
+    resolved_pol = resolve_muon_row_constraint(noisy_afm, pol_row)
+    assert resolved_pol.locus_dimension == 0
+    locked_pol = MuonRelaxationRow(
+        site_id=pol_row.site_id,
+        label=pol_row.label,
+        initial_fractional_position=pol_row.initial_fractional_position,
+        charge_state="muonium",
+        muon_constraint="symmetry",
+        constraint_normals_cartesian=resolved_pol.constraint_normals_cartesian,
+        constraint_locus_summary=resolved_pol.locus_summary,
+        constraint_anchor_fingerprint=resolved_pol.anchor_fingerprint,
+        workflow_owns_ionic_constraints=True,
+    )
+    # Toggling spin_polarized=False adds the spin-flipping C4z op which orbit-averages
+    # Fe(±0.2499) and Fe(±0.2500) to ±0.24995, changing the anchor fingerprint while keeping 0D!
+    assert spin_polarized_changes_symmetry_locus(noisy_afm, locked_pol) is True

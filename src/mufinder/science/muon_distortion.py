@@ -275,6 +275,75 @@ def rigid_host_drift_supercell_fractional(
     return (float(drift_super[0]), float(drift_super[1]), float(drift_super[2]))
 
 
+def supercell_host_centroid_shift_fractional(
+    seed_structure: Structure,
+    relaxed_structure: Structure,
+) -> tuple[float, float, float] | None:
+    """Return unweighted host-ion centroid shift directly in supercell fractional coordinates.
+
+    Matches non-muon ions 1-to-1 by CASTEP ``(species, k)`` index between
+    ``seed_structure`` and ``relaxed_structure`` on the same supercell lattice.
+    Anchors on host ion 0's shortest supercell periodic displacement ``tau0``
+    and averages ``tau0 + nearest_image_delta(final[i] - tau0, seed[i], L_super)``
+    over all host ions, avoiding primitive-host periodic aliasing when rigid
+    supercell drift exceeds half a primitive host lattice vector. Returns
+    ``None`` if lattices or per-species host counts do not match.
+    """
+
+    seed_lat = np.asarray(seed_structure.lattice_vectors, dtype=float)
+    relaxed_lat = np.asarray(relaxed_structure.lattice_vectors, dtype=float)
+    if seed_lat.shape != (3, 3) or relaxed_lat.shape != (3, 3):
+        return None
+    if not np.allclose(seed_lat, relaxed_lat, atol=1e-2):
+        return None
+    if len(seed_structure.species) != len(seed_structure.fractional_positions):
+        return None
+    if len(relaxed_structure.species) != len(relaxed_structure.fractional_positions):
+        return None
+
+    seed_by_species: dict[str, list[list[float]]] = {}
+    for sp, pos in zip(seed_structure.species, seed_structure.fractional_positions, strict=True):
+        if is_muon_label(sp):
+            continue
+        seed_by_species.setdefault(str(sp).strip().casefold(), []).append(
+            [float(pos[0]), float(pos[1]), float(pos[2])]
+        )
+    relaxed_by_species: dict[str, list[list[float]]] = {}
+    for sp, pos in zip(
+        relaxed_structure.species, relaxed_structure.fractional_positions, strict=True
+    ):
+        if is_muon_label(sp):
+            continue
+        relaxed_by_species.setdefault(str(sp).strip().casefold(), []).append(
+            [float(pos[0]), float(pos[1]), float(pos[2])]
+        )
+
+    if not seed_by_species or seed_by_species.keys() != relaxed_by_species.keys():
+        return None
+    seed_coords: list[list[float]] = []
+    relaxed_coords: list[list[float]] = []
+    for key in sorted(seed_by_species):
+        s_list = seed_by_species[key]
+        r_list = relaxed_by_species[key]
+        if len(s_list) != len(r_list):
+            return None
+        seed_coords.extend(s_list)
+        relaxed_coords.extend(r_list)
+
+    seed_arr = np.asarray(seed_coords, dtype=float)
+    relaxed_arr = np.asarray(relaxed_coords, dtype=float)
+    tau0 = np.asarray(nearest_image_delta(relaxed_arr[0], seed_arr[0], relaxed_lat), dtype=float)
+    residuals = np.asarray(
+        [
+            nearest_image_delta(relaxed_arr[i] - tau0, seed_arr[i], relaxed_lat)
+            for i in range(len(seed_arr))
+        ],
+        dtype=float,
+    )
+    shift = tau0 + np.mean(residuals, axis=0)
+    return (float(shift[0]), float(shift[1]), float(shift[2]))
+
+
 def analyze_host_frame_muon_geometry(
     pristine_structure: Structure,
     distorted_structure: Structure,

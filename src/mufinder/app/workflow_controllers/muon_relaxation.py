@@ -44,17 +44,10 @@ from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
 from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import with_exclusive_partners
-from mufinder.castep_io.output_parser import CastepResult
+from mufinder.castep_io.output_parser import CastepResult, force_unit_to_ev_per_a
 from mufinder.castep_io.schema import canonical_keyword_name
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import MUON_RELAXATION_JOB_PREFIXES, canonical_charge_state
-from mufinder.domain.constants import (
-    BOHR_RADIUS_ANGSTROM,
-    ELEMENTARY_CHARGE_C,
-    HARTREE_EV,
-    METRES_PER_ANGSTROM,
-    MEV_PER_EV,
-)
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -68,7 +61,7 @@ from mufinder.domain.models import (
 from mufinder.domain.text import plural
 from mufinder.persistence.codec import float_or_none, float_triplet_or_none, uuid_list, uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
-from mufinder.science.kpoint_grids import equivalent_grid_for_supercell, supercell_lattice_vectors
+from mufinder.science.kpoint_grids import supercell_lattice_vectors
 from mufinder.science.lattice import (
     lattice_frac_to_cart,
     nearest_image_distance,
@@ -77,8 +70,8 @@ from mufinder.science.lattice import (
 from mufinder.science.muon_distortion import (
     MuonDistortionError,
     analyze_host_frame_muon_geometry,
-    host_centroid_shift_fractional,
     host_frame_muon_fractional,
+    supercell_host_centroid_shift_fractional,
 )
 from mufinder.science.relaxation_analysis import muon_fractional_position_from_cell
 from mufinder.science.supercell_matching import detect_supercell_matrix_from_lattices
@@ -121,8 +114,6 @@ from mufinder.app.adapter_common import (
     coerce_supercell_matrix,
     find_keyword_spec,
     is_identity_supercell,
-    kpoint_reference_lattice,
-    project_convergence_parameter_values,
 )
 from mufinder.app.muon_generation_support import MuonChargeStateDialog
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
@@ -179,40 +170,6 @@ SEED_NAME_MAPPING = "job_seed_names_by_label"
 #: Recognised charge-state prefixes in ``"{prefix}:{label}"`` row keys.
 _MUON_KEY_PREFIXES = frozenset(MUON_RELAXATION_JOB_PREFIXES.values())
 
-_FORCE_UNIT_TO_EV_PER_A: dict[str, float] = {
-    "ev/a": 1.0,
-    "ev/ang": 1.0,
-    "ev/angstrom": 1.0,
-    "ev/\u00e5": 1.0,
-    "mev/a": 1.0 / MEV_PER_EV,
-    "mev/ang": 1.0 / MEV_PER_EV,
-    "mev/angstrom": 1.0 / MEV_PER_EV,
-    "ev/bohr": 1.0 / BOHR_RADIUS_ANGSTROM,
-    "ev/a0": 1.0 / BOHR_RADIUS_ANGSTROM,
-    "mev/bohr": 1.0 / (MEV_PER_EV * BOHR_RADIUS_ANGSTROM),
-    "h/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "ha/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "hartree/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "eh/bohr": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "ha/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "hartree/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "eh/a0": HARTREE_EV / BOHR_RADIUS_ANGSTROM,
-    "ha/a": HARTREE_EV,
-    "ha/ang": HARTREE_EV,
-    "hartree/a": HARTREE_EV,
-    "hartree/ang": HARTREE_EV,
-    "eh/a": HARTREE_EV,
-    "eh/ang": HARTREE_EV,
-    "ry/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
-    "rydberg/bohr": (0.5 * HARTREE_EV) / BOHR_RADIUS_ANGSTROM,
-    "ry/a": 0.5 * HARTREE_EV,
-    "ry/ang": 0.5 * HARTREE_EV,
-    "rydberg/a": 0.5 * HARTREE_EV,
-    "rydberg/ang": 0.5 * HARTREE_EV,
-    "n": METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
-    "nn": 1e-9 * METRES_PER_ANGSTROM / ELEMENTARY_CHARGE_C,
-}
-
 #: Workflow-owned parameters stripped from inherited reference dicts when staging a TS.
 _STAGING_CONTROLLED_KEYWORDS = frozenset(
     {
@@ -247,10 +204,7 @@ def _force_tol_to_ev_per_a(raw: object) -> float | None:
         numeric = float_or_none(raw)
     if numeric is None or not math.isfinite(numeric) or numeric <= 0.0:
         return None
-    if unit is None or not unit.strip():
-        return numeric
-    normalized_unit = "".join(unit.strip().lower().split())
-    scale = _FORCE_UNIT_TO_EV_PER_A.get(normalized_unit)
+    scale = force_unit_to_ev_per_a(unit)
     if scale is None:
         return None
     return numeric * scale
@@ -763,8 +717,13 @@ class MuonRelaxationController(RelaxationController):
                 else None
             )
             if row.muon_constraint == "symmetry":
+                document = self._context.document()
                 host = self._active_host_for_definition(self.active_definition())
-                if host is not None and spin_polarized_changes_symmetry_locus(host, row):
+                if host is not None and spin_polarized_changes_symmetry_locus(
+                    host,
+                    row,
+                    seed_structures=document.structures if document is not None else None,
+                ):
                     spin_val = (
                         cleaned_params.get("spin_polarized")
                         if cleaned_params is not None and "spin_polarized" in cleaned_params
@@ -1359,6 +1318,7 @@ class MuonRelaxationController(RelaxationController):
 
         self._sync_active_host_to_view()
         host = self.source_structure()
+        self._sync_project_defaults_to_view(document, host)
 
         initial_pos, seed_structure, meta_supercell = self._resolve_transition_state_seed(
             document,
@@ -1391,27 +1351,11 @@ class MuonRelaxationController(RelaxationController):
                     for vec in supercell_lattice_vectors(host.lattice_vectors, resolved_supercell)
                 ]
 
-        merged_params: dict[str, object] = project_convergence_parameter_values(
-            document.project, target_lattice=target_lattice
-        )
-        if (
-            host is not None
-            and target_lattice is not None
-            and document.project.recommended_kpoint_grid is not None
-            and not (
-                isinstance(document.project.recommended_kpoint_lattice, list)
-                and len(document.project.recommended_kpoint_lattice) == 3
-            )
-        ):
-            ref_lattice = kpoint_reference_lattice(
-                document.project.recommended_kpoint_lattice, host
-            )
-            if len(ref_lattice) == 3:
-                merged_params["kpoint_mp_grid"] = equivalent_grid_for_supercell(
-                    ref_lattice,
-                    tuple(int(c) for c in document.project.recommended_kpoint_grid),  # type: ignore[arg-type]
-                    target_lattice,
-                )
+        # Store only explicit caller overrides on the staged row (not implicit
+        # project defaults), matching ``stage_sites`` so ``relaxation_calculation_key``
+        # compares TS and equilibrium relaxations on equal footing and changing the
+        # row's supercell dynamically rescales the inherited project k-point grid.
+        explicit_params: dict[str, object] = {}
         if parameter_values is not None:
             for raw_name, raw_val in parameter_values.items():
                 spec = find_keyword_spec(str(raw_name))
@@ -1423,8 +1367,8 @@ class MuonRelaxationController(RelaxationController):
                 if canonical_name in _STAGING_CONTROLLED_KEYWORDS:
                     continue
                 for partner in with_exclusive_partners({canonical_name}) - {canonical_name}:
-                    merged_params.pop(partner, None)
-                merged_params[canonical_name] = raw_val
+                    explicit_params.pop(partner, None)
+                explicit_params[canonical_name] = raw_val
 
         cleaned_advanced = [
             str(name) for name in added_advanced if str(name) not in _STAGING_CONTROLLED_KEYWORDS
@@ -1441,7 +1385,7 @@ class MuonRelaxationController(RelaxationController):
             ):
                 matching_seed_id = seed_structure.id
 
-        spin_pol_val = merged_params.get("spin_polarized")
+        spin_pol_val = explicit_params.get("spin_polarized")
         spin_pol_arg = spin_pol_val if isinstance(spin_pol_val, bool) else None
 
         resolved_mode: MuonConstraintMode
@@ -1473,14 +1417,27 @@ class MuonRelaxationController(RelaxationController):
                 initial_fractional_position=initial_pos,
                 charge_state=resolved_charge,
                 supercell_matrix=resolved_supercell,
-                parameter_values=dict(merged_params),
+                parameter_values=dict(explicit_params),
                 added_advanced=tuple(cleaned_advanced),
                 muon_constraint=resolved_mode,
                 seed_structure_id=matching_seed_id,
             )
-            resolved_constraint = resolve_muon_row_constraint(
-                host, probe_row, seed_structures=document.structures
-            )
+            try:
+                resolved_constraint = resolve_muon_row_constraint(
+                    host, probe_row, seed_structures=document.structures
+                )
+            except ValueError:
+                if muon_constraint is not None or resolved_mode != "symmetry":
+                    raise
+                # A genuinely asymmetrically distorted seed structure that cannot
+                # be orbit-averaged falls back cleanly to fixed-muon mode when
+                # the constraint was auto-selected.
+                resolved_mode = "fixed"
+                resolved_constraint = resolve_muon_row_constraint(
+                    host,
+                    replace(probe_row, muon_constraint="fixed"),
+                    seed_structures=document.structures,
+                )
             constraint_normals = [
                 [float(c) for c in vec] for vec in resolved_constraint.constraint_normals_cartesian
             ]
@@ -1501,7 +1458,7 @@ class MuonRelaxationController(RelaxationController):
                 if resolved_supercell is not None
                 else None
             ),
-            "parameter_values": merged_params,
+            "parameter_values": explicit_params,
             "added_advanced": cleaned_advanced,
             "muon_constraint": resolved_mode,
             "constraint_normals_cartesian": constraint_normals,
@@ -1541,6 +1498,27 @@ class MuonRelaxationController(RelaxationController):
             f"({MUON_CONSTRAINT_LABELS[resolved_mode].lower()})"
         )
         return staged_key
+
+    def _sync_project_defaults_to_view(
+        self, document: ProjectDocument, host: Structure | None
+    ) -> None:
+        set_host_lattice = getattr(self._view, "set_host_lattice", None)
+        if host is not None and host.lattice_vectors and callable(set_host_lattice):
+            set_host_lattice([list(vec) for vec in host.lattice_vectors])
+        set_defaults = getattr(self._view, "set_project_defaults", None)
+        if callable(set_defaults):
+            raw_grid = document.project.recommended_kpoint_grid
+            kpoint_grid = (
+                (int(raw_grid[0]), int(raw_grid[1]), int(raw_grid[2]))
+                if isinstance(raw_grid, (list, tuple)) and len(raw_grid) == 3
+                else None
+            )
+            set_defaults(
+                cutoff_energy=document.project.recommended_cutoff_energy,
+                kpoint_grid=kpoint_grid,
+                kpoint_reference_lattice=document.project.recommended_kpoint_lattice,
+                xc_functional=document.project.recommended_xc_functional,
+            )
 
     def _resolve_transition_state_seed(
         self,
@@ -2184,21 +2162,29 @@ class MuonRelaxationController(RelaxationController):
                 ]
                 if geometry.host_displacements_ang.size:
                     payload["max_host_displacement_ang"] = geometry.max_host_displacement_ang
-                seed_super, seed_shift_frac = self._submitted_supercell_muon_seed(
+                seed_super, seed_structure = self._submitted_supercell_muon_seed(
                     document, job, host, row, geometry.supercell_matrix
                 )
                 if seed_super is not None:
-                    inv_matrix = np.linalg.inv(np.asarray(geometry.supercell_matrix, dtype=float))
-                    shift_super = np.asarray(shift_frac, dtype=float) @ inv_matrix
-                    seed_shift_super = np.asarray(seed_shift_frac, dtype=float) @ inv_matrix
+                    direct_shift_super = (
+                        supercell_host_centroid_shift_fractional(seed_structure, relaxed_structure)
+                        if seed_structure is not None
+                        else None
+                    )
+                    if direct_shift_super is not None:
+                        shift_super = np.asarray(direct_shift_super, dtype=float)
+                    else:
+                        inv_matrix = np.linalg.inv(
+                            np.asarray(geometry.supercell_matrix, dtype=float)
+                        )
+                        shift_super = np.asarray(shift_frac, dtype=float) @ inv_matrix
                     final_super_corr = (
                         np.asarray(final_supercell_position, dtype=float) - shift_super
                     )
-                    seed_super_corr = np.asarray(seed_super, dtype=float) - seed_shift_super
                     supercell_lattice = np.asarray(relaxed_structure.lattice_vectors, dtype=float)
                     payload["muon_excursion_ang"] = float(
                         nearest_image_distance(
-                            seed_super_corr,
+                            seed_super,
                             final_super_corr,
                             supercell_lattice,
                         )
@@ -2235,13 +2221,14 @@ class MuonRelaxationController(RelaxationController):
         host: Structure,
         row: MuonRelaxationRow | None,
         supercell_matrix: SupercellMatrix,
-    ) -> tuple[tuple[float, float, float] | None, tuple[float, float, float]]:
-        """Return ``(seed_supercell_fractional, seed_host_shift_fractional)`` for ``job``.
+    ) -> tuple[tuple[float, float, float] | None, Structure | None]:
+        """Return ``(seed_supercell_fractional, seed_structure)`` for ``job``.
 
         Reads the submitted ``<seed>.cell`` from disk first (when it belongs to
-        ``job``) so any pre-submission symmetry snap or symmetrised host shift
-        is reflected accurately. Falls back to resolving a symmetry-constrained
-        row or mapping ``row.initial_fractional_position`` into the supercell.
+        ``job``) so any pre-submission symmetry snap or symmetrised host
+        geometry is preserved for exact supercell-metric drift removal. Falls
+        back to resolving the row's seed structure or mapping
+        ``row.initial_fractional_position`` into the supercell.
         """
 
         output_dir = self._context.job_output_directory(job)
@@ -2265,7 +2252,6 @@ class MuonRelaxationController(RelaxationController):
                             seed_detection.is_supercell
                             and seed_detection.matrix == supercell_matrix
                         ):
-                            seed_shift = (0.0, 0.0, 0.0)
                             seed_structure = Structure(
                                 label="seed",
                                 origin="input",
@@ -2275,14 +2261,10 @@ class MuonRelaxationController(RelaxationController):
                                     list(pos) for pos in parsed_seed.fractional_positions
                                 ],
                             )
-                            try:
-                                seed_shift = host_centroid_shift_fractional(host, seed_structure)
-                            except (MuonDistortionError, ValueError):
-                                seed_shift = (0.0, 0.0, 0.0)
-                            return seed_muon, seed_shift
+                            return seed_muon, seed_structure
 
         if row is None:
-            return None, (0.0, 0.0, 0.0)
+            return None, None
         if row.muon_constraint == "symmetry" or row.seed_structure_id is not None:
             try:
                 resolved = resolve_muon_row_constraint(
@@ -2298,20 +2280,15 @@ class MuonRelaxationController(RelaxationController):
                     resolved_detection.is_supercell
                     and resolved_detection.matrix == supercell_matrix
                 ):
-                    seed_shift = (0.0, 0.0, 0.0)
-                    try:
-                        seed_shift = host_centroid_shift_fractional(host, resolved.structure)
-                    except (MuonDistortionError, ValueError):
-                        seed_shift = (0.0, 0.0, 0.0)
-                    return resolved.muon_supercell_fractional, seed_shift
+                    return resolved.muon_supercell_fractional, resolved.structure
 
         wrapped = np.mod(np.asarray(row.initial_fractional_position, dtype=float), 1.0)
         if is_identity_supercell(supercell_matrix):
-            return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2])), (0.0, 0.0, 0.0)
+            return (float(wrapped[0]), float(wrapped[1]), float(wrapped[2])), None
         super_pos = wrapped @ np.linalg.inv(np.asarray(supercell_matrix, dtype=float))
         return (
             (float(super_pos[0] % 1.0), float(super_pos[1] % 1.0), float(super_pos[2] % 1.0)),
-            (0.0, 0.0, 0.0),
+            None,
         )
 
     def _effective_geom_force_tol_ev_per_a(
