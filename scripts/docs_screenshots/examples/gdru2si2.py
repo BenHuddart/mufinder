@@ -430,9 +430,14 @@ def open_neb_configuration(window: MainWindow) -> None:
 def _select_path_row(page: Any, text: str) -> None:
     """Select the path table row whose hop or status holds ``text``."""
 
+    page.show_paths_tab()
     table = page._sources_table
     for row in range(table.rowCount()):
-        cells = [table.item(row, column).text() for column in range(table.columnCount())]
+        cells = [
+            item.text()
+            for column in range(table.columnCount())
+            if (item := table.item(row, column)) is not None
+        ]
         if any(text in cell for cell in cells):
             table.selectRow(row)
             settle(QApplication.instance())
@@ -514,7 +519,7 @@ SCENES: dict[str, Scene] = {
     "gdru2si2_energy_barrier_paths": Scene(
         results_project,
         "energy_barriers",
-        Page("_energy_barriers_view", (1100, 800), prepare=show_hop),
+        Page("_energy_barriers_view", (1160, 800), prepare=show_hop),
     ),
     "gdru2si2_neb_configuration": Scene(
         configured_project,
@@ -540,7 +545,7 @@ SCENES: dict[str, Scene] = {
     "gdru2si2_neb_analysis": Scene(
         results_project,
         "energy_barriers",
-        Page("_energy_barriers_view", (1100, 800), prepare=show_transition_state),
+        Page("_energy_barriers_view", (1160, 800), prepare=show_transition_state),
     ),
     "gdru2si2_quantum_corrections": Scene(
         results_project, "quantum_corrections", Page("_quantum_corrections_view", (1100, 440))

@@ -27,10 +27,6 @@ from mufinder.services.magnetic_field_sites import (
     uep_site_in_host_cell,
 )
 from mufinder.services.magnetic_field_results import UEP_SITE_SOURCE
-from mufinder.services.muon_sites_summary import (
-    MAGNETIC_FIELDS_SCOPE,
-    set_show_every_relaxed_site,
-)
 from mufinder.services.analysis_workspaces import analysis_workspaces, set_analysis_workspaces
 from mufinder.services.uep_results import UEP_BATCH_SEARCH_RESULT_TYPE
 from mufinder.services.site_generation_service import generate_candidate_sites
@@ -433,7 +429,6 @@ def test_muon_site_options_by_source(tmp_path) -> None:
 
 def test_default_site_prefers_relaxation_clusters_to_uep_sites(tmp_path) -> None:
     document = relaxation_cluster_document(tmp_path, displaced_iron_supercell())
-    set_show_every_relaxed_site(document, MAGNETIC_FIELDS_SCOPE, True)
     uep = uep_cluster_document(tmp_path)
     document.results.update(uep.results)
     document.jobs.update(uep.jobs)

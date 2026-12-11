@@ -77,6 +77,7 @@ RETIRED_UI_STATE_KEYS = frozenset(
         "default_cut_off_stress_threshold",
         "default_kpoint_stress_threshold",
         "_integrity_warnings",
+        "downstream_show_every_relaxed_site",
         "magnetic_field_form",
         "magnetic_field_workspaces",
         "polarisation_form",
@@ -89,7 +90,10 @@ The ``default_*`` keys copied the adopted convergence defaults, which the
 project's ``recommended_*`` fields record. ``_integrity_warnings`` held what the
 integrity check found at a load and was saved with the rest of the state, so the
 warning came back after the problem was mended; the check now runs at each load
-and its findings are never saved. ``magnetic_field_form``,
+and its findings are never saved. ``downstream_show_every_relaxed_site`` stored
+per-workflow pinned-vs-all toggles before Hyperfine Coupling, Quantum
+Corrections, Magnetic Fields and Energy Barriers all moved to the Site
+catalogue. ``magnetic_field_form``,
 ``magnetic_field_workspaces``, and ``show_every_relaxed_site_magnetic_fields``
 held the pre-schema-11 Magnetic Fields form, child workspaces, and site-picker
 scope before Magnetic Fields moved to durable ``SavedMagneticStructure``,
