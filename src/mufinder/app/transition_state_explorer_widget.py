@@ -1310,18 +1310,46 @@ class TransitionStateExplorerWidget(QWidget):
         candidates: Sequence[TransitionStateCandidate],
         *,
         selected_index: int = 0,
+        uep_field: UepField | None = None,
+        update_uep_field: bool = False,
     ) -> None:
         """Update the candidate loci for ``hop_key`` and refresh if it is currently selected."""
 
         candidate_tuple = tuple(candidates)
         for index, hop in enumerate(self._hops):
             if hop.key == hop_key:
-                self._hops[index] = replace(hop, candidates=candidate_tuple)
+                updated_hop = replace(hop, candidates=candidate_tuple)
+                if update_uep_field:
+                    updated_hop = replace(updated_hop, uep_field=uep_field)
+                self._hops[index] = updated_hop
                 break
+        if update_uep_field:
+            self._default_uep_field = uep_field
         if self._discovering_hop_key == hop_key:
             self._discovering_hop_key = ""
         if hop_key == self._active_hop_key:
-            self.set_candidates(candidate_tuple, selected_index=selected_index)
+            same_candidates = len(self._candidates) == len(candidate_tuple) and all(
+                existing is incoming
+                for existing, incoming in zip(self._candidates, candidate_tuple, strict=True)
+            )
+            effective_uep = (
+                self._resolve_hop_uep_field(self._active_hop())
+                if update_uep_field
+                else self._uep_field
+            )
+            if same_candidates and (
+                selected_index == 0 or selected_index == self._active_candidate_index
+            ):
+                if update_uep_field and effective_uep is not self._uep_field:
+                    self.set_uep_field(uep_field)
+                self._refresh_empty_states()
+                return
+            self.set_candidates(
+                candidate_tuple,
+                uep_field=uep_field,
+                update_uep_field=update_uep_field,
+                selected_index=selected_index,
+            )
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""

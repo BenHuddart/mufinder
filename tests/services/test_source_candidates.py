@@ -3979,3 +3979,203 @@ def test_unrelaxed_ts_handles_split_castep_species_identity_and_supercell_and_sp
     cand_zeroed = phonon_source_candidate_by_key(document, ts_id.source_key)
     assert isinstance(cand_zeroed, UnrelaxedTransitionStateSource)
     assert "atomic_spins" not in cand_zeroed.structure.properties
+
+
+def test_evaluate_transition_state_hessian_treats_unresolved_geometry_as_unconfirmed(
+    document: ProjectDocument,
+) -> None:
+    """Missing candidate or phonon job yields UNCONFIRMED and never blends later relaxation forces."""
+
+    from mufinder.services.quantum_results import HessianVerdictKind
+    from mufinder.services.source_candidates import (
+        PhononZpeSource,
+        evaluate_transition_state_hessian,
+        phonon_source_candidate_by_key,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
+
+    host = Structure(
+        label="Si",
+        lattice_vectors=[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+    )
+    document.structures[host.id] = host
+    document.project.host_structure_id = host.id
+    ts_record = create_transition_state_site(document, (0.5, 0.25, 0.25), name="Unresolved TS")
+    candidate = phonon_source_candidate_by_key(
+        document, ts_record.source_key, include_unrelaxed_transition_states=True
+    )
+    assert candidate is not None
+
+    # Historical result has two imaginary modes and NO recorded force on result.data.
+    result = Result(
+        calculation_run_id=uuid4(),
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={
+            "phonon_scope": "muon_only",
+            "muon_zpe_total_eV": 0.31,
+            "muon_zpe_modes": [
+                {"frequency_cm": -420.0, "muon_weight": 0.99},
+                {"frequency_cm": -190.0, "muon_weight": 0.99},
+                {"frequency_cm": 920.0, "muon_weight": 0.99},
+            ],
+        },
+    )
+
+    # 1. Missing candidate -> UNCONFIRMED; later relaxation force 0.50 is NOT blended in.
+    missing_cand = evaluate_transition_state_hessian(
+        None,
+        None,
+        None,
+        result,
+        relaxation_force_eV_per_A=0.50,
+        relaxation_force_tol_eV_per_A=0.05,
+    )
+    assert missing_cand.source_state is PhononZpeSource.UNCONFIRMED
+    assert missing_cand.effective_force_eV_per_A is None
+    assert missing_cand.verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+
+    # 2. Valid candidate but missing phonon_job -> UNCONFIRMED, classified strictly from result.data.
+    missing_job = evaluate_transition_state_hessian(
+        candidate,
+        None,
+        None,
+        result,
+        relaxation_force_eV_per_A=0.50,
+        relaxation_force_tol_eV_per_A=0.05,
+    )
+    assert missing_job.source_state is PhononZpeSource.UNCONFIRMED
+    assert missing_job.effective_force_eV_per_A is None
+    assert missing_job.verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+
+    # 3. Unrelaxed metadata on result.data still classifies as UNRELAXED_ESTIMATE while UNCONFIRMED.
+    unrelaxed_result = Result(
+        calculation_run_id=uuid4(),
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={**result.data, "source_unrelaxed_transition_state": True},
+    )
+    unrelaxed_eval = evaluate_transition_state_hessian(None, None, None, unrelaxed_result)
+    assert unrelaxed_eval.source_state is PhononZpeSource.UNCONFIRMED
+    assert unrelaxed_eval.verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE
+
+
+def test_find_phonon_job_for_source_key_searches_active_and_historical_definitions(
+    document: ProjectDocument,
+) -> None:
+    """Shared lookup searches the active Quantum Corrections definition first, then historical ones."""
+
+    from datetime import datetime, timedelta, timezone
+
+    from mufinder.services.source_candidates import (
+        PHONON_JOB_MAPPING,
+        find_phonon_job_for_source_key,
+        newest_phonon_results,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    base_time = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    source_key = "ts-source-key"
+
+    old_job = Job(
+        label="old_hess",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+        created_at=base_time,
+    )
+    old_run = CalculationRun(job_id=old_job.id, status=JobStatus.COMPLETED)
+    old_res = Result(
+        calculation_run_id=old_run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.25},
+        created_at=base_time,
+    )
+    old_run.result_id = old_res.id
+
+    newer_hist_job = Job(
+        label="hist_hess",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+        created_at=base_time + timedelta(hours=1),
+    )
+    newer_hist_run = CalculationRun(job_id=newer_hist_job.id, status=JobStatus.COMPLETED)
+    newer_hist_res = Result(
+        calculation_run_id=newer_hist_run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.35},
+        created_at=base_time + timedelta(hours=1),
+    )
+    newer_hist_run.result_id = newer_hist_res.id
+
+    for job in (old_job, newer_hist_job):
+        document.jobs[job.id] = job
+    for run in (old_run, newer_hist_run):
+        document.runs[run.id] = run
+    for res in (old_res, newer_hist_res):
+        document.results[res.id] = res
+
+    old_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=base_time,
+        parameters={PHONON_JOB_MAPPING: {source_key: str(old_job.id)}},
+    )
+    hist_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=base_time + timedelta(hours=1),
+        parameters={PHONON_JOB_MAPPING: {source_key: str(newer_hist_job.id)}},
+    )
+    active_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        created_at=base_time + timedelta(hours=2),
+        parameters={PHONON_JOB_MAPPING: {}},
+    )
+    for defn in (old_def, hist_def, active_def):
+        document.calculations[defn.id] = defn
+
+    # Active definition lacks source_key -> newer historical definition wins.
+    found_def, found_job, found_res = find_phonon_job_for_source_key(
+        document, source_key, completed_results=newest_phonon_results(document)
+    )
+    assert found_def is hist_def
+    assert found_job is newer_hist_job
+    assert found_res is newer_hist_res
+
+    # Removal guard mode (completed_results=None) also finds the historical job.
+    guard_def, guard_job, guard_res = find_phonon_job_for_source_key(document, source_key)
+    assert guard_def is hist_def
+    assert guard_job is newer_hist_job
+    assert guard_res is None
+
+    # Adding a job to the active definition takes precedence over historical definitions.
+    active_job = Job(
+        label="active_hess",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+        status=JobStatus.COMPLETED,
+        created_at=base_time + timedelta(hours=3),
+    )
+    active_run = CalculationRun(job_id=active_job.id, status=JobStatus.COMPLETED)
+    active_res = Result(
+        calculation_run_id=active_run.id,
+        result_type=QUANTUM_PHONON_CALC_TYPE,
+        data={"muon_zpe_total_eV": 0.45},
+        created_at=base_time + timedelta(hours=3),
+    )
+    active_run.result_id = active_res.id
+    document.jobs[active_job.id] = active_job
+    document.runs[active_run.id] = active_run
+    document.results[active_res.id] = active_res
+    active_def.parameters[PHONON_JOB_MAPPING][source_key] = str(active_job.id)
+
+    a_def, a_job, a_res = find_phonon_job_for_source_key(
+        document, source_key, completed_results=newest_phonon_results(document)
+    )
+    assert a_def is active_def
+    assert a_job is active_job
+    assert a_res is active_res

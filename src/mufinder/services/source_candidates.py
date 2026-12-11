@@ -476,6 +476,62 @@ def phonon_job_for_row(
     return job_for_mapping_key(document, definition, key, calc_type=QUANTUM_PHONON_CALC_TYPE)
 
 
+def quantum_phonon_definitions(document: ProjectDocument) -> list[CalculationDefinition]:
+    """Return active then historical Quantum Corrections phonon definitions, newest first."""
+
+    active = active_definition(
+        document,
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+    )
+    definitions = [active] if active is not None else []
+    historical = [
+        definition
+        for definition in document.calculations.values()
+        if definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+        and definition.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+        and definition is not active
+    ]
+    historical.sort(key=lambda item: as_aware_utc(item.created_at), reverse=True)
+    definitions.extend(historical)
+    return definitions
+
+
+def find_phonon_job_for_source_key(
+    document: ProjectDocument,
+    source_key: str,
+    *,
+    completed_results: Mapping[UUID, Result] | None = None,
+) -> tuple[CalculationDefinition | None, Job | None, Result | None]:
+    """Return ``(definition, job, result)`` for ``source_key`` across all quantum definitions.
+
+    Searches the active Quantum Corrections definition first, then historical
+    definitions newest-first. When ``completed_results`` is given, prefers the
+    first completed job present in ``completed_results``; if no definition holds
+    a completed result, falls back to the first matching job (with
+    ``result=None``) so callers can display active/ended status or guard
+    removal. When ``completed_results`` is omitted, returns the first matching
+    job of any status.
+    """
+
+    if not source_key:
+        return None, None, None
+    first_match: tuple[CalculationDefinition, Job] | None = None
+    for definition in quantum_phonon_definitions(document):
+        job = phonon_job_for_row(document, definition, source_key)
+        if job is None:
+            continue
+        if completed_results is None:
+            return definition, job, None
+        if job.status == JobStatus.COMPLETED and job.id in completed_results:
+            return definition, job, completed_results[job.id]
+        if first_match is None:
+            first_match = (definition, job)
+    if first_match is not None:
+        return first_match[0], first_match[1], None
+    return None, None, None
+
+
 def newest_phonon_results(document: ProjectDocument) -> dict[UUID, Result]:
     """Return the newest phonon result of each job, or a result with no job under its own id.
 
@@ -3239,7 +3295,9 @@ def evaluate_transition_state_hessian(
     """Classify a transition state's completed phonon result from its own provenance.
 
     Uses :func:`phonon_result_source_state` to decide whether ``result`` confirms
-    ``candidate``'s current geometry. Any force/tolerance recorded directly on
+    ``candidate``'s current geometry. When ``candidate`` or ``phonon_job`` is
+    missing, ``source_state`` is :attr:`PhononZpeSource.UNCONFIRMED` (never
+    :attr:`PhononZpeSource.CURRENT`). Any force/tolerance recorded directly on
     ``result.data`` always wins; current relaxation force/tolerance or current
     unrelaxed status is only combined when ``source_state`` is
     :attr:`PhononZpeSource.CURRENT`, so earlier or unconfirmed Hessians are
@@ -3263,7 +3321,7 @@ def evaluate_transition_state_hessian(
     source_state = (
         phonon_result_source_state(candidate, definition, phonon_job, result)
         if candidate is not None and phonon_job is not None
-        else PhononZpeSource.CURRENT
+        else PhononZpeSource.UNCONFIRMED
     )
     geometry_matches = source_state is PhononZpeSource.CURRENT
     force_override = (
@@ -4417,6 +4475,7 @@ __all__ = [
     "evaluate_path_barriers",
     "evaluate_transition_state_hessian",
     "TransitionStateHessianAssessment",
+    "find_phonon_job_for_source_key",
     "float_from_source",
     "host_muon_position_from_relaxed_structure",
     "fractional_triplet_from_source",
@@ -4436,6 +4495,7 @@ __all__ = [
     "phonon_source_is_transition_state",
     "phonon_zpe_source_state",
     "pristine_displacement_reference_options",
+    "quantum_phonon_definitions",
     "quantum_seed_name_for_key",
     "quantum_source_base_label",
     "quantum_source_candidate_by_key",

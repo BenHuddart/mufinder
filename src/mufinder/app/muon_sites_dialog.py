@@ -88,7 +88,6 @@ from mufinder.app.theme import (
 from mufinder.app.viewer_dialog import StructureViewerDialog
 from mufinder.app.workflow_table_utils import create_workflow_table, table_natural_width
 from mufinder.domain.charge_states import canonical_charge_state
-from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
     SITE_KIND_TRANSITION_STATE,
@@ -112,16 +111,18 @@ from mufinder.science.wyckoff_analysis import project_to_symmetry_locus, wyckoff
 from mufinder.services.magnetic_field_results import UNRELAXED_SITE_NOTE
 from mufinder.services.project_document import (
     ProjectDocument,
-    active_definition,
     active_host_structure,
 )
 from mufinder.services.project_summary import latest_run_for_job
 from mufinder.services.source_candidates import (
     PhononZpeSource,
     evaluate_transition_state_hessian,
+    find_phonon_job_for_source_key,
     muon_relaxation_rows_by_job,
     newest_results_for_calc_type,
+    phonon_job_for_row,
     phonon_source_candidate_by_key,
+    quantum_phonon_definitions,
 )
 from mufinder.services.stopping_sites import (
     SITE_CATALOGUE_COLUMNS,
@@ -151,8 +152,7 @@ from mufinder.services.stopping_sites import (
     store_site_catalogue_filter,
     transition_state_metadata_for_charge,
 )
-from mufinder.services.zpe_ranking import phonon_job_for_row
-from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 
 if TYPE_CHECKING:
     from mufinder.app.page_registry import PageRegistry
@@ -370,27 +370,10 @@ def _transition_state_provenance_facts(
         newest_phonons, _standalone = newest_results_for_calc_type(
             document, QUANTUM_PHONON_CALC_TYPE, require_mapping_data=True
         )
-        active_quantum = active_definition(
-            document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
+        matched_def, matched_job, phonon_result = find_phonon_job_for_source_key(
+            document, record.source_key, completed_results=newest_phonons
         )
-        quantum_defs = [active_quantum] if active_quantum is not None else []
-        for definition in document.calculations.values():
-            if (
-                definition.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
-                and definition.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
-                and definition is not active_quantum
-            ):
-                quantum_defs.append(definition)
-        matched_def = None
-        matched_job = None
-        for definition in quantum_defs:
-            job = phonon_job_for_row(document, definition, record.source_key)
-            if job is not None and job.status == JobStatus.COMPLETED and job.id in newest_phonons:
-                matched_def = definition
-                matched_job = job
-                break
-        if matched_job is not None:
-            phonon_result = newest_phonons[matched_job.id]
+        if matched_job is not None and phonon_result is not None:
             phonon_data = phonon_result.data if isinstance(phonon_result.data, Mapping) else {}
             candidate = phonon_source_candidate_by_key(
                 document, record.source_key, include_unrelaxed_transition_states=True
@@ -461,21 +444,13 @@ def _catalogue_live_state(document: ProjectDocument) -> object:
         if record.representative_job_id is not None
     }
     quantum_defs = []
-    for definition in document.calculations.values():
-        if (
-            definition.workflow_stage != WorkflowStage.QUANTUM_CORRECTIONS
-            or definition.calc_type != QUANTUM_PHONON_SET_CALC_TYPE
-        ):
-            continue
-        raw_mapping = definition.parameters.get("job_ids_by_label")
-        mapping = raw_mapping if isinstance(raw_mapping, Mapping) else {}
+    for definition in quantum_phonon_definitions(document):
         relevant_pairs: list[tuple[str, str]] = []
         for key in sorted(ts_source_keys):
-            raw_job_id = mapping.get(key)
-            job_id = uuid_or_none(raw_job_id)
-            if job_id is not None:
-                tracked_job_ids.add(job_id)
-                relevant_pairs.append((key, str(job_id)))
+            job = phonon_job_for_row(document, definition, key)
+            if job is not None:
+                tracked_job_ids.add(job.id)
+                relevant_pairs.append((key, str(job.id)))
         quantum_defs.append((str(definition.id), tuple(relevant_pairs)))
     quantum_defs.sort()
 

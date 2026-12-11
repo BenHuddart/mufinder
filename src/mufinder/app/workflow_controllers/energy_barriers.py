@@ -66,6 +66,7 @@ from mufinder.domain.models import (
     SITE_KIND_STOPPING_SITE,
     SITE_KINDS_BY_CHARGE_PROPERTY,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
     CalculationDefinition,
     CalculationRun,
     Job,
@@ -78,7 +79,6 @@ from mufinder.domain.models import (
 from mufinder.domain.text import plural
 from mufinder.domain.workflows import (
     MUON_RELAXATION_DEFINITION_CALC_TYPE,
-    QUANTUM_PHONON_SET_CALC_TYPE,
     UEP_SOURCE_CALC_TYPE,
 )
 from mufinder.persistence.codec import uuid_or_none
@@ -120,7 +120,7 @@ from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
-from mufinder.services.project_summary import active_definition, muon_relaxation_job_for_row
+from mufinder.services.project_summary import muon_relaxation_job_for_row
 from mufinder.services.quantum_results import (
     DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
     NEAR_ZERO_FREQUENCY_CM,
@@ -158,14 +158,13 @@ from mufinder.services.source_candidates import (
     enumerate_energy_barrier_source_candidates,
     evaluate_path_barriers,
     evaluate_transition_state_hessian,
+    find_phonon_job_for_source_key,
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
     newest_phonon_results,
-    phonon_job_for_row,
-    phonon_result_source_state,
     phonon_source_candidate_by_key,
     phonon_source_is_transition_state,
     quantum_source_candidate_by_key,
@@ -338,6 +337,16 @@ _TS_DISCOVERY_POLL_INTERVAL_MS = 25
 
 
 @dataclass(frozen=True, slots=True)
+class _UepSourceSpec:
+    """Cheap filesystem metadata locating the active host's UEP source without parsing it."""
+
+    sig: tuple[object, ...]
+    den_path: Path
+    castep_path: Path
+    cell_path: Path | None
+
+
+@dataclass(frozen=True, slots=True)
 class _ExplorerHopDiscoverySpec:
     """Inputs needed to discover transition-state candidate loci for one hop on demand."""
 
@@ -349,7 +358,13 @@ class _ExplorerHopDiscoverySpec:
     start_fractional: tuple[float, float, float]
     end_fractional: tuple[float, float, float]
     preserve_muon_spin: bool
-    uep_field: UepField | None
+    uep_spec: _UepSourceSpec | None = None
+    uep_field: UepField | None = None
+    needs_uep_load: bool = False
+
+    @property
+    def uep_sig(self) -> object:
+        return self.uep_spec.sig if self.uep_spec is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -358,32 +373,47 @@ class _TsDiscoveryRequest:
     spec: _ExplorerHopDiscoverySpec
 
 
+@dataclass(frozen=True, slots=True)
+class _TsDiscoveryResult:
+    generation: int
+    hop_key: str
+    cache_key: tuple[object, ...]
+    candidates: tuple[TransitionStateCandidate, ...]
+    uep_sig: object = None
+    uep_field: UepField | None = None
+    uep_loaded: bool = False
+
+
 class _TsDiscoveryMailbox:
     """Thread-safe queue handing off-thread TS discovery results back to the GUI thread."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._items: deque[
-            tuple[int, str, tuple[object, ...], tuple[TransitionStateCandidate, ...]]
-        ] = deque()
+        self._items: deque[_TsDiscoveryResult] = deque()
 
-    def put(
-        self,
-        generation: int,
-        hop_key: str,
-        cache_key: tuple[object, ...],
-        candidates: tuple[TransitionStateCandidate, ...],
-    ) -> None:
+    def put(self, result: _TsDiscoveryResult) -> None:
         with self._lock:
-            self._items.append((generation, hop_key, cache_key, candidates))
+            self._items.append(result)
 
-    def drain(
-        self,
-    ) -> list[tuple[int, str, tuple[object, ...], tuple[TransitionStateCandidate, ...]]]:
+    def drain(self) -> list[_TsDiscoveryResult]:
         with self._lock:
             items = list(self._items)
             self._items.clear()
             return items
+
+
+def _load_uep_field_from_spec(spec: _UepSourceSpec) -> UepField | None:
+    """Parse the active host's UEP density file and build a :class:`UepField`."""
+
+    try:
+        source = load_uep_source(
+            den_fmt_path=spec.den_path,
+            castep_path=spec.castep_path,
+            cell_path=spec.cell_path,
+        )
+        return UepField(source)
+    except (OSError, UepError, ValueError):
+        return None
 
 
 def _ts_discovery_worker_entry(
@@ -391,21 +421,41 @@ def _ts_discovery_worker_entry(
     mailbox: _TsDiscoveryMailbox,
 ) -> None:
     spec = request.spec
+    uep_field = spec.uep_field
+    uep_loaded = False
+    discovered: tuple[TransitionStateCandidate, ...] = ()
     try:
-        discovered = tuple(
-            enumerate_transition_state_candidates(
-                pristine_structure=spec.host,
-                reactant_structure=spec.reactant,
-                product_structure=spec.product,
-                start_fractional=spec.start_fractional,
-                end_fractional=spec.end_fractional,
-                preserve_muon_spin=spec.preserve_muon_spin,
-                uep_field=spec.uep_field,
+        if spec.needs_uep_load and spec.uep_spec is not None:
+            uep_field = _load_uep_field_from_spec(spec.uep_spec)
+            uep_loaded = True
+        try:
+            discovered = tuple(
+                enumerate_transition_state_candidates(
+                    pristine_structure=spec.host,
+                    reactant_structure=spec.reactant,
+                    product_structure=spec.product,
+                    start_fractional=spec.start_fractional,
+                    end_fractional=spec.end_fractional,
+                    preserve_muon_spin=spec.preserve_muon_spin,
+                    uep_field=uep_field,
+                )
+            )
+        except (EnergyBarrierError, ValueError):
+            discovered = ()
+    except Exception:  # noqa: BLE001 - guarantee mailbox delivery clears in-flight state
+        discovered = ()
+    finally:
+        mailbox.put(
+            _TsDiscoveryResult(
+                generation=request.generation,
+                hop_key=spec.hop_key,
+                cache_key=spec.cache_key,
+                candidates=discovered,
+                uep_sig=spec.uep_sig,
+                uep_field=uep_field,
+                uep_loaded=uep_loaded,
             )
         )
-    except (EnergyBarrierError, ValueError):
-        discovered = ()
-    mailbox.put(request.generation, spec.hop_key, spec.cache_key, discovered)
 
 
 @dataclass(frozen=True)
@@ -452,9 +502,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._ts_candidates_cache: dict[
             tuple[object, ...], tuple[TransitionStateCandidate, ...]
         ] = {}
+        self._uep_cache_lock = threading.Lock()
         self._uep_field_cache: tuple[object, UepField | None] | None = None
         self._explorer_hops_signature: object = None
         self._explorer_hop_specs: dict[str, _ExplorerHopDiscoverySpec] = {}
+        self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
         self._ts_discovery_generation = 0
         self._ts_discovery_in_flight = False
         self._ts_discovery_active_key: tuple[str, tuple[object, ...]] | None = None
@@ -531,6 +583,53 @@ class EnergyBarriersController(CompletedRowEditsController):
         ]
         return legacy + self.definitions()
 
+    def _picker_endpoint_candidates(
+        self, document: ProjectDocument | None
+    ) -> list[QuantumSourceCandidate]:
+        """Return equilibrium endpoint candidates matching the active-host Site catalogue picker.
+
+        When the document carries reconciled :class:`~mufinder.domain.models.StoppingSite`
+        records, restricts endpoints to the live, non-stale equilibrium stopping-site
+        records offered on the active host in Site catalogue order (so switching hosts or
+        grouped workspaces never surfaces or persists an unselectable endpoint). Before
+        reconciliation (e.g. synthetic fixtures), filters eligible equilibrium candidates
+        to the active host.
+        """
+
+        if document is None:
+            return []
+        candidates = eligible_energy_barrier_endpoint_candidates(document)
+        if not candidates:
+            return []
+        by_key = {candidate.key: candidate for candidate in candidates}
+        if document.stopping_sites:
+            ordered: list[QuantumSourceCandidate] = []
+            seen: set[str] = set()
+            for record in stopping_sites(document):
+                if (
+                    not record.source_key
+                    or record.source_key in seen
+                    or record.stale_reason
+                    or record.origin_kind
+                    in (STOPPING_SITE_TRANSITION_STATE_ORIGIN, STOPPING_SITE_UEP_ORIGIN)
+                ):
+                    continue
+                candidate = by_key.get(record.source_key)
+                if candidate is None:
+                    continue
+                seen.add(record.source_key)
+                ordered.append(candidate)
+            return ordered
+        host_id = document.project.host_structure_id
+        if host_id is None:
+            return candidates
+        return [
+            candidate
+            for candidate in candidates
+            if candidate.site.source_structure_id in (None, host_id)
+            or _structure_belongs_to_host(document, candidate.structure.id, host_id)
+        ]
+
     def endpoint_rows(self) -> list[EnergyBarrierEndpointRow]:
         """Return every eligible relaxed equilibrium stopping site offered as an endpoint.
 
@@ -540,7 +639,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         """
 
         document = self._context.document()
-        candidates = eligible_energy_barrier_endpoint_candidates(document)
+        candidates = self._picker_endpoint_candidates(document)
         if not candidates:
             return []
         relative = quantum_source_relative_energies(candidates)
@@ -683,27 +782,40 @@ class EnergyBarriersController(CompletedRowEditsController):
             state["max_path_length_ang"] = max_distance_ang
         stored = state.get("generated_sources", [])
         definitions = self.path_definitions()
-        stored_keys = {
-            str(source.get("key", "")).strip()
+        stored_by_key = {
+            str(source.get("key", "")).strip(): source
             for source in (stored if isinstance(stored, list) else ())
-            if isinstance(source, dict)
+            if isinstance(source, dict) and str(source.get("key", "")).strip()
         }
+        stored_keys = set(stored_by_key)
         durable_keys = {
             key
             for key in stored_keys
             if key
-            and any(
-                self.job_for_key(definition, key) is not None
-                or workflow_row_configuration_exists(definition, key)
-                for definition in definitions
+            and (
+                any(
+                    self.job_for_key(definition, key) is not None
+                    or workflow_row_configuration_exists(definition, key)
+                    for definition in definitions
+                )
+                or any(self._persisted_saddle_fields(document, None, key))
             )
         }
         candidates = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
+        new_sources = serialize_energy_barrier_source_candidates(candidates)
+        for entry in new_sources:
+            key = str(entry.get("key", "")).strip()
+            prior = stored_by_key.get(key)
+            if prior is None:
+                continue
+            for extra_key in _SADDLE_EXTRA_KEYS:
+                if extra_key in prior and extra_key not in entry:
+                    entry[extra_key] = prior[extra_key]
         state["generated_sources"] = replace_serialized_sources_for_pair(
             stored,
             reactant_site_id=str(reactant.site.id),
             product_site_id=str(product.site.id),
-            new_sources=serialize_energy_barrier_source_candidates(candidates),
+            new_sources=new_sources,
             charge_state=charge_state_for_job(reactant.job),
             keep_keys=durable_keys,
         )
@@ -853,8 +965,12 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
         ts_meta = transition_state_metadata_for_charge(muon_site, charge_state)
-        ref_candidate = self._reference_endpoint_for_charge(document, charge_state)
         supercell_matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
+        ref_candidate = self._reference_endpoint_for_charge(
+            document,
+            charge_state,
+            preferred_supercell_matrix=supercell_matrix,
+        )
         if supercell_matrix is None and ref_candidate is not None:
             host_id = record.host_structure_id or document.project.host_structure_id
             host = document.structures.get(host_id) if host_id is not None else None
@@ -994,21 +1110,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         record = self._transition_state_record(document, site_id_str)
         if record is None:
             return None
-        phonon_def = active_definition(
-            document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
-        )
-        phonon_job = (
-            phonon_job_for_row(document, phonon_def, record.source_key)
-            if phonon_def is not None
-            else None
-        )
         newest_phonons = newest_phonon_results(document)
-        phonon_result = (
-            newest_phonons.get(phonon_job.id)
-            if phonon_job is not None and phonon_job.status == JobStatus.COMPLETED
-            else None
+        phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+            document, record.source_key, completed_results=newest_phonons
         )
-        if phonon_result is None:
+        if phonon_result is None or phonon_job is None:
             self._deps.show_warning(
                 "Nudge off ridge unavailable",
                 f"'{record.name}' needs a completed Hessian before nudging off the ridge.",
@@ -1017,12 +1123,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         candidate = phonon_source_candidate_by_key(
             document, record.source_key, include_unrelaxed_transition_states=True
         )
-        source_state = (
-            phonon_result_source_state(candidate, phonon_def, phonon_job, phonon_result)
-            if candidate is not None and phonon_job is not None
-            else PhononZpeSource.UNCONFIRMED
+        assessment = evaluate_transition_state_hessian(
+            candidate, phonon_def, phonon_job, phonon_result
         )
-        if source_state is not PhononZpeSource.CURRENT:
+        if assessment.source_state is not PhononZpeSource.CURRENT:
             self._deps.show_warning(
                 "Nudge off ridge unavailable",
                 f"The completed Hessian for '{record.name}' belongs to an earlier or "
@@ -1151,26 +1255,53 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             return False
 
-        # Clear any unsubmitted Energy Barriers saddle links referencing this TS.
+        # Clear any unsubmitted Energy Barriers saddle links referencing this TS across
+        # definitions, form row_settings, and serialized source lists.
+        def _matches_record(mapping: Mapping[str, object]) -> bool:
+            return uuid_or_none(mapping.get("saddle_site_id")) == record.id or (
+                bool(record.source_key)
+                and str(mapping.get("saddle_source_key") or "").strip() == record.source_key
+            )
+
         for definition in self.path_definitions():
             config = definition.parameters.get("configuration")
             row_settings = config.get("row_settings") if isinstance(config, dict) else None
-            if not isinstance(row_settings, dict):
-                continue
-            for path_key in list(row_settings):
-                entry = row_settings.get(path_key)
-                if not isinstance(entry, dict):
-                    continue
-                if (
-                    uuid_or_none(entry.get("saddle_site_id")) == record.id
-                    or str(entry.get("saddle_source_key") or "").strip() == record.source_key
-                ):
-                    params, advanced, extras = workflow_row_configuration(definition, path_key)
-                    for extra_key in _SADDLE_EXTRA_KEYS:
-                        extras.pop(extra_key, None)
-                    store_workflow_row_configuration(
-                        definition, path_key, row_settings_payload(params, advanced, extras)
-                    )
+            if isinstance(row_settings, dict):
+                for path_key in list(row_settings):
+                    entry = row_settings.get(path_key)
+                    if isinstance(entry, dict) and _matches_record(entry):
+                        params, advanced, extras = workflow_row_configuration(definition, path_key)
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            extras.pop(extra_key, None)
+                        store_workflow_row_configuration(
+                            definition, path_key, row_settings_payload(params, advanced, extras)
+                        )
+            raw_sources = config.get("sources") if isinstance(config, dict) else None
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, dict) and _matches_record(source):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                for path_key in list(form_rows):
+                    entry = form_rows.get(path_key)
+                    if isinstance(entry, dict) and _matches_record(entry):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            entry.pop(extra_key, None)
+                        if not _row_settings_entry_has_content(entry):
+                            form_rows.pop(path_key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, dict) and _matches_record(source):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
 
         muon_site = (
             document.sites.get(record.representative_site_id)
@@ -1215,9 +1346,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             return
         definition = self.active_definition()
         has_existing = any(
-            uuid_or_none(workflow_row_configuration(definition, key)[2].get("saddle_site_id"))
-            is not None
-            for key in str_keys
+            any(self._persisted_saddle_fields(document, definition, key)) for key in str_keys
         )
         if has_existing:
             choice = workflow_table_utils.confirm_choice(
@@ -1293,16 +1422,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             return False
 
         if record is not None:
-            saddle_charge = canonical_charge_state(record.charge_state)
+            saddle_charge = canonical_charge_state(record.charge_state) or None
             mismatched = [
                 key
                 for key in valid_keys
-                if (
-                    path_charge := canonical_charge_state(
-                        str(neb_by_key[key].source.get("charge_state") or "")
-                    )
-                )
-                is not None
+                if (path_charge := _path_charge_state(document, neb_by_key[key].source)) is not None
                 and saddle_charge is not None
                 and path_charge != saddle_charge
             ]
@@ -1314,23 +1438,35 @@ class EnergyBarriersController(CompletedRowEditsController):
                 )
                 return False
 
-        definition = self.ensure_definition(valid_keys, hold_record=True)
-        if definition is None:
-            return False
-
-        for key in valid_keys:
-            params, advanced, extras = workflow_row_configuration(definition, key)
-            updated_extras = dict(extras)
-            if record is None:
-                for extra_key in _SADDLE_EXTRA_KEYS:
-                    updated_extras.pop(extra_key, None)
-            else:
+        if record is None:
+            for existing_def in self.path_definitions():
+                for key in valid_keys:
+                    params, advanced, extras = workflow_row_configuration(existing_def, key)
+                    if any(extra_key in extras for extra_key in _SADDLE_EXTRA_KEYS):
+                        updated_extras = dict(extras)
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            updated_extras.pop(extra_key, None)
+                        store_workflow_row_configuration(
+                            existing_def,
+                            key,
+                            row_settings_payload(params, advanced, updated_extras),
+                        )
+            for key in valid_keys:
+                self._clear_external_saddle_links(document, key)
+        else:
+            definition = self.ensure_definition(valid_keys, hold_record=True)
+            if definition is None:
+                return False
+            for key in valid_keys:
+                params, advanced, extras = workflow_row_configuration(definition, key)
+                updated_extras = dict(extras)
                 updated_extras["saddle_site_id"] = str(record.id)
                 updated_extras["saddle_source_key"] = record.source_key
                 updated_extras.pop("saddle_stale_reason", None)
-            store_workflow_row_configuration(
-                definition, key, row_settings_payload(params, advanced, updated_extras)
-            )
+                store_workflow_row_configuration(
+                    definition, key, row_settings_payload(params, advanced, updated_extras)
+                )
+                self._clear_external_saddle_links(document, key)
 
         reconcile_stopping_sites(document)
         self.refresh_view()
@@ -1752,6 +1888,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             return ()
         keys = set(labels)
         remove_generated_sources(document, keys)
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                for key in keys:
+                    form_rows.pop(key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
         return tuple(
             definition.id
             for definition in self.path_definitions()
@@ -2125,6 +2269,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 for extra_key in _SADDLE_EXTRA_KEYS
                 if extra_key in existing_extras
             }
+            if not merged_extras and document is not None:
+                raw_sid, raw_skey, raw_stale = self._persisted_saddle_fields(document, None, key)
+                if raw_sid is not None:
+                    merged_extras["saddle_site_id"] = str(raw_sid)
+                if raw_skey:
+                    merged_extras["saddle_source_key"] = raw_skey
+                if raw_stale:
+                    merged_extras["saddle_stale_reason"] = raw_stale
+                if merged_extras:
+                    self._clear_external_saddle_links(document, key)
             merged_extras.update(extras)
             payload = row_settings_payload(row_values, result.advanced_names, merged_extras)
             store_workflow_row_configuration(
@@ -2325,7 +2479,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             if saddle_stale:
                 continue
 
-            charge_state = canonical_charge_state(str(candidate.source.get("charge_state") or ""))
+            charge_state = _path_charge_state(document, candidate.source)
             preserve_muon_spin = charge_state == MUONIUM_CHARGE_STATE
             start_frac = fractional_triplet_from_source(candidate.source, "path_start_fractional")
             end_frac = fractional_triplet_from_source(candidate.source, "path_end_fractional")
@@ -2579,9 +2733,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             return
         document = self._context.document()
         if document is None:
-            self.cancel_ts_discovery()
+            self._invalidate_ts_discovery(stop_timer=False)
             self._explorer_hops_signature = None
             self._explorer_hop_specs.clear()
+            self._applied_explorer_hop_state = None
             view.set_endpoints(
                 reactant=None,
                 product=None,
@@ -2622,12 +2777,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._refresh_explorer(view, document)
 
     def _refresh_explorer(self, view: EnergyBarriersWidget, document: ProjectDocument) -> None:
-        """Sync Tab 1's TransitionStateExplorerWidget lazily without discovering uninspected hops."""
+        """Sync Tab 1's TransitionStateExplorerWidget lazily without parsing UEP or discovering hops."""
 
         explorer = view.transition_state_explorer
         host_id = document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
-        uep_field, uep_sig = self._active_uep_field(document, host)
+        uep_spec = self._active_uep_source_spec(document, host)
+        uep_sig = uep_spec.sig if uep_spec is not None else None
+        uep_cached, cached_uep = self._cached_uep_field(uep_spec)
 
         candidates = self.candidates()
         hop_names = self._hop_names()
@@ -2648,7 +2805,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             ),
         )
         if hop_signature != self._explorer_hops_signature:
-            self.cancel_ts_discovery()
+            self._invalidate_ts_discovery(stop_timer=False)
             self._explorer_hops_signature = hop_signature
             self._explorer_hop_specs.clear()
             hops: list[ExplorerHopOption] = []
@@ -2678,7 +2835,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                         start_fractional=cand.path.start_fractional,
                         end_fractional=cand.path.end_fractional,
                         preserve_muon_spin=preserve_muon_spin,
-                        uep_field=uep_field,
+                        uep_spec=uep_spec,
+                        uep_field=cached_uep if uep_cached else None,
                     )
                     cached_candidates = self._ts_candidates_cache.get(cache_key, ())
                 label = f"{hop_names.get(cand.key, cand.key)} ({cand.path.length_ang:.2f} Å)"
@@ -2691,15 +2849,28 @@ class EnergyBarriersController(CompletedRowEditsController):
                         length_ang=cand.path.length_ang,
                         structure=preview_structure,
                         candidates=cached_candidates,
-                        uep_field=uep_field,
+                        uep_field=cached_uep if uep_cached else None,
                     )
                 )
             explorer.set_hops(
                 hops,
                 structure=host,
-                uep_field=uep_field,
+                uep_field=cached_uep if uep_cached else None,
                 update_uep_field=True,
             )
+            selected_after_hops = explorer.selected_hop_key()
+            if selected_after_hops:
+                sel_spec = self._explorer_hop_specs.get(selected_after_hops)
+                if (
+                    sel_spec is not None
+                    and sel_spec.cache_key in self._ts_candidates_cache
+                    and uep_cached
+                ):
+                    self._applied_explorer_hop_state = (
+                        selected_after_hops,
+                        sel_spec.cache_key,
+                        sel_spec.uep_sig,
+                    )
 
         active_tab = getattr(view, "active_tab_index", lambda: 0)()
         if active_tab == 0:
@@ -2722,6 +2893,11 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _on_explorer_hop_changed(self, hop_key: str) -> None:
         if not hop_key:
             return
+        if (
+            self._applied_explorer_hop_state is not None
+            and self._applied_explorer_hop_state[0] != hop_key
+        ):
+            self._applied_explorer_hop_state = None
         view = self._view_getter()
         if view is None:
             return
@@ -2729,24 +2905,45 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._request_hop_candidates(hop_key)
 
     def _request_hop_candidates(self, hop_key: str) -> None:
-        """Populate candidate loci for ``hop_key`` from cache or via on-demand discovery."""
+        """Populate candidate loci (and lazy UEP field) for ``hop_key`` from cache or off-thread."""
 
         spec = self._explorer_hop_specs.get(hop_key)
         view = self._view_getter()
         if spec is None or view is None:
             return
         explorer = view.transition_state_explorer
+        uep_cached, cached_uep = self._cached_uep_field(spec.uep_spec)
         cached = self._ts_candidates_cache.get(spec.cache_key)
-        if cached is not None:
+        state_sig = (hop_key, spec.cache_key, spec.uep_sig)
+        if cached is not None and uep_cached:
+            if self._applied_explorer_hop_state == state_sig:
+                return
             if hasattr(explorer, "set_hop_candidates"):
-                explorer.set_hop_candidates(hop_key, cached)
+                explorer.set_hop_candidates(
+                    hop_key,
+                    cached,
+                    uep_field=cached_uep,
+                    update_uep_field=True,
+                )
+            self._applied_explorer_hop_state = state_sig
             return
 
         if self._ts_discovery_timer is None:
             # Non-Qt test double without an event loop: run synchronously for this single hop.
-            discovered = self._discover_hop_candidates_sync(spec)
+            loaded_uep = cached_uep
+            if not uep_cached and spec.uep_spec is not None:
+                loaded_uep = _load_uep_field_from_spec(spec.uep_spec)
+                self._remember_uep_field(spec.uep_spec.sig, loaded_uep)
+            run_spec = replace(spec, uep_field=loaded_uep, needs_uep_load=False)
+            discovered = self._discover_hop_candidates_sync(run_spec)
             if hasattr(explorer, "set_hop_candidates"):
-                explorer.set_hop_candidates(hop_key, discovered)
+                explorer.set_hop_candidates(
+                    hop_key,
+                    discovered,
+                    uep_field=loaded_uep,
+                    update_uep_field=True,
+                )
+            self._applied_explorer_hop_state = state_sig
             return
 
         if (
@@ -2754,20 +2951,31 @@ class EnergyBarriersController(CompletedRowEditsController):
             and self._ts_discovery_pending is None
             and self._ts_discovery_active_key == (hop_key, spec.cache_key)
         ):
+            if not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
             return
         if (
             self._ts_discovery_pending is not None
             and self._ts_discovery_pending.spec.cache_key == spec.cache_key
             and self._ts_discovery_pending.spec.hop_key == hop_key
         ):
+            if not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
             return
         self._ts_discovery_generation += 1
         generation = self._ts_discovery_generation
         if hasattr(explorer, "set_hop_discovering"):
             explorer.set_hop_discovering(hop_key, True)
-        self._ts_discovery_pending = _TsDiscoveryRequest(generation=generation, spec=spec)
+        run_spec = replace(
+            spec,
+            uep_field=cached_uep if uep_cached else None,
+            needs_uep_load=not uep_cached and spec.uep_spec is not None,
+        )
+        self._ts_discovery_pending = _TsDiscoveryRequest(generation=generation, spec=run_spec)
         if not self._ts_discovery_in_flight:
             self._dispatch_pending_ts_discovery()
+        elif not self._ts_discovery_timer.isActive():
+            self._ts_discovery_timer.start()
 
     def _dispatch_pending_ts_discovery(self) -> None:
         request = self._ts_discovery_pending
@@ -2778,6 +2986,13 @@ class EnergyBarriersController(CompletedRowEditsController):
             or self._ts_discovery_in_flight
         ):
             return
+        if request.spec.needs_uep_load and request.spec.uep_spec is not None:
+            uep_cached, cached_uep = self._cached_uep_field(request.spec.uep_spec)
+            if uep_cached:
+                request = replace(
+                    request,
+                    spec=replace(request.spec, uep_field=cached_uep, needs_uep_load=False),
+                )
         self._ts_discovery_in_flight = True
         self._ts_discovery_active_key = (request.spec.hop_key, request.spec.cache_key)
         if self._ts_discovery_timer is not None and not self._ts_discovery_timer.isActive():
@@ -2794,21 +3009,37 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _poll_ts_discovery_mailbox(self) -> None:
         items = self._ts_discovery_mailbox.drain()
         if not items:
-            if not self._ts_discovery_in_flight and self._ts_discovery_timer is not None:
+            if (
+                not self._ts_discovery_in_flight
+                and self._ts_discovery_pending is None
+                and self._ts_discovery_timer is not None
+            ):
                 self._ts_discovery_timer.stop()
             return
         view = self._view_getter()
         explorer = view.transition_state_explorer if view is not None else None
-        for generation, hop_key, cache_key, discovered in items:
+        for item in items:
             self._ts_discovery_in_flight = False
             self._ts_discovery_active_key = None
-            self._remember_ts_candidates(cache_key, discovered)
+            if item.uep_loaded and item.uep_sig is not None:
+                self._remember_uep_field(item.uep_sig, item.uep_field)
+            self._remember_ts_candidates(item.cache_key, item.candidates)
             if (
-                generation == self._ts_discovery_generation
+                item.generation == self._ts_discovery_generation
                 and explorer is not None
                 and hasattr(explorer, "set_hop_candidates")
             ):
-                explorer.set_hop_candidates(hop_key, discovered)
+                explorer.set_hop_candidates(
+                    item.hop_key,
+                    item.candidates,
+                    uep_field=item.uep_field,
+                    update_uep_field=True,
+                )
+                self._applied_explorer_hop_state = (
+                    item.hop_key,
+                    item.cache_key,
+                    item.uep_sig,
+                )
         if self._ts_discovery_pending is not None:
             self._dispatch_pending_ts_discovery()
         elif not self._ts_discovery_in_flight and self._ts_discovery_timer is not None:
@@ -2830,14 +3061,24 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._poll_ts_discovery_mailbox()
         return True
 
-    def cancel_ts_discovery(self) -> None:
-        """Invalidate any pending or in-flight TS discovery request and stop polling."""
+    def _invalidate_ts_discovery(self, *, stop_timer: bool = False) -> None:
+        """Invalidate pending/in-flight TS discovery; keep polling while a worker is draining."""
 
         self._ts_discovery_generation += 1
         self._ts_discovery_pending = None
         self._ts_discovery_active_key = None
-        if self._ts_discovery_timer is not None and self._ts_discovery_timer.isActive():
-            self._ts_discovery_timer.stop()
+        self._applied_explorer_hop_state = None
+        if self._ts_discovery_timer is not None:
+            if stop_timer or not self._ts_discovery_in_flight:
+                if self._ts_discovery_timer.isActive():
+                    self._ts_discovery_timer.stop()
+            elif not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
+
+    def cancel_ts_discovery(self) -> None:
+        """Invalidate any pending or in-flight TS discovery request and stop polling on disposal."""
+
+        self._invalidate_ts_discovery(stop_timer=True)
 
     def _saved_transition_state_rows(
         self, document: ProjectDocument
@@ -2858,9 +3099,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         charges = {canonical_charge_state(r.charge_state) for r in records}
         show_charge = len({c for c in charges if c}) > 1
         relax_rows_by_job = muon_relaxation_rows_by_job(document)
-        phonon_def = active_definition(
-            document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
-        )
         newest_phonons = newest_phonon_results(document)
         rows: list[SavedTransitionStateRow] = []
 
@@ -2893,7 +3131,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             delta_e_text = NO_VALUE_TEXT
             delta_e_note = ""
             if isinstance(candidate, QuantumSourceCandidate):
-                ref_endpoint = self._reference_endpoint_for_charge(document, charge_state)
+                ref_endpoint = self._reference_endpoint_for_charge(
+                    document, charge_state, target_candidate=candidate
+                )
                 if ref_endpoint is not None and candidate.total_energy_eV is not None:
                     comp = compare_relaxation_comparability(
                         document,
@@ -2931,15 +3171,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             hessian_detail = ""
             can_nudge = False
 
-            phonon_job = (
-                phonon_job_for_row(document, phonon_def, record.source_key)
-                if phonon_def is not None
-                else None
-            )
-            phonon_result = (
-                newest_phonons.get(phonon_job.id)
-                if phonon_job is not None and phonon_job.status == JobStatus.COMPLETED
-                else None
+            phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+                document, record.source_key, completed_results=newest_phonons
             )
             if phonon_result is not None and isinstance(phonon_result.data, Mapping):
                 has_completed_hessian = True
@@ -3288,27 +3521,75 @@ class EnergyBarriersController(CompletedRowEditsController):
         return record
 
     def _reference_endpoint_for_charge(
-        self, document: ProjectDocument, charge_state: str
+        self,
+        document: ProjectDocument,
+        charge_state: str,
+        *,
+        target_candidate: QuantumSourceCandidate | None = None,
+        preferred_supercell_matrix: Sequence[Sequence[int]] | None = None,
     ) -> QuantumSourceCandidate | None:
-        """Return the selected reactant endpoint if its charge matches, else lowest comparable site."""
+        """Return the saved reactant if its charge and calculation match, else lowest comparable."""
 
-        endpoints = [
+        picker_endpoints = [
+            cand
+            for cand in self._picker_endpoint_candidates(document)
+            if charge_state_for_job(cand.job) == charge_state
+        ]
+        endpoints = picker_endpoints or [
             cand
             for cand in eligible_energy_barrier_endpoint_candidates(document)
             if charge_state_for_job(cand.job) == charge_state
         ]
         if not endpoints:
             return None
-        reactant_key, _product_key = selected_energy_barrier_endpoint_keys(
-            document, [c.key for c in endpoints]
-        )
-        for cand in endpoints:
-            if cand.key == reactant_key:
-                return cand
-        finite = [c for c in endpoints if c.total_energy_eV is not None]
+
+        def _is_comparable(cand: QuantumSourceCandidate) -> bool:
+            if target_candidate is None:
+                return True
+            return compare_relaxation_comparability(
+                document,
+                (cand, target_candidate),
+                output_directory=self._context.job_output_directory,
+            ).comparable
+
+        saved_reactant_key = str(
+            energy_barrier_form_state(document).get("selected_reactant_key", "")
+        ).strip()
+        if saved_reactant_key:
+            for cand in endpoints:
+                if cand.key == saved_reactant_key:
+                    if _is_comparable(cand):
+                        return cand
+                    break
+
+        pool = endpoints
+        if target_candidate is not None:
+            comparable = [cand for cand in endpoints if _is_comparable(cand)]
+            if comparable:
+                pool = comparable
+        elif preferred_supercell_matrix is not None:
+            host_id = document.project.host_structure_id
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                same_cell = [
+                    cand
+                    for cand in endpoints
+                    if _integer_supercell_matrix(
+                        host.lattice_vectors, cand.structure.lattice_vectors
+                    )
+                    == list(list(row) for row in preferred_supercell_matrix)
+                ]
+                if same_cell:
+                    pool = same_cell
+
+        finite = [
+            cand
+            for cand in pool
+            if cand.total_energy_eV is not None and math.isfinite(float(cand.total_energy_eV))
+        ]
         if finite:
             return min(finite, key=lambda item: float(item.total_energy_eV))  # type: ignore[arg-type]
-        return endpoints[0]
+        return pool[0]
 
     def _saved_ts_relaxation_status(
         self,
@@ -3394,22 +3675,49 @@ class EnergyBarriersController(CompletedRowEditsController):
         return NO_VALUE_TEXT, None, float(tol)
 
     def _phonon_job_for_source_key(self, document: ProjectDocument, source_key: str) -> Job | None:
-        if not source_key:
-            return None
-        phonon_def = active_definition(
-            document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
-        )
-        if phonon_def is None:
-            return None
-        return phonon_job_for_row(document, phonon_def, source_key)
+        """Return any active or historical Quantum Corrections phonon job for ``source_key``."""
+
+        _definition, job, _result = find_phonon_job_for_source_key(document, source_key)
+        return job
 
     def _phonon_result_for_source_key(
         self, document: ProjectDocument, source_key: str
     ) -> Result | None:
-        job = self._phonon_job_for_source_key(document, source_key)
-        if job is None or job.status != JobStatus.COMPLETED:
+        """Return the newest completed phonon result across active and historical definitions."""
+
+        _definition, _job, result = find_phonon_job_for_source_key(
+            document, source_key, completed_results=newest_phonon_results(document)
+        )
+        return result
+
+    def _current_phonon_result_for_saddle(
+        self,
+        document: ProjectDocument,
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+    ) -> Result | None:
+        """Return ``record``'s completed phonon result only when it confirms the current geometry."""
+
+        if not record.source_key:
             return None
-        return newest_phonon_results(document).get(job.id)
+        phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+            document, record.source_key, completed_results=newest_phonon_results(document)
+        )
+        if phonon_result is None or phonon_job is None:
+            return None
+        candidate = (
+            saddle_candidate
+            if saddle_candidate is not None
+            else phonon_source_candidate_by_key(
+                document, record.source_key, include_unrelaxed_transition_states=True
+            )
+        )
+        assessment = evaluate_transition_state_hessian(
+            candidate, phonon_def, phonon_job, phonon_result
+        )
+        if assessment.source_state is not PhononZpeSource.CURRENT:
+            return None
+        return phonon_result
 
     def _parsed_phonon_for_result(
         self, document: ProjectDocument, result: Result
@@ -3462,6 +3770,104 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._ts_file_cache[cache_key] = images
         return images
 
+    def _persisted_saddle_fields(
+        self,
+        document: ProjectDocument | None,
+        definition: CalculationDefinition | None,
+        key: str,
+    ) -> tuple[object, str, str]:
+        """Read ``(saddle_site_id, saddle_source_key, saddle_stale_reason)`` across all stores.
+
+        Checks the active NEB definition's ``row_settings`` first, then
+        ``ui_state["energy_barriers_form"]["row_settings"]``, then matching
+        entries in ``generated_sources`` and definition ``sources``.
+        """
+
+        def _extract(mapping: Mapping[str, object]) -> tuple[object, str, str] | None:
+            raw_site_id = mapping.get("saddle_site_id")
+            if isinstance(raw_site_id, str) and not raw_site_id.strip():
+                raw_site_id = None
+            raw_source_key = str(mapping.get("saddle_source_key") or "").strip()
+            explicit_stale = str(mapping.get("saddle_stale_reason") or "").strip()
+            if raw_site_id is not None or raw_source_key or explicit_stale:
+                return raw_site_id, raw_source_key, explicit_stale
+            return None
+
+        if definition is not None:
+            _params, _advanced, extras = workflow_row_configuration(definition, key)
+            found = _extract(extras)
+            if found is not None:
+                return found
+
+        if document is None:
+            return None, "", ""
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, Mapping):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, Mapping):
+                entry = form_rows.get(key)
+                if isinstance(entry, Mapping):
+                    found = _extract(entry)
+                    if found is not None:
+                        return found
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
+                        found = _extract(source)
+                        if found is not None:
+                            return found
+
+        for path_def in self.path_definitions():
+            config = path_def.parameters.get("configuration")
+            if not isinstance(config, Mapping):
+                continue
+            if path_def is not definition:
+                _params, _advanced, extras = workflow_row_configuration(path_def, key)
+                found = _extract(extras)
+                if found is not None:
+                    return found
+            raw_sources = config.get("sources")
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
+                        found = _extract(source)
+                        if found is not None:
+                            return found
+        return None, "", ""
+
+    def _clear_external_saddle_links(self, document: ProjectDocument, key: str) -> None:
+        """Remove saddle-link keys for ``key`` from form ``row_settings`` and serialized sources."""
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                entry = form_rows.get(key)
+                if isinstance(entry, dict):
+                    for extra_key in _SADDLE_EXTRA_KEYS:
+                        entry.pop(extra_key, None)
+                    if not _row_settings_entry_has_content(entry):
+                        form_rows.pop(key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, dict) and str(source.get("key", "")).strip() == key:
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+        for path_def in self.path_definitions():
+            config = path_def.parameters.get("configuration")
+            raw_sources = config.get("sources") if isinstance(config, dict) else None
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, dict) and str(source.get("key", "")).strip() == key:
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
     def _resolve_live_saddle(
         self,
         document: ProjectDocument | None,
@@ -3470,13 +3876,12 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
         """Return ``(record, candidate, stale_reason)`` for path ``key``'s live saddle link."""
 
-        if document is None or definition is None:
+        if document is None:
             return None, None, ""
-        _params, _advanced, extras = workflow_row_configuration(definition, key)
-        raw_site_id = extras.get("saddle_site_id")
-        raw_source_key = str(extras.get("saddle_source_key") or "").strip()
-        explicit_stale = str(extras.get("saddle_stale_reason") or "").strip()
-        if raw_site_id is None and not raw_source_key:
+        raw_site_id, raw_source_key, explicit_stale = self._persisted_saddle_fields(
+            document, definition, key
+        )
+        if raw_site_id is None and not raw_source_key and not explicit_stale:
             return None, None, ""
 
         site_uuid = uuid_or_none(raw_site_id)
@@ -3624,7 +4029,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> float | None:
         """Angle in [0, 90]° between the linked TS's leading imaginary mode and the hop chord."""
 
-        phonon_result = self._phonon_result_for_source_key(document, record.source_key)
+        phonon_result = self._current_phonon_result_for_saddle(document, record, saddle_candidate)
         if phonon_result is None:
             return None
         phonon = self._parsed_phonon_for_result(document, phonon_result)
@@ -3664,7 +4069,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> float | None:
         """Angle in [0, 90]° between the linked TS's leading imaginary mode and the NEB peak tangent."""
 
-        phonon_result = self._phonon_result_for_source_key(document, record.source_key)
+        phonon_result = self._current_phonon_result_for_saddle(document, record, saddle_candidate)
         if phonon_result is None:
             return None
         phonon = self._parsed_phonon_for_result(document, phonon_result)
@@ -3905,13 +4310,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._remember_ts_candidates(spec.cache_key, discovered)
         return discovered
 
-    def _active_uep_field(
+    def _active_uep_source_spec(
         self, document: ProjectDocument, host: Structure | None
-    ) -> tuple[UepField | None, object]:
-        """Load and cache the latest completed UEP source field for the active ``host``, if present."""
+    ) -> _UepSourceSpec | None:
+        """Locate the latest completed UEP source files for ``host`` without reading them."""
 
         if host is None:
-            return None, None
+            return None
         candidates: list[tuple[Job, Path, Path, Path | None]] = []
         for job in document.jobs.values():
             if job.workflow_stage != WorkflowStage.UEP or job.calc_type != UEP_SOURCE_CALC_TYPE:
@@ -3933,14 +4338,14 @@ class EnergyBarriersController(CompletedRowEditsController):
                     (job, den_path, castep_path, cell_path if cell_path.is_file() else None)
                 )
         if not candidates:
-            return None, None
+            return None
         candidates.sort(key=lambda item: item[0].completed_at or item[0].created_at, reverse=True)
         job, den_path, castep_path, cell_path = candidates[0]
         try:
             den_stat = den_path.stat()
             castep_stat = castep_path.stat()
         except OSError:
-            return None, None
+            return None
         sig = (
             str(host.id),
             str(job.id),
@@ -3949,22 +4354,87 @@ class EnergyBarriersController(CompletedRowEditsController):
             den_stat.st_size,
             castep_stat.st_mtime_ns,
         )
-        if self._uep_field_cache is not None and self._uep_field_cache[0] == sig:
-            return self._uep_field_cache[1], sig
-        try:
-            source = load_uep_source(
-                den_fmt_path=den_path,
-                castep_path=castep_path,
-                cell_path=cell_path,
-            )
-            field = UepField(source)
-        except (OSError, UepError, ValueError):
-            field = None
-        self._uep_field_cache = (sig, field)
-        return field, sig
+        return _UepSourceSpec(
+            sig=sig,
+            den_path=den_path,
+            castep_path=castep_path,
+            cell_path=cell_path,
+        )
+
+    def _cached_uep_field(self, spec: _UepSourceSpec | None) -> tuple[bool, UepField | None]:
+        """Return ``(is_cached, field)`` for ``spec`` without performing disk I/O."""
+
+        if spec is None:
+            return True, None
+        with self._uep_cache_lock:
+            if self._uep_field_cache is not None and self._uep_field_cache[0] == spec.sig:
+                return True, self._uep_field_cache[1]
+        return False, None
+
+    def _remember_uep_field(self, sig: object, field: UepField | None) -> None:
+        with self._uep_cache_lock:
+            self._uep_field_cache = (sig, field)
+
+    def _active_uep_field(
+        self, document: ProjectDocument, host: Structure | None
+    ) -> tuple[UepField | None, object]:
+        """Load and cache the latest completed UEP source field for the active ``host``, if present."""
+
+        spec = self._active_uep_source_spec(document, host)
+        if spec is None:
+            return None, None
+        cached, field = self._cached_uep_field(spec)
+        if cached:
+            return field, spec.sig
+        field = _load_uep_field_from_spec(spec)
+        self._remember_uep_field(spec.sig, field)
+        return field, spec.sig
 
 
 # --- module-level helpers ------------------------------------------------------
+
+
+def _row_settings_entry_has_content(entry: Mapping[str, object]) -> bool:
+    params = entry.get("parameter_values")
+    advanced = entry.get("added_advanced")
+    if isinstance(params, Mapping) and params:
+        return True
+    if isinstance(advanced, Sequence) and not isinstance(advanced, (str, bytes)) and advanced:
+        return True
+    return any(
+        key not in {"parameter_values", "added_advanced"}
+        and value is not None
+        and str(value).strip()
+        for key, value in entry.items()
+    )
+
+
+def _path_charge_state(
+    document: ProjectDocument | None, source: Mapping[str, object]
+) -> str | None:
+    """Return a path source's canonical charge state, deriving legacy rows from their endpoint job."""
+
+    raw = canonical_charge_state(str(source.get("charge_state") or ""))
+    if raw:
+        return raw
+    if document is None:
+        return None
+    for job_field, run_field in (
+        ("reactant_job_id", "reactant_run_id"),
+        ("product_job_id", "product_run_id"),
+    ):
+        job_id = uuid_from_source(source, job_field)
+        job = document.jobs.get(job_id) if job_id is not None else None
+        if job is None:
+            run_id = uuid_from_source(source, run_field)
+            run = document.runs.get(run_id) if run_id is not None else None
+            if run is not None and run.job_id is not None:
+                job = document.jobs.get(run.job_id)
+        if job is not None:
+            derived = charge_state_for_job(job)
+            if derived:
+                return derived
+    return None
 
 
 def _seed_provenance_snapshot(provenance: Mapping[str, object]) -> dict[str, object]:

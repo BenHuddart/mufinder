@@ -1901,3 +1901,289 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         widget.close()
         widget.deleteLater()
         qapp.processEvents()
+
+
+def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Changing the hop list while discovery is in flight keeps polling until the new hop runs."""
+
+    import threading
+    import time
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    seen_ends: list[tuple[float, float, float]] = []
+    import numpy as np
+    from mufinder.science.energy_barriers import TransitionStateCandidate
+    from mufinder.science.wyckoff_analysis import SymmetryLocus
+
+    def _fast_candidate(start_frac, end_frac) -> TransitionStateCandidate:
+        mid = tuple(0.5 * (float(a) + float(b)) for a, b in zip(start_frac, end_frac, strict=True))
+        cart = tuple(5.0 * v for v in mid)
+        locus = SymmetryLocus(
+            dimension=0,
+            fractional_position=mid,
+            cartesian_position_ang=cart,
+            distance_ang=0.0,
+            basis_cartesian=np.zeros((0, 3), dtype=float),
+            constraint_normals_cartesian=np.eye(3, dtype=float),
+            operation_count=1,
+        )
+        return TransitionStateCandidate(
+            start_fractional=start_frac,
+            end_fractional=end_frac,
+            fractional_position=mid,
+            unwrapped_fractional_position=mid,
+            cartesian_position_ang=cart,
+            locus=locus,
+            locus_dimension=0,
+            symmetry_constraint_count=3,
+            stabilizer_order=1,
+            exchanges_endpoints=True,
+            wyckoff_label="2a",
+            site_symmetry_symbol="m-3m",
+            clearance_ang=1.5,
+            path_length_ang=2.5,
+            reaction_coordinate=0.5,
+            lateral_offset_ang=0.0,
+            source="symmetry_locus",
+        )
+
+    def _blocking_enumerate(**kwargs):
+        start_frac = tuple(float(v) for v in kwargs["start_fractional"])
+        end_frac = tuple(float(v) for v in kwargs["end_fractional"])
+        seen_ends.append(end_frac)
+        if len(seen_ends) == 1:
+            first_started.set()
+            release_first.wait(timeout=5.0)
+        return (_fast_candidate(start_frac, end_frac),)
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _blocking_enumerate)
+
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert first_started.wait(timeout=5.0) is True
+
+        # Change the hop list while the first worker is still blocked in flight.
+        updated_source = {
+            **source,
+            "key": "source-key-updated",
+            "path_start_fractional": [0.25, 0.25, 0.25],
+            "path_end_fractional": [0.25, 0.75, 0.25],
+        }
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [updated_source]
+        definition.parameters["configuration"]["sources"] = [updated_source]
+        controller.refresh_view()
+
+        # Timer must stay active so the invalidated worker drains and dispatches the new hop.
+        assert controller._ts_discovery_timer is not None
+        assert controller._ts_discovery_timer.isActive() is True
+
+        release_first.set()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            qapp.processEvents()
+            if (
+                not controller._ts_discovery_in_flight
+                and controller._ts_discovery_pending is None
+                and len(seen_ends) >= 2
+                and widget.transition_state_explorer._candidates_table.rowCount() >= 1
+            ):
+                break
+            time.sleep(0.01)
+
+        assert len(seen_ends) == 2
+        assert seen_ends[1] == pytest.approx((0.25, 0.75, 0.25))
+        assert widget.transition_state_explorer.selected_hop_key() == "source-key-updated"
+        assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+    finally:
+        release_first.set()
+        controller.wait_for_ts_discovery(timeout_ms=5_000)
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(qapp, tmp_path: Path) -> None:
+    """Refreshing on Tab 0 or switching Tab 0 -> Tab 1 -> Tab 0 keeps the user's edited locus."""
+
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    try:
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+
+        explorer = widget.transition_state_explorer
+        movable_index = next(
+            idx for idx, cand in enumerate(explorer._candidates) if cand.locus_dimension >= 1
+        )
+        explorer._candidates_table.selectRow(movable_index)
+        qapp.processEvents()
+        initial_state = explorer.active_candidate_state()
+        assert initial_state is not None
+
+        # Edit the locus coordinate away from its initial value.
+        if explorer._candidates[movable_index].locus_dimension in (1, 2):
+            explorer._u_slider.setValue(explorer._u_slider.value() + 25)
+        else:
+            explorer._frac_edits[0].setValue(initial_state.fractional_position[0] + 0.05)
+        qapp.processEvents()
+        edited_state = explorer.active_candidate_state()
+        assert edited_state is not None
+        assert edited_state.fractional_position != initial_state.fractional_position
+
+        # Refreshing while staying on Tab 0 preserves both row selection and edited coordinates.
+        controller.refresh_view()
+        qapp.processEvents()
+        after_refresh = explorer.active_candidate_state()
+        assert after_refresh is not None
+        assert explorer._active_candidate_index == movable_index
+        assert after_refresh.fractional_position == pytest.approx(edited_state.fractional_position)
+
+        # Switching to Paths & barriers and back to Transition states also preserves the edits.
+        widget.show_paths_tab()
+        qapp.processEvents()
+        widget.show_transition_states_tab()
+        qapp.processEvents()
+        after_tab_roundtrip = explorer.active_candidate_state()
+        assert after_tab_roundtrip is not None
+        assert explorer._active_candidate_index == movable_index
+        assert after_tab_roundtrip.fractional_position == pytest.approx(
+            edited_state.fractional_position
+        )
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """refresh_view must not parse UEP density on the UI thread; worker loads and caches it."""
+
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.domain.enums import JobStatus, WorkflowStage
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.domain.workflows import UEP_SOURCE_CALC_TYPE
+    from mufinder.services.project_service import ProjectService
+    from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    host_id = document.project.host_structure_id
+
+    uep_dir = tmp_path / "uep_deferred"
+    uep_dir.mkdir()
+    (uep_dir / "uep.den_fmt").write_text("dummy", encoding="utf-8")
+    (uep_dir / "uep.castep").write_text("dummy", encoding="utf-8")
+    uep_job = service.add_job(
+        document,
+        label="uep",
+        workflow_stage=WorkflowStage.UEP,
+        calc_type=UEP_SOURCE_CALC_TYPE,
+    )
+    uep_job.status = JobStatus.COMPLETED
+    uep_def = CalculationDefinition(
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source_set",
+        input_structure_ids=[host_id],
+        parameters={"job_ids_by_label": {"uep": str(uep_job.id)}},
+    )
+    document.calculations[uep_def.id] = uep_def
+
+    load_calls: list[tuple[int, Path]] = []
+    sentinel_field = object()
+    seen_fields: list[object] = []
+
+    def _spy_load_uep_source(*, den_fmt_path, **_kwargs):
+        load_calls.append((threading.get_ident(), Path(den_fmt_path)))
+        return object()
+
+    def _spy_uep_field(_source):
+        return sentinel_field
+
+    def _spy_enumerate(**kwargs):
+        seen_fields.append(kwargs.get("uep_field"))
+        return ()
+
+    monkeypatch.setattr(eb_mod, "load_uep_source", _spy_load_uep_source)
+    monkeypatch.setattr(eb_mod, "UepField", _spy_uep_field)
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+
+    ui_thread_id = threading.get_ident()
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: widget,
+        job_output_directory=lambda job: (
+            uep_dir if job.id == uep_job.id else output_root / job.label
+        ),
+    )
+    controller.bind_view(widget)
+    try:
+        # 1. On Tab 1 (Paths & barriers): zero UEP file parsing during refresh_view.
+        widget.show_paths_tab()
+        controller.refresh_view()
+        assert load_calls == []
+
+        # 2. On Tab 0 with zero hops: still zero UEP file parsing.
+        saved_sources = list(document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"])
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
+        controller.refresh_view()
+        widget.show_transition_states_tab()
+        controller.refresh_view()
+        assert load_calls == []
+
+        # 3. Restore a hop on Tab 0: UEP loads off the UI thread inside the discovery worker.
+        document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = saved_sources
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
+        qapp.processEvents()
+        assert len(load_calls) == 1
+        assert load_calls[0][0] != ui_thread_id
+        assert seen_fields == [sentinel_field]
+        assert widget.transition_state_explorer._uep_field is sentinel_field
+
+        # 4. Subsequent refreshes hit the UEP cache (no second disk parse).
+        controller.refresh_view()
+        assert len(load_calls) == 1
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
