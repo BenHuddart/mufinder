@@ -651,21 +651,49 @@ def test_template_text_wins_over_a_template_file(tmp_path: Path) -> None:
 
 
 def test_template_text_leaves_out_lines_with_an_empty_optional_variable() -> None:
-    text = "#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n"
+    text = (
+        "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
+        "{{castep_command}}\n"
+    )
 
     assert render_job_script(**_render_kwargs(template_script_text=text)) == (
-        "srun -n 8 castep.mpi job1\n"
+        "#!/bin/bash\nsrun -n 8 castep.mpi job1\n"
     )
     assert render_job_script(
         **_render_kwargs(template_script_text=text), queue_name="gpu", mem_per_cpu_gb=4.0
-    ) == ("#SBATCH -p gpu\n#SBATCH --mem-per-cpu=4G\nsrun -n 8 castep.mpi job1\n")
+    ) == ("#!/bin/bash\n#SBATCH -p gpu\n#SBATCH --mem-per-cpu=4G\nsrun -n 8 castep.mpi job1\n")
 
     filled = fill_template_text(text, {"queue": "", "mem_per_cpu": None, "castep_command": "x"})
-    assert filled.script == "x\n"
+    assert filled.script == "#!/bin/bash\nx\n"
     assert filled.omitted == (
-        OmittedLine(line=1, variables=("queue",)),
-        OmittedLine(line=2, variables=("mem_per_cpu",)),
+        OmittedLine(line=2, variables=("queue",)),
+        OmittedLine(line=3, variables=("mem_per_cpu",)),
     )
+
+
+def test_template_text_refuses_a_render_that_leaves_out_every_castep_line() -> None:
+    text = "#!/bin/bash\n{{castep_command}} --mem={{mem_per_cpu}}\n"
+
+    with pytest.raises(TemplateTextError) as raised:
+        render_job_script(**_render_kwargs(template_script_text=text))
+
+    assert [str(problem) for problem in raised.value.problems] == [
+        "Line 2: This line runs CASTEP but is left out because {{mem_per_cpu}} has no value."
+    ]
+    assert render_job_script(
+        **_render_kwargs(template_script_text=text), mem_per_cpu_gb=4.0
+    ).endswith("srun -n 8 castep.mpi job1 --mem=4G\n")
+
+
+def test_template_text_quotes_the_working_directory_like_the_command() -> None:
+    script = render_job_script(
+        **_render_kwargs(
+            template_script_text="#!/bin/bash\ncd {{working_directory}}\n{{castep_command}}\n",
+            remote_dir="/work/my results/job1",
+        )
+    )
+
+    assert "cd '/work/my results/job1'\n" in script
 
 
 def test_template_text_never_gets_directives_spliced_in() -> None:
@@ -703,10 +731,10 @@ def test_validate_template_text_reports_each_problem_by_line() -> None:
 @pytest.mark.parametrize(
     "text",
     [
-        "{{castep_command}}\n",
-        "{{ castep_command }}\n",
-        "srun -n {{num_processes}} castep.mpi {{seed_name}}\n",
-        "  mpirun castep {{seed_name}} # run\n",
+        "#!/bin/bash\n{{castep_command}}\n",
+        "#!/bin/sh\n{{ castep_command }}\n",
+        "#!/bin/bash\nsrun -n {{num_processes}} castep.mpi {{seed_name}}\n",
+        "#!/bin/bash\n  mpirun castep {{seed_name}} # run\n",
     ],
 )
 def test_validate_template_text_accepts_a_template_that_runs_castep(text: str) -> None:
@@ -718,12 +746,19 @@ def test_validate_template_text_accepts_a_template_that_runs_castep(text: str) -
     [
         "",
         "#!/bin/bash\n#SBATCH -J {{seed_name}}\n",
-        "srun castep.mpi job\n",
-        "echo {{job_name}}\n",
+        "#!/bin/bash\nsrun castep.mpi job\n",
+        "#!/bin/bash\necho {{job_name}}\n",
     ],
 )
 def test_validate_template_text_refuses_a_template_that_does_not_run_castep(text: str) -> None:
     assert [problem.line for problem in validate_template_text(text)] == [0]
+
+
+@pytest.mark.parametrize("text", ["{{castep_command}}\n", "\n#!/bin/bash\n{{castep_command}}\n"])
+def test_validate_template_text_needs_a_shebang_on_the_first_line(text: str) -> None:
+    assert [str(problem) for problem in validate_template_text(text)] == [
+        "Line 1: A job script must start with #! and its shell, such as #!/bin/bash."
+    ]
 
 
 def test_find_template_variables_gives_each_use_with_its_place() -> None:
@@ -754,6 +789,8 @@ def test_template_sets_partition_for_template_text() -> None:
     assert sets("#SBATCH --partition=gpu\n{{castep_command}}\n") is True
     assert sets("#SBATCH -p {{queue}}\n{{castep_command}}\n") is False
     assert sets("#SBATCH -p gpu\n#SBATCH -p {{queue}}\n{{castep_command}}\n") is False
+    # {{queue}} outside a partition line does not reach the partition.
+    assert sets("#SBATCH -p gpu\necho {{queue}}\n{{castep_command}}\n") is True
     assert sets("#SBATCH -J x\n{{castep_command}}\n") is False
     assert sets("#SBATCH -p gpu\n{{castep_command}}\n", queue_system="addqueue") is False
     # Text wins over the SCARF built-in, which names its partition.

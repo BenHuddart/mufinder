@@ -56,7 +56,9 @@ from mufinder.cluster_setup import load_cluster_configs, save_cluster_configs
 from mufinder.domain.cluster import ClusterConfig, ClusterQueue
 from mufinder.services.cluster_queues import queue_issues, walltime_issue
 from mufinder.services.script_template import (
+    CUSTOM_TEMPLATE_LABEL,
     is_builtin_template,
+    read_template_file,
     template_display_name,
     validate_template_text,
 )
@@ -746,8 +748,23 @@ class ClusterSetupDialog(QDialog):
     def _use_builtin_template(self) -> None:
         """Go back to the built-in template: no file and no template text."""
 
+        if not self._confirm_discarding_template_text("Use built-in", "Use built-in"):
+            return
         self._template_text_edit.clear()
         self._set_template_path(self._builtin_template)
+
+    def _confirm_discarding_template_text(self, title: str, action: str) -> bool:
+        """Ask before template text is cleared or replaced; no text needs no question."""
+
+        if not self._template_text_edit.toPlainText().strip():
+            return True
+        return workflow_table_utils.confirm_destructive(
+            self,
+            title,
+            "Discard the template text?",
+            "The text in the Template text box is replaced and cannot be restored.",
+            accept_label=action,
+        )
 
     def _refresh_name_dependent_controls(self) -> None:
         """Keep the username prompt and the built-in template's name with the cluster's."""
@@ -897,18 +914,36 @@ class ClusterSetupDialog(QDialog):
             _QUEUE_EXECUTABLE_COLUMN: queue.castep_executable,
             _QUEUE_TEMPLATE_COLUMN: queue.template_script_path,
         }
+        if queue.template_script_text.strip():
+            values[_QUEUE_TEMPLATE_COLUMN] = CUSTOM_TEMPLATE_LABEL
         for column, text in values.items():
             self._queue_table.setItem(row, column, QTableWidgetItem(text))
-        # The table has no cell for a queue's template text; it rides on the
-        # name cell so a rename or a round trip through the form keeps it.
+        # The table has no editor for a queue's template text; it rides on the
+        # name cell so a rename or a round trip through the form keeps it, and
+        # its template cell names it and cannot be edited, since the text wins
+        # over any file typed there.
         self._queue_table.item(row, _QUEUE_NAME_COLUMN).setData(
             Qt.ItemDataRole.UserRole, queue.template_script_text
         )
+        if queue.template_script_text.strip():
+            template_item = self._queue_table.item(row, _QUEUE_TEMPLATE_COLUMN)
+            template_item.setFlags(template_item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+            template_item.setData(Qt.ItemDataRole.UserRole, queue.template_script_path)
+            template_item.setToolTip("This queue has its own template text.")
         return row
 
     def _queue_cell(self, row: int, column: int) -> str:
         item = self._queue_table.item(row, column)
         return item.text().strip() if item is not None else ""
+
+    def _queue_template_path(self, row: int) -> str:
+        """The queue's template file; a cell naming template text keeps the stored path."""
+
+        if self._queue_template_text(row).strip():
+            item = self._queue_table.item(row, _QUEUE_TEMPLATE_COLUMN)
+            path = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+            return path if isinstance(path, str) else ""
+        return self._queue_cell(row, _QUEUE_TEMPLATE_COLUMN)
 
     def _queue_template_text(self, row: int) -> str:
         item = self._queue_table.item(row, _QUEUE_NAME_COLUMN)
@@ -1013,9 +1048,7 @@ class ClusterSetupDialog(QDialog):
                     default_memory_gb=memory if is_addqueue else None,
                     default_mem_per_cpu_gb=None if is_addqueue else memory,
                     castep_executable=self._queue_cell(row, _QUEUE_EXECUTABLE_COLUMN),
-                    template_script_path=""
-                    if is_addqueue
-                    else self._queue_cell(row, _QUEUE_TEMPLATE_COLUMN),
+                    template_script_path="" if is_addqueue else self._queue_template_path(row),
                     template_script_text="" if is_addqueue else self._queue_template_text(row),
                 )
             )
@@ -1039,6 +1072,8 @@ class ClusterSetupDialog(QDialog):
             self._jump_key_path_edit.setText(path)
 
     def _browse_template_path(self) -> None:
+        if not self._confirm_discarding_template_text("Use custom file", "Use custom file"):
+            return
         path, _ = QFileDialog.getOpenFileName(
             self,
             "Select submission template",
@@ -1053,6 +1088,8 @@ class ClusterSetupDialog(QDialog):
     def _load_template_text(self) -> None:
         """Copy a job script from a file into the template text."""
 
+        if not self._confirm_discarding_template_text("Load from file", "Load from file"):
+            return
         path, _ = RememberedFileDialogs(self._settings, self).get_open_file_name(
             "Load job script template",
             "Shell scripts (*.sh);;All files (*)",
@@ -1061,7 +1098,7 @@ class ClusterSetupDialog(QDialog):
         if not path:
             return
         try:
-            text = Path(path).read_text(encoding="utf-8")
+            text = read_template_file(path)
         except (OSError, UnicodeDecodeError) as exc:
             QMessageBox.warning(
                 self, "Template not loaded", f"MuFinder could not read {path}:\n{exc}"

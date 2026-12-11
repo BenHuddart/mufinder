@@ -214,17 +214,18 @@ def _is_comment_line(line: str) -> bool:
     return line.lstrip().startswith("#")
 
 
-def validate_template_text(text: str) -> list[TemplateProblem]:
-    """Return what stops ``text`` being used as a job script template.
+def _runs_castep(line: str) -> bool:
+    """Whether ``line`` is a command using ``{{castep_command}}`` or ``{{seed_name}}``."""
 
-    A ``{{…}}`` must name a catalogue variable, every ``{{`` must be closed on
-    its line, and the template must run CASTEP: ``{{castep_command}}`` or
-    ``{{seed_name}}`` on a line that is not a comment. An empty list means the
-    text can be rendered.
-    """
+    return not _is_comment_line(line) and any(
+        match.group(1) in _RUNS_CASTEP_NAMES for match in _TEXT_VARIABLE_RE.finditer(line)
+    )
+
+
+def _variable_problems(text: str) -> list[TemplateProblem]:
+    """Unknown or empty ``{{…}}`` names and unclosed ``{{``, line by line."""
 
     problems: list[TemplateProblem] = []
-    runs_castep = False
     for number, line in enumerate(text.splitlines(), start=1):
         for match in _TEXT_VARIABLE_RE.finditer(line):
             name = match.group(1)
@@ -234,11 +235,30 @@ def validate_template_text(text: str) -> list[TemplateProblem]:
                 problems.append(
                     TemplateProblem(number, f"{{{{{name}}}}} is not a template variable.")
                 )
-            elif name in _RUNS_CASTEP_NAMES and not _is_comment_line(line):
-                runs_castep = True
         if "{{" in _TEXT_VARIABLE_RE.sub("", line):
             problems.append(TemplateProblem(number, "{{ is not closed with }}."))
-    if not runs_castep:
+    return problems
+
+
+def validate_template_text(text: str) -> list[TemplateProblem]:
+    """Return what stops ``text`` being used as a job script template.
+
+    The first line must start with ``#!`` (``sbatch`` refuses a script that
+    does not), a ``{{…}}`` must name a catalogue variable, every ``{{`` must be
+    closed on its line, and the template must run CASTEP:
+    ``{{castep_command}}`` or ``{{seed_name}}`` on a line that is not a
+    comment. An empty list means the text can be rendered.
+    """
+
+    problems: list[TemplateProblem] = []
+    if text.strip() and not text.startswith("#!"):
+        problems.append(
+            TemplateProblem(
+                1, "A job script must start with #! and its shell, such as #!/bin/bash."
+            )
+        )
+    problems.extend(_variable_problems(text))
+    if not any(_runs_castep(line) for line in text.splitlines()):
         problems.append(
             TemplateProblem(
                 0,
@@ -275,7 +295,7 @@ def fill_template_text(text: str, values: Mapping[str, str | None]) -> FilledTem
     whole job script.
     """
 
-    problems = [problem for problem in validate_template_text(text) if problem.line]
+    problems = _variable_problems(text)
     if problems:
         raise TemplateTextError(problems)
     kept: list[str] = []
@@ -303,13 +323,30 @@ def render_template_text(text: str, values: Mapping[str, str | None]) -> str:
     A line that uses an optional variable whose value is ``None`` or ``""`` is
     left out. Nothing else is added: no partition or memory directive is
     spliced in. Raises :class:`TemplateTextError` naming each problem
-    :func:`validate_template_text` finds.
+    :func:`validate_template_text` finds, and when every line that runs CASTEP
+    is left out.
     """
 
     problems = validate_template_text(text)
     if problems:
         raise TemplateTextError(problems)
-    return fill_template_text(text, values).script
+    filled = fill_template_text(text, values)
+    lines = text.splitlines()
+    run_lines = {number for number, line in enumerate(lines, start=1) if _runs_castep(line)}
+    omitted_runs = [omitted for omitted in filled.omitted if omitted.line in run_lines]
+    if len(omitted_runs) == len(run_lines):
+        raise TemplateTextError(
+            [
+                TemplateProblem(
+                    omitted.line,
+                    "This line runs CASTEP but is left out because "
+                    + " and ".join(f"{{{{{name}}}}}" for name in omitted.variables)
+                    + " has no value.",
+                )
+                for omitted in omitted_runs
+            ]
+        )
+    return filled.script
 
 
 def castep_command(
@@ -336,7 +373,9 @@ def template_variable_values(
 ) -> dict[str, str]:
     """Return the value of every catalogue variable for one job.
 
-    An optional variable with nothing to say is ``""``.
+    ``working_directory`` and ``castep_executable`` are shell-quoted, as they
+    are in ``castep_command``. An optional variable with nothing to say is
+    ``""``.
     """
 
     processes = max(1, int(num_processes))
@@ -348,7 +387,7 @@ def template_variable_values(
         "num_nodes": str(max(1, int(ceil(processes / cores)))),
         "cores_per_node": str(cores),
         "walltime": walltime,
-        "working_directory": working_directory,
+        "working_directory": shlex.quote(working_directory),
         "castep_executable": shlex.quote(castep_executable),
         "castep_command": castep_command(
             queue_system=queue_system,
@@ -421,17 +460,22 @@ def template_sets_partition(
     Such a template wins over the queue chosen for a submission, so the dialogs
     use this to say the choice will not reach the script. A template that
     cannot be read sets nothing. Template text sets one when an ``#SBATCH``
-    line names a partition and the text never uses ``{{queue}}``.
+    line names a partition and no partition line uses ``{{queue}}``.
     """
 
     if queue_system.strip().lower() != "slurm":
         return False
     if template_script_text.strip():
-        if any(use.name == "queue" for use in find_template_variables(template_script_text)):
-            return False
-        return any(
-            _SBATCH_PARTITION_LINE_RE.match(line) for line in template_script_text.splitlines()
+        partition_lines = [
+            line
+            for line in template_script_text.splitlines()
+            if _SBATCH_PARTITION_LINE_RE.match(line)
+        ]
+        uses_queue = any(
+            any(use.name == "queue" for use in find_template_variables(line))
+            for line in partition_lines
         )
+        return bool(partition_lines) and not uses_queue
     try:
         template = load_template_for_cluster(
             template_script_path,
@@ -491,14 +535,19 @@ def insert_partition_directive(script: str, queue_name: str) -> str:
     )
 
 
+def read_template_file(path: Path | str) -> str:
+    """Return the text of a template file; raises ``OSError`` or ``UnicodeDecodeError``."""
+
+    return Path(path).read_text(encoding="utf-8")
+
+
 def load_template(path: Path | str) -> Template:
     """Load a script template from disk."""
 
     token = str(path).strip()
     if token in _BUILTIN_TEMPLATES:
         return Template(_BUILTIN_TEMPLATES[token])
-    content = Path(path).read_text(encoding="utf-8")
-    return Template(content)
+    return Template(read_template_file(path))
 
 
 def is_builtin_template(template_script_path: str) -> bool:
@@ -655,9 +704,9 @@ def render_job_script(
         working_directory=remote_dir,
         castep_executable=castep_executable,
     )
-    # ``$name`` templates keep the eight variables they have always had, so a
-    # file using ``$queue`` or ``$castep_executable`` for its own purpose
-    # renders as it did.
+    # ``$name`` templates keep the eight variables they have always had, with
+    # the working directory as it is, so a file renders as it did.
+    values["working_directory"] = remote_dir
     script = populate_template(
         template, {name: values[name] for name in _DOLLAR_TEMPLATE_VARIABLES}
     )

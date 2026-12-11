@@ -656,3 +656,32 @@ def test_submission_carries_the_queue_template_text() -> None:
 
     assert submission_for("short").template_script_text == "srun castep {{seed_name}}\n"
     assert submission_for("long").template_script_text == "#!/bin/bash\n{{castep_command}}\n"
+
+
+def test_unusable_template_text_fails_the_submission_before_any_clean_up() -> None:
+    job = make_job("a")
+    cluster = replace(CLUSTER, template_script_text="#!/bin/bash\n#SBATCH -J {{jobname}}\n")
+    calls: list[str] = []
+
+    plan = plan_cluster_submission(
+        [job],
+        cluster=cluster,
+        submission=_Settings(),
+        seed_name_by_job={job.id: "a"},
+        remote_job_directory=_remote_job_directory,
+        output_directory=lambda job: Path("/local") / job.label,
+        retrieval_flags=lambda _job: RetrievalFlags(),
+        check_remote_directories=lambda targets: calls.append("check") or {},
+        ask_overwrite=lambda *_a: calls.append("ask") or "skip",
+        confirm_bulk_delete=lambda _t: calls.append("confirm") or False,
+        clear_fresh_outputs=lambda jobs: calls.append("clear") or (jobs, []),
+        fresh_start_job_ids={job.id},
+    )
+
+    assert calls == []
+    assert plan.items == []
+    assert plan.failed == [
+        "- a: the job script template cannot be used. Line 2: {{jobname}} is not a "
+        "template variable. The template does not run CASTEP. Use {{castep_command}}, "
+        "or {{seed_name}} on a line that is not a comment."
+    ]

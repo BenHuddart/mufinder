@@ -88,9 +88,6 @@ class ClusterConfig:
     cores_per_node: int = 1
     default_walltime: str = "01:00:00"
     template_script_path: str = ""
-    #: Job script template text with ``{{name}}`` variables. Not blank, it
-    #: wins over ``template_script_path``.
-    template_script_text: str = ""
     castep_executable: str = DEFAULT_CASTEP_EXECUTABLE
     #: The queue a submission starts on. With ``queues`` empty it is the
     #: profile's only queue and carries no overrides.
@@ -107,6 +104,10 @@ class ClusterConfig:
     #: The compute nodes an addqueue equal-placement request can use. Empty
     #: means MuFinder knows no limit beyond the request's own arithmetic.
     node_groups: tuple[ClusterNodeGroup, ...] = ()
+    #: Job script template text with ``{{name}}`` variables. Not blank, it
+    #: wins over ``template_script_path``. Last, so positional construction
+    #: keeps its meaning.
+    template_script_text: str = ""
 
     def working_directory_for(self, username: str | None = None) -> str:
         """Return the default working directory with ``{username}`` filled in.

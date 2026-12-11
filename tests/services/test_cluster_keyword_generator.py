@@ -2094,6 +2094,30 @@ def test_keyword_job_uses_the_usual_launcher_for_template_text_castep_command() 
     assert (plan.launcher, plan.executable) == (("srun", "-n", "1"), "castep.mpi")
 
 
+def test_keyword_job_runs_up_to_castep_command_not_a_later_seed_name_line() -> None:
+    config = _scheduler_config(
+        template_script_text=(
+            "#!/bin/bash\nmodule load X\n{{castep_command}}\necho {{seed_name}} done\n"
+        ),
+        keyword_shell_init="",
+    )
+
+    plan = scripts_module.job_template_plan(config)
+
+    assert plan is not None
+    assert plan.preamble == ("#!/bin/bash", "module load X")
+
+
+def test_keyword_generation_ignores_template_text_off_slurm() -> None:
+    config = _direct_config(
+        queue_system="addqueue",
+        template_script_text="#!/bin/bash\nmodule load SLURM_ONLY\n{{castep_command}}\n",
+    )
+
+    assert scripts_module.job_template_plan(config) is None
+    assert scripts_module.login_shell_init(config) == ""
+
+
 def test_keyword_job_ignores_template_text_that_cannot_be_used() -> None:
     config = _scheduler_config(
         template_script_text="#!/bin/bash\n#SBATCH -J {{jobname}}\n{{castep_command}}\n",

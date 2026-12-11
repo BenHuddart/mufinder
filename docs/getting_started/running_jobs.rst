@@ -1153,10 +1153,21 @@ of the profile's.
   say that the template sets its own partition.
 - Anything else in the script is left as written, including shell variables
   such as ``$SLURM_JOB_ID``.
-- ``OK`` refuses template text that names a variable not in the table, has a
-  ``{{`` with no ``}}`` on its line, or does not run CASTEP: it must use
+- ``{{working_directory}}`` and ``{{castep_executable}}`` are shell-quoted
+  when they need it, as they are in ``{{castep_command}}``.
+- ``OK`` refuses template text whose first line does not start with ``#!``
+  (``sbatch`` needs it), that names a variable not in the table, has a ``{{``
+  with no ``}}`` on its line, or does not run CASTEP: it must use
   ``{{castep_command}}``, or ``{{seed_name}}`` on a line that is not a
-  comment. The message names each problem and its line.
+  comment. The message names each problem and its line. A submission whose
+  only CASTEP line is left out (because it also uses an optional variable with
+  no value) fails before anything is sent, and so does one on a queue whose
+  template text cannot be used, before any job folder is cleared.
+- ``Use built-in``, ``Use custom file…`` and ``Load from file…`` ask before they
+  discard template text.
+- A queue can hold template text of its own, which is used instead of the
+  profile's. The ``Queues`` tab shows its ``Template script`` cell as ``Custom
+  template`` and does not edit it.
 - Template files keep the ``$name`` form (``$job_name``, ``$num_processes``,
   ``$num_nodes``, ``$cores_per_node``, ``$walltime``, ``$working_directory``,
   ``$seed_name``, ``$castep_command``), and their scripts are made as before.

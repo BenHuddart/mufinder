@@ -52,6 +52,7 @@ from mufinder.cluster_setup import ClusterConfig
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from mufinder.services.job_artifacts import RetrievalFlags
+from mufinder.services.script_template import validate_template_text
 from mufinder.services.job_execution_controller import (
     ClusterJobSubmission,
     PreparedClusterSubmission,
@@ -506,9 +507,21 @@ def plan_cluster_submission(
     it could not (called only when there are any).
 
     ``failed`` lists directory-check errors, then local clean-up errors, then
-    start-again jobs in a protected directory.
+    start-again jobs in a protected directory. Template text on the chosen
+    queue that cannot be used fails every job before any of these steps, so
+    nothing is checked, deleted or cleared for a submission that cannot run.
     """
 
+    queue_cluster = cluster.for_queue(getattr(submission, "queue_name", ""))
+    if queue_cluster.queue_system.strip().lower() != "addqueue" and (
+        queue_cluster.template_script_text.strip()
+    ):
+        problems = validate_template_text(queue_cluster.template_script_text)
+        if problems:
+            reason = "the job script template cannot be used. " + " ".join(
+                str(problem) for problem in problems
+            )
+            return ClusterSubmissionPlan(failed=[f"- {job.label}: {reason}" for job in jobs])
     target_plan = plan_remote_targets(
         jobs,
         cluster_name=cluster.name,

@@ -156,7 +156,7 @@ def job_template_plan(
     Template text that cannot be used counts as no template.
     """
 
-    if config.template_script_text.strip():
+    if config.template_script_text.strip() and config.queue_system.strip().lower() == "slurm":
         return _text_template_plan(config, working_directory=working_directory)
     try:
         template = load_template_for_cluster(
@@ -214,16 +214,23 @@ def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> Job
     if validate_template_text(text):
         return None
     raw_lines = text.splitlines()
-    run_names = {"castep_command", "seed_name"}
-    run_index = next(
-        (
-            index
-            for index in range(len(raw_lines) - 1, -1, -1)
-            if not raw_lines[index].lstrip().startswith("#")
-            and any(use.name in run_names for use in find_template_variables(raw_lines[index]))
-        ),
-        None,
-    )
+
+    def last_command_using(names: set[str]) -> int | None:
+        return next(
+            (
+                index
+                for index in range(len(raw_lines) - 1, -1, -1)
+                if not raw_lines[index].lstrip().startswith("#")
+                and any(use.name in names for use in find_template_variables(raw_lines[index]))
+            ),
+            None,
+        )
+
+    # ``{{castep_command}}`` is CASTEP itself; a later ``{{seed_name}}`` line
+    # (a message or a clean-up) is not, and must not leave it in the preamble.
+    run_index = last_command_using({"castep_command"})
+    if run_index is None:
+        run_index = last_command_using({"seed_name"})
     if run_index is None:
         return None
 
@@ -234,7 +241,7 @@ def _text_template_plan(config: ClusterConfig, *, working_directory: str) -> Job
         num_processes=1,
         cores_per_node=1,
         walltime=_keyword_job_walltime(config),
-        working_directory=shlex.quote(working_directory) if working_directory else ".",
+        working_directory=working_directory or ".",
         castep_executable=configured_executable,
         queue_name=config.default_queue_name,
         mem_per_cpu_gb=config.default_mem_per_cpu_gb,
