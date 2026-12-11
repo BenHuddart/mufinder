@@ -1346,8 +1346,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``preview_template_values``, ``omitted_line_reason``), and the
        warnings with the edits their buttons make (``template_text_advice``,
        ``TemplateEdit``, placed by the same rule as a spliced directive).
-       ``submission_template_notes`` gives the submission dialog's notes on
-       a queue and memory request the template text does not use. The
+       ``submission_template_notes`` gives the submission dialog's warnings,
+       one about the queue (a template that sets its own partition, or text
+       that does not use the chosen queue) and one about the memory request
+       (``SubmissionTemplateNotes``). The
        setup dialog, the editor, the submission dialog's hints and keyword
        generation call these rather than reading a template themselves.
    * - ``mufinder.services.script_template_detect``

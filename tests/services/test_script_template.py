@@ -20,6 +20,7 @@ from mufinder.services.script_template import (
     omitted_line_reason,
     preview_template_lines,
     preview_template_values,
+    SubmissionTemplateNotes,
     submission_template_notes,
     template_line_spans,
     template_text_advice,
@@ -1037,36 +1038,56 @@ def test_template_text_advice_warns_of_an_optional_variable_off_an_sbatch_line()
     assert template_text_advice("   \n") == []
 
 
-def test_submission_template_notes_name_the_choices_the_text_ignores() -> None:
+def test_submission_template_notes_name_the_choices_the_template_ignores(tmp_path) -> None:  # noqa: ANN001
     plain = "#!/bin/bash\n{{castep_command}}\n"
     config = template_profile(template_script_text=plain)
+    none = SubmissionTemplateNotes()
 
-    assert submission_template_notes(config, queue_name="compute", memory_requested=True) == [
-        "The job script template does not use the chosen queue.",
-        "The job script template does not use the memory request.",
-    ]
-    assert submission_template_notes(config, queue_name="", memory_requested=False) == []
+    assert submission_template_notes(
+        config, queue_name="compute", memory_requested=True
+    ) == SubmissionTemplateNotes(
+        queue="The job script template does not use the chosen queue.",
+        memory="The job script template does not use the memory request.",
+    )
+    assert submission_template_notes(
+        config, queue_name="", memory_requested=True
+    ) == SubmissionTemplateNotes(memory="The job script template does not use the memory request.")
+    assert submission_template_notes(config, queue_name="", memory_requested=False) == none
     covered = template_profile(
         template_script_text="#!/bin/bash\n#SBATCH -p x\n#SBATCH --mem=4G\n{{castep_command}}\n"
     )
-    assert submission_template_notes(covered, queue_name="compute", memory_requested=True) == []
+    assert submission_template_notes(
+        covered, queue_name="compute", memory_requested=True
+    ) == SubmissionTemplateNotes(
+        queue="The job script template sets its own partition, which takes precedence."
+    )
     uses = template_profile(
         template_script_text=(
             "#!/bin/bash\n#SBATCH -p {{queue}}\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n"
             "{{castep_command}}\n"
         )
     )
-    assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == []
-    # Files and built-ins get the lines written in; addqueue uses no script.
+    assert submission_template_notes(uses, queue_name="compute", memory_requested=True) == none
+    # A file naming a partition wins over the queue; files get the memory line written in.
+    fixed = tmp_path / "fixed.sh"
+    fixed.write_text("#!/bin/bash\n#SBATCH -p fixed\n$castep_command\n", encoding="utf-8")
+    assert submission_template_notes(
+        template_profile(template_script_path=str(fixed)),
+        queue_name="compute",
+        memory_requested=True,
+    ) == SubmissionTemplateNotes(
+        queue="The job script template sets its own partition, which takes precedence."
+    )
     assert (
         submission_template_notes(template_profile(), queue_name="compute", memory_requested=True)
-        == []
+        == none
     )
+    # addqueue uses no script.
     assert (
         submission_template_notes(
             replace(config, queue_system="addqueue"), queue_name="compute", memory_requested=True
         )
-        == []
+        == none
     )
 
 

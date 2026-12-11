@@ -29,7 +29,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_ui_utils import resolve_cluster_credentials
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.farm_validation import check_farm_counts
-from mufinder.app.theme import scaled_to_text, style_hint_text
+from mufinder.app.theme import scaled_to_text, style_hint_text, style_warning_text
 from mufinder.domain.cluster import PLACEHOLDER_USERNAME, ClusterConfig, ClusterSubmissionConfig
 from mufinder.domain.text import plural
 from mufinder.services.cluster_queues import (
@@ -41,8 +41,8 @@ from mufinder.services.cluster_queues import (
 )
 from mufinder.services.keychain import credential_store_for_display, is_glamdring_keychain_supported
 from mufinder.services.script_template import (
+    SubmissionTemplateNotes,
     submission_template_notes,
-    template_sets_partition,
 )
 from mufinder.services.ssh_client import SSHCredentials
 
@@ -124,8 +124,12 @@ class ClusterSubmissionDialog(QDialog):
         self._queue_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self._queue_combo.lineEdit().setPlaceholderText("Scheduler default")
         form.addRow(self._queue_name_label, self._queue_combo)
+        # Warnings sit on their own line under the field they are about.
+        self._queue_warning = self._warning_label("Queue warning", form_group)
+        form.addRow("", self._queue_warning)
         self._queue_hint = QLabel(form_group)
         self._queue_hint.setWordWrap(True)
+        self._queue_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         style_hint_text(self._queue_hint)
         form.addRow("", self._queue_hint)
 
@@ -182,6 +186,8 @@ class ClusterSubmissionDialog(QDialog):
             "Raise this when jobs are killed by the cluster's out-of-memory handler."
         )
         form.addRow(self._mem_per_cpu_check, self._mem_per_cpu_edit)
+        self._memory_warning = self._warning_label("Memory per CPU warning", form_group)
+        form.addRow("", self._memory_warning)
 
         self._comment_label = QLabel("Submission note", form_group)
         self._comment_edit = QLineEdit(form_group)
@@ -483,33 +489,46 @@ class ClusterSubmissionDialog(QDialog):
         self._apply_mem_per_cpu_default(config.default_mem_per_cpu_gb)
         self._refresh_queue_hint()
 
+    @staticmethod
+    def _warning_label(name: str, parent: QWidget) -> QLabel:
+        label = QLabel(parent)
+        label.setWordWrap(True)
+        # Height kept for the narrowest width goes below the text, not around it.
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        label.setAccessibleName(name)
+        style_warning_text(label)
+        return label
+
     def _refresh_queue_hint(self) -> None:
-        """Say what limits the queue has and whether the template overrides it."""
+        """Say what limits the queue has, and warn about what the template ignores.
+
+        The walltime limit is a hint under the queue's warning; the queue and
+        memory warnings sit under their own fields, which carry them as their
+        accessible description too.
+        """
 
         config = self.selected_cluster_config()
         queue_name = self.selected_queue_name()
-        notes: list[str] = []
+        hint = ""
+        notes = SubmissionTemplateNotes()
         if config is not None:
-            max_walltime = config.max_walltime_for_queue(queue_name)
-            if max_walltime:
-                notes.append(f"Maximum walltime on this queue: {max_walltime}.")
-            queue_config = config.for_queue(queue_name)
-            if queue_name and template_sets_partition(
-                queue_config.template_script_path,
-                cluster_name=config.name,
-                queue_system=config.queue_system,
-                template_script_text=queue_config.template_script_text,
-            ):
-                notes.append(
-                    "The job script template sets its own partition, which takes precedence."
-                )
-            notes += submission_template_notes(
+            notes = submission_template_notes(
                 config,
                 queue_name=queue_name,
                 memory_requested=self._mem_per_cpu_check.isChecked(),
             )
-        self._queue_hint.setText(" ".join(notes))
-        self._form.setRowVisible(self._queue_hint, bool(notes))
+            max_walltime = config.max_walltime_for_queue(queue_name)
+            if max_walltime:
+                hint = f"Maximum walltime on this queue: {max_walltime}."
+        self._queue_hint.setText(hint)
+        self._form.setRowVisible(self._queue_hint, bool(hint))
+        self._queue_warning.setText(notes.queue)
+        self._form.setRowVisible(self._queue_warning, bool(notes.queue))
+        self._queue_combo.setAccessibleDescription(notes.queue)
+        self._memory_warning.setText(notes.memory)
+        self._form.setRowVisible(self._memory_warning, bool(notes.memory))
+        self._mem_per_cpu_check.setAccessibleDescription(notes.memory)
+        self._mem_per_cpu_edit.setAccessibleDescription(notes.memory)
         self._fit_hint_heights()
 
     def _fit_hint_heights(self) -> None:
@@ -554,6 +573,8 @@ class ClusterSubmissionDialog(QDialog):
         for hint, hint_width in (
             (self._summary_label, width - outer.left() - outer.right()),
             (self._queue_hint, field_width),
+            (self._queue_warning, field_width),
+            (self._memory_warning, field_width),
             (self._placement_hint, field_width),
             (self._farm_warning, row_width),
         ):

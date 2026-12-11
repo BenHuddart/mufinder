@@ -1211,25 +1211,50 @@ def template_text_ignores_memory(text: str) -> bool:
     return not _directives_request(text, "mem_per_cpu", _SBATCH_MEMORY_LINE_RE)
 
 
-def submission_template_notes(
-    config: ClusterConfig, *, queue_name: str, memory_requested: bool
-) -> list[str]:
-    """Say what of a submission's choices the queue's template text leaves unused.
+@dataclass(frozen=True, slots=True)
+class SubmissionTemplateNotes:
+    """What the submission dialog warns about a queue's job script template.
 
-    Only template text is read: a file or built-in has the partition and
-    memory lines written in. The queue is unused when the text neither names
-    a partition nor uses ``{{queue}}``; the memory request when one is asked
-    for and the text has no memory line and no ``{{mem_per_cpu}}``.
+    ``queue`` is about the chosen queue, ``memory`` about the memory
+    request; ``""`` means nothing to say.
     """
 
-    if config.queue_system.strip().lower() != "slurm":
-        return []
-    text = config.for_queue(queue_name).template_script_text
-    if not text.strip():
-        return []
-    notes: list[str] = []
-    if queue_name.strip() and template_text_ignores_queue(text):
-        notes.append("The job script template does not use the chosen queue.")
-    if memory_requested and template_text_ignores_memory(text):
-        notes.append("The job script template does not use the memory request.")
-    return notes
+    queue: str = ""
+    memory: str = ""
+
+
+def submission_template_notes(
+    config: ClusterConfig, *, queue_name: str, memory_requested: bool
+) -> SubmissionTemplateNotes:
+    """Say what of a submission's choices the queue's template leaves unused.
+
+    The queue: a template (file, built-in or text) that names a partition of
+    its own wins over the chosen queue; template text that neither names a
+    partition nor uses ``{{queue}}`` drops it. The memory request: template
+    text with no memory line and no ``{{mem_per_cpu}}`` drops it, when one is
+    asked for. A file or built-in has the memory line written in. Only SLURM
+    profiles have a script.
+    """
+
+    if config.queue_system.strip().lower() != "slurm" or not queue_name.strip():
+        queue_note = ""
+    else:
+        queue_config = config.for_queue(queue_name)
+        text = queue_config.template_script_text
+        if template_sets_partition(
+            queue_config.template_script_path,
+            cluster_name=config.name,
+            queue_system=config.queue_system,
+            template_script_text=text,
+        ):
+            queue_note = "The job script template sets its own partition, which takes precedence."
+        elif text.strip() and template_text_ignores_queue(text):
+            queue_note = "The job script template does not use the chosen queue."
+        else:
+            queue_note = ""
+    memory_note = ""
+    if config.queue_system.strip().lower() == "slurm" and memory_requested:
+        text = config.for_queue(queue_name).template_script_text
+        if text.strip() and template_text_ignores_memory(text):
+            memory_note = "The job script template does not use the memory request."
+    return SubmissionTemplateNotes(queue=queue_note, memory=memory_note)

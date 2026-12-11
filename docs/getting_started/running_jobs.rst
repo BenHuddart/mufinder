@@ -170,12 +170,16 @@ the cluster's scheduler.
   ``--partition`` (as the built-in SCARF template does), so a hand-written
   partition wins. Template text (see `Job script templates`_) gets neither
   line written in: it places them itself with ``{{queue}}`` and
-  ``{{mem_per_cpu}}``. Under ``Queue`` the dialog says when the queue's
-  template text does not use the chosen queue (no ``#SBATCH`` line names a
-  partition or uses ``{{queue}}``), and, with ``Memory per CPU (GB)`` ticked,
-  when it does not use the memory request (no ``#SBATCH`` line requests memory
-  or uses ``{{mem_per_cpu}}``). Only ``#SBATCH`` lines before the script's
-  first command count, as ``sbatch`` reads no later ones.
+  ``{{mem_per_cpu}}``. A warning, in the warning colour on its own line
+  directly under ``Queue or partition``, says when the queue's template sets
+  its own partition, which takes precedence, or when its template text does
+  not use the chosen queue (no ``#SBATCH`` line names a partition or uses
+  ``{{queue}}``). The queue's walltime limit stays a plain hint under it. A
+  second warning, directly under ``Memory per CPU (GB)`` and only while that
+  box is ticked, says when the template text does not use the memory request
+  (no ``#SBATCH`` line requests memory or uses ``{{mem_per_cpu}}``). Neither
+  shows for an ``addqueue`` cluster. Only ``#SBATCH`` lines before the
+  script's first command count, as ``sbatch`` reads no later ones.
 - The job template's job name is the job's CASTEP seed name, so a SLURM
   queue lists each job under its own label (``Sweep_1_ecut_400``,
   ``quantum_phonon_…``, ``barrier_…``), and a batch mixing workflows keeps each
