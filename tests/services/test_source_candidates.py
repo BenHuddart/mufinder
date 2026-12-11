@@ -3684,3 +3684,58 @@ def test_disk_comparability_requires_param_and_checks_hubbard_u_species_pot_offs
     )
     assert res_partial.comparable is False
     assert any("basis_precision" in r or "cut_off_energy" in r for r in res_partial.reasons)
+
+
+def test_unrelaxed_transition_state_preserves_host_magnetism_and_supercell_spins(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.services.source_candidates import (
+        UnrelaxedTransitionStateSource,
+        eligible_phonon_source_candidates,
+        phonon_source_candidate_by_key,
+    )
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    host = _host(document)
+    ts_rec = create_transition_state_site(document, (0.5, 0.25, 0.25), label="mag_ts")
+
+    # 1. Host atomic_spins without supercell -> preserved with 0.0 on appended positive muon.
+    host.properties["atomic_spins"] = [2.0, -2.0]
+    cand = phonon_source_candidate_by_key(document, ts_rec.source_key)
+    assert isinstance(cand, UnrelaxedTransitionStateSource)
+    assert cand.structure.properties.get("atomic_spins") == [2.0, -2.0, 0.0]
+
+    # 2. Host initial_magnetic_moments + 2x1x1 supercell with propagation_vector [0.5, 0, 0].
+    host.properties.pop("atomic_spins")
+    host.properties["initial_magnetic_moments"] = [1.5, -1.5]
+    host.properties["propagation_vector"] = [0.5, 0.0, 0.0]
+    ts_sc = create_transition_state_site(
+        document,
+        (0.5, 0.25, 0.25),
+        label="mag_ts_sc",
+        supercell_matrix=[[2, 0, 0], [0, 1, 0], [0, 0, 1]],
+    )
+    cand_sc = next(
+        c
+        for c in eligible_phonon_source_candidates(
+            document, include_unrelaxed_transition_states=True
+        )
+        if c.key == ts_sc.source_key
+    )
+    assert isinstance(cand_sc, UnrelaxedTransitionStateSource)
+    sc_spins = cand_sc.structure.properties.get("atomic_spins")
+    assert isinstance(sc_spins, list)
+    assert len(sc_spins) == len(cand_sc.structure.species) == 5
+    assert sc_spins[-1] == pytest.approx(0.0)
+    # 2x1x1 with k=(0.5, 0, 0) flips sign on the translated image cell.
+    assert sorted(round(val, 4) for val in sc_spins[:-1]) == [-1.5, -1.5, 1.5, 1.5]
+
+    # 3. Collinear magnetic_structure without supercell -> preserved with 0.0 on appended muon.
+    host.properties.pop("initial_magnetic_moments")
+    host.properties.pop("propagation_vector")
+    host.properties["magnetic_structure"] = {
+        "moments": [{"vector": [0.0, 0.0, 3.0]}, {"vector": [0.0, 0.0, -3.0]}]
+    }
+    cand_mcif = phonon_source_candidate_by_key(document, ts_rec.source_key)
+    assert isinstance(cand_mcif, UnrelaxedTransitionStateSource)
+    assert cand_mcif.structure.properties.get("atomic_spins") == [3.0, -3.0, 0.0]

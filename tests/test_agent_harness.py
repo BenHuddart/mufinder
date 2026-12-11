@@ -74,7 +74,7 @@ PINNED_MAIN_WINDOW_SUBMIT_HANDLERS: frozenset[str] = frozenset()
 # defined on the ``MainWindow`` class. Both are ratchets that follow the file
 # down: a value above its pin fails, and so does a value below it, with the
 # new number to pin, so a move off ``MainWindow`` lowers the pin in the same PR.
-PINNED_MAIN_WINDOW_LINES = 3075
+PINNED_MAIN_WINDOW_LINES = 3073
 PINNED_MAIN_WINDOW_METHODS = 120
 
 

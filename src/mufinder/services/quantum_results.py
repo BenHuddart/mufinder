@@ -25,6 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 import math
+import re
 from typing import Literal
 
 from mufinder.domain.text import plural
@@ -648,6 +649,77 @@ def evaluate_hessian_saddle_verdict(
     )
 
 
+#: Patterns indicating CASTEP refused or aborted a phonon run because of large
+#: residual forces on an unrelaxed or non-stationary structure.
+_RESIDUAL_FORCE_REFUSAL_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bresidual\s+(?:ionic\s+|atomic\s+)?forces?\b", re.IGNORECASE),
+    re.compile(r"\bnon[-\s]?zero\s+(?:ionic\s+|atomic\s+|net\s+)?forces?\b", re.IGNORECASE),
+    re.compile(
+        r"\bforces?\s+(?:are\s+)?(?:too\s+large|exceed|above|not\s+(?:zero|converged|small))",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\blarge\s+(?:residual\s+|ionic\s+|atomic\s+)?forces?\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:structure|geometry|cell|system)\s+is\s+not\s+"
+        r"(?:relaxed|converged|at\s+(?:a\s+)?(?:minimum|equilibrium|stationary))",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bnot\s+relaxed\b.*\bforces?\b|\bforces?\b.*\bnot\s+relaxed\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+    re.compile(
+        r"\bunrelaxed\b.*\b(?:forces?|phonon)\b|\b(?:forces?|phonon)\b.*\bunrelaxed\b",
+        re.IGNORECASE | re.DOTALL,
+    ),
+)
+
+_RESIDUAL_FORCE_DIAGNOSIS_PREFIX = (
+    "CASTEP refused or aborted the phonon run because of residual forces"
+)
+
+
+def is_phonon_residual_force_refusal(error_text: str | None) -> bool:
+    """Return whether ``error_text`` specifically indicates a residual-force phonon refusal."""
+
+    if not error_text:
+        return False
+    stripped = error_text.strip()
+    if not stripped:
+        return False
+    return any(pattern.search(stripped) is not None for pattern in _RESIDUAL_FORCE_REFUSAL_PATTERNS)
+
+
+def format_phonon_residual_force_failure(
+    error_text: str | None, *, seed_name: str | None = None
+) -> str | None:
+    """Return an actionable residual-force failure explanation when ``error_text`` matches.
+
+    Returns ``None`` when ``error_text`` does not indicate a residual-force
+    refusal so unrelated failures (for example syntax or geometry-block parse
+    errors) keep their original message unchanged.
+    """
+
+    if not error_text:
+        return None
+    stripped = error_text.strip()
+    if not stripped:
+        return None
+    if stripped.startswith(_RESIDUAL_FORCE_DIAGNOSIS_PREFIX):
+        return stripped
+    if not is_phonon_residual_force_refusal(stripped):
+        return None
+    if seed_name:
+        return (
+            f"{_RESIDUAL_FORCE_DIAGNOSIS_PREFIX} before writing {seed_name}.phonon: {stripped}. "
+            "Relax the structure before re-running the phonon calculation."
+        )
+    return (
+        f"{_RESIDUAL_FORCE_DIAGNOSIS_PREFIX}: {stripped}. "
+        "Relax the structure before re-running the phonon calculation."
+    )
+
+
 __all__ = [
     "DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A",
     "HessianSaddleVerdict",
@@ -659,7 +731,9 @@ __all__ = [
     "W1_DEFINITION",
     "WARNING_MARK",
     "evaluate_hessian_saddle_verdict",
+    "format_phonon_residual_force_failure",
     "has_non_positive_muon_mode",
+    "is_phonon_residual_force_refusal",
     "mode_widths_from_result_data",
     "phonon_scope_from_result_data",
     "phonon_warnings_from_result_data",

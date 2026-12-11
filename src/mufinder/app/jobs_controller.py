@@ -500,7 +500,21 @@ class JobsController(QObject):
             if (controller := owning_controller(controllers, job)) is not None
             for companion in controller.directory_companions(job)
         }
-        return self._job_file_cleanup.directory_ownership_refusals(jobs, shared_with=companions)
+        moved = [job for job in jobs if self._job_has_planned_move(job.id)]
+        unmoved = [job for job in jobs if not self._job_has_planned_move(job.id)]
+        refusals: dict[UUID, str] = {}
+        if unmoved:
+            refusals.update(
+                self._job_file_cleanup.directory_ownership_refusals(unmoved, shared_with=companions)
+            )
+        if moved:
+            # A moved job submits into a fresh remote folder and never deletes its old one.
+            refusals.update(
+                self._job_file_cleanup.directory_ownership_refusals(
+                    moved, shared_with=companions, check_remote=False
+                )
+            )
+        return refusals
 
     def _clear_outputs_for_fresh_start(self, jobs: Sequence[Job]) -> tuple[list[Job], list[str]]:
         """Empty each job's local output directory, keeping its ``.cell``/``.param``.
@@ -1051,8 +1065,9 @@ class JobsController(QObject):
         start_again = set(fresh_start_job_ids)
         if run_again is not None:
             start_again |= run_again.start_again_job_ids
+        moved_job_ids = {job.id for job in eligible_jobs if self._job_has_planned_move(job.id)}
         eligible_jobs, refused_restarts = self._without_previous_runs_alive(
-            eligible_jobs, start_again, selected_cluster.name
+            eligible_jobs, start_again - moved_job_ids, selected_cluster.name
         )
 
         # The existence check runs on the worker thread; every prompt is answered
@@ -1076,6 +1091,7 @@ class JobsController(QObject):
             ),
             fresh_start_job_ids=start_again,
             continue_job_ids=run_again.continue_job_ids if run_again is not None else (),
+            moved_job_ids=moved_job_ids,
         )
         failed_submit = refused_restarts + list(plan.failed)
         if on_accepted is not None:
@@ -2174,6 +2190,14 @@ class JobsController(QObject):
 
         return self._checkpoint_probes([job])[job.id]
 
+    def _job_has_planned_move(self, job_id: UUID) -> bool:
+        """Return whether a workflow controller planned a fresh seed directory for ``job_id``."""
+
+        return any(
+            controller.planned_folder(job_id) is not None
+            for controller in self._deps.workflow_controllers()
+        )
+
     def _checkpoint_probes(self, jobs: Sequence[Job]) -> dict[UUID, CheckpointProbeResult]:
         """Probe several jobs' ``{seed}.check`` files, with one remote round trip.
 
@@ -2185,6 +2209,10 @@ class JobsController(QObject):
         probes: dict[UUID, CheckpointProbeResult] = {}
         remote_paths: dict[UUID, str] = {}
         for job in jobs:
+            if self._job_has_planned_move(job.id):
+                # A planned move targets an empty fresh seed directory with no checkpoint.
+                probes[job.id] = CheckpointProbeResult.absent()
+                continue
             seed_name = self._deps.job_seed_name(job)
             if (job.execution_target or "").strip().casefold() == "local":
                 output_dir = self._deps.job_output_directory(job)

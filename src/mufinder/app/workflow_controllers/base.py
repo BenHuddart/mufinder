@@ -69,7 +69,7 @@ from mufinder.services.job_file_cleanup import (
 )
 from mufinder.services.job_file_export import JobFilesExport, job_files_export
 from mufinder.services.job_monitoring import awaits_cluster_answer
-from mufinder.services.job_paths import free_job_seed, job_output_directory
+from mufinder.services.job_paths import free_job_seed, job_output_directory, job_seed_name
 from mufinder.services.job_results import find_job_derived_structure
 from mufinder.services.relaxed_structure_spins import apply_relaxed_cell_spins
 from mufinder.services.structure_export import (
@@ -323,6 +323,8 @@ class WorkflowJobController:
         #: Whether the last save through :meth:`autosave_after_removal` failed: read by
         #: :meth:`remove_keys`, which clears it first, and by a page's own removal after it saved.
         self._removal_save_failed = False
+        #: Whether the last :meth:`submit` call actually dispatched at least one job group.
+        self._last_submit_dispatched = False
 
     # --- lifecycle and routing hooks ---
 
@@ -1787,6 +1789,7 @@ class WorkflowJobController:
 
         action = "submitting local jobs" if target == "local" else "submitting cluster jobs"
         keys = list(values)
+        self._last_submit_dispatched = False
         try:
             if not self.pre_submit_check(keys):
                 return
@@ -1883,6 +1886,7 @@ class WorkflowJobController:
                 if skipped and index == len(groups) - 1 and "success_message" not in extras:
                     extras = {**extras, "success_message": _success_message(target, skipped)}
                 backend(group, **extras)
+                self._last_submit_dispatched = True
         finally:
             self._context.set_submitted_rows(())
 
@@ -2341,6 +2345,21 @@ def planned_job_entry(controllers: Iterable[WorkflowJobController], job: Job) ->
     )
 
 
+def planned_job_folder(
+    controllers: Iterable[WorkflowJobController],
+    job: Job,
+) -> Path | None:
+    """Return the destination folder of a newly planned or planned-move ``job``, if any."""
+
+    planned = planned_job_entry(controllers, job)
+    if planned is not None:
+        return planned.folder
+    return next(
+        (folder for c in controllers if (folder := c.planned_folder(job.id)) is not None),
+        None,
+    )
+
+
 def job_folder(
     controllers: Iterable[WorkflowJobController],
     document: ProjectDocument | None,
@@ -2356,15 +2375,23 @@ def job_folder(
     answers with the folder it moves to.
     """
 
-    planned = planned_job_entry(controllers, job)
+    planned = planned_job_folder(controllers, job)
     if planned is not None:
-        return planned.folder
-    moved = next(
-        (folder for c in controllers if (folder := c.planned_folder(job.id)) is not None), None
-    )
-    if moved is not None:
-        return moved
+        return planned
     return job_output_directory(document, job, quantum_seed_name=quantum_seed_name)
+
+
+def job_seed(
+    controllers: Iterable[WorkflowJobController],
+    job: Job,
+    output_directory: Callable[[Job], Path | None],
+) -> str:
+    """Return ``job``'s seed name, preferring its planned destination folder when moving."""
+
+    planned = planned_job_folder(controllers, job)
+    if planned is not None:
+        return planned.name
+    return job_seed_name(job, output_directory)
 
 
 def all_planned_jobs(controllers: Iterable[WorkflowJobController]) -> list[Job]:

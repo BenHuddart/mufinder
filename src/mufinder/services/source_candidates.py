@@ -41,6 +41,12 @@ from mufinder.domain.charge_states import (
     muon_relaxation_charge_state,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.magnetic_properties import (
+    atomic_spins_from_structure,
+    collinear_spins_from_structure,
+    has_nonzero_spins,
+    propagation_vector_from_structure,
+)
 from mufinder.domain.workflows import ROW_JOB_MAPPING_KEYS, stage_spec
 from mufinder.domain.models import (
     CalculationDefinition,
@@ -979,8 +985,38 @@ def _unrelaxed_transition_state_structure(
         site_frac = float_triplet_or_none(site.initial_fractional_position)
     if site_frac is None:
         return None, None, stored_matrix
+    raw_spins = host.properties.get("atomic_spins")
+    if not isinstance(raw_spins, list) or not has_nonzero_spins(raw_spins):
+        raw_moments = host.properties.get("initial_magnetic_moments")
+        if isinstance(raw_moments, list) and has_nonzero_spins(raw_moments):
+            raw_spins = raw_moments
+        else:
+            collinear = collinear_spins_from_structure(host)
+            if collinear is not None and has_nonzero_spins(collinear):
+                raw_spins = collinear
+            else:
+                fallback = atomic_spins_from_structure(host)
+                if fallback is not None and has_nonzero_spins(fallback):
+                    raw_spins = fallback
+    effective_host_spins = (
+        [float(value) for value in raw_spins]
+        if isinstance(raw_spins, list)
+        and len(raw_spins) == len(host.species)
+        and has_nonzero_spins(raw_spins)
+        else None
+    )
     if stored_matrix is not None:
-        base, _spins = build_supercell_structure(host, [list(row) for row in stored_matrix])
+        base, expanded_spins = build_supercell_structure(
+            host,
+            [list(row) for row in stored_matrix],
+            atomic_spins=effective_host_spins,
+            propagation_vector=propagation_vector_from_structure(host),
+        )
+        base_spins = (
+            [float(value) for value in expanded_spins]
+            if effective_host_spins is not None and has_nonzero_spins(expanded_spins)
+            else None
+        )
         muon_super = wrap_fractional(
             np.asarray(site_frac, dtype=float)
             @ np.linalg.inv(np.asarray(stored_matrix, dtype=float)),
@@ -988,10 +1024,14 @@ def _unrelaxed_transition_state_structure(
         )
     else:
         base = host
+        base_spins = effective_host_spins
         muon_super = wrap_fractional(np.asarray(site_frac, dtype=float), snap_tolerance=1e-9)
     species = [*base.species, "H:mu"]
     positions = [[float(c) for c in row] for row in base.fractional_positions]
     positions.append([float(muon_super[0]), float(muon_super[1]), float(muon_super[2])])
+    built_properties: dict[str, object] = (
+        {"atomic_spins": [*base_spins, 0.0]} if base_spins is not None else {}
+    )
     built = Structure(
         id=base.id,
         label=f"{site.label} (unrelaxed transition state)"
@@ -1002,6 +1042,7 @@ def _unrelaxed_transition_state_structure(
         fractional_positions=positions,
         origin="transition_state_unrelaxed",
         parent_structure_id=host.id,
+        properties=built_properties,
     )
     return built, None, stored_matrix
 

@@ -208,11 +208,16 @@ def plan_remote_targets(
     remote_job_directory: Callable[..., str],
     fresh_start_job_ids: Collection[UUID] = (),
     continue_job_ids: Collection[UUID] = (),
+    moved_job_ids: Collection[UUID] = (),
 ) -> ClusterTargetPlan:
     """Resolve the remote directory each of ``jobs`` is submitted into on ``cluster_name``.
 
     In priority order:
 
+    - a job in ``moved_job_ids`` has moved to a fresh seed directory (e.g. a
+      phonon job whose geometry or scope changed), so it always receives a new
+      remote target from its new seed rather than reusing or deleting its
+      previous ``remote_directory``;
     - a job in ``fresh_start_job_ids`` whose ``execution_target`` is
       ``cluster_name`` starts again in its own ``remote_directory``, which is
       deleted first once its previous run (``remote_job_id``) has finished;
@@ -229,8 +234,20 @@ def plan_remote_targets(
 
     fresh_ids = frozenset(fresh_start_job_ids)
     continuing = frozenset(continue_job_ids)
+    moved_ids = frozenset(moved_job_ids)
     targets: list[RemoteTarget] = []
     for job in jobs:
+        if job.id in moved_ids:
+            targets.append(
+                RemoteTarget(
+                    job=job,
+                    remote_target=remote_job_directory(
+                        working_directory=working_directory,
+                        seed_name=seed_name_by_job.get(job.id, job.label),
+                    ),
+                )
+            )
+            continue
         own_directory = (job.remote_directory or "").strip()
         on_cluster = _same_cluster(job.execution_target, cluster_name)
         if job.id in fresh_ids and on_cluster and own_directory:
@@ -474,6 +491,7 @@ def plan_cluster_submission(
     clear_fresh_outputs: Callable[[list[Job]], tuple[list[Job], list[str]]],
     fresh_start_job_ids: Collection[UUID] = (),
     continue_job_ids: Collection[UUID] = (),
+    moved_job_ids: Collection[UUID] = (),
 ) -> ClusterSubmissionPlan:
     """Run every planning stage for ``jobs`` on ``cluster`` and return the plan.
 
@@ -498,6 +516,7 @@ def plan_cluster_submission(
         remote_job_directory=remote_job_directory,
         fresh_start_job_ids=fresh_start_job_ids,
         continue_job_ids=continue_job_ids,
+        moved_job_ids=moved_job_ids,
     )
     failed: list[str] = []
     existing_remote_targets: list[str] = []

@@ -4520,6 +4520,18 @@ def test_validate_artifacts_surfaces_residual_force_refusal_clearly(tmp_path: Pa
     assert "Relax the structure" in reason
     assert "quantum_ts_unrelaxed.phonon" in reason
 
+    # Generic geometry syntax error must NOT be misclassified as a residual-force refusal.
+    generic = CastepResult(
+        completed=False,
+        error_message="Error: Invalid geometry block syntax in cell file.",
+    )
+    generic_reason = controller.validate_artifacts(
+        job, generic, CalculationRun(job_id=job.id), artifacts
+    )
+    assert generic_reason is not None
+    assert "residual forces" not in generic_reason
+    assert "Invalid geometry block syntax" in generic_reason
+
 
 def test_ensure_and_run_muon_hessian_adds_row_respects_prescreen_confirm_and_launches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -4566,3 +4578,504 @@ def test_ensure_and_run_muon_hessian_adds_row_respects_prescreen_confirm_and_lau
     assert confirm_called == []
     assert len(local_backend.calls) == 2
     assert _rows_by_key(controller)[relaxed_ts_key].mode == "Muon only"
+
+
+def test_mode_only_change_on_completed_row_submits_with_real_move_aware_folder_resolver(
+    tmp_path: Path,
+) -> None:
+    """Finding #1: plan_move must not hide a completed row's previous inputs from replacement."""
+
+    from uuid import UUID
+
+    from mufinder.app.workflow_controllers.base import RunAgainPlan, job_folder, job_seed
+
+    service = ProjectService()
+    document, output_root, _eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    holders: list[QuantumCorrectionsController] = []
+
+    def _resolve_dir(job: Job) -> Path | None:
+        return job_folder(
+            holders,
+            document,
+            job,
+            quantum_seed_name=lambda defn, key: quantum_seed_name_for_key(document, defn, key),
+        )
+
+    def _resolve_seed(job: Job) -> str:
+        return job_seed(holders, job, _resolve_dir)
+
+    resubmitted: list[list[UUID]] = []
+
+    def _prepare_resub(jobs):
+        resubmitted.append([job.id for job in jobs])
+        return RunAgainPlan(
+            start_again_job_ids=frozenset(job.id for job in jobs),
+            apply=lambda _cont, restarted, _cleaned: [
+                setattr(job, "status", JobStatus.DEFINED) for job in restarted
+            ],
+        )
+
+    local_backend = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local_backend,
+        job_output_directory=_resolve_dir,
+        job_seed_name=_resolve_seed,
+        prepare_jobs_for_resubmission=_prepare_resub,
+    )
+    holders.append(controller)
+
+    # Complete a Muon-only phonon run in seed_1.
+    (job,) = controller.materialize([relaxed_ts_key])
+    definition = controller.active_definition()
+    assert definition is not None
+    seed_1 = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    _ts_saddle_phonon_file(output_root / seed_1, seed_1, muon_freqs_cm=(-300.0, 1700.0, 2200.0))
+    artifacts = collect_job_artifacts(output_root / seed_1, seed_1, want_phonon=True)
+    built = controller.build_result(
+        job, completed_castep_result(), CalculationRun(job_id=job.id), artifacts
+    )
+    job.status = JobStatus.COMPLETED
+    _store_phonon_result(document, job, built.payload)
+    assert _rows_by_key(controller)[relaxed_ts_key].status == "completed"
+
+    # Change ONLY Mode (Muon only -> Full cell) and submit through the full submit cycle.
+    params, advanced, extras = workflow_row_configuration(definition, relaxed_ts_key)
+    store_workflow_row_configuration(
+        definition,
+        relaxed_ts_key,
+        row_settings_payload(params, advanced, {**dict(extras), "phonon_scope": "full_cell"}),
+    )
+    assert _rows_by_key(controller)[relaxed_ts_key].status == "edited"
+
+    controller.submit([relaxed_ts_key], target="local")
+
+    assert resubmitted == [[job.id]]
+    assert len(local_backend.calls) == 1
+    submitted_jobs, extras_sent = local_backend.calls[0]
+    assert submitted_jobs == [job]
+    assert "run_again" in extras_sent
+    seed_2 = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    assert seed_2 != seed_1
+    assert (output_root / seed_2 / f"{seed_2}.param").is_file()
+    assert "PHONON_SUM_RULE_METHOD : NONE" not in (
+        output_root / seed_2 / f"{seed_2}.param"
+    ).read_text(encoding="utf-8")
+
+
+def test_unrelaxed_ts_on_magnetic_host_defaults_spin_polarized_and_writes_host_spins(
+    tmp_path: Path,
+) -> None:
+    """Finding #3: magnetic host spins carry into unrelaxed TS defaults and .cell/.param."""
+
+    service = ProjectService()
+    document, output_root, _eq_key, _relaxed_ts_key, unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    host = document.structures[document.project.host_structure_id]
+    host.properties["atomic_spins"] = [2.0, -2.0]
+
+    controller = _quantum_document_controller(service, document, output_root)
+    definition = controller.ensure_definition([unrelaxed_ts_key])
+    assert definition is not None
+    runtime = controller.runtime_configuration(definition, unrelaxed_ts_key)
+    assert runtime["spin_polarized"] is True
+
+    controller.materialize([unrelaxed_ts_key])
+    seed = definition.parameters["job_seed_names_by_label"][unrelaxed_ts_key]
+    cell_text = (output_root / seed / f"{seed}.cell").read_text(encoding="utf-8")
+    param_text = (output_root / seed / f"{seed}.param").read_text(encoding="utf-8")
+    assert "SPIN_POLARIZED : TRUE" in param_text
+    assert "SPIN=2" in cell_text
+    assert "SPIN=-2" in cell_text
+
+
+def test_moving_existing_phonon_job_preserves_shared_legacy_singlepoint_seed(
+    tmp_path: Path,
+) -> None:
+    """Finding #4: moving an existing phonon job keeps its companion legacy singlepoint's seed."""
+
+    service = ProjectService()
+    document, output_root, _eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    definition = controller.ensure_definition([relaxed_ts_key])
+    assert definition is not None
+    singlepoint = _bind_legacy_singlepoint(service, document, definition, relaxed_ts_key)
+    (phonon,) = controller.materialize([relaxed_ts_key])
+    original_seed = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    assert "singlepoint_seed_names_by_label" not in definition.parameters
+
+    # Switch Mode -> planning moves the existing phonon job to a fresh seed folder.
+    params, advanced, extras = workflow_row_configuration(definition, relaxed_ts_key)
+    store_workflow_row_configuration(
+        definition,
+        relaxed_ts_key,
+        row_settings_payload(params, advanced, {**dict(extras), "phonon_scope": "full_cell"}),
+    )
+    planned = controller.plan_jobs([relaxed_ts_key])
+    assert planned == [phonon]
+    accepted = controller.accept_submission(
+        [relaxed_ts_key], None, planned, (), lambda _jobs: ([], [])
+    )
+    assert accepted is not None
+
+    new_seed = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    assert new_seed != original_seed
+    assert definition.parameters["singlepoint_seed_names_by_label"][relaxed_ts_key] == original_seed
+
+    def resolve_seed(defn, key):
+        return quantum_seed_name_for_key(document, defn, key)
+
+    assert job_output_directory(document, singlepoint, quantum_seed_name=resolve_seed) == (
+        output_root / original_seed
+    )
+    assert job_output_directory(document, phonon, quantum_seed_name=resolve_seed) == (
+        output_root / new_seed
+    )
+
+
+def test_geometry_invalidated_completed_row_requires_confirmation_before_replacing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding #5: replacing a geometry-invalidated completed phonon result requires confirmation."""
+
+    from mufinder.app import workflow_table_utils
+    from mufinder.app.workflow_controllers.base import RunAgainPlan, job_folder, job_seed
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    holders: list[QuantumCorrectionsController] = []
+
+    def _resolve_dir(job: Job) -> Path | None:
+        return job_folder(
+            holders,
+            document,
+            job,
+            quantum_seed_name=lambda defn, key: quantum_seed_name_for_key(document, defn, key),
+        )
+
+    def _resolve_seed(job: Job) -> str:
+        return job_seed(holders, job, _resolve_dir)
+
+    local_backend = RecordingBackend()
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local_backend,
+        job_output_directory=_resolve_dir,
+        job_seed_name=_resolve_seed,
+        prepare_jobs_for_resubmission=lambda jobs: RunAgainPlan(
+            start_again_job_ids=frozenset(job.id for job in jobs),
+            apply=lambda _cont, restarted, _cleaned: [
+                setattr(job, "status", JobStatus.DEFINED) for job in restarted
+            ],
+        ),
+    )
+    holders.append(controller)
+    (job_ts,) = controller.materialize([relaxed_ts_key])
+    definition = controller.active_definition()
+    assert definition is not None
+    seed = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    _ts_saddle_phonon_file(output_root / seed, seed, muon_freqs_cm=(-300.0, 1700.0, 2200.0))
+    artifacts = collect_job_artifacts(output_root / seed, seed, want_phonon=True)
+    built = controller.build_result(
+        job_ts, completed_castep_result(), CalculationRun(job_id=job_ts.id), artifacts
+    )
+    job_ts.status = JobStatus.COMPLETED
+    _store_phonon_result(document, job_ts, built.payload)
+
+    # Shift the relaxed TS geometry without using Configure -> row becomes edited / (earlier).
+    ts_cand = controller.candidate_by_key(relaxed_ts_key)
+    assert ts_cand is not None
+    ts_cand.structure.fractional_positions[-1] = [0.5, 0.31, 0.25]
+    assert _rows_by_key(controller)[relaxed_ts_key].zpe_mark == "earlier"
+    assert _rows_by_key(controller)[relaxed_ts_key].status == "edited"
+
+    prompts: list[dict[str, object]] = []
+
+    def _decline(_parent, title, text, choices, **kwargs):
+        prompts.append({"title": title, "text": text, "choices": choices, **kwargs})
+        return "cancel"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _decline)
+    assert controller.pre_submit_check([relaxed_ts_key, eq_key]) is False
+    assert len(prompts) == 1
+    assert prompts[0]["title"] == "Replace earlier phonon result?"
+    assert prompts[0]["default"] == "cancel"
+    assert prompts[0]["escape"] == "cancel"
+    assert prompts[0]["destructive"] == ("replace",)
+    assert ("replace", "Replace and run") in prompts[0]["choices"]
+
+    # Confirming replacement allows submission.
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_kw: "replace")
+    assert controller.pre_submit_check([relaxed_ts_key]) is True
+    controller.submit([relaxed_ts_key], target="local")
+    assert len(local_backend.calls) == 1
+
+    # A completed row whose parameters changed WITHOUT a geometry change does not re-prompt here.
+    (job_eq,) = controller.materialize([eq_key])
+    eq_seed = definition.parameters["job_seed_names_by_label"][eq_key]
+    _ts_saddle_phonon_file(output_root / eq_seed, eq_seed, muon_freqs_cm=(1200.0, 1700.0, 2200.0))
+    eq_artifacts = collect_job_artifacts(output_root / eq_seed, eq_seed, want_phonon=True)
+    eq_built = controller.build_result(
+        job_eq, completed_castep_result(), CalculationRun(job_id=job_eq.id), eq_artifacts
+    )
+    job_eq.status = JobStatus.COMPLETED
+    _store_phonon_result(document, job_eq, eq_built.payload)
+    store_workflow_row_configuration(
+        definition,
+        eq_key,
+        row_settings_payload({"cut_off_energy": ValueWithUnit(650.0, "eV")}, (), {}),
+    )
+    eq_prompts: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda _parent, title, *_a, **_kw: eq_prompts.append(title) or "cancel",
+    )
+    assert controller.pre_submit_check([eq_key]) is True
+    assert eq_prompts == []
+
+
+def test_removing_user_ionic_constraints_in_full_cell_mode_marks_row_edited(
+    tmp_path: Path,
+) -> None:
+    """Finding #6: removing user-supplied Full cell IONIC_CONSTRAINTS marks the row edited."""
+
+    from mufinder.app.workflow_controllers.base import job_folder, job_seed
+    from mufinder.castep_io.types import BlockSection
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    holders: list[QuantumCorrectionsController] = []
+
+    def _resolve_dir(job: Job) -> Path | None:
+        return job_folder(
+            holders,
+            document,
+            job,
+            quantum_seed_name=lambda defn, key: quantum_seed_name_for_key(document, defn, key),
+        )
+
+    def _resolve_seed(job: Job) -> str:
+        return job_seed(holders, job, _resolve_dir)
+
+    controller = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        job_output_directory=_resolve_dir,
+        job_seed_name=_resolve_seed,
+    )
+    holders.append(controller)
+    definition = controller.ensure_definition([eq_key, relaxed_ts_key])
+    assert definition is not None
+
+    # Full cell row with user-supplied IONIC_CONSTRAINTS.
+    constraint_block = BlockSection(
+        name="IONIC_CONSTRAINTS",
+        rows=((1, "Si", 1, 1.0, 0.0, 0.0),),
+    )
+    store_workflow_row_configuration(
+        definition,
+        eq_key,
+        row_settings_payload(
+            {"basis_precision": "FINE", "ionic_constraints": constraint_block},
+            ("ionic_constraints",),
+            {"phonon_scope": "full_cell"},
+        ),
+    )
+    (eq_job, ts_job) = controller.materialize([eq_key, relaxed_ts_key])
+    eq_job.status = JobStatus.COMPLETED
+    ts_job.status = JobStatus.COMPLETED
+    _store_phonon_result(document, eq_job, {"phonon_scope": "full_cell", "muon_zpe_total_eV": 0.4})
+    _store_phonon_result(document, ts_job, {"phonon_scope": "muon_only", "muon_zpe_total_eV": 0.3})
+
+    assert _rows_by_key(controller)[eq_key].status == "completed"
+    # Untouched Muon-only row with workflow-generated constraints remains completed.
+    assert _rows_by_key(controller)[relaxed_ts_key].status == "completed"
+
+    # Removing user-supplied IONIC_CONSTRAINTS in Full cell mode must flip eq_key to edited.
+    store_workflow_row_configuration(
+        definition,
+        eq_key,
+        row_settings_payload({"basis_precision": "FINE"}, (), {"phonon_scope": "full_cell"}),
+    )
+    assert _rows_by_key(controller)[eq_key].status == "edited"
+
+
+def test_mixed_mode_selection_with_unrelaxed_ts_shows_mixed_locked_and_preserves_modes(
+    qapp, tmp_path: Path
+) -> None:
+    """Finding #8: selecting Full cell + unrelaxed TS displays locked Mixed and preserves each mode."""
+
+    from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
+
+    service = ProjectService()
+    document, output_root, eq_key, _relaxed_ts_key, unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    definition = controller.ensure_definition([eq_key, unrelaxed_ts_key])
+    assert definition is not None
+
+    req = controller.configure_request([eq_key, unrelaxed_ts_key])
+    assert req is not None
+    assert req.phonon_scope_mixed is True
+    assert req.phonon_scope_locked is True
+    unrelaxed_cand = controller.candidate_by_key(unrelaxed_ts_key)
+    assert unrelaxed_cand is not None
+    assert controller.site_names([unrelaxed_cand])[0] in req.phonon_scope_lock_reason
+    assert "Configure relaxed and unrelaxed sites separately" in req.phonon_scope_lock_reason
+    assert "Displacements depend on each site's mode" in req.intro_text
+
+    dialog = QuantumCorrectionsConfigDialog(
+        specs=controller.parameter_specs(),
+        intro_text=req.intro_text,
+        phonon_scope=req.phonon_scope,
+        phonon_scope_mixed=req.phonon_scope_mixed,
+        phonon_scope_locked=req.phonon_scope_locked,
+        phonon_scope_lock_reason=req.phonon_scope_lock_reason,
+    )
+    try:
+        assert not dialog._phonon_scope_combo.isEnabled()
+        assert dialog._phonon_scope_combo.currentText() == "Mixed"
+        assert dialog._phonon_scope_combo.toolTip() == req.phonon_scope_lock_reason
+        assert dialog.phonon_scope_edited() is False
+    finally:
+        dialog.close()
+
+    # Applying an unrelated edit leaves each row's mode untouched.
+    controller.apply_configuration(
+        [eq_key, unrelaxed_ts_key],
+        configure_result({"cut_off_energy": ValueWithUnit(600.0, "eV")}),
+        {},
+    )
+    assert controller.effective_phonon_scope(definition, eq_key) == "full_cell"
+    assert controller.effective_phonon_scope(definition, unrelaxed_ts_key) == "muon_only"
+
+
+def test_historical_relaxed_ts_result_keeps_relaxed_verdict_after_reset_to_unrelaxed(
+    tmp_path: Path,
+) -> None:
+    """Finding #9: historical relaxed Hessian keeps '(muon) (earlier)' even if live TS resets."""
+
+    service = ProjectService()
+    document, output_root, _eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    (ts_job,) = controller.materialize([relaxed_ts_key])
+    definition = controller.active_definition()
+    assert definition is not None
+    seed = definition.parameters["job_seed_names_by_label"][relaxed_ts_key]
+    _ts_saddle_phonon_file(output_root / seed, seed, muon_freqs_cm=(-310.0, 1900.0, 2100.0))
+    artifacts = collect_job_artifacts(output_root / seed, seed, want_phonon=True)
+    built = controller.build_result(
+        ts_job, completed_castep_result(), CalculationRun(job_id=ts_job.id), artifacts
+    )
+    ts_job.status = JobStatus.COMPLETED
+    _store_phonon_result(document, ts_job, built.payload)
+    assert _rows_by_key(controller)[relaxed_ts_key].hessian == "1 imag (muon)"
+
+    # Reset the TS site back to an unrelaxed candidate -> live candidate is UnrelaxedTransitionStateSource.
+    from uuid import UUID
+
+    from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
+    from mufinder.services.source_candidates import SITE_KEY_CHARGE_STATE_PROPERTY
+
+    site = document.sites[UUID(relaxed_ts_key)]
+    site.properties[SITE_KEY_CHARGE_STATE_PROPERTY] = POSITIVE_MUON_CHARGE_STATE
+    site.relaxation_run_id = None
+    site.status = "candidate"
+    site.initial_fractional_position = [0.5, 0.25, 0.25]
+
+    row = _rows_by_key(controller)[relaxed_ts_key]
+    assert row.zpe_mark == "earlier"
+    assert row.hessian == "1 imag (muon) (earlier)"
+    assert "unrelaxed estimate" not in row.hessian
+
+
+def test_refresh_view_resolves_candidates_once_without_per_row_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding #10: refresh_view resolves eligible candidates once rather than N times."""
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    controller.ensure_definition([eq_key, relaxed_ts_key, unrelaxed_ts_key])
+
+    calls = {"candidates": 0, "candidate_by_key": 0}
+    orig_candidates = controller.candidates
+    orig_by_key = controller.candidate_by_key
+
+    def _counted_candidates():
+        calls["candidates"] += 1
+        return orig_candidates()
+
+    def _counted_by_key(key: str):
+        calls["candidate_by_key"] += 1
+        return orig_by_key(key)
+
+    monkeypatch.setattr(controller, "candidates", _counted_candidates)
+    monkeypatch.setattr(controller, "candidate_by_key", _counted_by_key)
+
+    controller.refresh_view()
+
+    assert calls["candidates"] == 1
+    assert calls["candidate_by_key"] == 0
+
+
+def test_ensure_and_run_muon_hessian_returns_false_when_resubmission_cancelled_or_blocked(
+    tmp_path: Path,
+) -> None:
+    """Finding #11: ensure_and_run_muon_hessian returns True only when a job is dispatched."""
+
+    service = ProjectService()
+    document, output_root, _eq_key, relaxed_ts_key, _unrelaxed_ts_key = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+
+    # Case 1: user cancels resubmission confirmation on an ended job -> returns False.
+    local_cancelled = RecordingBackend()
+    ctrl_cancelled = _quantum_document_controller(
+        service,
+        document,
+        output_root,
+        local_backend=local_cancelled,
+        prepare_jobs_for_resubmission=lambda _jobs: None,
+    )
+    (ended_job,) = ctrl_cancelled.materialize([relaxed_ts_key])
+    set_job_state(ended_job, "failed")
+    assert ctrl_cancelled.ensure_and_run_muon_hessian(relaxed_ts_key, target="local") is False
+    assert local_cancelled.calls == []
+
+    # Case 2: jobs_free_to_start refuses the job (folder conflict) -> returns False.
+    local_blocked = RecordingBackend()
+    ctx = make_context(
+        document=document,
+        project_service=service,
+        definition_output_directory=lambda _d: output_root,
+        local_backend=local_blocked,
+    )
+    ctrl_blocked = QuantumCorrectionsController(
+        replace(ctx, jobs_free_to_start=lambda _jobs: []),
+        _stub_quantum_deps(),
+        _FakeQuantumView(),
+    )
+    assert ctrl_blocked.ensure_and_run_muon_hessian(relaxed_ts_key, target="local") is False
+    assert local_blocked.calls == []

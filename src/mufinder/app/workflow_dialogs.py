@@ -402,7 +402,7 @@ class QuantumCorrectionsConfigDialog(ParameterDialog):
         )
         self._phonon_scope_locked = bool(phonon_scope_locked)
         self._phonon_scope_lock_reason = phonon_scope_lock_reason.strip()
-        self._phonon_scope_mixed = bool(phonon_scope_mixed and not self._phonon_scope_locked)
+        self._phonon_scope_mixed = bool(phonon_scope_mixed)
         self._phonon_scope_edited = False
         super().__init__(
             specs=specs,

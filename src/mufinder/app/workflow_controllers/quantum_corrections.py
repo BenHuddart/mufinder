@@ -68,6 +68,11 @@ from mufinder.castep_io.schema import KeywordSpec
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.domain.charge_states import is_muonium
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.magnetic_properties import (
+    atomic_spins_from_structure,
+    collinear_spins_from_structure,
+    has_nonzero_spins,
+)
 from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
@@ -90,6 +95,7 @@ from mufinder.services.quantum_results import (
     HessianSaddleVerdict,
     HessianVerdictKind,
     evaluate_hessian_saddle_verdict,
+    format_phonon_residual_force_failure,
     mode_widths_from_result_data,
     phonon_scope_from_result_data,
     phonon_warnings_from_result_data,
@@ -174,6 +180,7 @@ from mufinder.app.quantum_corrections_widget import (
     QuantumCorrectionsWidget,
     QuantumSourceRow,
 )
+from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.workflow_config_codecs import (
     num_farms_from_extras,
     row_settings_payload,
@@ -190,11 +197,11 @@ from mufinder.app.workflow_controllers.base import (
     dedupe_jobs,
     locked_configuration_reason,
 )
-from mufinder.app.workflow_controllers.completed_row_edits import (
-    CompletedRowEditsController,
-    definition_with_row_payload,
+from mufinder.app.workflow_controllers.completed_row_edits import definition_with_row_payload
+from mufinder.app.workflow_controllers.relaxed_site_sources import (
+    STALE_ROW_STATUS,
+    RelaxedSiteSourceController,
 )
-from mufinder.app.workflow_controllers.relaxed_site_sources import RelaxedSiteSourceController
 from mufinder.app.workflow_dialogs import (
     PHONON_SCOPE_FULL_CELL_LABEL,
     PHONON_SCOPE_MUON_ONLY_LABEL,
@@ -216,6 +223,7 @@ from mufinder.app.workflow_parameters import (
 from mufinder.app.workflow_submission import (
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     EDITED_ROW_STATUS,
+    effective_row_status,
     workflow_row_state_is_ready,
 )
 
@@ -237,6 +245,7 @@ _DEFAULT_ELEC_ENERGY_TOL = ValueWithUnit(1e-9, "eV")
 _SEED_MAPPING = "job_seed_names_by_label"
 _PHONON_SCOPE_MAPPING = "phonon_scopes_by_label"
 _PHONON_UNRELAXED_MAPPING = "phonon_source_unrelaxed_by_label"
+_UNSET_CANDIDATE = object()
 #: What an edited row's tooltip adds below its result.
 EDITED_ROW_NOTE = "Parameters changed since this result; running the row again replaces it."
 #: What a row whose source geometry moved on adds below its result.
@@ -330,21 +339,27 @@ def _transition_state_warnings(
     return tuple(warning for warning in warnings if warning != NON_POSITIVE_MUON_MODES_WARNING)
 
 
-def _looks_like_residual_force_refusal(error_message: str) -> bool:
-    """Return whether a CASTEP error text indicates a residual-force or unrelaxed refusal."""
+def _result_was_unrelaxed(
+    result_data: Mapping[str, object],
+    *,
+    live_is_unrelaxed: bool,
+    zpe_mark: str,
+) -> bool:
+    """Return whether a stored phonon result came from an unrelaxed transition state.
 
-    lowered = error_message.lower()
-    return any(
-        token in lowered
-        for token in (
-            "force",
-            "unrelaxed",
-            "not relaxed",
-            "stationary",
-            "geometry",
-            "residual",
-        )
-    )
+    Historical (``earlier`` / ``unconfirmed``) results are classified strictly
+    from their own recorded provenance so resetting a relaxation never turns a
+    completed relaxed Hessian into an unrelaxed estimate.
+    """
+
+    if "source_unrelaxed_transition_state" in result_data:
+        return bool(result_data.get("source_unrelaxed_transition_state"))
+    if "unrelaxed_estimate" in result_data:
+        return bool(result_data.get("unrelaxed_estimate"))
+    raw_run_id = result_data.get("source_relaxation_run_id")
+    if isinstance(raw_run_id, str) and raw_run_id.strip():
+        return False
+    return bool(live_is_unrelaxed and zpe_mark == "")
 
 
 def _legacy_method_value(value: object) -> str:
@@ -506,9 +521,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         "Only eligible muon sites that are ready, failed, stopped or cancelled can be submitted."
     )
     fixed_keyword_names = _EXCLUDED_KEYWORD_NAMES
-    not_user_removed_names = CompletedRowEditsController.not_user_removed_names | frozenset(
-        {"fix_com", "ionic_constraints", "phonon_sum_rule_method"}
-    )
     include_unrelaxed_transition_states = True
     site_selection_accepted_kinds = "all"
     site_selection_allow_unrelaxed = True
@@ -538,7 +550,19 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
     ) -> None:
         super().__init__(context, deps, view)
         self._analysis_dialogs: dict[UUID, QuantumPhononAnalysisDialog] = {}
-        self._last_submit_dispatched: bool = False
+        #: Previous on-disk input paths preserved across a planned seed-folder move
+        #: so ``completed_jobs_to_run_again`` compares against the job's real inputs
+        #: even while ``job_output_directory`` points at the empty new folder.
+        self._pre_move_input_paths: dict[UUID, tuple[Path, Path] | None] = {}
+
+    def clear_planned(self) -> None:
+        self._pre_move_input_paths.clear()
+        super().clear_planned()
+
+    def _job_input_paths(self, job: Job) -> tuple[Path, Path] | None:
+        if job.id in self._pre_move_input_paths:
+            return self._pre_move_input_paths[job.id]
+        return super()._job_input_paths(job)
 
     _deps: QuantumCorrectionsDeps
     _view: QuantumCorrectionsWidget
@@ -751,12 +775,18 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         return PHONON_SCOPE_FULL_CELL
 
     def effective_phonon_scope(
-        self, definition: CalculationDefinition | None, key: str
+        self,
+        definition: CalculationDefinition | None,
+        key: str,
+        *,
+        candidate: PhononSourceCandidate | None | object = _UNSET_CANDIDATE,
     ) -> PhononScope:
         """Return row ``key``'s active phonon scope (clamping unrelaxed transition states to muon_only)."""
 
-        candidate = self.candidate_by_key(key)
-        if isinstance(candidate, UnrelaxedTransitionStateSource):
+        resolved_candidate = (
+            self.candidate_by_key(key) if candidate is _UNSET_CANDIDATE else candidate
+        )
+        if isinstance(resolved_candidate, UnrelaxedTransitionStateSource):
             return PHONON_SCOPE_MUON_ONLY
         _params, _advanced, extras = workflow_row_configuration(definition, key)
         stored = _normalize_phonon_scope(extras.get("phonon_scope"))
@@ -765,7 +795,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         existing_job = self.phonon_job_for_key(definition, key)
         if existing_job is not None:
             return self._job_phonon_scope(definition, key, existing_job)
-        return self.default_phonon_scope(candidate)
+        return self.default_phonon_scope(resolved_candidate)
 
     def _row_spin_default(self, candidate: PhononSourceCandidate | None) -> bool | None:
         if candidate is None:
@@ -773,12 +803,25 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if isinstance(candidate, UnrelaxedTransitionStateSource):
             if is_muonium(candidate.charge_state):
                 return True
-            raw_spins = candidate.structure.properties.get("atomic_spins")
-            if isinstance(raw_spins, Sequence) and not isinstance(raw_spins, (str, bytes)):
-                for spin in raw_spins:
-                    parsed = parse_numeric(spin)
-                    if parsed is not None and abs(parsed) > 1e-12:
-                        return True
+            structure = candidate.structure
+            for raw_spins in (
+                structure.properties.get("atomic_spins"),
+                structure.properties.get("initial_magnetic_moments"),
+                collinear_spins_from_structure(structure),
+                atomic_spins_from_structure(structure),
+            ):
+                if (
+                    isinstance(raw_spins, Sequence)
+                    and not isinstance(raw_spins, (str, bytes))
+                    and has_nonzero_spins(
+                        [
+                            parsed
+                            for spin in raw_spins
+                            if (parsed := parse_numeric(spin)) is not None
+                        ]
+                    )
+                ):
+                    return True
             return None
         inherited = source_relaxation_parameter_values(
             candidate.job, self._context.job_output_directory
@@ -938,7 +981,9 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 if name.strip().lower() not in _EXCLUDED_KEYWORD_NAMES
             )
             num_farms_values.append(num_farms_from_extras(extras))
-            phonon_scopes.append(self.effective_phonon_scope(definition, candidate.key))
+            phonon_scopes.append(
+                self.effective_phonon_scope(definition, candidate.key, candidate=candidate)
+            )
         configurable = {
             candidate.key: self.row_is_configurable(states, definition, candidate.key)
             for candidate in candidates
@@ -958,16 +1003,32 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             if read_only
             else ""
         )
-        any_unrelaxed = any(
-            isinstance(candidate, UnrelaxedTransitionStateSource) for candidate in candidates
-        )
-        phonon_scope_locked = any_unrelaxed
-        phonon_scope_lock_reason = UNRELAXED_FULL_CELL_TOOLTIP if any_unrelaxed else ""
-        phonon_scope_mixed = (not phonon_scope_locked) and len(set(phonon_scopes)) > 1
+        unrelaxed_candidates = [
+            candidate
+            for candidate in candidates
+            if isinstance(candidate, UnrelaxedTransitionStateSource)
+        ]
+        phonon_scope_locked = bool(unrelaxed_candidates)
+        phonon_scope_mixed = len(set(phonon_scopes)) > 1
+        if phonon_scope_locked and phonon_scope_mixed:
+            unrelaxed_names = ", ".join(self.site_names(unrelaxed_candidates))
+            verb = (
+                "is unrelaxed and requires"
+                if len(unrelaxed_candidates) == 1
+                else "are unrelaxed and require"
+            )
+            phonon_scope_lock_reason = (
+                f"{UNRELAXED_FULL_CELL_TOOLTIP} {unrelaxed_names} {verb} Muon only. "
+                "Configure relaxed and unrelaxed sites separately to change Mode."
+            )
+        elif phonon_scope_locked:
+            phonon_scope_lock_reason = UNRELAXED_FULL_CELL_TOOLTIP
+        else:
+            phonon_scope_lock_reason = ""
         resolved_scope = (
-            PHONON_SCOPE_MUON_ONLY
-            if phonon_scope_locked
-            else (phonon_scopes[0] if not phonon_scope_mixed else PHONON_SCOPE_FULL_CELL)
+            PHONON_SCOPE_FULL_CELL
+            if phonon_scope_mixed
+            else (PHONON_SCOPE_MUON_ONLY if phonon_scope_locked else phonon_scopes[0])
         )
         names = self.site_names(candidates)
         if phonon_scope_mixed:
@@ -1295,19 +1356,90 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         unrelaxed_rows = self._ready_unrelaxed_transition_states(keys)
         if unrelaxed_rows and not self._confirm_unrelaxed_prescreen(unrelaxed_rows):
             return False
+
+        replacing_geometry_rows = self._rows_replacing_earlier_geometry_results(keys)
+        if replacing_geometry_rows and not self._confirm_earlier_geometry_replacement(
+            replacing_geometry_rows
+        ):
+            return False
         return True
+
+    def _rows_replacing_earlier_geometry_results(
+        self, keys: list[object]
+    ) -> list[PhononSourceCandidate]:
+        """Return ready completed rows whose source geometry changed since their completed run."""
+
+        definition = self.active_definition()
+        document = self._context.document()
+        if definition is None or document is None:
+            return []
+        candidates = self.candidates()
+        by_key = {candidate.key: candidate for candidate in candidates}
+        newest_by_job, _standalone = self.newest_results(document)
+        states = self._build_states_for(candidates, definition, newest_by_job)
+        replacing: list[PhononSourceCandidate] = []
+        for key in dict.fromkeys(str(value) for value in keys):
+            if not workflow_row_state_is_ready(states, key):
+                continue
+            job = self.phonon_job_for_key(definition, key)
+            if job is None or job.status != JobStatus.COMPLETED:
+                continue
+            candidate = by_key.get(key)
+            if candidate is None:
+                continue
+            if not self._source_geometry_changed_since_run(
+                definition, key, job, candidate=candidate, newest_by_job=newest_by_job
+            ):
+                continue
+            replacing.append(candidate)
+        return replacing
+
+    def _confirm_earlier_geometry_replacement(
+        self, candidates: Sequence[PhononSourceCandidate]
+    ) -> bool:
+        """Ask the user before replacing completed phonon results invalidated by a geometry change."""
+
+        names = self.site_names(candidates)
+        if len(names) == 1:
+            subject = f"{names[0]} has a completed phonon result from an earlier geometry."
+            title = "Replace earlier phonon result?"
+        else:
+            subject = (
+                f"{plural(len(names), 'selected site')} have completed phonon results from "
+                f"earlier geometries: {', '.join(names)}."
+            )
+            title = "Replace earlier phonon results?"
+        choice = workflow_table_utils.confirm_choice(
+            self.dialog_parent(),
+            title,
+            (
+                f"{subject}\n\n"
+                "Running again replaces the earlier phonon result and writes the new job into "
+                "a fresh folder."
+            ),
+            choices=(("replace", "Replace and run"), ("cancel", "Cancel")),
+            default="cancel",
+            escape="cancel",
+            destructive=("replace",),
+        )
+        return choice == "replace"
 
     def _ready_unrelaxed_transition_states(
         self, keys: list[object]
     ) -> list[UnrelaxedTransitionStateSource]:
         """Return ready unrelaxed transition-state candidates among ``keys``."""
 
-        states = self.build_states()
+        document = self._context.document()
+        definition = self.active_definition()
+        candidates = self.candidates()
+        by_key = {candidate.key: candidate for candidate in candidates}
+        newest_by_job = self.newest_results(document)[0] if document is not None else {}
+        states = self._build_states_for(candidates, definition, newest_by_job)
         ready: list[UnrelaxedTransitionStateSource] = []
         for key in dict.fromkeys(str(value) for value in keys):
             if key in states and not workflow_row_state_is_ready(states, key):
                 continue
-            candidate = self.candidate_by_key(key)
+            candidate = by_key.get(key)
             if isinstance(candidate, UnrelaxedTransitionStateSource):
                 ready.append(candidate)
         return ready
@@ -1338,16 +1470,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         )
         return choice == "run"
 
-    def _submit(
-        self,
-        keys: list[object],
-        *,
-        target: Literal["local", "cluster"],
-        default_cluster_name: str | None,
-    ) -> None:
-        self._last_submit_dispatched = True
-        super()._submit(keys, target=target, default_cluster_name=default_cluster_name)
-
     def ensure_and_run_muon_hessian(
         self,
         site_key: str,
@@ -1358,8 +1480,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         """Add ``site_key`` to Quantum Corrections (if absent), default to Muon only, and submit.
 
         Intended for 1-click transition-state Hessian launch from Energy Barriers.
-        Respects the unrelaxed pre-screen confirmation warning and returns ``True``
-        when submission proceeds past validation.
+        Respects the unrelaxed pre-screen and earlier-geometry replacement
+        confirmations and returns ``True`` only when a job is actually dispatched.
         """
 
         document = self._context.document()
@@ -1379,14 +1501,17 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if (
             definition is not None
             and not isinstance(candidate, UnrelaxedTransitionStateSource)
-            and self.effective_phonon_scope(definition, site_key) != PHONON_SCOPE_MUON_ONLY
+            and self.effective_phonon_scope(definition, site_key, candidate=candidate)
+            != PHONON_SCOPE_MUON_ONLY
         ):
             existing_job = self.phonon_job_for_key(definition, site_key)
             can_switch = existing_job is None or (
                 existing_job.status != JobStatus.ACTIVE
                 and (
                     existing_job.status != JobStatus.COMPLETED
-                    or self._source_geometry_changed_since_run(definition, site_key, existing_job)
+                    or self._source_geometry_changed_since_run(
+                        definition, site_key, existing_job, candidate=candidate
+                    )
                 )
             )
             if can_switch:
@@ -1407,7 +1532,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 failure_message=f"Site was added to {self.page_title}, but autosave failed."
             )
 
-        self._last_submit_dispatched = False
         self.submit([site_key], target=target, default_cluster_name=default_cluster_name)
         return self._last_submit_dispatched
 
@@ -1472,22 +1596,83 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         return method is not None and _legacy_method_value(method) == QUANTUM_PHONON_METHOD
 
     def _source_geometry_changed_since_run(
-        self, definition: CalculationDefinition | None, key: str, job: Job
+        self,
+        definition: CalculationDefinition | None,
+        key: str,
+        job: Job,
+        *,
+        candidate: PhononSourceCandidate | None | object = _UNSET_CANDIDATE,
+        newest_by_job: Mapping[UUID, Result] | None = None,
     ) -> bool:
         """Return whether completed ``job``'s source geometry has moved on since it ran."""
 
         if job.status != JobStatus.COMPLETED or job.calc_type != QUANTUM_PHONON_CALC_TYPE:
             return False
         document = self._context.document()
-        candidate = self.candidate_by_key(key)
-        if document is None or candidate is None:
+        resolved_candidate = (
+            self.candidate_by_key(key) if candidate is _UNSET_CANDIDATE else candidate
+        )
+        if document is None or resolved_candidate is None:
             return False
-        newest_by_job, _standalone = self.newest_results(document)
+        if newest_by_job is None:
+            newest_by_job, _standalone = self.newest_results(document)
         result = newest_by_job.get(job.id)
         return (
-            phonon_result_source_state(candidate, definition, job, result)
+            phonon_result_source_state(resolved_candidate, definition, job, result)
             is PhononZpeSource.EARLIER
         )
+
+    def _build_states_for(
+        self,
+        candidates: Sequence[PhononSourceCandidate],
+        definition: CalculationDefinition | None,
+        newest_by_job: Mapping[UUID, Result] | None,
+    ) -> dict[str, RelaxationRunState]:
+        """Build row states reusing a pre-resolved candidate list and newest-result index."""
+
+        states: dict[str, RelaxationRunState] = {}
+        stale = {
+            row.key: row.stale_reason
+            for row in self.listed_rows(candidates, definition)
+            if row.stale_reason
+        }
+        document = self._context.document()
+        resolved_newest = (
+            newest_by_job
+            if newest_by_job is not None
+            else (self.newest_results(document)[0] if document is not None else {})
+        )
+        for candidate in candidates:
+            job = self.row_job(definition, candidate.key)
+            if job is None:
+                states[candidate.key] = (
+                    RelaxationRunState(status=STALE_ROW_STATUS, error_message=stale[candidate.key])
+                    if candidate.key in stale
+                    else RelaxationRunState(status="ready")
+                )
+                continue
+            edited = job.calc_type == QUANTUM_PHONON_CALC_TYPE and (
+                super().completed_row_is_edited(definition, candidate.key, job)
+                or self._source_geometry_changed_since_run(
+                    definition,
+                    candidate.key,
+                    job,
+                    candidate=candidate,
+                    newest_by_job=resolved_newest,
+                )
+            )
+            states[candidate.key] = RelaxationRunState(
+                status=EDITED_ROW_STATUS if edited else effective_row_status(job),
+                job_id=job.id,
+                job_label=job.label,
+                error_message=job.error_message,
+            )
+        return states
+
+    def build_states(self) -> dict[str, RelaxationRunState]:
+        """Return each eligible row's state, resolving candidates and results once."""
+
+        return self._build_states_for(self.candidates(), self.active_definition(), None)
 
     def completed_row_is_edited(
         self, definition: CalculationDefinition | None, key: str, job: Job
@@ -1625,6 +1810,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                     fresh_seed = self._allocate_fresh_seed(
                         definition, key, output_root, exclude_current=True
                     )
+                    if existing.id not in self._pre_move_input_paths:
+                        self._pre_move_input_paths[existing.id] = super()._job_input_paths(existing)
                     self.plan_move(existing, output_root / fresh_seed)
                 jobs.append(existing)
                 continue
@@ -1751,6 +1938,13 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 ),
             )
             if moving:
+                original_seed = self.seed_name_for_key(definition, key)
+                if (
+                    seed_name != original_seed
+                    and self.legacy_singlepoint_job_for_key(definition, key) is not None
+                ):
+                    legacy_seeds = _definition_mapping(definition, QUANTUM_SINGLEPOINT_SEED_MAPPING)
+                    self.when_going(existing, partial(legacy_seeds.setdefault, key, original_seed))
                 self.when_going(existing, partial(seed_mapping.__setitem__, key, seed_name))
                 self.when_going(existing, partial(setattr, existing, "remote_directory", None))
         for planned, spec in adopted:
@@ -1807,7 +2001,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             overrides = build_workflow_settings_template(values)
         except ValueError:
             return None
-        scope = self.effective_phonon_scope(definition, key)
+        scope = self.effective_phonon_scope(definition, key, candidate=candidate)
         is_unrelaxed = isinstance(candidate, UnrelaxedTransitionStateSource)
         fingerprint = phonon_source_geometry_fingerprint(candidate)
         return QuantumPhononJobConfig(
@@ -1853,12 +2047,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if artifacts.phonon_missing:
             seed_name = self._context.job_seed_name(job)
             error_text = (parsed.error_message or "").strip()
-            if error_text and _looks_like_residual_force_refusal(error_text):
-                return (
-                    f"CASTEP refused or aborted the phonon run because of residual forces "
-                    f"before writing {seed_name}.phonon: {error_text}. "
-                    "Relax the structure before re-running the phonon calculation."
-                )
+            residual_diagnosis = format_phonon_residual_force_failure(
+                error_text, seed_name=seed_name
+            )
+            if residual_diagnosis is not None:
+                return residual_diagnosis
             if error_text:
                 return (
                     f"Expected CASTEP phonon output was not found: {seed_name}.phonon "
@@ -2064,9 +2257,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         source_rows: list[QuantumSourceRow] = []
         listed_job_ids: set[UUID] = set()
         listed_result_ids: set[UUID] = set()
-        quantum_states = self.build_states()
         candidates = self.candidates()
         definition = self.active_definition()
+        newest_by_job, standalone_results = self.newest_results(document)
+        quantum_states = self._build_states_for(candidates, definition, newest_by_job)
         ranking = zpe_ranking(document, candidates)
         relative_energies = quantum_source_relative_energies(candidates)
         for listed in self.listed_rows(candidates, definition):
@@ -2100,7 +2294,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             row_job = phonon_job or self.legacy_singlepoint_job_for_key(definition, candidate.key)
             is_unrelaxed = isinstance(candidate, UnrelaxedTransitionStateSource)
             is_ts = is_unrelaxed or phonon_source_is_transition_state(candidate)
-            scope = self.effective_phonon_scope(definition, candidate.key)
+            scope = self.effective_phonon_scope(definition, candidate.key, candidate=candidate)
             displacements = (
                 "3 (muon only)"
                 if scope == PHONON_SCOPE_MUON_ONLY
@@ -2136,10 +2330,10 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 hessian_text = ""
                 hessian_warning = False
                 if is_ts:
-                    result_is_unrelaxed = bool(
-                        is_unrelaxed
-                        or result_data.get("source_unrelaxed_transition_state")
-                        or result_data.get("unrelaxed_estimate")
+                    result_is_unrelaxed = _result_was_unrelaxed(
+                        result_data,
+                        live_is_unrelaxed=is_unrelaxed,
+                        zpe_mark=zpe_mark,
                     )
                     force_override, tol_override = (
                         _live_candidate_force_fallback(document, candidate, result_data)
@@ -2182,7 +2376,6 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             source_rows.append(row)
             if phonon_job is not None:
                 listed_job_ids.add(phonon_job.id)
-        newest_by_job, standalone_results = self.newest_results(document)
         names = site_record_names(document, candidates)
         records = stopping_sites_by_key(document)
         orphan_rows = self._rows_without_a_site(
