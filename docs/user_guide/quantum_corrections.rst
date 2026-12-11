@@ -7,21 +7,33 @@ to the energy differences between sites and the barriers between them. Two sites
 whose classical energies differ by less than their ZPE difference can swap order,
 and a site whose ZPE along a hop exceeds the barrier does not hold the muon.
 Gamma-point phonons of each pinned site give its ZPE, how far the muon spreads,
-and whether a harmonic estimate can be trusted. It is a follow-on workflow: its
-inputs are muon sites that MuFinder has already relaxed, not unrelaxed candidates
-from site generation. The physics behind every number, and a worked example on
-solid nitrogen, are on :doc:`/user_guide/quantum_corrections_theory`.
+and whether a harmonic estimate can be trusted. It is a follow-on workflow for
+muon sites that MuFinder has already relaxed (equilibrium stopping sites and
+relaxed transition states), and also supports opt-in ``Muon only`` partial
+Hessian pre-screens on unrelaxed transition states. Unrelaxed candidates from
+site generation or UEP screening remain excluded. The physics behind every
+number, and a worked example on solid nitrogen, are on
+:doc:`/user_guide/quantum_corrections_theory`.
 
 Scientific intent
 -----------------
 
-MuFinder computes the Gamma-point phonons of each relaxed muonated supercell,
-with the muon mass applied through ``SPECIES_MASS``, and treats the three modes
-with the largest muon participation as the muon's own vibrations. Each of them
-contributes a ZPE of ``(1/2) hbar omega`` and a width, their summed
-participation gives the mode-mixing witness ``w1`` (zero when the muon modes do
-not mix with host modes), and the analysis window adds the muon–nucleus
-correlation ``w2``.
+MuFinder computes Gamma-point finite-displacement phonons of each muonated
+supercell, with the muon mass applied through ``SPECIES_MASS``, in one of two
+modes:
+
+- **Full cell** displaces every ion in the supercell and treats the three modes
+  with the largest muon participation as the muon's own vibrations. Each
+  contributes a ZPE of ``(1/2) hbar omega`` and a width, their summed
+  participation gives the mode-mixing witness ``w1`` (zero when the muon modes
+  do not mix with host modes), and the analysis window adds the muon–nucleus
+  correlation ``w2``.
+- **Muon only** holds the host lattice ions fixed and displaces only the muon
+  (3 displacements instead of ``3 x atom count``). It evaluates the 3 × 3 local
+  muon dynamical matrix directly for fast transition-state saddle verification
+  and transverse ZPE estimates at a barrier (Ito, Higemoto, and Shimomura 2023).
+  Because host ions do not move, host-lattice entanglement (``w1`` and ``w2``)
+  and host-mode stability are not evaluated.
 
 These are harmonic numbers, and how far to trust them depends on the site.
 When ``w1`` is close to zero and the muon modes stand apart from the host
@@ -39,11 +51,12 @@ Before you start
 
 Quantum Corrections needs:
 
-- **Relaxed muon sites.** Run the structural relaxations under
-  ``Muon Sites > Relaxations`` and let them complete. Every site whose
-  relaxation completed successfully can be added to the Quantum Corrections
-  page (see `Source eligibility`_). Relaxations brought in through
-  :doc:`/user_guide/relaxation_import` are eligible too.
+- **Relaxed muon sites or transition states.** Run the structural relaxations
+  under ``Muon Sites > Relaxations`` and let them complete. Every relaxed
+  stopping site or transition state can be added in either ``Full cell`` or
+  ``Muon only`` mode (see `Source eligibility`_). Relaxations brought in through
+  :doc:`/user_guide/relaxation_import` are eligible too. Unrelaxed transition
+  states can also be added for a fast ``Muon only`` curvature pre-screen.
 - **A decision about which sites matter.** A phonon calculation is expensive
   (roughly three displacements per atom with finite displacement), so the page
   lists only the sites you add to it. The distinct sites pinned to the
@@ -65,29 +78,39 @@ The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
 
 1. **Add sites.** Select ``Quantum Corrections`` in the workflow navigator and
    click ``Add sites…`` below the table. The Site catalogue opens to choose
-   sites (see :ref:`choosing-sites`), with every pinned site the page can use
-   already ticked. Click ``Add N sites``: the table lists them with
-   ``Status`` = ``ready``.
+   sites (see :ref:`choosing-sites`), accepting equilibrium stopping sites and
+   transition states (including unrelaxed transition states), with every pinned
+   site the page can use already ticked. Click ``Add N sites``: the table lists
+   them with ``Status`` = ``ready``. Equilibrium stopping sites default to
+   ``Full cell`` mode and transition states default to ``Muon only``.
 2. **Configure and run.**
 
    - Click a row's ``Configure…`` button to edit that row alone, or select rows
      and click ``Configure selected parameters…`` (or right-click ``Configure…``).
-     Check the electronic settings (inherited from the source relaxation, see
-     `Configuration dialog`_) and set ``Farms`` if you want task farming; sites
+     Choose ``Mode`` (``Full cell`` or ``Muon only``; locked to ``Muon only``
+     on unrelaxed transition states), check the electronic settings (see
+     `Configuration dialog`_), and set ``Farms`` if you want task farming; sites
      with different farm counts keep theirs unless you change it. The settings
      stay editable until the site's job is submitted.
    - Under ``Run Jobs``, ``Run selected locally`` and ``Run selected on cluster``
      submit the selected sites. With nothing selected the buttons read
      ``Run all locally`` / ``Run all on cluster`` and submit every ready site.
+     Submitting an unrelaxed transition state asks for confirmation first,
+     warning that non-zero forces on an unrelaxed host yield an approximate
+     rigid-host curvature estimate rather than a confirmed stationary saddle
+     point and that CASTEP may refuse the run if residual forces are too large.
      The row's ``Status`` then follows the job through the queue. Any execution
      target will do: the job needs no files from an earlier run.
 
 3. **Inspect results.** When the phonon job completes and its ``.phonon`` file
    parses, the site's row fills in with ``ZPE``, ``Δ(E + ZPE)`` (once at least
-   two comparable sites have results), the widths and ``w1``
-   (:doc:`/user_guide/quantum_corrections_theory` explains what they mean). Check
-   the jobs dashboard for warnings, in particular the muon-mass warning (see
-   `Muon mass`_).
+   two comparable equilibrium sites have current results), the widths, ``w1``
+   (``–`` for ``Muon only`` runs), and—for transition states—the ``Hessian``
+   saddle verdict (:doc:`/user_guide/quantum_corrections_theory` explains what
+   they mean). Check the jobs dashboard for warnings, in particular the
+   muon-mass warning (see `Muon mass`_). If CASTEP aborts before writing
+   ``.phonon`` because of large residual forces, the failure message surfaces
+   CASTEP's error and advises relaxing the structure before re-running.
 
    .. figure:: ../_generated/screenshots/n2_quantum_corrections_page.webp
       :alt: The Quantum Corrections page with its Phonon Jobs table and Run Jobs
@@ -138,13 +161,21 @@ tolerance. ``Configure…`` opens with the row's current parameters:
   parameters back makes it ``completed`` again.
 - Running an ``edited`` row (``Run all`` includes it) starts its job again:
   once the submission dialog is accepted, its result is removed, its folder is
-  cleared as for **Start again** above, its open analysis window closes, and
-  the new run's result appears when it completes. Cancelling the submission
-  dialog leaves the result and files as they were. If the new run fails, the
-  row reads ``failed`` with no result, like any failed row.
-- Running a ``completed`` row whose parameters are unchanged runs nothing: when
-  every selected site is such a row, a ``Nothing to run`` notice says to change
-  one of its parameters with ``Configure…`` first.
+  cleared as for **Start again** above (or a fresh seed directory is allocated
+  whenever ``Mode`` or the source geometry changed, so CASTEP never resumes an
+  incompatible ``.check`` file), its open analysis window closes, and the new
+  run's result appears when it completes. Cancelling the submission dialog
+  leaves the result and files as they were. If the new run fails, the row reads
+  ``failed`` with no result, like any failed row.
+- A completed row whose source geometry has moved on (for example, a transition
+  state that was relaxed or nudged after an unrelaxed pre-screen, or a site
+  whose relaxation was continued) also reads ``edited`` with an ``(earlier)``
+  mark, so it can be re-run directly in a fresh seed directory without changing
+  parameters first.
+- Running a ``completed`` row whose parameters, mode, and source geometry are
+  unchanged runs nothing: when every selected site is such a row, a
+  ``Nothing to run`` notice says to change one of its parameters with
+  ``Configure…`` first.
 
 A row is ``edited`` when a parameter it stores is written differently from the
 inputs its job ran with, or the run had a parameter from ``Add parameter`` that
@@ -213,6 +244,11 @@ removed like any other row. It has no energy to rank, so it takes no part in
 ``Charge``
    The charge state of the source relaxation: ``positive muon`` or
    ``muonium``.
+``Mode``
+   ``Full cell`` (every ion displaced) or ``Muon only`` (host ions held fixed,
+   3 displacements). Equilibrium stopping sites default to ``Full cell``;
+   transition states default to ``Muon only``, and unrelaxed transition states
+   are locked to ``Muon only``.
 ``Status``
    ``ready`` before the row has a job, then the phonon job's status. A row of
    an older project whose singlepoint is still in progress shows that job's
@@ -242,7 +278,14 @@ removed like any other row. It has no energy to rank, so it takes no part in
    lowest frequency first.
 ``w1``
    The mode-mixing witness ``P - 3``: 0 when the muon's motion is contained in its
-   three modes, more negative as it mixes with host modes, down to -3.
+   three modes, more negative as it mixes with host modes, down to -3. Shown as
+   ``–`` for ``Muon only`` runs because host ions are fixed and entanglement is
+   not evaluated.
+``Hessian``
+   Shown when the table includes at least one transition-state row. Displays the
+   honest Gamma-point saddle-point curvature verdict (Morse index, calculation
+   scope, stationarity check, and ``(earlier)`` badge if the transition state's
+   geometry moved on since the phonon run). See `Transition-state Hessian verdicts`_.
 ``Farms``
    The configured farm count, ``1`` when task farming is off.
 ``Parameters``
@@ -253,14 +296,47 @@ removed like any other row. It has no energy to rank, so it takes no part in
    Removes the row and any phonon job it owns after confirmation.
 
 A ``⚠`` beside ``ZPE`` and ``Δ(E + ZPE)`` means the result was stored with a warning,
-and the row's tooltip gives it: a selected muon mode with a non-positive frequency,
-which the total leaves out, or the wrong muon mass (see `Muon mass`_). The number is
-the stored one, but do not rank the site by it: a non-positive muon mode means the
-geometry is a saddle, not a minimum, and its total leaves that mode out. Such a site
-cannot set its group's zero: its ``Δ(E + ZPE)`` is read from the zero of the other
-sites, and can be negative. If every ranked site in a group has such a mode, the zero
-is the lowest of them, and the row's tooltip says so. A wrong muon mass is flagged but
-keeps its place in the ranking.
+and the row's tooltip gives it: a selected muon mode with a non-positive frequency
+on an equilibrium stopping site (which the total leaves out), or the wrong muon
+mass (see `Muon mass`_). For an equilibrium stopping site, do not rank the site by
+a flagged ZPE: a non-positive muon mode means the geometry is a saddle, not a
+minimum, and its total leaves that mode out. Such a site cannot set its group's
+zero: its ``Δ(E + ZPE)`` is read from the zero of the other sites, and can be
+negative. If every ranked site in a group has such a mode, the zero is the lowest
+of them, and the row's tooltip says so. A wrong muon mass is flagged but keeps its
+place in the ranking. On a transition state, a confirmed single imaginary mode
+along the reaction coordinate is expected and is reported in the ``Hessian``
+column rather than as an equilibrium-minimum warning on ``ZPE``.
+
+Transition-state Hessian verdicts
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For transition-state rows, MuFinder evaluates the Gamma-point Hessian verdict
+explicitly from the mode spectrum, phonon scope, relaxation provenance, and
+unconstrained muon force ``|F_μ|`` (hover the row for the full diagnostic text):
+
+- ``1 imag (full)`` — confirmed first-order Gamma-point saddle from a ``Full cell``
+  run on a relaxed, stationary transition state: one imaginary muon mode and
+  all non-acoustic host optical modes positive.
+- ``1 imag (muon)`` — one imaginary mode in the 3-DOF ``Muon only`` subspace on
+  a relaxed, stationary transition state; host ions were held fixed, so
+  full-cell host stability was not probed.
+- ``1 imag (unrelaxed estimate)`` — approximate rigid-host curvature estimate
+  from an unrelaxed transition-state pre-screen; relax the transition state
+  before treating it as a confirmed saddle.
+- ``0 imag ⚠`` — all probed muon modes are positive (local minimum rather than
+  a transition state).
+- ``2 imag ⚠`` / ``3 imag ⚠`` — higher-order saddle or ridge; nudge along a
+  transverse imaginary mode and re-relax.
+- ``near-zero mode ⚠`` — at least one probed mode lies within ``|ν| ≤ 5 cm⁻¹``,
+  making the curvature sign numerically ambiguous.
+- ``non-stationary ⚠`` — unconstrained muon force ``|F_μ|`` exceeds the
+  stationarity tolerance, so curvature does not classify a stationary point.
+- ``host instability ⚠`` — in ``Full cell`` mode, one or more non-acoustic host
+  optical modes are imaginary.
+- ``(earlier)`` — appended when the transition state has been relaxed, nudged,
+  or modified since the phonon run; re-run the row to validate the current
+  geometry.
 
 ``ZPE`` reads ``(earlier)`` when the phonon job read an earlier relaxation of the site
 than the one it now points at, for example after ``Continue relaxation…``. The sum
@@ -319,6 +395,14 @@ rows ``Basis Precision`` / ``Cutoff Energy``, ``SCF Energy Tolerance``, and
 - ``Farms`` — the ``NUM_FARMS`` value, from 1 to 999, the most CASTEP
   accepts; ``1`` disables task farming. A project saved with a count above
   999 reads it as 999.
+- ``Mode`` — ``Full cell`` (every ion displaced) or ``Muon only`` (host ions
+  held fixed, 3 displacements). Defaults to ``Full cell`` for equilibrium
+  stopping sites and ``Muon only`` for transition states. On unrelaxed
+  transition states ``Mode`` is locked to ``Muon only`` with the tooltip
+  ``A full-cell phonon calculation requires a relaxed structure.``. When
+  ``Muon only`` is selected, manual ``IONIC_CONSTRAINTS``, ``FIX_COM``,
+  ``FIX_ALL_IONS``, and ``PHONON_SUM_RULE_METHOD`` overrides are refused because
+  MuFinder manages them automatically.
 
 The ``Task`` row is shown locked at ``PHONON``. There is no phonon-method
 choice: every row runs finite displacement (see `CASTEP phonon methods`_).
@@ -347,8 +431,12 @@ net ``SPIN`` or any per-atom ``SPIN=`` token in its ``.cell`` is non-zero. When
 the source ``.param`` cannot be read, a muonium source still defaults to
 spin-polarised, matching how its relaxation was written.
 ``SCF Energy Tolerance`` defaults to ``1e-9 eV``, tighter than for other
-workflows, because phonon forces need a well-converged ground state. Values you
-set in the dialog override the inherited defaults for that row only.
+workflows, because phonon forces need a well-converged ground state. An
+unrelaxed transition state has no source relaxation, so it inherits the
+project's convergence defaults (``CUT_OFF_ENERGY``, ``XC_FUNCTIONAL``, and
+``KPOINT_MP_GRID`` rescaled to the supercell) plus spin polarisation for
+muonium or magnetic hosts. Values you set in the dialog override the inherited
+defaults for that row only.
 
 **Several rows at once.** With more than one row selected, values that differ
 between rows are marked as mixed and are left untouched unless you edit them.
@@ -396,7 +484,11 @@ within the CASTEP seed limit:
 - ``SPECIES_MASS`` and ``SPECIES_GAMMA`` for ``H:mu``. The mass is the CODATA
   muon mass, 0.1134289257 amu, and the gyromagnetic ratio is the CODATA value, twice the muon magnetic moment over ħ, ≈ 8.516155 × 10⁸ rad s⁻¹ T⁻¹
   (γ\ :sub:`μ` / 2π ≈ 135.53881 MHz T⁻¹), both taken from ``scipy.constants``;
-- ``CHARGE`` (``1`` for a positive muon, ``0`` for muonium).
+- ``CHARGE`` (``1`` for a positive muon, ``0`` for muonium);
+- in ``Muon only`` mode, ``FIX_COM : FALSE`` and a ``%BLOCK IONIC_CONSTRAINTS``
+  block in ``.cell`` fixing every host ion while leaving ``H:mu`` free, plus
+  ``PHONON_SUM_RULE_METHOD : NONE`` in ``.param`` so CASTEP does not project
+  out translational modes from the constrained 3-DOF muon dynamical matrix.
 
 A spin-polarised job writes the relaxed structure's per-atom ``SPIN=`` values,
 which are the source relaxation's, so a magnetic host starts from the moments
@@ -412,18 +504,22 @@ added when the relaxation that represents its cluster passes the same checks,
 in the pin's charge state):
 
 - the relaxation is the one the site records, or a relaxation of the site in
-  the other charge state from its row in ``Muon Sites -> Relaxations``, so a
+  the other charge state from its row in ``Muon Sites > Relaxations``, so a
   site relaxed as both a positive muon and muonium is listed once per charge
   state;
 - that run, and the job that produced it, completed successfully;
-- the job is a muon relaxation from ``Muon Sites -> Relaxations``, or a
+- the job is a muon relaxation from ``Muon Sites > Relaxations``, or a
   relaxation brought in through :doc:`/user_guide/relaxation_import`;
 - the run produced a parsed relaxed structure;
 - the relaxed structure contains an ``H:mu`` atom.
 
-UEP candidates, generated sites, failed relaxations, pristine relaxations, and
-manual sites without a structural relaxation are excluded because their ionic
-coordinates have not been relaxed for a phonon calculation.
+Unrelaxed transition-state sites are also eligible in ``Muon only`` mode for
+fast curvature pre-screening; their geometry is bound by a structure
+fingerprint so relaxing or nudging the site marks any pre-screen result as
+``(earlier)`` and allocates a fresh seed directory on the next run. UEP
+candidates, generated stopping sites, failed relaxations, pristine relaxations,
+and manual equilibrium sites without a structural relaxation remain excluded
+because their ionic coordinates have not been relaxed for a phonon calculation.
 
 CASTEP phonon methods
 ---------------------
@@ -569,15 +665,27 @@ the first time it is shown. Each muon mode's width ``Δx`` is in the page's
 
    Below it the tab lists every Gamma-point mode with its frequency, muon
    participation, and the muon's displacement direction (the participation of the three selected
-   muon-dominated modes is highlighted), next to a 3D structure viewer (see
-   :doc:`/user_guide/structure_viewer`). Selecting a mode updates the viewer. ``Amplitude (Å)`` (default ``1.00``) sets the largest displayed atomic
+   muon-dominated modes is highlighted, and negative/imaginary frequencies are
+   flagged in warning colour), next to a 3D structure viewer (see
+   :doc:`/user_guide/structure_viewer`). Selecting a mode updates the viewer.
+   When an imaginary mode (``ν < 0 cm⁻¹``) is selected, an ``Imaginary mode``
+   banner reports its imaginary frequency (``<freq>i cm⁻¹``) and the viewer
+   animates smoothly along its normalized real curvature eigenvector, so you can
+   inspect reaction-coordinate or transverse off-ridge displacements directly.
+   ``Amplitude (Å)`` (default ``1.00``) sets the largest displayed atomic
    displacement. ``Play animation`` oscillates the structure about equilibrium
    with the period set by ``Cycle time (s)``; ``Reset`` returns to the
    equilibrium phase; ``Show vectors`` (off by default) overlays the
    full-amplitude mode vectors as fixed reference arrows.
 
 ``Muon coupling``
-   Lists the atoms nearest the muon, closest first: each atom's one-based CASTEP
+   For ``Muon only`` runs, host lattice ions were held fixed during the partial
+   Hessian, so host displacements are zero and muon–host entanglement is not
+   evaluated; the tab displays an informative frozen-host notice instead of
+   coupling tables. Run Quantum Corrections in ``Full cell`` mode on a relaxed
+   structure to compute host-lattice coupling and entanglement witnesses.
+
+   For ``Full cell`` runs, lists the atoms nearest the muon, closest first: each atom's one-based CASTEP
    index, species, distance from the muon in Å (to the nearest periodic image)
    and ``|c|``. Atoms within 0.001 Å of each other in distance go in index order.
    ``Atoms shown`` (default 12) sets how many are listed, up to every atom in the
@@ -640,6 +748,8 @@ References
 - M. Gomilšek, F. L. Pratt, S. P. Cottrell, S. J. Clark, and T. Lancaster,
   *Many-body quantum muon effects and quadrupolar coupling in solids*,
   Commun. Phys. **6**, 142 (2023), DOI: ``10.1038/s42005-023-01260-7``.
+- T. U. Ito, W. Higemoto, and K. Shimomura, Phys. Rev. B **108**, 224301 (2023),
+  DOI: ``10.1103/PhysRevB.108.224301``.
 
 For developers
 --------------

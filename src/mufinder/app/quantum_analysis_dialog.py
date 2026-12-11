@@ -87,6 +87,7 @@ from mufinder.science.quantum_phonons import (
     w2_entanglement_witness,
 )
 from mufinder.services.principal_zpes import SitePrincipalZPEs, site_principal_zpes
+from mufinder.services.quantum_results import PHONON_SCOPE_MUON_ONLY, phonon_scope_from_result_data
 
 
 #: How many of the muon's nearest atoms ``Muon Coupling`` lists at first.
@@ -99,6 +100,24 @@ PRINCIPAL_ZPE_TOOLTIP = (
     "Gamma-point dynamical matrix, summed over every mode. Directions are in the host "
     "crystal's axes, and an axis has no sense."
 )
+
+#: Text shown on the ``Muon coupling`` tab when the calculation held host ions fixed.
+FROZEN_HOST_COUPLING_MESSAGE = (
+    "Host lattice ions were held fixed during this Muon only partial Hessian calculation, "
+    "so host-lattice displacements are zero and muon–host entanglement (w1 and w2) is not "
+    "evaluated. Run Quantum Corrections in Full cell mode on a relaxed structure to compute "
+    "host-lattice coupling and entanglement witnesses."
+)
+
+
+def _imaginary_mode_text(frequency_cm: float) -> str:
+    """Return the indicator banner text for an imaginary phonon mode (``frequency_cm < 0``)."""
+
+    return (
+        f"Imaginary mode ({abs(frequency_cm):.1f}i cm⁻¹): "
+        "animating displacement along the unstable curvature eigenvector."
+    )
+
 
 #: ``Distance (Å)``, the column ``Muon Coupling`` is ordered by at first.
 _NEIGHBOUR_DISTANCE_COLUMN = 2
@@ -247,20 +266,24 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
             self._reapply_phonon_mode_colors()
 
     def _reapply_phonon_mode_colors(self) -> None:
-        """Refresh muon-dominant participation foregrounds and animation styling."""
+        """Refresh muon-dominant participation, imaginary-frequency and animation styling."""
 
         table = getattr(self, "_phonon_mode_table", None)
         rows = getattr(self, "_phonon_mode_rows", None)
         if table is not None and rows:
-            success_color = QColor(current_palette().success)
-            if success_color.isValid():
-                with QSignalBlocker(table):
-                    for row_index, row in enumerate(rows):
-                        if not row.muon_dominant:
-                            continue
-                        item = table.item(row_index, 2)
-                        if item is not None:
-                            item.setForeground(success_color)
+            palette = current_palette()
+            success_color = QColor(palette.success)
+            warning_color = QColor(palette.warning)
+            with QSignalBlocker(table):
+                for row_index, row in enumerate(rows):
+                    if row.frequency_cm < 0.0 and warning_color.isValid():
+                        freq_item = table.item(row_index, 1)
+                        if freq_item is not None:
+                            freq_item.setForeground(warning_color)
+                    if row.muon_dominant and success_color.isValid():
+                        part_item = table.item(row_index, 2)
+                        if part_item is not None:
+                            part_item.setForeground(success_color)
         if hasattr(self, "_phonon_play_button") and hasattr(self, "_phonon_animation_status_label"):
             self._update_phonon_animation_controls(self._phonon_play_button.isChecked())
         if (
@@ -423,6 +446,13 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         controls.addStretch(1)
         layout.addLayout(controls)
 
+        self._imaginary_mode_label = QLabel("", tab)
+        self._imaginary_mode_label.setWordWrap(True)
+        self._imaginary_mode_label.setAccessibleName("Imaginary mode indicator")
+        style_warning_text(self._imaginary_mode_label)
+        self._imaginary_mode_label.setVisible(False)
+        layout.addWidget(self._imaginary_mode_label)
+
         splitter = QSplitter(Qt.Orientation.Horizontal, tab)
         self._phonon_mode_table = _quantum_analysis_table(
             ("Mode", "Frequency (cm⁻¹)", "Muon participation", "Muon direction"),
@@ -450,6 +480,24 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
         layout = QVBoxLayout(tab)
         layout.setContentsMargins(card_margins())
         layout.setSpacing(form_spacing())
+
+        if phonon_scope_from_result_data(self._result_data) == PHONON_SCOPE_MUON_ONLY:
+            layout.addLayout(
+                _section_header(
+                    "Muon coupling unavailable for Muon only runs",
+                    "Host ions were fixed in this partial Hessian calculation.",
+                    self._show_correlation_help,
+                )
+            )
+            notice = QLabel(FROZEN_HOST_COUPLING_MESSAGE, tab)
+            notice.setWordWrap(True)
+            notice.setAccessibleName("Frozen-host coupling notice")
+            style_hint_text(notice)
+            layout.addWidget(notice)
+            layout.addStretch(1)
+            self._frozen_host_coupling_label = notice
+            self._neighbour_table = None
+            return
 
         layout.addLayout(
             _section_header(
@@ -696,7 +744,19 @@ class QuantumPhononAnalysisDialog(StructureViewerDialog):
 
     def _sync_selected_phonon_mode(self) -> None:
         self._current_phonon_mode_row = self._selected_phonon_mode_row()
+        self._update_imaginary_mode_indicator(self._selected_phonon_mode())
         self._refresh_phonon_mode_view()
+
+    def _update_imaginary_mode_indicator(self, mode: PhononModeAnalysisRow | None) -> None:
+        label = getattr(self, "_imaginary_mode_label", None)
+        if label is None:
+            return
+        if mode is not None and mode.frequency_cm < 0.0:
+            label.setText(_imaginary_mode_text(mode.frequency_cm))
+            label.setVisible(True)
+        else:
+            label.setText("")
+            label.setVisible(False)
 
     def _update_phonon_animation_controls(self, playing: bool) -> None:
         if playing:
@@ -1188,7 +1248,9 @@ def _matrix_table(accessible_name: str) -> QTableWidget:
 def _fill_phonon_mode_table(table: QTableWidget, rows: list[PhononModeAnalysisRow]) -> None:
     previous = table.blockSignals(True)
     table.setRowCount(len(rows))
-    success_color = QColor(current_palette().success)
+    palette = current_palette()
+    success_color = QColor(palette.success)
+    warning_color = QColor(palette.warning)
     for row_index, row in enumerate(rows):
         values = (
             str(row.mode_index),
@@ -1198,7 +1260,9 @@ def _fill_phonon_mode_table(table: QTableWidget, rows: list[PhononModeAnalysisRo
         )
         for column, value in enumerate(values):
             item = QTableWidgetItem(value)
-            if column == 2 and row.muon_dominant and success_color.isValid():
+            if column == 1 and row.frequency_cm < 0.0 and warning_color.isValid():
+                item.setForeground(warning_color)
+            elif column == 2 and row.muon_dominant and success_color.isValid():
                 item.setForeground(success_color)
             table.setItem(row_index, column, item)
     table.resizeRowsToContents()

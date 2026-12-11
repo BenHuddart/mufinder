@@ -312,7 +312,8 @@ def test_a_result_whose_site_is_gone_still_opens_its_analysis(
     assert view._sources_table.rowCount() == 1
     assert view._sources_table.item(0, 0).text() == "siteA"
     assert view._sources_table.item(0, 1).text() == "positive muon"
-    assert view._sources_table.item(0, 4).text() == "0.500"
+    assert view._sources_table.item(0, 2).text() == "Full cell"
+    assert view._sources_table.item(0, 5).text() == "0.500"
     assert view._source_rows[0].key == f"result:{result.id}"
     assert view._source_rows[0].read_only is True
     view._sources_table.selectRow(0)
