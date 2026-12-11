@@ -888,7 +888,7 @@ class TemplateEditorDialog(QDialog):
                 )
             )
         messages += [
-            _Message("error", problem.line, problem.message)
+            _Message("error", problem.line, problem.message, problem.fix_label, problem.fix)
             for problem in validate_template_text(text)
         ]
         messages += [
@@ -925,8 +925,11 @@ class TemplateEditorDialog(QDialog):
             grid = QGridLayout(table)
             grid.setContentsMargins(0, 0, 0, 0)
             grid.setColumnStretch(2, 1)
+            seen: dict[str, int] = {}
             for row, message in enumerate(messages):
-                self._add_message_row(grid, row, message)
+                label = message.fix_label
+                self._add_message_row(grid, row, message, occurrence=seen.get(label, 0))
+                seen[label] = seen.get(label, 0) + 1
             self._messages_layout.addWidget(table)
         else:
             empty = QLabel("No problems found.", self._messages_widget)
@@ -958,8 +961,14 @@ class TemplateEditorDialog(QDialog):
         self._messages_area.setMaximumHeight(most)
         self._messages_area.setMinimumHeight(max(least, min(most, content)))
 
-    def _add_message_row(self, grid: QGridLayout, row: int, message: _Message) -> None:
-        """Lay out one message: kind, ``Line N`` button, text and its button, in columns."""
+    def _add_message_row(
+        self, grid: QGridLayout, row: int, message: _Message, *, occurrence: int = 0
+    ) -> None:
+        """Lay out one message: kind, ``Line N`` button, text and its button, in columns.
+
+        ``occurrence`` counts the earlier messages with the same button
+        label, so the button makes this message's own fix.
+        """
 
         parent = grid.parentWidget()
         kind = QLabel(_KIND_LABELS[message.kind], parent)
@@ -992,8 +1001,11 @@ class TemplateEditorDialog(QDialog):
         button: QPushButton | None = None
         if message.fix is not None:
             button = QPushButton(message.fix_label, parent)
-            button.setToolTip("Change the template as this warning suggests.")
-            button.clicked.connect(lambda *_, label=message.fix_label: self._apply_fix(label))
+            button.setToolTip(
+                f"Change the template as this {_KIND_LABELS[message.kind].lower()} suggests."
+            )
+            key = (message.fix_label, occurrence)
+            button.clicked.connect(lambda *_, key=key: self._apply_fix(*key))
         elif message.action is not None:
             button = QPushButton(message.fix_label, parent)
             button.setToolTip("Review the values MuFinder can fill in.")
@@ -1003,20 +1015,22 @@ class TemplateEditorDialog(QDialog):
         line.addStretch(0)
         grid.addLayout(line, row, 2)
 
-    def _apply_fix(self, label: str) -> None:
-        """Make the fix named ``label``, worked out from the text as it is now.
+    def _apply_fix(self, label: str, occurrence: int = 0) -> None:
+        """Make the ``occurrence``-th fix labelled ``label``, from the text as it is now.
 
         The messages lag typing by the refresh delay, so a fix shown for
-        older text is recomputed; one that no longer applies only refreshes.
+        older text is recomputed (lines typed above it move it down); one
+        that no longer applies only refreshes.
         """
 
-        fixes = {
-            advice.fix_label: advice.fix
-            for advice in template_text_advice(self.template_text())
-            if advice.fix is not None
-        }
-        if label in fixes:
-            self.apply_edits([fixes[label]])
+        text = self.template_text()
+        fixes = [
+            message.fix
+            for message in (*validate_template_text(text), *template_text_advice(text))
+            if message.fix is not None and message.fix_label == label
+        ]
+        if occurrence < len(fixes):
+            self.apply_edits([fixes[occurrence]])
         else:
             self.refresh()
 

@@ -1230,7 +1230,11 @@ underneath:
 The messages list, by kind:
 
 - ``Error``: what stops the template being used, as ``OK`` would refuse it
-  (above). ``OK`` is unavailable while there is one.
+  (above). ``OK`` is unavailable while there is one. A ``{{…}}`` that is not
+  a template variable but is close to exactly one (``{{walltme}}``) has a
+  button, ``Use {{walltime}}``, that puts that variable in its place; each
+  such mistake gets its own button. A name close to none (``{{nodes}}``), or
+  to more than one, has no button.
 - ``Warning``: no ``#SBATCH`` line before the first command uses
   ``{{queue}}``, or none uses ``{{mem_per_cpu}}`` (``sbatch`` reads no later
   ``#SBATCH`` line). Each has a button: ``Add queue line`` and ``Add memory

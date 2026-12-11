@@ -528,6 +528,64 @@ def test_a_fix_clicked_before_the_refresh_uses_the_text_as_it_is(make_dialog) ->
     assert lines[5] == "#SBATCH -p {{queue}}"
 
 
+def test_a_mistyped_variable_gets_a_use_button_for_its_close_name(make_dialog) -> None:
+    text = (
+        "#!/bin/bash\n#SBATCH -t {{walltme}}\n#SBATCH -J {{walltme}}\n#SBATCH -N {{nodes}}\n"
+        "{{castep_comand}}\n"
+    )
+    dialog = make_dialog(text=text)
+    dialog.show()
+    QApplication.processEvents()
+
+    walltime = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    assert len(walltime) == 2
+    assert walltime[0].toolTip() == "Change the template as this error suggests."
+    # {{nodes}} is not close to one name, so its error has no button.
+    assert not [b for b in dialog._messages_widget.findChildren(QPushButton) if "nodes" in b.text()]
+
+    # Each button changes its own occurrence and only that {{…}}.
+    walltime[1].click()
+    assert dialog.template_text().split("\n")[1:3] == [
+        "#SBATCH -t {{walltme}}",
+        "#SBATCH -J {{walltime}}",
+    ]
+    QApplication.processEvents()
+    _button(dialog, "Use {{castep_command}}").click()
+    assert dialog.template_text().split("\n")[4] == "{{castep_command}}"
+    QApplication.processEvents()
+    _button(dialog, "Use {{walltime}}").click()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltime}}"
+    assert [m for m in dialog.messages() if m.startswith("Error")] == [
+        "Error: Line 4: {{nodes}} is not a template variable."
+    ]
+
+    # One undo step a fix.
+    dialog.editor().undo()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltme}}"
+    assert dialog.template_text().split("\n")[4] == "{{castep_command}}"
+
+
+def test_two_typos_on_one_line_each_fix_their_own(make_dialog) -> None:
+    dialog = make_dialog(
+        text="#!/bin/bash\n#SBATCH -t {{walltme}} {{walltim}}\n{{castep_command}}\n"
+    )
+    dialog.show()
+    QApplication.processEvents()
+
+    buttons = [
+        b
+        for b in dialog._messages_widget.findChildren(QPushButton)
+        if b.text() == "Use {{walltime}}"
+    ]
+    assert len(buttons) == 2
+    buttons[1].click()
+    assert dialog.template_text().split("\n")[1] == "#SBATCH -t {{walltme}} {{walltime}}"
+
+
 def test_closing_the_editor_stops_a_pending_refresh(make_dialog) -> None:
     dialog = make_dialog(text=_PLAIN)
     dialog.editor().replace_text(_PLAIN + "echo\n")

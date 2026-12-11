@@ -16,6 +16,7 @@ from mufinder.services.script_template import (
     TemplateEdit,
     TemplateSpan,
     builtin_template_text,
+    close_template_variable,
     is_comment_line,
     omitted_line_reason,
     preview_template_lines,
@@ -744,6 +745,43 @@ def test_validate_template_text_reports_each_problem_by_line() -> None:
         render_job_script(**_render_kwargs(template_script_text=text))
     assert raised.value.problems == tuple(problems)
     assert "Line 2: {{jobname}} is not a template variable." in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("typed", "offered"),
+    [
+        ("walltme", "walltime"),
+        ("jobname", "job_name"),
+        ("Walltime", "walltime"),
+        ("castep_comand", "castep_command"),
+        ("num_procs", "num_processes"),
+        ("nodes", None),
+        ("foo", None),
+        ("seed", None),
+    ],
+)
+def test_close_template_variable_offers_the_one_close_name(typed: str, offered) -> None:  # noqa: ANN001
+    assert close_template_variable(typed) == offered
+
+
+def test_close_template_variable_offers_nothing_when_two_names_are_close() -> None:
+    # Equally close, and both close though not equally.
+    assert close_template_variable("alpha_x", ("alpha_a", "alpha_b")) is None
+    assert close_template_variable("alpha_ab", ("alpha_a", "alpha_b", "alpha_abc")) is None
+    assert close_template_variable("alpha_ab", ("alpha_abc", "omega")) == "alpha_abc"
+
+
+def test_a_mistyped_variable_carries_the_edit_to_its_close_name() -> None:
+    text = "#!/bin/bash\n#SBATCH -t {{walltme}} -J {{ jobnme }}\n#SBATCH -N {{nodes}}\n{{castep_command}}\n"
+
+    problems = validate_template_text(text)
+
+    assert [(p.line, p.fix_label, p.fix) for p in problems] == [
+        (2, "Use {{walltime}}", TemplateEdit(2, 11, 22, "{{walltime}}")),
+        (2, "Use {{job_name}}", TemplateEdit(2, 26, 38, "{{job_name}}")),
+        (3, "", None),
+    ]
+    assert problems[0].message == "{{walltme}} is not a template variable."
 
 
 @pytest.mark.parametrize(
