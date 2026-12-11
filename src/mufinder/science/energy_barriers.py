@@ -1319,6 +1319,17 @@ def _unwrapped_hop_endpoints(
     return f_start, f_end_raw + shift
 
 
+def unwrapped_hop_endpoints(
+    start_fractional: Sequence[float],
+    end_fractional: Sequence[float],
+    lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the exact unwrapped ``(f_A, f_B + m)`` endpoint pair for a hop."""
+
+    lattice = lattice_matrix(lattice_vectors, error=EnergyBarrierError)
+    return _unwrapped_hop_endpoints(start_fractional, end_fractional, lattice)
+
+
 def _host_positions_fractional(structure: Structure) -> np.ndarray:
     positions = np.asarray(structure.fractional_positions, dtype=float).reshape(-1, 3)
     keep = [index for index, label in enumerate(structure.species) if not is_muon_label(label)]
@@ -2559,6 +2570,7 @@ def _sample_hop_pathway(
     *,
     via_fractional: Sequence[float] | None,
     n_points: int,
+    preserve_via_image: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     if int(n_points) < 2:
         raise EnergyBarrierError("Hop profiles require at least two sample points.")
@@ -2576,7 +2588,7 @@ def _sample_hop_pathway(
         via_raw = np.asarray(via_fractional, dtype=float).reshape(3)
         if not np.all(np.isfinite(via_raw)):
             raise EnergyBarrierError("via_fractional must contain finite fractional coordinates.")
-        if _is_explicit_periodic_image(via_raw):
+        if preserve_via_image or _is_explicit_periodic_image(via_raw):
             f_via = via_raw
         else:
             f_mid = 0.5 * (f_start + f_end)
@@ -2613,6 +2625,7 @@ def hop_clearance_profile(
     *,
     via_fractional: Sequence[float] | None = None,
     n_points: int = 51,
+    preserve_via_image: bool = False,
 ) -> HopProfile:
     """Sample nearest-host-atom clearance (Å) along a muon hop or two-segment pathway."""
 
@@ -2624,6 +2637,7 @@ def hop_clearance_profile(
         end_fractional,
         via_fractional=via_fractional,
         n_points=n_points,
+        preserve_via_image=preserve_via_image,
     )
     clearances = _host_clearances_ang(frac, host_frac, lattice)
     return HopProfile(
@@ -2645,6 +2659,7 @@ def hop_uep_profile(
     via_fractional: Sequence[float] | None = None,
     n_points: int = 51,
     relative_to_start: bool = False,
+    preserve_via_image: bool = False,
 ) -> HopProfile:
     """Sample total UEP electrostatic potential (eV) along a muon hop or two-segment pathway."""
 
@@ -2658,6 +2673,7 @@ def hop_uep_profile(
         end_fractional,
         via_fractional=via_fractional,
         n_points=n_points,
+        preserve_via_image=preserve_via_image,
     )
     potentials = _evaluate_uep_potential(frac, lattice, uep_field)
     if relative_to_start and potentials.size:

@@ -7,7 +7,7 @@ import re
 #: Words that keep their capitals in a title or control label wherever they stand:
 #: proper nouns. Acronyms (``UEP``, ``CASTEP``) and single capitals (``K-point``)
 #: pass without a listing.
-TITLE_PROPER_NOUNS = ("MuFinder", "Qt", "Hubbard", "Gaussian", "Fourier")
+TITLE_PROPER_NOUNS = ("MuFinder", "Qt", "Hubbard", "Gaussian", "Fourier", "Hessian")
 
 #: The page and panel names ``docs/ui_text.rst`` allows a title or control label
 #: to keep capitalised when naming the page or panel. The other pages are left
