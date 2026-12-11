@@ -187,6 +187,9 @@ class ClusterSetupDialog(QDialog):
         self._cluster_list = QListWidget(panel)
         self._cluster_list.setAccessibleName("Saved clusters")
         self._cluster_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        # Styled before any row is current: with accessibility on, setting the
+        # current row lays the rows out at once, at the height they have then.
+        self._cluster_list.ensurePolished()
         panel_layout.addWidget(self._cluster_list, 1)
         buttons = QHBoxLayout()
         self._add_button = QPushButton("Add", panel)

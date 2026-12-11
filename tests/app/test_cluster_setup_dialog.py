@@ -18,9 +18,13 @@ from mufinder.app.cluster_setup_dialog import ClusterSetupDialog
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
 from mufinder.services.script_template import builtin_template_text
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialogButtonBox
+from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
-from tests.support.qt import pump_until
+from tests.support.qt import (
+    accessibility_active,
+    assert_rows_laid_out_at_their_height,
+    pump_until,
+)
 
 
 class _FakeSettings:
@@ -1569,3 +1573,28 @@ def test_cluster_setup_dialog_loads_redwood_accounting_default(qapp) -> None:
     dialog._select_cluster("Redwood")
     assert dialog._accounting_command_edit.text() == "/usr/local/shared/slurm/bin/sacct"
     dialog.close()
+
+
+def test_saved_clusters_rows_keep_their_height_with_accessibility_on(restore_app_theme) -> None:  # noqa: ANN001
+    from mufinder.app import theme as theme_module
+
+    theme_module.apply_theme(restore_app_theme, theme_module.THEME_LIGHT)
+    # A screen reader bridge (as on GNOME) lays the rows out when the current
+    # row is set; set before the list is styled, the rows stayed bare-font apart.
+    settings = _FakeSettings()
+    scarf = load_cluster_config(settings, "SCARF")
+    save_cluster_configs(
+        settings, [replace(scarf, name=name) for name in ("Alpha", "Beta", "Gamma")]
+    )
+    with accessibility_active():
+        dialog = ClusterSetupDialog(settings=settings)
+        dialog.show()
+        QApplication.processEvents()
+
+        rows = dialog._cluster_list.count()
+        assert rows >= 3
+        assert_rows_laid_out_at_their_height(dialog._cluster_list, rows)
+        assert dialog._cluster_list.sizeHintForRow(0) > dialog._cluster_list.fontMetrics().height()
+        dialog.hide()
+        dialog.deleteLater()
+        QApplication.processEvents()
