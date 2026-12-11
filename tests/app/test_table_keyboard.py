@@ -714,7 +714,10 @@ TABLES = {
         _page("muon_sites_summary_widget", "MuonSitesSummaryWidget"),
         ("Muon Sites", "Muon Sites"),
     ),
-    "energy barriers": (_page("energy_barriers_widget", "EnergyBarriersWidget"), ("Paths",)),
+    "energy barriers": (
+        _page("energy_barriers_widget", "EnergyBarriersWidget"),
+        ("Candidate loci", "Saved transition states", "Paths"),
+    ),
     "pristine relaxation": (
         _page("relaxation_widget", "PristineRelaxationWidget", rows=2),
         ("Relaxation Jobs",),

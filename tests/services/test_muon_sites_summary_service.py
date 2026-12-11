@@ -10,9 +10,6 @@ import pytest
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.enums import JobStatus
 from mufinder.services.muon_sites_summary import (
-    ENERGY_BARRIERS_SCOPE,
-    NO_PINNED_SITES_NOTICE,
-    QUANTUM_CORRECTIONS_SCOPE,
     analysis_workspace_created_record,
     build_muon_sites_summary_snapshot,
     grouping_method_text,
@@ -22,14 +19,11 @@ from mufinder.services.muon_sites_summary import (
     relaxed_site_grouping,
     relaxed_sites_grouped_record,
     summary_export_header_lines,
-    downstream_site_scope,
     has_pinned_sites,
     pinned_muon_sites,
     pinned_sites_by_representative,
     pinned_source_selection,
     relaxed_site_names,
-    set_show_every_relaxed_site,
-    show_every_relaxed_site,
     store_muon_sites_summary_snapshot,
     validated_muon_sites_summary_snapshot,
 )
@@ -38,7 +32,6 @@ from mufinder.services.analysis_workspaces import (
     find_analysis_workspace,
     set_analysis_workspaces,
 )
-from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from tests.support.muon_sites import (
     host_project,
     MUONIUM_RELAXATION_CALC_TYPE,
@@ -154,23 +147,6 @@ def test_a_pinned_site_whose_relaxation_was_reset_is_unresolved(project) -> None
 
     assert selection.keys() == [str(low_a.id)]
     assert [site.cluster_index for site in selection.unresolved] == [2]
-    scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE)
-    assert "1 pinned site is no longer an eligible relaxed site (its relaxation was" in scope.notice
-
-
-def test_two_unresolved_pinned_sites_read_in_the_plural(project) -> None:
-    _service, doc, host = project
-    low_a, _low_b, high, workspace = two_site_project(doc, host)
-    _pin(doc, workspace)
-    doc.jobs[relaxation_job_id(doc, high)].status = JobStatus.DEFINED
-    doc.jobs[relaxation_job_id(doc, low_a)].status = JobStatus.DEFINED
-
-    notice = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE).notice
-
-    assert (
-        "are no longer eligible relaxed sites (their relaxations were started again or removed)"
-        in notice
-    )
 
 
 def test_the_pinned_sites_follow_the_analysis_s_current_grouping(project) -> None:
@@ -216,36 +192,13 @@ def test_a_pin_only_resolves_sites_of_its_own_charge_state(project) -> None:
     assert len(selection.unresolved) == 1
 
 
-# --- downstream scope --------------------------------------------------------
-
-
-def test_downstream_scope_lists_pinned_sites_then_tracked_ones(project) -> None:
-    _service, doc, host = project
-    low_a, low_b, high, workspace = two_site_project(doc, host)
-    _pin(doc, workspace)
-    candidates = eligible_quantum_source_candidates(doc)
-
-    scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
-
-    assert not scope.show_every_site
-    assert scope.notice == ""
-    assert [c.key for c in scope.scoped_candidates(candidates)] == [str(low_a.id), str(high.id)]
-    assert [c.key for c in scope.scoped_candidates(candidates, keep_keys=[str(low_b.id)])] == [
-        str(low_a.id),
-        str(high.id),
-        str(low_b.id),
-    ]
-    assert scope.pinned_label(str(high.id)) == "4b · cluster 2"
-    assert scope.pinned_label(str(low_b.id)) == ""
+# --- site record naming ------------------------------------------------------
 
 
 def test_a_relaxed_site_is_named_by_its_site_record_else_its_own_label(project) -> None:
     _service, doc, host = project
     low_a, low_b, high, workspace = two_site_project(doc, host)
     _pin(doc, workspace)
-    candidates = eligible_quantum_source_candidates(doc)
-    by_key = {candidate.key: candidate for candidate in candidates}
-    scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
 
     # The Site catalogue's record name, else the site's own label.
     assert relaxed_site_names(doc) == {
@@ -253,54 +206,7 @@ def test_a_relaxed_site_is_named_by_its_site_record_else_its_own_label(project) 
         str(low_b.id): "low_b",
         str(high.id): "4b · site 2",
     }
-    assert relaxed_site_names(doc, hop=True)[str(high.id)] == "4b · site 2"
-    assert scope.site_name(by_key[str(high.id)]) == "4b · cluster 2"
-    assert scope.hop_site_name(by_key[str(high.id)]) == "4b · site 2"
-    assert scope.site_name(by_key[str(low_b.id)]) == "low_b"
-
-    # A page showing every relaxed site lists them by their own labels; the names the
-    # Journal writes with stay the record names.
-    set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
-    every = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
-    assert every.site_name(by_key[str(high.id)]) == "high"
-    assert relaxed_site_names(doc)[str(high.id)] == "4b · site 2"
-
-
-def test_show_every_relaxed_site_lists_every_eligible_site(project) -> None:
-    _service, doc, host = project
-    two_site_project(doc, host)
-    candidates = eligible_quantum_source_candidates(doc)
-    set_show_every_relaxed_site(doc, QUANTUM_CORRECTIONS_SCOPE, True)
-
-    scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
-
-    assert scope.show_every_site
-    assert scope.scoped_candidates(candidates) == candidates
-    assert scope.pinned_label(candidates[0].key) == ""
-    # The choice is per workflow.
-    assert not show_every_relaxed_site(doc, ENERGY_BARRIERS_SCOPE)
-
-
-def test_no_pin_lists_nothing_and_says_so(project) -> None:
-    _service, doc, host = project
-    two_site_project(doc, host)
-    candidates = eligible_quantum_source_candidates(doc)
-
-    scope = downstream_site_scope(doc, QUANTUM_CORRECTIONS_SCOPE, candidates)
-
-    assert scope.scoped_candidates(candidates) == []
-    assert scope.notice == NO_PINNED_SITES_NOTICE
-
-
-def test_a_charge_state_without_a_pin_is_named_in_the_notice(project) -> None:
-    _service, doc, host = project
-    _low_a, _low_b, _high, workspace = two_site_project(doc, host)
-    add_relaxed_muon_site(doc, label="mu0", charge_calc_type=MUONIUM_RELAXATION_CALC_TYPE)
-    _pin(doc, workspace)
-
-    scope = downstream_site_scope(doc, ENERGY_BARRIERS_SCOPE)
-
-    assert "No muonium sites are pinned" in scope.notice
+    assert relaxed_site_names(doc, hop=True) == relaxed_site_names(doc)
 
 
 def test_pinned_sites_are_keyed_by_workspace_and_representative_job(project) -> None:
@@ -323,17 +229,6 @@ def test_pinned_sites_are_keyed_by_workspace_and_representative_job(project) -> 
         (mu_workspace["id"], relaxation_job_id(doc, muonium)),
     ]
     assert pinned[(mu_workspace["id"], relaxation_job_id(doc, muonium))].label == "Cluster 1"
-
-
-def test_show_every_relaxed_site_survives_save_and_reload(project) -> None:
-    service, doc, _host = project
-    set_show_every_relaxed_site(doc, ENERGY_BARRIERS_SCOPE, True)
-
-    service.save_project(doc)
-    reloaded = service.load_project(doc.project_root)
-
-    assert show_every_relaxed_site(reloaded, ENERGY_BARRIERS_SCOPE)
-    assert not show_every_relaxed_site(reloaded, QUANTUM_CORRECTIONS_SCOPE)
 
 
 # --- grouping parameters ----------------------------------------------------------

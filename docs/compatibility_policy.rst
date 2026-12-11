@@ -1836,15 +1836,27 @@ Compatibility ledger
        ``sources`` stored that never ran is not listed, nor counted as a use
        in the Site catalogue. Nothing is migrated and the schema is unchanged.
      - Current project data, not deprecated.
-   * - ``hyperfine_coupling`` and ``quantum_corrections`` entries of
-       ``ui_state["downstream_show_every_relaxed_site"]``
-     - Project ``ui_state``; ``mufinder.services.muon_sites_summary``
-     - Hyperfine Coupling and Quantum Corrections no longer show every relaxed
-       site: their rows are the sites chosen for them. The two entries are no
-       longer read and stay in a saved project as they were; the
-       ``energy_barriers`` and Magnetic Fields entries are read as before.
-     - Ignored data. Keep the key; drop the two entries only in a
-       saved-project migration that has another reason to run.
+   * - ``ui_state["downstream_show_every_relaxed_site"]``
+     - Project ``ui_state``; ``mufinder.persistence.migrations``
+       (``RETIRED_UI_STATE_KEYS``)
+     - Retired. All downstream workflows (Hyperfine Coupling, Quantum
+       Corrections, Magnetic Fields and Energy Barriers) pick sites from the
+       shared Site catalogue rather than toggling a per-workflow "Show every
+       relaxed site" scope. ``drop_retired_ui_state_keys`` drops this key on
+       project load.
+     - Keep in ``RETIRED_UI_STATE_KEYS`` while older projects may be loaded;
+       production code never writes this key.
+   * - ``PinnedSitesScopeBar`` (``mufinder.app.pinned_sites_scope``) and
+       ``DownstreamSiteScope`` / ``downstream_site_scope`` /
+       ``show_every_relaxed_site`` / ``set_show_every_relaxed_site`` /
+       ``ENERGY_BARRIERS_SCOPE`` / ``pinned_sites_notice``
+       (``mufinder.services.muon_sites_summary``)
+     - ``mufinder.app``; ``mufinder.services.muon_sites_summary``;
+       ``mufinder.services.energy_barrier_names``
+     - Removed. Energy Barriers picks equilibrium endpoints through
+       ``MuonSitesDialog`` and names hops directly from ``StoppingSite``
+       records via ``stopping_sites.site_record_names``.
+     - Removed; no compatibility shim needed.
    * - ``pseudo_spin_density_bohr3`` and ``pseudo_contact_field_T`` in a
        ``castep_hyperfine`` result's ``data``
      - Saved ``Result`` payloads; ``mufinder.services.hyperfine_results``,
@@ -2045,8 +2057,9 @@ their per-file atomic-write behaviour.
        ``ProjectDocument.analysis_workspaces`` entities and
        ``ui_state["relaxation_analysis_view_states"]`` behind the workspace dict
        shape; ``mufinder.services.muon_sites_summary`` reads and writes
-       ``Project.muon_sites_summary`` while keeping
-       ``downstream_show_every_relaxed_site`` in ``ui_state``. Project summary,
+       ``Project.muon_sites_summary`` (the retired
+       ``downstream_show_every_relaxed_site`` key in ``ui_state`` is dropped on
+       load by ``drop_retired_ui_state_keys``). Project summary,
        project survey, magnetic-field site options and imported-relaxation
        removal all read through those services rather than ``ui_state``. A build
        from before schema 9 loads a schema 9 project without its workspaces or

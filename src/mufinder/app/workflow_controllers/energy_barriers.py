@@ -1,55 +1,48 @@
-"""Energy-barriers (NEB) workflow controller.
+"""Energy-barriers (NEB & transition-state) workflow controller.
 
-Owns the nudged-elastic-band (NEB) diffusion-path workflow. Rows are the paths
-generated between two relaxed muon sites; each runs as a single NEB band job
-whose endpoints are those sites.
+Owns both tabs of the Energy Barriers workspace:
 
-- **Paths.** :meth:`EnergyBarriersController.generate_paths` enumerates the
-  distinct paths between the selected endpoints into the Energy Barriers form
-  state. Paths are removed with their jobs through the base's row-removal
-  procedure (``remove_keys``), for which the controller supplies the hooks:
-  :meth:`EnergyBarriersController.removal_items` and
-  :meth:`EnergyBarriersController.drop_removed_rows`, which drops paths from the
-  form state and from every definition (:meth:`EnergyBarriersController.remove_rows`).
-- **Source-key provenance.** Jobs are keyed by their *path source key*.
-  :meth:`EnergyBarriersController.materialize` writes ``job_ids_by_label`` keyed by
-  source key and stamps each expanded spec with ``provenance={"source_key": key}``.
-- **IDPP intermediate.** :meth:`EnergyBarriersController.materialize` aligns the
-  endpoints into the pristine host with ``prepare_transition_state_structures``
-  and seeds the band's middle image with ``idpp_intermediate_structure`` before
-  expanding through ``expand_nudged_elastic_band_jobs``.
-- **``.ts`` result.** :meth:`EnergyBarriersController.validate_artifacts` fails a
-  job whose ``.ts`` is missing or unparseable;
-  :meth:`EnergyBarriersController.build_result` contributes
-  ``transition_state_file``, ``barrier_height_eV``, ``num_images``,
-  ``image_labels``, ``reaction_coordinates`` and ``image_energies_eV``. Both the
-  NEB and the transition-state-search calc types are registered on
-  :attr:`calc_types`, so :meth:`handles_job` covers the ``.ts``-producing pair.
-- **Configure.** :meth:`EnergyBarriersController.configure_paths` takes the
-  Configure route of
-  :class:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController`
-  with the NEB dialog. A path that is not ready, a completed one included,
-  opens the dialog read-only, so a path never reads ``edited``.
-- **One page.** :meth:`EnergyBarriersController.refresh_view` lists every path with
-  its barriers, and :meth:`EnergyBarriersController.show_path` fills the inspector
-  for the selected one. A finished band whose path is no longer eligible, or that no
-  path names any more, keeps a row of its own, keyed by its path or its result.
+- **Transition states.** Populates :class:`TransitionStateExplorerWidget` with
+  symmetry-distinct candidate transition-state loci (and optional UEP field),
+  and lists saved transition-state :class:`~mufinder.domain.models.StoppingSite`
+  records with their constrained relaxation status, comparable ``ΔE``,
+  pre-constraint ``|F_μ|``, Gamma-point Hessian saddle verdict, and muon ZPE.
+  Wires explorer actions to :func:`create_transition_state_site`,
+  :func:`nudge_transition_state_off_ridge`, :func:`set_stopping_site_kind`,
+  :meth:`MuonRelaxationController.stage_transition_state`,
+  :meth:`QuantumCorrectionsController.ensure_and_run_muon_hessian`,
+  :class:`QuantumPhononAnalysisDialog`, and the ``Site catalogue``.
+- **Paths & barriers.** Generates symmetry-distinct hops between two equilibrium
+  stopping sites chosen via the ``Site catalogue`` (``accepted_kinds="stopping_sites"``),
+  links optional transition-state saddles per path in definition ``row_settings``
+  extras (preserved across ``Generate paths`` when the physical hop matches),
+  evaluates comparable classical and Ito *et al.* (*Phys. Rev. B* **108**,
+  224301 (2023)) ZPE-corrected barriers via :func:`evaluate_path_barriers`,
+  materialises TS-seeded or ``Auto (IDPP)`` ``POSITIONS_FRAC_INTERMEDIATE`` via
+  :func:`seeded_intermediate_structure`, snapshots seed provenance onto NEB jobs
+  and results on submission so later live edits never relabel completed bands,
+  reports imaginary-mode vs hop/band tangent angles in ``Selected path``, and
+  promotes strict interior NEB peaks via :func:`promote_neb_peak_to_transition_state`.
 - **Lazily created view.** The energy-barriers view is created only when its
-  route is first opened, but the controller is built and registered at startup
-  so a completed NEB job dispatches through it regardless. It therefore takes a
-  ``view_getter: Callable[[], EnergyBarriersWidget | None]`` instead of a view,
-  and :meth:`refresh_view` does nothing while the getter returns ``None``.
+  route is first opened, while the controller is registered at startup so
+  completed NEB jobs dispatch through it regardless.
 """
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
+import math
 from pathlib import Path
+import threading
+import time
+from typing import Any, Literal
 from uuid import UUID
 
+import numpy as np
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QWidget
 
 from mufinder.castep_io.output_parser import CastepResult
@@ -60,9 +53,65 @@ from mufinder.castep_io.ts_parser import (
     parse_transition_state_file,
 )
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
-from mufinder.domain.enums import WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, Result, Structure
+from mufinder.domain.charge_states import (
+    MUONIUM_CHARGE_STATE,
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+    muon_charge_state_label,
+)
+from mufinder.domain.constants import MEV_PER_EV
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.magnetic_properties import has_nonzero_spins
+from mufinder.domain.models import (
+    SITE_KIND_STOPPING_SITE,
+    SITE_KINDS_BY_CHARGE_PROPERTY,
+    STOPPING_SITE_TRANSITION_STATE_ORIGIN,
+    STOPPING_SITE_UEP_ORIGIN,
+    CalculationDefinition,
+    CalculationRun,
+    Job,
+    MuonSite,
+    Result,
+    StoppingSite,
+    Structure,
+    site_transition_state_charges,
+)
+from mufinder.domain.text import plural
+from mufinder.domain.workflows import (
+    MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    UEP_SOURCE_CALC_TYPE,
+)
+from mufinder.persistence.codec import uuid_or_none
+from mufinder.science.ase_bridge import is_muon_label
+from mufinder.science.energy_barriers import (
+    EnergyBarrierError,
+    TransitionStateCandidate,
+    band_distances_ang,
+    enumerate_transition_state_candidates,
+    hop_cartesian_vector,
+    imaginary_mode_tangent_angle_deg,
+    nearest_symmetry_image,
+    prepare_transition_state_structures,
+    seeded_intermediate_structure,
+    unwrapped_hop_endpoints,
+)
+from mufinder.science.lattice import lattice_matrix, nearest_image_delta, wrap_fractional
+from mufinder.science.muon_distortion import (
+    MuonDistortionError,
+    host_frame_muon_fractional,
+    rigid_host_drift_supercell_fractional,
+)
+from mufinder.science.quantum_phonons import (
+    PhononCalculation,
+    PhononParseError,
+    parse_phonon_path,
+    select_muon_modes,
+    structure_from_phonon_calculation,
+)
+from mufinder.science.site_generation import lattice_cart_to_frac, lattice_frac_to_cart
+from mufinder.science.uep import UepError, UepField, load_uep_source
 from mufinder.services.definition_mappings import (
+    ensure_job_mapping,
     remove_generated_sources,
     remove_source_keys_from_definition,
 )
@@ -71,27 +120,39 @@ from mufinder.services.energy_barrier_names import (
     energy_barrier_hop_names,
     more_than_one_charge_state,
 )
+from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
-from mufinder.services.muon_sites_summary import (
-    ENERGY_BARRIERS_SCOPE,
-    DownstreamSiteScope,
-    downstream_site_scope,
-    set_show_every_relaxed_site,
-)
+from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
+from mufinder.services.project_summary import muon_relaxation_job_for_row
+from mufinder.services.quantum_results import (
+    DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
+    NEAR_ZERO_FREQUENCY_CM,
+    PHONON_SCOPE_MUON_ONLY,
+    WARNING_MARK,
+    HessianSaddleVerdict,
+    HessianVerdictKind,
+)
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
+    BarrierEvaluation,
     EnergyBarrierCompletedNebCandidate,
     EnergyBarrierNebCandidate,
     EnergyBarrierSourceCandidate,
+    PathBarrierSummary,
+    PhononSourceCandidate,
+    PhononZpeSource,
+    QuantumSourceCandidate,
     charge_state_for_job,
     charge_state_label_for_job,
+    compare_relaxation_comparability,
     completed_energy_barrier_neb_candidates,
+    eligible_energy_barrier_endpoint_candidates,
     eligible_energy_barrier_source_candidates,
-    eligible_quantum_source_candidates,
     energy_barrier_form_state,
+    energy_barrier_generated_sources,
     energy_barrier_max_path_length_text,
     energy_barrier_neb_result_path_label,
     energy_barrier_neb_source_candidates,
@@ -99,30 +160,46 @@ from mufinder.services.source_candidates import (
     energy_barrier_path_preview_structure,
     energy_barrier_path_symmetry_uses_magnetic_order,
     energy_barrier_source_site_labels,
-    neb_barrier_energies,
+    energy_barrier_source_stale_reason,
     enumerate_energy_barrier_source_candidates,
+    evaluate_path_barriers,
+    evaluate_transition_state_hessian,
+    find_phonon_job_for_source_key,
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
+    muon_relaxation_rows_by_job,
+    neb_barrier_energies,
+    newest_phonon_results,
+    phonon_source_candidate_by_key,
+    phonon_source_is_transition_state,
     quantum_source_candidate_by_key,
     quantum_source_relative_energies,
     selected_energy_barrier_endpoint_keys,
     serialize_energy_barrier_neb_sources,
     serialize_energy_barrier_source_candidates,
     source_relaxation_parameter_values,
+    strict_interior_neb_peak,
     uuid_from_source,
 )
-from mufinder.services.tabular_export import export_provenance
-from mufinder.domain.charge_states import muon_charge_state_label
-from mufinder.domain.magnetic_properties import has_nonzero_spins
-from mufinder.science.energy_barriers import (
-    EnergyBarrierError,
-    band_distances_ang,
-    hop_cartesian_vector,
-    idpp_intermediate_structure,
-    prepare_transition_state_structures,
+from mufinder.services.stopping_sites import (
+    SiteSelectionRequest,
+    create_transition_state_site,
+    nudge_transition_state_off_ridge,
+    preview_stopping_site_kind_change,
+    promote_neb_peak_to_transition_state,
+    reconcile_stopping_sites,
+    relaxed_site_selection_reason,
+    set_stopping_site_kind,
+    site_record_names,
+    site_relaxed_with_text,
+    site_usage,
+    stopping_site_by_key,
+    stopping_sites,
+    transition_state_metadata_for_charge,
 )
-from mufinder.science.site_generation import lattice_cart_to_frac, lattice_frac_to_cart
+from mufinder.services.tabular_export import export_provenance
+from mufinder.services.uep_grouping import uep_source_structure_id
 from mufinder.workflow import StructureBridgeError, structure_to_spec
 from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
@@ -138,8 +215,10 @@ from mufinder.workflow.energy_barriers import (
 )
 from mufinder.workflow.types import InputTemplate, JobSpec
 
+from mufinder.app import muon_sites_dialog, workflow_table_utils
 from mufinder.app.adapter_common import (
     build_workflow_settings_template,
+    coerce_supercell_matrix,
     project_convergence_parameter_values,
 )
 from mufinder.app.energy_barriers_widget import (
@@ -149,6 +228,11 @@ from mufinder.app.energy_barriers_widget import (
     EnergyBarrierSourceRow,
 )
 from mufinder.app.relaxation_types import RelaxationRunState
+from mufinder.app.transition_state_explorer_widget import (
+    ExplorerHopOption,
+    SavedTransitionStateRow,
+    TransitionStateSavePayload,
+)
 from mufinder.app.workflow_config_codecs import (
     batch_row_payload,
     num_farms_from_extras,
@@ -185,7 +269,7 @@ from mufinder.app.workflow_submission import (
     effective_row_status,
     workflow_row_state_is_configurable,
 )
-from mufinder.app.workflow_table_utils import format_energy_mev
+from mufinder.app.workflow_table_utils import NO_VALUE_TEXT, format_energy_mev
 
 # The NEB dialog's default rows after the shared ones: the two NEB settings that
 # are routinely changed. The dialog adds the task-farm row below them. The other
@@ -219,28 +303,165 @@ _DEFAULT_IMAGES = 11
 _FORCE_TOL_UNIT = "eV/ang"
 _DEFAULT_FORCE_TOL = ValueWithUnit(0.05, _FORCE_TOL_UNIT)
 _PATH_SYMMETRY_NOTE_CACHE_SIZE = 64
+_CACHE_MAX_SIZE = 64
+_DEFAULT_RIDGE_NUDGE_STEP_ANG = 0.10
 PATH_SYMMETRY_CRYSTAL_NOTE = "Paths use the crystal symmetry."
 PATH_SYMMETRY_MAGNETIC_NOTE = (
     "Paths use the magnetic order's symmetry, which is lower than the crystal symmetry."
 )
+NEB_SEED_PROVENANCE_MAPPING = "job_seed_provenance_by_job_id"
+_SADDLE_EXTRA_KEYS = ("saddle_site_id", "saddle_source_key", "saddle_stale_reason")
+_AUTO_IDPP_LABEL = "Auto (IDPP)"
+_LINKED_SADDLE_STATUS = "linked saddle"
 
 
 @dataclass(frozen=True)
 class EnergyBarriersDeps:
-    """The window-side handles the energy-barriers controller needs.
+    """The window-side and cross-controller handles Energy Barriers needs.
 
     The host-mismatch handlers ask whether to switch the active host (shared with
     every host-guarded workflow), ``show_warning`` reports a rejected input and
-    ``dialog_parent`` parents the NEB dialog. Everything else the controller
-    reads from the shared
-    :class:`~mufinder.app.workflow_controllers.base.WorkflowControllerContext`
-    or the service layer.
+    ``dialog_parent`` parents dialogs. Cross-workflow hand-offs wire directly to
+    :class:`MuonRelaxationController`, :class:`QuantumCorrectionsController`, and
+    :class:`SiteCatalogueController` without adding handlers to ``MainWindow``.
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
     handle_site_host_mismatch: Callable[[object], bool]
     show_warning: Callable[[str, str], None]
     dialog_parent: Callable[[], QWidget | None]
+    show_page: Callable[[str], bool] = lambda _route: False
+    stage_transition_state: Callable[..., str | None] | None = None
+    ensure_and_run_muon_hessian: Callable[..., bool] | None = None
+    open_phonon_analysis: Callable[[str], None] | None = None
+    open_site_catalogue: Callable[[object], None] | None = None
+    refresh_site_consumers: Callable[[bool], None] = lambda _reclassified: None
+    has_cluster_profiles: Callable[[], bool] = lambda: False
+
+
+_TS_DISCOVERY_POLL_INTERVAL_MS = 25
+
+
+@dataclass(frozen=True, slots=True)
+class _UepSourceSpec:
+    """Cheap filesystem metadata locating the active host's UEP source without parsing it."""
+
+    sig: tuple[object, ...]
+    den_path: Path
+    castep_path: Path
+    cell_path: Path | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ExplorerHopDiscoverySpec:
+    """Inputs needed to discover transition-state candidate loci for one hop on demand."""
+
+    hop_key: str
+    cache_key: tuple[object, ...]
+    host: Structure
+    reactant: Structure
+    product: Structure
+    start_fractional: tuple[float, float, float]
+    end_fractional: tuple[float, float, float]
+    preserve_muon_spin: bool
+    uep_spec: _UepSourceSpec | None = None
+    uep_field: UepField | None = None
+    needs_uep_load: bool = False
+
+    @property
+    def uep_sig(self) -> object:
+        return self.uep_spec.sig if self.uep_spec is not None else None
+
+
+@dataclass(frozen=True, slots=True)
+class _TsDiscoveryRequest:
+    generation: int
+    spec: _ExplorerHopDiscoverySpec
+
+
+@dataclass(frozen=True, slots=True)
+class _TsDiscoveryResult:
+    generation: int
+    hop_key: str
+    cache_key: tuple[object, ...]
+    candidates: tuple[TransitionStateCandidate, ...]
+    uep_sig: object = None
+    uep_field: UepField | None = None
+    uep_loaded: bool = False
+
+
+class _TsDiscoveryMailbox:
+    """Thread-safe queue handing off-thread TS discovery results back to the GUI thread."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: deque[_TsDiscoveryResult] = deque()
+
+    def put(self, result: _TsDiscoveryResult) -> None:
+        with self._lock:
+            self._items.append(result)
+
+    def drain(self) -> list[_TsDiscoveryResult]:
+        with self._lock:
+            items = list(self._items)
+            self._items.clear()
+            return items
+
+
+def _load_uep_field_from_spec(spec: _UepSourceSpec) -> UepField | None:
+    """Parse the active host's UEP density file and build a :class:`UepField`."""
+
+    try:
+        source = load_uep_source(
+            den_fmt_path=spec.den_path,
+            castep_path=spec.castep_path,
+            cell_path=spec.cell_path,
+        )
+        return UepField(source)
+    except (OSError, UepError, ValueError):
+        return None
+
+
+def _ts_discovery_worker_entry(
+    request: _TsDiscoveryRequest,
+    mailbox: _TsDiscoveryMailbox,
+) -> None:
+    spec = request.spec
+    uep_field = spec.uep_field
+    uep_loaded = False
+    discovered: tuple[TransitionStateCandidate, ...] = ()
+    try:
+        if spec.needs_uep_load and spec.uep_spec is not None:
+            uep_field = _load_uep_field_from_spec(spec.uep_spec)
+            uep_loaded = True
+        try:
+            discovered = tuple(
+                enumerate_transition_state_candidates(
+                    pristine_structure=spec.host,
+                    reactant_structure=spec.reactant,
+                    product_structure=spec.product,
+                    start_fractional=spec.start_fractional,
+                    end_fractional=spec.end_fractional,
+                    preserve_muon_spin=spec.preserve_muon_spin,
+                    uep_field=uep_field,
+                )
+            )
+        except (EnergyBarrierError, ValueError):
+            discovered = ()
+    except Exception:  # noqa: BLE001 - guarantee mailbox delivery clears in-flight state
+        discovered = ()
+    finally:
+        mailbox.put(
+            _TsDiscoveryResult(
+                generation=request.generation,
+                hop_key=spec.hop_key,
+                cache_key=spec.cache_key,
+                candidates=discovered,
+                uep_sig=spec.uep_sig,
+                uep_field=uep_field,
+                uep_loaded=uep_loaded,
+            )
+        )
 
 
 @dataclass(frozen=True)
@@ -252,10 +473,12 @@ class PathPreview:
     end_fractional: tuple[float, float, float]
     title: str
     summary: str
+    saddle_cartesian: tuple[float, float, float] | None = None
+    notes: str = ""
 
 
 class EnergyBarriersController(CompletedRowEditsController):
-    """Controller for the energy-barriers (NEB) diffusion-path workflow."""
+    """Controller for the two-tab Energy Barriers workspace."""
 
     calc_types = frozenset({NUDGED_ELASTIC_BAND_CALC_TYPE, TRANSITION_STATE_SEARCH_CALC_TYPE})
     planned_calc_type = NUDGED_ELASTIC_BAND_CALC_TYPE
@@ -280,8 +503,63 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._deps = deps
         self._view_getter = view_getter
         self._path_symmetry_notes: dict[str, str] = {}
+        self._ts_file_cache: dict[tuple[str, int, int], list[TransitionStateImage]] = {}
+        self._phonon_cache: dict[tuple[str, int, int], PhononCalculation] = {}
+        self._ts_candidates_cache: dict[
+            tuple[object, ...], tuple[TransitionStateCandidate, ...]
+        ] = {}
+        self._uep_cache_lock = threading.Lock()
+        self._uep_field_cache: tuple[object, UepField | None] | None = None
+        self._explorer_hops_signature: object = None
+        self._explorer_hop_specs: dict[str, _ExplorerHopDiscoverySpec] = {}
+        self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
+        self._ts_discovery_generation = 0
+        self._ts_discovery_in_flight = False
+        self._ts_discovery_active_key: tuple[str, tuple[object, ...]] | None = None
+        self._ts_discovery_thread: threading.Thread | None = None
+        self._ts_discovery_pending: _TsDiscoveryRequest | None = None
+        self._ts_discovery_mailbox = _TsDiscoveryMailbox()
+        self._ts_discovery_timer: QTimer | None = None
+        self._endpoint_document: ProjectDocument | None = None
 
-    # --- paths ---
+    def bind_view(self, view: EnergyBarriersWidget) -> None:
+        """Connect all Energy Barriers and Transition State Explorer view signals."""
+
+        view.change_reactant_requested.connect(lambda: self.choose_endpoint("reactant"))
+        view.change_product_requested.connect(lambda: self.choose_endpoint("product"))
+        view.generate_paths_requested.connect(self.generate_paths)
+        view.set_row_remover(self)
+        view.configure_result_requested.connect(self.configure_paths)
+        view.submit_neb_local_requested.connect(lambda values: self.submit(values, target="local"))
+        view.submit_neb_cluster_requested.connect(
+            lambda values: self.submit(values, target="cluster")
+        )
+        view.choose_saddle_requested.connect(self.choose_saddle_for_paths)
+        view.save_peak_requested.connect(self.promote_neb_peak)
+        view.path_selected.connect(self.show_path)
+        view.active_tab_changed.connect(self._on_active_tab_changed)
+        view.disposing.connect(self.cancel_ts_discovery)
+
+        if isinstance(view, QWidget):
+            timer = QTimer(view)
+            timer.setInterval(_TS_DISCOVERY_POLL_INTERVAL_MS)
+            timer.timeout.connect(self._poll_ts_discovery_mailbox)
+            self._ts_discovery_timer = timer
+
+        explorer = view.transition_state_explorer
+        explorer.hop_changed.connect(self._on_explorer_hop_changed)
+        explorer.save_transition_state_requested.connect(self.save_transition_state)
+        explorer.stage_relaxation_requested.connect(self.stage_transition_state_relaxation)
+        explorer.run_muon_hessian_requested.connect(self.run_transition_state_hessian)
+        explorer.open_modes_requested.connect(self.open_transition_state_modes)
+        explorer.mark_as_stopping_site_requested.connect(
+            self.mark_transition_state_as_stopping_site
+        )
+        explorer.nudge_off_ridge_requested.connect(self.nudge_transition_state_off_ridge_action)
+        explorer.open_site_catalogue_requested.connect(self.open_site_catalogue)
+        explorer.remove_transition_state_requested.connect(self.remove_transition_state)
+
+    # --- endpoints and paths ---
 
     def candidates(self) -> list[EnergyBarrierSourceCandidate]:
         """Return the generated paths whose endpoint records still exist."""
@@ -311,39 +589,76 @@ class EnergyBarriersController(CompletedRowEditsController):
         ]
         return legacy + self.definitions()
 
-    def site_scope(self) -> DownstreamSiteScope:
-        """Return which relaxed sites the endpoint pickers list."""
+    def _picker_endpoint_candidates(
+        self, document: ProjectDocument | None
+    ) -> list[QuantumSourceCandidate]:
+        """Return equilibrium endpoint candidates matching the active-host Site catalogue picker.
 
-        return downstream_site_scope(self._context.document(), ENERGY_BARRIERS_SCOPE)
-
-    def endpoint_rows(
-        self, scope: DownstreamSiteScope | None = None
-    ) -> list[EnergyBarrierEndpointRow]:
-        """Return the relaxed sites offered as initial and final endpoints.
-
-        By default these are the sites pinned to the Muon Sites summary, in
-        energy-rank order; with "Show every relaxed site" they are every eligible
-        relaxed site. A label is the site's name and its energy above the lowest
-        site in meV, with the charge state only when the list holds more than one.
+        When the document carries reconciled :class:`~mufinder.domain.models.StoppingSite`
+        records, restricts endpoints to the live, non-stale equilibrium stopping-site
+        records offered on the active host in Site catalogue order (so switching hosts or
+        grouped workspaces never surfaces or persists an unselectable endpoint). Before
+        reconciliation (e.g. synthetic fixtures), filters eligible equilibrium candidates
+        to the active host.
         """
 
-        candidates = eligible_quantum_source_candidates(self._context.document())
-        if scope is None:
-            scope = downstream_site_scope(
-                self._context.document(), ENERGY_BARRIERS_SCOPE, candidates
-            )
+        if document is None:
+            return []
+        candidates = eligible_energy_barrier_endpoint_candidates(document)
+        if not candidates:
+            return []
+        by_key = {candidate.key: candidate for candidate in candidates}
+        if document.stopping_sites:
+            ordered: list[QuantumSourceCandidate] = []
+            seen: set[str] = set()
+            for record in stopping_sites(document):
+                if (
+                    not record.source_key
+                    or record.source_key in seen
+                    or record.stale_reason
+                    or record.origin_kind
+                    in (STOPPING_SITE_TRANSITION_STATE_ORIGIN, STOPPING_SITE_UEP_ORIGIN)
+                ):
+                    continue
+                candidate = by_key.get(record.source_key)
+                if candidate is None:
+                    continue
+                seen.add(record.source_key)
+                ordered.append(candidate)
+            return ordered
+        host_id = document.project.host_structure_id
+        if host_id is None:
+            return candidates
+        return [
+            candidate
+            for candidate in candidates
+            if candidate.site.source_structure_id in (None, host_id)
+            or _structure_belongs_to_host(document, candidate.structure.id, host_id)
+        ]
+
+    def endpoint_rows(self) -> list[EnergyBarrierEndpointRow]:
+        """Return every eligible relaxed equilibrium stopping site offered as an endpoint.
+
+        Named directly from each site's :class:`~mufinder.domain.models.StoppingSite`
+        record, with relative energy above the lowest comparable site in meV and
+        charge state only when more than one charge state is present.
+        """
+
+        document = self._context.document()
+        candidates = self._picker_endpoint_candidates(document)
+        if not candidates:
+            return []
         relative = quantum_source_relative_energies(candidates)
-        scoped = scope.scoped_candidates(candidates)
-        show_charge = more_than_one_charge_state(scoped)
+        record_names = site_record_names(document, candidates)
+        show_charge = more_than_one_charge_state(candidates)
         names = {
-            candidate.key: charged_label(scope.hop_site_name(candidate), candidate.job, show_charge)
-            for candidate in scoped
+            candidate.key: charged_label(record_names[candidate.key], candidate.job, show_charge)
+            for candidate in candidates
         }
         name_counts = Counter(names.values())
         rows: list[EnergyBarrierEndpointRow] = []
-        for candidate in scoped:
+        for candidate in candidates:
             name = names[candidate.key]
-            # Sites can share a label; the job that relaxed each tells them apart.
             if name_counts[name] > 1:
                 name = f"{name} · {candidate.job.label}"
             rows.append(
@@ -354,16 +669,53 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
         return rows
 
-    def set_show_every_site(self, enabled: bool) -> None:
-        """Offer every eligible relaxed site as an endpoint (``True``) or only the pinned ones."""
+    def choose_endpoint(self, side: Literal["reactant", "product"]) -> None:
+        """Open the Site catalogue in single-select equilibrium mode to pick an endpoint."""
 
         document = self._context.document()
         if document is None:
             return
-        set_show_every_relaxed_site(document, ENERGY_BARRIERS_SCOPE, enabled)
-        self.refresh_view()
+        request = SiteSelectionRequest(
+            prompt=(
+                "Select initial stopping site for Energy Barriers"
+                if side == "reactant"
+                else "Select final stopping site for Energy Barriers"
+            ),
+            reason=relaxed_site_selection_reason(document),
+            many=False,
+            verb="Select",
+            noun=("site", "sites"),
+            allow_unrelaxed=False,
+            allow_already_selected=True,
+            accepted_kinds="stopping_sites",
+        )
+        choice = muon_sites_dialog.choose_sites(
+            document,
+            request,
+            relaxed_with=lambda row: site_relaxed_with_text(
+                document, row, self._context.job_output_directory
+            ),
+            parent=self.dialog_parent(),
+        )
+        if choice.requested_route:
+            self._deps.show_page(choice.requested_route)
+            return
+        if not choice.keys:
+            return
+        chosen_key = choice.keys[0]
+        endpoint_keys = [row.key for row in self.endpoint_rows()]
+        reactant_key, product_key = selected_energy_barrier_endpoint_keys(document, endpoint_keys)
+        if side == "reactant":
+            reactant_key = chosen_key
+            if not product_key:
+                product_key = chosen_key
+        else:
+            product_key = chosen_key
+            if not reactant_key:
+                reactant_key = chosen_key
+        self.select_endpoints(reactant_key, product_key)
         self._context.persist_ui_state(
-            failure_message="The Energy Barriers endpoint list was updated, but autosave failed."
+            failure_message="Endpoint selection was updated, but autosave failed."
         )
 
     def select_endpoints(self, reactant_key: str, product_key: str) -> None:
@@ -381,13 +733,12 @@ class EnergyBarriersController(CompletedRowEditsController):
     def generate_paths(
         self, reactant_key: str, product_key: str, max_path_length_text: str = ""
     ) -> None:
-        """Generate the distinct paths between two relaxed sites into the form state.
+        """Generate the distinct paths between two relaxed equilibrium sites into the form state.
 
-        The endpoints must both be chosen and share a charge state, and a
-        maximum path length, when given, must be positive. The new paths replace
-        those previously generated for the same endpoint pair, except that a path
-        generated again keeps its key and a stored path with an NEB job or saved
-        settings stays (:func:`keep_stored_path_keys`).
+        The endpoints must both be chosen equilibrium stopping sites sharing a
+        charge state, and a maximum path length, when given, must be positive.
+        Matching physical hops keep their key and per-path ``row_settings``
+        (including ``saddle_site_id``) across regeneration.
         """
 
         document = self._context.document()
@@ -402,6 +753,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         reactant = quantum_source_candidate_by_key(document, reactant_key)
         product = quantum_source_candidate_by_key(document, product_key)
         if reactant is None or product is None:
+            return
+        if phonon_source_is_transition_state(reactant) or phonon_source_is_transition_state(
+            product
+        ):
+            self._deps.show_warning(
+                "Invalid endpoint",
+                "Transition states cannot be used as path endpoints. Choose relaxed stopping sites.",
+            )
             return
         if charge_state_for_job(reactant.job) != charge_state_for_job(product.job):
             self._context.show_info(
@@ -428,30 +787,41 @@ class EnergyBarriersController(CompletedRowEditsController):
         else:
             state["max_path_length_ang"] = max_distance_ang
         stored = state.get("generated_sources", [])
-        # A stored path with a job or saved settings stays even when this pass no
-        # longer generates it: its job and results are durable.
         definitions = self.path_definitions()
-        stored_keys = {
-            str(source.get("key", "")).strip()
+        stored_by_key = {
+            str(source.get("key", "")).strip(): source
             for source in (stored if isinstance(stored, list) else ())
-            if isinstance(source, dict)
+            if isinstance(source, dict) and str(source.get("key", "")).strip()
         }
+        stored_keys = set(stored_by_key)
         durable_keys = {
             key
             for key in stored_keys
             if key
-            and any(
-                self.job_for_key(definition, key) is not None
-                or workflow_row_configuration_exists(definition, key)
-                for definition in definitions
+            and (
+                any(
+                    self.job_for_key(definition, key) is not None
+                    or workflow_row_configuration_exists(definition, key)
+                    for definition in definitions
+                )
+                or any(self._persisted_saddle_fields(document, None, key))
             )
         }
         candidates = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
+        new_sources = serialize_energy_barrier_source_candidates(candidates)
+        for entry in new_sources:
+            key = str(entry.get("key", "")).strip()
+            prior = stored_by_key.get(key)
+            if prior is None:
+                continue
+            for extra_key in _SADDLE_EXTRA_KEYS:
+                if extra_key in prior and extra_key not in entry:
+                    entry[extra_key] = prior[extra_key]
         state["generated_sources"] = replace_serialized_sources_for_pair(
             stored,
             reactant_site_id=str(reactant.site.id),
             product_site_id=str(product.site.id),
-            new_sources=serialize_energy_barrier_source_candidates(candidates),
+            new_sources=new_sources,
             charge_state=charge_state_for_job(reactant.job),
             keep_keys=durable_keys,
         )
@@ -462,11 +832,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
 
     def path_symmetry_note(self, reactant_key: str) -> str:
-        """Return which symmetry groups the paths from ``reactant_key``, for the page.
-
-        Empty when no eligible initial endpoint is chosen or its supercell cannot
-        be matched to the host.
-        """
+        """Return which symmetry groups the paths from ``reactant_key``, for the page."""
 
         document = self._context.document()
         host_id = document.project.host_structure_id if document is not None else None
@@ -474,8 +840,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         reactant = quantum_source_candidate_by_key(document, reactant_key) if reactant_key else None
         if host is None or reactant is None:
             return ""
-        # The note rebuilds the endpoint supercell, so it is computed once per host
-        # and endpoint structure rather than on every refresh.
         cache_key = repr(
             (
                 id(document),
@@ -506,12 +870,709 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._path_symmetry_notes[cache_key] = note
         return note
 
-    def path_preview(self, key: str) -> PathPreview | None:
-        """Return what the inspector shows for path ``key`` while it has no band.
+    # --- Transition states tab actions ---
 
-        ``None`` for an unknown path. Raises ``ValueError`` with a user-facing
-        reason when the pristine supercell cannot be built.
-        """
+    def save_transition_state(self, payload: object) -> StoppingSite | None:
+        """Create and persist a transition-state record from the explorer payload."""
+
+        document = self._context.document()
+        if document is None or not isinstance(payload, TransitionStateSavePayload):
+            return None
+        host_id = document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if host is None:
+            self._deps.show_warning(
+                "No host structure",
+                "Load a host crystal structure before saving a transition state.",
+            )
+            return None
+
+        hop_candidate = next(
+            (item for item in self.candidates() if item.key == payload.hop_key), None
+        )
+        charge_state = (
+            charge_state_for_job(hop_candidate.reactant.job) if hop_candidate is not None else None
+        ) or POSITIVE_MUON_CHARGE_STATE
+
+        supercell_matrix: list[list[int]] | None = None
+        if hop_candidate is not None:
+            supercell_matrix = _integer_supercell_matrix(
+                host.lattice_vectors, hop_candidate.reactant.structure.lattice_vectors
+            )
+
+        # Convert the explorer's Cartesian position to host-cell fractional coordinates,
+        # and also keep the exact supercell fractional coordinate so AFM supercells
+        # with k != 0 never fold across magnetic sublattices.
+        host_frac = wrap_fractional(
+            lattice_cart_to_frac(payload.cartesian_position_ang, host.lattice_vectors)
+        )
+        origin = "symmetry_locus" if payload.locus_dimension < 3 else "manual"
+        metadata: dict[str, Any] = {
+            "locus_dimension": int(payload.locus_dimension),
+            "symmetry_constraint_count": int(payload.symmetry_constraint_count),
+            "constraint_normals_cartesian": [
+                [float(v) for v in vec] for vec in payload.constraint_normals_cartesian
+            ],
+            "wyckoff_label": payload.wyckoff_label,
+            "site_symmetry_symbol": payload.site_symmetry_symbol,
+            "candidate_source": payload.source,
+            "hop_key": payload.hop_key,
+            "hop_start_fractional": [float(v) for v in payload.start_fractional],
+            "hop_end_fractional": [float(v) for v in payload.end_fractional],
+            "exchanges_endpoints": bool(payload.exchanges_endpoints),
+            "stabilizer_order": int(payload.stabilizer_order),
+        }
+        if hop_candidate is not None and supercell_matrix is not None:
+            super_frac = wrap_fractional(
+                lattice_cart_to_frac(
+                    payload.cartesian_position_ang,
+                    hop_candidate.reactant.structure.lattice_vectors,
+                ),
+                snap_tolerance=1e-9,
+            )
+            metadata["supercell_fractional_position"] = [
+                float(super_frac[0]),
+                float(super_frac[1]),
+                float(super_frac[2]),
+            ]
+        try:
+            record = create_transition_state_site(
+                document,
+                (float(host_frac[0]), float(host_frac[1]), float(host_frac[2])),
+                charge_state=charge_state,
+                origin=origin,
+                host_structure_id=host.id,
+                supercell_matrix=supercell_matrix,
+                metadata=metadata,
+            )
+        except (ValueError, RuntimeError) as exc:
+            self._deps.show_warning("Could not save transition state", str(exc))
+            return None
+
+        self._context.persist_ui_state(
+            failure_message="Transition state was saved, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(False)
+        self.refresh_view()
+        view = self._view_getter()
+        if view is not None:
+            view.transition_state_explorer.set_saved_transition_states(
+                self._saved_transition_state_rows(document),
+                selected_site_id=str(record.id),
+            )
+        self._context.status_message(f"Saved transition state '{record.name}'")
+        return record
+
+    def stage_transition_state_relaxation(self, site_id_str: str) -> str | None:
+        """Stage a saved transition state into ``Muon Sites > Relaxations``."""
+
+        document = self._context.document()
+        if document is None or self._deps.stage_transition_state is None:
+            return None
+        record = self._transition_state_record(document, site_id_str)
+        if record is None or record.representative_site_id is None:
+            self._deps.show_warning(
+                "Transition state unavailable",
+                "This transition state no longer has a site record to relax.",
+            )
+            return None
+        muon_site = document.sites.get(record.representative_site_id)
+        if muon_site is None:
+            self._deps.show_warning(
+                "Transition state unavailable",
+                "This transition state no longer has a site record to relax.",
+            )
+            return None
+
+        charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        ts_meta = transition_state_metadata_for_charge(muon_site, charge_state)
+        supercell_matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
+        ref_candidate = self._reference_endpoint_for_charge(
+            document,
+            charge_state,
+            preferred_supercell_matrix=supercell_matrix,
+        )
+        if supercell_matrix is None and ref_candidate is not None:
+            host_id = record.host_structure_id or document.project.host_structure_id
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                detected = _integer_supercell_matrix(
+                    host.lattice_vectors, ref_candidate.structure.lattice_vectors
+                )
+                supercell_matrix = coerce_supercell_matrix(detected)
+        parameter_values = (
+            source_relaxation_parameter_values(
+                ref_candidate.job, self._context.job_output_directory
+            )
+            if ref_candidate is not None
+            else None
+        )
+        try:
+            staged_key = self._deps.stage_transition_state(
+                muon_site.id,
+                charge_state=charge_state,
+                supercell_matrix=supercell_matrix,
+                parameter_values=parameter_values,
+                show_page=True,
+            )
+        except ValueError as exc:
+            self._deps.show_warning("Could not stage relaxation", str(exc))
+            return None
+        self.refresh_view()
+        return staged_key
+
+    def run_transition_state_hessian(self, site_id_str: str) -> bool:
+        """Add the transition state to Quantum Corrections in Muon-only mode and submit."""
+
+        document = self._context.document()
+        if document is None or self._deps.ensure_and_run_muon_hessian is None:
+            return False
+        record = self._transition_state_record(document, site_id_str)
+        if record is None or not record.source_key:
+            return False
+
+        target: Literal["local", "cluster"] = "local"
+        if self._deps.has_cluster_profiles():
+            choice = workflow_table_utils.confirm_choice(
+                self.dialog_parent(),
+                "Run muon Hessian",
+                f"Choose where to run the Muon-only Hessian for '{record.name}'.",
+                choices=(
+                    ("local", "Run locally"),
+                    ("cluster", "Run on cluster"),
+                    ("cancel", "Cancel"),
+                ),
+                default="cancel",
+                escape="cancel",
+            )
+            if choice not in ("local", "cluster"):
+                return False
+            target = choice  # type: ignore[assignment]
+
+        dispatched = bool(self._deps.ensure_and_run_muon_hessian(record.source_key, target=target))
+        self.refresh_view()
+        return dispatched
+
+    def open_transition_state_modes(self, site_id_str: str) -> None:
+        """Open ``QuantumPhononAnalysisDialog`` for a TS with a completed phonon run."""
+
+        document = self._context.document()
+        if document is None or self._deps.open_phonon_analysis is None:
+            return
+        record = self._transition_state_record(document, site_id_str)
+        if record is None:
+            return
+        result = self._phonon_result_for_source_key(document, record.source_key)
+        if result is None:
+            self._deps.show_warning(
+                "Phonon analysis unavailable",
+                f"'{record.name}' has no completed Hessian result to open.",
+            )
+            return
+        self._deps.open_phonon_analysis(str(result.id))
+
+    def mark_transition_state_as_stopping_site(self, site_id_str: str) -> bool:
+        """Confirm and reclassify a relaxed transition state as an equilibrium stopping site."""
+
+        document = self._context.document()
+        if document is None:
+            return False
+        record = self._transition_state_record(document, site_id_str)
+        if record is None:
+            return False
+        preview = preview_stopping_site_kind_change(document, record.id, SITE_KIND_STOPPING_SITE)
+        if not preview.can_change:
+            if preview.reason:
+                self._deps.show_warning("Cannot reclassify transition state", preview.reason)
+            return False
+
+        detail_lines = [
+            f"'{record.name}' will move from Transition states to Stopping sites, keeping its "
+            "name and notes."
+        ]
+        if preview.affected_unsubmitted_rows:
+            count = len(preview.affected_unsubmitted_rows)
+            detail_lines.append(
+                f"{plural(count, 'unsubmitted Energy Barriers path')} linked to this saddle will "
+                "be marked stale until you choose another saddle or reset to Auto (IDPP)."
+            )
+        if not workflow_table_utils.confirm_destructive(
+            self.dialog_parent(),
+            "Mark as stopping site",
+            f"Mark '{record.name}' as a stopping site?",
+            "\n\n".join(detail_lines),
+            accept_label="Mark as stopping site",
+            reject_label="Cancel",
+        ):
+            return False
+
+        try:
+            outcome = set_stopping_site_kind(document, record.id, SITE_KIND_STOPPING_SITE)
+        except ValueError as exc:
+            self._deps.show_warning("Cannot reclassify transition state", str(exc))
+            return False
+        if not outcome.changed:
+            return False
+
+        self._context.persist_ui_state(
+            failure_message="Transition state was reclassified, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(True)
+        self.refresh_view()
+        self._context.status_message(f"Marked '{record.name}' as a stopping site")
+        return True
+
+    def nudge_transition_state_off_ridge_action(self, site_id_str: str) -> StoppingSite | None:
+        """Create a child transition state nudged along a transverse imaginary mode."""
+
+        document = self._context.document()
+        if document is None:
+            return None
+        record = self._transition_state_record(document, site_id_str)
+        if record is None:
+            return None
+        newest_phonons = newest_phonon_results(document)
+        phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+            document, record.source_key, completed_results=newest_phonons
+        )
+        if phonon_result is None or phonon_job is None:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                f"'{record.name}' needs a completed Hessian before nudging off the ridge.",
+            )
+            return None
+        candidate = phonon_source_candidate_by_key(
+            document, record.source_key, include_unrelaxed_transition_states=True
+        )
+        assessment = evaluate_transition_state_hessian(
+            candidate, phonon_def, phonon_job, phonon_result
+        )
+        if assessment.source_state is not PhononZpeSource.CURRENT:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                f"The completed Hessian for '{record.name}' belongs to an earlier or "
+                "unconfirmed geometry. Re-run the muon Hessian for the current geometry "
+                "before nudging off the ridge (historical modes remain viewable via Open modes).",
+            )
+            return None
+        phonon = self._parsed_phonon_for_result(document, phonon_result)
+        if phonon is None:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                f"Could not read the phonon file for '{record.name}'.",
+            )
+            return None
+        imag_vectors, imag_freqs = _imaginary_muon_modes(phonon)
+        if not imag_vectors:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                f"No imaginary muon modes were found in the Hessian for '{record.name}'.",
+            )
+            return None
+
+        # Rotate phonon eigenvectors from the .phonon file's muon image into candidate.structure's
+        # symmetry frame when they sit on different symmetry images.
+        host_id = record.host_structure_id or document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if host is not None and candidate is not None:
+            target_muon = _structure_muon_supercell_fractional(host, candidate.structure)
+            if target_muon is not None:
+                preserve_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+                try:
+                    imag_vectors = [
+                        self._rotate_mode_to_target(
+                            document,
+                            candidate.structure,
+                            record,
+                            candidate,
+                            vec,
+                            target_muon,
+                            preserve_muon_spin=preserve_spin,
+                            phonon=phonon,
+                        )
+                        for vec in imag_vectors
+                    ]
+                except EnergyBarrierError:
+                    pass
+
+        hop_tangent = self._hop_tangent_in_ts_frame(document, record)
+        if hop_tangent is None:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                "Generate or select a hop first so MuFinder knows which direction is transverse "
+                "to the reaction path.",
+            )
+            return None
+
+        choice = workflow_table_utils.confirm_choice(
+            self.dialog_parent(),
+            "Nudge off ridge",
+            f"Create a new transition state displaced {_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å off "
+            f"'{record.name}' along its transverse imaginary mode?",
+            detail="The original ridge transition state is kept for comparison.",
+            choices=(
+                ("plus", f"Nudge +{_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å"),
+                ("minus", f"Nudge −{_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å"),
+                ("cancel", "Cancel"),
+            ),
+            default="cancel",
+            escape="cancel",
+        )
+        if choice not in ("plus", "minus"):
+            return None
+        direction_sign = 1 if choice == "plus" else -1
+        try:
+            child = nudge_transition_state_off_ridge(
+                document,
+                record.id,
+                mode_vectors_cartesian=imag_vectors,
+                hop_tangent_cartesian=hop_tangent,
+                step_ang=_DEFAULT_RIDGE_NUDGE_STEP_ANG,
+                direction_sign=direction_sign,
+                mode_eigenvalues=imag_freqs,
+            )
+        except (EnergyBarrierError, ValueError) as exc:
+            self._deps.show_warning("Nudge off ridge failed", str(exc))
+            return None
+
+        self._context.persist_ui_state(
+            failure_message="Nudged transition state was created, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(False)
+        self.refresh_view()
+        view = self._view_getter()
+        if view is not None:
+            view.transition_state_explorer.set_saved_transition_states(
+                self._saved_transition_state_rows(document),
+                selected_site_id=str(child.id),
+            )
+        self._context.status_message(f"Created nudged transition state '{child.name}'")
+        return child
+
+    def open_site_catalogue(self) -> None:
+        """Open the Site catalogue, focusing the selected transition state if any."""
+
+        if self._deps.open_site_catalogue is None:
+            return
+        view = self._view_getter()
+        selected_id = (
+            uuid_or_none(view.transition_state_explorer.selected_saved_site_id())
+            if view is not None
+            else None
+        )
+        self._deps.open_site_catalogue(selected_id)
+
+    def remove_transition_state(self, site_id_str: str) -> bool:
+        """Remove a saved transition state with no active relaxation or phonon jobs."""
+
+        document = self._context.document()
+        if document is None:
+            return False
+        record = self._transition_state_record(document, site_id_str)
+        if record is None:
+            return False
+
+        charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        staged_by_site = staged_charge_states_by_site(document)
+        if record.representative_site_id is not None and charge_state in staged_by_site.get(
+            record.representative_site_id, ()
+        ):
+            self._deps.show_warning(
+                "Transition state is staged for relaxation",
+                f"'{record.name}' is staged in Muon Sites > Relaxations. "
+                "Remove that relaxation row first.",
+            )
+            return False
+        if (
+            record.representative_job_id is not None
+            and record.representative_job_id in document.jobs
+        ):
+            self._deps.show_warning(
+                "Transition state has a relaxation job",
+                f"'{record.name}' has a relaxation job in Muon Sites > Relaxations. "
+                "Remove that relaxation row first.",
+            )
+            return False
+        if self._phonon_job_for_source_key(document, record.source_key) is not None:
+            self._deps.show_warning(
+                "Transition state has a phonon job",
+                f"'{record.name}' has a Hessian job in Quantum Corrections. "
+                "Remove that row from Quantum Corrections first.",
+            )
+            return False
+
+        # Clear any unsubmitted Energy Barriers saddle links referencing this TS across
+        # definitions, form row_settings, and serialized source lists.
+        def _matches_record(mapping: Mapping[str, object]) -> bool:
+            return uuid_or_none(mapping.get("saddle_site_id")) == record.id or (
+                bool(record.source_key)
+                and str(mapping.get("saddle_source_key") or "").strip() == record.source_key
+            )
+
+        for definition in self.path_definitions():
+            config = definition.parameters.get("configuration")
+            row_settings = config.get("row_settings") if isinstance(config, dict) else None
+            if isinstance(row_settings, dict):
+                for path_key in list(row_settings):
+                    entry = row_settings.get(path_key)
+                    if isinstance(entry, dict) and _matches_record(entry):
+                        params, advanced, extras = workflow_row_configuration(definition, path_key)
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            extras.pop(extra_key, None)
+                        store_workflow_row_configuration(
+                            definition, path_key, row_settings_payload(params, advanced, extras)
+                        )
+            raw_sources = config.get("sources") if isinstance(config, dict) else None
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, dict) and _matches_record(source):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                for path_key in list(form_rows):
+                    entry = form_rows.get(path_key)
+                    if isinstance(entry, dict) and _matches_record(entry):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            entry.pop(extra_key, None)
+                        if not _row_settings_entry_has_content(entry):
+                            form_rows.pop(path_key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, dict) and _matches_record(source):
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+        muon_site = (
+            document.sites.get(record.representative_site_id)
+            if record.representative_site_id is not None
+            else None
+        )
+        if muon_site is not None:
+            raw_kinds = muon_site.properties.get(SITE_KINDS_BY_CHARGE_PROPERTY)
+            if isinstance(raw_kinds, dict):
+                raw_kinds.pop(charge_state, None)
+                if not raw_kinds:
+                    muon_site.properties.pop(SITE_KINDS_BY_CHARGE_PROPERTY, None)
+            has_other_usage = bool(
+                muon_site.relaxation_run_id is not None
+                or site_transition_state_charges(muon_site)
+                or staged_by_site.get(muon_site.id)
+                or any(use.kind.value != "energy_barriers" for use in site_usage(document, record))
+            )
+            if not has_other_usage:
+                document.sites.pop(muon_site.id, None)
+        document.stopping_sites.pop(record.id, None)
+        reconcile_stopping_sites(document)
+
+        self._context.persist_ui_state(
+            failure_message="Transition state was removed, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(False)
+        self.refresh_view()
+        self._context.status_message(f"Removed transition state '{record.name}'")
+        return True
+
+    # --- Saddle / seed linking and NEB peak promotion ---
+
+    def choose_saddle_for_paths(self, keys: Sequence[object]) -> None:
+        """Link a transition state to ``keys`` via the Site catalogue, or reset to ``Auto (IDPP)``."""
+
+        document = self._context.document()
+        if document is None:
+            return
+        str_keys = [str(key).strip() for key in keys if str(key).strip()]
+        if not str_keys:
+            return
+        definition = self.active_definition()
+        has_existing = any(
+            any(self._persisted_saddle_fields(document, definition, key)) for key in str_keys
+        )
+        if has_existing:
+            choice = workflow_table_utils.confirm_choice(
+                self.dialog_parent(),
+                "Choose saddle / seed",
+                "Link a transition state from the Site catalogue, or reset the selected "
+                f"{plural(len(str_keys), 'path')} to Auto (IDPP).",
+                choices=(
+                    ("pick", "Choose transition state…"),
+                    ("auto", f"Use {_AUTO_IDPP_LABEL}"),
+                    ("cancel", "Cancel"),
+                ),
+                default="pick",
+                escape="cancel",
+            )
+            if choice == "auto":
+                self.set_path_saddle(str_keys, None)
+                return
+            if choice != "pick":
+                return
+
+        request = SiteSelectionRequest(
+            prompt="Select transition state for Energy Barriers",
+            many=False,
+            verb="Select",
+            noun=("transition state", "transition states"),
+            allow_unrelaxed=True,
+            allow_already_selected=True,
+            accepted_kinds="transition_states",
+        )
+        picked = muon_sites_dialog.choose_sites(
+            document,
+            request,
+            relaxed_with=lambda row: site_relaxed_with_text(
+                document, row, self._context.job_output_directory
+            ),
+            parent=self.dialog_parent(),
+        )
+        if picked.requested_route:
+            self._deps.show_page(picked.requested_route)
+            return
+        if not picked.keys:
+            return
+        site_record = stopping_site_by_key(document, picked.keys[0])
+        if site_record is None:
+            return
+        self.set_path_saddle(str_keys, site_record.id)
+
+    def set_path_saddle(self, keys: Sequence[object], saddle_site_id: UUID | str | None) -> bool:
+        """Persist ``saddle_site_id`` (or clear to ``Auto (IDPP)``) in ``row_settings`` extras."""
+
+        document = self._context.document()
+        if document is None:
+            return False
+        str_keys = [str(key).strip() for key in dict.fromkeys(keys) if str(key).strip()]
+        if not str_keys:
+            return False
+
+        record: StoppingSite | None = None
+        if saddle_site_id is not None:
+            parsed_id = uuid_or_none(saddle_site_id)
+            record = document.stopping_sites.get(parsed_id) if parsed_id is not None else None
+            if record is None or record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+                self._deps.show_warning(
+                    "Invalid transition state",
+                    "Choose a transition-state record from the Site catalogue.",
+                )
+                return False
+
+        neb_by_key = {candidate.key: candidate for candidate in self.neb_candidates()}
+        valid_keys = [key for key in str_keys if key in neb_by_key]
+        if not valid_keys:
+            return False
+
+        if record is not None:
+            saddle_charge = canonical_charge_state(record.charge_state) or None
+            mismatched = [
+                key
+                for key in valid_keys
+                if (path_charge := _path_charge_state(document, neb_by_key[key].source)) is not None
+                and saddle_charge is not None
+                and path_charge != saddle_charge
+            ]
+            if mismatched:
+                self._deps.show_warning(
+                    "Charge-state mismatch",
+                    f"'{record.name}' uses {muon_charge_state_label(saddle_charge or '')}, which "
+                    "does not match the selected path's muon charge state.",
+                )
+                return False
+
+        if record is None:
+            for existing_def in self.path_definitions():
+                for key in valid_keys:
+                    params, advanced, extras = workflow_row_configuration(existing_def, key)
+                    if any(extra_key in extras for extra_key in _SADDLE_EXTRA_KEYS):
+                        updated_extras = dict(extras)
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            updated_extras.pop(extra_key, None)
+                        store_workflow_row_configuration(
+                            existing_def,
+                            key,
+                            row_settings_payload(params, advanced, updated_extras),
+                        )
+            for key in valid_keys:
+                self._clear_external_saddle_links(document, key)
+        else:
+            definition = self.ensure_definition(valid_keys, hold_record=True)
+            if definition is None:
+                return False
+            for key in valid_keys:
+                params, advanced, extras = workflow_row_configuration(definition, key)
+                updated_extras = dict(extras)
+                updated_extras["saddle_site_id"] = str(record.id)
+                updated_extras["saddle_source_key"] = record.source_key
+                updated_extras.pop("saddle_stale_reason", None)
+                store_workflow_row_configuration(
+                    definition, key, row_settings_payload(params, advanced, updated_extras)
+                )
+                self._clear_external_saddle_links(document, key)
+
+        reconcile_stopping_sites(document)
+        self.refresh_view()
+        self._context.persist_ui_state(
+            failure_message="Energy Barriers saddle link was updated, but autosave failed."
+        )
+        if record is None:
+            self._context.status_message(
+                f"Reset {plural(len(valid_keys), 'path')} to {_AUTO_IDPP_LABEL}"
+            )
+        else:
+            self._context.status_message(
+                f"Linked '{record.name}' to {plural(len(valid_keys), 'path')}"
+            )
+        return True
+
+    def promote_neb_peak(self, key: str) -> StoppingSite | None:
+        """Promote a completed NEB band's strict interior peak image to a transition state."""
+
+        document = self._context.document()
+        if document is None or not key:
+            return None
+        band = self._completed_bands().get(key)
+        if band is None:
+            self._deps.show_warning(
+                "No completed NEB band",
+                "Select a path with a completed NEB band to save its peak as a transition state.",
+            )
+            return None
+        images = self._band_images(band.result)
+        if images is None:
+            self._deps.show_warning(
+                "NEB band unavailable",
+                "The completed NEB `.ts` trajectory file could not be read.",
+            )
+            return None
+        try:
+            record = promote_neb_peak_to_transition_state(document, band.result, images=images)
+        except ValueError as exc:
+            self._deps.show_warning("Cannot save NEB peak", str(exc))
+            return None
+
+        self._context.persist_ui_state(
+            failure_message="NEB peak was saved as a transition state, but autosave failed."
+        )
+        self._deps.refresh_site_consumers(False)
+        self.refresh_view()
+        view = self._view_getter()
+        if view is not None:
+            view.transition_state_explorer.set_saved_transition_states(
+                self._saved_transition_state_rows(document),
+                selected_site_id=str(record.id),
+            )
+        self._context.status_message(f"Saved NEB peak as transition state '{record.name}'")
+        return record
+
+    # --- Path / band inspector ---
+
+    def path_preview(self, key: str) -> PathPreview | None:
+        """Return what the inspector shows for path ``key`` while it has no band."""
 
         candidate = next(
             (candidate for candidate in self.candidates() if candidate.key == key), None
@@ -519,23 +1580,100 @@ class EnergyBarriersController(CompletedRowEditsController):
         if candidate is None:
             return None
         document = self._context.document()
+        assert document is not None
+        structure = energy_barrier_path_preview_structure(document, candidate)
+        definition = self.active_definition()
+        saddle_record, saddle_candidate, saddle_stale_reason = self._resolve_live_saddle(
+            document, definition, key
+        )
+        saddle_cart: tuple[float, float, float] | None = None
+        preserve_muon_spin = charge_state_for_job(candidate.reactant.job) == MUONIUM_CHARGE_STATE
+        if saddle_record is not None and not saddle_stale_reason:
+            target_super = self._target_saddle_supercell_fractional(
+                document,
+                structure,
+                candidate.path.start_fractional,
+                candidate.path.end_fractional,
+                saddle_record,
+                saddle_candidate,
+                preserve_muon_spin=preserve_muon_spin,
+            )
+            if target_super is not None:
+                cart = lattice_frac_to_cart(target_super, structure.lattice_vectors)
+                saddle_cart = (float(cart[0]), float(cart[1]), float(cart[2]))
+
+        title_parts = [self._hop_names().get(key, key)]
+        notes_parts: list[str] = []
+        summary_parts = [
+            f"{candidate.path.length_ang:.4g} Å",
+            charge_state_label_for_job(candidate.reactant.job),
+            "pristine supercell",
+        ]
+        raw_source = next(
+            (
+                source
+                for source in energy_barrier_generated_sources(document)
+                if str(source.get("key", "")).strip() == key
+            ),
+            {},
+        )
+        endpoint_stale_reason = (
+            ""
+            if self.job_for_neb_source_key(definition, key) is not None
+            else energy_barrier_source_stale_reason(document, raw_source)
+        )
+        if endpoint_stale_reason:
+            notes_parts.append(f"Stale endpoint: {endpoint_stale_reason}")
+        if saddle_record is not None:
+            if saddle_stale_reason:
+                notes_parts.append(
+                    f"Linked saddle '{saddle_record.name}' is stale: {saddle_stale_reason}"
+                )
+            elif not endpoint_stale_reason:
+                barrier_summary = evaluate_path_barriers(
+                    document,
+                    reactant=candidate.reactant,
+                    product=candidate.product,
+                    saddle=saddle_candidate,
+                    output_directory=self._context.job_output_directory,
+                )
+                direct = barrier_summary.direct_saddle
+                angle_deg = self._imaginary_mode_angle_for_hop(
+                    document,
+                    structure,
+                    candidate.path.start_fractional,
+                    candidate.path.end_fractional,
+                    saddle_record,
+                    saddle_candidate,
+                    preserve_muon_spin=preserve_muon_spin,
+                )
+                if (
+                    direct is not None
+                    and direct.comparable
+                    and direct.classical_forward_eV is not None
+                ):
+                    title_parts.append(f"linked saddle {saddle_record.name}")
+                    summary_parts = _barrier_summary_fragments(direct)
+                else:
+                    title_parts.append(f"seeded from {saddle_record.name}")
+                if angle_deg is not None:
+                    title_parts[-1] += f" (imag mode {angle_deg:.1f}° from hop)"
+                if direct is not None:
+                    notes_parts.extend(direct.incomparability_reasons)
+                    notes_parts.extend(direct.provenance_notes)
+
         return PathPreview(
-            structure=energy_barrier_path_preview_structure(document, candidate),
+            structure=structure,
             start_fractional=candidate.path.start_fractional,
             end_fractional=candidate.path.end_fractional,
-            title=self._hop_names().get(key, key),
-            summary=(
-                f"{candidate.path.length_ang:.4g} Å  ·  "
-                f"{charge_state_label_for_job(candidate.reactant.job)}  ·  pristine supercell"
-            ),
+            title="  ·  ".join(title_parts),
+            summary="  ·  ".join(summary_parts),
+            saddle_cartesian=saddle_cart,
+            notes=" ".join(dict.fromkeys(notes_parts)),
         )
 
     def show_path(self, key: str) -> None:
-        """Fill the inspector for the selected path; an empty ``key`` empties it.
-
-        A path with a finished band shows the band, any other the hop in the
-        pristine supercell. A path that cannot be shown says why in the title.
-        """
+        """Fill the inspector for the selected path; an empty ``key`` empties it."""
 
         view = self._view_getter()
         if view is None:
@@ -565,16 +1703,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             structure=preview.structure,
             start_cartesian=start,
             end_cartesian=[float(value) + float(step) for value, step in zip(start, hop)],
+            saddle_cartesian=preview.saddle_cartesian,
+            notes=preview.notes,
         )
 
     def _show_band(
         self, view: EnergyBarriersWidget, key: str, band: EnergyBarrierCompletedNebCandidate
     ) -> None:
-        """Show a finished band, each image's energy relative to the initial image.
-
-        Absolute CASTEP energies are ~10⁵ eV, so differences vanish in the display.
-        Each image also gets its distance along the band.
-        """
+        """Show a finished band, each image's energy relative to the initial image."""
 
         document = self._context.document()
         source = energy_barrier_neb_sources_by_job_id(document, self.definitions()).get(band.job.id)
@@ -583,20 +1719,96 @@ class EnergyBarriersController(CompletedRowEditsController):
         if ts_path is None or not ts_path.exists():
             view.clear_neb_preview(title=f"{hop}: the band file was not found")
             return
-        try:
-            transition_state = parse_transition_state_file(ts_path)
-        except TransitionStateParseError:
+        images = self._band_images(band.result)
+        if images is None:
             view.clear_neb_preview(title=f"{hop}: the band file could not be read")
             return
         try:
-            distances = band_distances_ang(transition_state.images)
+            distances = band_distances_ang(images)
         except EnergyBarrierError as exc:
             view.clear_neb_preview(title=f"{hop}: {exc}")
             return
-        initial_energy = transition_state.images[0].energy
+
+        initial_energy = images[0].energy
         length_ang = float_from_source(source, "path_length_ang") if source is not None else None
         parts = [hop] if length_ang is None else [hop, f"{length_ang:.4g} Å"]
-        parts.append(f"{len(transition_state.images)} images")
+        parts.append(f"{len(images)} images")
+
+        seed_prov = self._band_seed_provenance(document, band)
+        seed_desc = _seed_provenance_phrase(document, seed_prov)
+        detail_bits: list[str] = []
+        if seed_desc:
+            detail_bits.append(seed_desc)
+
+        notes_parts: list[str] = []
+        candidate = next((item for item in self.candidates() if item.key == key), None)
+        if document is not None and candidate is not None:
+            definition = self.active_definition()
+            saddle_record, saddle_candidate, saddle_stale_reason = self._effective_saddle_for_band(
+                document, definition, key, seed_prov
+            )
+            if saddle_stale_reason and saddle_record is not None:
+                notes_parts.append(
+                    f"Linked saddle '{saddle_record.name}' is stale: {saddle_stale_reason}"
+                )
+            summary = evaluate_path_barriers(
+                document,
+                reactant=candidate.reactant,
+                product=candidate.product,
+                saddle=None if saddle_stale_reason else saddle_candidate,
+                neb_result=band.result,
+                neb_images=images,
+                output_directory=self._context.job_output_directory,
+            )
+            if (
+                saddle_record is not None
+                and not saddle_stale_reason
+                and not summary.geometries_differ
+            ):
+                angle_deg = self._imaginary_mode_angle_for_band(
+                    document,
+                    images,
+                    saddle_record,
+                    saddle_candidate,
+                    preserve_muon_spin=(
+                        charge_state_for_job(candidate.reactant.job) == MUONIUM_CHARGE_STATE
+                    ),
+                )
+                if angle_deg is not None:
+                    detail_bits.append(f"imag mode {angle_deg:.1f}° from band")
+            neb_eval = summary.neb_peak
+            if neb_eval is not None:
+                if (
+                    neb_eval.quantum_forward_eV is not None
+                    or neb_eval.quantum_reverse_eV is not None
+                ):
+                    zpe_bits = []
+                    if neb_eval.quantum_forward_eV is not None:
+                        zpe_bits.append(
+                            f"Fwd + ΔZPE {format_energy_mev(neb_eval.quantum_forward_eV)}"
+                        )
+                    if neb_eval.quantum_reverse_eV is not None:
+                        zpe_bits.append(
+                            f"Rev + ΔZPE {format_energy_mev(neb_eval.quantum_reverse_eV)}"
+                        )
+                    notes_parts.append(" · ".join(zpe_bits))
+                notes_parts.extend(neb_eval.incomparability_reasons)
+                notes_parts.extend(neb_eval.provenance_notes)
+            if summary.geometries_differ and summary.direct_saddle is not None:
+                direct = summary.direct_saddle
+                if direct.comparable and direct.classical_forward_eV is not None:
+                    direct_text = (
+                        f"Direct saddle: Forward {format_energy_mev(direct.classical_forward_eV)}"
+                    )
+                    if direct.quantum_forward_eV is not None:
+                        direct_text += (
+                            f", Fwd + ΔZPE {format_energy_mev(direct.quantum_forward_eV)}"
+                        )
+                    notes_parts.append(direct_text)
+
+        if detail_bits:
+            parts.append(f"NEB completed ({'; '.join(detail_bits)})")
+
         view.set_neb_preview(
             title="  ·  ".join(parts),
             image_rows=[
@@ -607,19 +1819,14 @@ class EnergyBarriersController(CompletedRowEditsController):
                     distance_value=distance,
                     energy_value=image.energy,
                 )
-                for number, (image, distance) in enumerate(
-                    zip(transition_state.images, distances), start=1
-                )
+                for number, (image, distance) in enumerate(zip(images, distances), start=1)
             ],
-            structures=[
-                self._image_structure(band.job.label, image) for image in transition_state.images
-            ],
-            # Both read when the user exports, so the header names the path and the
-            # job as the page does then, whatever was renamed since.
+            structures=[self._image_structure(band.job.label, image) for image in images],
             path_name=lambda: self._band_name(key, band),
             provenance=lambda job_id=band.job.id: export_provenance(
                 self._context.document(), (job_id,)
             ),
+            notes=" · ".join(dict.fromkeys(notes_parts)),
         )
 
     def _band_name(self, key: str, band: EnergyBarrierCompletedNebCandidate) -> str:
@@ -630,10 +1837,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         return self._hop_names().get(key) or _band_hop_name(document, band, source)
 
     def _completed_bands(self) -> dict[str, EnergyBarrierCompletedNebCandidate]:
-        """Return each finished band under its path's key, or its result's without a path.
-
-        A path that ran again shows its newest band.
-        """
+        """Return each finished band under its path's key, or its result's without a path."""
 
         document = self._context.document()
         sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
@@ -651,13 +1855,9 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _hop_names(self) -> dict[str, str]:
         """Return each eligible path's name, as the page's rows and inspector give it."""
 
-        return energy_barrier_hop_names(
-            self._context.document(), self.candidates(), self.site_scope()
-        )
+        return energy_barrier_hop_names(self._context.document(), self.candidates())
 
     def _image_structure(self, job_label: str, image: TransitionStateImage) -> Structure:
-        # The parser already converts the ``.ts`` geometry from Bohr to Å, so the
-        # lattice and positions feed ``Structure`` (Å throughout) unchanged.
         lattice = [list(vector) for vector in image.lattice_vectors]
         document = self._context.document()
         return Structure(
@@ -692,13 +1892,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     def ensure_definition(
         self, source_keys: Sequence[str], *, hold_record: bool = False
     ) -> CalculationDefinition | None:
-        """Return the active NEB definition with the selected paths added, creating one if needed.
-
-        Returns ``None`` when there is no document or none of ``source_keys``
-        names a generated path. With ``hold_record`` a new definition's
-        "Configured …" record is held until the submission is accepted, as a
-        Run's is.
-        """
+        """Return the active NEB definition with the selected paths added, creating one if needed."""
 
         document = self._context.document()
         if document is None:
@@ -748,19 +1942,21 @@ class EnergyBarriersController(CompletedRowEditsController):
         return remove_source_keys_from_definition(document, definition, labels)
 
     def remove_rows(self, labels: Iterable[str]) -> tuple[UUID, ...]:
-        """Drop the paths ``labels`` name from the form state and every definition.
-
-        Unlike the row-table workflows, paths live in the form state and in the
-        legacy transition-state-search definitions as well as the NEB ones (see
-        :meth:`path_definitions`). Their jobs and files are dealt with first, by
-        :meth:`remove_keys`.
-        """
+        """Drop the paths ``labels`` name from the form state and every definition."""
 
         document = self._context.document()
         if document is None:
             return ()
         keys = set(labels)
         remove_generated_sources(document, keys)
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                for key in keys:
+                    form_rows.pop(key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
         return tuple(
             definition.id
             for definition in self.path_definitions()
@@ -770,14 +1966,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     # --- path removal: the hooks of the base's ``remove_keys`` ---
 
     def removal_items(self, keys: Sequence[object]) -> list[JobCleanupItem]:
-        """Return one item per job each path of ``keys`` is bound to, in the order given.
-
-        A path's jobs are those :meth:`jobs_for_removed_sources` finds for its
-        key; a job two paths share goes with the first. A path with no job has
-        one item with no jobs. Each item is named by the path's hop, as its row
-        shows it, and its moved files go under the binding definition's output
-        folder. Blank keys name no path and are left out.
-        """
+        """Return one item per job each path of ``keys`` is bound to, in the order given."""
 
         path_keys = [key for key in (str(raw).strip() for raw in keys) if key]
         if self._context.document() is None:
@@ -808,13 +1997,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     # --- configuration ---
 
     def configure_paths(self, keys: Iterable[object]) -> None:
-        """Open the NEB dialog for the paths ``keys`` name, once each, and store what it accepts.
-
-        See :meth:`~mufinder.app.workflow_controllers.completed_row_edits.CompletedRowEditsController.configure_sources`.
-        A completed path opens the dialog read-only (:meth:`configure_request`),
-        and an accepted dialog is stored without the question before replacing a
-        result (:meth:`confirm_configuration_change`).
-        """
+        """Open the NEB dialog for the paths ``keys`` name, once each, and store what it accepts."""
 
         self.configure_sources(list(dict.fromkeys(str(key) for key in keys)))
 
@@ -824,11 +2007,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         result: SourceConfigureResult,
         extras: Mapping[str, object],
     ) -> bool:
-        """Return ``True``: a path's completed result is never replaced by running it again.
-
-        A path's job can complete while its dialog is open; what it accepts is
-        stored all the same, and the path stays ``completed``.
-        """
+        """Return ``True``: a path's completed result is never replaced by running it again."""
 
         return True
 
@@ -861,13 +2040,7 @@ class EnergyBarriersController(CompletedRowEditsController):
 
     @staticmethod
     def parameter_specs() -> list[KeywordSpec]:
-        """Return the NEB Configure dialog's parameter surface.
-
-        ``TSSEARCH_FORCE_TOL`` is shown in eV/Ang (its catalog unit is H/BOHR)
-        with CASTEP's own default pre-filled, so an untouched row reproduces
-        CASTEP's behaviour. The physical editor forces a value's unit to the
-        spec's, so the unit and the default change together.
-        """
+        """Return the NEB Configure dialog's parameter surface."""
 
         specs = build_workflow_parameter_surface(
             workflow_stage="energy_barriers",
@@ -962,26 +2135,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         reactant_structure: Structure | None = None,
         source: Mapping[str, object] | None = None,
     ) -> tuple[dict[str, object], tuple[str, ...], dict[str, object]]:
-        """Return a path's effective ``(parameter values, advanced names, extras)``.
-
-        Precedence: project defaults < the initial endpoint's relaxation settings
-        < the row's stored configuration. Inheriting the endpoint's k-point grid
-        and cut-off keeps the band on the same numerical footing as the relaxed
-        structures it connects; when the relaxation's input files are missing,
-        the project defaults stand in. The image count
-        (``TSSEARCH_MAX_PATH_POINTS``) counts the intermediate images only, so
-        the finished band holds that many plus the two endpoints. It defaults
-        to an odd value, and an even count is rounded up: the workflow locks
-        ``TSSEARCH_NEB_CLIMBING`` on, and with climbing on CASTEP itself adds
-        one image to an even count (with a warning in the ``.castep``), so the
-        stored count is the one CASTEP runs. With climbing off CASTEP keeps an
-        even count as it is.
-
-        A caller looping over many paths may pass the resolved
-        ``source_candidate``, ``reactant_structure``, ``source`` and a shared
-        ``source_defaults_cache`` to avoid rebuilding the path list and
-        re-reading an endpoint's files per path.
-        """
+        """Return a path's effective ``(parameter values, advanced names, extras)``."""
 
         params, advanced, extras = workflow_row_configuration(definition, key)
         params = strip_legacy_energy_barrier_params(params)
@@ -1032,12 +2186,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         return values, advanced, extras
 
     def configure_request(self, keys: Sequence[str]) -> SourceConfigureRequest | None:
-        """Return what the NEB Configure dialog opens with for the paths ``keys`` name.
-
-        The dialog opens read-only when any selected path is not ready. It shows
-        a farm count only when every selected path agrees, else 1; accepting it
-        writes the shown value to every path.
-        """
+        """Return what the NEB Configure dialog opens with for the paths ``keys`` name."""
 
         document = self._context.document()
         if document is None:
@@ -1084,11 +2233,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         states = self.build_states()
         read_only = any(
             not workflow_row_state_is_configurable(states, candidate.key)
+            and not self._is_only_saddle_stale(document, definition, candidate)
             for candidate in candidates
         )
         hop_names = self._hop_names()
-        # A path whose endpoints are no longer eligible is named as its table row
-        # names it: by its finished band, when it has one.
         unnamed = {candidate.key for candidate in candidates} - hop_names.keys()
         if unnamed:
             sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
@@ -1125,8 +2273,9 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> None:
         """Store an accepted NEB Configure dialog on every path ``keys`` name.
 
-        ``extras`` holds the dialog's farm count. A mixed parameter the user
-        left alone keeps each path's own stored value.
+        Preserves each path's per-row saddle link extras (``saddle_site_id``,
+        ``saddle_source_key``, ``saddle_stale_reason``) alongside the updated
+        NEB parameters and task-farm count.
         """
 
         definition = self.ensure_definition(keys)
@@ -1173,7 +2322,26 @@ class EnergyBarriersController(CompletedRowEditsController):
                         row_values.pop("spin_polarized", None)
                 elif check_spin_unset and spin_default is not None:
                     row_values["spin_polarized"] = None
-            payload = row_settings_payload(row_values, result.advanced_names, extras)
+            _existing_params, _existing_adv, existing_extras = workflow_row_configuration(
+                definition, key
+            )
+            merged_extras = {
+                extra_key: existing_extras[extra_key]
+                for extra_key in _SADDLE_EXTRA_KEYS
+                if extra_key in existing_extras
+            }
+            if not merged_extras and document is not None:
+                raw_sid, raw_skey, raw_stale = self._persisted_saddle_fields(document, None, key)
+                if raw_sid is not None:
+                    merged_extras["saddle_site_id"] = str(raw_sid)
+                if raw_skey:
+                    merged_extras["saddle_source_key"] = raw_skey
+                if raw_stale:
+                    merged_extras["saddle_stale_reason"] = raw_stale
+                if merged_extras:
+                    self._clear_external_saddle_links(document, key)
+            merged_extras.update(extras)
+            payload = row_settings_payload(row_values, result.advanced_names, merged_extras)
             store_workflow_row_configuration(
                 definition, key, batch_row_payload(definition, key, payload, result.untouched_mixed)
             )
@@ -1183,22 +2351,24 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
 
     # --- submission contract ---
-    #
-    # normalize=str (CompletedRowEditsController) and the base-default ``is_ready``
-    # (workflow_row_state_is_ready) apply. There is no submission_groups override:
-    # NEB jobs submit as a single group.
 
     def pre_submit_check(self, keys: list[object]) -> bool:
-        """Validate the selected paths' endpoint structures and sites against the host.
-
-        NEB can be submitted before any NEB definition exists, so this checks
-        the endpoints of the selected paths rather than a definition. A
-        mismatch the user does not resolve by switching hosts refuses silently.
-        """
+        """Validate the selected paths' endpoints, saddles, and host match before submission."""
 
         document = self._context.document()
         if document is None:
             return True
+        states = self.build_states()
+        for key in keys:
+            key_str = str(key).strip()
+            state = states.get(key_str)
+            if state is not None and state.status == "stale":
+                self._deps.show_warning(
+                    "Path cannot be submitted",
+                    state.error_message
+                    or "One or more selected paths have stale endpoints or a stale linked saddle.",
+                )
+                return False
         candidates_by_key = {candidate.key: candidate for candidate in self.neb_candidates()}
         selected = [
             candidate
@@ -1215,21 +2385,36 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
 
     def build_states(self) -> dict[str, RelaxationRunState]:
-        """Return each generated path's NEB job state; a path with no job is ready."""
+        """Return each generated path's NEB job state; stale unsubmitted paths read ``stale``."""
 
+        document = self._context.document()
         states: dict[str, RelaxationRunState] = {}
         definition = self.active_definition()
-        for candidate in self.neb_candidates():
+        for candidate in energy_barrier_neb_source_candidates(document, include_stale=True):
             job = self.job_for_neb_source_key(definition, candidate.key)
-            if job is None:
-                states[candidate.key] = RelaxationRunState(status="ready")
+            if job is not None:
+                states[candidate.key] = RelaxationRunState(
+                    status=effective_row_status(job),
+                    job_id=job.id,
+                    job_label=job.label,
+                    error_message=job.error_message,
+                )
                 continue
-            states[candidate.key] = RelaxationRunState(
-                status=effective_row_status(job),
-                job_id=job.id,
-                job_label=job.label,
-                error_message=job.error_message,
+            endpoint_stale = energy_barrier_source_stale_reason(document, candidate.source)
+            if endpoint_stale:
+                states[candidate.key] = RelaxationRunState(
+                    status="stale", error_message=endpoint_stale
+                )
+                continue
+            _record, _saddle_cand, saddle_stale = self._resolve_live_saddle(
+                document, definition, candidate.key
             )
+            if saddle_stale:
+                states[candidate.key] = RelaxationRunState(
+                    status="stale", error_message=saddle_stale
+                )
+                continue
+            states[candidate.key] = RelaxationRunState(status="ready")
         return states
 
     def job_for_neb_source_key(
@@ -1242,14 +2427,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     def jobs_for_removed_sources(
         self, keys: Sequence[str]
     ) -> dict[str, list[tuple[CalculationDefinition | None, Job]]]:
-        """Return, for each removed source of ``keys``, ``(definition, job)`` per job it is bound to.
-
-        Walks every one of :meth:`path_definitions`, so paths an older
-        configuration stored are cleaned up too; a key's jobs come in
-        definition order, each with the first definition that binds it, then
-        a finished band that no definition binds any more, with no definition.
-        Each job appears once, with the first key in ``keys`` that has it.
-        """
+        """Return, for each removed source of ``keys``, ``(definition, job)`` per job it is bound to."""
 
         document = self._context.document()
         if document is None:
@@ -1308,14 +2486,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         tuple[CalculationDefinition | None, Path, list[tuple[str, JobSpec | None, Job | None]]]
         | None
     ):
-        """Return the active NEB definition (``None`` before the first), the output folder and each path.
+        """Return the active NEB definition, output folder and expanded specs for ``keys``.
 
-        Each row is ``(key, spec, NEB job)`` for a selected generated path;
-        every selected path counts (``also`` adds nothing). Changes nothing:
-        the definition gains the selected paths only once a submission is
-        accepted. ``None`` when no selected key names a generated path or the
-        host is gone. A ``ValueError`` or ``StructureBridgeError`` from the
-        expansion reaches the caller.
+        Materialises TS-seeded ``POSITIONS_FRAC_INTERMEDIATE`` via
+        :func:`seeded_intermediate_structure` when the path links a valid
+        transition state, or ``Auto (IDPP)`` otherwise, and stamps snapshotted
+        seed provenance onto each :class:`JobSpec`.
         """
 
         document = self._context.document()
@@ -1339,6 +2515,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             candidate = candidates_by_key.get(key)
             if candidate is None:
                 continue
+            if energy_barrier_source_stale_reason(document, candidate.source):
+                continue
             reactant_id = uuid_from_source(candidate.source, "reactant_structure_id")
             product_id = uuid_from_source(candidate.source, "product_structure_id")
             reactant_site_id = uuid_from_source(candidate.source, "reactant_site_id")
@@ -1355,26 +2533,86 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             if reactant_structure is None or product_structure is None:
                 continue
+
+            saddle_record, saddle_candidate, saddle_stale = self._resolve_live_saddle(
+                document, definition, key
+            )
+            if saddle_stale:
+                continue
+
+            charge_state = _path_charge_state(document, candidate.source)
+            preserve_muon_spin = charge_state == MUONIUM_CHARGE_STATE
+            start_frac = fractional_triplet_from_source(candidate.source, "path_start_fractional")
+            end_frac = fractional_triplet_from_source(candidate.source, "path_end_fractional")
+
             try:
                 prepared = prepare_transition_state_structures(
                     pristine_structure=host,
                     reactant_structure=reactant_structure,
                     product_structure=product_structure,
-                    reactant_anchor_fractional=fractional_triplet_from_source(
-                        candidate.source, "path_start_fractional"
-                    ),
-                    product_anchor_fractional=fractional_triplet_from_source(
-                        candidate.source, "path_end_fractional"
-                    ),
+                    reactant_anchor_fractional=start_frac,
+                    product_anchor_fractional=end_frac,
+                    preserve_muon_spin=preserve_muon_spin,
                 )
                 reactant_spec = structure_to_spec(prepared.reactant)
                 product_block = _fractional_position_block(prepared.product)
-                intermediate_structure = idpp_intermediate_structure(
-                    prepared.reactant, prepared.product
-                )
+
+                seeding_mode = "auto_idpp"
+                seeded_saddle_site_id: str | None = None
+                seeded_saddle_site_name: str | None = None
+                seeded_saddle_run_id: str | None = None
+
+                if saddle_record is not None:
+                    seeded_saddle_site_id = str(saddle_record.id)
+                    seeded_saddle_site_name = saddle_record.name
+                    source_cand = source_candidates_by_key.get(key)
+                    pristine_target = (
+                        energy_barrier_path_preview_structure(document, source_cand)
+                        if source_cand is not None
+                        else prepared.reactant
+                    )
+                    target_super = self._target_saddle_supercell_fractional(
+                        document,
+                        pristine_target,
+                        start_frac,
+                        end_frac,
+                        saddle_record,
+                        saddle_candidate,
+                        preserve_muon_spin=preserve_muon_spin,
+                    )
+                    relaxed_ts: Structure | None = None
+                    if isinstance(
+                        saddle_candidate, QuantumSourceCandidate
+                    ) and _same_cell_and_species(prepared.reactant, saddle_candidate.structure):
+                        relaxed_ts = saddle_candidate.structure
+                        seeding_mode = "relaxed_ts"
+                        seeded_saddle_run_id = str(saddle_candidate.run.id)
+                    else:
+                        seeding_mode = "unrelaxed_ts"
+                    intermediate_structure = seeded_intermediate_structure(
+                        prepared.reactant,
+                        prepared.product,
+                        ts_fractional=target_super,
+                        relaxed_ts_structure=relaxed_ts,
+                        pristine_structure=host,
+                        start_fractional=start_frac,
+                        end_fractional=end_frac,
+                        preserve_muon_spin=preserve_muon_spin,
+                    )
+                else:
+                    intermediate_structure = seeded_intermediate_structure(
+                        prepared.reactant,
+                        prepared.product,
+                        start_fractional=start_frac,
+                        end_fractional=end_frac,
+                    )
                 intermediate_block = _fractional_position_block(intermediate_structure)
+                intermediate_spins = _atomic_spins_tuple(
+                    intermediate_structure, fallback=reactant_spec.atomic_spins
+                )
             except (EnergyBarrierError, StructureBridgeError, ValueError):
                 continue
+
             values, _advanced_names, extras = self.row_configuration(
                 definition,
                 key,
@@ -1384,12 +2622,6 @@ class EnergyBarriersController(CompletedRowEditsController):
                 reactant_structure=reactant_structure,
                 source=candidate.source,
             )
-            # ``num_farms`` is dropped alongside the workflow-locked ``task``: the
-            # farm count comes from the row's extras (below), which is also what
-            # decides the expected output filenames and the submission rank check.
-            # A keyword-row copy would override the base template and silently
-            # disagree with both. The configure dialog blocks the row, so this
-            # only bites on configurations persisted by other paths.
             values = {
                 name: value for name, value in values.items() if name not in {"task", "num_farms"}
             }
@@ -1405,7 +2637,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         product_positions_frac=product_block,
                         intermediate_positions_frac=intermediate_block,
                         product_atomic_spins=reactant_spec.atomic_spins,
-                        intermediate_atomic_spins=reactant_spec.atomic_spins,
+                        intermediate_atomic_spins=intermediate_spins,
                         source_site_ids=tuple(
                             value
                             for value in (reactant_site_id, product_site_id)
@@ -1418,7 +2650,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                         ),
                         source_relaxation_job_ids=(reactant_job_id, product_job_id),
                         path_length_ang=float_from_source(candidate.source, "path_length_ang"),
-                        provenance={"source_key": key},
+                        provenance={
+                            "source_key": key,
+                            "seeding_mode": seeding_mode,
+                            "seeded_saddle_site_id": seeded_saddle_site_id,
+                            "seeded_saddle_site_name": seeded_saddle_site_name,
+                            "seeded_saddle_run_id": seeded_saddle_run_id,
+                        },
                     ),
                     num_farms=num_farms_from_extras(extras),
                     cell_overrides=overrides.cell,
@@ -1446,22 +2684,43 @@ class EnergyBarriersController(CompletedRowEditsController):
         going: Collection[UUID],
         run_again_ids: Collection[UUID] = (),
     ) -> list[Job]:
-        """Create the planned NEB jobs and rewrite the defined ones, of the paths ``going`` names.
+        """Create/rewrite going NEB jobs and snapshot seed provenance per job id."""
 
-        See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.write_source_rows`.
-        """
-
-        written = self.write_source_rows(keys, going=going, run_again_ids=run_again_ids)
-        if written is None:
+        described = self.describe_rows(keys, also=run_again_ids)
+        if described is None:
+            if any(job_id in going for job_id in self._planned):
+                raise ValueError("the rows' sources can no longer be read")
             return []
+        _active, output_root, rows = described
+        spec_by_key = {key: spec for key, spec, _existing in rows if spec is not None}
+        collected = self.collect_row_writes(
+            rows, output_root, going=going, run_again_ids=run_again_ids
+        )
+        if not collected.jobs:
+            return []
+        self.write_inputs(collected.writes)
+        definition = self.ensure_definition(collected.keys, hold_record=True)
+        if definition is None:
+            raise ValueError("the rows' sources are no longer eligible")
+        self.bind_planned(ensure_job_mapping(definition, self.mapping_name), collected.adopted)
+
+        seed_map = ensure_job_mapping(definition, NEB_SEED_PROVENANCE_MAPPING)
+        adopted_ids = {planned.job.id for planned in collected.adopted}
+        for key, job in zip(collected.keys, collected.jobs, strict=True):
+            spec = spec_by_key.get(key)
+            if spec is None:
+                continue
+            snapshot = _seed_provenance_snapshot(spec.provenance)
+            if job.id in adopted_ids:
+                seed_map[str(job.id)] = snapshot
+            else:
+                self.when_going(job, partial(seed_map.__setitem__, str(job.id), snapshot))
+
         self.refresh_view()
-        return dedupe_jobs(written[1].jobs)
+        return dedupe_jobs(collected.jobs)
 
     def materialize(self, keys: list[object], *, save: bool = True) -> list[Job]:
-        """Create the paths' NEB jobs now and save when ``save`` is true.
-
-        See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.materialize`.
-        """
+        """Create the paths' NEB jobs now and save when ``save`` is true."""
 
         jobs = super().materialize(keys, save=save)
         if save:
@@ -1480,13 +2739,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         run: CalculationRun,
         artifacts: ParsedJobArtifacts,
     ) -> str | None:
-        """Fail an NEB or transition-state job whose ``.ts`` is missing or unparseable.
-
-        Reads the carrier's ``ts_missing`` / ``ts_error``. The missing-file
-        message names the file the collector looked for (``artifacts.ts_path``):
-        under task farming that is ``<seed>_farm001.ts``, which CASTEP writes in
-        place of ``<seed>.ts``.
-        """
+        """Fail an NEB or transition-state job whose ``.ts`` is missing or unparseable."""
 
         if artifacts.ts_missing:
             expected_ts = (
@@ -1506,22 +2759,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         run: CalculationRun,
         artifacts: ParsedJobArtifacts,
     ) -> ControllerResult:
-        """Contribute the ``.ts`` transition-state payload for a completed NEB job.
-
-        :meth:`validate_artifacts` has already verified the ``.ts`` file exists
-        and parses (failing the job on a missing file or
-        ``TransitionStateParseError``), so the carried ``artifacts.transition_state``
-        is present on this success path. The file is parsed **once** on the runner
-        worker thread; this controller consumes the carried path with no second
-        disk read. When the parsed path is absent (defensive), an empty
-        :class:`~mufinder.app.workflow_controllers.base.ControllerResult` is
-        returned. The ``.ts`` file itself is **not** contributed to
-        ``output_files``: the call site already passes ``_output_files_for_job(job)``.
-
-        Both the NEB and transition-state-search calc types are owned so
-        :meth:`handles_job` is coherent across the ``.ts``-producing pair; the
-        payload is identical for either.
-        """
+        """Contribute the ``.ts`` payload and snapshotted seed provenance for a completed NEB job."""
 
         transition_state = artifacts.transition_state
         if transition_state is None:
@@ -1541,36 +2779,41 @@ class EnergyBarriersController(CompletedRowEditsController):
             ],
             "image_energies_eV": [image.energy for image in transition_state.images],
         }
+        snapshot = self._job_seed_provenance(job.id)
+        if snapshot:
+            payload.update(snapshot)
         return ControllerResult(payload=payload)
 
     # --- view contract ---
 
     def refresh_view(self) -> None:
-        """Re-render the endpoint options and the path table with its barriers.
-
-        Does nothing while the lazily created view does not exist, which is what
-        lets result dispatch and materialize run before the route is opened.
-        """
+        """Re-render endpoints, Tab 1 explorer + saved TS table, and Tab 2 Paths table."""
 
         view = self._view_getter()
         if view is None:
             return
         document = self._context.document()
         if document is None:
-            view.set_site_scope(show_every_site=False)
-            view.set_endpoint_options([])
+            self._invalidate_ts_discovery(stop_timer=False)
+            self._explorer_hops_signature = None
+            self._explorer_hop_specs.clear()
+            self._applied_explorer_hop_state = None
+            view.set_endpoints(
+                reactant=None,
+                product=None,
+                has_project=False,
+                has_eligible_endpoints=False,
+            )
             view.set_path_symmetry_note("")
             view.set_sources([])
+            view.transition_state_explorer.clear()
             return
 
-        scope = self.site_scope()
-        endpoint_rows = self.endpoint_rows(scope)
+        endpoint_rows = self.endpoint_rows()
+        by_key = {row.key: row for row in endpoint_rows}
         reactant_key, product_key = selected_energy_barrier_endpoint_keys(
             document, [row.key for row in endpoint_rows]
         )
-        # Keep the stored pair within the listed endpoints, so toggling "Show
-        # every relaxed site" keeps the pair the pickers showed. An empty list
-        # (nothing pinned) leaves the stored pair alone.
         state = energy_barrier_form_state(document)
         if endpoint_rows and (
             state.get("selected_reactant_key"),
@@ -1579,39 +2822,552 @@ class EnergyBarriersController(CompletedRowEditsController):
             state["selected_reactant_key"] = reactant_key
             state["selected_product_key"] = product_key
             document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
-        view.set_site_scope(show_every_site=scope.show_every_site, notice=scope.notice)
-        view.set_endpoint_options(
-            endpoint_rows,
-            reactant_key=reactant_key,
-            product_key=product_key,
+
+        view.set_endpoints(
+            reactant=by_key.get(reactant_key),
+            product=by_key.get(product_key),
+            has_project=True,
+            has_eligible_endpoints=bool(endpoint_rows),
             max_path_length_text=energy_barrier_max_path_length_text(document),
-            preserve_edits=getattr(self, "_endpoint_document", None) is document,
+            preserve_edits=self._endpoint_document is document,
         )
         self._endpoint_document = document
         view.set_path_symmetry_note(self.path_symmetry_note(reactant_key))
 
         view.set_sources(self._path_rows())
+        self._refresh_explorer(view, document)
+
+    def _refresh_explorer(self, view: EnergyBarriersWidget, document: ProjectDocument) -> None:
+        """Sync Tab 1's TransitionStateExplorerWidget lazily without parsing UEP or discovering hops."""
+
+        explorer = view.transition_state_explorer
+        host_id = document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        uep_spec = self._active_uep_source_spec(document, host)
+        uep_sig = uep_spec.sig if uep_spec is not None else None
+        uep_cached, cached_uep = self._cached_uep_field(uep_spec)
+
+        candidates = self.candidates()
+        hop_names = self._hop_names()
+        hop_signature = (
+            id(document),
+            host_id,
+            uep_sig,
+            tuple(
+                (
+                    cand.key,
+                    hop_names.get(cand.key, cand.key),
+                    cand.reactant.structure.id,
+                    cand.product.structure.id,
+                    tuple(round(float(v), 6) for v in cand.path.start_fractional),
+                    tuple(round(float(v), 6) for v in cand.path.end_fractional),
+                )
+                for cand in candidates
+            ),
+        )
+        if hop_signature != self._explorer_hops_signature:
+            self._invalidate_ts_discovery(stop_timer=False)
+            self._explorer_hops_signature = hop_signature
+            self._explorer_hop_specs.clear()
+            hops: list[ExplorerHopOption] = []
+            for cand in candidates:
+                try:
+                    preview_structure = energy_barrier_path_preview_structure(document, cand)
+                except ValueError:
+                    preview_structure = None
+                preserve_muon_spin = charge_state_for_job(cand.reactant.job) == MUONIUM_CHARGE_STATE
+                cached_candidates: tuple[TransitionStateCandidate, ...] = ()
+                if host is not None and preview_structure is not None:
+                    cache_key = self._ts_candidates_cache_key(
+                        host=host,
+                        reactant=cand.reactant.structure,
+                        product=cand.product.structure,
+                        start_fractional=cand.path.start_fractional,
+                        end_fractional=cand.path.end_fractional,
+                        preserve_muon_spin=preserve_muon_spin,
+                        uep_sig=uep_sig,
+                    )
+                    self._explorer_hop_specs[cand.key] = _ExplorerHopDiscoverySpec(
+                        hop_key=cand.key,
+                        cache_key=cache_key,
+                        host=host,
+                        reactant=cand.reactant.structure,
+                        product=cand.product.structure,
+                        start_fractional=cand.path.start_fractional,
+                        end_fractional=cand.path.end_fractional,
+                        preserve_muon_spin=preserve_muon_spin,
+                        uep_spec=uep_spec,
+                        uep_field=cached_uep if uep_cached else None,
+                    )
+                    cached_candidates = self._ts_candidates_cache.get(cache_key, ())
+                label = f"{hop_names.get(cand.key, cand.key)} ({cand.path.length_ang:.2f} Å)"
+                hops.append(
+                    ExplorerHopOption(
+                        key=cand.key,
+                        label=label,
+                        start_fractional=cand.path.start_fractional,
+                        end_fractional=cand.path.end_fractional,
+                        length_ang=cand.path.length_ang,
+                        structure=preview_structure,
+                        candidates=cached_candidates,
+                        uep_field=cached_uep if uep_cached else None,
+                    )
+                )
+            explorer.set_hops(
+                hops,
+                structure=host,
+                uep_field=cached_uep if uep_cached else None,
+                update_uep_field=True,
+            )
+            selected_after_hops = explorer.selected_hop_key()
+            if selected_after_hops:
+                sel_spec = self._explorer_hop_specs.get(selected_after_hops)
+                if (
+                    sel_spec is not None
+                    and sel_spec.cache_key in self._ts_candidates_cache
+                    and uep_cached
+                ):
+                    self._applied_explorer_hop_state = (
+                        selected_after_hops,
+                        sel_spec.cache_key,
+                        sel_spec.uep_sig,
+                    )
+
+        active_tab = getattr(view, "active_tab_index", lambda: 0)()
+        if active_tab == 0:
+            selected_hop_key = explorer.selected_hop_key()
+            if selected_hop_key:
+                self._request_hop_candidates(selected_hop_key)
+
+        explorer.set_saved_transition_states(self._saved_transition_state_rows(document))
+
+    def _on_active_tab_changed(self, index: int) -> None:
+        if index != 0:
+            return
+        view = self._view_getter()
+        if view is None:
+            return
+        hop_key = view.transition_state_explorer.selected_hop_key()
+        if hop_key:
+            self._request_hop_candidates(hop_key)
+
+    def _on_explorer_hop_changed(self, hop_key: str) -> None:
+        if not hop_key:
+            return
+        if (
+            self._applied_explorer_hop_state is not None
+            and self._applied_explorer_hop_state[0] != hop_key
+        ):
+            self._applied_explorer_hop_state = None
+        view = self._view_getter()
+        if view is None:
+            return
+        if getattr(view, "active_tab_index", lambda: 0)() == 0:
+            self._request_hop_candidates(hop_key)
+
+    def _request_hop_candidates(self, hop_key: str) -> None:
+        """Populate candidate loci (and lazy UEP field) for ``hop_key`` from cache or off-thread."""
+
+        spec = self._explorer_hop_specs.get(hop_key)
+        view = self._view_getter()
+        if spec is None or view is None:
+            return
+        explorer = view.transition_state_explorer
+        uep_cached, cached_uep = self._cached_uep_field(spec.uep_spec)
+        cached = self._ts_candidates_cache.get(spec.cache_key)
+        state_sig = (hop_key, spec.cache_key, spec.uep_sig)
+        if cached is not None and uep_cached:
+            if self._applied_explorer_hop_state == state_sig:
+                return
+            if hasattr(explorer, "set_hop_candidates"):
+                explorer.set_hop_candidates(
+                    hop_key,
+                    cached,
+                    uep_field=cached_uep,
+                    update_uep_field=True,
+                )
+            self._applied_explorer_hop_state = state_sig
+            return
+
+        if self._ts_discovery_timer is None:
+            # Non-Qt test double without an event loop: run synchronously for this single hop.
+            loaded_uep = cached_uep
+            if not uep_cached and spec.uep_spec is not None:
+                loaded_uep = _load_uep_field_from_spec(spec.uep_spec)
+                self._remember_uep_field(spec.uep_spec.sig, loaded_uep)
+            run_spec = replace(spec, uep_field=loaded_uep, needs_uep_load=False)
+            discovered = self._discover_hop_candidates_sync(run_spec)
+            if hasattr(explorer, "set_hop_candidates"):
+                explorer.set_hop_candidates(
+                    hop_key,
+                    discovered,
+                    uep_field=loaded_uep,
+                    update_uep_field=True,
+                )
+            self._applied_explorer_hop_state = state_sig
+            return
+
+        if (
+            self._ts_discovery_in_flight
+            and self._ts_discovery_pending is None
+            and self._ts_discovery_active_key == (hop_key, spec.cache_key)
+        ):
+            if not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
+            return
+        if (
+            self._ts_discovery_pending is not None
+            and self._ts_discovery_pending.spec.cache_key == spec.cache_key
+            and self._ts_discovery_pending.spec.hop_key == hop_key
+        ):
+            if not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
+            return
+        self._ts_discovery_generation += 1
+        generation = self._ts_discovery_generation
+        if hasattr(explorer, "set_hop_discovering"):
+            explorer.set_hop_discovering(hop_key, True)
+        run_spec = replace(
+            spec,
+            uep_field=cached_uep if uep_cached else None,
+            needs_uep_load=not uep_cached and spec.uep_spec is not None,
+        )
+        self._ts_discovery_pending = _TsDiscoveryRequest(generation=generation, spec=run_spec)
+        if not self._ts_discovery_in_flight:
+            self._dispatch_pending_ts_discovery()
+        elif not self._ts_discovery_timer.isActive():
+            self._ts_discovery_timer.start()
+
+    def _dispatch_pending_ts_discovery(self) -> None:
+        request = self._ts_discovery_pending
+        self._ts_discovery_pending = None
+        if (
+            request is None
+            or request.generation != self._ts_discovery_generation
+            or self._ts_discovery_in_flight
+        ):
+            return
+        if request.spec.needs_uep_load and request.spec.uep_spec is not None:
+            uep_cached, cached_uep = self._cached_uep_field(request.spec.uep_spec)
+            if uep_cached:
+                request = replace(
+                    request,
+                    spec=replace(request.spec, uep_field=cached_uep, needs_uep_load=False),
+                )
+        self._ts_discovery_in_flight = True
+        self._ts_discovery_active_key = (request.spec.hop_key, request.spec.cache_key)
+        if self._ts_discovery_timer is not None and not self._ts_discovery_timer.isActive():
+            self._ts_discovery_timer.start()
+        worker = threading.Thread(
+            target=_ts_discovery_worker_entry,
+            args=(request, self._ts_discovery_mailbox),
+            name="mufinder-ts-discovery",
+            daemon=True,
+        )
+        self._ts_discovery_thread = worker
+        worker.start()
+
+    def _poll_ts_discovery_mailbox(self) -> None:
+        items = self._ts_discovery_mailbox.drain()
+        if not items:
+            if not self._ts_discovery_in_flight and self._ts_discovery_pending is not None:
+                self._dispatch_pending_ts_discovery()
+            elif (
+                not self._ts_discovery_in_flight
+                and self._ts_discovery_pending is None
+                and self._ts_discovery_timer is not None
+            ):
+                self._ts_discovery_timer.stop()
+            return
+        view = self._view_getter()
+        explorer = view.transition_state_explorer if view is not None else None
+        for item in items:
+            self._ts_discovery_in_flight = False
+            self._ts_discovery_active_key = None
+            if item.uep_loaded and item.uep_sig is not None:
+                self._remember_uep_field(item.uep_sig, item.uep_field)
+            self._remember_ts_candidates(item.cache_key, item.candidates)
+            if (
+                item.generation == self._ts_discovery_generation
+                and explorer is not None
+                and hasattr(explorer, "set_hop_candidates")
+            ):
+                explorer.set_hop_candidates(
+                    item.hop_key,
+                    item.candidates,
+                    uep_field=item.uep_field,
+                    update_uep_field=True,
+                )
+                self._applied_explorer_hop_state = (
+                    item.hop_key,
+                    item.cache_key,
+                    item.uep_sig,
+                )
+        if self._ts_discovery_pending is not None:
+            self._dispatch_pending_ts_discovery()
+        elif not self._ts_discovery_in_flight and self._ts_discovery_timer is not None:
+            self._ts_discovery_timer.stop()
+
+    def wait_for_ts_discovery(self, timeout_ms: int = 30_000) -> bool:
+        """Wait deterministically for any in-flight TS discovery worker and apply its results."""
+
+        deadline = time.monotonic() + max(0.0, float(timeout_ms) / 1000.0)
+        while self._ts_discovery_in_flight or self._ts_discovery_pending is not None:
+            thread = self._ts_discovery_thread
+            remaining = deadline - time.monotonic()
+            if remaining <= 0.0:
+                self._poll_ts_discovery_mailbox()
+                return not self._ts_discovery_in_flight and self._ts_discovery_pending is None
+            if thread is not None and thread.is_alive():
+                thread.join(timeout=min(0.05, remaining))
+                self._poll_ts_discovery_mailbox()
+            else:
+                self._poll_ts_discovery_mailbox()
+                if self._ts_discovery_in_flight and self._ts_discovery_pending is None:
+                    time.sleep(min(0.005, max(0.0, deadline - time.monotonic())))
+        self._poll_ts_discovery_mailbox()
+        return True
+
+    def _invalidate_ts_discovery(self, *, stop_timer: bool = False) -> None:
+        """Invalidate pending/in-flight TS discovery; keep polling while a worker is draining."""
+
+        self._ts_discovery_generation += 1
+        self._ts_discovery_pending = None
+        self._ts_discovery_active_key = None
+        self._applied_explorer_hop_state = None
+        if self._ts_discovery_timer is not None:
+            if stop_timer or not self._ts_discovery_in_flight:
+                if self._ts_discovery_timer.isActive():
+                    self._ts_discovery_timer.stop()
+            elif not self._ts_discovery_timer.isActive():
+                self._ts_discovery_timer.start()
+
+    def cancel_ts_discovery(self) -> None:
+        """Invalidate any pending or in-flight TS discovery request and stop polling on disposal."""
+
+        self._invalidate_ts_discovery(stop_timer=True)
+
+    def _saved_transition_state_rows(
+        self, document: ProjectDocument
+    ) -> list[SavedTransitionStateRow]:
+        """Build view-model rows for Tab 1's ``Saved transition states`` table."""
+
+        host_id = document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        records = [
+            record
+            for record in stopping_sites(document)
+            if record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
+            and (host_id is None or record.host_structure_id in (None, host_id))
+        ]
+        if not records:
+            return []
+
+        charges = {canonical_charge_state(r.charge_state) for r in records}
+        show_charge = len({c for c in charges if c}) > 1
+        relax_rows_by_job = muon_relaxation_rows_by_job(document)
+        newest_phonons = newest_phonon_results(document)
+        rows: list[SavedTransitionStateRow] = []
+
+        for record in records:
+            charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+            muon_site = (
+                document.sites.get(record.representative_site_id)
+                if record.representative_site_id is not None
+                else None
+            )
+            ts_meta = (
+                transition_state_metadata_for_charge(muon_site, charge_state)
+                if muon_site is not None
+                else {}
+            )
+            label = record.name
+            if show_charge:
+                label = f"{label} · {muon_charge_state_label(charge_state)}"
+            locus_text = _saved_ts_locus_text(ts_meta, record)
+
+            candidate = phonon_source_candidate_by_key(
+                document, record.source_key, include_unrelaxed_transition_states=True
+            )
+            is_relaxed = isinstance(candidate, QuantumSourceCandidate)
+            relax_text, relax_active = self._saved_ts_relaxation_status(
+                document, record, muon_site, charge_state, candidate, host
+            )
+
+            # ΔE (meV) against comparable reference endpoint in the same charge state.
+            delta_e_text = NO_VALUE_TEXT
+            delta_e_note = ""
+            if isinstance(candidate, QuantumSourceCandidate):
+                ref_endpoint = self._reference_endpoint_for_charge(
+                    document, charge_state, target_candidate=candidate
+                )
+                if ref_endpoint is not None and candidate.total_energy_eV is not None:
+                    comp = compare_relaxation_comparability(
+                        document,
+                        (ref_endpoint, candidate),
+                        output_directory=self._context.job_output_directory,
+                    )
+                    if (
+                        comp.comparable
+                        and ref_endpoint.total_energy_eV is not None
+                        and math.isfinite(float(candidate.total_energy_eV))
+                        and math.isfinite(float(ref_endpoint.total_energy_eV))
+                    ):
+                        delta_ev = float(candidate.total_energy_eV) - float(
+                            ref_endpoint.total_energy_eV
+                        )
+                        delta_e_text = f"{round(delta_ev * MEV_PER_EV):+d}"
+                        ref_name = site_record_names(document, [ref_endpoint]).get(
+                            ref_endpoint.key, ref_endpoint.site.label
+                        )
+                        delta_e_note = f"ΔE relative to {ref_name}"
+                    elif comp.reasons:
+                        delta_e_note = f"ΔE incomparable: {'; '.join(comp.reasons)}"
+
+            # Pre-constraint |F_μ| readout.
+            force_text, force_val, force_tol = self._saved_ts_force_readout(
+                document, candidate, relax_rows_by_job
+            )
+
+            # Hessian verdict and ZPE (meV).
+            hessian_text = NO_VALUE_TEXT
+            hessian_verdict_kind = ""
+            hessian_is_warning = False
+            zpe_text = NO_VALUE_TEXT
+            has_completed_hessian = False
+            hessian_detail = ""
+            can_nudge = False
+
+            phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+                document, record.source_key, completed_results=newest_phonons
+            )
+            if phonon_result is not None and isinstance(phonon_result.data, Mapping):
+                has_completed_hessian = True
+                data = phonon_result.data
+                assessment = evaluate_transition_state_hessian(
+                    candidate,
+                    phonon_def,
+                    phonon_job,
+                    phonon_result,
+                    relaxation_force_eV_per_A=force_val,
+                    relaxation_force_tol_eV_per_A=force_tol,
+                )
+                zpe_state = assessment.source_state
+                verdict = assessment.verdict
+                if assessment.effective_force_eV_per_A is not None and force_text == NO_VALUE_TEXT:
+                    force_text = f"{assessment.effective_force_eV_per_A:.3f}"
+                zpe_mark = (
+                    "earlier"
+                    if zpe_state is PhononZpeSource.EARLIER
+                    else ("unconfirmed" if zpe_state is PhononZpeSource.UNCONFIRMED else "")
+                )
+                hessian_text, hessian_is_warning = _format_hessian_verdict(
+                    verdict, zpe_mark=zpe_mark
+                )
+                hessian_verdict_kind = verdict.kind.value
+                hessian_detail = verdict.detail
+                zpe_ev = parse_numeric(data.get("muon_zpe_total_eV"))
+                if zpe_ev is not None and math.isfinite(zpe_ev):
+                    zpe_val = f"{round(zpe_ev * MEV_PER_EV):d}"
+                    zpe_text = f"{zpe_val} ({zpe_mark})" if zpe_mark else zpe_val
+                can_nudge = (
+                    zpe_state is PhononZpeSource.CURRENT
+                    and verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+                    and bool(data.get("phonon_file"))
+                )
+            elif phonon_job is not None and phonon_job.status in (
+                JobStatus.ACTIVE,
+                JobStatus.ENDED,
+            ):
+                hessian_text = job_status_word(phonon_job)
+
+            can_mark = (
+                is_relaxed
+                and hessian_verdict_kind
+                not in {
+                    HessianVerdictKind.FIRST_ORDER_SADDLE.value,
+                    HessianVerdictKind.HIGHER_ORDER_SADDLE.value,
+                }
+                and preview_stopping_site_kind_change(
+                    document, record.id, SITE_KIND_STOPPING_SITE
+                ).can_change
+            )
+
+            tooltip_lines = [
+                f"{record.name} ({muon_charge_state_label(charge_state)})",
+                f"Locus: {locus_text}",
+                f"Position (host frac): ({record.fractional_position[0]:.4f}, "
+                f"{record.fractional_position[1]:.4f}, {record.fractional_position[2]:.4f})",
+                f"Relaxation: {relax_text}",
+            ]
+            if delta_e_note:
+                tooltip_lines.append(delta_e_note)
+            if force_text != NO_VALUE_TEXT:
+                tooltip_lines.append(f"|F_μ|: {force_text} eV/Å")
+            if hessian_detail:
+                tooltip_lines.append(f"Hessian: {hessian_detail}")
+            if record.notes.strip():
+                tooltip_lines.append(f"Notes: {record.notes.strip()}")
+
+            rows.append(
+                SavedTransitionStateRow(
+                    site_id=str(record.id),
+                    label=label,
+                    locus=locus_text,
+                    relaxation=relax_text,
+                    delta_energy_mev=delta_e_text,
+                    muon_force_ev_per_a=force_text,
+                    hessian=hessian_text,
+                    zpe_mev=zpe_text,
+                    is_relaxed=is_relaxed,
+                    can_stage_relaxation=not is_relaxed and not relax_active,
+                    has_completed_hessian=has_completed_hessian,
+                    hessian_verdict_kind=hessian_verdict_kind,
+                    can_mark_as_stopping_site=can_mark,
+                    can_nudge_off_ridge=can_nudge,
+                    hessian_is_warning=hessian_is_warning,
+                    tooltip="\n".join(tooltip_lines),
+                )
+            )
+        return rows
 
     def _path_rows(self) -> list[EnergyBarrierSourceRow]:
         """Return a row per eligible path, then one per finished band without such a path."""
 
         document = self._context.document()
+        if document is None:
+            return []
         states = self.build_states()
         definition = self.active_definition()
         bands = self._completed_bands()
         names = self._hop_names()
+        raw_sources_by_key = {
+            str(source.get("key", "")).strip(): source
+            for source in energy_barrier_generated_sources(document)
+        }
         rows: list[EnergyBarrierSourceRow] = []
         for candidate in self.candidates():
             band = bands.get(candidate.key)
-            status = getattr(states.get(candidate.key), "status", "ready") or "ready"
+            raw_source = raw_sources_by_key.get(candidate.key, {})
+            endpoint_stale = (
+                "" if band is not None else energy_barrier_source_stale_reason(document, raw_source)
+            )
+            job = self.job_for_neb_source_key(definition, candidate.key)
+            if job is not None:
+                endpoint_stale = ""
+            base_status = getattr(states.get(candidate.key), "status", "ready") or "ready"
             rows.append(
-                _path_row(
+                self._build_path_row(
+                    document=document,
                     key=candidate.key,
                     hop=names[candidate.key],
                     length_ang=candidate.path.length_ang,
-                    status=status,
+                    base_status=base_status,
                     definition=definition,
+                    candidate=candidate,
                     band=band,
+                    endpoint_stale_reason=endpoint_stale,
+                    has_job=job is not None or band is not None,
                 )
             )
         sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
@@ -1620,46 +3376,1526 @@ class EnergyBarriersController(CompletedRowEditsController):
                 continue
             source = sources.get(band.job.id)
             rows.append(
-                _path_row(
+                self._build_path_row(
+                    document=document,
                     key=key,
                     hop=_band_hop_name(document, band, source),
                     length_ang=(
                         float_from_source(source, "path_length_ang") if source is not None else None
                     ),
-                    status=job_status_word(band.job),
+                    base_status=job_status_word(band.job),
                     definition=definition,
+                    candidate=None,
                     band=band,
+                    endpoint_stale_reason="",
+                    has_job=True,
                 )
             )
         return rows
 
+    def _build_path_row(
+        self,
+        *,
+        document: ProjectDocument,
+        key: str,
+        hop: str,
+        length_ang: float | None,
+        base_status: str,
+        definition: CalculationDefinition | None,
+        candidate: EnergyBarrierSourceCandidate | None,
+        band: EnergyBarrierCompletedNebCandidate | None,
+        endpoint_stale_reason: str,
+        has_job: bool,
+    ) -> EnergyBarrierSourceRow:
+        """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
-def _path_row(
-    *,
-    key: str,
-    hop: str,
-    length_ang: float | None,
-    status: str,
-    definition: CalculationDefinition | None,
-    band: EnergyBarrierCompletedNebCandidate | None,
-) -> EnergyBarrierSourceRow:
-    """Build a path table row; a row with no ``band`` keeps dashes for its barriers."""
+        params, advanced, extras = workflow_row_configuration(definition, key)
+        farms_count = num_farms_from_extras(extras)
+        configured = bool(params or advanced or farms_count > 1)
+        data = band.result.data if band is not None and isinstance(band.result.data, dict) else {}
 
-    _params, _advanced, extras = workflow_row_configuration(definition, key)
-    data = band.result.data if band is not None and isinstance(band.result.data, dict) else {}
-    forward, reverse, delta = neb_barrier_energies(data)
-    return EnergyBarrierSourceRow(
-        key=key,
-        hop=hop,
-        path_length="" if length_ang is None else f"{length_ang:.4g} Å",
-        status=status,
-        farms=_farm_count_label(num_farms_from_extras(extras)),
-        barrier_forward=format_energy_mev(forward),
-        barrier_reverse=format_energy_mev(reverse),
-        delta_energy=format_energy_mev(delta, signed=True),
-        band_key=band.key if band is not None else "",
-        transition_state_file=str(data.get("transition_state_file", "")),
+        live_record, live_candidate, saddle_stale_reason = self._resolve_live_saddle(
+            document, definition, key
+        )
+        seed_prov = self._band_seed_provenance(document, band) if band is not None else {}
+
+        # Determine Saddle / seed display text without ever relabelling completed bands.
+        saddle_seed_text = _AUTO_IDPP_LABEL
+        distinct_live_note = ""
+        if band is not None:
+            mode = str(seed_prov.get("seeding_mode") or "").strip()
+            recorded_seed = (
+                _snapshotted_seed_name(document, seed_prov)
+                if mode in ("relaxed_ts", "unrelaxed_ts")
+                else _AUTO_IDPP_LABEL
+            )
+            recorded_saddle_id = str(seed_prov.get("seeded_saddle_site_id") or "").strip()
+            if live_record is not None and (
+                mode not in ("relaxed_ts", "unrelaxed_ts")
+                or str(live_record.id) != recorded_saddle_id
+            ):
+                live_label = (
+                    f"{live_record.name}, stale" if saddle_stale_reason else live_record.name
+                )
+                saddle_seed_text = f"{recorded_seed} (linked: {live_label})"
+                distinct_live_note = (
+                    f"Live linked saddle: {live_record.name} ({saddle_stale_reason})"
+                    if saddle_stale_reason
+                    else f"Live linked saddle: {live_record.name}"
+                )
+            elif saddle_stale_reason:
+                saddle_seed_text = f"{recorded_seed} (linked: stale)"
+                distinct_live_note = f"Live linked saddle is stale: {saddle_stale_reason}"
+            else:
+                saddle_seed_text = recorded_seed
+        elif live_record is not None:
+            saddle_seed_text = (
+                f"{live_record.name} (stale)" if saddle_stale_reason else live_record.name
+            )
+        elif saddle_stale_reason:
+            saddle_seed_text = "Missing saddle (stale)"
+
+        # Evaluate barriers via evaluate_path_barriers when endpoints are live.
+        status_text = base_status
+        forward_text = NO_VALUE_TEXT
+        forward_zpe_text = NO_VALUE_TEXT
+        reverse_text = NO_VALUE_TEXT
+        delta_text = NO_VALUE_TEXT
+        tooltip_lines: list[str] = []
+        if distinct_live_note:
+            tooltip_lines.append(distinct_live_note)
+        can_promote_peak = False
+        inspector_rev_parts: list[str] = [saddle_seed_text]
+
+        images = self._band_images(band.result) if band is not None else None
+        if images is not None:
+            try:
+                strict_interior_neb_peak(images)
+                can_promote_peak = True
+            except ValueError:
+                can_promote_peak = False
+
+        if endpoint_stale_reason:
+            status_text = "stale endpoint"
+            tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
+        elif saddle_stale_reason and band is None:
+            status_text = "stale saddle"
+            tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
+        inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
+
+        summary: PathBarrierSummary | None = None
+        if candidate is not None and not endpoint_stale_reason:
+            eff_record, eff_candidate, eff_stale = (
+                self._effective_saddle_for_band(document, definition, key, seed_prov)
+                if band is not None
+                else (live_record, live_candidate, saddle_stale_reason)
+            )
+            effective_saddle = None if eff_stale else eff_candidate
+            if band is not None or effective_saddle is not None:
+                summary = evaluate_path_barriers(
+                    document,
+                    reactant=candidate.reactant,
+                    product=candidate.product,
+                    saddle=effective_saddle,
+                    neb_result=band.result if band is not None else None,
+                    neb_images=images,
+                    output_directory=self._context.job_output_directory,
+                )
+
+            if band is not None and summary is not None and summary.neb_peak is not None:
+                neb_eval = summary.neb_peak
+                fwd_ev = neb_eval.classical_forward_eV
+                rev_ev = neb_eval.classical_reverse_eV
+                delta_ev = neb_eval.endpoint_delta_eV
+                if fwd_ev is None:
+                    fwd_ev, rev_ev, delta_ev = neb_barrier_energies(data)
+                forward_text = format_energy_mev(fwd_ev)
+                reverse_text = format_energy_mev(rev_ev)
+                delta_text = format_energy_mev(delta_ev, signed=True)
+                forward_zpe_text = _format_quantum_barrier_cell(neb_eval)
+                seed_phrase = _seed_provenance_phrase(document, seed_prov)
+                if seed_phrase:
+                    tooltip_lines.append(f"NEB band: {seed_phrase}")
+                tooltip_lines.extend(_barrier_tooltip_lines(neb_eval, prefix="NEB"))
+                if summary.geometries_differ and summary.direct_saddle is not None:
+                    tooltip_lines.extend(
+                        _barrier_tooltip_lines(summary.direct_saddle, prefix="Direct saddle")
+                    )
+                if eff_record is not None and not eff_stale:
+                    inspector_rev_parts.append(str(eff_record.id))
+            elif band is None and summary is not None and summary.direct_saddle is not None:
+                direct = summary.direct_saddle
+                if direct.comparable and direct.classical_forward_eV is not None:
+                    if base_status == "ready":
+                        status_text = _LINKED_SADDLE_STATUS
+                    forward_text = format_energy_mev(direct.classical_forward_eV)
+                    reverse_text = format_energy_mev(direct.classical_reverse_eV)
+                    delta_text = format_energy_mev(direct.endpoint_delta_eV, signed=True)
+                    forward_zpe_text = _format_quantum_barrier_cell(direct)
+                tooltip_lines.extend(_barrier_tooltip_lines(direct, prefix="Direct saddle"))
+                if eff_record is not None:
+                    inspector_rev_parts.append(str(eff_record.id))
+        elif band is not None:
+            fwd_ev, rev_ev, delta_ev = neb_barrier_energies(data)
+            forward_text = format_energy_mev(fwd_ev)
+            reverse_text = format_energy_mev(rev_ev)
+            delta_text = format_energy_mev(delta_ev, signed=True)
+            seed_phrase = _seed_provenance_phrase(document, seed_prov)
+            if seed_phrase:
+                tooltip_lines.append(f"NEB band: {seed_phrase}")
+
+        if delta_text != NO_VALUE_TEXT and not any("Endpoint ΔE" in line for line in tooltip_lines):
+            tooltip_lines.append(f"Endpoint ΔE: {delta_text}")
+        ts_file = str(data.get("transition_state_file", ""))
+        if ts_file:
+            tooltip_lines.append(f"Trajectory file: {ts_file}")
+
+        inspector_rev_parts.extend([forward_text, forward_zpe_text, reverse_text])
+        return EnergyBarrierSourceRow(
+            key=key,
+            hop=hop,
+            path_length="" if length_ang is None else f"{length_ang:.4g} Å",
+            status=status_text,
+            saddle_seed=saddle_seed_text,
+            farms=_farm_count_label(farms_count),
+            barrier_forward=forward_text,
+            barrier_forward_zpe=forward_zpe_text,
+            barrier_reverse=reverse_text,
+            delta_energy=delta_text,
+            band_key=band.key if band is not None else "",
+            transition_state_file=ts_file,
+            configured=configured,
+            stale=bool(endpoint_stale_reason),
+            stale_reason=endpoint_stale_reason or saddle_stale_reason,
+            saddle_stale=bool(saddle_stale_reason) and band is None and not endpoint_stale_reason,
+            has_linked_saddle=live_record is not None or bool(saddle_stale_reason),
+            can_promote_peak=can_promote_peak,
+            has_job=has_job,
+            tooltip="\n".join(dict.fromkeys(line for line in tooltip_lines if line)),
+            inspector_revision="|".join(inspector_rev_parts),
+        )
+
+    # --- internal helpers for TS, saddles, phonons, and UEP ---
+
+    def _transition_state_record(
+        self, document: ProjectDocument, site_id_str: str
+    ) -> StoppingSite | None:
+        parsed_id = uuid_or_none(site_id_str)
+        if parsed_id is None:
+            return None
+        record = document.stopping_sites.get(parsed_id)
+        if record is None or record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+            return None
+        return record
+
+    def _reference_endpoint_for_charge(
+        self,
+        document: ProjectDocument,
+        charge_state: str,
+        *,
+        target_candidate: QuantumSourceCandidate | None = None,
+        preferred_supercell_matrix: Sequence[Sequence[int]] | None = None,
+    ) -> QuantumSourceCandidate | None:
+        """Return the saved reactant if its charge and calculation match, else lowest comparable."""
+
+        picker_endpoints = [
+            cand
+            for cand in self._picker_endpoint_candidates(document)
+            if charge_state_for_job(cand.job) == charge_state
+        ]
+        endpoints = picker_endpoints or [
+            cand
+            for cand in eligible_energy_barrier_endpoint_candidates(document)
+            if charge_state_for_job(cand.job) == charge_state
+        ]
+        if not endpoints:
+            return None
+
+        def _is_comparable(cand: QuantumSourceCandidate) -> bool:
+            if target_candidate is None:
+                return True
+            return compare_relaxation_comparability(
+                document,
+                (cand, target_candidate),
+                output_directory=self._context.job_output_directory,
+            ).comparable
+
+        saved_reactant_key = str(
+            energy_barrier_form_state(document).get("selected_reactant_key", "")
+        ).strip()
+        if saved_reactant_key:
+            for cand in endpoints:
+                if cand.key == saved_reactant_key:
+                    if _is_comparable(cand):
+                        return cand
+                    break
+
+        pool = endpoints
+        if target_candidate is not None:
+            comparable = [cand for cand in endpoints if _is_comparable(cand)]
+            if comparable:
+                pool = comparable
+        elif preferred_supercell_matrix is not None:
+            host_id = document.project.host_structure_id
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                same_cell = [
+                    cand
+                    for cand in endpoints
+                    if _integer_supercell_matrix(
+                        host.lattice_vectors, cand.structure.lattice_vectors
+                    )
+                    == list(list(row) for row in preferred_supercell_matrix)
+                ]
+                if same_cell:
+                    pool = same_cell
+
+        finite = [
+            cand
+            for cand in pool
+            if cand.total_energy_eV is not None and math.isfinite(float(cand.total_energy_eV))
+        ]
+        if finite:
+            return min(finite, key=lambda item: float(item.total_energy_eV))  # type: ignore[arg-type]
+        return pool[0]
+
+    def _saved_ts_relaxation_status(
+        self,
+        document: ProjectDocument,
+        record: StoppingSite,
+        muon_site: MuonSite | None,
+        charge_state: str,
+        candidate: PhononSourceCandidate | None,
+        host: Structure | None,
+    ) -> tuple[str, bool]:
+        """Return ``(status_label, is_active_job)`` for a saved TS row."""
+
+        if isinstance(candidate, QuantumSourceCandidate):
+            sc_text = _supercell_label(host, candidate.structure)
+            return (f"relaxed ({sc_text})" if sc_text else "relaxed", False)
+
+        # Look for a staged or in-flight muon relaxation row for this site and charge state.
+        if muon_site is not None:
+            for definition in document.calculations.values():
+                if (
+                    definition.workflow_stage != WorkflowStage.MUON_RELAXATION
+                    or definition.calc_type != MUON_RELAXATION_DEFINITION_CALC_TYPE
+                ):
+                    continue
+                config = definition.parameters.get("configuration")
+                raw_rows = config.get("rows") if isinstance(config, Mapping) else None
+                if not isinstance(raw_rows, list):
+                    continue
+                for entry in raw_rows:
+                    if not isinstance(entry, Mapping):
+                        continue
+                    if uuid_or_none(entry.get("site_id")) != muon_site.id:
+                        continue
+                    row_charge = (
+                        canonical_charge_state(str(entry.get("charge_state") or ""))
+                        or POSITIVE_MUON_CHARGE_STATE
+                    )
+                    if row_charge != charge_state:
+                        continue
+                    row_label = str(entry.get("label") or "").strip()
+                    job = (
+                        muon_relaxation_job_for_row(document, definition, row_label, row_charge)
+                        if row_label
+                        else None
+                    )
+                    if job is not None:
+                        word = job_status_word(job)
+                        return word, job.status == JobStatus.ACTIVE
+                    return "staged", False
+
+        stage = str(record.grouping.get("ts_stage") or "unrelaxed")
+        return stage, False
+
+    def _saved_ts_force_readout(
+        self,
+        document: ProjectDocument,
+        candidate: PhononSourceCandidate | None,
+        relax_rows_by_job: Mapping[UUID, Mapping[str, object]],
+    ) -> tuple[str, float | None, float]:
+        """Return ``(display_text, numeric_force_or_none, force_tol)`` for ``|F_μ|``."""
+
+        if not isinstance(candidate, QuantumSourceCandidate):
+            return NO_VALUE_TEXT, None, DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+        result = (
+            document.results.get(candidate.run.result_id)
+            if candidate.run.result_id is not None
+            else None
+        )
+        data = result.data if result is not None and isinstance(result.data, Mapping) else {}
+        raw_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
+        tol = (
+            float(raw_tol)
+            if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0
+            else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+        )
+        force = parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
+        if force is not None and math.isfinite(force):
+            return f"{force:.3f}", float(force), float(tol)
+        row_entry = relax_rows_by_job.get(candidate.job.id, {})
+        mode = str(row_entry.get("muon_constraint") or "").strip().lower()
+        if mode == "symmetry":
+            return "n/a (sym)", None, float(tol)
+        if mode == "fixed":
+            return "n/a (fixed)", None, float(tol)
+        return NO_VALUE_TEXT, None, float(tol)
+
+    def _phonon_job_for_source_key(self, document: ProjectDocument, source_key: str) -> Job | None:
+        """Return any active or historical Quantum Corrections phonon job for ``source_key``."""
+
+        _definition, job, _result = find_phonon_job_for_source_key(document, source_key)
+        return job
+
+    def _phonon_result_for_source_key(
+        self, document: ProjectDocument, source_key: str
+    ) -> Result | None:
+        """Return the newest completed phonon result across active and historical definitions."""
+
+        _definition, _job, result = find_phonon_job_for_source_key(
+            document, source_key, completed_results=newest_phonon_results(document)
+        )
+        return result
+
+    def _current_phonon_result_for_saddle(
+        self,
+        document: ProjectDocument,
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+    ) -> Result | None:
+        """Return ``record``'s completed phonon result only when it confirms the current geometry."""
+
+        if not record.source_key:
+            return None
+        phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
+            document, record.source_key, completed_results=newest_phonon_results(document)
+        )
+        if phonon_result is None or phonon_job is None:
+            return None
+        candidate = (
+            saddle_candidate
+            if saddle_candidate is not None
+            else phonon_source_candidate_by_key(
+                document, record.source_key, include_unrelaxed_transition_states=True
+            )
+        )
+        assessment = evaluate_transition_state_hessian(
+            candidate, phonon_def, phonon_job, phonon_result
+        )
+        if assessment.source_state is not PhononZpeSource.CURRENT:
+            return None
+        return phonon_result
+
+    def _parsed_phonon_for_result(
+        self, document: ProjectDocument, result: Result
+    ) -> PhononCalculation | None:
+        if not isinstance(result.data, Mapping):
+            return None
+        raw_path = result.data.get("phonon_file")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        phonon_path = Path(raw_path.strip())
+        if not phonon_path.is_absolute() and document.project_root is not None:
+            phonon_path = document.project_root / phonon_path
+        if not phonon_path.is_file():
+            return None
+        try:
+            stat = phonon_path.stat()
+        except OSError:
+            return None
+        cache_key = (str(phonon_path), stat.st_mtime_ns, stat.st_size)
+        cached = self._phonon_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            parsed = parse_phonon_path(phonon_path)
+        except (OSError, PhononParseError, ValueError):
+            return None
+        if len(self._phonon_cache) >= _CACHE_MAX_SIZE:
+            self._phonon_cache.clear()
+        self._phonon_cache[cache_key] = parsed
+        return parsed
+
+    def _band_images(self, result: Result) -> list[TransitionStateImage] | None:
+        ts_path = _transition_state_file_path(result)
+        if ts_path is None or not ts_path.is_file():
+            return None
+        try:
+            stat = ts_path.stat()
+        except OSError:
+            return None
+        cache_key = (str(ts_path), stat.st_mtime_ns, stat.st_size)
+        cached = self._ts_file_cache.get(cache_key)
+        if cached is not None:
+            return cached
+        try:
+            images = list(parse_transition_state_file(ts_path).images)
+        except (OSError, TransitionStateParseError, ValueError):
+            return None
+        if len(self._ts_file_cache) >= _CACHE_MAX_SIZE:
+            self._ts_file_cache.clear()
+        self._ts_file_cache[cache_key] = images
+        return images
+
+    def _persisted_saddle_fields(
+        self,
+        document: ProjectDocument | None,
+        definition: CalculationDefinition | None,
+        key: str,
+    ) -> tuple[object, str, str]:
+        """Read ``(saddle_site_id, saddle_source_key, saddle_stale_reason)`` across all stores.
+
+        Checks the active NEB definition's ``row_settings`` first, then
+        ``ui_state["energy_barriers_form"]["row_settings"]``, then matching
+        entries in ``generated_sources`` and definition ``sources``.
+        """
+
+        def _extract(mapping: Mapping[str, object]) -> tuple[object, str, str] | None:
+            raw_site_id = mapping.get("saddle_site_id")
+            if isinstance(raw_site_id, str) and not raw_site_id.strip():
+                raw_site_id = None
+            raw_source_key = str(mapping.get("saddle_source_key") or "").strip()
+            explicit_stale = str(mapping.get("saddle_stale_reason") or "").strip()
+            if raw_site_id is not None or raw_source_key or explicit_stale:
+                return raw_site_id, raw_source_key, explicit_stale
+            return None
+
+        if definition is not None:
+            _params, _advanced, extras = workflow_row_configuration(definition, key)
+            found = _extract(extras)
+            if found is not None:
+                return found
+
+        if document is None:
+            return None, "", ""
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, Mapping):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, Mapping):
+                entry = form_rows.get(key)
+                if isinstance(entry, Mapping):
+                    found = _extract(entry)
+                    if found is not None:
+                        return found
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
+                        found = _extract(source)
+                        if found is not None:
+                            return found
+
+        for path_def in self.path_definitions():
+            config = path_def.parameters.get("configuration")
+            if not isinstance(config, Mapping):
+                continue
+            if path_def is not definition:
+                _params, _advanced, extras = workflow_row_configuration(path_def, key)
+                found = _extract(extras)
+                if found is not None:
+                    return found
+            raw_sources = config.get("sources")
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
+                        found = _extract(source)
+                        if found is not None:
+                            return found
+        return None, "", ""
+
+    def _clear_external_saddle_links(self, document: ProjectDocument, key: str) -> None:
+        """Remove saddle-link keys for ``key`` from form ``row_settings`` and serialized sources."""
+
+        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+        if isinstance(form_state, dict):
+            form_rows = form_state.get("row_settings")
+            if isinstance(form_rows, dict):
+                entry = form_rows.get(key)
+                if isinstance(entry, dict):
+                    for extra_key in _SADDLE_EXTRA_KEYS:
+                        entry.pop(extra_key, None)
+                    if not _row_settings_entry_has_content(entry):
+                        form_rows.pop(key, None)
+                if not form_rows:
+                    form_state.pop("row_settings", None)
+            form_sources = form_state.get("generated_sources")
+            if isinstance(form_sources, list):
+                for source in form_sources:
+                    if isinstance(source, dict) and str(source.get("key", "")).strip() == key:
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+        for path_def in self.path_definitions():
+            config = path_def.parameters.get("configuration")
+            raw_sources = config.get("sources") if isinstance(config, dict) else None
+            if isinstance(raw_sources, list):
+                for source in raw_sources:
+                    if isinstance(source, dict) and str(source.get("key", "")).strip() == key:
+                        for extra_key in _SADDLE_EXTRA_KEYS:
+                            source.pop(extra_key, None)
+
+    def _resolve_live_saddle(
+        self,
+        document: ProjectDocument | None,
+        definition: CalculationDefinition | None,
+        key: str,
+    ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
+        """Return ``(record, candidate, stale_reason)`` for path ``key``'s live saddle link."""
+
+        if document is None:
+            return None, None, ""
+        raw_site_id, raw_source_key, explicit_stale = self._persisted_saddle_fields(
+            document, definition, key
+        )
+        if raw_site_id is None and not raw_source_key and not explicit_stale:
+            return None, None, ""
+
+        site_uuid = uuid_or_none(raw_site_id)
+        record = document.stopping_sites.get(site_uuid) if site_uuid is not None else None
+        if record is None and raw_source_key:
+            record = stopping_site_by_key(document, raw_source_key)
+
+        if explicit_stale:
+            return record, None, explicit_stale
+        if record is None:
+            return None, None, "Linked transition state is no longer in the Site catalogue."
+        if record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+            return record, None, "Reclassified as a stopping site."
+        if record.stale_reason:
+            return record, None, record.stale_reason
+        candidate = phonon_source_candidate_by_key(
+            document, record.source_key, include_unrelaxed_transition_states=True
+        )
+        return record, candidate, ""
+
+    def _is_only_saddle_stale(
+        self,
+        document: ProjectDocument,
+        definition: CalculationDefinition | None,
+        candidate: EnergyBarrierNebCandidate,
+    ) -> bool:
+        if self.job_for_neb_source_key(definition, candidate.key) is not None:
+            return False
+        if energy_barrier_source_stale_reason(document, candidate.source):
+            return False
+        _record, _cand, saddle_stale = self._resolve_live_saddle(
+            document, definition, candidate.key
+        )
+        return bool(saddle_stale)
+
+    def _job_seed_provenance(self, job_id: UUID) -> dict[str, object]:
+        for definition in self.path_definitions():
+            mapping = definition.parameters.get(NEB_SEED_PROVENANCE_MAPPING)
+            if isinstance(mapping, Mapping):
+                entry = mapping.get(str(job_id))
+                if isinstance(entry, Mapping):
+                    return dict(entry)
+        return {}
+
+    def _band_seed_provenance(
+        self,
+        document: ProjectDocument | None,
+        band: EnergyBarrierCompletedNebCandidate,
+    ) -> dict[str, object]:
+        """Return the snapshotted seed provenance of a completed NEB band."""
+
+        if isinstance(band.result.data, Mapping) and "seeding_mode" in band.result.data:
+            return {
+                key: band.result.data.get(key)
+                for key in (
+                    "seeding_mode",
+                    "seeded_saddle_site_id",
+                    "seeded_saddle_site_name",
+                    "seeded_saddle_run_id",
+                )
+            }
+        if document is not None:
+            return self._job_seed_provenance(band.job.id)
+        return {}
+
+    def _effective_saddle_for_band(
+        self,
+        document: ProjectDocument,
+        definition: CalculationDefinition | None,
+        key: str,
+        seed_prov: Mapping[str, object],
+    ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
+        """Return the saddle to evaluate ZPE/geometry against for a completed NEB band."""
+
+        live_record, live_candidate, live_stale = self._resolve_live_saddle(
+            document, definition, key
+        )
+        if live_record is not None or live_stale:
+            return live_record, live_candidate, live_stale
+        snap_id = uuid_or_none(seed_prov.get("seeded_saddle_site_id"))
+        if snap_id is None:
+            return None, None, ""
+        record = document.stopping_sites.get(snap_id)
+        if record is None or record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
+            return None, None, ""
+        candidate = phonon_source_candidate_by_key(
+            document, record.source_key, include_unrelaxed_transition_states=True
+        )
+        return record, candidate, ""
+
+    def _target_saddle_supercell_fractional(
+        self,
+        document: ProjectDocument,
+        supercell_structure: Structure,
+        start_fractional: Sequence[float],
+        end_fractional: Sequence[float],
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+        *,
+        preserve_muon_spin: bool | None = None,
+    ) -> tuple[float, float, float] | None:
+        """Find the spin-aware pristine-symmetry image of ``record`` nearest the hop."""
+
+        host_id = record.host_structure_id or document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if host is None:
+            return None
+        seed_super = _ts_supercell_fractional(
+            document,
+            host,
+            supercell_structure,
+            record,
+            saddle_candidate,
+        )
+        if seed_super is None:
+            return None
+        if preserve_muon_spin is None:
+            preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+        try:
+            super_lat = lattice_matrix(
+                supercell_structure.lattice_vectors, error=EnergyBarrierError
+            )
+            start_u, end_u = unwrapped_hop_endpoints(start_fractional, end_fractional, super_lat)
+            mid_super = 0.5 * (start_u + end_u)
+            best_pos, _rot = nearest_symmetry_image(
+                host,
+                supercell_structure,
+                seed_super,
+                mid_super,
+                preserve_muon_spin=preserve_muon_spin,
+            )
+        except EnergyBarrierError:
+            return None
+        return (float(best_pos[0]), float(best_pos[1]), float(best_pos[2]))
+
+    def _imaginary_mode_angle_for_hop(
+        self,
+        document: ProjectDocument,
+        supercell_structure: Structure,
+        start_fractional: Sequence[float],
+        end_fractional: Sequence[float],
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+        *,
+        preserve_muon_spin: bool | None = None,
+    ) -> float | None:
+        """Angle in [0, 90]° between the linked TS's leading imaginary mode and the hop chord."""
+
+        phonon_result = self._current_phonon_result_for_saddle(document, record, saddle_candidate)
+        if phonon_result is None:
+            return None
+        phonon = self._parsed_phonon_for_result(document, phonon_result)
+        if phonon is None:
+            return None
+        imag_vectors, _freqs = _imaginary_muon_modes(phonon)
+        if not imag_vectors:
+            return None
+        try:
+            super_lat = lattice_matrix(
+                supercell_structure.lattice_vectors, error=EnergyBarrierError
+            )
+            hop_vec = hop_cartesian_vector(start_fractional, end_fractional, super_lat)
+            start_u, end_u = unwrapped_hop_endpoints(start_fractional, end_fractional, super_lat)
+            mid_super = 0.5 * (start_u + end_u)
+            rotated = self._rotate_mode_to_target(
+                document,
+                supercell_structure,
+                record,
+                saddle_candidate,
+                imag_vectors[0],
+                mid_super,
+                preserve_muon_spin=preserve_muon_spin,
+                phonon=phonon,
+            )
+            return imaginary_mode_tangent_angle_deg(rotated, hop_vec)
+        except EnergyBarrierError:
+            return None
+
+    def _imaginary_mode_angle_for_band(
+        self,
+        document: ProjectDocument,
+        images: Sequence[TransitionStateImage],
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+        *,
+        preserve_muon_spin: bool | None = None,
+    ) -> float | None:
+        """Angle in [0, 90]° between the linked TS's leading imaginary mode and the NEB peak tangent."""
+
+        phonon_result = self._current_phonon_result_for_saddle(document, record, saddle_candidate)
+        if phonon_result is None:
+            return None
+        phonon = self._parsed_phonon_for_result(document, phonon_result)
+        if phonon is None:
+            return None
+        imag_vectors, _freqs = _imaginary_muon_modes(phonon)
+        if not imag_vectors:
+            return None
+        try:
+            peak_idx, peak_image = strict_interior_neb_peak(images)
+        except ValueError:
+            return None
+        prev_image = images[peak_idx - 1]
+        next_image = images[peak_idx + 1]
+        muon_idx = _ts_image_muon_index(peak_image)
+        if muon_idx is None:
+            return None
+        try:
+            lattice = lattice_matrix(peak_image.lattice_vectors, error=EnergyBarrierError)
+            prev_frac = np.asarray(
+                lattice_cart_to_frac(prev_image.cartesian_positions[muon_idx], lattice), dtype=float
+            )
+            next_frac = np.asarray(
+                lattice_cart_to_frac(next_image.cartesian_positions[muon_idx], lattice), dtype=float
+            )
+            peak_frac = np.asarray(
+                lattice_cart_to_frac(peak_image.cartesian_positions[muon_idx], lattice), dtype=float
+            )
+            band_tangent = np.asarray(nearest_image_delta(next_frac, prev_frac, lattice)) @ lattice
+            peak_struct = self._image_structure("peak", peak_image)
+            host_id = record.host_structure_id or document.project.host_structure_id
+            host = document.structures.get(host_id) if host_id is not None else None
+            if host is not None:
+                try:
+                    drift = rigid_host_drift_supercell_fractional(
+                        host, peak_struct, error=EnergyBarrierError
+                    )
+                    peak_frac = peak_frac - np.asarray(drift, dtype=float)
+                except (EnergyBarrierError, ValueError):
+                    pass
+            rotated = self._rotate_mode_to_target(
+                document,
+                peak_struct,
+                record,
+                saddle_candidate,
+                imag_vectors[0],
+                peak_frac,
+                preserve_muon_spin=preserve_muon_spin,
+                phonon=phonon,
+            )
+            return imaginary_mode_tangent_angle_deg(rotated, band_tangent)
+        except (EnergyBarrierError, IndexError, ValueError):
+            return None
+
+    def _rotate_mode_to_target(
+        self,
+        document: ProjectDocument,
+        target_structure: Structure,
+        record: StoppingSite,
+        saddle_candidate: PhononSourceCandidate | None,
+        mode_cart: np.ndarray,
+        target_frac: np.ndarray,
+        *,
+        preserve_muon_spin: bool | None = None,
+        phonon: PhononCalculation | None = None,
+    ) -> np.ndarray:
+        """Rotate ``mode_cart`` by the spin-aware symmetry operation mapping the TS onto ``target_frac``.
+
+        Uses ``phonon``'s own drift-corrected muon position when provided so
+        modes computed on another symmetry image rotate cleanly into the target
+        frame, and preserves complex eigenvector phase for purely imaginary
+        Gamma modes.
+        """
+
+        host_id = record.host_structure_id or document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if host is None:
+            return mode_cart
+        phonon_struct = structure_from_phonon_calculation(phonon) if phonon is not None else None
+        seed_super = _ts_supercell_fractional(
+            document,
+            host,
+            target_structure,
+            record,
+            saddle_candidate,
+            source_structure=phonon_struct,
+        )
+        if seed_super is None:
+            return mode_cart
+        if preserve_muon_spin is None:
+            preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+        lattice = lattice_matrix(target_structure.lattice_vectors, error=EnergyBarrierError)
+        _pos, rotation = nearest_symmetry_image(
+            host,
+            target_structure,
+            seed_super,
+            target_frac,
+            preserve_muon_spin=preserve_muon_spin,
+        )
+        if np.allclose(rotation, np.eye(3), atol=1e-6):
+            return mode_cart
+        r_cart = np.linalg.inv(lattice) @ rotation.T @ lattice
+        vec = np.asarray(mode_cart)
+        if np.iscomplexobj(vec):
+            return vec.astype(np.complex128) @ r_cart
+        return vec.astype(float) @ r_cart
+
+    def _hop_tangent_in_ts_frame(
+        self, document: ProjectDocument, record: StoppingSite
+    ) -> np.ndarray | None:
+        """Return the hop tangent Cartesian vector rotated into ``record``'s frame."""
+
+        view = self._view_getter()
+        active_hop_key = (
+            view.transition_state_explorer.selected_hop_key() if view is not None else ""
+        )
+        candidates = self.candidates()
+        chosen = next((c for c in candidates if c.key == active_hop_key), None)
+        if chosen is None:
+            # Prefer a path linked to this saddle, else the first generated path.
+            definition = self.active_definition()
+            for cand in candidates:
+                linked, _sc, _stale = self._resolve_live_saddle(document, definition, cand.key)
+                if linked is not None and linked.id == record.id:
+                    chosen = cand
+                    break
+        if chosen is None and candidates:
+            chosen = candidates[0]
+
+        if chosen is not None:
+            try:
+                structure = energy_barrier_path_preview_structure(document, chosen)
+                lattice = lattice_matrix(structure.lattice_vectors, error=EnergyBarrierError)
+                hop_vec = hop_cartesian_vector(
+                    chosen.path.start_fractional, chosen.path.end_fractional, lattice
+                )
+                start_u, end_u = unwrapped_hop_endpoints(
+                    chosen.path.start_fractional, chosen.path.end_fractional, lattice
+                )
+                mid_super = 0.5 * (start_u + end_u)
+                # Rotate hop tangent from hop frame back into TS frame via R_cart^T.
+                host_id = record.host_structure_id or document.project.host_structure_id
+                host = document.structures.get(host_id) if host_id is not None else None
+                if host is not None:
+                    candidate = phonon_source_candidate_by_key(
+                        document, record.source_key, include_unrelaxed_transition_states=True
+                    )
+                    seed_super = _ts_supercell_fractional(
+                        document, host, structure, record, candidate
+                    )
+                    if seed_super is not None:
+                        preserve_muon_spin = (
+                            canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+                        )
+                        _pos, rotation = nearest_symmetry_image(
+                            host,
+                            structure,
+                            seed_super,
+                            mid_super,
+                            preserve_muon_spin=preserve_muon_spin,
+                        )
+                        if not np.allclose(rotation, np.eye(3), atol=1e-6):
+                            r_cart = np.linalg.inv(lattice) @ rotation.T @ lattice
+                            return np.asarray(hop_vec, dtype=float) @ r_cart.T
+                return np.asarray(hop_vec, dtype=float)
+            except (EnergyBarrierError, ValueError):
+                pass
+
+        # Fallback: stored hop endpoints from TS creation metadata.
+        muon_site = (
+            document.sites.get(record.representative_site_id)
+            if record.representative_site_id is not None
+            else None
+        )
+        charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        ts_meta = (
+            transition_state_metadata_for_charge(muon_site, charge_state)
+            if muon_site is not None
+            else {}
+        )
+        raw_start = ts_meta.get("hop_start_fractional")
+        raw_end = ts_meta.get("hop_end_fractional")
+        host_id = record.host_structure_id or document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        if (
+            host is not None
+            and isinstance(raw_start, Sequence)
+            and isinstance(raw_end, Sequence)
+            and len(raw_start) == 3
+            and len(raw_end) == 3
+        ):
+            try:
+                lat = lattice_matrix(host.lattice_vectors, error=EnergyBarrierError)
+                matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
+                if matrix is not None:
+                    lat = np.asarray(matrix, dtype=float) @ lat
+                return np.asarray(hop_cartesian_vector(raw_start, raw_end, lat), dtype=float)
+            except EnergyBarrierError:
+                return None
+        return None
+
+    @staticmethod
+    def _ts_candidates_cache_key(
+        *,
+        host: Structure,
+        reactant: Structure,
+        product: Structure,
+        start_fractional: tuple[float, float, float],
+        end_fractional: tuple[float, float, float],
+        preserve_muon_spin: bool,
+        uep_sig: object,
+    ) -> tuple[object, ...]:
+        return (
+            host.id,
+            reactant.id,
+            product.id,
+            tuple(round(float(c), 8) for c in start_fractional),
+            tuple(round(float(c), 8) for c in end_fractional),
+            preserve_muon_spin,
+            uep_sig,
+        )
+
+    def _remember_ts_candidates(
+        self,
+        cache_key: tuple[object, ...],
+        discovered: tuple[TransitionStateCandidate, ...],
+    ) -> None:
+        if len(self._ts_candidates_cache) >= _CACHE_MAX_SIZE:
+            self._ts_candidates_cache.clear()
+        self._ts_candidates_cache[cache_key] = discovered
+
+    def _discover_hop_candidates_sync(
+        self, spec: _ExplorerHopDiscoverySpec
+    ) -> tuple[TransitionStateCandidate, ...]:
+        cached = self._ts_candidates_cache.get(spec.cache_key)
+        if cached is not None:
+            return cached
+        try:
+            discovered = tuple(
+                enumerate_transition_state_candidates(
+                    pristine_structure=spec.host,
+                    reactant_structure=spec.reactant,
+                    product_structure=spec.product,
+                    start_fractional=spec.start_fractional,
+                    end_fractional=spec.end_fractional,
+                    preserve_muon_spin=spec.preserve_muon_spin,
+                    uep_field=spec.uep_field,
+                )
+            )
+        except (EnergyBarrierError, ValueError):
+            discovered = ()
+        self._remember_ts_candidates(spec.cache_key, discovered)
+        return discovered
+
+    def _active_uep_source_spec(
+        self, document: ProjectDocument, host: Structure | None
+    ) -> _UepSourceSpec | None:
+        """Locate the latest completed UEP source files for ``host`` without reading them."""
+
+        if host is None:
+            return None
+        candidates: list[tuple[Job, Path, Path, Path | None]] = []
+        for job in document.jobs.values():
+            if job.workflow_stage != WorkflowStage.UEP or job.calc_type != UEP_SOURCE_CALC_TYPE:
+                continue
+            if job.status != JobStatus.COMPLETED:
+                continue
+            source_id = uep_source_structure_id(document, job.id)
+            if not _structure_belongs_to_host(document, source_id, host.id):
+                continue
+            folder = self._context.job_output_directory(job)
+            if folder is None or not folder.is_dir():
+                continue
+            seed = self._context.job_seed_name(job)
+            den_path = folder / f"{seed}.den_fmt"
+            castep_path = folder / f"{seed}.castep"
+            cell_path = folder / f"{seed}.cell"
+            if den_path.is_file() and castep_path.is_file():
+                candidates.append(
+                    (job, den_path, castep_path, cell_path if cell_path.is_file() else None)
+                )
+        if not candidates:
+            return None
+        candidates.sort(key=lambda item: item[0].completed_at or item[0].created_at, reverse=True)
+        job, den_path, castep_path, cell_path = candidates[0]
+        try:
+            den_stat = den_path.stat()
+            castep_stat = castep_path.stat()
+        except OSError:
+            return None
+        sig = (
+            str(host.id),
+            str(job.id),
+            str(den_path),
+            den_stat.st_mtime_ns,
+            den_stat.st_size,
+            castep_stat.st_mtime_ns,
+        )
+        return _UepSourceSpec(
+            sig=sig,
+            den_path=den_path,
+            castep_path=castep_path,
+            cell_path=cell_path,
+        )
+
+    def _cached_uep_field(self, spec: _UepSourceSpec | None) -> tuple[bool, UepField | None]:
+        """Return ``(is_cached, field)`` for ``spec`` without performing disk I/O."""
+
+        if spec is None:
+            return True, None
+        with self._uep_cache_lock:
+            if self._uep_field_cache is not None and self._uep_field_cache[0] == spec.sig:
+                return True, self._uep_field_cache[1]
+        return False, None
+
+    def _remember_uep_field(self, sig: object, field: UepField | None) -> None:
+        with self._uep_cache_lock:
+            self._uep_field_cache = (sig, field)
+
+    def _active_uep_field(
+        self, document: ProjectDocument, host: Structure | None
+    ) -> tuple[UepField | None, object]:
+        """Load and cache the latest completed UEP source field for the active ``host``, if present."""
+
+        spec = self._active_uep_source_spec(document, host)
+        if spec is None:
+            return None, None
+        cached, field = self._cached_uep_field(spec)
+        if cached:
+            return field, spec.sig
+        field = _load_uep_field_from_spec(spec)
+        self._remember_uep_field(spec.sig, field)
+        return field, spec.sig
+
+
+# --- module-level helpers ------------------------------------------------------
+
+
+def _row_settings_entry_has_content(entry: Mapping[str, object]) -> bool:
+    params = entry.get("parameter_values")
+    advanced = entry.get("added_advanced")
+    if isinstance(params, Mapping) and params:
+        return True
+    if isinstance(advanced, Sequence) and not isinstance(advanced, (str, bytes)) and advanced:
+        return True
+    return any(
+        key not in {"parameter_values", "added_advanced"}
+        and value is not None
+        and str(value).strip()
+        for key, value in entry.items()
     )
+
+
+def _path_charge_state(
+    document: ProjectDocument | None, source: Mapping[str, object]
+) -> str | None:
+    """Return a path source's canonical charge state, deriving legacy rows from their endpoint job."""
+
+    raw = canonical_charge_state(str(source.get("charge_state") or ""))
+    if raw:
+        return raw
+    if document is None:
+        return None
+    for job_field, run_field in (
+        ("reactant_job_id", "reactant_run_id"),
+        ("product_job_id", "product_run_id"),
+    ):
+        job_id = uuid_from_source(source, job_field)
+        job = document.jobs.get(job_id) if job_id is not None else None
+        if job is None:
+            run_id = uuid_from_source(source, run_field)
+            run = document.runs.get(run_id) if run_id is not None else None
+            if run is not None and run.job_id is not None:
+                job = document.jobs.get(run.job_id)
+        if job is not None:
+            derived = charge_state_for_job(job)
+            if derived:
+                return derived
+    return None
+
+
+def _seed_provenance_snapshot(provenance: Mapping[str, object]) -> dict[str, object]:
+    return {
+        "seeding_mode": str(provenance.get("seeding_mode") or "auto_idpp"),
+        "seeded_saddle_site_id": provenance.get("seeded_saddle_site_id"),
+        "seeded_saddle_site_name": provenance.get("seeded_saddle_site_name"),
+        "seeded_saddle_run_id": provenance.get("seeded_saddle_run_id"),
+    }
+
+
+def _snapshotted_seed_name(
+    document: ProjectDocument | None, seed_prov: Mapping[str, object]
+) -> str:
+    mode = str(seed_prov.get("seeding_mode") or "").strip()
+    if mode not in ("relaxed_ts", "unrelaxed_ts"):
+        return ""
+    recorded_name = str(seed_prov.get("seeded_saddle_site_name") or "").strip()
+    if recorded_name:
+        return recorded_name
+    site_id = uuid_or_none(seed_prov.get("seeded_saddle_site_id"))
+    if document is not None and site_id is not None:
+        record = document.stopping_sites.get(site_id)
+        if record is not None and record.name.strip():
+            return record.name.strip()
+    return "Transition state"
+
+
+def _seed_provenance_phrase(
+    document: ProjectDocument | None, seed_prov: Mapping[str, object]
+) -> str:
+    mode = str(seed_prov.get("seeding_mode") or "").strip()
+    if mode in ("relaxed_ts", "unrelaxed_ts"):
+        name = _snapshotted_seed_name(document, seed_prov)
+        suffix = " (unrelaxed)" if mode == "unrelaxed_ts" else ""
+        return f"seeded from {name}{suffix}"
+    if mode == "auto_idpp":
+        return f"seeded from {_AUTO_IDPP_LABEL}"
+    return ""
+
+
+def _format_quantum_barrier_cell(evaluation: BarrierEvaluation) -> str:
+    if evaluation.quantum_forward_eV is None:
+        return NO_VALUE_TEXT
+    text = format_energy_mev(evaluation.quantum_forward_eV)
+    has_caveat = bool(
+        evaluation.mixed_zpe_scopes
+        or evaluation.uses_unrelaxed_saddle_zpe
+        or evaluation.zpe_exceeds_classical_forward
+        or evaluation.provenance_notes
+    )
+    return f"{text}*" if has_caveat else text
+
+
+def _barrier_summary_fragments(evaluation: BarrierEvaluation) -> list[str]:
+    parts: list[str] = []
+    if evaluation.classical_forward_eV is not None:
+        parts.append(f"Forward {format_energy_mev(evaluation.classical_forward_eV)}")
+    if evaluation.quantum_forward_eV is not None:
+        parts.append(f"Fwd + ΔZPE {_format_quantum_barrier_cell(evaluation)}")
+    if evaluation.classical_reverse_eV is not None:
+        parts.append(f"Reverse {format_energy_mev(evaluation.classical_reverse_eV)}")
+    if evaluation.quantum_reverse_eV is not None:
+        parts.append(f"Rev + ΔZPE {format_energy_mev(evaluation.quantum_reverse_eV)}")
+    return parts
+
+
+def _barrier_tooltip_lines(evaluation: BarrierEvaluation, *, prefix: str) -> list[str]:
+    lines: list[str] = []
+    if evaluation.classical_forward_eV is not None:
+        fwd = format_energy_mev(evaluation.classical_forward_eV)
+        rev = format_energy_mev(evaluation.classical_reverse_eV)
+        lines.append(f"{prefix}: Forward {fwd}, Reverse {rev}")
+    if evaluation.quantum_forward_eV is not None or evaluation.quantum_reverse_eV is not None:
+        q_fwd = format_energy_mev(evaluation.quantum_forward_eV)
+        q_rev = format_energy_mev(evaluation.quantum_reverse_eV)
+        lines.append(f"{prefix} + ΔZPE: Forward {q_fwd}, Reverse {q_rev}")
+    if evaluation.zpe_exceeds_classical_forward:
+        lines.append("Note: harmonic ZPE exceeds classical forward barrier (negative Fwd + ΔZPE).")
+    if evaluation.zpe_exceeds_classical_reverse:
+        lines.append("Note: harmonic ZPE exceeds classical reverse barrier (negative Rev + ΔZPE).")
+    if evaluation.saddle_verdict is not None:
+        lines.append(f"Saddle Hessian: {evaluation.saddle_verdict.label}")
+    lines.extend(evaluation.incomparability_reasons)
+    lines.extend(evaluation.provenance_notes)
+    return lines
+
+
+def _format_hessian_verdict(
+    verdict: HessianSaddleVerdict, *, zpe_mark: str = ""
+) -> tuple[str, bool]:
+    """Return ``(cell_text, is_warning)`` matching Quantum Corrections' Hessian wording."""
+
+    if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
+        if verdict.muon_near_zero_count > 0 or verdict.host_near_zero_count > 0:
+            text = f"near-zero mode (unrelaxed) {WARNING_MARK}"
+        elif verdict.muon_morse_index == 1 and verdict.host_imaginary_count == 0:
+            text = "1 imag (unrelaxed estimate)"
+        else:
+            text = f"{verdict.muon_morse_index} imag (unrelaxed) {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
+        text = (
+            "1 imag (muon)" if verdict.phonon_scope == PHONON_SCOPE_MUON_ONLY else "1 imag (full)"
+        )
+    elif verdict.kind is HessianVerdictKind.NON_STATIONARY_FORCE:
+        text = f"non-stationary {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.NEAR_ZERO_MODE:
+        text = f"near-zero mode {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
+        text = f"host instability {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
+        text = f"0 imag {WARNING_MARK}"
+    elif verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE:
+        text = f"{verdict.muon_morse_index} imag {WARNING_MARK}"
+    else:
+        text = verdict.label
+    if zpe_mark:
+        text = f"{text} ({zpe_mark})"
+    return text, bool(verdict.is_warning or zpe_mark)
+
+
+def _saved_ts_locus_text(ts_meta: Mapping[str, object], record: StoppingSite) -> str:
+    origin = str(ts_meta.get("origin") or "").strip()
+    if origin == "neb_peak":
+        return "NEB peak"
+    if origin == "ridge_nudge":
+        return "Ridge nudge"
+    raw_dim = ts_meta.get("locus_dimension")
+    sym = str(ts_meta.get("site_symmetry_symbol") or "").strip()
+    sym_suffix = f" ({sym})" if sym and sym != "1" else ""
+    if isinstance(raw_dim, int) and not isinstance(raw_dim, bool):
+        if raw_dim == 0:
+            return f"0D point{sym_suffix}"
+        if raw_dim == 1:
+            return f"1D line{sym_suffix}"
+        if raw_dim == 2:
+            return f"2D mirror{sym_suffix}"
+        return "3D general"
+    if record.wyckoff_label:
+        return f"Wyckoff {record.wyckoff_label}"
+    return "3D general"
+
+
+def _integer_supercell_matrix(
+    host_lattice: Sequence[Sequence[float]],
+    target_lattice: Sequence[Sequence[float]],
+) -> list[list[int]] | None:
+    try:
+        h = np.asarray(host_lattice, dtype=float)
+        t = np.asarray(target_lattice, dtype=float)
+        if h.shape != (3, 3) or t.shape != (3, 3):
+            return None
+        matrix = np.rint(t @ np.linalg.inv(h)).astype(int)
+        if not np.allclose(matrix @ h, t, atol=1e-4):
+            return None
+        return matrix.tolist()
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+
+
+def _supercell_label(host: Structure | None, relaxed: Structure) -> str:
+    if host is None:
+        return ""
+    matrix = _integer_supercell_matrix(host.lattice_vectors, relaxed.lattice_vectors)
+    if matrix is None:
+        return ""
+    arr = np.asarray(matrix, dtype=int)
+    if np.array_equal(arr, np.eye(3, dtype=int)):
+        return "unit cell"
+    if np.array_equal(arr, np.diag(np.diag(arr))) and np.all(np.diag(arr) > 0):
+        return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
+    det = abs(int(round(float(np.linalg.det(arr)))))
+    return f"{det}× supercell" if det > 1 else "unit cell"
+
+
+def _structure_muon_supercell_fractional(
+    host: Structure, structure: Structure
+) -> np.ndarray | None:
+    """Return ``structure``'s drift-corrected muon position in its own supercell fractional frame."""
+
+    muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
+    if len(muon_indices) != 1:
+        return None
+    muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
+    if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
+        return None
+    try:
+        drift = rigid_host_drift_supercell_fractional(host, structure, error=MuonDistortionError)
+    except (MuonDistortionError, ValueError):
+        drift = (0.0, 0.0, 0.0)
+    return np.asarray(
+        wrap_fractional(muon_frac - np.asarray(drift, dtype=float), snap_tolerance=1e-9),
+        dtype=float,
+    )
+
+
+def _ts_supercell_fractional(
+    document: ProjectDocument,
+    host: Structure,
+    target_structure: Structure,
+    record: StoppingSite,
+    saddle_candidate: PhononSourceCandidate | None,
+    *,
+    source_structure: Structure | None = None,
+) -> np.ndarray | None:
+    """Return the TS's drift-corrected muon position in ``target_structure``'s supercell frame.
+
+    Preserves the magnetic sublattice on AFM supercells instead of folding through the
+    1×1×1 chemical host cell: prefers ``source_structure`` (e.g. a parsed ``.phonon``
+    file) or ``saddle_candidate.structure`` when its supercell matrix matches
+    ``target_structure``, then stored ``supercell_fractional_position`` metadata, and
+    only falls back to ``_ts_host_fractional(...) @ inv(target_matrix)``.
+    """
+
+    target_matrix = _integer_supercell_matrix(
+        host.lattice_vectors, target_structure.lattice_vectors
+    )
+    if target_matrix is None:
+        return None
+    for candidate_struct in (
+        source_structure,
+        saddle_candidate.structure if saddle_candidate is not None else None,
+    ):
+        if candidate_struct is None:
+            continue
+        struct_matrix = _integer_supercell_matrix(
+            host.lattice_vectors, candidate_struct.lattice_vectors
+        )
+        if struct_matrix == target_matrix:
+            direct = _structure_muon_supercell_fractional(host, candidate_struct)
+            if direct is not None:
+                return direct
+
+    muon_site = (
+        document.sites.get(record.representative_site_id)
+        if record.representative_site_id is not None
+        else None
+    )
+    if muon_site is not None:
+        charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+        ts_meta = transition_state_metadata_for_charge(muon_site, charge_state)
+        meta_matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
+        raw_super = ts_meta.get("supercell_fractional_position")
+        if (
+            meta_matrix is not None
+            and [list(row) for row in meta_matrix] == target_matrix
+            and isinstance(raw_super, Sequence)
+            and not isinstance(raw_super, (str, bytes))
+            and len(raw_super) == 3
+        ):
+            try:
+                super_arr = np.asarray([float(v) for v in raw_super], dtype=float)
+            except (TypeError, ValueError):
+                super_arr = None
+            if super_arr is not None and np.all(np.isfinite(super_arr)):
+                folded = np.asarray(
+                    wrap_fractional(
+                        super_arr @ np.asarray(target_matrix, dtype=float), snap_tolerance=1e-9
+                    ),
+                    dtype=float,
+                )
+                rec_wrapped = np.asarray(
+                    wrap_fractional(
+                        np.asarray(record.fractional_position, dtype=float), snap_tolerance=1e-9
+                    ),
+                    dtype=float,
+                )
+                diff = folded - rec_wrapped
+                diff = diff - np.round(diff)
+                if float(np.max(np.abs(diff))) <= 1e-4:
+                    return np.asarray(wrap_fractional(super_arr, snap_tolerance=1e-9), dtype=float)
+
+    host_frac = _ts_host_fractional(host, record, saddle_candidate)
+    return np.asarray(host_frac, dtype=float) @ np.linalg.inv(
+        np.asarray(target_matrix, dtype=float)
+    )
+
+
+def _ts_host_fractional(
+    host: Structure,
+    record: StoppingSite,
+    candidate: PhononSourceCandidate | None,
+) -> tuple[float, float, float]:
+    if isinstance(candidate, QuantumSourceCandidate):
+        try:
+            return host_frame_muon_fractional(host, candidate.structure)
+        except (MuonDistortionError, ValueError):
+            pass
+    return (
+        float(record.fractional_position[0]),
+        float(record.fractional_position[1]),
+        float(record.fractional_position[2]),
+    )
+
+
+def _structure_belongs_to_host(
+    document: ProjectDocument,
+    structure_id: UUID | None,
+    host_id: UUID,
+) -> bool:
+    """Return True when ``structure_id`` is ``host_id`` or derived from it via parent links."""
+
+    if structure_id is None or structure_id not in document.structures:
+        return False
+    current: UUID | None = structure_id
+    seen: set[UUID] = set()
+    while current is not None and current not in seen:
+        if current == host_id:
+            return True
+        seen.add(current)
+        structure = document.structures.get(current)
+        if structure is None:
+            return False
+        current = structure.parent_structure_id
+    return False
+
+
+def _same_cell_and_species(lhs: Structure, rhs: Structure) -> bool:
+    if len(lhs.species) != len(rhs.species):
+        return False
+    if Counter(str(s).strip() for s in lhs.species) != Counter(str(s).strip() for s in rhs.species):
+        return False
+    return bool(
+        np.allclose(
+            np.asarray(lhs.lattice_vectors, dtype=float),
+            np.asarray(rhs.lattice_vectors, dtype=float),
+            atol=1e-4,
+        )
+    )
+
+
+def _atomic_spins_tuple(
+    structure: Structure, *, fallback: tuple[float, ...] | None
+) -> tuple[float, ...] | None:
+    raw = structure.properties.get("atomic_spins")
+    if (
+        isinstance(raw, Sequence)
+        and not isinstance(raw, (str, bytes))
+        and len(raw) == len(structure.species)
+    ):
+        try:
+            return tuple(float(v) for v in raw)
+        except (TypeError, ValueError):
+            pass
+    return fallback
+
+
+def _imaginary_muon_modes(
+    phonon: PhononCalculation,
+) -> tuple[list[np.ndarray], list[float]]:
+    """Return Cartesian eigenvectors and signed frequencies (cm⁻¹) of imaginary muon modes."""
+
+    try:
+        muon_idx = phonon.atom_index_for_species("H:mu") - 1
+        gamma = phonon.gamma_point()
+        selected = select_muon_modes(phonon)
+    except (PhononParseError, ValueError):
+        return [], []
+
+    imag: list[tuple[float, np.ndarray]] = []
+    for mode in selected:
+        freq = float(mode.frequency_cm)
+        if freq < -NEAR_ZERO_FREQUENCY_CM:
+            vec = gamma.eigenvectors[mode.mode_index - 1, muon_idx, :]
+            imag.append((freq, np.asarray(vec)))
+    imag.sort(key=lambda item: item[0])
+    return [vec for _freq, vec in imag], [freq for freq, _vec in imag]
+
+
+def _ts_image_muon_index(image: TransitionStateImage) -> int | None:
+    for idx, species in enumerate(image.species):
+        text = str(species).strip().casefold()
+        if text == "h:mu" or text.endswith(":mu"):
+            return idx
+    return None
 
 
 def _band_hop_name(
@@ -1679,11 +4915,7 @@ def _hop_heading(
     candidate: EnergyBarrierNebCandidate,
     hop_name: str | None,
 ) -> str:
-    """Return the hop as the page names it, in single quotes, with its length.
-
-    A path whose endpoints are no longer eligible is named by its stored sites,
-    and one with neither ``Unnamed path``, without quotes.
-    """
+    """Return the hop as the page names it, in single quotes, with its length."""
 
     if hop_name is None or not hop_name.strip():
         names = energy_barrier_source_site_labels(document, candidate.source)
@@ -1691,7 +4923,6 @@ def _hop_heading(
     else:
         hop_name = f"'{hop_name}'"
     length_ang = float_from_source(candidate.source, "path_length_ang")
-    # The length as the table's Length column gives it.
     return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"
 
 
@@ -1711,12 +4942,7 @@ def _source_ids(
 
 
 def _fractional_position_block(structure: Structure) -> PositionBlock:
-    """Return a structure's positions as a fractional block.
-
-    Fractional coordinates make the NEB product and intermediate blocks
-    ``POSITIONS_FRAC_PRODUCT`` and ``POSITIONS_FRAC_INTERMEDIATE``: CASTEP rejects
-    tagged species such as the muon's ``H:mu`` only in the Cartesian blocks.
-    """
+    """Return a structure's positions as a fractional block."""
 
     rows = [
         AtomicPosition(str(species), tuple(float(value) for value in fractional))
@@ -1763,4 +4989,11 @@ def _farm_count_label(num_farms: int) -> str:
     return "Off" if count == 1 else str(count)
 
 
-__all__ = ["EnergyBarriersController", "EnergyBarriersDeps", "PathPreview"]
+__all__ = [
+    "EnergyBarriersController",
+    "EnergyBarriersDeps",
+    "NEB_SEED_PROVENANCE_MAPPING",
+    "PATH_SYMMETRY_CRYSTAL_NOTE",
+    "PATH_SYMMETRY_MAGNETIC_NOTE",
+    "PathPreview",
+]
