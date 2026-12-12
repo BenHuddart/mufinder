@@ -595,7 +595,11 @@ def saved_transition_state_readout(
 
 @dataclass(frozen=True, slots=True)
 class HopSaddleLink:
-    """A hop's live saddle link: a saved transition state, or ``Auto (IDPP)`` when unlinked."""
+    """A hop's live saddle link: a saved transition state, or ``Auto (IDPP)`` when unlinked.
+
+    A link whose record is gone keeps the site id and source key it was stored
+    with, and says why it is stale.
+    """
 
     site_id: UUID | None = None
     name: str = ""
@@ -606,7 +610,7 @@ class HopSaddleLink:
     def is_auto(self) -> bool:
         """Whether the hop is unlinked, so a band starts from the IDPP interpolation."""
 
-        return self.site_id is None and not self.stale_reason
+        return self.site_id is None and not self.source_key and not self.stale_reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -662,8 +666,10 @@ class EnergyBarrierHopProjection:
     ``saddle`` reads the linked saved transition state. ``direct`` and ``neb``
     are the direct-saddle and NEB energies; every energy relative to the initial
     site is relative to ``initial_run_id``, this hop's own initial endpoint run.
-    ``neb_geometries_differ`` is true when the band's peak is not the linked
-    saddle's geometry. ``band_key`` is the finished band's key, the band
+    ``neb_geometries_differ`` is true when the band's peak is not the live
+    linked saddle's geometry. A result-only band takes its length, charge
+    state, endpoint runs and saddle link from the path its job was submitted
+    for. ``band_key`` is the finished band's key, the band
     revision the page tracks.
     """
 
@@ -848,34 +854,43 @@ def energy_barrier_hop_projection(
             else energy_barrier_source_stale_reason(document, raw_source or {})
         )
         neb_job = job if job is not None else (band.job if band is not None else None)
+        path_key = key
     elif band is not None:
+        # Named as its row is; everything else from the path the band's job was
+        # submitted for, which outlives the generated path.
         source = energy_barrier_neb_sources_by_job_id(document, definitions).get(band.job.id)
         name = energy_barrier_band_hop_name(document, band, source)
-        length_ang = float_from_source(source, "path_length_ang") if source is not None else None
-        charge_state = (
-            energy_barrier_path_charge_state(document, source) if source is not None else None
-        )
-        snapshot = (
-            source
-            if source is not None
-            else energy_barrier_neb_path_source_for_result(document, band.result)
-        )
+        snapshot = energy_barrier_neb_path_source_for_result(document, band.result)
+        length_ang = float_from_source(snapshot, "path_length_ang") if snapshot else None
+        charge_state = energy_barrier_path_charge_state(document, snapshot) if snapshot else None
         initial_run_id = uuid_from_source(snapshot, "reactant_run_id") if snapshot else None
         final_run_id = uuid_from_source(snapshot, "product_run_id") if snapshot else None
         stale_reason = ""
         neb_job = band.job
+        path_key = (str(snapshot.get("key", "")).strip() if snapshot else "") or key
     else:
         return None
 
     live_record, live_candidate, saddle_stale = resolve_energy_barrier_saddle_link(
-        document, definition, path_definitions, key
+        document, definition, path_definitions, path_key
     )
-    link = HopSaddleLink(
-        site_id=live_record.id if live_record is not None else None,
-        name=live_record.name if live_record is not None else "",
-        source_key=(live_record.source_key or "") if live_record is not None else "",
-        stale_reason=saddle_stale,
-    )
+    if live_record is not None:
+        link = HopSaddleLink(
+            site_id=live_record.id,
+            name=live_record.name,
+            source_key=live_record.source_key or "",
+            stale_reason=saddle_stale,
+        )
+    else:
+        # A link whose record is gone keeps the identity it was stored with.
+        raw_site_id, raw_source_key, _stale = energy_barrier_saddle_link_fields(
+            document, definition, path_definitions, path_key
+        )
+        link = HopSaddleLink(
+            site_id=uuid_or_none(raw_site_id),
+            source_key=raw_source_key,
+            stale_reason=saddle_stale,
+        )
 
     seed: HopSubmittedSeed | None = None
     seed_prov: dict[str, object] = {}
@@ -927,7 +942,11 @@ def energy_barrier_hop_projection(
                 )
             if band is not None and summary.neb_peak is not None:
                 neb = _energies("neb", summary.neb_peak, band_data)
-                geometries_differ = summary.geometries_differ
+                # Only a live link is "the linked saddle"; a band evaluated
+                # against its unlinked seed has none to differ from.
+                geometries_differ = (
+                    summary.geometries_differ and live_record is not None and not saddle_stale
+                )
     elif band is not None:
         neb = _band_record_energies(band_data)
 

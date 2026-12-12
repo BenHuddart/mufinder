@@ -1592,7 +1592,9 @@ defined by two of these modules, and a pinned count may only fall.
        comparable, or an endpoint was relaxed again so its energy is no longer
        from the hop's run, the values are empty and the caveats say why. A
        submitted seed recorded without its mode or site never reads as
-       differing from the live link. The Energy
+       differing from the live link, and a result-only band reads its length,
+       charge state, endpoint runs and saddle link from the path its job was
+       submitted for. The Energy
        Barriers controller's saddle-link, seed and saved-transition-state
        lookups and its ``hop_projection`` method use it.
    * - ``mufinder.services.analysis_workspaces``

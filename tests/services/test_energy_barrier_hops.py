@@ -7,6 +7,7 @@ from uuid import UUID
 
 import pytest
 
+from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.domain.charge_states import muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
@@ -27,6 +28,7 @@ from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
 
 from tests.support.muon_sites import add_second_charge_state_relaxation
 from tests.support.energy_barriers import (
+    NEB_TS_FIXTURE,
     add_band,
     attach_comparable_relaxation_rows,
     attach_endpoint_energies_and_zpe,
@@ -35,7 +37,7 @@ from tests.support.energy_barriers import (
 )
 
 
-def _projection(document, key: str) -> EnergyBarrierHopProjection | None:
+def _projection(document, key: str, *, images=None) -> EnergyBarrierHopProjection | None:
     """Project ``key`` with the NEB definitions the Energy Barriers controller passes."""
 
     definitions = definitions_for_stage(
@@ -47,7 +49,7 @@ def _projection(document, key: str) -> EnergyBarrierHopProjection | None:
         definition=definitions[0] if definitions else None,
         definitions=definitions,
         path_definitions=definitions,
-        band_images=lambda _result: None,
+        band_images=lambda _result: images,
     )
 
 
@@ -339,6 +341,27 @@ def test_direct_and_neb_energies_are_both_given_when_both_exist(tmp_path: Path) 
     assert projection.neb.endpoint_delta_eV == pytest.approx(0.1)
 
 
+def test_a_peak_differs_from_the_linked_saddle_only_while_one_is_linked(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
+    job, result = add_band(service, document, NEB_TS_FIXTURE)
+    result.data.update({"seeding_mode": "relaxed_ts", "seeded_saddle_site_id": str(record.id)})
+    _bind(definition, "source-key", job.id)
+    images = list(parse_transition_state_file(NEB_TS_FIXTURE).images)
+
+    unlinked = _projection(document, "source-key", images=images)
+    assert unlinked is not None and unlinked.link.is_auto
+    assert unlinked.neb is not None and unlinked.neb.comparable is True
+    assert unlinked.neb_geometries_differ is False
+
+    _link(definition, "source-key", record.id)
+    linked = _projection(document, "source-key", images=images)
+    assert linked is not None and linked.neb_geometries_differ is True
+
+
 def test_a_stale_endpoint_gives_its_reason_and_no_energies(tmp_path: Path) -> None:
     service = ProjectService()
     document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
@@ -383,13 +406,15 @@ def test_a_band_without_its_path_is_a_result_only_projection(tmp_path: Path) -> 
     assert neb.endpoint_delta_eV == pytest.approx(0.1)
 
 
-def test_a_result_only_band_keeps_the_endpoint_runs_its_definition_recorded(
+def test_a_result_only_band_keeps_the_path_its_definition_recorded(
     tmp_path: Path,
 ) -> None:
     service = ProjectService()
     document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _ts_job, _structure, _phonon = seed_relaxed_transition_state(service, document)
     job, result = add_band(service, document)
     _bind(definition, "source-key", job.id)
+    _link(definition, "source-key", record.id)
     # The path left the page and its endpoints are gone; the definition keeps its snapshot.
     document.ui_state["energy_barriers_form"]["generated_sources"] = []
     del document.sites[UUID(source["reactant_site_id"])]
@@ -399,6 +424,32 @@ def test_a_result_only_band_keeps_the_endpoint_runs_its_definition_recorded(
     assert projection is not None and projection.is_result_only
     assert projection.initial_run_id == UUID(source["reactant_run_id"])
     assert projection.final_run_id == UUID(source["product_run_id"])
+    assert projection.length_ang == pytest.approx(2.5)
+    assert projection.charge_state == "positive_muon"
+    assert projection.link.site_id == record.id
+    assert projection.saddle is not None and projection.saddle.site_id == record.id
+
+
+def test_a_missing_linked_saddle_keeps_its_identity_and_matches_its_seed(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _ts_job, _structure, _phonon = seed_relaxed_transition_state(service, document)
+    job, result = add_band(service, document)
+    result.data.update({"seeding_mode": "relaxed_ts", "seeded_saddle_site_id": str(record.id)})
+    _bind(definition, "source-key", job.id)
+    _link(definition, "source-key", record.id)
+    del document.stopping_sites[record.id]
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None
+    assert projection.link.site_id == record.id
+    assert projection.link.stale_reason
+    assert not projection.link.is_auto
+    assert projection.saddle is None
+    assert projection.seed_differs_from_link is False
 
 
 def test_direct_energies_are_withheld_once_an_endpoint_is_relaxed_again(
