@@ -14,7 +14,7 @@ from mufinder.domain.models import Project, ProvenanceRecord
 from mufinder.services import site_generation_service
 from mufinder.services.project_document import ProjectDocument
 from tests.support.symmetry_hosts import cof2_host
-from tests.support.journal import generation_record
+from tests.support.journal import barrier_record, generation_record
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.journal import (
     build_journal,
@@ -2509,12 +2509,7 @@ def test_findings_only_keeps_the_findings_in_order_and_drops_days_without_one() 
         return dataclasses.replace(generation_record(hour, day=day), timestamp=local(hour, day))
 
     def barrier(hour: int, day: int) -> ProvenanceRecord:
-        return ProvenanceRecord(
-            timestamp=local(hour, day),
-            action="barrier_calculated",
-            workflow_stage=WorkflowStage.ENERGY_BARRIERS,
-            parameters={"start_label": "4c", "end_label": f"T_{hour}", "forward_barrier_eV": 0.3},
-        )
+        return barrier_record(local(hour, day), end=f"T_{hour}", forward_barrier_eV=0.3)
 
     records = [
         generation(9, 20),

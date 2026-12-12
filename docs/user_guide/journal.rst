@@ -202,13 +202,15 @@ under ``Not ranked``, and a ``⚠`` marks a site stored with a warning.
 
 A field or simulation calculated at an unrelaxed UEP site says it is an estimate.
 
-An entry keeps what it was written with: a later recalculation adds a new entry
-rather than changing an old one, so the last entry about anything is always
-current. Repeating a calculation with identical inputs on the same day adds no
-entry when it gives the same result as the latest entry about the same thing.
-Some repeats add no entry on any day: a Magnetic Fields calculation that gives
-the values already stored, and a UEP grouping tolerance that gives the same
-groups.
+An entry keeps what it was written with: a later calculation adds a new entry
+rather than changing an old one. Each finding keeps a fingerprint of its inputs,
+and a UEP grouping, a site grouping and a magnetic field also of what they found.
+A finding whose fingerprint matches the latest entry about the same thing (the
+same UEP job, workspace, Magnetic Fields page, simulation or row) on the same
+day adds no entry; on a later day it does. Some repeats add no entry on any
+day: a Magnetic Fields calculation that gives the values already stored, and a
+UEP grouping tolerance that gives the same groups. Going back to an earlier
+result adds an entry, and every polarisation simulation has its own.
 
 Site names
 ~~~~~~~~~~

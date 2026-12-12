@@ -487,15 +487,17 @@ class JournalWidget(QWidget):
                 inserted.append(self._build_entry_card(entry))
                 self._content_layout.insertWidget(1, inserted[-1])
         if anchor is not None and (changed or inserted):
-            self._restore_scroll_anchor(anchor[0] + len(inserted), anchor[1], [*changed, *inserted])
+            self._restore_scroll_anchor(*anchor, [*changed, *inserted])
         return True
 
-    def _scroll_anchor(self) -> tuple[int, int] | None:
-        """The layout index of the first item a reader scrolled down sees, and its offset.
+    def _scroll_anchor(self) -> tuple[tuple[object, ...], int] | None:
+        """What a reader scrolled down sees first, by what it shows, and its offset.
 
-        ``None`` at the top of the page, where new cards are meant to come into
-        view. The newest day's header (index 0) is never the anchor, so every
-        card inserted above it on the page is also above it in the layout.
+        The key names a day header by its date or a card by its entry
+        (:meth:`_entry_key`), so the same item is found after cards around it
+        were replaced or put in. ``None`` at the top of the page, where new
+        cards are meant to come into view; the newest day's header is never the
+        anchor, so a card added under it moves what the reader sees.
         """
 
         value = self._scroll.verticalScrollBar().value()
@@ -504,11 +506,21 @@ class JournalWidget(QWidget):
         for index in range(1, self._content_layout.count()):
             widget = self._content_layout.itemAt(index).widget()
             if widget is not None and widget.geometry().bottom() >= value:
-                return index, widget.y() - value
+                key = self._anchor_key(widget)
+                return (key, widget.y() - value) if key is not None else None
         return None
 
-    def _restore_scroll_anchor(self, index: int, offset: int, added: list[QWidget]) -> None:
-        """Lay out the cards now and scroll so the item at ``index`` sits at ``offset`` again.
+    def _anchor_key(self, widget: QWidget) -> tuple[object, ...] | None:
+        if isinstance(widget, _JournalCard):
+            return ("entry", *self._entry_key(widget.entry))
+        if isinstance(widget, QLabel) and widget.objectName() == "journalDayHeader":
+            return ("day", widget.text())
+        return None
+
+    def _restore_scroll_anchor(
+        self, key: tuple[object, ...], offset: int, added: list[QWidget]
+    ) -> None:
+        """Lay out the cards now and scroll so the item ``key`` names sits at ``offset`` again.
 
         ``added`` are the widgets put in since the anchor was taken, new or replacing others.
         """
@@ -521,9 +533,11 @@ class JournalWidget(QWidget):
         QCoreApplication.sendPostedEvents(self._content, QEvent.Type.LayoutRequest)
         QCoreApplication.sendPostedEvents(self._scroll.viewport(), QEvent.Type.LayoutRequest)
         QCoreApplication.sendPostedEvents(self._scroll, QEvent.Type.LayoutRequest)
-        widget = self._content_layout.itemAt(index).widget()
-        if widget is not None:
-            self._scroll.verticalScrollBar().setValue(widget.y() - offset)
+        for index in range(self._content_layout.count()):
+            widget = self._content_layout.itemAt(index).widget()
+            if widget is not None and self._anchor_key(widget) == key:
+                self._scroll.verticalScrollBar().setValue(widget.y() - offset)
+                return
 
     def _replace_card(self, position: int, entry: JournalEntry) -> _JournalCard:
         old_card = self._content_layout.takeAt(position).widget()
@@ -550,6 +564,7 @@ class JournalWidget(QWidget):
                 # The empty-state label lives for the widget's lifetime; detach it only.
                 widget.hide()
             elif widget is not None:
+                widget.hide()
                 widget.deleteLater()
 
         if not self._shown.days:
@@ -634,6 +649,8 @@ class JournalWidget(QWidget):
         )
         if path is None:
             return
+        # Records may have come in while the dialog was open; save what the page shows now.
+        shown = self._shown
         format_name = "markdown" if path.suffix.lower() == MARKDOWN_FORMAT.suffix else "text"
         if not write_export(
             self, path, lambda target: export_journal(shown, target, format_name=format_name)

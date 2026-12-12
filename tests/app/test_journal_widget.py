@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
-from tests.support.journal import generation_record
+from tests.support.journal import barrier_record, generation_record
 from tests.support.qt import assert_tab_leaves_table, open_and_take_focus, press_key
 
 
@@ -43,22 +43,28 @@ def _record(hour: int, *, day: int = 21, count: int = 2) -> ProvenanceRecord:
     )
 
 
+def _on_page(widget: JournalWidget, object_name: str) -> list[QWidget]:
+    """The shown widgets named ``object_name``, top of the page first, once laid out."""
+
+    QCoreApplication.processEvents()
+    shown = [
+        child
+        for child in widget.findChildren(QWidget, object_name)
+        if child.isVisibleTo(widget) and child.parentWidget().objectName() == "journalContent"
+    ]
+    return sorted(shown, key=lambda child: child.mapTo(widget, QPoint(0, 0)).y())
+
+
 def _cards(widget: JournalWidget) -> list[QFrame]:
     """The cards in page order, top first."""
 
-    return widget._cards()
+    return _on_page(widget, "journalEntryCard")
 
 
 def _day_headers(widget: JournalWidget) -> list[str]:
     """The day headers in page order, top first."""
 
-    layout = widget._content_layout
-    return [
-        item_widget.text()
-        for index in range(layout.count())
-        if (item_widget := layout.itemAt(index).widget()) is not None
-        and item_widget.objectName() == "journalDayHeader"
-    ]
+    return [label.text() for label in _on_page(widget, "journalDayHeader")]
 
 
 def _layout_order(widget: JournalWidget) -> list[str]:
@@ -244,6 +250,32 @@ def test_journal_export_into_a_missing_folder_creates_it_and_saves(
     widget.close()
 
 
+def test_export_saves_what_the_page_shows_when_the_dialog_closes(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    records = [_finding_record(9)]
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Late", records)
+    target = tmp_path / "late.txt"
+
+    def _get_save_file_name(*_args):
+        # A finding comes in while the dialog is open.
+        records.append(barrier_record(_local(10), end="T_late"))
+        widget.set_records("Late", records)
+        return str(target), "Text files (*.txt)"
+
+    monkeypatch.setattr(
+        "mufinder.app.export_dialogs.QFileDialog.getSaveFileName", _get_save_file_name
+    )
+    monkeypatch.setattr("mufinder.app.export_dialogs.QMessageBox.information", lambda *_a: None)
+
+    widget._export_button.click()
+
+    assert "T_late" in target.read_text(encoding="utf-8")
+    widget.close()
+
+
 def test_journal_export_reports_a_failed_write(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,6 +431,24 @@ def test_a_reader_keeps_their_place_when_a_batch_card_above_changes_too(qapp) ->
         QCoreApplication.processEvents()
 
     assert card.mapTo(widget._scroll.viewport(), QPoint(0, 0)).y() == place
+    widget.close()
+
+
+def test_a_reader_keeps_their_place_when_a_record_sorts_into_the_day(qapp) -> None:
+    records = [_record(hour, count=hour) for hour in range(1, 20)]
+    widget = JournalWidget()
+    widget.resize(800, 300)
+    widget.show()
+    widget.set_records("Reader", records)
+    card, place = _scrolled_reader(widget)
+    key = (card.entry.timestamp, card.entry.title)
+
+    # A record that came in late sorts among the older entries, below the reader.
+    records.append(dataclasses.replace(_record(2), timestamp=_local(2).replace(minute=30)))
+    widget.set_records("Reader", records)
+
+    same = next(c for c in _cards(widget) if (c.entry.timestamp, c.entry.title) == key)
+    assert same.mapTo(widget._scroll.viewport(), QPoint(0, 0)).y() == place
     widget.close()
 
 
@@ -642,12 +692,7 @@ def test_a_batch_card_updated_later_keeps_its_place_on_its_launch_day(qapp) -> N
 
 
 def _finding_record(hour: int, *, day: int = 21) -> ProvenanceRecord:
-    return ProvenanceRecord(
-        timestamp=_local(hour, day),
-        action="barrier_calculated",
-        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
-        parameters={"start_label": "4c", "end_label": "T_A", "forward_barrier_eV": 0.31},
-    )
+    return barrier_record(_local(hour, day))
 
 
 def test_findings_only_shows_the_findings_and_hides_days_without_one(qapp) -> None:
@@ -1164,7 +1209,7 @@ def test_open_in_emits_the_route_and_hides_for_a_missing_page(qapp) -> None:
 
 def test_open_in_is_hidden_without_a_route_checker_or_a_workflow(qapp) -> None:
     no_workflow = ProvenanceRecord(
-        timestamp=datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+        timestamp=_local(9),
         action="set_recommended_xc_functional",
         parameters={"recommended_xc_functional": "PBE"},
     )
