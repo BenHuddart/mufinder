@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from copy import deepcopy
@@ -2332,6 +2332,38 @@ class AtomicStructureViewer(QWidget):
         self._interaction_hint.setHidden(compact)
         self._selection_label.setHidden(compact)
         self._refresh_interaction_hint_layout()
+
+    def set_interaction_hint_as_tooltip(self, as_tooltip: bool) -> None:
+        """Give the mouse-hint line as the viewer's tooltip instead of a line of its own.
+
+        The selected-atom line stays; only the hint's height is given back to the view.
+        """
+
+        self._interaction_hint.setHidden(as_tooltip)
+        self.setToolTip(self._interaction_hint.text() if as_tooltip else "")
+        self._refresh_interaction_hint_layout()
+
+    @_renders_once
+    def frame_points(self, points: Sequence[Sequence[float]], *, padding_ang: float = 2.5) -> None:
+        """Point the camera at ``points`` (Cartesian, Å), padded by ``padding_ang`` on every side.
+
+        It moves the camera only: every atom stays drawn. The framing holds while
+        the view is rotated or turned along an axis, until the structure is
+        replaced or ``Reset view`` frames the whole structure again.
+        """
+
+        array = np.asarray(points, dtype=float).reshape(-1, 3)
+        if not len(array) or not np.all(np.isfinite(array)):
+            return
+        mins = np.min(array, axis=0) - float(padding_ang)
+        maxs = np.max(array, axis=0) + float(padding_ang)
+        self._limits = (
+            (float(mins[0]), float(maxs[0])),
+            (float(mins[1]), float(maxs[1])),
+            (float(mins[2]), float(maxs[2])),
+        )
+        self._pyvista_camera_snapshot = None
+        self._render()
 
     def backend_ready(self) -> bool:
         """Whether the viewer has its VTK render windows, which its first show creates."""
