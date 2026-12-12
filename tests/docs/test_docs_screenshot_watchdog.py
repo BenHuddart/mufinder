@@ -229,3 +229,34 @@ def test_a_renamed_scratch_tree_that_resists_deletion_is_tried_again() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "[]"
+
+
+_SETTLE_AFTER_DELETE_LATER = """
+import sys
+sys.path.insert(0, {scripts!r})
+from docs_screenshots import render
+import shiboken6
+from PySide6.QtWidgets import QApplication, QWidget
+
+app = QApplication.instance() or QApplication([])
+widget = QWidget()
+widget.deleteLater()
+render.settle(app)
+print(shiboken6.isValid(widget))
+"""
+
+
+def test_settling_deletes_what_the_event_loop_would_have_deleted() -> None:
+    # A widget given to ``deleteLater`` is gone before the running application
+    # handles its next event. A scene that kept it alive past a settle would
+    # show the window in a state no user sees.
+    completed = subprocess.run(
+        [sys.executable, "-c", _SETTLE_AFTER_DELETE_LATER.format(scripts=str(SCRIPTS))],
+        capture_output=True,
+        text=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "False"
