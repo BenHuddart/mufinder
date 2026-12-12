@@ -194,6 +194,26 @@ def test_a_new_uep_grouping_records_its_minima_lowest_first(document) -> None:
     }
 
 
+def test_a_uep_search_is_recorded_under_the_row_its_page_shows(document) -> None:
+    job = _uep_job(document)
+    unbound = _uep_job(document)
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.UEP,
+        calc_type="castep_uep_source",
+        parameters={"job_ids_by_label": {"source_01": str(job.id)}},
+    )
+    document.calculations[definition.id] = definition
+
+    assert record_uep_minima(document, job, {}, _uep_search(-1.0))
+    assert record_uep_minima(document, unbound, {}, _uep_search(-2.0))
+
+    bound_record, unbound_record = _actions(document, "uep_minima_found")
+    assert bound_record.parameters["row_label"] == "source_01"
+    # A job no row binds any more keeps its own label.
+    assert unbound_record.parameters["row_label"] is None
+    assert unbound_record.parameters["job_label"] == "uep_source"
+
+
 def test_a_uep_search_without_a_new_grouping_records_nothing(document) -> None:
     job = _uep_job(document)
     state = _uep_search(-1.0)

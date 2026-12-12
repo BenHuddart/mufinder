@@ -11,7 +11,11 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import EndReason, WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.text import execution_target_text, plural
-from mufinder.domain.workflows import STAGE_SPECS
+from mufinder.domain.workflows import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    QUANTUM_PHONON_CALC_TYPE,
+    STAGE_SPECS,
+)
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
 from mufinder.services.journal.model import JournalEntry, JournalJobRow, JournalJobTable
 from mufinder.services.journal.formatting import (
@@ -168,13 +172,55 @@ def _submit_jobs_entry(record: ProvenanceRecord) -> JournalEntry:
     body = f"Submitted {plural(count, 'job')} to run on {_target_text(record)}"
     body += f": {label_text}." if label_text else "."
 
-    # A batch from several workflows (no workflow stage) keeps the general title.
-    title = (
-        f"Muon relaxations launched: {' and '.join(charges)}"
-        if charges and record.workflow_stage == WorkflowStage.MUON_RELAXATION
-        else "Calculations launched"
-    )
-    return _entry(record, stamp_kind="milestone", title=title, body=body)
+    return _entry(record, stamp_kind="milestone", title=_launch_title(record, count), body=body)
+
+
+#: What a batch of each workflow's jobs is called in its card's title, one job and several.
+_LAUNCH_NOUNS: dict[WorkflowStage, tuple[str, str]] = {
+    WorkflowStage.CONVERGENCE_CUTOFF: ("Cutoff convergence", "Cutoff convergence"),
+    WorkflowStage.CONVERGENCE_KPOINT: ("K-point convergence", "K-point convergence"),
+    WorkflowStage.PRISTINE_RELAXATION: ("Pristine relaxation", "Pristine relaxations"),
+    WorkflowStage.UEP: ("UEP calculation", "UEP calculations"),
+    WorkflowStage.MUON_RELAXATION: ("Muon relaxation", "Muon relaxations"),
+    WorkflowStage.HYPERFINE_COUPLING: ("Hyperfine calculation", "Hyperfine calculations"),
+    WorkflowStage.QUANTUM_CORRECTIONS: ("Phonon calculation", "Phonon calculations"),
+    WorkflowStage.ENERGY_BARRIERS: ("NEB calculation", "NEB calculations"),
+}
+
+
+#: Workflows that ran other kinds of job in older projects (a single-point before
+#: the phonon job, an LST/QST search before NEB), with the one kind their title names.
+_LAUNCH_CALC_TYPES: dict[WorkflowStage, str] = {
+    WorkflowStage.QUANTUM_CORRECTIONS: QUANTUM_PHONON_CALC_TYPE,
+    WorkflowStage.ENERGY_BARRIERS: NUDGED_ELASTIC_BAND_CALC_TYPE,
+}
+
+
+def _launch_title(record: ProvenanceRecord, count: int) -> str:
+    """A batch card's title: ``Pristine relaxation launched``, ``NEB calculations launched``.
+
+    A muon-relaxation batch names its charge states
+    (``Muon relaxations launched: positive muon``); a batch from several
+    workflows, or from one with no name of its own, is ``Calculations launched``.
+    So is a Quantum Corrections or Energy Barriers batch whose record does not
+    show every job is a phonon or NEB job, as a record written before job types
+    were recorded does not.
+    """
+
+    nouns = _LAUNCH_NOUNS.get(record.workflow_stage) if record.workflow_stage else None
+    calc_type = _LAUNCH_CALC_TYPES.get(record.workflow_stage) if record.workflow_stage else None
+    jobs = _submitted_jobs(record)
+    if calc_type is not None and (
+        not jobs or any(job.get("calc_type") != calc_type for job in jobs)
+    ):
+        nouns = None
+    if nouns is None:
+        return "Calculations launched"
+    title = f"{nouns[0] if count == 1 else nouns[1]} launched"
+    charges = _submission_charges(record)
+    if charges and record.workflow_stage == WorkflowStage.MUON_RELAXATION:
+        title += f": {' and '.join(charges)}"
+    return title
 
 
 @dataclass(slots=True)

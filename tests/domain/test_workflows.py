@@ -42,6 +42,7 @@ from mufinder.domain.workflows import (
     UEP_SOURCE_CALC_TYPE,
     calc_type_spec,
     is_known_definition_calc_type,
+    stage_page_name,
     stage_spec,
     stage_spec_for_route,
 )
@@ -54,6 +55,21 @@ def test_stage_registry_covers_every_workflow_stage_and_route_lookup() -> None:
         assert spec.stage == stage
         assert stage_spec_for_route(spec.route_key) is spec
     assert stage_spec_for_route("nonexistent_route") is None
+
+
+def test_stage_page_name_with_and_without_its_section() -> None:
+    assert (
+        stage_page_name(WorkflowStage.CONVERGENCE_CUTOFF) == "Convergence Testing > Cutoff Energy"
+    )
+    assert stage_page_name(WorkflowStage.MUON_RELAXATION) == "Muon Sites > Relaxations"
+    assert stage_page_name(WorkflowStage.CONVERGENCE_CUTOFF, with_section=False) == "Cutoff Energy"
+    assert stage_page_name(WorkflowStage.MUON_RELAXATION, with_section=False) == "Relaxations"
+    for stage, spec in STAGE_SPECS.items():
+        assert stage_page_name(stage, with_section=False) == spec.title
+        if spec.section is None:
+            assert stage_page_name(stage) == spec.title
+    short_names = [stage_page_name(stage, with_section=False) for stage in STAGE_SPECS]
+    assert len(set(short_names)) == len(short_names)
 
 
 def test_registries_and_specs_are_immutable() -> None:

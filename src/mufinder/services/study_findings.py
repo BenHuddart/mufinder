@@ -34,7 +34,11 @@ from typing import Any
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Job, ProvenanceRecord
 from mufinder.persistence.codec import to_jsonable
-from mufinder.services.project_document import ProjectDocument, append_provenance
+from mufinder.services.project_document import (
+    ProjectDocument,
+    append_provenance,
+    stage_row_labels,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -148,6 +152,8 @@ def record_uep_minima(
             description=f"Grouped the batch search of {job.label}",
             parameters={
                 "job_label": job.label,
+                # The search is named by its row on the UEP page (``source_01``).
+                "row_label": stage_row_labels(document, WorkflowStage.UEP).get(str(job.id)),
                 "start_count": len(results),
                 "minima": minima,
                 "grouping": grouping,

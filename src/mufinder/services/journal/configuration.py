@@ -7,8 +7,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from mufinder.domain.charge_states import muon_charge_state_label
+from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import MANUAL_DEFAULT_METHOD, ProvenanceRecord
 from mufinder.domain.routes import comparison_route
+from mufinder.domain.workflows import CONVERGENCE_SECTION
 from mufinder.domain.text import folder_phrase, plural
 from mufinder.services.journal.model import JournalEntry
 from mufinder.services.journal.formatting import (
@@ -17,7 +19,9 @@ from mufinder.services.journal.formatting import (
     _grid_text,
     _int_param,
     _label_summary,
+    _on_section_page,
     _text_param,
+    workflow_label,
 )
 
 
@@ -174,7 +178,7 @@ def _configure_pristine_relaxation_entry(record: ProvenanceRecord) -> JournalEnt
         record,
         stamp_kind="milestone",
         title="Pristine relaxation configured",
-        body=f"Prepared {plural(count, 'pristine relaxation job row')} for later submission.",
+        body=f"Prepared {plural(count, 'pristine relaxation')}.",
     )
 
 
@@ -185,8 +189,8 @@ def _configure_uep_entry(record: ProvenanceRecord) -> JournalEntry:
     return _entry(
         record,
         stamp_kind="milestone",
-        title="UEP source workflow configured",
-        body=f"Prepared {plural(count, 'UEP source job row')} for later submission.",
+        title="UEP configured",
+        body=f"Prepared {plural(count, 'UEP calculation')}.",
     )
 
 
@@ -200,7 +204,7 @@ def _configure_muon_relaxation_entry(record: ProvenanceRecord) -> JournalEntry |
     for row in rows:
         label = muon_charge_state_label(str(row.get("charge_state") or ""))
         charge_counts[label] = charge_counts.get(label, 0) + 1
-    body = f"Prepared {plural(len(rows), 'muon relaxation')} for later submission"
+    body = f"Prepared {plural(len(rows), 'muon relaxation')}"
     if charge_counts:
         body += " (" + ", ".join(f"{count} {label}" for label, count in charge_counts.items()) + ")"
     return _entry(
@@ -275,10 +279,10 @@ def _recommended_cutoff_entry(record: ProvenanceRecord) -> JournalEntry:
 def _recommended_kpoint_entry(record: ProvenanceRecord) -> JournalEntry:
     grid = record.parameters.get("recommended_kpoint_grid")
     grid_text = (
-        "x".join(str(int(component)) for component in grid)
+        _grid_text([int(component) for component in grid])
         if isinstance(grid, list) and len(grid) == 3
-        else "unknown"
-    )
+        else None
+    ) or "unknown"
     method = _text_param(record, "recommended_kpoint_method")
     if method == MANUAL_DEFAULT_METHOD:
         return _entry(
@@ -355,18 +359,21 @@ def _converged_with_text(record: ProvenanceRecord, key: str) -> str:
 def _recommended_xc_functional_entry(record: ProvenanceRecord) -> JournalEntry:
     functional = _text_param(record, "recommended_xc_functional")
     if functional is None:
-        return _entry(
+        entry = _entry(
             record,
             stamp_kind="milestone",
             title="Default XC functional cleared",
             body="Cleared the project default exchange-correlation functional.",
         )
-    return _entry(
-        record,
-        stamp_kind="milestone",
-        title="Default XC functional set",
-        body=f"Set the project default exchange-correlation functional to {functional}.",
-    )
+    else:
+        entry = _entry(
+            record,
+            stamp_kind="milestone",
+            title="Default XC functional set",
+            body=f"Set the project default exchange-correlation functional to {functional}.",
+        )
+    # The project defaults belong to the convergence tests that establish them.
+    return _on_section_page(entry, CONVERGENCE_SECTION)
 
 
 def _create_comparison_table_entry(record: ProvenanceRecord) -> JournalEntry:
@@ -378,6 +385,8 @@ def _create_comparison_table_entry(record: ProvenanceRecord) -> JournalEntry:
         title="Comparison table created",
         body=f"Created '{table_label}' using {plural(count, 'relaxed DFT structure')}.",
     )
+    # A comparison table lives under the Pristine Relaxation page.
+    entry = replace(entry, workflow_label=workflow_label(WorkflowStage.PRISTINE_RELAXATION))
     if not record.output_entity_ids:
         return entry
     # The record lists the table itself first, then the structures it compares.
@@ -491,17 +500,32 @@ def _sweep_line(record: ProvenanceRecord) -> str:
     return f"{plural(len(values), noun)}: {span}"
 
 
+#: Key, in a ``configure_*`` record, of the name each configured source showed on its
+#: page when the record was written, by source key
+#: (``ProjectService`` writes it). The Journal names the sources by it; a record
+#: without it names them by their stored labels.
+SHOWN_SOURCE_NAMES_KEY = "shown_source_names"
+
+
 def _configuration_detail_lines(record: ProvenanceRecord) -> tuple[str, ...]:
     """Shared parameters and the supercell; a long row list collapses to a count and three names."""
 
     lines = [_configuration_parameters_line(record), _sweep_line(record)]
     configuration = record.parameters.get("configuration")
+    shown = record.parameters.get(SHOWN_SOURCE_NAMES_KEY)
+    shown = shown if isinstance(shown, dict) else {}
     if isinstance(configuration, dict):
         for key, noun in (("rows", "row"), ("sources", "source")):
             items = configuration.get(key)
             if isinstance(items, list) and items:
+                # A source is named as its page showed it when the record was written;
+                # a record from before those names were kept gives its stored label.
                 labels = _label_summary(
-                    [item.get("label") for item in items if isinstance(item, dict)]
+                    [
+                        shown.get(str(item.get("key"))) or item.get("label")
+                        for item in items
+                        if isinstance(item, dict)
+                    ]
                 )
                 lines.append(
                     f"{plural(len(items), noun)}: {labels}" if labels else plural(len(items), noun)

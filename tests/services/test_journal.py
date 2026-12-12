@@ -234,7 +234,7 @@ def test_journal_describes_project_xc_functional_defaults() -> None:
         "Set the project default cutoff to 600 eV (converged with the PBE functional)."
     )
     assert entries[1].body == (
-        "Set the project default k-point grid to 4x4x4 (converged with the PBE functional)."
+        "Set the project default k-point grid to 4×4×4 (converged with the PBE functional)."
     )
     assert entries[2].title == "Default XC functional set"
     assert "PBESOL" in entries[2].body
@@ -280,7 +280,7 @@ def test_journal_distinguishes_manual_and_cleared_defaults() -> None:
         "Default k-point grid cleared",
     ]
     assert "800 eV by hand" in entries[0].body
-    assert "6x6x4 by hand" in entries[1].body
+    assert "6×6×4 by hand" in entries[1].body
 
 
 @pytest.mark.parametrize("method", ["converged", "delta-threshold", "asymptotic", None])
@@ -320,7 +320,7 @@ def test_journal_adopted_defaults_name_no_convergence_method(method: str | None)
         "Recommended k-point grid adopted",
     ]
     assert entries[0].body.startswith("Set the project default cutoff to 600 eV")
-    assert entries[1].body.startswith("Set the project default k-point grid to 4x4x6")
+    assert entries[1].body.startswith("Set the project default k-point grid to 4×4×6")
     for entry in entries:
         assert " using " not in entry.body
 
@@ -749,7 +749,7 @@ def test_old_job_records_without_a_charge_state_or_row_label_read_as_before() ->
 
     assert [(entry.title, entry.body) for entry in entries] == [
         (
-            "Calculations launched",
+            "Muon relaxations launched",
             "Submitted 2 jobs to run on this computer: Attached-F Site 1, Random Site 1.",
         ),
         ("Calculation completed", "pristine_relax_relax_1 finished on this computer."),
@@ -810,7 +810,7 @@ def test_an_adopted_default_names_the_criterion_it_converged_under() -> None:
     assert bodies == [
         "Set the project default cutoff to 600 eV (converged with the PBE functional): energy "
         "within 0.001 eV/atom and max force within 0.05 eV/Å of the finest cutoff.",
-        "Set the project default k-point grid to 4x4x6: energy within 0.001 eV/atom, max force "
+        "Set the project default k-point grid to 4×4×6: energy within 0.001 eV/atom, max force "
         "within 0.05 eV/Å and max stress within 0.1 GPa of the densest grid.",
     ]
     assert not any("delta" in body for body in bodies)
@@ -849,8 +849,8 @@ def test_journal_shows_muon_relaxation_quantum_and_barrier_configuration() -> No
     assert [(entry.title, entry.body, entry.workflow_label) for entry in entries] == [
         (
             "Muon relaxations configured",
-            "Prepared 4 muon relaxations for later submission (3 positive muon, 1 muonium).",
-            "Muon Relaxations",
+            "Prepared 4 muon relaxations (3 positive muon, 1 muonium).",
+            "Muon Sites > Relaxations",
         ),
         (
             "Quantum Corrections configured",
@@ -863,6 +863,183 @@ def test_journal_shows_muon_relaxation_quantum_and_barrier_configuration() -> No
             "Energy Barriers",
         ),
     ]
+
+
+def test_pristine_and_uep_configurations_say_what_they_prepared() -> None:
+    records = [
+        _configure_record(
+            "configure_pristine_relaxation",
+            WorkflowStage.PRISTINE_RELAXATION,
+            {"rows": [{"label": "relax_1"}]},
+        ),
+        _configure_record("configure_uep", WorkflowStage.UEP, {"rows": [{"label": "source_01"}]}),
+        _configure_record(
+            "configure_uep",
+            WorkflowStage.UEP,
+            {"rows": [{"label": "source_01"}, {"label": "source_02"}]},
+        ),
+    ]
+
+    entries = build_journal("Configured", records).days[0].entries
+
+    assert [(entry.title, entry.body) for entry in entries] == [
+        ("Pristine relaxation configured", "Prepared 1 pristine relaxation."),
+        ("UEP configured", "Prepared 1 UEP calculation."),
+        ("UEP configured", "Prepared 2 UEP calculations."),
+    ]
+
+
+def test_a_configuration_names_its_sources_as_their_page_showed_them() -> None:
+    sources = [
+        {"key": "site-a", "label": "Random Site 1"},
+        {"key": "site-a:muonium", "label": "Random Site 1_muonium"},
+    ]
+    shown = _configure_record(
+        "configure_quantum_corrections", WorkflowStage.QUANTUM_CORRECTIONS, {"sources": sources}
+    )
+    shown.parameters["shown_source_names"] = {
+        "site-a": "4c · site 1",
+        "site-a:muonium": "4c · site 1 (muonium)",
+    }
+    path = _configure_record(
+        "configure_energy_barriers",
+        WorkflowStage.ENERGY_BARRIERS,
+        {"sources": [{"key": "p1", "label": "Manual Site 1_to_Manual Site 2_path1"}]},
+    )
+    path.parameters["shown_source_names"] = {"p1": "8g · site 1 → 16m · site 2"}
+    # Written before the shown names were recorded: the stored labels, as before.
+    older = _configure_record(
+        "configure_quantum_corrections", WorkflowStage.QUANTUM_CORRECTIONS, {"sources": sources}
+    )
+
+    entries = build_journal("Named", [shown, path, older]).days[0].entries
+
+    assert [entry.detail_lines for entry in entries] == [
+        ("2 sources: 4c · site 1, 4c · site 1 (muonium)",),
+        ("1 source: 8g · site 1 → 16m · site 2",),
+        ("2 sources: Random Site 1, Random Site 1_muonium",),
+    ]
+
+
+def test_the_project_defaults_and_comparison_tables_name_their_page() -> None:
+    functional = _only_entry(
+        _details_record("set_recommended_xc_functional", recommended_xc_functional="PBE")
+    )
+    cleared = _only_entry(_details_record("set_recommended_xc_functional"))
+    table_id = uuid4()
+    table = _only_entry(
+        ProvenanceRecord(
+            timestamp=datetime(2026, 4, 21, 9, 30, tzinfo=UTC),
+            action="create_comparison_table",
+            parameters={"table_label": "Comparison 1", "dft_structure_count": 1},
+            output_entity_ids=[table_id],
+        )
+    )
+
+    for entry in (functional, cleared):
+        assert (entry.workflow_label, entry.route, entry.open_label) == (
+            "Convergence Testing",
+            "convergence",
+            "Open in Convergence Testing",
+        )
+    assert functional.title == "Default XC functional set"
+    assert table.workflow_label == "Pristine Relaxation"
+    assert table.open_label == "Open in 'Comparison 1'"
+
+
+@pytest.mark.parametrize(
+    ("stage", "one", "several"),
+    [
+        (WorkflowStage.CONVERGENCE_CUTOFF, "Cutoff convergence launched", None),
+        (WorkflowStage.CONVERGENCE_KPOINT, "K-point convergence launched", None),
+        (
+            WorkflowStage.PRISTINE_RELAXATION,
+            "Pristine relaxation launched",
+            "Pristine relaxations launched",
+        ),
+        (WorkflowStage.UEP, "UEP calculation launched", "UEP calculations launched"),
+        (
+            WorkflowStage.HYPERFINE_COUPLING,
+            "Hyperfine calculation launched",
+            "Hyperfine calculations launched",
+        ),
+        (
+            WorkflowStage.QUANTUM_CORRECTIONS,
+            "Phonon calculation launched",
+            "Phonon calculations launched",
+        ),
+        (WorkflowStage.ENERGY_BARRIERS, "NEB calculation launched", "NEB calculations launched"),
+        (None, "Calculations launched", "Calculations launched"),
+    ],
+)
+def test_a_batch_is_titled_by_its_workflow(
+    stage: WorkflowStage | None, one: str, several: str | None
+) -> None:
+    calc_type = {
+        WorkflowStage.QUANTUM_CORRECTIONS: "castep_quantum_phonon",
+        WorkflowStage.ENERGY_BARRIERS: "castep_nudged_elastic_band",
+    }.get(stage, "castep_job")
+
+    def title(count: int) -> str:
+        jobs = [
+            {"job_id": str(uuid4()), "label": f"job_{n}", "calc_type": calc_type}
+            for n in range(count)
+        ]
+        record = ProvenanceRecord(
+            timestamp=_at(9),
+            action="submit_jobs",
+            workflow_stage=stage,
+            parameters={
+                "execution_target": "local",
+                "job_labels": [job["label"] for job in jobs],
+                "jobs": jobs,
+            },
+        )
+        return build_journal("Titles", [record]).days[0].entries[0].title
+
+    assert title(1) == one
+    assert title(6) == (several or one)
+
+
+@pytest.mark.parametrize(
+    ("stage", "calc_type"),
+    [
+        (WorkflowStage.ENERGY_BARRIERS, "castep_transition_state_search"),
+        (WorkflowStage.QUANTUM_CORRECTIONS, "castep_quantum_singlepoint"),
+        (WorkflowStage.ENERGY_BARRIERS, None),
+        (WorkflowStage.QUANTUM_CORRECTIONS, None),
+    ],
+)
+def test_a_batch_whose_jobs_are_not_known_to_be_phonon_or_neb_keeps_the_general_title(
+    stage: WorkflowStage, calc_type: str | None
+) -> None:
+    job: dict[str, object] = {"job_id": str(uuid4()), "label": "older_job"}
+    if calc_type is not None:
+        job["calc_type"] = calc_type
+    record = ProvenanceRecord(
+        timestamp=_at(9),
+        action="submit_jobs",
+        workflow_stage=stage,
+        parameters={"execution_target": "local", "job_labels": ["older_job"], "jobs": [job]},
+    )
+
+    assert build_journal("Legacy", [record]).days[0].entries[0].title == "Calculations launched"
+
+
+def test_a_uep_search_is_named_by_its_row_and_an_older_one_by_its_job() -> None:
+    named = _finding_entry(
+        "uep_minima_found",
+        WorkflowStage.UEP,
+        job_label="uep_source_01",
+        row_label="source_01",
+        minima=[],
+    )
+    older = _finding_entry(
+        "uep_minima_found", WorkflowStage.UEP, job_label="uep_source_01", minima=[]
+    )
+
+    assert named.detail_lines[0] == "Batch search of source_01"
+    assert older.detail_lines[0] == "Batch search of uep_source_01"
 
 
 def test_journal_names_the_new_active_host_and_reads_older_records_from_their_description() -> None:
@@ -1060,7 +1237,7 @@ def test_stopped_and_cancelled_jobs_keep_their_own_cards(
     )
 
     assert [entry.title for entry in entries] == [
-        "Muon relaxations launched: positive muon",
+        "Muon relaxation launched: positive muon",
         title,
     ]
     assert entries[1].stamp_kind == stamp
@@ -1113,7 +1290,7 @@ def test_a_batch_finishing_on_a_later_day_adds_a_finished_line_under_that_day() 
     assert launch.body.endswith("2 of 2 completed.")
     line = journal.days[1].entries[-1]
     assert line.stamp_kind == "success"
-    assert line.workflow_label == "Muon Relaxations"
+    assert line.workflow_label == "Muon Sites > Relaxations"
     assert line.body == "Muon relaxations launched: positive muon on Tuesday 21 April 2026."
     assert line.job_rows == ()
 
@@ -1183,7 +1360,7 @@ def test_an_old_submission_without_job_ids_folds_nothing() -> None:
     entries = build_journal("Old", [old_submission, old_completion]).days[0].entries
 
     assert [(entry.title, entry.body) for entry in entries] == [
-        ("Calculations launched", "Submitted 1 job to run on this computer: uep_a."),
+        ("UEP calculation launched", "Submitted 1 job to run on this computer: uep_a."),
         ("Calculation completed", "uep_a finished on this computer."),
     ]
     assert entries[0].job_rows == ()
@@ -1214,7 +1391,7 @@ def test_a_resubmitted_job_counts_towards_its_latest_batch() -> None:
         "Muon relaxations launched: positive muon",
         "Positive muon relaxation failed",
         "Calculation reset",
-        "Muon relaxations launched: positive muon",
+        "Muon relaxation launched: positive muon",
     ]
     assert entries[0].body.endswith("1 completed, 1 failed.")
     assert entries[3].body.endswith("1 of 1 completed.")
@@ -1232,7 +1409,7 @@ def test_an_outcome_after_a_continuation_with_no_new_submission_stands_alone() -
     entries = build_journal("Continued", records).days[0].entries
 
     assert [entry.title for entry in entries] == [
-        "Muon relaxations launched: positive muon",
+        "Muon relaxation launched: positive muon",
         "Positive muon relaxation stopped",
         "Calculation continued",
         "Positive muon relaxation completed",
@@ -1251,7 +1428,7 @@ def test_a_stopped_job_that_reappears_and_completes_reads_as_completed() -> None
     entries = build_journal("Reappeared", records).days[0].entries
 
     assert [entry.title for entry in entries] == [
-        "Muon relaxations launched: positive muon",
+        "Muon relaxation launched: positive muon",
         "Positive muon relaxation stopped",
     ]
     assert entries[0].body.endswith("1 of 1 completed.")
@@ -1269,7 +1446,7 @@ def test_a_late_failure_keeps_its_card_but_does_not_reopen_a_completed_job() -> 
     entries = build_journal("Late", records).days[0].entries
 
     assert [entry.title for entry in entries] == [
-        "Muon relaxations launched: positive muon",
+        "Muon relaxation launched: positive muon",
         "Positive muon relaxation failed",
     ]
     assert entries[0].body.endswith("1 of 1 completed.")
@@ -1372,7 +1549,7 @@ def test_dismissals_in_a_row_fold_into_one_card() -> None:
     assert len(entries) == 1
     assert entries[0].title == "Calculations dismissed"
     assert entries[0].stamp_kind == "milestone"
-    assert entries[0].workflow_label == "Muon Relaxations"
+    assert entries[0].workflow_label == "Muon Sites > Relaxations"
     assert entries[0].body == (
         "Dismissed 5 calculations from the Job Dashboard: Site 1, Site 2, Site 3, and 2 more."
     )
@@ -1437,11 +1614,11 @@ def test_every_entry_details_give_the_exact_local_time() -> None:
     local = entry.timestamp.astimezone()
 
     assert local.strftime("%A %d %B %Y at %H:%M:%S") in entry_details(entry).exact_time
-    assert entry_meta_text(entry) == f"Muon Sites · {local.strftime('%H:%M')}"
+    assert entry_meta_text(entry) == f"Muon Sites > Generation · {local.strftime('%H:%M')}"
 
 
 def test_an_entry_without_a_workflow_has_only_its_time_in_the_header() -> None:
-    entry = _only_entry(_details_record("set_recommended_xc_functional"))
+    entry = _only_entry(_details_record("set_active_host_structure"))
 
     assert entry_meta_text(entry) == entry.timestamp.astimezone().strftime("%H:%M")
     assert entry.route is None
@@ -1466,7 +1643,7 @@ def test_convergence_details_give_shared_parameters_and_the_sweep() -> None:
         "3 cutoff values: 300 eV to 800 eV",
     )
     assert entry.route == "convergence_cutoff"
-    assert entry.open_label == "Open in Cutoff Convergence"
+    assert entry.open_label == "Open in Convergence Testing > Cutoff Energy"
 
 
 def test_kpoint_sweep_details_name_the_grids_and_legacy_cutoff_records_still_read() -> None:
@@ -1803,7 +1980,7 @@ def test_batch_details_give_shared_parameters_and_energies_relative_to_the_minim
         ("Site 1", "Completed", "250.0", "0.0123", "2"),
         ("Site 2", "Completed", "0.0", "—", "—"),
     )
-    assert entry.open_label == "Open in Muon Relaxations"
+    assert entry.open_label == "Open in Muon Sites > Relaxations"
 
 
 def test_batch_details_of_a_failure_and_an_unfinished_job() -> None:
@@ -2806,12 +2983,23 @@ def test_a_mixed_removal_says_per_folder_what_happened() -> None:
     assert "Their job directories" not in body
 
 
-def test_workflow_label_matches_domain_stage_registry() -> None:
+def test_workflow_label_names_each_page_as_the_navigator_does() -> None:
     from mufinder.domain.workflows import STAGE_SPECS
     from mufinder.services.journal import workflow_label
+    from mufinder.services.project_summary import WORKFLOW_STAGES, stage_group
 
+    navigator = {
+        stage.key: f"{stage_group(stage.group).title} > {stage.title}"
+        if stage.group
+        else stage.title
+        for stage in WORKFLOW_STAGES
+    }
     for stage, spec in STAGE_SPECS.items():
-        assert workflow_label(stage) == spec.journal_label
+        if spec.route_key in navigator:
+            assert workflow_label(stage) == navigator[spec.route_key]
+    assert workflow_label(WorkflowStage.CONVERGENCE_CUTOFF) == "Convergence Testing > Cutoff Energy"
+    assert workflow_label(WorkflowStage.MUON_RELAXATION) == "Muon Sites > Relaxations"
+    assert workflow_label(WorkflowStage.ENERGY_BARRIERS) == "Energy Barriers"
 
 
 def test_quantum_corrected_journal_entry_reports_muon_only_scope_and_unrelaxed_estimate() -> None:

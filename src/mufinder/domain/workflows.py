@@ -1,8 +1,8 @@
 """Static metadata registry for workflow stages and CASTEP calculation types.
 
 This module is the single source of truth for static facts about each
-:class:`~mufinder.domain.enums.WorkflowStage` (navigator route, display and
-Journal labels, provenance configure action, definition/job calc types,
+:class:`~mufinder.domain.enums.WorkflowStage` (navigator route, display title and
+navigator section, provenance configure action, definition/job calc types,
 definition job-mapping keys, row-key encoding, geometry-progress reporting,
 and checkpoint-resume policy) and each job ``calc_type`` (owning stage,
 secondary output retrieval flags and file suffixes, checkpoint resume, and
@@ -77,6 +77,28 @@ BASE_JOB_OUTPUT_SUFFIXES: tuple[str, ...] = (
 
 
 @dataclass(frozen=True, slots=True)
+class NavigatorSection:
+    """A navigator section that holds several stage pages, such as Convergence Testing.
+
+    ``key`` is also the route of the section's own overview page.
+    """
+
+    key: str
+    title: str
+
+
+CONVERGENCE_SECTION = NavigatorSection("convergence", "Convergence Testing")
+MUON_SITES_SECTION = NavigatorSection("muon_sites", "Muon Sites")
+
+#: The navigator's sections, in workflow order.
+NAVIGATOR_SECTIONS: tuple[NavigatorSection, ...] = (CONVERGENCE_SECTION, MUON_SITES_SECTION)
+
+_SECTIONS_BY_KEY: Mapping[str, NavigatorSection] = MappingProxyType(
+    {section.key: section for section in NAVIGATOR_SECTIONS}
+)
+
+
+@dataclass(frozen=True, slots=True)
 class StageSpec:
     """Static domain metadata for one :class:`WorkflowStage`."""
 
@@ -85,8 +107,9 @@ class StageSpec:
     route_key: str
     #: Display title shown in the navigator and project summary.
     title: str
-    #: Workflow label shown in the Journal.
-    journal_label: str
+    #: Key of the navigator section that holds this stage's page (see
+    #: :data:`NAVIGATOR_SECTIONS`), or ``None`` for a top-level page.
+    section: str | None = None
     #: Title used for a batch of jobs (e.g. ``"Run 6 Cutoff Energy jobs"``), or
     #: ``None`` for stages whose page does not host jobs.
     batch_job_title: str | None = None
@@ -151,7 +174,7 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.CONVERGENCE_CUTOFF,
         route_key="convergence_cutoff",
         title="Cutoff Energy",
-        journal_label="Cutoff Convergence",
+        section=CONVERGENCE_SECTION.key,
         batch_job_title="Cutoff Energy",
         configure_action="configure_convergence_cutoff",
         definition_calc_type=CONVERGENCE_CUTOFF_CALC_TYPE,
@@ -162,7 +185,7 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.CONVERGENCE_KPOINT,
         route_key="convergence_kpoint",
         title="K-Point Grid",
-        journal_label="K-Point Convergence",
+        section=CONVERGENCE_SECTION.key,
         batch_job_title="K-Point Grid",
         configure_action="configure_convergence_kpoint",
         definition_calc_type=CONVERGENCE_KPOINT_CALC_TYPE,
@@ -173,7 +196,6 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.PRISTINE_RELAXATION,
         route_key="pristine_relaxation",
         title="Pristine Relaxation",
-        journal_label="Pristine Relaxation",
         batch_job_title="Pristine Relaxation",
         job_noun="pristine relaxation",
         configure_action="configure_pristine_relaxation",
@@ -188,7 +210,6 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.UEP,
         route_key="uep",
         title="UEP",
-        journal_label="UEP",
         batch_job_title="UEP",
         job_noun="UEP calculation",
         configure_action="configure_uep",
@@ -201,13 +222,13 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.MUON_GENERATION,
         route_key="muon_candidates",
         title="Generation",
-        journal_label="Muon Sites",
+        section=MUON_SITES_SECTION.key,
     ),
     StageSpec(
         stage=WorkflowStage.MUON_RELAXATION,
         route_key="muon_relaxations",
         title="Relaxations",
-        journal_label="Muon Relaxations",
+        section=MUON_SITES_SECTION.key,
         batch_job_title="Muon Relaxation",
         job_noun="muon relaxation",
         configure_action="configure_muon_relaxation",
@@ -223,13 +244,12 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.SITE_ANALYSIS,
         route_key="muon_analysis",
         title="Analysis",
-        journal_label="Site Analysis",
+        section=MUON_SITES_SECTION.key,
     ),
     StageSpec(
         stage=WorkflowStage.HYPERFINE_COUPLING,
         route_key="hyperfine_coupling",
         title="Hyperfine Coupling",
-        journal_label="Hyperfine Coupling",
         batch_job_title="Hyperfine Coupling",
         job_noun="hyperfine calculation for",
         configure_action="configure_hyperfine_coupling",
@@ -243,14 +263,12 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.MAGNETIC_FIELD,
         route_key="magnetic_fields",
         title="Magnetic Fields",
-        journal_label="Magnetic Fields",
         batch_job_title="Magnetic Fields",
     ),
     StageSpec(
         stage=WorkflowStage.QUANTUM_CORRECTIONS,
         route_key="quantum_corrections",
         title="Quantum Corrections",
-        journal_label="Quantum Corrections",
         batch_job_title="Quantum Corrections",
         job_noun="phonon calculation for",
         configure_action="configure_quantum_corrections",
@@ -265,7 +283,6 @@ _STAGE_SPEC_LIST: tuple[StageSpec, ...] = (
         stage=WorkflowStage.ENERGY_BARRIERS,
         route_key="energy_barriers",
         title="Energy Barriers",
-        journal_label="Energy Barriers",
         batch_job_title="Energy Barriers",
         configure_action="configure_energy_barriers",
         definition_calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
@@ -454,6 +471,22 @@ def stage_spec(stage: WorkflowStage) -> StageSpec:
     return STAGE_SPECS[stage]
 
 
+def stage_page_name(stage: WorkflowStage, *, with_section: bool = True) -> str:
+    """Name ``stage``'s page as the navigator does, after its section when it has one.
+
+    ``Convergence Testing > Cutoff Energy``, ``Muon Sites > Relaxations``; a
+    top-level page is its title alone (``Energy Barriers``). With
+    ``with_section=False`` a page in a section is its title alone too
+    (``Cutoff Energy``, ``Relaxations``), for a narrow list where the section
+    would crowd the name out.
+    """
+
+    spec = STAGE_SPECS[stage]
+    if spec.section is None or not with_section:
+        return spec.title
+    return f"{_SECTIONS_BY_KEY[spec.section].title} > {spec.title}"
+
+
 def stage_spec_for_route(route_key: str) -> StageSpec | None:
     """Return the :class:`StageSpec` whose navigator route is ``route_key``, or ``None``."""
 
@@ -477,6 +510,7 @@ __all__ = [
     "CALC_TYPE_SPECS",
     "CONFIGURE_ACTIONS",
     "CONVERGENCE_CUTOFF_CALC_TYPE",
+    "CONVERGENCE_SECTION",
     "CONVERGENCE_KPOINT_CALC_TYPE",
     "DEFINITION_JOB_MAPPINGS",
     "ENCODED_ROW_KEY_STAGES",
@@ -486,7 +520,9 @@ __all__ = [
     "JOB_IDS_BY_GRID",
     "JOB_IDS_BY_LABEL",
     "LABELLED_ROW_STAGES",
+    "NAVIGATOR_SECTIONS",
     "MUONIUM_RELAXATION_CALC_TYPE",
+    "MUON_SITES_SECTION",
     "MUON_RELAXATION_DEFINITION_CALC_TYPE",
     "NUDGED_ELASTIC_BAND_CALC_TYPE",
     "NUDGED_ELASTIC_BAND_SET_CALC_TYPE",
@@ -505,9 +541,11 @@ __all__ = [
     "TRANSITION_STATE_SEARCH_SET_CALC_TYPE",
     "UEP_SOURCE_CALC_TYPE",
     "CalcTypeSpec",
+    "NavigatorSection",
     "StageSpec",
     "calc_type_spec",
     "is_known_definition_calc_type",
     "stage_spec",
+    "stage_page_name",
     "stage_spec_for_route",
 ]

@@ -169,6 +169,7 @@ def test_main_window_submit_jobs_on_cluster_creates_run_and_calls_runner(
         {
             "job_id": str(job.id),
             "label": job.label,
+            "calc_type": job.calc_type,
             "status": "queued",
             "execution_target": "alpha",
             "remote_job_id": "99123",

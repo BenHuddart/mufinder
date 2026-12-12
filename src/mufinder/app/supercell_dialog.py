@@ -47,6 +47,7 @@ from mufinder.app.workflow_table_utils import bind_delete_shortcuts, create_work
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import Structure
 from mufinder.domain.text import plural
+from mufinder.domain.workflows import stage_page_name
 from mufinder.science.supercell import (
     build_supercell_structure,
     normalize_supercell_matrix,
@@ -54,7 +55,6 @@ from mufinder.science.supercell import (
 )
 from mufinder.science.supercell_suggestion import SupercellSuggestionError, suggest_supercell
 from mufinder.services.host_structure_facts import supercell_facts
-from mufinder.services.journal import workflow_label
 from mufinder.services.project_service import ProjectDocument, ProjectService, host_entry
 from mufinder.services.supercell_assets import WorkflowSupercellAsset, supercell_asset
 
@@ -71,16 +71,18 @@ PROPAGATION_FIT_HELP = (
 
 
 def _names(stages: Sequence[WorkflowStage]) -> str:
-    """``Cutoff Convergence``, ``UEP and Muon Sites``, ``A, B and C``."""
+    """``Cutoff Energy``, ``UEP and Relaxations``, ``A, B and C``: each page without its section."""
 
-    labels = [workflow_label(stage) for stage in stages]
+    labels = [stage_page_name(stage, with_section=False) for stage in stages]
     return " and ".join(filter(None, (", ".join(labels[:-1]), labels[-1])))
 
 
 def _usage_summary(stages: Sequence[WorkflowStage]) -> str:
     """One workflow by name, several by their count, so the column stays narrow."""
 
-    return workflow_label(stages[0]) if len(stages) == 1 else plural(len(stages), "workflow")
+    if len(stages) == 1:
+        return stage_page_name(stages[0], with_section=False)
+    return plural(len(stages), "workflow")
 
 
 def _propagation_text(k_vector: Sequence[float]) -> str:

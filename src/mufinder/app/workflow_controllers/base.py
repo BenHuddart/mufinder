@@ -937,7 +937,9 @@ class WorkflowJobController:
         (:meth:`~mufinder.services.project_service.ProjectService.row_configure_record`).
         """
 
-        return self._context.project_service.row_configure_record(definition)
+        return self._context.project_service.row_configure_record(
+            definition, self._context.document()
+        )
 
     def accept_submission(
         self,

@@ -38,6 +38,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.domain.workflows import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
     CONVERGENCE_CUTOFF_CALC_TYPE,
     CONVERGENCE_KPOINT_CALC_TYPE,
     HYPERFINE_SET_CALC_TYPE,
@@ -95,7 +96,10 @@ from mufinder.services.project_document import (
     stage_row_labels,
 )
 from mufinder.services.magnetic_field_results import record_host_moment_method_versions
-from mufinder.services.muon_sites_summary import relaxed_site_row_name
+from mufinder.services.energy_barrier_names import energy_barrier_hop_names
+from mufinder.services.journal import SHOWN_SOURCE_NAMES_KEY
+from mufinder.services.muon_sites_summary import relaxed_site_row_name, relaxed_site_row_names
+from mufinder.services.source_candidates import energy_barrier_neb_sources_by_job_id
 from mufinder.services.supercell_assets import (
     WORKFLOW_SUPERCELL_UNIT_CELL,
     WorkflowStructureResolution,
@@ -113,16 +117,22 @@ from mufinder.services.convergence_sweeps import settle_convergence_sweeps
 _LOG = logging.getLogger(__name__)
 
 
-def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
+def _job_row_parameters(
+    document: ProjectDocument, job: Job, hop_names: Mapping[UUID, str] | None = None
+) -> dict[str, str]:
     """Return the ``row_label`` and ``charge_state`` a job record carries, where they apply.
 
     ``row_label`` names the workflow row that owns the job (see
     :func:`~mufinder.services.project_document.job_row_label`); a Quantum
     Corrections or Hyperfine Coupling row is named by
-    :func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`.
+    :func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`, and an
+    NEB job by its path's hop name
+    (:func:`_energy_barrier_hop_names_by_job`).
     ``charge_state`` is the muon charge state of a muon-relaxation job, set from
     its row's charge state when the job was built. The Journal uses both to
-    tell runs apart.
+    tell runs apart. ``hop_names``,
+    from :func:`_energy_barrier_hop_names_by_job`, saves a batch looking the
+    hops up once per job.
     """
 
     parameters: dict[str, str] = {}
@@ -133,6 +143,11 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
     }:
         key = job_row_key(document, job)
         row_label = (relaxed_site_row_name(document, key) if key else None) or row_label
+    elif job.calc_type == NUDGED_ELASTIC_BAND_CALC_TYPE:
+        # A legacy LST/QST job on the same path keeps its own label.
+        if hop_names is None:
+            hop_names = _energy_barrier_hop_names_by_job(document)
+        row_label = hop_names.get(job.id)
     if row_label:
         parameters["row_label"] = row_label
     charge_state = muon_relaxation_charge_state(job.calc_type)
@@ -323,6 +338,57 @@ class HostWork:
         return bool(self.sites or self.supercells or self.jobs)
 
 
+def _energy_barrier_hop_names_by_job(document: ProjectDocument) -> dict[UUID, str]:
+    """Name each NEB job by the path it runs, as Energy Barriers names it, by job id.
+
+    ``"8g · site 1 → 16m · site 2"``, from
+    :func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`,
+    for the path the page binds the job to
+    (:func:`~mufinder.services.source_candidates.energy_barrier_neb_sources_by_job_id`
+    over the NEB definitions, as the energy barrier finding reads it). A job
+    bound to no path that is still eligible has no entry.
+    """
+
+    names = energy_barrier_hop_names(document)
+    definitions = definitions_for_stage(
+        document, WorkflowStage.ENERGY_BARRIERS, calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+    )
+    by_job: dict[UUID, str] = {}
+    for job_id, source in energy_barrier_neb_sources_by_job_id(document, definitions).items():
+        name = names.get(str(source.get("key", "")).strip())
+        if name:
+            by_job[job_id] = name
+    return by_job
+
+
+def _shown_source_names(
+    document: ProjectDocument | None, definition: CalculationDefinition
+) -> dict[str, str]:
+    """Name each source of ``definition`` as its page does, by source key.
+
+    A Quantum Corrections or Hyperfine Coupling source is named by its site
+    (:func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`); an Energy Barriers path by its hop
+    (:func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`).
+    Empty for any other workflow, without a document, and for a source that is
+    no longer eligible.
+    """
+
+    configuration = definition.parameters.get("configuration")
+    sources = configuration.get("sources") if isinstance(configuration, Mapping) else None
+    if document is None or not isinstance(sources, list):
+        return {}
+    keys = [str(source.get("key")) for source in sources if isinstance(source, Mapping)]
+    if definition.workflow_stage in {
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        WorkflowStage.HYPERFINE_COUPLING,
+    }:
+        return relaxed_site_row_names(document, keys)
+    if definition.workflow_stage == WorkflowStage.ENERGY_BARRIERS:
+        names = energy_barrier_hop_names(document)
+        return {key: names[key] for key in keys if key in names}
+    return {}
+
+
 def _project_relative_path(path: Path, project_root: Path) -> str:
     """Return ``path`` relative to the project root, or as given when outside it."""
 
@@ -340,13 +406,16 @@ def _configure_record(
     configuration: Any,
     relative_output: object,
     extra_parameters: Mapping[str, Any],
+    shown_source_names: Mapping[str, str] | None = None,
 ) -> ProvenanceRecord:
     """Return the ``configure_*`` record of ``definition``.
 
     It repeats ``configuration`` (a copy: workflows edit the definition's
     configuration in place, and the record keeps what was configured), the
     project-relative output directory and ``extra_parameters`` (mapping values
-    copied), behind the definition's id.
+    copied), behind the definition's id, and names the sources as their page
+    shows them (:data:`SHOWN_SOURCE_NAMES_KEY`) when ``shown_source_names``
+    has any.
     """
 
     return ProvenanceRecord(
@@ -362,6 +431,7 @@ def _configure_record(
                 key: dict(value) if isinstance(value, dict) else value
                 for key, value in extra_parameters.items()
             },
+            **({SHOWN_SOURCE_NAMES_KEY: dict(shown_source_names)} if shown_source_names else {}),
         },
         input_entity_ids=[*definition.input_structure_ids, *definition.input_site_ids],
         output_entity_ids=[definition.id],
@@ -1256,7 +1326,12 @@ class ProjectService:
             if len({job.workflow_stage for job in submitted_jobs}) == 1
             else None
         )
-        job_rows = {job.id: _job_row_parameters(document, job) for job in submitted_jobs}
+        hop_names = (
+            _energy_barrier_hop_names_by_job(document)
+            if any(job.workflow_stage == WorkflowStage.ENERGY_BARRIERS for job in submitted_jobs)
+            else {}
+        )
+        job_rows = {job.id: _job_row_parameters(document, job, hop_names) for job in submitted_jobs}
         charge_states = {job_rows[job.id].get("charge_state") for job in submitted_jobs}
         batch_parameters: dict[str, Any] = {}
         if len(charge_states) == 1 and None not in charge_states:
@@ -1277,6 +1352,7 @@ class ProjectService:
                         {
                             "job_id": str(job.id),
                             "label": job.label,
+                            "calc_type": job.calc_type,
                             **job_rows[job.id],
                             "status": job_status_word(job),
                             "execution_target": job.execution_target,
@@ -2003,7 +2079,9 @@ class ProjectService:
         )
 
     @staticmethod
-    def row_configure_record(definition: CalculationDefinition) -> ProvenanceRecord | None:
+    def row_configure_record(
+        definition: CalculationDefinition, document: ProjectDocument | None = None
+    ) -> ProvenanceRecord | None:
         """Return the "Configured …" record a row or sweep definition's registration wrote.
 
         Rebuilt from ``definition`` as it is now, with an empty job map, for a
@@ -2013,7 +2091,8 @@ class ProjectService:
         their stored sources, which ``Add sites…`` and removal keep current);
         ``None`` for any other (whose held record is written as it was), and
         for a muon-relaxation definition with no rows, whose registration
-        records nothing.
+        records nothing. With ``document`` the sources are named as their page
+        shows them then, as a registration names them.
         """
 
         stage = definition.workflow_stage
@@ -2077,6 +2156,7 @@ class ProjectService:
             configuration=configuration,
             relative_output=definition.parameters.get("output_directory"),
             extra_parameters=extra_parameters,
+            shown_source_names=_shown_source_names(document, definition),
         )
 
     def register_muon_relaxation_definition(
@@ -2300,6 +2380,7 @@ class ProjectService:
             configuration=configuration,
             relative_output=relative_output,
             extra_parameters=extra_parameters,
+            shown_source_names=_shown_source_names(document, definition),
         )
         if hold_record is not None:
             hold_record(record)

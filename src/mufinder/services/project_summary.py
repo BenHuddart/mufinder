@@ -41,6 +41,7 @@ from mufinder.domain.text import plural, space_group_text
 from mufinder.domain.workflows import (
     HYPERFINE_CALC_TYPE,
     MUON_RELAXATION_DEFINITION_CALC_TYPE,
+    NAVIGATOR_SECTIONS,
     QUANTUM_PHONON_CALC_TYPE,
     STAGE_SPECS,
     stage_spec,
@@ -162,17 +163,17 @@ class ProjectSummary:
         return next((stage for stage in self.stages if stage.key == key), None)
 
 
-STAGE_GROUPS: tuple[StageGroup, ...] = (
-    StageGroup(
-        "convergence",
-        "Convergence Testing",
-        "Set both project default convergence values (cutoff and k-point).",
+_GROUP_GOALS: dict[str, str] = {
+    "convergence": "Set both project default convergence values (cutoff and k-point).",
+    "muon_sites": (
+        "Generate muon sites, complete all their relaxations and create an analysis workspace."
     ),
-    StageGroup(
-        "muon_sites",
-        "Muon Sites",
-        "Generate muon sites, complete all their relaxations and create an analysis workspace.",
-    ),
+}
+
+#: The navigator's sections (``NAVIGATOR_SECTIONS``) with their completion goals.
+STAGE_GROUPS: tuple[StageGroup, ...] = tuple(
+    StageGroup(section.key, section.title, _GROUP_GOALS[section.key])
+    for section in NAVIGATOR_SECTIONS
 )
 
 
@@ -180,7 +181,6 @@ def _stage_entry(
     stage: WorkflowStage,
     completion_goal: str,
     *,
-    group: str | None = None,
     optional: bool = False,
 ) -> WorkflowStageInfo:
     spec = stage_spec(stage)
@@ -188,7 +188,7 @@ def _stage_entry(
         spec.route_key,
         spec.title,
         completion_goal,
-        group=group,
+        group=spec.section,
         optional=optional,
     )
 
@@ -202,12 +202,10 @@ WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
     _stage_entry(
         WorkflowStage.CONVERGENCE_CUTOFF,
         "Set a project default cutoff value.",
-        group="convergence",
     ),
     _stage_entry(
         WorkflowStage.CONVERGENCE_KPOINT,
         "Set a project default k-point grid.",
-        group="convergence",
     ),
     _stage_entry(
         WorkflowStage.PRISTINE_RELAXATION,
@@ -222,17 +220,14 @@ WORKFLOW_STAGES: tuple[WorkflowStageInfo, ...] = (
     _stage_entry(
         WorkflowStage.MUON_GENERATION,
         "Generate at least one muon site.",
-        group="muon_sites",
     ),
     _stage_entry(
         WorkflowStage.MUON_RELAXATION,
         "All structural relaxations completed.",
-        group="muon_sites",
     ),
     _stage_entry(
         WorkflowStage.SITE_ANALYSIS,
         "Create at least one structural-relaxation analysis workspace.",
-        group="muon_sites",
     ),
     _stage_entry(
         WorkflowStage.HYPERFINE_COUPLING,

@@ -1447,8 +1447,9 @@ defined by two of these modules, and a pinned count may only fall.
        plain-text and Markdown export (``render_journal_text``,
        ``render_journal_markdown``, ``export_journal``). Callers import from the
        package. Its modules: ``model`` (``JournalEntry``, ``JournalDocument`` and
-       peers), ``formatting`` (workflow and day labels, parameter readers and the
-       entry every builder starts from), ``jobs`` (job cards and the folding of
+       peers), ``formatting`` (page and day labels, parameter readers and the
+       entry every builder starts from; an entry names its page as the
+       navigator does, through ``stage_page_name``), ``jobs`` (job cards and the folding of
        job outcomes into their submission's batch card), ``findings`` (a card
        per finding, with its table), ``configuration`` (imports, workflow
        configurations, adopted defaults, comparison tables and the configuration
@@ -1456,7 +1457,14 @@ defined by two of these modules, and a pinned count may only fall.
        and transition states), ``builder`` (the action-to-builder tables and
        ``build_journal``) and ``export``. A new provenance action gets its entry
        builder in the module of its kind and a row in the ``builder`` tables;
-       an unmapped action renders nothing.
+       an unmapped action renders nothing. A record names its rows as their
+       page shows them when it is written: job records carry ``row_label``
+       (a site's catalogue name for Quantum Corrections and Hyperfine Coupling,
+       a path's hop name for Energy Barriers), a ``configure_*`` record of those
+       three workflows carries ``shown_source_names`` by source key, a
+       ``uep_minima_found`` record its UEP row, and each job of a
+       ``submit_jobs`` record its ``calc_type``, which titles the batch. An older record without them is
+       read with the labels it holds.
    * - ``mufinder.services.muon_sites_summary``
      - The pinned Muon Sites summary stored in ``Project.muon_sites_summary``
        (``project.json``): each charge state's pin names its analysis
@@ -1665,7 +1673,8 @@ defined by two of these modules, and a pinned count may only fall.
        ``newest_job_labelled``), which the sweep controllers call.
    * - ``mufinder.services.project_summary``
      - The workflow-stage catalogue the navigator and the project home are built
-       from (``WORKFLOW_STAGES``, ``STAGE_GROUPS``: titles and completion goals;
+       from (``WORKFLOW_STAGES``, ``STAGE_GROUPS``: titles and completion goals,
+       the groups and their titles taken from ``NAVIGATOR_SECTIONS``;
        ``job_stage_title`` names the page a batch of jobs came from), the
        phases (``STAGE_PHASES`` of ``StagePhase``: Prepare, Find sites and
        Interpret, each holding consecutive top-level stage and group keys in
@@ -2059,7 +2068,13 @@ defined by two of these modules, and a pinned count may only fall.
    * - ``mufinder.domain.workflows``
      - The immutable static-metadata registries for every
        :class:`~mufinder.domain.enums.WorkflowStage` (``STAGE_SPECS``,
-       ``StageSpec``, ``stage_spec``, ``stage_spec_for_route``) and every job
+       ``StageSpec``, ``stage_spec``, ``stage_spec_for_route``), the navigator's
+       sections (``NAVIGATOR_SECTIONS`` of ``NavigatorSection``; a stage's
+       ``section``, from which the navigator builds its groups) and a page's
+       name as the navigator shows it, after its section, which the Journal
+       uses (``stage_page_name``: ``Convergence Testing > Cutoff Energy``), or
+       without it, which the supercell editor uses (``with_section=False``:
+       ``Cutoff Energy``), and every job
        ``calc_type`` (``CALC_TYPE_SPECS``, ``CalcTypeSpec``,
        ``calc_type_spec``), including legacy read-only calc types. Owns the
        canonical ``*_CALC_TYPE`` and definition job-mapping constants

@@ -137,7 +137,9 @@ def _uep_minima_entry(record: ProvenanceRecord) -> JournalEntry:
         )
         for index, row in enumerate(minima, start=1)
     )
-    lines = [f"Batch search of {record.parameters.get('job_label')}"]
+    # A record from before the row was recorded names the search by its job.
+    source = _text_param(record, "row_label") or record.parameters.get("job_label")
+    lines = [f"Batch search of {source}"]
     starts = _int_param(record, "start_count")
     if starts:
         lines.append(f"{plural(starts, 'optimised start')} grouped")
