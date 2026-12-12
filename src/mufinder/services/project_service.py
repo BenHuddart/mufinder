@@ -38,6 +38,7 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.domain.workflows import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
     CONVERGENCE_CUTOFF_CALC_TYPE,
     CONVERGENCE_KPOINT_CALC_TYPE,
     HYPERFINE_SET_CALC_TYPE,
@@ -126,7 +127,7 @@ def _job_row_parameters(
     :func:`~mufinder.services.project_document.job_row_label`); a Quantum
     Corrections or Hyperfine Coupling row is named by
     :func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`, and an
-    Energy Barriers job by its path's hop name
+    NEB job by its path's hop name
     (:func:`_energy_barrier_hop_names_by_job`).
     ``charge_state`` is the muon charge state of a muon-relaxation job, set from
     its row's charge state when the job was built. The Journal uses both to
@@ -143,7 +144,8 @@ def _job_row_parameters(
     }:
         key = job_row_key(document, job)
         row_label = (relaxed_site_row_name(document, key) if key else None) or row_label
-    elif job.workflow_stage == WorkflowStage.ENERGY_BARRIERS:
+    elif job.calc_type == NUDGED_ELASTIC_BAND_CALC_TYPE:
+        # A legacy LST/QST job on the same path keeps its own label.
         if hop_names is None:
             hop_names = _energy_barrier_hop_names_by_job(document)
         row_label = hop_names.get(job.id)

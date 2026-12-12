@@ -636,6 +636,14 @@ Compatibility ledger
      - An empty definition no longer records one. The Journal shows no entry for one
        an older project holds, and the record stays in the append-only file.
      - Read-side filter. Keep while such projects may be opened.
+   * - ``StageSpec.journal_label`` removed
+     - ``mufinder.domain.workflows``
+     - The Journal named a workflow by its own label (``Cutoff Convergence``,
+       ``Muon Relaxations``). It now names the page as the navigator does,
+       through ``stage_page_name`` and ``StageSpec.section``
+       (``NAVIGATOR_SECTIONS``). Nothing persisted held the label, so no project
+       changes; ``StageSpec`` is built by keyword in that module only.
+     - Removed without an alias: no saved data or import path depends on it.
    * - Provenance records without the names their page shows: ``configure_*``
        records without ``shown_source_names``, Energy Barriers job records and
        ``uep_minima_found`` records without ``row_label``, and ``submit_jobs``

@@ -1028,6 +1028,33 @@ def test_a_neb_job_and_its_configuration_name_the_path_as_energy_barriers_shows_
     assert launched_card.title == "NEB calculation launched"
     assert [row.label for row in launched_card.job_rows] == [hop]
 
+    # A legacy LST/QST search of the same path keeps its own label.
+    legacy = service.add_job(
+        document,
+        label="legacy_search",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type="castep_transition_state_search",
+    )
+    older = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type="castep_transition_state_search_set",
+        parameters={"job_ids_by_label": {source["key"]: str(legacy.id)}},
+    )
+    document.calculations[older.id] = older
+    service.record_job_terminal_event(document, action="job_cancelled", job=legacy)
+    assert "row_label" not in document.provenance[-1].parameters
+
+    # The entries keep the names they were written with, through a rename and a reload.
+    for site in document.sites.values():
+        site.label = f"renamed {site.label}"
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    cards = [
+        entry for day in build_journal("Hop", reopened.provenance).days for entry in day.entries
+    ]
+    assert cards[0].detail_lines == (f"1 source: {hop}",)
+    assert [row.label for row in cards[1].job_rows] == [hop]
+
 
 def test_record_job_submission_includes_a_job_already_running(tmp_path: Path) -> None:
     # A job can start before its batch is recorded; the Journal folds its outcome
