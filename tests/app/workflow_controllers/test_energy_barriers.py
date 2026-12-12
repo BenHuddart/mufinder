@@ -52,7 +52,10 @@ from tests.support.energy_barriers import (
     NEB_TS_FIXTURE as _NEB_TS_FIXTURE,
     add_band as _add_band,
     neb_job as _neb_job,
+    attach_comparable_relaxation_rows as _attach_comparable_relaxation_rows,
+    attach_endpoint_energies_and_zpe as _attach_endpoint_energies_and_zpe,
     seed_energy_barriers_document as _seed_energy_barriers_document,
+    seed_relaxed_transition_state as _seed_relaxed_transition_state,
 )
 from tests.support.controllers import (
     RecordingSweepWindow,
@@ -1876,229 +1879,6 @@ def test_neb_missing_product_job_still_inherits_reactant_param_spin_false(
 # --------------------------------------------------------------------------- #
 
 
-def _seed_relaxed_transition_state(
-    service: ProjectService,
-    document,
-    *,
-    name: str = "TS 1",
-    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
-    total_energy_eV: float | None = -99.95,
-    charge_state: str = "positive_muon",
-    phonon_zpe_eV: float | None = None,
-    phonon_scope: str = "muon_only",
-    phonon_file: Path | None = None,
-):
-    from mufinder.services.stopping_sites import (
-        create_transition_state_site,
-        reconcile_stopping_sites,
-    )
-    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
-
-    host = document.structures[document.project.host_structure_id]
-    record = create_transition_state_site(
-        document,
-        host_fractional,
-        name=name,
-        charge_state=charge_state,
-        origin="manual",
-    )
-    muon_site = document.sites[record.representative_site_id]
-    relaxed = _Structure(
-        label=f"{name} relaxed",
-        origin="muon_relaxation",
-        lattice_vectors=[list(row) for row in host.lattice_vectors],
-        species=["Si", "Si", "H:mu"],
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.52, 0.5, 0.5],
-            [float(host_fractional[0]), float(host_fractional[1]), float(host_fractional[2])],
-        ],
-        parent_structure_id=host.id,
-        properties={
-            "atomic_spins": [1.0, -1.0, 0.0],
-            "source_workflow_stage": "muon_relaxation",
-        },
-    )
-    document.structures[relaxed.id] = relaxed
-    calc_type = (
-        "castep_muonium_relaxation"
-        if charge_state == "muonium"
-        else "castep_positivemuon_relaxation"
-    )
-    job = service.add_job(
-        document,
-        label=f"mu-{name.replace(' ', '_').lower()}",
-        workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type=calc_type,
-    )
-    job.status = JobStatus.COMPLETED
-    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
-    result_data: dict[str, object] = {}
-    if total_energy_eV is not None:
-        result_data["final_energy_eV"] = total_energy_eV
-    result = _Result(
-        calculation_run_id=run.id,
-        derived_structure_ids=[relaxed.id],
-        data=result_data,
-    )
-    run.result_id = result.id
-    document.runs[run.id] = run
-    document.results[result.id] = result
-    muon_site.status = "relaxed"
-    muon_site.relaxation_run_id = run.id
-    if total_energy_eV is not None:
-        muon_site.total_energy_eV = total_energy_eV
-    record.representative_job_id = job.id
-    reconcile_stopping_sites(document)
-
-    phonon_result = None
-    if phonon_zpe_eV is not None or phonon_file is not None:
-        phonon_job = service.add_job(
-            document,
-            label=f"phonon-{name.replace(' ', '_').lower()}",
-            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-            calc_type=QUANTUM_PHONON_CALC_TYPE,
-        )
-        phonon_job.status = JobStatus.COMPLETED
-        phonon_run = CalculationRun(
-            job_id=phonon_job.id, status=JobStatus.COMPLETED, convergence_achieved=True
-        )
-        pdata: dict[str, object] = {
-            "phonon_scope": phonon_scope,
-            "source_relaxation_run_id": str(run.id),
-            "muon_frequencies_cm": [-350.0, 1100.0, 1300.0],
-        }
-        if phonon_zpe_eV is not None:
-            pdata["muon_zpe_total_eV"] = phonon_zpe_eV
-        if phonon_file is not None:
-            pdata["phonon_file"] = str(phonon_file)
-        phonon_result = _Result(
-            calculation_run_id=phonon_run.id,
-            result_type=QUANTUM_PHONON_CALC_TYPE,
-            data=pdata,
-        )
-        phonon_run.result_id = phonon_result.id
-        document.runs[phonon_run.id] = phonon_run
-        document.results[phonon_result.id] = phonon_result
-        qdef = next(
-            (
-                defn
-                for defn in document.calculations.values()
-                if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
-                and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
-            ),
-            None,
-        )
-        if qdef is None:
-            qdef = _CalculationDefinition(
-                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-                calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
-                parameters={"phonon_job_ids_by_label": {}},
-            )
-            document.calculations[qdef.id] = qdef
-        qdef.parameters.setdefault("phonon_job_ids_by_label", {})[record.source_key] = str(
-            phonon_job.id
-        )
-
-    return record, job, relaxed, phonon_result
-
-
-def _attach_endpoint_energies_and_zpe(
-    service: ProjectService,
-    document,
-    source: dict,
-    *,
-    reactant_energy_eV: float = -100.0,
-    product_energy_eV: float = -100.0,
-    reactant_zpe_eV: float | None = None,
-    product_zpe_eV: float | None = None,
-    phonon_scope: str = "muon_only",
-) -> None:
-    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
-
-    for side, energy, zpe in (
-        ("reactant", reactant_energy_eV, reactant_zpe_eV),
-        ("product", product_energy_eV, product_zpe_eV),
-    ):
-        site_obj = document.sites[UUID(source[f"{side}_site_id"])]
-        site_obj.total_energy_eV = energy
-        run = document.runs[UUID(source[f"{side}_run_id"])]
-        result = document.results[run.result_id]
-        result.data["final_energy_eV"] = energy
-        if zpe is not None:
-            site_key = str(source[f"{side}_site_id"])
-            pjob = service.add_job(
-                document,
-                label=f"phonon-{side}",
-                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-                calc_type=QUANTUM_PHONON_CALC_TYPE,
-            )
-            pjob.status = JobStatus.COMPLETED
-            prun = CalculationRun(
-                job_id=pjob.id, status=JobStatus.COMPLETED, convergence_achieved=True
-            )
-            presult = _Result(
-                calculation_run_id=prun.id,
-                result_type=QUANTUM_PHONON_CALC_TYPE,
-                data={
-                    "muon_zpe_total_eV": zpe,
-                    "muon_frequencies_cm": [1200.0, 1400.0, 1600.0],
-                    "source_relaxation_run_id": str(run.id),
-                    "phonon_scope": phonon_scope,
-                },
-            )
-            prun.result_id = presult.id
-            document.runs[prun.id] = prun
-            document.results[presult.id] = presult
-            qdef = next(
-                (
-                    defn
-                    for defn in document.calculations.values()
-                    if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
-                    and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
-                ),
-                None,
-            )
-            if qdef is None:
-                qdef = _CalculationDefinition(
-                    workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
-                    calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
-                    parameters={"phonon_job_ids_by_label": {}},
-                )
-                document.calculations[qdef.id] = qdef
-            qdef.parameters.setdefault("phonon_job_ids_by_label", {})[site_key] = str(pjob.id)
-
-
-def _attach_comparable_relaxation_rows(document, jobs: list) -> None:
-    from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
-
-    rows = []
-    job_ids_by_label: dict[str, str] = {}
-    for job in jobs:
-        rows.append(
-            {
-                "label": job.label,
-                "charge_state": "positive_muon",
-                "supercell_matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
-                "params": {
-                    "cut_off_energy": "400 eV",
-                    "kpoint_mp_grid": [2, 2, 2],
-                    "xc_functional": "PBE",
-                },
-            }
-        )
-        job_ids_by_label[job.label] = str(job.id)
-    definition = _CalculationDefinition(
-        workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
-        parameters={
-            "job_ids_by_label": job_ids_by_label,
-            "configuration": {"rows": rows},
-        },
-    )
-    document.calculations[definition.id] = definition
-
-
 def test_energy_barriers_choose_endpoint_uses_stopping_sites_and_rejects_ts_in_generate_paths(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2418,6 +2198,64 @@ def test_energy_barriers_linked_saddle_barriers_show_signed_negative_zpe_and_cav
     assert row.barrier_reverse == "60 meV"
     assert "Direct saddle + ΔZPE: Forward -50 meV, Reverse -20 meV" in row.tooltip
     assert "Full cell and Muon only phonon calculations" in row.tooltip
+
+
+def test_hop_projection_is_none_without_a_document_or_a_row(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.hop_projection("no-such-key") is None
+    projection = controller.hop_projection("source-key")
+    assert projection is not None and projection.key == "source-key"
+
+    assert _neb_controller(service, None, output_root).hop_projection("source-key") is None
+
+
+def test_hop_projection_direct_energy_is_against_the_hops_own_initial_run(
+    tmp_path: Path,
+) -> None:
+    """The endpoint picker moves the saved transition state's ΔE, never the hop's."""
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service, document, source, reactant_energy_eV=-100.000, product_energy_eV=-100.010
+    )
+    ts_record, ts_job, _s, _p = _seed_relaxed_transition_state(
+        service, document, name="Picker TS", total_energy_eV=-99.950
+    )
+    _attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            ts_job,
+        ],
+    )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    def saved_delta_e() -> str:
+        controller.refresh_view()
+        rows = view.transition_state_explorer.saved_calls[-1][0]
+        return next(row for row in rows if row.site_id == str(ts_record.id)).delta_energy_mev
+
+    form = document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]
+    seen: dict[str, tuple[str, float | None]] = {}
+    for picked in (source["reactant_site_id"], source["product_site_id"]):
+        form["selected_reactant_key"] = picked
+        projection = controller.hop_projection("source-key")
+        assert projection is not None and projection.direct is not None
+        seen[picked] = (saved_delta_e(), projection.direct.forward_eV)
+
+    # The saved table follows the picker: +50 meV from the initial site, +60 from the final.
+    assert seen[source["reactant_site_id"]][0] == "+50"
+    assert seen[source["product_site_id"]][0] == "+60"
+    # The hop's direct energy stays against its own initial run.
+    for _delta_text, forward_ev in seen.values():
+        assert forward_ev == pytest.approx(0.050)
 
 
 def test_energy_barriers_ts_seeded_neb_materialises_intermediate_and_snapshots_provenance(
@@ -4020,14 +3858,15 @@ def test_phonon_on_different_symmetry_image_rotates_mode_angles_and_ridge_nudge(
     assert abs(float(delta_frac[1])) == pytest.approx(0.02, abs=1e-6)
     assert abs(float(delta_frac[2])) < 1e-6
 
-    # 3. Also confirm _saved_ts_force_readout rejects NaN / negative geom_force_tol_eV_per_A.
+    # 3. Also confirm the saved readout rejects NaN / negative geom_force_tol_eV_per_A.
+    from mufinder.services.energy_barrier_hops import saved_transition_state_readout
+
     ts_run = next(run for run in document.runs.values() if run.job_id == ts_job.id)
     assert ts_run.result_id is not None
     for bad_tol in (float("nan"), -0.05, 0.0):
         document.results[ts_run.result_id].data["geom_force_tol_eV_per_A"] = bad_tol
-        from mufinder.services.source_candidates import phonon_source_candidate_by_key
-
-        cand = phonon_source_candidate_by_key(document, ts_record.source_key)
-        _text, _force, resolved_tol = controller._saved_ts_force_readout(document, cand, {})
-        assert resolved_tol == pytest.approx(DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A)
+        readout = saved_transition_state_readout(document, ts_record, relax_rows_by_job={})
+        assert readout.force_tolerance_eV_per_A == pytest.approx(
+            DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
+        )
     assert ts_struct.id in document.structures

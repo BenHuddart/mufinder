@@ -3777,7 +3777,7 @@ def _compose_quantum_barrier(
     )
 
 
-def _neb_path_source_for_result(
+def energy_barrier_neb_path_source_for_result(
     document: ProjectDocument,
     neb_result: Result | None,
 ) -> Mapping[str, object] | None:
@@ -4183,7 +4183,7 @@ def evaluate_path_barriers(
                         if saddle_zpe_note:
                             neb_notes.append(saddle_zpe_note)
 
-            neb_source = _neb_path_source_for_result(document, neb_result)
+            neb_source = energy_barrier_neb_path_source_for_result(document, neb_result)
             reactant_ok, reactant_note = _neb_endpoint_revision_matches(
                 side="reactant",
                 role_label="Initial-site",
