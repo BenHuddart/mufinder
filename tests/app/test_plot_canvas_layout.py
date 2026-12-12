@@ -18,14 +18,16 @@ from matplotlib.patches import PathPatch
 from matplotlib.transforms import Bbox
 import numpy as np
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtWidgets import QDialog, QSizePolicy, QVBoxLayout
+from PySide6.QtWidgets import QDialog, QSizePolicy, QVBoxLayout, QWidget
 import pytest
 
 from mufinder.app.convergence_examiner import ConvergenceExaminerDialog
 from mufinder.app.convergence_types import SweepPointRunState
 from mufinder.app.displacement_analysis_dialog import DisplacementAnalysisDialog
+from mufinder.app.energy_barriers_hop_card import HopCardLine, HopCardModel
 from mufinder.app.energy_barriers_widget import (
     EnergyBarrierPreviewImageRow,
+    EnergyBarrierSourceRow,
     EnergyBarriersWidget,
 )
 from mufinder.app.geometry_progress_dialog import GeometryProgressDialog
@@ -305,7 +307,7 @@ def _uep_potential() -> QDialog:
 def _energy_barriers_page(
     distances: list[float], energies_ev: list[float], structure: Structure | None = None
 ) -> QDialog:
-    """The Energy Barriers page, in a dialog, showing a band in its inspector."""
+    """The Energy Barriers page, in a dialog, with a band's profile on its step card."""
 
     rows = [
         EnergyBarrierPreviewImageRow(
@@ -316,13 +318,39 @@ def _energy_barriers_page(
     dialog = QDialog()
     page = EnergyBarriersWidget(dialog)
     QVBoxLayout(dialog).addWidget(page)
-    page.show_paths_tab()
+    page.set_sources(
+        [
+            EnergyBarrierSourceRow(
+                key="hop",
+                hop="Site 1 → site 2",
+                path_length="",
+                status="completed",
+                band_key="band",
+            )
+        ]
+    )
+    page._sources_table.selectRow(0)
+    page.set_hop_card(
+        HopCardModel(key="hop", heading="Site 1 → site 2", lines={"band": HopCardLine("completed")})
+    )
     page.set_neb_preview(
-        title="Site 1 → site 2",
         image_rows=rows,
         structures=[structure or _cubic_host()] * len(rows),
     )
     return dialog
+
+
+def _energy_barriers_popped_out_profile() -> QWidget:
+    """The real band's profile in the window its pop-out button opens."""
+
+    dialog = _energy_barriers_real_band()
+    page = dialog.findChild(EnergyBarriersWidget)
+    frame = page._profile_plot._frame
+    frame.pop_out()
+    window = frame.popped_out_window
+    # The page stays alive with the window, which hands the canvas back as it closes.
+    window._owner_dialog = dialog
+    return window
 
 
 def _energy_barriers_real_band() -> QDialog:
@@ -339,7 +367,8 @@ def _energy_barriers_wide_ticks() -> QDialog:
     )
 
 
-PLOT_DIALOGS: dict[str, Callable[[], QDialog]] = {
+PLOT_DIALOGS: dict[str, Callable[[], QWidget]] = {
+    "energy-barriers-popped-out-profile": _energy_barriers_popped_out_profile,
     "energy-barriers-real-band": _energy_barriers_real_band,
     "energy-barriers-wide-ticks": _energy_barriers_wide_ticks,
     "relaxation-clustering-connected": lambda: _relaxation_clustering(0),

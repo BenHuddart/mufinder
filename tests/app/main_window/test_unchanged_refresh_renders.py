@@ -208,7 +208,6 @@ def test_an_unchanged_refresh_rebuilds_no_energy_barrier_path_viewer(
     select_route(window, "energy_barriers")
     _settle(qapp)
     view = window._energy_barriers_view
-    view.show_paths_tab()
     view._sources_table.selectRow(0)
     _settle(qapp)
     assert view._preview_viewer is not None

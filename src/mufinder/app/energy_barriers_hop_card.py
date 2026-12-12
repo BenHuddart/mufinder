@@ -228,6 +228,8 @@ class HopStepCard(QWidget):
         self._direct_group = self._build_section(DIRECT_SECTION_TITLE, DIRECT_LINES)
         layout.addWidget(self._direct_group)
         self._neb_group = self._build_section(NEB_SECTION_TITLE, NEB_LINES)
+        # The finished band's reaction profile, which the page hands over (set_band_profile).
+        self._band_profile: QWidget | None = None
         layout.addWidget(self._neb_group)
         layout.addStretch(1)
         self._apply_model()
@@ -254,6 +256,15 @@ class HopStepCard(QWidget):
         """The model the card shows."""
 
         return self._model
+
+    def set_band_profile(self, widget: QWidget) -> None:
+        """Put ``widget`` (the band's reaction profile) at the end of the NEB route section."""
+
+        self._band_profile = widget
+        widget.setParent(self._neb_group)
+        layout = self._neb_group.layout()
+        assert isinstance(layout, QVBoxLayout)
+        layout.addWidget(widget)
 
     def set_model(self, model: HopCardModel) -> None:
         """Show ``model``; the same model again changes nothing."""

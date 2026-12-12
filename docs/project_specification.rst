@@ -589,32 +589,43 @@ Quantum corrections
 Energy barriers
 ~~~~~~~~~~~~~~~
 
-- The workflow uses a two-tab workspace (``Transition states`` and
-  ``Paths & barriers``) beneath a shared header with Site catalogue endpoint
-  pickers (``Initial`` and ``Final``, single-select equilibrium stopping sites),
-  optional ``Max length``, ``Generate paths``, and a path-symmetry note.
+- The workflow is one page built around the hop, with no tabs: the ``Hops``
+  table across the top, the structure viewer below it, and a step card for the
+  current hop beside the viewer. ``Add hops…`` opens a dialog with Site
+  catalogue endpoint pickers (``Initial`` and ``Final``, single-select
+  equilibrium stopping sites, kept as soon as they are picked), optional
+  ``Max length``, and a path-symmetry note.
 - Path generation is explicit and pair-scoped: selecting the same site for both
   endpoints generates symmetry-equivalent same-site hops while excluding
   zero-length self-maps. Two hops are equivalent only when one symmetry
   operation maps both endpoints of one onto those of the other, respecting a
   collinear magnetic order on the host (operations preserving or globally
   flipping the spin pattern).
-- The ``Transition states`` tab embeds an interactive 3D symmetry-guided saddle
+- The ``Choose transition state`` window, opened from the step card, embeds an
+  interactive 3D symmetry-guided saddle
   explorer (0D/1D/2D symmetry loci, Wyckoff and corridor midpoints, live
   clearance and optional UEP profiles, snap to maximum clearance or UEP saddle,
   and saving host-cell transition states) above a ``Saved transition states``
   table with direct hand-offs to ``Muon Sites > Relaxations`` (symmetry-preserving
   or muon-fixed staging), ``Quantum Corrections`` (Muon-only Hessian), phonon
   mode analysis, transverse imaginary-mode off-ridge nudging, reclassification
-  as an equilibrium stopping site, and the Site catalogue.
-- On ``Paths & barriers``, each path row shows ``Hop``, ``Length``,
-  ``Saddle / seed``, ``Farms``, ``Status``, ``Forward``, ``Fwd + ΔZPE``,
-  ``Reverse``, per-row ``Configure…`` and per-row ``x`` removal (plus
-  ``Remove selected``, row menu, and Delete/Backspace). Users can link a shared
+  as an equilibrium stopping site, and the Site catalogue. ``Link to this hop``
+  links a saved transition state to the hop the window shows. Candidate loci
+  are discovered only while the window is open, for its hop; a failed discovery
+  is not remembered and offers ``Retry``.
+- Each ``Hops`` row shows ``Hop`` (name and length), ``Status``, signed
+  ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, ``Method`` (``NEB`` or
+  ``direct``), per-row ``Configure…`` and per-row ``x`` removal (plus
+  ``Remove selected``, row menu, and Delete/Backspace); the linked saddle or
+  seed and the farm count are on the card and in the row tooltip. The step
+  card shows the direct saddle route (``Candidate``, ``Relaxation``,
+  ``Saddle Hessian``, ``Result``) and the NEB route (``Seed``, ``Band``, with
+  the band's reaction profile), each step with its own status and actions.
+  Users can link a shared
   transition state across hops (or keep ``Auto (IDPP)``), view classical and
   Ito *et al.* ZPE-corrected barriers (including signed negative ``Fwd + ΔZPE``
   and comparability/scope caveats) directly from a relaxed transition state
-  (``linked saddle``) or a completed NEB band, seed climbing-image NEB
+  (``direct``) or a completed NEB band, seed climbing-image NEB
   ``POSITIONS_FRAC_INTERMEDIATE`` from the linked transition state with
   snapshotted submission provenance, inspect imaginary-mode vs hop/band tangent
   alignment, and promote a strict interior NEB peak to a transition state

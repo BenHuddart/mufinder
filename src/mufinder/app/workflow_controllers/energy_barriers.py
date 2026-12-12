@@ -1,10 +1,25 @@
 """Energy-barriers (NEB & transition-state) workflow controller.
 
-Owns both tabs of the Energy Barriers workspace:
+Owns the Energy Barriers page, which is built around the hop:
 
-- **Transition states.** Populates :class:`TransitionStateExplorerWidget` with
-  symmetry-distinct candidate transition-state loci (and optional UEP field),
-  and lists saved transition-state :class:`~mufinder.domain.models.StoppingSite`
+- **Hops.** Generates symmetry-distinct hops between two equilibrium stopping
+  sites chosen via the ``Site catalogue`` (``accepted_kinds="stopping_sites"``)
+  from the ``Add hops`` dialog, links optional transition-state saddles per hop
+  in definition ``row_settings`` extras (preserved when the physical hop is
+  generated again), evaluates comparable classical and Ito *et al.*
+  (*Phys. Rev. B* **108**, 224301 (2023)) ZPE-corrected barriers via
+  :func:`evaluate_path_barriers`, materialises TS-seeded or ``Auto (IDPP)``
+  ``POSITIONS_FRAC_INTERMEDIATE`` via :func:`seeded_intermediate_structure`,
+  snapshots seed provenance onto NEB jobs and results on submission so later
+  live edits never relabel completed bands, and promotes strict interior NEB
+  peaks via :func:`promote_neb_peak_to_transition_state`.
+- **Step card.** Builds the current hop's card from its projection
+  (:func:`~mufinder.app.workflow_controllers.energy_barrier_card.hop_card_model`)
+  and carries out its actions (:meth:`EnergyBarriersController.run_card_action`).
+- **Choose transition state.** While that dialog is open, populates
+  :class:`TransitionStateExplorerWidget` with symmetry-distinct candidate
+  transition-state loci (and optional UEP field) for the hop it shows, and
+  lists saved transition-state :class:`~mufinder.domain.models.StoppingSite`
   records with their constrained relaxation status, comparable ``ΔE``,
   pre-constraint ``|F_μ|``, Gamma-point Hessian saddle verdict, and muon ZPE.
   Wires explorer actions to :func:`create_transition_state_site`,
@@ -12,17 +27,6 @@ Owns both tabs of the Energy Barriers workspace:
   :meth:`MuonRelaxationController.stage_transition_state`,
   :meth:`QuantumCorrectionsController.ensure_and_run_muon_hessian`,
   :class:`QuantumPhononAnalysisDialog`, and the ``Site catalogue``.
-- **Paths & barriers.** Generates symmetry-distinct hops between two equilibrium
-  stopping sites chosen via the ``Site catalogue`` (``accepted_kinds="stopping_sites"``),
-  links optional transition-state saddles per path in definition ``row_settings``
-  extras (preserved across ``Generate paths`` when the physical hop matches),
-  evaluates comparable classical and Ito *et al.* (*Phys. Rev. B* **108**,
-  224301 (2023)) ZPE-corrected barriers via :func:`evaluate_path_barriers`,
-  materialises TS-seeded or ``Auto (IDPP)`` ``POSITIONS_FRAC_INTERMEDIATE`` via
-  :func:`seeded_intermediate_structure`, snapshots seed provenance onto NEB jobs
-  and results on submission so later live edits never relabel completed bands,
-  reports imaginary-mode vs hop/band tangent angles in ``Selected path``, and
-  promotes strict interior NEB peaks via :func:`promote_neb_peak_to_transition_state`.
 - **Lazily created view.** The energy-barriers view is created only when its
   route is first opened, while the controller is registered at startup so
   completed NEB jobs dispatch through it regardless.
@@ -75,7 +79,7 @@ from mufinder.domain.models import (
     Structure,
     site_transition_state_charges,
 )
-from mufinder.domain.text import plural
+from mufinder.domain.text import natural_sort_key, plural
 from mufinder.domain.workflows import (
     UEP_SOURCE_CALC_TYPE,
 )
@@ -232,6 +236,8 @@ from mufinder.app.adapter_common import (
 )
 from mufinder.app.energy_barriers_hop_card import HopCardModel
 from mufinder.app.energy_barriers_widget import (
+    METHOD_DIRECT,
+    METHOD_NEB,
     EnergyBarrierEndpointRow,
     EnergyBarrierPreviewImageRow,
     EnergyBarriersWidget,
@@ -325,7 +331,6 @@ PATH_SYMMETRY_MAGNETIC_NOTE = (
 )
 _SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
 _AUTO_IDPP_LABEL = "Auto (IDPP)"
-_LINKED_SADDLE_STATUS = "linked saddle"
 
 
 @dataclass(frozen=True)
@@ -494,7 +499,7 @@ def _discovery_failure_text(exc: BaseException) -> str:
 
 @dataclass(frozen=True)
 class PathPreview:
-    """What the inspector shows for one generated path without a band."""
+    """What the viewer and step card show for one generated hop without a band."""
 
     structure: Structure
     start_fractional: tuple[float, float, float]
@@ -505,6 +510,44 @@ class PathPreview:
     notes: str = ""
     #: The angle between the linked saddle's imaginary mode and the hop, in degrees.
     mode_angle_deg: float | None = None
+
+
+def saved_transition_state_actions(
+    document: ProjectDocument, readout: SavedTransitionStateReadout
+) -> HopSaddleActions:
+    """What a saved transition state allows: stage its relaxation, nudge it, mark it as a site.
+
+    The one home of these rules, for the explorer's saved-TS table and the hop card alike.
+    """
+
+    relaxation_text = readout.relaxation_status
+    candidate = readout.candidate
+    if isinstance(candidate, QuantumSourceCandidate):
+        host_id = document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        supercell = _supercell_label(host, candidate.structure)
+        relaxation_text = f"relaxed ({supercell})" if supercell else "relaxed"
+    verdict = readout.hessian_verdict
+    verdict_kind = verdict.kind if verdict is not None else None
+    can_nudge = (
+        readout.zpe_source is PhononZpeSource.CURRENT
+        and verdict_kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+        and readout.phonon_file_recorded
+    )
+    can_mark = (
+        readout.is_relaxed
+        and verdict_kind
+        not in (HessianVerdictKind.FIRST_ORDER_SADDLE, HessianVerdictKind.HIGHER_ORDER_SADDLE)
+        and preview_stopping_site_kind_change(
+            document, readout.site_id, SITE_KIND_STOPPING_SITE
+        ).can_change
+    )
+    return HopSaddleActions(
+        relaxation_text=relaxation_text,
+        can_stage=not readout.is_relaxed and not readout.relaxation_active,
+        can_nudge=can_nudge,
+        can_mark=can_mark,
+    )
 
 
 class EnergyBarriersController(CompletedRowEditsController):
@@ -909,7 +952,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._path_symmetry_notes[cache_key] = note
         return note
 
-    # --- Transition states tab actions ---
+    # --- Choose transition state actions ---
 
     def save_transition_state(self, payload: object) -> StoppingSite | None:
         """Create and persist a transition-state record from the explorer payload."""
@@ -1613,7 +1656,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._context.status_message(f"Saved NEB peak as transition state '{record.name}'")
         return record
 
-    # --- Path / band inspector ---
+    # --- Hop viewer and step card ---
 
     def hop_projection(self, key: str) -> EnergyBarrierHopProjection | None:
         """Return what the project's records give for hop ``key``, or ``None`` without a row.
@@ -1636,7 +1679,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
 
     def path_preview(self, key: str) -> PathPreview | None:
-        """Return what the inspector shows for path ``key`` while it has no band."""
+        """Return what the viewer shows for path ``key`` while it has no band."""
 
         candidate = next(
             (candidate for candidate in self.candidates() if candidate.key == key), None
@@ -1887,41 +1930,14 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _hop_saddle_actions(
         self, projection: EnergyBarrierHopProjection, hessian_notes: tuple[str, ...]
     ) -> HopSaddleActions:
-        """Today's rules for the linked transition state's actions, as the explorer applies them."""
+        """The linked transition state's actions, by the rules the explorer's table applies."""
 
         readout = projection.saddle
         document = self._context.document()
         if readout is None or document is None:
             return HopSaddleActions(hessian_notes=hessian_notes)
-        relaxation_text = readout.relaxation_status
-        candidate = readout.candidate
-        if isinstance(candidate, QuantumSourceCandidate):
-            host_id = document.project.host_structure_id
-            host = document.structures.get(host_id) if host_id is not None else None
-            supercell = _supercell_label(host, candidate.structure)
-            relaxation_text = f"relaxed ({supercell})" if supercell else "relaxed"
-        verdict = readout.hessian_verdict
-        verdict_kind = verdict.kind if verdict is not None else None
-        can_nudge = (
-            readout.hessian is not None
-            and readout.zpe_source is PhononZpeSource.CURRENT
-            and verdict_kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
-            and readout.phonon_file_recorded
-        )
-        can_mark = (
-            readout.is_relaxed
-            and verdict_kind
-            not in (HessianVerdictKind.FIRST_ORDER_SADDLE, HessianVerdictKind.HIGHER_ORDER_SADDLE)
-            and preview_stopping_site_kind_change(
-                document, readout.site_id, SITE_KIND_STOPPING_SITE
-            ).can_change
-        )
-        return HopSaddleActions(
-            relaxation_text=relaxation_text,
-            can_stage=not readout.is_relaxed and not readout.relaxation_active,
-            can_nudge=can_nudge,
-            can_mark=can_mark,
-            hessian_notes=hessian_notes,
+        return replace(
+            saved_transition_state_actions(document, readout), hessian_notes=hessian_notes
         )
 
     def link_transition_state(self, hop_key: str, site_id: str) -> bool:
@@ -1990,14 +2006,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         elif action == "run_cluster":
             self.submit([key], target="cluster")
         elif action == "cancel":
-            if workflow_table_utils.confirm_destructive(
-                self.dialog_parent(),
-                "Cancel calculations",
-                "Cancel 1 calculation?",
-                "",
-                "Cancel 1 calculation",
-                workflow_table_utils.DONT_CANCEL_TEXT,
-            ):
+            if workflow_table_utils.confirm_cancel_calculations(self.dialog_parent(), 1):
                 view.cancel_requested.emit([key])
         elif action == "inspect":
             view.inspect_failed_requested.emit([key])
@@ -2017,7 +2026,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         return completed_energy_barrier_bands_by_key(self._context.document(), self.definitions())
 
     def _hop_names(self) -> dict[str, str]:
-        """Return each eligible path's name, as the page's rows and inspector give it."""
+        """Return each eligible path's name, as the page's rows and step card give it."""
 
         return energy_barrier_hop_names(self._context.document(), self.candidates())
 
@@ -3343,7 +3352,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         """Build view-model rows for Tab 1's ``Saved transition states`` table."""
 
         host_id = document.project.host_structure_id
-        host = document.structures.get(host_id) if host_id is not None else None
         records = [
             record
             for record in stopping_sites(document)
@@ -3383,12 +3391,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             locus_text = _saved_ts_locus_text(ts_meta, record)
 
             candidate = readout.candidate
-            is_relaxed = readout.is_relaxed
-            relax_text = readout.relaxation_status
-            if isinstance(candidate, QuantumSourceCandidate):
-                sc_text = _supercell_label(host, candidate.structure)
-                relax_text = f"relaxed ({sc_text})" if sc_text else "relaxed"
-            relax_active = readout.relaxation_active
+            actions = saved_transition_state_actions(document, readout)
+            relax_text = actions.relaxation_text
 
             # ΔE (meV) against comparable reference endpoint in the same charge state.
             delta_e_text = NO_VALUE_TEXT
@@ -3430,7 +3434,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             zpe_text = NO_VALUE_TEXT
             has_completed_hessian = False
             hessian_detail = ""
-            can_nudge = False
 
             assessment = readout.hessian
             if assessment is not None:
@@ -3450,25 +3453,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                 if readout.zpe_eV is not None:
                     zpe_val = f"{round(readout.zpe_eV * MEV_PER_EV):d}"
                     zpe_text = f"{zpe_val} ({zpe_mark})" if zpe_mark else zpe_val
-                can_nudge = (
-                    zpe_state is PhononZpeSource.CURRENT
-                    and verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
-                    and readout.phonon_file_recorded
-                )
             elif readout.phonon_job_state in (JobStatus.ACTIVE, JobStatus.ENDED):
                 hessian_text = readout.phonon_job_status
-
-            can_mark = (
-                is_relaxed
-                and hessian_verdict_kind
-                not in {
-                    HessianVerdictKind.FIRST_ORDER_SADDLE.value,
-                    HessianVerdictKind.HIGHER_ORDER_SADDLE.value,
-                }
-                and preview_stopping_site_kind_change(
-                    document, record.id, SITE_KIND_STOPPING_SITE
-                ).can_change
-            )
 
             tooltip_lines = [
                 f"{record.name} ({muon_charge_state_label(charge_state)})",
@@ -3496,12 +3482,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                     muon_force_ev_per_a=force_text,
                     hessian=hessian_text,
                     zpe_mev=zpe_text,
-                    is_relaxed=is_relaxed,
-                    can_stage_relaxation=not is_relaxed and not relax_active,
+                    is_relaxed=readout.is_relaxed,
+                    can_stage_relaxation=actions.can_stage,
                     has_completed_hessian=has_completed_hessian,
                     hessian_verdict_kind=hessian_verdict_kind,
-                    can_mark_as_stopping_site=can_mark,
-                    can_nudge_off_ridge=can_nudge,
+                    can_mark_as_stopping_site=actions.can_mark,
+                    can_nudge_off_ridge=actions.can_nudge,
                     hessian_is_warning=hessian_is_warning,
                     tooltip="\n".join(tooltip_lines),
                 )
@@ -3509,7 +3495,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         return rows
 
     def _path_rows(self) -> list[EnergyBarrierSourceRow]:
-        """Return a row per eligible path, then one per finished band without such a path."""
+        """Return a row per eligible path and per finished band without one, by site pair."""
 
         document = self._context.document()
         if document is None:
@@ -3523,7 +3509,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             for source in energy_barrier_generated_sources(document)
         }
         rows: list[EnergyBarrierSourceRow] = []
+        lengths: dict[str, float | None] = {}
         for candidate in self.candidates():
+            lengths[candidate.key] = candidate.path.length_ang
             band = bands.get(candidate.key)
             raw_source = raw_sources_by_key.get(candidate.key, {})
             endpoint_stale = (
@@ -3547,12 +3535,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                     has_job=job is not None or band is not None,
                 )
             )
+        result_only: list[EnergyBarrierSourceRow] = []
         sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
         for key, band in bands.items():
             if key in names:
                 continue
             source = sources.get(band.job.id)
-            rows.append(
+            result_only.append(
                 self._build_path_row(
                     document=document,
                     key=key,
@@ -3568,7 +3557,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                     has_job=True,
                 )
             )
-        return rows
+            lengths[key] = (
+                float_from_source(source, "path_length_ang") if source is not None else None
+            )
+
+        # The hop name leads with its site pair; shorter hops of a pair come first, and
+        # bands whose hop is no longer generated follow the hops, in the same order.
+        def by_site_pair(row: EnergyBarrierSourceRow) -> tuple[object, ...]:
+            return (natural_sort_key(row.hop), lengths.get(row.key) or math.inf, row.key)
+
+        return sorted(rows, key=by_site_pair) + sorted(result_only, key=by_site_pair)
 
     def _build_path_row(
         self,
@@ -3638,6 +3636,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         forward_zpe_text = NO_VALUE_TEXT
         reverse_text = NO_VALUE_TEXT
         delta_text = NO_VALUE_TEXT
+        method = ""
         tooltip_lines: list[str] = []
         if distinct_live_note:
             tooltip_lines.append(distinct_live_note)
@@ -3686,8 +3685,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                 delta_ev = neb_eval.endpoint_delta_eV
                 if fwd_ev is None:
                     fwd_ev, rev_ev, delta_ev = neb_barrier_energies(data)
-                forward_text = format_energy_mev(fwd_ev)
-                reverse_text = format_energy_mev(rev_ev)
+                method = METHOD_NEB
+                forward_text = format_energy_mev(fwd_ev, signed=True)
+                reverse_text = format_energy_mev(rev_ev, signed=True)
                 delta_text = format_energy_mev(delta_ev, signed=True)
                 forward_zpe_text = _format_quantum_barrier_cell(neb_eval)
                 seed_phrase = _seed_provenance_phrase(document, seed_prov)
@@ -3703,10 +3703,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             elif band is None and summary is not None and summary.direct_saddle is not None:
                 direct = summary.direct_saddle
                 if direct.comparable and direct.classical_forward_eV is not None:
-                    if base_status == "ready":
-                        status_text = _LINKED_SADDLE_STATUS
-                    forward_text = format_energy_mev(direct.classical_forward_eV)
-                    reverse_text = format_energy_mev(direct.classical_reverse_eV)
+                    method = METHOD_DIRECT
+                    forward_text = format_energy_mev(direct.classical_forward_eV, signed=True)
+                    reverse_text = format_energy_mev(direct.classical_reverse_eV, signed=True)
                     delta_text = format_energy_mev(direct.endpoint_delta_eV, signed=True)
                     forward_zpe_text = _format_quantum_barrier_cell(direct)
                 tooltip_lines.extend(_barrier_tooltip_lines(direct, prefix="Direct saddle"))
@@ -3714,8 +3713,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                     inspector_rev_parts.append(str(eff_record.id))
         elif band is not None:
             fwd_ev, rev_ev, delta_ev = neb_barrier_energies(data)
-            forward_text = format_energy_mev(fwd_ev)
-            reverse_text = format_energy_mev(rev_ev)
+            method = METHOD_NEB if fwd_ev is not None else ""
+            forward_text = format_energy_mev(fwd_ev, signed=True)
+            reverse_text = format_energy_mev(rev_ev, signed=True)
             delta_text = format_energy_mev(delta_ev, signed=True)
             seed_phrase = _seed_provenance_phrase(document, seed_prov)
             if seed_phrase:
@@ -3727,7 +3727,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if ts_file:
             tooltip_lines.append(f"Trajectory file: {ts_file}")
 
-        inspector_rev_parts.extend([forward_text, forward_zpe_text, reverse_text])
+        inspector_rev_parts.extend([forward_text, forward_zpe_text, reverse_text, method])
         return EnergyBarrierSourceRow(
             key=key,
             hop=hop,
@@ -3739,6 +3739,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             barrier_forward_zpe=forward_zpe_text,
             barrier_reverse=reverse_text,
             delta_energy=delta_text,
+            method=method,
             band_key=band.key if band is not None else "",
             transition_state_file=ts_file,
             configured=configured,
@@ -4512,7 +4513,7 @@ def _seed_provenance_phrase(
 def _format_quantum_barrier_cell(evaluation: BarrierEvaluation) -> str:
     if evaluation.quantum_forward_eV is None:
         return NO_VALUE_TEXT
-    text = format_energy_mev(evaluation.quantum_forward_eV)
+    text = format_energy_mev(evaluation.quantum_forward_eV, signed=True)
     has_caveat = bool(
         evaluation.mixed_zpe_scopes
         or evaluation.uses_unrelaxed_saddle_zpe
@@ -4863,15 +4864,16 @@ def _hop_heading(
     candidate: EnergyBarrierNebCandidate,
     hop_name: str | None,
 ) -> str:
-    """Return the hop as the page names it, in single quotes, with its length."""
+    """Return the hop as the Hops table's Hop cell names it, with its length, in single quotes."""
 
+    length_ang = float_from_source(candidate.source, "path_length_ang")
+    length = "" if length_ang is None else f" · {length_ang:.4g} Å"
     if hop_name is None or not hop_name.strip():
         names = energy_barrier_source_site_labels(document, candidate.source)
-        hop_name = f"'{names[0]} → {names[1]}'" if names is not None else "Unnamed path"
-    else:
-        hop_name = f"'{hop_name}'"
-    length_ang = float_from_source(candidate.source, "path_length_ang")
-    return hop_name if length_ang is None else f"{hop_name} · {length_ang:.4g} Å"
+        if names is None:
+            return f"Unnamed path{length}"
+        hop_name = f"{names[0]} → {names[1]}"
+    return f"'{hop_name}{length}'"
 
 
 def _source_ids(

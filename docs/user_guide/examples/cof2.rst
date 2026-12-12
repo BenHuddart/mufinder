@@ -313,15 +313,15 @@ zero-field polycrystal width is σ = 1.49 μs⁻¹ (see
 Hopping between 4c sites
 ------------------------
 
-``Generate paths`` with the 4c site as both endpoints lists the
+``Add hops…`` with the 4c site as both endpoints lists the
 symmetry-distinct hops between neighbouring 4c sites (see
 :doc:`/user_guide/energy_barriers`). The NEB band of a hop, and how its barrier
 compares with the muon's zero-point energy, are followed through with real
 CASTEP outputs in :doc:`/user_guide/examples/gdru2si2`.
 
 .. figure:: ../../_generated/screenshots/energy_barriers_page.webp
-   :alt: The Energy Barriers page with the 4c site chosen as both endpoints
-         and the generated 4c to 4c path of 1.59 A.
+   :alt: The Energy Barriers page with the 4c to 4c hop of 1.59 A in the
+         Hops table, its arrow in the pristine supercell, and its step card.
 
    The 4c to 4c hop along c.
 

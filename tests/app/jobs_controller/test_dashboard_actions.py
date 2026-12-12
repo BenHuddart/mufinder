@@ -1614,9 +1614,12 @@ def test_energy_barrier_draft_limit_survives_a_dashboard_flush(
 ):
     window, _service, _document = project_with_host
     select_route(window, "energy_barriers")
-    edit = window._energy_barriers_view._max_path_length_input
+    view = window._energy_barriers_view
     window.show()
-    window.activateWindow()
+    view.open_add_hops_dialog()
+    dialog = view.add_hops_dialog()
+    edit = dialog._max_length_input
+    dialog.activateWindow()
     edit.setFocus()
     qapp.processEvents()
     QTest.keyClicks(edit, "2.5")
@@ -1625,6 +1628,7 @@ def test_energy_barrier_draft_limit_survives_a_dashboard_flush(
     window._request_dashboard_flush(failure_message="Autosave failed")
     window._flush_dashboard()
     assert edit.text() == "2.5"
+    dialog.reject()
 
 
 def _connect_to_scarf(window) -> None:

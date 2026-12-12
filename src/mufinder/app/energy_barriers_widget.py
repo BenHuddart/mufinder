@@ -22,6 +22,7 @@ from typing import Any
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseButton, MouseEvent
 from matplotlib.lines import Line2D
+from matplotlib.text import Annotation
 import numpy as np
 from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor
@@ -61,7 +62,7 @@ from mufinder.app.export_dialogs import (
     report_export_saved,
     write_export,
 )
-from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
+from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
 from mufinder.app.selection_snapshot import (
     SelectionSnapshotToolButton,
     focus_table_after_removal,
@@ -71,7 +72,6 @@ from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
     arrow_icon,
-    card_margins,
     controls_scroll_area,
     current_palette,
     form_spacing,
@@ -83,6 +83,7 @@ from mufinder.app.theme import (
     structure_overlay_colours,
     style_hint_text,
     style_plot_axes,
+    style_section_subtitle,
     style_section_title,
 )
 from mufinder.app.transition_state_explorer_widget import TransitionStateExplorerWidget
@@ -102,7 +103,6 @@ from mufinder.app.workflow_table_utils import (
     bind_delete_shortcuts,
     cancelled_jobs_text,
     create_workflow_table,
-    distribute_spare_column_width,
     fit_table_height_to_rows,
     format_energy_mev,
     name_row_control,
@@ -130,12 +130,13 @@ CARD_WIDTH_SETTINGS_KEY = "ui/energy_barriers_card_width"
 #: The step card's width before the user drags it, in average character widths.
 _DEFAULT_CARD_WIDTH_CHARS = 46
 #: The narrowest the step card goes, in average character widths.
-_MINIMUM_CARD_WIDTH_CHARS = 34
+_MINIMUM_CARD_WIDTH_CHARS = 43
 #: The narrowest the viewer goes before the card gives way, in average character widths.
 _MINIMUM_VIEWER_WIDTH_CHARS = 48
 
 _SELECT_A_HOP_HINT = "Select a hop to see it, or its band once it has run."
 _EXPORT_PROFILE_TEXT = "Export profile…"
+_EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a hop whose band has finished to export its profile."
 _EXPORT_PROFILE_TOOLTIP = (
     "Save the reaction profile of the band shown, one row per image, as a .dat or .csv file."
 )
@@ -148,8 +149,9 @@ METHOD_NEB = "NEB"
 _HOP_COLUMNS: tuple[tuple[str, str], ...] = (
     ("Hop", "Initial and final equilibrium stopping sites, hop direction and length"),
     (
-        "NEB",
-        "NEB job status; stale when the hop's endpoints or linked saddle changed",
+        # Every job table names its status column Status; this one is the hop's NEB job.
+        "Status",
+        "The hop's NEB job status; stale when the hop's endpoints or linked saddle changed",
     ),
     ("Forward", "Forward barrier in meV; * marks caveats"),
     (
@@ -279,10 +281,56 @@ def band_profile_export(
     )
 
 
+class _BarrierLabel(Annotation):
+    """The forward-barrier label: over the highest image, slid sideways to stay in the axes.
+
+    Each draw centres it over the peak, then moves it just far enough to keep it
+    inside the axes and short of the pop-out button at their top right, so it
+    stays readable however narrow the step card makes the plot.
+    """
+
+    _GAP_PT = 6.0
+
+    def __init__(
+        self, text: str, *, xy: tuple[float, float], right_clearance_pt: float, color: str
+    ) -> None:
+        super().__init__(
+            text,
+            xy=xy,
+            xytext=(0.0, self._GAP_PT),
+            textcoords="offset points",
+            horizontalalignment="center",
+            verticalalignment="bottom",
+            color=color,
+            clip_on=True,
+            in_layout=False,
+        )
+        self._right_clearance_pt = right_clearance_pt
+
+    def draw(self, renderer) -> None:
+        if renderer is not None and self.axes is not None:
+            self._slide_into_axes(renderer)
+        super().draw(renderer)
+
+    def _slide_into_axes(self, renderer) -> None:
+        self.xyann = (0.0, self._GAP_PT)
+        extent = self.get_window_extent(renderer)
+        box = self.axes.bbox
+        pixels_per_point = renderer.points_to_pixels(1.0)
+        right = box.x1 - self._right_clearance_pt * pixels_per_point
+        shift = 0.0
+        if extent.x1 > right:
+            shift = right - extent.x1
+        if extent.x0 + shift < box.x0:
+            # A pixel's inset, so rounding never leaves it a hair outside.
+            shift = box.x0 + 1.0 - extent.x0
+        self.xyann = (shift / pixels_per_point, self._GAP_PT)
+
+
 class _BandProfilePlot(QWidget):
     """Reaction profile of one band: E − E₀ in meV against distance along the band in Å.
 
-    The plot is the single scrub surface for the inspector: clicking or dragging
+    The plot is the single scrub surface for a band: clicking or dragging
     selects the nearest image, and Left/Right arrow keys step through images once
     the plot has focus. It marks the transition state, the highest image, with the
     forward barrier beside it.
@@ -301,8 +349,9 @@ class _BandProfilePlot(QWidget):
     _LABEL_HEADROOM = 0.25
     # A label ending at the plot's right side stops short of the pop-out button.
     _POP_OUT_BUTTON_CLEARANCE_PT = 24
-    # Wide enough for the barrier label over a peak anywhere along the band.
-    _MINIMUM_CANVAS_SIZE = (320, 160)
+    # The shared minimum height; wide enough for a band's widest tick labels, and narrow
+    # enough for the step card at its narrowest (_MINIMUM_CARD_WIDTH_CHARS).
+    _MINIMUM_CANVAS_SIZE = (240, DEFAULT_MINIMUM_CANVAS_SIZE[1])
     _SERIES_MARKER_SIZE = 4.0
     _HIGHLIGHT_MARKER_SIZE = 8.0
 
@@ -463,24 +512,13 @@ class _BandProfilePlot(QWidget):
         # Above the highest image no curve can pass, whatever the band's shape.
         low, high = axes.get_ylim()
         axes.set_ylim(low, high + self._LABEL_HEADROOM * (high - low))
-        along_band = (peak_distance - distances[0]) / max(distances[-1] - distances[0], 1e-12)
-        if along_band < 0.25:
-            alignment, offset = "left", 0
-        elif along_band > 0.75:
-            alignment, offset = "right", -self._POP_OUT_BUTTON_CLEARANCE_PT
-        else:
-            alignment, offset = "center", 0
-        axes.annotate(
+        label = _BarrierLabel(
             f"Forward {format_energy_mev(barrier_mev / MEV_PER_EV)}",
             xy=(peak_distance, barrier_mev),
-            xytext=(offset, 6),
-            textcoords="offset points",
-            horizontalalignment=alignment,
-            verticalalignment="bottom",
+            right_clearance_pt=self._POP_OUT_BUTTON_CLEARANCE_PT,
             color=palette.text_primary,
-            clip_on=True,
-            in_layout=False,
         )
+        axes.add_artist(label)
 
     def _on_draw(self, event: DrawEvent) -> None:
         """Keep the plot without the selected-image marker, then paint the marker on it.
@@ -591,7 +629,7 @@ def _build_image_stepper(
 ) -> tuple[QToolButton, QLabel, QToolButton]:
     """Create the shared previous / position / next image-stepper controls.
 
-    Used by both the inspector controls and the pop-out window; callers arrange
+    Used by both the page and the pop-out window; callers arrange
     the returned widgets in their own layout. ``on_step`` receives -1 or +1.
     """
 
@@ -615,16 +653,15 @@ def _build_image_stepper(
 
 
 class _ViewerPopoutWindow(QWidget):
-    """Floating tool window that hosts the inspector's structure viewer.
+    """Floating tool window that hosts the page's structure viewer.
 
     The ``Qt.Tool`` flag keeps the window above the main window while the
-    application is active, so scrubbing the band from the main
-    window does not bury the popped-out viewer. A mirrored image stepper lets
-    the user step through images from this window directly.
+    application is active, so scrubbing the band from the main window does not
+    bury the popped-out viewer. The image stepper is in the viewer's own control
+    row, so it comes with the viewer.
     """
 
     closing = Signal()
-    step_requested = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool)
@@ -633,31 +670,9 @@ class _ViewerPopoutWindow(QWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
 
-        stepper_row = QHBoxLayout()
-        stepper_row.setSpacing(form_spacing())
-        self._prev_button, self._position_label, self._next_button = _build_image_stepper(
-            self, lambda delta: self.step_requested.emit(delta)
-        )
-        stepper_row.addStretch(1)
-        stepper_row.addWidget(self._prev_button)
-        stepper_row.addWidget(self._position_label)
-        stepper_row.addWidget(self._next_button)
-        stepper_row.addStretch(1)
-        layout.addLayout(stepper_row)
-
     def take_viewer(self, viewer: QWidget) -> None:
         layout = self.layout()
         layout.insertWidget(0, viewer, 1)
-
-    def update_position(self, text: str, *, has_previous: bool, has_next: bool) -> None:
-        """Show the image position; without one (no band) the stepper is hidden."""
-
-        self._position_label.setText(text)
-        self._prev_button.setEnabled(has_previous)
-        self._next_button.setEnabled(has_next)
-        self._prev_button.setVisible(bool(text))
-        self._position_label.setVisible(bool(text))
-        self._next_button.setVisible(bool(text))
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self.closing.emit()
@@ -735,9 +750,22 @@ class EnergyBarriersWidget(SourceTableWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.xs)
 
+        # The title and subtitle sit together, so the viewer keeps the height they save.
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(0)
         title = QLabel("Energy Barriers", self)
         style_section_title(title)
-        layout.addWidget(title)
+        header.addWidget(title)
+        subtitle = QLabel(
+            "Explore symmetry-guided transition states, validate saddle modes, and compute "
+            "classical and ZPE-corrected barriers.",
+            self,
+        )
+        subtitle.setWordWrap(True)
+        style_section_subtitle(subtitle)
+        header.addWidget(subtitle)
+        layout.addLayout(header)
         layout.addWidget(self._build_hops_group())
 
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -750,6 +778,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._hop_card.action_requested.connect(self.card_action_requested)
         self._hop_card.add_hops_requested.connect(self.open_add_hops_dialog)
         self._card_scroll.setWidget(self._hop_card)
+        self._hop_card.set_band_profile(self._build_band_profile_panel())
         self._card_scroll.setMinimumWidth(
             self.fontMetrics().averageCharWidth() * _MINIMUM_CARD_WIDTH_CHARS
         )
@@ -854,7 +883,8 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _build_hops_group(self) -> QGroupBox:
         self._sources_group = QGroupBox("Hops", self)
         sources_layout = QVBoxLayout(self._sources_group)
-        sources_layout.setContentsMargins(card_margins())
+        # The group's own padding is the margin, so the three rows leave the viewer its height.
+        sources_layout.setContentsMargins(0, 0, 0, 0)
         sources_layout.setSpacing(SPACING.xs)
         self._sources_table = create_workflow_table(
             tuple(header for header, _tip in _HOP_COLUMNS),
@@ -875,7 +905,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         remove_header = self._sources_table.horizontalHeaderItem(self._SOURCE_REMOVE_COLUMN)
         if remove_header is not None:
             remove_header.setToolTip(_HOP_COLUMNS[self._SOURCE_REMOVE_COLUMN][1])
-        distribute_spare_column_width(self._sources_table, {0: 1})
+        # The Hop column elides, so the numbers never do; the full name is in the tooltip.
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._on_path_selection_changed)
         self._sources_table.selectionModel().currentRowChanged.connect(
@@ -973,15 +1004,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         )
         self._popout_viewer_button.clicked.connect(self._toggle_viewer_popout)
 
-        # The finished band's reaction profile and image stepper; hidden without a band.
+        # The finished band's image stepper, which joins the viewer's control row (so it
+        # goes with the viewer into the pop-out window); hidden without a band.
         self._band_controls = QWidget(column)
-        strip_layout = QVBoxLayout(self._band_controls)
-        strip_layout.setContentsMargins(0, 0, 0, 0)
-        strip_layout.setSpacing(SPACING.xs)
-        self._profile_plot = _BandProfilePlot(self._band_controls)
-        self._profile_plot.point_selected.connect(self._apply_preview_index)
-        strip_layout.addWidget(self._profile_plot, 1)
-        stepper_row = QHBoxLayout()
+        stepper_row = QHBoxLayout(self._band_controls)
+        stepper_row.setContentsMargins(0, 0, 0, 0)
         stepper_row.setSpacing(form_spacing())
         self._preview_prev_button, self._preview_position_label, self._preview_next_button = (
             _build_image_stepper(self._band_controls, self._step_preview)
@@ -989,18 +1016,30 @@ class EnergyBarriersWidget(SourceTableWidget):
         stepper_row.addWidget(self._preview_prev_button)
         stepper_row.addWidget(self._preview_position_label)
         stepper_row.addWidget(self._preview_next_button)
-        self._preview_summary = ElidingLabel("", self._band_controls)
+        self._band_controls.setVisible(False)
+        return column
+
+    def _build_band_profile_panel(self) -> QWidget:
+        """The finished band's reaction profile and its export, shown on the step card."""
+
+        panel = QWidget(self)
+        self._band_profile_panel = panel
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(SPACING.xs)
+        self._profile_plot = _BandProfilePlot(panel)
+        self._profile_plot.point_selected.connect(self._apply_preview_index)
+        panel_layout.addWidget(self._profile_plot, 1)
+        self._preview_summary = ElidingLabel("", panel)
         self._preview_summary.setAccessibleName("Selected image")
         style_hint_text(self._preview_summary)
-        stepper_row.addWidget(self._preview_summary, 1)
-        self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, self._band_controls)
+        panel_layout.addWidget(self._preview_summary)
+        self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, panel)
         self._export_profile_button.setAccessibleName("Export reaction profile")
-        self._export_profile_button.setToolTip(_EXPORT_PROFILE_TOOLTIP)
         self._export_profile_button.clicked.connect(self._export_profile)
-        stepper_row.addWidget(self._export_profile_button)
-        strip_layout.addLayout(stepper_row)
-        column_layout.addWidget(self._band_controls, 1)
-        return column
+        panel_layout.addWidget(self._export_profile_button, 0, Qt.AlignmentFlag.AlignLeft)
+        panel.setVisible(False)
+        return panel
 
     def _restore_card_width(self) -> None:
         default = self.fontMetrics().averageCharWidth() * _DEFAULT_CARD_WIDTH_CHARS
@@ -1212,10 +1251,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
     def _keys_can_choose_saddle(self, keys: Sequence[str]) -> bool:
         matched = [row for key in keys if (row := self.row_for_key(key)) is not None]
-        return any(
-            not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
-            for row in matched
-        )
+        return any(row_can_choose_saddle(row) for row in matched)
 
     def _key_can_promote_peak(self, key: str) -> bool:
         row = self.row_for_key(key)
@@ -1225,9 +1261,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         eligible = [
             key
             for key in dict.fromkeys(keys)
-            if (row := self.row_for_key(key)) is not None
-            and not row.stale
-            and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+            if (row := self.row_for_key(key)) is not None and row_can_choose_saddle(row)
         ]
         if eligible:
             self.choose_saddle_requested.emit(eligible)
@@ -1272,7 +1306,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _cap_path_table_height(self) -> None:
         fit_table_height_to_rows(
             self._sources_table,
-            minimum_rows=_VISIBLE_HOP_ROWS,
+            minimum_rows=1,
             maximum_rows=_VISIBLE_HOP_ROWS,
         )
 
@@ -1409,8 +1443,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_provenance = provenance
         self._preview_structures = list(structures)
         self._preview_reset_pending = True
+        self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
+        self._band_profile_panel.setVisible(True)
         self._profile_plot.set_profile(self._preview_rows, selected_index=selected_index)
+        self._update_export_profile_button()
         self._apply_preview_index(selected_index)
 
     def clear_neb_preview(self, *, message: str | None = None) -> None:
@@ -1428,8 +1465,8 @@ class EnergyBarriersWidget(SourceTableWidget):
                 self._preview_viewer.set_line_overlays(None)
                 self._preview_viewer.set_structure(None)
 
-    def has_band_strip(self) -> bool:
-        """Whether the reaction-profile strip shows under the viewer."""
+    def shows_band(self) -> bool:
+        """Whether a finished band shows: its stepper with the viewer, its profile on the card."""
 
         return not self._band_controls.isHidden()
 
@@ -1446,7 +1483,15 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_provenance = ExportProvenance
         self._profile_plot.clear_profile()
         self._band_controls.setVisible(False)
-        self._sync_popout_stepper()
+        self._band_profile_panel.setVisible(False)
+        self._update_export_profile_button()
+
+    def _update_export_profile_button(self) -> None:
+        available = self._profile_plot.point_count() > 0
+        self._export_profile_button.setEnabled(available)
+        self._export_profile_button.setToolTip(
+            _EXPORT_PROFILE_TOOLTIP if available else _EXPORT_PROFILE_UNAVAILABLE_TOOLTIP
+        )
 
     def _export_profile(self) -> None:
         """Save the shown band's profile, the plotted numbers, as ``.dat`` or ``.csv``."""
@@ -1592,16 +1637,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         if self._preview_rows:
             self._apply_preview_index(self._preview_index + delta)
 
-    def _sync_popout_stepper(self) -> None:
-        window = self._viewer_popout_window
-        if window is None:
-            return
-        window.update_position(
-            self._preview_position_label.text(),
-            has_previous=self._preview_prev_button.isEnabled(),
-            has_next=self._preview_next_button.isEnabled(),
-        )
-
     def _apply_preview_index(self, index: int) -> None:
         if not self._preview_rows or not self._preview_structures:
             self.clear_neb_preview(message="")
@@ -1619,7 +1654,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_prev_button.setEnabled(clamped > 0)
         self._preview_next_button.setEnabled(clamped < len(self._preview_rows) - 1)
         self._popout_viewer_button.setEnabled(True)
-        self._sync_popout_stepper()
         preview_viewer = self._ensure_preview_viewer()
         if self._preview_reset_pending:
             # A new NEB result: load fresh so the viewer fits the new cell.
@@ -1647,17 +1681,16 @@ class EnergyBarriersWidget(SourceTableWidget):
         self.shutdown()
         super().closeEvent(event)
 
-    def _viewer_slot_index(self) -> int:
-        return 0
-
     def _ensure_preview_viewer(self) -> AtomicStructureViewer:
         if self._preview_viewer is not None:
             return self._preview_viewer
 
         viewer = AtomicStructureViewer()
         viewer.setAccessibleName("Hop viewer")
+        viewer.set_compact_chrome(True)
         viewer.set_interaction_hint_as_tooltip(True)
         viewer.add_control_widget(self._popout_viewer_button)
+        viewer.add_control_widget(self._band_controls)
         column_layout = self._viewer_column.layout()
         column_layout.replaceWidget(self._preview_viewer_placeholder, viewer)
         column_layout.setStretchFactor(viewer, 3)
@@ -1689,12 +1722,10 @@ class EnergyBarriersWidget(SourceTableWidget):
         window.take_viewer(viewer)
         viewer.show()
         window.closing.connect(self._restore_viewer_from_popout)
-        window.step_requested.connect(self._step_preview)
         window.resize(960, 720)
         window.show()
         self._viewer_popout_window = window
         self._popout_viewer_button.setText("Restore viewer")
-        self._sync_popout_stepper()
 
     def _restore_viewer_from_popout(self) -> None:
         window = self._viewer_popout_window
@@ -1718,6 +1749,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         window.deleteLater()
         if self.isVisible():
             set_screen_tab_order(self)
+            # The button left with the viewer and is back on the page: the keyboard
+            # follows it, so Tab carries on from where the viewer was docked.
+            self.window().activateWindow()
+            if self._popout_viewer_button.isEnabled():
+                self._popout_viewer_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _shutdown_preview_viewer(self) -> None:
         if self._viewer_popout_window is not None:
@@ -1731,10 +1767,17 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_viewer = None
 
 
+def row_can_choose_saddle(row: EnergyBarrierSourceRow) -> bool:
+    """Whether a hop's saddle or NEB seed can change: it is not stale and its NEB is not active."""
+
+    return not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+
+
 def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
     """Return the multi-line tooltip for one row of the ``Hops`` table."""
 
-    lines: list[str] = []
+    # The Hop column elides a long name, so the tooltip leads with it in full.
+    lines: list[str] = [row.hop]
     if row.path_length:
         lines.append(f"Length: {row.path_length}")
     if row.saddle_seed:

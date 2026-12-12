@@ -504,12 +504,8 @@ def test_main_window_routes_to_quantum_view_and_construction_placeholders(
 
     assert window._main_stack.currentWidget() is window._energy_barriers_view
     assert window._energy_barriers_view.accessibleName() == "Energy Barriers workflow"
-    tabs = window._energy_barriers_view.findChildren(QTabWidget)
-    assert len(tabs) == 1
-    assert [tabs[0].tabText(i).replace("&&", "&") for i in range(tabs[0].count())] == [
-        "Transition states",
-        "Paths & barriers",
-    ]
+    # One page built around the hop: no tabs.
+    assert window._energy_barriers_view.findChildren(QTabWidget) == []
     window.close()
 
 
@@ -1860,7 +1856,7 @@ def test_main_window_applies_energy_barrier_row_configuration_and_shows_the_hop(
     view = window._energy_barriers_view
     view._sources_table.selectRow(0)
 
-    assert view._preview_title.text().startswith("siteA → siteB")
+    assert view.hop_card.heading_text().startswith("siteA → siteB")
     assert view._band_controls.isHidden()
     assert view._preview_viewer._structure.origin == "energy_barriers_path_preview"
     assert len(view._preview_viewer._line_overlay_specs) == 1
@@ -2169,7 +2165,7 @@ def test_main_window_energy_barriers_view_loads_with_existing_state(qapp, tmp_pa
     doc.sites[site_a.id] = site_a
     doc.sites[site_b.id] = site_b
 
-    # Generate paths first so state has generated_sources and max_path_length_ang.
+    # Add hops first so state has generated_sources and max_path_length_ang.
     window._energy_barriers_controller.generate_paths(str(site_a.id), str(site_b.id), "4.0")
     assert doc.ui_state.get("energy_barriers_form", {}).get("generated_sources")
 
@@ -3187,9 +3183,10 @@ def test_main_window_records_neb_result_and_loads_preview(
 
     assert window._energy_barriers_view._profile_plot.point_count() == 3
     assert window._energy_barriers_view._preview_position_label.text() == "Image 1 / 3"
-    assert results_table.item(0, 5).text() == "200 meV"
-    assert results_table.item(0, 6).text() == "–"
-    assert results_table.item(0, 7).text() == "100 meV"
+    assert results_table.item(0, 2).text() == "+200 meV"
+    assert results_table.item(0, 3).text() == "–"
+    assert results_table.item(0, 4).text() == "+100 meV"
+    assert results_table.item(0, 5).text() == "NEB"
     window._energy_barriers_view._preview_next_button.click()
     assert window._energy_barriers_view._preview_position_label.text() == "Image 2 / 3"
 
@@ -4028,7 +4025,7 @@ def test_main_window_configures_neb_paths_through_the_dialog(
 
     assert len(opened) == 1
     assert opened[0]["title"] == "Configure NEB parameters"
-    assert opened[0]["intro_text"].startswith("Included paths: 'siteA → siteB' · ")
+    assert opened[0]["intro_text"].startswith("Included paths: 'siteA → siteB · ")
     assert opened[0]["read_only"] is False
     assert opened[0]["values"]["tssearch_max_path_points"] == 11
     definition = window._energy_barriers_controller.active_definition()

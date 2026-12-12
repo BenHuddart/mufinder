@@ -1421,13 +1421,11 @@ def open_atom_phases(window: MainWindow) -> None:
 
 
 def show_energy_barriers_paths(page: Any) -> None:
-    """Show the Paths & barriers tab with its generated hop selected and framed."""
+    """Show the page with its generated hop selected, which frames the viewer on it."""
 
-    page.show_paths_tab()
     if page._sources_table.rowCount() > 0:
         page._sources_table.selectRow(0)
         settle(QApplication.instance())
-    frame_viewers(page)
 
 
 SCENES: dict[str, Scene] = {

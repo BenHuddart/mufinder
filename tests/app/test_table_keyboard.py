@@ -716,7 +716,7 @@ TABLES = {
     ),
     "energy barriers": (
         _page("energy_barriers_widget", "EnergyBarriersWidget"),
-        ("Candidate loci", "Saved transition states", "Paths"),
+        ("Candidate loci", "Saved transition states", "Hops"),
     ),
     "pristine relaxation": (
         _page("relaxation_widget", "PristineRelaxationWidget", rows=2),

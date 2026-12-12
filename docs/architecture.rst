@@ -3191,20 +3191,27 @@ Controller summary
        again.
    * - ``EnergyBarriersController``
      - Keyed by diffusion-path source key, stamped on each spec as
-       ``provenance={"source_key": key}``. Owns both tabs of
-       ``EnergyBarriersWidget`` (``Transition states``, embedding
-       ``TransitionStateExplorerWidget``, and ``Paths & barriers``) plus its
-       shared Site catalogue endpoint pickers (``accepted_kinds="stopping_sites"``)
-       and binds view signals through ``bind_view``. Tab 1 delegates directly
-       through ``EnergyBarriersDeps`` to ``MuonRelaxationController.stage_transition_state``,
+       ``provenance={"source_key": key}``. Owns the single page of
+       ``EnergyBarriersWidget`` (the ``Hops`` table, the viewer and the step
+       card) and its two dialogs in ``energy_barriers_dialogs``: ``AddHopsDialog``,
+       whose Site catalogue endpoint pickers (``accepted_kinds="stopping_sites"``)
+       call ``generate_paths``, and the non-modal ``ChooseTransitionStateDialog``
+       embedding ``TransitionStateExplorerWidget``, whose candidate loci are
+       discovered only while it is open, for its hop. It binds view signals
+       through ``bind_view``. The explorer's and the card's saddle actions
+       delegate through ``EnergyBarriersDeps`` to
+       ``MuonRelaxationController.stage_transition_state``,
        ``QuantumCorrectionsController.ensure_and_run_muon_hessian``,
        ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
-       ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``.
-       Tab 2 links shared transition states per path in ``row_settings`` extras
+       ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
+       ``saved_transition_state_actions`` is the one home of the rules for
+       which of them a saved transition state offers. It links shared
+       transition states per hop in ``row_settings`` extras
        (``saddle_site_id``, ``saddle_source_key``), carries links across
        ``generate_paths`` for matching hops, populates ``Forward``,
-       ``Fwd + ΔZPE`` and ``Reverse`` via ``evaluate_path_barriers`` (showing
-       ``linked saddle`` when a relaxed TS supplies barriers without NEB), and
+       ``Fwd + ΔZPE``, ``Reverse`` and ``Method`` via ``evaluate_path_barriers``
+       (``direct`` when a relaxed TS supplies barriers without NEB, ``NEB``
+       when a finished band does, which takes precedence), and
        promotes strict interior NEB peaks via ``promote_neb_peak_to_transition_state``.
        ``materialize`` aligns the endpoints into the pristine host and seeds
        ``POSITIONS_FRAC_INTERMEDIATE`` via ``seeded_intermediate_structure``
@@ -3219,12 +3226,24 @@ Controller summary
        ``image_labels``, ``reaction_coordinates`` and ``image_energies_eV``.
        Both the NEB and transition-state-search calc types are ``handles_job``-owned.
        Takes a ``view_getter`` because its view is created on first visit.
-       ``show_path`` and ``path_preview`` surface linked saddle markers and the
-       imaginary-mode vs hop/band tangent angle (``imaginary_mode_tangent_angle_deg``).
-       A finished band without an eligible path keeps a row of its own.
+       ``show_path`` and ``path_preview`` frame the hop and its linked saddle
+       marker in the viewer.
+       A finished band without an eligible path keeps a row of its own, listed
+       after the hops.
        ``hop_projection`` returns one path key's ``EnergyBarrierHopProjection``
        (``mufinder.services.energy_barrier_hops``), or ``None`` for a key the
-       page has no row for; it only reads and changes no table.
+       page has no row for; it only reads and changes no table. The step card
+       for the current hop is built from it by ``hop_card_model``
+       (``workflow_controllers/energy_barrier_card``), with what the
+       projection does not hold taken from the page's row (NEB status word,
+       farms, configured, stale flags) and from
+       ``saved_transition_state_actions``; it carries the
+       imaginary-mode vs hop/band tangent angle
+       (``imaginary_mode_tangent_angle_deg``) on its ``Saddle Hessian`` line.
+       ``run_card_action`` carries out the card's actions, confirming unlink
+       and cancel first; run, cancel and inspect follow
+       ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
+       and ``row_status_can_inspect``, the rules every row menu uses.
        Subclasses ``CompletedRowEditsController``, whose ``configure_sources``
        route ``configure_paths`` takes; a completed path's dialog opens
        read-only and its row never reads ``edited``.
@@ -3480,7 +3499,7 @@ deletes a definition whose ``rows`` list is empty and clears the workflow's
 ``active_key`` when it names it. ``remove_rows`` returns the deleted
 definitions' ids.
 
-Energy Barriers supplies the hooks for its paths on ``Paths & barriers``:
+Energy Barriers supplies the hooks for its hops in the ``Hops`` table:
 each row's ``x`` control, ``Remove selected``, the row menu's ``Remove`` and the
 ``Delete`` / ``Backspace`` shortcuts confirm through ``confirm_removal_with_jobs``
 (``EnergyBarriersWidget._confirm_path_removal``) and pass the target keys, in

@@ -428,9 +428,8 @@ def open_neb_configuration(window: MainWindow) -> None:
 
 
 def _select_path_row(page: Any, text: str) -> None:
-    """Select the path table row whose hop or status holds ``text``."""
+    """Select the Hops table row whose hop or status holds ``text``."""
 
-    page.show_paths_tab()
     table = page._sources_table
     for row in range(table.rowCount()):
         cells = [
@@ -448,14 +447,15 @@ def _select_path_row(page: Any, text: str) -> None:
 def show_hop(page: Any) -> None:
     """Select the hop along c, not yet run: the pristine supercell with its arrow, down b."""
 
+    # Selecting the hop frames the viewer on it; resetting the view would frame the
+    # whole supercell instead.
     _select_path_row(page, "along c")
-    frame_viewers(page)
     # Down b the arrow stands clear in front of the atom columns.
     page._preview_viewer._set_named_view("b")
 
 
 def show_transition_state(page: Any) -> None:
-    """Select the finished path with the highest-energy image in the inspector, viewed down a."""
+    """Select the finished hop with its highest-energy image in the viewer, viewed down a."""
 
     _select_path_row(page, "completed")
     energies = [row.energy_value for row in page._preview_rows]
@@ -463,6 +463,9 @@ def show_transition_state(page: Any) -> None:
     settle(QApplication.instance())
     # Down a the muon sits clear of the Gd, Ru and Si columns.
     view_along_a(page)
+    # The card scrolls to the band's reaction profile, under its Band line.
+    page._card_scroll.ensureWidgetVisible(page._band_profile_panel, 0, 0)
+    settle(QApplication.instance())
 
 
 def prepare_neb_dialog(dialog: QWidget) -> None:

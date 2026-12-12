@@ -20,12 +20,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
-from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow
-from mufinder.app.workflow_submission import (
-    ACTIVE_WORKFLOW_ROW_STATUSES,
-    READY_WORKFLOW_ROW_STATUSES,
+from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow, row_can_choose_saddle
+from mufinder.app.workflow_table_utils import (
+    format_energy_mev,
+    row_status_can_cancel,
+    row_status_can_inspect,
+    row_status_can_run,
+    workflow_row_is_locked,
 )
-from mufinder.app.workflow_table_utils import format_energy_mev, workflow_row_is_locked
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
@@ -51,7 +53,6 @@ DIRECT_RESULT_TEXT = "Direct energy difference; connection unverified"
 HIGHEST_IMAGE_TEXT = "Highest sampled image"
 #: The card's wording of a muon-only Hessian with one imaginary mode.
 MUON_ONLY_FIRST_ORDER_TEXT = "One unstable mode with the host fixed"
-_INSPECTABLE_STATUSES = frozenset({"failed", "stopped"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +98,7 @@ def hop_card_model(
     subheading = "  ·  ".join(subheading_parts)
     if p.is_result_only:
         subheading += (
-            "\nResult only: this band's hop is no longer generated, so only what is recorded "
-            "shows."
+            "\nResult only: this band's hop is no longer generated, so only what is recorded shows."
         )
     elif p.is_stale:
         subheading += f"\nStale: {p.stale_reason}"
@@ -198,9 +198,7 @@ def _relaxation_line(readout: SavedTransitionStateReadout, relaxation_text: str)
             f"Pre-constraint muon force {force:.3f} eV/Å (tolerance {tolerance:.3f} eV/Å)"
         )
     elif readout.muon_force_constraint == "symmetry":
-        details.append(
-            "Pre-constraint muon force unavailable: symmetry fixes the muon's position."
-        )
+        details.append("Pre-constraint muon force unavailable: symmetry fixes the muon's position.")
     elif readout.muon_force_constraint == "fixed":
         details.append("Pre-constraint muon force unavailable: the muon was held fixed.")
     elif readout.is_relaxed:
@@ -208,9 +206,7 @@ def _relaxation_line(readout: SavedTransitionStateReadout, relaxation_text: str)
     return HopCardLine(status=status, details=tuple(details), tone=tone)
 
 
-def _hessian_line(
-    readout: SavedTransitionStateReadout, notes: tuple[str, ...]
-) -> HopCardLine:
+def _hessian_line(readout: SavedTransitionStateReadout, notes: tuple[str, ...]) -> HopCardLine:
     assessment = readout.hessian
     if assessment is None:
         if readout.phonon_job_state in (JobStatus.ACTIVE, JobStatus.ENDED):
@@ -299,19 +295,19 @@ def _neb_route(
         seed_details.append(f"Submitted with: {_seed_text(p)}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
     status_word = (row.status if row is not None else p.neb_job_status).strip()
-    active = status_word.lower() in ACTIVE_WORKFLOW_ROW_STATUSES
+    can_choose = row is not None and row_can_choose_saddle(row)
     actions["choose_seed"] = HopCardAction(
         visible=not frozen,
-        enabled=not active,
+        enabled=can_choose,
         tooltip=(
             "Link a transition state for direct barriers and NEB seeding, or reset to Auto (IDPP)."
-            if not active
+            if can_choose
             else "Wait for the NEB job to finish before changing its seed."
         ),
     )
     actions["reset_auto"] = HopCardAction(
         visible=not frozen and not link.is_auto,
-        enabled=not active,
+        enabled=can_choose,
         tooltip="Remove the link, so the NEB starts from Auto (IDPP) and the hop has no direct "
         "barrier.",
     )
@@ -337,7 +333,7 @@ def _neb_route(
     )
 
     lowered = row_status.strip().lower()
-    can_run = not frozen and (not lowered or lowered in READY_WORKFLOW_ROW_STATUSES)
+    can_run = not frozen and row_status_can_run(lowered)
     configured = bool(row is not None and row.configured)
     locked = not stale and workflow_row_is_locked(status_word)
     actions["configure"] = HopCardAction(
@@ -356,10 +352,10 @@ def _neb_route(
         visible=can_run, tooltip="Run this hop's NEB on a cluster."
     )
     actions["cancel"] = HopCardAction(
-        visible=lowered in ACTIVE_WORKFLOW_ROW_STATUSES, tooltip="Cancel this hop's NEB job."
+        visible=row_status_can_cancel(lowered), tooltip="Cancel this hop's NEB job."
     )
     actions["inspect"] = HopCardAction(
-        visible=lowered in _INSPECTABLE_STATUSES or status_word.lower() in _INSPECTABLE_STATUSES,
+        visible=row_status_can_inspect(lowered),
         tooltip="Show why this hop's NEB job did not finish.",
     )
     actions["save_peak"] = HopCardAction(

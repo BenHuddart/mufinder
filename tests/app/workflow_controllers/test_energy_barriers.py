@@ -90,6 +90,7 @@ class _FakeExplorerView:
         self.selected_site_id: str | None = None
         self.active_hop_key: str = ""
         self.clear_calls: int = 0
+        self.failures: dict[str, str] = {}
 
     def clear(self) -> None:
         self.clear_calls += 1
@@ -107,9 +108,21 @@ class _FakeExplorerView:
 
     def set_hop_candidates(self, hop_key: str, candidates, **_kwargs) -> None:
         self.hop_candidates_calls.append((hop_key, tuple(candidates)))
+        self.failures.pop(hop_key, None)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         self.discovering_calls.append((hop_key, discovering))
+        if discovering:
+            self.failures.pop(hop_key, None)
+
+    def set_hop_discovery_failed(self, hop_key: str, reason: str) -> None:
+        self.failures[hop_key] = reason
+
+    def discovery_failed_for(self, hop_key: str) -> bool:
+        return hop_key in self.failures
+
+    def select_hop(self, hop_key: str) -> None:
+        self.active_hop_key = hop_key
 
     def set_saved_transition_states(self, rows, *, selected_site_id=None) -> None:
         self.saved_calls.append((list(rows), selected_site_id))
@@ -127,20 +140,48 @@ class _FakeExplorerView:
 
 
 class _FakeEnergyBarriersView:
-    """Minimal EnergyBarriersWidget stand-in for controller tests."""
+    """Minimal EnergyBarriersWidget stand-in for controller tests.
 
-    def __init__(self, *, active_tab: int = 0) -> None:
+    ``choose_open`` is whether the Choose transition state dialog is on screen,
+    which is when the controller discovers candidate loci.
+    """
+
+    def __init__(self, *, choose_open: bool = True) -> None:
         self.endpoint_calls: list[dict] = []
         self.sources: list[list] = []
         self.neb_previews: list[dict] = []
         self.path_previews: list[dict] = []
         self.cleared_previews: list[str | None] = []
         self.path_symmetry_notes: list[str] = []
+        self.cards: list[object] = []
         self.transition_state_explorer = _FakeExplorerView()
-        self.active_tab = active_tab
+        self.choose_open = choose_open
+        self.current_key = ""
+        self.opened_for: list[str] = []
 
-    def active_tab_index(self) -> int:
-        return self.active_tab
+    def choose_dialog_open(self) -> bool:
+        return self.choose_open
+
+    def open_choose_dialog(self, hop_key: str = "") -> None:
+        self.choose_open = True
+        self.opened_for.append(hop_key)
+
+    def current_hop_key(self) -> str:
+        return self.current_key
+
+    def row_for_key(self, key: str):
+        rows = self.sources[-1] if self.sources else []
+        return next((row for row in rows if row.key == key), None)
+
+    def row_status_for_key(self, key: str) -> str:
+        # As the page reads it: a stale row's status is "stale".
+        row = self.row_for_key(key)
+        if row is None:
+            return ""
+        return "stale" if row.stale or row.saddle_stale else row.status
+
+    def set_hop_card(self, model) -> None:
+        self.cards.append(model)
 
     def set_path_symmetry_note(self, text: str) -> None:
         self.path_symmetry_notes.append(text)
@@ -157,8 +198,8 @@ class _FakeEnergyBarriersView:
     def set_path_preview(self, **kwargs) -> None:
         self.path_previews.append(kwargs)
 
-    def clear_neb_preview(self, title: str | None = None) -> None:
-        self.cleared_previews.append(title)
+    def clear_neb_preview(self, *, message: str | None = None) -> None:
+        self.cleared_previews.append(message)
 
 
 def _stub_energy_barriers_deps(**overrides) -> EnergyBarriersDeps:
@@ -272,10 +313,11 @@ def test_energy_barriers_controller_refresh_view_fills_barriers_in_the_path_row(
     assert source_row.farms == "3"
     assert source_row.status == "completed"
     assert (source_row.barrier_forward, source_row.barrier_reverse, source_row.delta_energy) == (
-        "200 meV",
-        "100 meV",
+        "+200 meV",
+        "+100 meV",
         "+100 meV",
     )
+    assert source_row.method == "NEB"
     assert source_row.band_key == str(result.id)
     assert source_row.transition_state_file == "/tmp/barrier.ts"
 
@@ -309,7 +351,8 @@ def test_energy_barriers_band_without_a_path_keeps_its_own_row(tmp_path: Path) -
     band_row = view.sources[-1][1]
     assert band_row.hop == "barrier_neb"
     assert band_row.path_length == ""
-    assert band_row.barrier_forward == "200 meV"
+    assert band_row.barrier_forward == "+200 meV"
+    assert band_row.method == "NEB"
     assert controller.jobs_for_keys([str(result.id)]) == [job]
     assert controller.jobs_for_removed_sources([str(result.id)]) == {str(result.id): [(None, job)]}
     assert controller.configure_request([str(result.id)]) is None
@@ -332,7 +375,7 @@ def test_energy_barriers_path_that_ran_again_shows_its_newest_band(tmp_path: Pat
 
     controller.refresh_view()
 
-    assert [row.barrier_forward for row in view.sources[-1]] == ["500 meV"]
+    assert [row.barrier_forward for row in view.sources[-1]] == ["+500 meV"]
 
 
 def test_energy_barriers_show_path_shows_the_hop_until_a_band_exists(tmp_path: Path) -> None:
@@ -344,8 +387,11 @@ def test_energy_barriers_show_path_shows_the_hop_until_a_band_exists(tmp_path: P
     controller.show_path("source-key")
 
     preview = view.path_previews[-1]
-    assert preview["title"] == "siteA → siteB"
-    assert preview["summary"] == "2.5 Å  ·  positive muon  ·  pristine supercell"
+    # The step card names the hop, its length and charge state.
+    card = view.cards[-1]
+    assert card.key == "source-key"
+    assert card.heading == "siteA → siteB"
+    assert card.subheading == "2.5 Å  ·  positive muon"
     assert preview["structure"].origin == "energy_barriers_path_preview"
     step = np.subtract(preview["end_cartesian"], preview["start_cartesian"])
     assert np.linalg.norm(step) == pytest.approx(
@@ -366,7 +412,7 @@ def test_energy_barriers_show_path_shows_the_hop_until_a_band_exists(tmp_path: P
     controller.show_path("source-key")
 
     band = view.neb_previews[-1]
-    assert band["title"] == "siteA → siteB  ·  2.5 Å  ·  7 images"
+    assert len(band["image_rows"]) == 7
     assert band["image_rows"][1].label == "Image 2"
     # The fixture's band moves one atom 1.568 Å in six equal steps.
     assert band["image_rows"][1].distance == "0.261 Å"
@@ -454,7 +500,7 @@ def test_energy_barriers_band_of_an_ineligible_path_names_sites_and_charge(
     row = view.sources[-1][0]
     assert row.key == "source-key"
     assert row.hop == "siteA → siteB · positive muon"
-    assert row.barrier_forward == "200 meV"
+    assert row.barrier_forward == "+200 meV"
 
 
 def test_energy_barriers_same_named_hops_give_their_direction(tmp_path: Path) -> None:
@@ -526,7 +572,7 @@ def test_energy_barriers_dialog_heading_gives_the_direction_of_same_named_hops(
 
     request = controller.configure_request(["source-key"])
 
-    assert request.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB along c · 2.5 Å'"
 
 
 def _path_removal_page(tmp_path: Path, *, file_answer: str | None = "delete"):
@@ -824,7 +870,7 @@ def test_energy_barriers_controller_band_structures_are_in_angstrom(
 
     assert view.cleared_previews == []
     preview = view.neb_previews[-1]
-    assert preview["title"] == "barrier_neb  ·  7 images"
+    assert view.cards[-1].heading == "barrier_neb"
     structures = preview["structures"]
     assert [structure.label for structure in structures] == [
         f"barrier_neb {label}" for label in ("REA", "TST", "TST", "TST", "TST", "TST", "PRO")
@@ -1301,7 +1347,7 @@ def test_neb_dialog_heading_falls_back_when_the_endpoints_no_longer_resolve(
     # No eligible endpoint any more: the stored sites still name the hop.
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB · 2.5 Å'"
 
     # Without its sites the heading says so, and never shows the internal key.
     del document.sites[UUID(source["reactant_site_id"])]
@@ -1324,7 +1370,7 @@ def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) 
     assert request is not None
     assert request.keys == ("source-key",)
     assert request.title == "Configure NEB parameters"
-    assert request.intro_text == "Included paths: 'siteA → siteB' · 2.5 Å"
+    assert request.intro_text == "Included paths: 'siteA → siteB · 2.5 Å'"
     assert request.read_only is False
     assert request.num_farms == 2
     assert request.species_options == ("Si", "H:mu")
@@ -1538,9 +1584,9 @@ def test_neb_dialog_names_the_paths_it_opens_for(
     several = controller.configure_request(["source-key", "source-key-2"])
 
     assert one is not None and several is not None
-    assert one.intro_text == "Included paths: 'siteA → siteB along c' · 2.5 Å"
+    assert one.intro_text == "Included paths: 'siteA → siteB along c · 2.5 Å'"
     assert several.intro_text.startswith(
-        "Included paths: 'siteA → siteB along c' · 2.5 Å, 'siteA → siteB along "
+        "Included paths: 'siteA → siteB along c · 2.5 Å', 'siteA → siteB along "
     )
     opened = record_parameter_dialog_intros(monkeypatch)
     controller.configure_paths(["source-key", "source-key-2"])
@@ -1566,7 +1612,7 @@ def test_neb_dialog_names_a_finished_path_without_its_sites_as_the_table_does(
     (row,) = view.sources[-1]
     assert row.hop.startswith("barrier_neb")
     assert request is not None
-    assert request.intro_text == f"Included paths: '{row.hop}' · {row.path_length}"
+    assert request.intro_text == f"Included paths: '{row.hop} · {row.path_length}'"
 
 
 def test_neb_dialog_gives_each_path_its_length_as_the_table_does(tmp_path: Path) -> None:
@@ -2191,11 +2237,13 @@ def test_energy_barriers_linked_saddle_barriers_show_signed_negative_zpe_and_cav
     assert controller.set_path_saddle(["source-key"], ts_record.id) is True
 
     row = view.sources[-1][0]
-    assert row.status == "linked saddle"
+    # The NEB column keeps the job's status; the Method column says the energies are direct.
+    assert row.status == "ready"
+    assert row.method == "direct"
     assert row.saddle_seed.startswith("Low-ZPE TS")
-    assert row.barrier_forward == "50 meV"
+    assert row.barrier_forward == "+50 meV"
     assert row.barrier_forward_zpe == "-50 meV*"
-    assert row.barrier_reverse == "60 meV"
+    assert row.barrier_reverse == "+60 meV"
     assert "Direct saddle + ΔZPE: Forward -50 meV, Reverse -20 meV" in row.tooltip
     assert "Full cell and Muon only phonon calculations" in row.tooltip
 
@@ -2453,7 +2501,7 @@ def test_energy_barriers_stale_endpoint_and_stale_saddle_blocked_from_submission
     controller.submit(["source-key"], target="local")
     assert local.calls == []
 
-    # Row status uses the compact "stale endpoint" badge while tooltip and Selected path keep the full reason.
+    # Row status uses the compact "stale endpoint" badge while the tooltip and the step card keep the full reason.
     stale_row = next(row for row in controller._path_rows() if row.key == "source-key")
     assert stale_row.status == "stale endpoint"
     assert stale_row.stale is True
@@ -2761,7 +2809,7 @@ def test_saved_ts_hessian_uses_shared_provenance_and_respects_recorded_force(
 def test_explorer_defers_candidate_discovery_until_tab_and_hop_are_inspected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """refresh_view must not run candidate discovery for uninspected tabs or unselected hops."""
+    """Discovery runs only for the hop Choose transition state shows, and only while it is open."""
 
     service = ProjectService()
     document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
@@ -2788,27 +2836,70 @@ def test_explorer_defers_candidate_discovery_until_tab_and_hop_are_inspected(
         _counting_enumerate,
     )
 
-    # Start on Tab 1 (Paths & barriers): refresh_view discovers ZERO hops!
-    view = _FakeEnergyBarriersView(active_tab=1)
+    # With the dialog closed, refresh_view discovers no hop, and neither does a hop change.
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
     controller.refresh_view()
     assert calls == []
     assert len(view.transition_state_explorer.hops_calls[-1]["hops"]) == 2
+    view.transition_state_explorer.active_hop_key = "source-key-2"
+    controller._on_explorer_hop_changed("source-key-2")
+    assert calls == []
+    view.transition_state_explorer.active_hop_key = "source-key"
 
-    # Switch to Tab 0 (Transition states): discovers ONLY the single selected hop (hop 1)!
-    view.active_tab = 0
-    controller._on_active_tab_changed(0)
+    # Opening the dialog discovers ONLY the hop it shows (hop 1).
+    view.choose_open = True
+    controller._on_choose_dialog_opened()
+    assert len(calls) == 1
+    # A refresh with the dialog open discovers nothing new.
+    controller.refresh_view()
     assert len(calls) == 1
 
-    # Select hop 2 in the combo: discovers ONLY hop 2!
+    # Choosing hop 2 in the dialog discovers ONLY hop 2.
     view.transition_state_explorer.active_hop_key = "source-key-2"
     controller._on_explorer_hop_changed("source-key-2")
     assert len(calls) == 2
 
-    # Switch back to hop 1: hits cache (zero additional discovery calls)!
+    # Back to hop 1: from the cache, with no further discovery.
     view.transition_state_explorer.active_hop_key = "source-key"
     controller._on_explorer_hop_changed("source-key")
     assert len(calls) == 2
+
+
+def test_explorer_discovery_failure_is_not_cached_and_retry_runs_it_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    attempts: list[int] = []
+
+    def _flaky_enumerate(**_kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ValueError("The hop's endpoints coincide.")
+        return ()
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "enumerate_transition_state_candidates",
+        _flaky_enumerate,
+    )
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+
+    view.choose_open = True
+    controller._on_choose_dialog_opened()
+    assert attempts == [1]
+    assert explorer.failures == {"source-key": "The hop's endpoints coincide."}
+    assert explorer.hop_candidates_calls == []
+
+    # Retry discovers again: the failure was not cached.
+    controller._retry_hop_candidates("source-key")
+    assert attempts == [1, 1]
+    assert explorer.failures == {}
+    assert explorer.hop_candidates_calls[-1] == ("source-key", ())
 
 
 def test_path_rows_skips_evaluate_path_barriers_for_unlinked_ready_paths(
@@ -2829,7 +2920,7 @@ def test_path_rows_skips_evaluate_path_barriers_for_unlinked_ready_paths(
         return real_eval(*args, **kwargs)
 
     monkeypatch.setattr(energy_barriers_controller_module, "evaluate_path_barriers", _counting_eval)
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     controller.refresh_view()
@@ -2857,7 +2948,7 @@ def test_completed_band_preserves_recorded_seed_label_across_renames_and_later_l
     job, result = _add_band(service, document, ts_path)
     definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
 
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     # Case A: Completed Auto (IDPP) band + later linked TS keeps Auto (IDPP) as historical seed.
@@ -3078,7 +3169,7 @@ def test_saddle_links_outside_active_neb_definition_resolve_migrate_and_reset(
         d.workflow_stage != WorkflowStage.ENERGY_BARRIERS for d in document.calculations.values()
     )
 
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     # Case A: saddle stored only in ui_state["energy_barriers_form"]["row_settings"].
@@ -3091,8 +3182,8 @@ def test_saddle_links_outside_active_neb_definition_resolve_migrate_and_reset(
     controller.refresh_view()
     row_a = view.sources[-1][0]
     assert row_a.saddle_seed == "Form TS"
-    assert row_a.status == "linked saddle"
-    assert row_a.barrier_forward == "250 meV"
+    assert row_a.method == "direct"
+    assert row_a.barrier_forward == "+250 meV"
 
     # choose_saddle_for_paths detects the form-stored link and offers "Use Auto (IDPP)".
     prompt_choices: list[tuple[str, ...]] = []
@@ -3114,7 +3205,7 @@ def test_saddle_links_outside_active_neb_definition_resolve_migrate_and_reset(
     form_sources[0]["saddle_source_key"] = ts_a.source_key
     controller.refresh_view()
     assert view.sources[-1][0].saddle_seed == "Form TS"
-    assert view.sources[-1][0].status == "linked saddle"
+    assert view.sources[-1][0].method == "direct"
 
     # Updating to ts_b migrates the link onto the NEB definition and clears generated_sources.
     assert controller.set_path_saddle(["source-key"], ts_b.id) is True
@@ -3270,7 +3361,7 @@ def test_historical_quantum_definition_blocks_ts_removal_and_surfaces_saved_stat
 
     warnings: list[tuple[str, str]] = []
     opened: list[str] = []
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(
         service,
         document,
@@ -3371,7 +3462,7 @@ def test_endpoint_rows_and_default_selection_match_active_host_picker_records(
     document.sites[UUID(source["reactant_site_id"])].total_energy_eV = -100.0
     document.sites[UUID(source["product_site_id"])].total_energy_eV = -99.9
     reconcile_stopping_sites(document)
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     # Initially both active-host single relaxations are offered.
@@ -3540,7 +3631,7 @@ def test_reference_endpoint_picks_comparable_same_charge_fallback_when_reactant_
     )
     reconcile_stopping_sites(document)
 
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
     controller.refresh_view()
 
@@ -3645,7 +3736,7 @@ def test_afm_supercell_muonium_ts_preserves_subcell_across_save_preview_and_neb_
     output_root = document.project_root / "files" / "energy_barriers_neb"
     reconcile_stopping_sites(document)
 
-    view = _FakeEnergyBarriersView(active_tab=1)
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
     # 1. Save TS on the -S subcell at supercell frac [0.65, 0.50, 0.50] (cart [5.2, 2.0, 2.0]).
@@ -3870,3 +3961,218 @@ def test_phonon_on_different_symmetry_image_rotates_mode_angles_and_ridge_nudge(
             DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
         )
     assert ts_struct.id in document.structures
+
+
+# --------------------------------------------------------------------------- #
+# The step card: what it says about the current hop and what it offers.
+# --------------------------------------------------------------------------- #
+
+
+class _RecordingEmit:
+    """A signal stand-in that records what it emits."""
+
+    def __init__(self, into: list[object]) -> None:
+        self._into = into
+
+    def emit(self, value: object) -> None:
+        self._into.append(value)
+
+
+def _visible_actions(card) -> set[str]:
+    return {action for action, state in card.actions.items() if state.visible}
+
+
+def _card_for(controller, view, key: str = "source-key"):
+    controller.refresh_view()
+    view.current_key = key
+    return controller.hop_card(key)
+
+
+def test_hop_card_of_an_unlinked_hop_offers_choosing_a_saddle_and_running_the_neb(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    card = _card_for(controller, view)
+
+    assert card.heading == "siteA → siteB"
+    assert card.subheading == "2.5 Å  ·  positive muon"
+    assert card.lines["candidate"].status == "Auto (no saddle linked)"
+    assert "relaxation" not in card.lines and "hessian" not in card.lines
+    assert "result" not in card.lines
+    assert card.lines["seed"].status == "Auto (IDPP)"
+    assert card.lines["band"].status == "ready"
+    assert card.lines["band"].details == ("Farms: Off",)
+    assert _visible_actions(card) == {
+        "choose_ts",
+        "choose_seed",
+        "configure",
+        "run_local",
+        "run_cluster",
+    }
+    assert card.actions["configure"].text == "Configure…"
+
+
+def test_hop_card_shows_a_failed_band_a_direct_result_and_an_active_hessian_at_once(
+    tmp_path: Path,
+) -> None:
+    """Each route says what it has done, side by side, whatever the other has done."""
+
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service, document, source, reactant_energy_eV=-100.000, product_energy_eV=-100.010
+    )
+    ts_record, ts_job, _s, _p = _seed_relaxed_transition_state(
+        service, document, name="Direct TS", total_energy_eV=-99.950
+    )
+    _attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            ts_job,
+        ],
+    )
+    # The transition state's muon Hessian is running.
+    phonon_job = service.add_job(
+        document,
+        label="phonon-direct_ts",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    set_job_state(phonon_job, "running")
+    hessians = _CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={"phonon_job_ids_by_label": {ts_record.source_key: str(phonon_job.id)}},
+    )
+    document.calculations[hessians.id] = hessians
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    # The hop's NEB job failed.
+    neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    set_job_state(neb, "failed")
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+
+    card = _card_for(controller, view)
+
+    assert card.lines["candidate"].status == "Direct TS"
+    assert card.lines["relaxation"].status.startswith("relaxed")
+    assert card.lines["hessian"].status == "running"
+    assert card.lines["result"].status == "Direct energy difference; connection unverified"
+    assert card.lines["result"].details[0] == "Forward +50 meV  ·  Reverse +60 meV"
+    assert card.lines["seed"].status == "Direct TS"
+    assert card.lines["band"].status == "failed"
+    visible = _visible_actions(card)
+    # No second Hessian while one runs; the failed band can be inspected or run again.
+    assert "run_hessian" not in visible
+    assert {"choose_ts", "unlink", "inspect", "run_local", "run_cluster", "reset_auto"} <= visible
+    assert "cancel" not in visible and "save_peak" not in visible
+
+
+def test_hop_card_of_a_stale_hop_offers_only_what_still_applies(tmp_path: Path) -> None:
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, set_stopping_site_kind
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reconcile_stopping_sites(document)
+    reactant_record = next(
+        r
+        for r in document.stopping_sites.values()
+        if str(r.representative_site_id) == source["reactant_site_id"]
+    )
+    set_stopping_site_kind(document, reactant_record.id, "transition_state")
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    card = _card_for(controller, view)
+
+    assert "Stale: " in card.subheading
+    assert "Reclassified as a transition state." in card.subheading
+    assert card.lines["band"].tone == "warning"
+    # Nothing that would change or run the hop: only removing it from the table applies.
+    assert _visible_actions(card) == set()
+
+
+def test_hop_card_of_a_result_only_band_shows_what_is_recorded(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _job, result = _add_band(service, document)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    card = _card_for(controller, view, str(result.id))
+
+    assert card.heading == "barrier_neb"
+    assert card.subheading.startswith("Result only: ")
+    assert card.lines["band"].status == "completed"
+    assert "Highest sampled image:" in card.lines["band"].details
+    assert "Forward +200 meV  ·  Reverse +100 meV" in card.lines["band"].details
+    assert _visible_actions(card) <= {"save_peak"}
+
+
+def test_hop_card_unlink_and_cancel_ask_first(tmp_path: Path, monkeypatch) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS card")
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    asked: list[tuple] = []
+    answers = [False, True, False]
+    monkeypatch.setattr(
+        energy_barriers_controller_module.workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, *args, **kwargs: asked.append((args, kwargs)) or answers.pop(0),
+    )
+
+    controller.run_card_action("unlink", "source-key")
+    assert controller.hop_projection("source-key").link.name == "TS card"
+    controller.run_card_action("reset_auto", "source-key")
+    assert controller.hop_projection("source-key").link.is_auto
+    title, text = asked[0][0][:2]
+    assert (title, text) == ("Unlink transition state", "Unlink 'TS card' from 'siteA → siteB'?")
+    assert asked[0][1]["accept_label"] == "Unlink"
+    assert asked[1][0][0] == "Reset NEB seed"
+    assert asked[1][1]["accept_label"] == "Reset to Auto"
+
+    # Cancel asks with the row menu's words and keeps the job when the answer is no.
+    neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    set_job_state(neb, "running")
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+    cancelled: list[object] = []
+    view.cancel_requested = _RecordingEmit(cancelled)
+    controller.run_card_action("cancel", "source-key")
+    assert asked[2][0][:2] == ("Cancel calculations", "Cancel 1 calculation?")
+    assert cancelled == []
+
+
+def test_hop_card_choose_opens_the_dialog_on_the_hop(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+
+    controller.run_card_action("choose_ts", "source-key")
+
+    assert view.opened_for == ["source-key"]
+
+
+def test_hop_card_without_a_project_or_hop_is_empty(tmp_path: Path) -> None:
+    service = ProjectService()
+    _document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, None, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    assert view.cards[-1].key == ""
+    assert view.cards[-1].lines == {}

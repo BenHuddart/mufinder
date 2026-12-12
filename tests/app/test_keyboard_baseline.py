@@ -76,11 +76,18 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
         "_table",
         "The criteria table is display-only and is not a Tab stop.",
     ),
-    ("page:energy_barriers", "exit"): (
-        None,
-        "Built when first opened, after the job dashboard, so Qt puts it last in the "
-        "window's Tab chain and Tab leaves it for the navigator first.",
-    ),
+    **{
+        (f"page:{case}", "exit"): (
+            None,
+            "Built when first opened, after the job dashboard, so Qt puts it last in the "
+            "window's Tab chain and Tab leaves it for the navigator first.",
+        )
+        for case in (
+            "energy_barriers",
+            "energy_barriers (no hop selected)",
+            "energy_barriers (viewer popped out and restored)",
+        )
+    },
     ("page:muon_analysis (with an analysis)", "order"): (
         "_workspace_tabs",
         "An analysis's tab is built after the job dashboard, so Qt puts it last in the "
@@ -96,10 +103,17 @@ KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
 # The path Tab, then Shift+Tab, takes out of a page with an "exit" exception, which
 # excuses that path alone.
 LATE_EXITS: dict[str, tuple[list[str], list[str]]] = {
-    "page:energy_barriers": (
-        ["navigator", "dashboard", "status bar"],
-        ["status bar", "dashboard", "navigator"],
-    ),
+    **{
+        f"page:{case}": (
+            ["navigator", "dashboard", "status bar"],
+            ["status bar", "dashboard", "navigator"],
+        )
+        for case in (
+            "energy_barriers",
+            "energy_barriers (no hop selected)",
+            "energy_barriers (viewer popped out and restored)",
+        )
+    },
     "page:muon_analysis (with an analysis)": (["dashboard", "status bar"], ["navigator"]),
 }
 
@@ -784,11 +798,56 @@ def _project_defaults(ctx):
     return ProjectDefaultsDialog(_summary())
 
 
+def _add_hops(ctx):
+    from mufinder.app.energy_barriers_dialogs import AddHopsDialog, AddHopsEndpoints
+
+    endpoints = AddHopsEndpoints(
+        reactant_key="site-1",
+        reactant_label="Site 1",
+        product_key="site-2",
+        product_label="Site 2",
+        has_project=True,
+        has_eligible_endpoints=True,
+        symmetry_note="Hops related by the host's symmetry are listed once.",
+    )
+    return AddHopsDialog(endpoints, lambda _reactant, _product, _length: True)
+
+
+def _choose_transition_state(ctx):
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+    from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from tests.app.test_transition_state_explorer_widget import (
+        _all_dimension_candidates,
+        _cubic_host,
+        _sample_saved_rows,
+    )
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-1",
+                label="Site 1 → Site 2",
+                start_fractional=(0.5, 0.5, 0.0),
+                end_fractional=(0.5, 0.5, 0.5),
+                structure=_cubic_host(),
+                candidates=_all_dimension_candidates(),
+            )
+        ]
+    )
+    explorer.set_saved_transition_states(_sample_saved_rows())
+    dialog.finished.connect(lambda _result: explorer.shutdown())
+    return dialog
+
+
 # Target name -> builder. A name is its dialog's class name, with a variant in brackets.
 DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
+    "AddHopsDialog": _add_hops,
     "AtomPhaseDialog": _atom_phase,
     "BlockParameterDialog": _block_parameter,
     "CastepSetupDialog": _castep_setup,
+    "ChooseTransitionStateDialog": _choose_transition_state,
     "ClusterSetupDialog": _cluster_setup,
     "ClusterSubmissionDialog": _cluster_submission,
     "ComparisonJobDialog": _comparison_job,
@@ -1044,12 +1103,17 @@ def _page_routes() -> tuple[str, ...]:
     return PAGE_ROUTES
 
 
-# A page walked in a second state too, named after its route.
+# Pages walked in a second state too, named after their route.
 WITH_AN_ANALYSIS = "muon_analysis (with an analysis)"
+# Energy Barriers with no hop selected: the step card shows the first selected hop's
+# lines, or none, and its controls come and go with the selection.
+NO_HOP_SELECTED = "energy_barriers (no hop selected)"
+# Energy Barriers after its viewer has been popped out and docked back.
+VIEWER_RESTORED = "energy_barriers (viewer popped out and restored)"
 
 
 def _page_cases() -> tuple[str, ...]:
-    return (*_page_routes(), WITH_AN_ANALYSIS)
+    return (*_page_routes(), WITH_AN_ANALYSIS, NO_HOP_SELECTED, VIEWER_RESTORED)
 
 
 @pytest.fixture
@@ -1090,7 +1154,8 @@ def _focus_first_stop(root: QWidget) -> bool:
 def _show_page(window, case: str) -> QWidget:
     """Open a page case in ``window`` with its rows put in, and return the page.
 
-    ``WITH_AN_ANALYSIS`` is Muon Site Analysis given an analysis, which it shows as a tab.
+    ``WITH_AN_ANALYSIS`` is Muon Site Analysis given an analysis, which it shows as a
+    tab; ``NO_HOP_SELECTED`` and ``VIEWER_RESTORED`` are Energy Barriers in those states.
     """
 
     from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
@@ -1118,7 +1183,16 @@ def _show_page(window, case: str) -> QWidget:
     if route in _SHOW_ROWS:
         _SHOW_ROWS[route](window)
     QApplication.processEvents()
-    return window._main_stack.currentWidget()
+    page = window._main_stack.currentWidget()
+    if case == NO_HOP_SELECTED:
+        page._sources_table.clearSelection()
+    elif case == VIEWER_RESTORED:
+        page._toggle_viewer_popout()
+        QApplication.processEvents()
+        assert page._viewer_popout_window is not None
+        page._viewer_popout_window.close()
+    QApplication.processEvents()
+    return page
 
 
 @pytest.mark.parametrize("case", _page_cases())

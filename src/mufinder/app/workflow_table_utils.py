@@ -1152,10 +1152,43 @@ NO_ROWS_TO_RUN_TOOLTIP = "There are no rows to run."
 _BLOCKED_STATUS_ORDER = ("submitting", "queued", "running", "retrieving", "active", "completed")
 
 
-def _status_can_run(status: str) -> bool:
-    # Run follows the submit filter, which accepts rows whose job ended: the
-    # submit cycle runs the job again.
+def confirm_cancel_calculations(parent: QWidget | None, count: int) -> bool:
+    """Ask before cancelling ``count`` rows' calculations, as a row menu's Cancel does."""
+
+    phrase = plural(count, "calculation", "calculations")
+    return confirm_destructive(
+        parent,
+        "Cancel calculations",
+        f"Cancel {phrase}?",
+        "",
+        f"Cancel {phrase}",
+        DONT_CANCEL_TEXT,
+    )
+
+
+def row_status_can_run(status: str) -> bool:
+    """Whether the row menu offers Run for a row with ``status``.
+
+    Run follows the submit filter, which accepts rows whose job ended: the
+    submit cycle runs the job again.
+    """
+
     return not status or status in READY_WORKFLOW_ROW_STATUSES
+
+
+def row_status_can_cancel(status: str) -> bool:
+    """Whether the row menu offers Cancel for a row with ``status``: its job is active."""
+
+    return status in _ACTIVE_ROW_STATUSES
+
+
+def row_status_can_inspect(status: str) -> bool:
+    """Whether the row menu offers Inspect failure for a row with ``status``."""
+
+    return status in _INSPECTABLE_ROW_STATUSES
+
+
+_status_can_run = row_status_can_run
 
 
 def run_blocked_reason_for_rows(
@@ -1250,14 +1283,8 @@ def standard_row_actions(
         return lambda row: predicate(status_for_row(row))
 
     def _confirmed_cancel(rows: Sequence[object]) -> None:
-        phrase = plural(len(rows), "calculation", "calculations")
-        if confirm_parent is not None and not confirm_destructive(
-            confirm_parent,
-            "Cancel calculations",
-            f"Cancel {phrase}?",
-            "",
-            f"Cancel {phrase}",
-            DONT_CANCEL_TEXT,
+        if confirm_parent is not None and not confirm_cancel_calculations(
+            confirm_parent, len(rows)
         ):
             return
         assert cancel is not None
@@ -1303,7 +1330,7 @@ def standard_row_actions(
                 bool,
                 _confirmed_cancel,
                 on_rows=True,
-                applies_to_row=_status_is(lambda status: status in _ACTIVE_ROW_STATUSES),
+                applies_to_row=_status_is(row_status_can_cancel),
             )
         )
     if inspect is not None:
@@ -1313,7 +1340,7 @@ def standard_row_actions(
                 bool,
                 _rows(inspect),
                 on_rows=True,
-                applies_to_row=_status_is(lambda status: status in _INSPECTABLE_ROW_STATUSES),
+                applies_to_row=_status_is(row_status_can_inspect),
             )
         )
 
