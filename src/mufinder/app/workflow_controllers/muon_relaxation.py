@@ -1596,10 +1596,31 @@ class MuonRelaxationController(RelaxationController):
     def unstage_row(self, key: str) -> bool:
         """Remove row ``key`` as its remove button does, after the page's confirmation.
 
-        Returns whether the row went.
+        Refused (``False``, nothing asked) when a definition binds ``key`` to a
+        job of another site: the removal would take that job too. Returns
+        whether the row went.
         """
 
+        site_id = self.row_site(key)
+        if site_id is None or self._key_holds_another_sites_job(key, site_id):
+            return False
         return self._view.remove_row(key)
+
+    def _key_holds_another_sites_job(self, key: str, site_id: UUID) -> bool:
+        """Whether any definition binds ``key`` to a job of a site other than ``site_id``."""
+
+        if self._context.document() is None:
+            return False
+        for definition in self.definitions():
+            config = deserialize_muon_relaxation_config(
+                definition.parameters.get("configuration", {})
+            )
+            for row in config.rows if config is not None else ():
+                if muon_relaxation_row_key(row) != key or row.site_id == site_id:
+                    continue
+                if self.job_for_label(definition, row.label, row.charge_state) is not None:
+                    return True
+        return False
 
     def _row_job_now(self, key: str, job_id: UUID) -> Job | None:
         """Job ``job_id`` while row ``key`` is still bound to it, else ``None``."""

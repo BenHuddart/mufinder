@@ -4400,6 +4400,13 @@ def test_hop_card_stages_the_relaxation_with_its_own_hops_endpoint(
         lambda job, directory: used.append(str(job.id)) or real_values(job, directory),
     )
 
+    # The endpoint's folder holds its own inputs.
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "observed_relaxation_settings",
+        lambda _document, _job, _directory: {},
+    )
+
     controller.run_card_action("stage_relaxation", "source-key")
 
     # The card's hop starts from its own initial endpoint, not the dialog's last pick.
@@ -4607,3 +4614,32 @@ def test_hop_card_opens_an_endpoints_hessian_modes(tmp_path: Path) -> None:
         str(projection.final_hessian.result_id),
         str(projection.initial_hessian.result_id),
     ]
+
+
+def test_staging_takes_no_settings_from_inputs_a_newer_job_wrote_over(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record = seed_unrelaxed_transition_state(document, name="TS card")
+    owner = FakeSaddleRelaxationOwner()
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(saddle_relaxations=owner),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "observed_relaxation_settings",
+        lambda _document, _job, _directory: None,
+    )
+
+    controller.stage_transition_state_relaxation(str(ts_record.id), hop_key="source-key")
+
+    ((name, _args, kwargs),) = owner.calls
+    assert name == "stage_transition_state_row"
+    assert kwargs["parameter_values"] is None

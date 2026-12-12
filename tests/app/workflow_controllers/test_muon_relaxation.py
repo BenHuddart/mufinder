@@ -4478,3 +4478,35 @@ def test_a_rows_job_is_cancelled_or_inspected_only_while_the_row_holds_it(
         assert cancelled == [[job]]
     finally:
         widget.close()
+
+
+def test_unstaging_a_row_whose_key_holds_another_sites_job_is_refused(qapp, tmp_path: Path) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+
+    service, document, host, site, widget, controller, _persisted, _window = _row_keyed_controller(
+        tmp_path
+    )
+    try:
+        key = controller.stage_transition_state_row(site, charge_state="positive_muon")
+        assert key == "positivemuon:ts"
+        # An older definition binds the same key to another site's job.
+        older = service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters={"rows": []},
+            output_directory=document.project_root / "files" / "muon_relaxation_old",
+        )
+        other = MuonRelaxationRow(
+            site_id=uuid4(),
+            label="ts",
+            initial_fractional_position=(0.1, 0.1, 0.1),
+            charge_state="positive_muon",
+        )
+        _bind_rows(
+            older, [(other, _muon_job(service, document, "ts", "castep_positivemuon_relaxation"))]
+        )
+
+        assert controller.unstage_row(key) is False
+        assert widget.has_row(key)
+    finally:
+        widget.close()

@@ -400,7 +400,13 @@ _RELAXATION_CARD_ACTIONS = frozenset(
 )
 #: The Relaxation-line actions on the row the Muon Sites page lists under its key.
 _RELAXATION_PAGE_ROW_ACTIONS = frozenset(
-    {"configure_relaxation", "run_relaxation_local", "run_relaxation_cluster", "unstage_relaxation"}
+    {
+        "configure_relaxation",
+        "run_relaxation_local",
+        "run_relaxation_cluster",
+        "unstage_relaxation",
+        "show_relaxation",
+    }
 )
 #: Where the keyboard focus goes on the Relaxation line after each of its actions.
 _RELAXATION_NEXT_FOCUS: dict[str, tuple[str, ...]] = {
@@ -1207,9 +1213,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         charge_state, supercell_matrix, reference, _cell = self._relaxation_reference(
             document, record, muon_site, hop_key
         )
+        # The endpoint's settings only while its folder still holds its own inputs: a
+        # newer job that wrote the same seed there did not run with this hop's settings.
         parameter_values = (
             source_relaxation_parameter_values(reference.job, self._context.job_output_directory)
             if reference is not None
+            and observed_relaxation_settings(
+                document, reference.job, self._context.job_output_directory
+            )
+            is not None
             else None
         )
         try:
@@ -1255,6 +1267,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         if reference is None:
             return ()
+        saddle_job = document.jobs.get(row.job_id) if row.job_id is not None else None
+        if saddle_job is not None and saddle_job.status != JobStatus.DEFINED:
+            # A submitted row is compared by what its job ran with, read from its inputs.
+            ran_with = observed_relaxation_settings(
+                document, saddle_job, self._context.job_output_directory
+            )
+            if ran_with:
+                row = replace(row, parameter_values={**row.parameter_values, **ran_with})
         settings = observed_relaxation_settings(
             document, reference.job, self._context.job_output_directory
         )
@@ -2302,8 +2322,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         row_key = current[0]
         if action == "stage_relaxation":
             return bool(self.stage_transition_state_relaxation(site_id, hop_key=key, refresh=False))
-        if action == "show_relaxation":
-            return owner.show_row(row_key)
         if action in _RELAXATION_PAGE_ROW_ACTIONS:
             # The page's row under that key must be this transition state's, not another
             # site's that took its label.
@@ -2314,6 +2332,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                     "use Show in Muon Sites to find it"
                 )
                 return False
+        if action == "show_relaxation":
+            return owner.show_row(row_key)
         if action == "configure_relaxation":
             return owner.configure_row(row_key)
         if action in ("run_relaxation_local", "run_relaxation_cluster"):
@@ -2322,12 +2342,20 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             return owner.run_row(row_key, target=target)
         if action == "unstage_relaxation":
-            return owner.unstage_row(row_key)
+            if owner.unstage_row(row_key):
+                return True
+            self._context.status_message("The relaxation's row was kept")
+            return False
         job_id = current[1]
         if job_id is None:
             return False
         if action == "inspect_relaxation":
-            return owner.inspect_row_failure(row_key, job_id)
+            if owner.inspect_row_failure(row_key, job_id):
+                return True
+            self._context.status_message(
+                "Muon Sites does not list this relaxation's job; inspect it from the Job Dashboard"
+            )
+            return False
         # cancel_relaxation
         if not self._confirm_relaxation_cancel(projection):
             return False
@@ -2357,9 +2385,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             if site_id is not None
             else []
         )
-        names = [
-            other.name if (other := self.hop_projection(hop)) is not None else hop for hop in others
-        ]
+        hop_names = self._hop_names()
+        names = [hop_names.get(hop, hop) for hop in others]
         detail = (
             f"{plural(len(others), 'other hop links', 'other hops link')} this transition state "
             f"and will lose its relaxation too: {', '.join(names)}."

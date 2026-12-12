@@ -102,7 +102,8 @@ Running the workflow
    transverse imaginary mode) and ``Mark as stopping site`` (if a relaxed
    candidate turns out to be a local minimum). ``Stage relaxation`` takes its
    calculation settings from the hop's initial endpoint, so the relaxed saddle
-   compares with that hop. Each saved transition state in the
+   compares with that hop, while the endpoint's folder still holds its own
+   inputs (otherwise the row takes the project's defaults). Each saved transition state in the
    ``Choose transition state`` window has ``Stage relaxation`` (which stages
    without leaving the window), ``Run muon Hessian…``, ``Open modes``,
    ``Nudge off ridge…`` and ``Mark as stopping site``; configuring, running,
@@ -242,8 +243,12 @@ The step card
     basis or k-points that this hop's initial endpoint did not use, the line
     says which (``Staged with a 2×2×2 supercell; this hop's endpoints use the
     unit cell: energies will not be comparable.``) and the row is left as it
-    is. A button that acts on the page's row does nothing when the page lists
-    another site's row under that name; ``Show in Muon Sites`` finds it;
+    is. A submitted relaxation is compared by what its job ran with. A button
+    that acts on the page's row does nothing, and says so in the status bar,
+    when the page does not list this transition state's row under that name
+    (another site's row took it, or the row is in an earlier configuration);
+    ``Unstage`` also keeps a row whose name an earlier configuration gives to
+    another site's job;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
     Hessian, then the verdict (``One unstable mode with the host fixed`` for a
     first-order saddle, ``One unstable mode in the full cell`` for a full-cell

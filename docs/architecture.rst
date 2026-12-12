@@ -3193,7 +3193,8 @@ Controller summary
        ``Configure…`` dialog, parented to the window), ``run_row`` (the page's
        checks through ``RowTableWidget.submission_config``, which its own run
        buttons use, then ``configure`` and ``submit`` for that row alone),
-       ``unstage_row`` (the row's removal and its question),
+       ``unstage_row`` (the row's removal and its question, refused while a
+       definition binds the key to another site's job),
        ``cancel_row_job`` and ``inspect_row_failure`` (only while the row
        still holds that job; inspection goes through the page's
        ``inspect_failed_requested``), ``show_row`` and ``row_site`` (the site
@@ -3359,10 +3360,11 @@ Controller summary
        transition state, ``hops_linking_transition_state``), acts on a page
        row only while ``row_site`` says it is the transition state's, and
        leaves the keyboard focus on the line's next button. The line names
-       the settings the deciding row (``SiteRelaxationLine.staged_row``) does
-       not share with the hop's initial endpoint, read from the endpoint's
-       own inputs (``observed_relaxation_settings``,
-       ``mufinder.services.stopping_sites``). The band's run,
+       the settings the deciding row (``SiteRelaxationLine.staged_row``, or
+       for a submitted row what its job ran with) does not share with the
+       hop's initial endpoint, both read from each job's own inputs
+       (``observed_relaxation_settings``, ``mufinder.services.stopping_sites``),
+       which staging also requires before it copies the endpoint's settings. The band's run,
        cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.

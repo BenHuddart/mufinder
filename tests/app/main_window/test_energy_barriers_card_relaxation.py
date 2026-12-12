@@ -59,10 +59,10 @@ ENDPOINT_SETTINGS = {"kpoint_mp_grid": (2, 2, 2), "cut_off_energy": ValueWithUni
 
 
 @pytest.fixture
-def card_page(main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def card_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Open a project whose two hops share one unrelaxed transition state; show the first."""
 
-    window = main_window
+    window = shown_main_window
     # The jobs these tests start have no process behind them: nothing polls for one.
     window._jobs.check_timer.stop()
     window.show()
@@ -499,3 +499,25 @@ def test_a_page_row_of_another_site_under_the_key_is_not_touched(
     assert opened == []
     assert submitted == []
     assert "not on Muon Sites" in window.statusBar().currentMessage()
+
+
+@pytest.mark.parametrize("dispatched", [True, False], ids=["accepted", "dismissed"])
+def test_run_on_cluster_submits_that_row_to_the_cluster(
+    card_page, monkeypatch: pytest.MonkeyPatch, dispatched: bool
+) -> None:
+    window, doc, ts, controller, view = card_page
+    key = _staged(card_page)
+    owner = window._muon_relaxation_controller
+    asked: list[tuple[list[str], str]] = []
+
+    def _submit(keys, *, target, default_cluster_name=None):
+        asked.append((list(keys), target))
+        owner._last_submit_dispatched = dispatched
+
+    monkeypatch.setattr(owner, "submit", _submit)
+    jobs_before = set(doc.jobs)
+    view.hop_card.button("run_relaxation_cluster").click()
+
+    assert asked == [([key], "cluster")]
+    assert set(doc.jobs) == jobs_before
+    assert view.current_hop_key() == "source-key"
