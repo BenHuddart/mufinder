@@ -15,7 +15,12 @@ from mufinder.domain.models import Project, ProvenanceRecord
 from mufinder.services import site_generation_service
 from mufinder.services.project_document import ProjectDocument
 from tests.support.symmetry_hosts import cof2_host
-from tests.support.journal import barrier_record, generation_record, hyperfine_record
+from tests.support.journal import (
+    barrier_record,
+    generation_record,
+    hyperfine_record,
+    pristine_record,
+)
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.journal import (
     build_journal,
@@ -2499,6 +2504,97 @@ def test_an_older_hyperfine_job_has_no_finding_to_backfill() -> None:
     assert findings_only(journal).days == ()
 
 
+def test_a_pristine_relaxation_entry_gives_what_the_relaxation_did_to_the_cell() -> None:
+    entry = build_journal("Study", [pristine_record(_at(10))]).days[0].entries[0]
+
+    assert entry.title == "Pristine relaxation finished"
+    assert entry.stamp_kind == "success"
+    assert entry.is_finding
+    assert entry.workflow_label == "Pristine Relaxation"
+    assert entry.open_label == "Open in Pristine Relaxation"
+    assert entry.body == "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
+    assert entry_details(entry).lines == (
+        "a (Å): 4.695 → 4.709 (+0.30 %)",
+        "b (Å): 4.695 → 4.709 (+0.30 %)",
+        "c (Å): 3.18 → 3.1736 (-0.20 %)",
+        "α (°): 90 → 90 (+0.00 %)",
+        "β (°): 90 → 90 (+0.00 %)",
+        "γ (°): 90 → 90 (+0.00 %)",
+        "V (Å³): 70.098 → 70.373 (+0.39 %)",
+        "RMSD (Å): 0.00412",
+        "Max displacement (Å): 0.00631",
+    )
+
+
+def test_a_pristine_relaxation_leaves_out_what_did_not_change_at_the_shown_precision() -> None:
+    record = pristine_record(_at(10), lattice_after={"a": 4.6951, "c": 3.1736})
+
+    entry = build_journal("Study", [record]).days[0].entries[0]
+
+    assert entry.body == "Relaxed cell: c -0.20 %; space group unchanged"
+
+
+def test_a_pristine_relaxation_that_moved_no_lattice_parameter_says_so() -> None:
+    record = pristine_record(_at(10), lattice_after={"a": 4.69501})
+
+    entry = build_journal("Study", [record]).days[0].entries[0]
+
+    assert entry.body == "Relaxed cell: lattice unchanged; space group unchanged"
+
+
+def test_a_fixed_cell_pristine_relaxation_says_cell_fixed() -> None:
+    record = pristine_record(_at(10), lattice_after={}, fixed_cell=True)
+
+    entry = build_journal("Study", [record]).days[0].entries[0]
+
+    assert entry.body == "Relaxed cell: cell fixed; space group unchanged"
+    assert "a (Å): 4.695 → 4.695 (+0.00 %)" in entry_details(entry).lines
+
+
+def test_a_pristine_relaxation_that_lowered_the_symmetry_names_both_space_groups() -> None:
+    record = pristine_record(
+        _at(10),
+        lattice_after={"a": 4.709, "b": 4.68},
+        same_space_group=False,
+        space_group_after="Pnnm (58)",
+    )
+
+    entry = build_journal("Study", [record]).days[0].entries[0]
+
+    assert entry.body == (
+        "Relaxed cell: a +0.30 %, b -0.32 %; space group P4₂/mnm (136) → Pnnm (58)"
+    )
+
+
+def test_a_pristine_relaxation_without_a_space_group_leaves_it_out() -> None:
+    record = pristine_record(_at(10), same_space_group=None, space_group_after="N/A")
+
+    entry = build_journal("Study", [record]).days[0].entries[0]
+
+    assert entry.body == "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %"
+
+
+def test_an_older_pristine_relaxation_has_no_finding_to_backfill() -> None:
+    job_id = uuid4()
+    completed = ProvenanceRecord(
+        timestamp=_at(11),
+        action="job_completed",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        parameters={"job_label": "pristine_relax_relax_1", "row_label": "relax_1"},
+        job_id=job_id,
+    )
+    submission = replace(
+        _submission([job_id], hour=10), workflow_stage=WorkflowStage.PRISTINE_RELAXATION
+    )
+
+    journal = build_journal("Older", [submission, completed])
+
+    (entry,) = [entry for day in journal.days for entry in day.entries]
+    assert entry.workflow_label == "Pristine Relaxation"
+    assert not entry.is_finding
+    assert findings_only(journal).days == ()
+
+
 def test_findings_export_as_their_summary_line() -> None:
     record = ProvenanceRecord(
         action="barrier_calculated",
@@ -2527,6 +2623,7 @@ _FINDING_ACTIONS = (
     ("quantum_corrected", WorkflowStage.QUANTUM_CORRECTIONS),
     ("barrier_calculated", WorkflowStage.ENERGY_BARRIERS),
     ("hyperfine_calculated", WorkflowStage.HYPERFINE_COUPLING),
+    ("pristine_relaxed", WorkflowStage.PRISTINE_RELAXATION),
 )
 
 

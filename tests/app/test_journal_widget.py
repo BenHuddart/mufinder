@@ -26,7 +26,12 @@ from PySide6.QtWidgets import (
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
-from tests.support.journal import barrier_record, generation_record, hyperfine_record
+from tests.support.journal import (
+    barrier_record,
+    generation_record,
+    hyperfine_record,
+    pristine_record,
+)
 from tests.support.qt import assert_tab_leaves_table, open_and_take_focus, press_key
 
 
@@ -729,6 +734,19 @@ def test_findings_only_shows_a_hyperfine_coupling(qapp) -> None:
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     assert [card.entry.title for card in _cards(widget)] == ["Hyperfine coupling calculated"]
+    widget.close()
+
+
+def test_findings_only_shows_a_pristine_relaxation(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Pristine", [_record(9), pristine_record(_local(10))])
+
+    (switch,) = [box for box in widget.findChildren(QCheckBox) if box.text() == "Findings only"]
+    switch.click()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert [card.entry.title for card in _cards(widget)] == ["Pristine relaxation finished"]
     widget.close()
 
 

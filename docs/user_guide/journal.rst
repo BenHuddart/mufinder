@@ -163,6 +163,16 @@ entries ``Findings only`` shows.
    * - Entry
      - Written when
      - Example summary and details
+   * - ``Pristine relaxation finished``
+     - A Pristine Relaxation job completes with a relaxed structure
+     - ``Relaxed cell: a +0.30 %, b +0.30 %, c +0.25 %; space group
+       unchanged``, or ``space group P4₂/mnm (136) → Pnnm (58)`` when the
+       symmetry changed. A lattice parameter whose change rounds to
+       ``+0.00 %`` is left out (``lattice unchanged`` when none changed), and a
+       fixed-cell relaxation says ``cell fixed``. The lattice before and after,
+       the RMSD and the largest displacement. The numbers are those a
+       comparison table of the relaxed structure against the structure it
+       started from shows, rounded as the table rounds them.
    * - ``UEP minima found``
      - A UEP batch search that found minima is grouped
      - ``UEP: 3 distinct sites; lowest at (0.000, 0.500, 0.000)``. Each site's
@@ -210,10 +220,10 @@ A field or simulation calculated at an unrelaxed UEP site says it is an estimate
 
 An entry keeps what it was written with: a later calculation adds a new entry
 rather than changing an old one. Each finding keeps a fingerprint of its inputs,
-and a UEP grouping, a site grouping, a magnetic field and a hyperfine coupling
-also of what they found.
+and a UEP grouping, a site grouping, a magnetic field, a hyperfine coupling
+and a pristine relaxation also of what they found.
 A finding whose fingerprint matches the latest entry about the same thing (the
-same UEP job, workspace, Magnetic Fields page, simulation or row) on the same
+same UEP job, workspace, Magnetic Fields page, simulation, row or relaxation) on the same
 day adds no entry; on a later day it does. Some repeats add no entry on any
 day: a Magnetic Fields calculation that gives the values already stored, and a
 UEP grouping tolerance that gives the same groups. Going back to an earlier
@@ -265,8 +275,9 @@ reconstructing what happened during a project, including:
 - ``Cluster positions…`` (the anchor and the starts moved), staging generated
   sites for relaxation, and removing generated sites
 - creating a relaxation analysis workspace
-- findings: UEP minima, grouped sites, magnetic fields, polarisation simulations,
-  zero-point energies, hyperfine couplings and energy barriers (see `Findings`_)
+- findings: what a pristine relaxation did to the cell, UEP minima, grouped
+  sites, magnetic fields, polarisation simulations, zero-point energies,
+  hyperfine couplings and energy barriers (see `Findings`_)
 - calculation submission milestones with each batch's outcome, and continuation
   runs. A muon-relaxation batch names its charge state (``Muon relaxations
   launched: muonium``), so a positive-muon run and a muonium run of the same

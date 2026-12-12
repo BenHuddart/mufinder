@@ -48,7 +48,10 @@ Running the workflow
 7. **Read the relaxed lattice.** When a job completes, its ``a (Ang)``,
    ``b (Ang)`` and ``c (Ang)`` cells show each relaxed length and its change
    against the host, for example ``4.7091 (+0.30 %)``. A job whose CASTEP output
-   reports incomplete geometry convergence is marked failed.
+   reports incomplete geometry convergence is marked failed. The
+   :doc:`/user_guide/journal` records each completed relaxation as a
+   ``Pristine relaxation finished`` finding, with the numbers a comparison
+   table of the relaxed cell against its start would show.
 8. **Compare with experiment.** Click ``Generate comparison table…`` (see
    `The comparison table`_), or use a completed fixed-cell relaxation as the
    comparison host in :ref:`displacement-analysis`.

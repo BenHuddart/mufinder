@@ -280,3 +280,19 @@ def test_format_with_change_without_a_reference_is_the_value_alone() -> None:
 def test_format_with_change_takes_the_significant_figures_of_the_value() -> None:
     assert sm.format_with_change(4.70908, 4.695, digits=5) == "4.7091 (+0.30 %)"
     assert sm.format_with_change(4.70908, None, digits=5) == "4.7091"
+
+
+def test_the_percent_change_is_the_one_the_table_shows() -> None:
+    assert sm.shown_percent_change(4.70908, 4.695) == 0.3
+    assert sm.format_percent_change(4.70908, 4.695) == "+0.30 %"
+    assert sm.format_percent_change(3.1736, 3.18) == "-0.20 %"
+    assert sm.shown_percent_change(89.99999, 90.0) == 0.0
+    assert sm.format_percent_change(89.99999, 90.0) == "+0.00 %"
+    assert sm.shown_percent_change(5.0, None) is None
+    assert sm.format_percent_change(5.0, 0.0) == ""
+
+
+def test_a_table_number_has_six_significant_figures_and_none_is_unavailable() -> None:
+    assert sm.format_metric_number(4.7090812) == "4.70908"
+    assert sm.format_metric_number(4.70908, digits=5) == "4.7091"
+    assert sm.format_metric_number(None) == "N/A"

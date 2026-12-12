@@ -10,6 +10,13 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.routes import MAGNETIC_FIELDS_POLARISATION_ROUTE
 from mufinder.domain.text import format_whole_mev, plural
+from mufinder.science.structure_metrics import (
+    format_metric_number,
+    format_percent_change,
+    format_with_change,
+    metric_definitions,
+    shown_percent_change,
+)
 from mufinder.services.hyperfine_results import hyperfine_value_texts
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.quantum_results import WARNING_MARK
@@ -534,4 +541,65 @@ def _hyperfine_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     if texts.dipolar_mhz:
         lines.append(f"Dipolar principal values {texts.dipolar_mhz} MHz")
     entry = _finding(record, stamp_kind="success", title="Hyperfine coupling calculated", body=body)
+    return replace(entry, detail_lines=tuple(lines))
+
+
+#: The lattice parameters a pristine relaxation's summary names when they changed.
+_CELL_PARAMETER_KEYS = ("a", "b", "c", "alpha", "beta", "gamma")
+
+
+def _pristine_relaxed_entry(record: ProvenanceRecord) -> JournalEntry:
+    """``Relaxed cell: a +0.30 %, c -0.20 %; space group unchanged``.
+
+    The numbers read as a comparison table of the relaxed structure against its
+    start shows them: a lattice parameter whose change rounds to ``+0.00 %`` is
+    left out of the summary, and a fixed-cell relaxation says ``cell fixed``.
+    """
+
+    definitions = {definition.key: definition for definition in metric_definitions()}
+    raw_before = record.parameters.get("lattice_before")
+    raw_after = record.parameters.get("lattice_after")
+    before = raw_before if isinstance(raw_before, Mapping) else {}
+    after = raw_after if isinstance(raw_after, Mapping) else {}
+
+    def pair(key: str) -> tuple[float, float] | None:
+        old, new = _number(before.get(key)), _number(after.get(key))
+        return None if old is None or new is None else (old, new)
+
+    parts = []
+    pairs = {key: values for key in _CELL_PARAMETER_KEYS if (values := pair(key)) is not None}
+    if record.parameters.get("fixed_cell") is True:
+        parts.append("cell fixed")
+    elif pairs:
+        changes = [
+            f"{definitions[key].label} {format_percent_change(new, old)}"
+            for key, (old, new) in pairs.items()
+            if shown_percent_change(new, old) not in (None, 0.0)
+        ]
+        parts.append(", ".join(changes) or "lattice unchanged")
+    same = record.parameters.get("same_space_group")
+    if same is True:
+        parts.append("space group unchanged")
+    elif same is False:
+        old_group = _text_param(record, "space_group_before") or "N/A"
+        new_group = _text_param(record, "space_group_after") or "N/A"
+        parts.append(f"space group {old_group} → {new_group}")
+    body = "Relaxed cell: " + "; ".join(parts) if parts else "Relaxed cell"
+
+    lines = []
+    for key in (*_CELL_PARAMETER_KEYS, "cell_volume"):
+        if (values := pair(key)) is not None:
+            definition = definitions[key]
+            lines.append(
+                f"{definition.label} ({definition.unit}): {format_metric_number(values[0])} → "
+                f"{format_with_change(values[1], values[0])}"
+            )
+    for key, parameter in (("rmsd", "rmsd_A"), ("max_displacement", "max_displacement_A")):
+        if (value := _number(record.parameters.get(parameter))) is not None:
+            definition = definitions[key]
+            lines.append(f"{definition.label} ({definition.unit}): {format_metric_number(value)}")
+    raw_notes = record.parameters.get("notes")
+    if isinstance(raw_notes, list):
+        lines.extend(str(note).strip() for note in raw_notes if str(note).strip())
+    entry = _finding(record, stamp_kind="success", title="Pristine relaxation finished", body=body)
     return replace(entry, detail_lines=tuple(lines))

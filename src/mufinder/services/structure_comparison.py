@@ -570,11 +570,71 @@ def build_comparison_table(
     )
 
 
+#: The lattice rows of the comparison table, in its order.
+LATTICE_METRIC_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
+
+
+@dataclass(frozen=True, slots=True)
+class RelaxedCellChange:
+    """What a comparison table of a relaxed structure against its start holds.
+
+    ``lattice_before`` and ``lattice_after`` are the table's lattice rows
+    (:data:`LATTICE_METRIC_KEYS`) for the two columns, a supercell's read per
+    host cell; ``rmsd_A`` and ``max_displacement_A`` its displacement rows; the
+    space groups are the texts the table shows (``P4₂/mnm (136)``) and
+    ``same_space_group`` its ``Same space group`` row, ``None`` when spglib
+    found no group. ``notes`` are the table's warnings about the column.
+    """
+
+    lattice_before: dict[str, float]
+    lattice_after: dict[str, float]
+    rmsd_A: float | None
+    max_displacement_A: float | None
+    space_group_before: str
+    space_group_after: str
+    same_space_group: bool | None
+    notes: tuple[str, ...] = ()
+
+
+def relaxed_cell_change(start: Structure, relaxed: Structure, *, label: str) -> RelaxedCellChange:
+    """Compare ``relaxed`` with ``start`` as a comparison table of the two would.
+
+    ``label`` is the column's label, ``DFT (<row>)`` in a table. The values are
+    the ones :func:`build_comparison_table` stores for that column. Raises
+    :class:`ValueError` when the structures cannot be compared.
+    """
+
+    data = comparison_result_data(
+        compare_structures(
+            start,
+            [DftComparisonInput(label=label, structure=relaxed, structure_id=relaxed.id)],
+        ),
+        parameter_differences=[],
+    )
+    before = data["experimental_values"]
+    (column,) = data["dft_columns"]
+    after = column["values"]
+    prefix = f"{label}: "
+    return RelaxedCellChange(
+        lattice_before={key: float(before[key]["value"]) for key in LATTICE_METRIC_KEYS},
+        lattice_after={key: float(after[key]["value"]) for key in LATTICE_METRIC_KEYS},
+        rmsd_A=after["rmsd"]["value"],
+        max_displacement_A=after["max_displacement"]["value"],
+        space_group_before=str(before["space_group"]["display"]),
+        space_group_after=str(after["space_group"]["display"]),
+        same_space_group=after["space_group_match"]["value"],
+        notes=tuple(warning.removeprefix(prefix) for warning in data["warnings"]),
+    )
+
+
 __all__ = [
+    "LATTICE_METRIC_KEYS",
+    "RelaxedCellChange",
     "UNAVAILABLE_PARAMETER_TEXT",
     "UNSET_PARAMETER_TEXT",
     "build_comparison_table",
     "comparison_inputs",
     "comparison_result_data",
     "parameter_difference_rows",
+    "relaxed_cell_change",
 ]

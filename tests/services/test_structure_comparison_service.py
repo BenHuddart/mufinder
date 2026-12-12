@@ -16,11 +16,13 @@ from mufinder.science.structure_metrics import metric_definitions
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import CompletedPristineJob
 from mufinder.services.structure_comparison import (
+    LATTICE_METRIC_KEYS,
     UNAVAILABLE_PARAMETER_TEXT,
     UNSET_PARAMETER_TEXT,
     build_comparison_table,
     comparison_inputs,
     parameter_difference_rows,
+    relaxed_cell_change,
 )
 
 
@@ -644,3 +646,39 @@ def test_a_new_table_reloads_without_definitions(tmp_path: Path) -> None:
     loaded = service.load_project(root).comparison_tables[table.id]
     assert isinstance(loaded, ComparisonTable)
     assert loaded.result_data["dft_columns"][0]["values"]["a"]["display"] == "5.1 (+2.00 %)"
+
+
+def test_a_relaxed_cell_change_holds_what_a_table_of_the_two_stores() -> None:
+    host = _cubic("Host", 5.0)
+    relaxed = Structure(
+        label="Relaxed",
+        lattice_vectors=[[10.1, 0.0, 0.0], [0.0, 5.05, 0.0], [0.0, 0.0, 5.05]],
+        species=["Si", "Si"],
+        fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
+    )
+    label = "DFT (alpha)"
+
+    change = relaxed_cell_change(host, relaxed, label=label)
+    table = build_comparison_table(
+        label="Comparison 1",
+        host=host,
+        inputs=[DftComparisonInput(label=label, structure=relaxed, structure_id=relaxed.id)],
+        jobs=[_job("alpha", relaxed)],
+    )
+
+    experimental = table.result_data["experimental_values"]
+    (column,) = table.result_data["dft_columns"]
+    for key in LATTICE_METRIC_KEYS:
+        assert change.lattice_before[key] == experimental[key]["value"]
+        assert change.lattice_after[key] == column["values"][key]["value"]
+    # A supercell's lattice is read per host cell.
+    assert change.lattice_after["a"] == pytest.approx(5.05)
+    assert change.rmsd_A == column["values"]["rmsd"]["value"]
+    assert change.max_displacement_A == column["values"]["max_displacement"]["value"]
+    assert change.space_group_before == experimental["space_group"]["display"]
+    assert change.space_group_after == column["values"]["space_group"]["display"]
+    assert change.same_space_group is column["values"]["space_group_match"]["value"]
+    assert change.notes == tuple(
+        warning.removeprefix(f"{label}: ") for warning in table.result_data["warnings"]
+    )
+    assert "2 × 1 × 1 supercell; its lattice parameters are shown per host cell." in change.notes
