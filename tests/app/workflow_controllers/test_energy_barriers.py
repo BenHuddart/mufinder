@@ -3062,7 +3062,20 @@ def test_completed_band_preserves_recorded_seed_label_across_renames_and_later_l
     seed_line = card_b.lines["seed"]
     assert seed_line.status in {"Linked saddle (relaxed)", "Linked saddle (unrelaxed)"}
     assert seed_line.tone == ""
-    assert "Submitted with: Original TS" in seed_line.details
+    assert "Submitted with: Original TS (relaxed)" in seed_line.details
+
+    # The band was seeded from this very saddle, relaxed: nothing to add.
+    result.data["seeded_saddle_site_name"] = "Renamed TS"
+    controller.refresh_view()
+    assert _card_for(controller, view, "source-key").lines["seed"].details == ()
+    # The same saddle, but the band recorded it unrelaxed: say how it was submitted.
+    result.data["seeding_mode"] = "unrelaxed_ts"
+    controller.refresh_view()
+    assert _card_for(controller, view, "source-key").lines["seed"].details == (
+        "Submitted with: Renamed TS (unrelaxed)",
+    )
+    result.data["seeding_mode"] = "relaxed_ts"
+    result.data["seeded_saddle_site_name"] = "Original TS"
 
     # Case C: Linking a distinct TS afterwards keeps Original TS primary and surfaces Post-hoc TS.
     assert controller.set_path_saddle(["source-key"], ts_b.id) is True
@@ -4251,8 +4264,8 @@ def test_hop_card_of_a_result_only_band_shows_what_is_recorded(tmp_path: Path) -
         "Highest sampled image: Forward +200 meV  ·  Reverse +100 meV"
     )
     assert not any("Farms" in text for text in card.lines["band"].details)
-    # No hop is left, so there is no live candidate to show.
-    assert "candidate" not in card.lines or not card.lines["candidate"].visible
+    # No hop is left, so the card shows no direct route: nothing live to report.
+    assert not {"candidate", "relaxation", "hessian", "result"} & set(card.lines)
     assert _visible_actions(card) <= {"save_peak"}
     # No hop is left to link and the band recorded no seed: the card does not guess IDPP.
     assert card.lines["seed"].status == "Not recorded"

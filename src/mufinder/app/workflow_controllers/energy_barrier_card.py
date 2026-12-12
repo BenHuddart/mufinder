@@ -129,9 +129,10 @@ def _direct_route(
 ) -> None:
     link = p.link
     if p.is_result_only:
-        # No hop is left to link a transition state to.
-        pass
-    elif link.is_auto:
+        # No hop is left to link a transition state to, and what the catalogue now
+        # says of a saddle is not what the band recorded: the card shows no direct route.
+        return
+    if link.is_auto:
         lines["candidate"] = HopCardLine(status=AUTO_CANDIDATE_TEXT, tone="muted")
     elif link.stale_reason:
         lines["candidate"] = HopCardLine(
@@ -294,9 +295,17 @@ def _seed_text(p: EnergyBarrierHopProjection) -> str:
     if seed.seeding_mode == "auto_idpp":
         return AUTO_SEED_TEXT
     name = seed.saddle_site_name or "a transition state"
-    if seed.seeding_mode == "unrelaxed_ts":
-        return f"{name} (unrelaxed)"
-    return name
+    return f"{name} ({'unrelaxed' if seed.seeding_mode == 'unrelaxed_ts' else 'relaxed'})"
+
+
+def _live_seed_text(p: EnergyBarrierHopProjection) -> str:
+    """What a band submitted now would record as its seed, in :func:`_seed_text`'s words."""
+
+    link = p.link
+    if link.is_auto:
+        return AUTO_SEED_TEXT
+    relaxed = p.saddle is not None and p.saddle.is_relaxed
+    return f"{link.name or 'a transition state'} ({'relaxed' if relaxed else 'unrelaxed'})"
 
 
 def _neb_route(
@@ -329,10 +338,8 @@ def _neb_route(
         seed_status, seed_tone = (submitted, "") if submitted else (SEED_NOT_RECORDED_TEXT, "muted")
         seed_details = []
     # A band keeps what it was submitted with: say so whenever that reads differently
-    # from the live link (another site, a renamed one, or one since relaxed).
-    elif submitted and (
-        p.seed_differs_from_link or submitted != (link.name if not link.is_auto else seed_status)
-    ):
+    # from the live link (another site, a renamed one, or one relaxed since or no longer).
+    elif submitted and (p.seed_differs_from_link or submitted != _live_seed_text(p)):
         seed_details.append(f"Submitted with: {submitted}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
     status_word = (row.status if row is not None else p.neb_job_status).strip()

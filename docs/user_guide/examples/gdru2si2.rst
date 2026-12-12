@@ -125,8 +125,9 @@ site 2, on the diagonal mirror half way between the two copies of site 1. With
 site 2 as the final endpoint, ``Add hops…`` gives one hop of 1.719 Å, the
 first half of that path.
 
-Selecting a row shows its hop in the pristine supercell, here the hop along c
-viewed down b, and the step card beside it shows what its two routes have done.
+Selecting a row shows its hop in the pristine supercell, here the 2.944 Å hop
+along [1 -1 0], seen from across the hop so it runs left to right, and the step
+card beside it shows what its two routes have done.
 The table names the two hops of site 1 by their directions, along c and along
 [1 -1 0].
 
@@ -134,8 +135,8 @@ The table names the two hops of site 1 by their directions, along c and along
    :alt: The Energy Barriers page with three hops: site 1 to site 1 along c,
          1.375 A, and along [1 -1 0], 2.944 A, ready, and site 1 to site 2,
          1.719 A, completed by NEB. The pristine supercell below shows the
-         arrow of the hop along c, and the step card beside it the hop's two
-         routes.
+         arrow of the hop along [1 -1 0], drawn over the atoms, and the step
+         card beside it the hop's two routes.
 
    The 1 → 1′ hops and the 1 → 2 hop that the NEB band follows.
 

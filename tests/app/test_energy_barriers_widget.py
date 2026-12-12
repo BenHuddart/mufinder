@@ -3011,3 +3011,114 @@ def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp)
     finally:
         explorer.shutdown()
         dialog.close()
+
+
+def _band_across_the_seam() -> list:
+    return [
+        _sample_structure(positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (x, 0.25, 0.25)))
+        for x in (0.85, 0.95, 0.05)
+    ]
+
+
+def test_energy_barriers_band_draws_the_muon_where_its_marker_is_across_the_seam(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=_band_across_the_seam())
+    viewer = widget._preview_viewer
+    assert viewer is not None
+
+    widget._apply_preview_index(2)
+
+    # The band leaves the cell at x = 1: the drawn muon and its marker go on together,
+    # rather than the atom jumping back to x = 0.05 while the marker sits at 1.05.
+    shown = viewer._structure
+    assert shown is not None
+    assert shown.fractional_positions[2][0] == pytest.approx(1.05)
+    muon_marker = viewer._point_overlay_specs[-1].positions[0]
+    assert muon_marker[0] == pytest.approx(1.05 * 5.0)
+    trail_end = viewer._line_overlay_specs[-1].end
+    assert trail_end[0] == pytest.approx(1.05 * 5.0)
+    widget.close()
+
+
+def test_energy_barriers_band_trail_returns_after_an_image_loads_afresh(qapp, monkeypatch) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    assert len(viewer._line_overlay_specs) == 2
+    # An image the viewer cannot move into place loads as new, clearing the overlays.
+    monkeypatch.setattr(viewer, "_can_update_structure_geometry_in_place", lambda _s: False)
+
+    widget._apply_preview_index(1)
+
+    assert len(viewer._line_overlay_specs) == 2
+    assert viewer._selected_indexes == [2]
+    widget.close()
+
+
+def test_energy_barriers_hop_overlays_take_the_new_theme_colours(qapp, restore_app_theme) -> None:
+    apply_theme(qapp, THEME_LIGHT)
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(2.0, 0.0, 0.0),
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    light = QColor(structure_overlay_colours().path_arrow).name()
+    assert QColor.fromRgbF(*viewer._line_overlay_specs[0].color).name() == light
+
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+
+    dark = QColor(structure_overlay_colours().path_arrow).name()
+    assert dark != light
+    assert QColor.fromRgbF(*viewer._line_overlay_specs[0].color).name() == dark
+    widget.close()
+
+
+def test_energy_barriers_tab_follows_card_buttons_that_move(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1000, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a", configure=True, save_peak=True))
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    qapp.processEvents()
+    card = widget.hop_card
+    controls = [card.button("configure"), card.button("save_peak"), widget._export_profile_button]
+
+    def in_tab_order() -> list[str]:
+        order, current = [], controls[0]
+        for _ in range(200):
+            if current in controls and current.text() not in order:
+                order.append(current.text())
+            current = current.nextInFocusChain()
+            if current is controls[0]:
+                break
+        return order
+
+    def on_screen() -> list[str]:
+        def place(button):
+            point = button.mapTo(card, QPoint(0, 0))
+            return (point.y(), point.x())
+
+        return [button.text() for button in sorted(controls, key=place)]
+
+    placements = set()
+    for width in (card.minimumWidth(), 900):
+        widget._lower_splitter.setSizes([max(1, widget._lower_splitter.width() - width), width])
+        qapp.processEvents()
+        placements.add(tuple(on_screen()))
+        assert in_tab_order() == on_screen()
+    # The two widths place the buttons differently, so Tab had to follow a move.
+    assert len(placements) == 2
+    widget.close()

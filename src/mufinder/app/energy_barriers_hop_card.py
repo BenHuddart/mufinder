@@ -206,8 +206,11 @@ class _CardLine:
         self._inline_count = 0
         self.tone = ""
 
-    def place_buttons(self, width: int) -> None:
-        """Put the first buttons beside the status while they fit ``width``; the rest below."""
+    def place_buttons(self, width: int) -> bool:
+        """Put the first buttons beside the status while they fit ``width``; the rest below.
+
+        Return whether any button moved between the rows.
+        """
 
         shown = [button for button in self.buttons.values() if not button.isHidden()]
         status = self.status.fontMetrics().horizontalAdvance(self.status.text())
@@ -221,7 +224,8 @@ class _CardLine:
             count += 1
         # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
         self.status.setMinimumWidth(status if count else 0)
-        if count != self._inline_count or self._misplaced(shown, count):
+        moved = count != self._inline_count or self._misplaced(shown, count)
+        if moved:
             self._inline_count = count
             for button in self.buttons.values():
                 self._inline_layout.removeWidget(button)
@@ -238,6 +242,7 @@ class _CardLine:
                 button.setVisible(not hidden)
         self.inline_row.setVisible(count > 0)
         self.buttons_row.setVisible(len(shown) > count)
+        return moved
 
     def _misplaced(self, shown: list[QPushButton], count: int) -> bool:
         inline = {id(button) for button in shown[:count]}
@@ -260,6 +265,8 @@ class HopStepCard(QWidget):
     #: An action of the current hop: the action id and the hop's key.
     action_requested = Signal(str, str)
     add_hops_requested = Signal()
+    #: Buttons moved between a line's rows, so the screen's Tab order changed.
+    buttons_moved = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -386,8 +393,11 @@ class HopStepCard(QWidget):
         # What the body is wider than the scroll area shows (an inline status that no
         # longer fits holds it wider) comes off every line's width.
         overflow = max(0, self._body.width() - self._scroll.viewport().width())
+        moved = False
         for line in self._lines.values():
-            line.place_buttons(line.container.width() - overflow)
+            moved = line.place_buttons(line.container.width() - overflow) or moved
+        if moved:
+            self.buttons_moved.emit()
 
     def _build_section(
         self, parent: QWidget, title: str, lines: tuple[tuple[str, str], ...]

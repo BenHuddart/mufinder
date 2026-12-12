@@ -16,6 +16,7 @@ says what the hop's two routes have done and offers their next actions.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
@@ -113,6 +114,7 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem
+from mufinder.science.energy_barriers import unwrapped_track
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableColumn,
@@ -745,6 +747,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_structures: list[Structure] = []
         #: The muon's position in each image of the band shown, unwrapped (Å).
         self._preview_trail: list[tuple[float, float, float]] = []
+        # The hop shown before its band, kept to redraw its overlays in a new theme.
+        self._hop_shown: tuple[_Point, _Point, _Point | None] | None = None
         self._preview_rows: list[EnergyBarrierPreviewImageRow] = []
         # Where the shown band's name and provenance come from, for its profile export.
         self._preview_path_name: Callable[[], str] = str
@@ -789,6 +793,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._hop_card.add_hops_requested.connect(self.open_add_hops_dialog)
         # The card's steps scroll under its heading.
         self._card_scroll = self._hop_card.scroll_area()
+        self._hop_card.buttons_moved.connect(self._refresh_tab_order)
         self._hop_card.set_band_profile(self._build_band_profile_panel())
         self._hop_card.setMinimumWidth(
             self.fontMetrics().averageCharWidth() * _MINIMUM_CARD_WIDTH_CHARS
@@ -1422,6 +1427,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             if saddle_cartesian is not None
             else None
         )
+        self._hop_shown = (start, end, saddle)
         points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
@@ -1452,7 +1458,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_rows = list(image_rows)
         self._preview_path_name = path_name
         self._preview_provenance = provenance
-        self._preview_structures = list(structures)
+        self._preview_structures, self._preview_trail = _band_with_muon_track(structures)
         self._preview_reset_pending = True
         self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
@@ -1476,12 +1482,37 @@ class EnergyBarriersWidget(SourceTableWidget):
                 self._preview_viewer.set_line_overlays(None)
                 self._preview_viewer.set_structure(None)
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._recolour_hop_overlays()
+
+    def _recolour_hop_overlays(self) -> None:
+        """Draw the hop's overlays again in the theme's colours; the camera stays."""
+
+        viewer = self._preview_viewer
+        if viewer is None or not viewer.has_structure():
+            return
+        trail = self._preview_trail
+        if self._preview_rows and trail:
+            index = min(self._preview_index, len(trail) - 1)
+            points, lines = _hop_overlays(trail[0], trail[-1], trail=trail, current=trail[index])
+        elif self._hop_shown is not None:
+            start, end, saddle = self._hop_shown
+            points, lines = _hop_overlays(start, end, saddle=saddle)
+        else:
+            return
+        with viewer.batch_update():
+            viewer.set_point_overlays(points)
+            viewer.set_line_overlays(lines)
+
     def shows_band(self) -> bool:
         """Whether a finished band shows: its stepper with the viewer, its profile on the card."""
 
         return not self._band_controls.isHidden()
 
     def _clear_band(self) -> None:
+        self._hop_shown = None
         self._preview_rows = []
         self._preview_trail = []
         self._preview_structures = []
@@ -1671,7 +1702,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         if self._preview_reset_pending:
             # A new NEB result: load fresh, framed on the band's hop like a hop before
             # its band, with its endpoints, trail and muon drawn over the atoms.
-            trail = self._preview_trail = _muon_trail(self._preview_structures)
             with preview_viewer.batch_update():
                 preview_viewer.set_structure(structure)
                 preview_viewer.select_atoms(_muon_atom_indexes(structure))
@@ -1690,13 +1720,18 @@ class EnergyBarriersWidget(SourceTableWidget):
             # Scrubbing along one band: move the atoms and the muon, keep camera and zoom.
             with preview_viewer.batch_update():
                 preview_viewer.update_structure_geometry_preserving_view(structure)
-                points, _lines = _hop_overlays(
+                points, lines = _hop_overlays(
                     trail[0] if trail else None,
                     trail[-1] if trail else None,
                     trail=trail,
                     current=trail[clamped] if clamped < len(trail) else None,
                 )
                 preview_viewer.set_point_overlays(points)
+                # An image the viewer cannot move into place loads afresh, which
+                # clears the trail and the muon's highlight: put them back.
+                if lines and not preview_viewer.has_line_overlays():
+                    preview_viewer.select_atoms(_muon_atom_indexes(structure))
+                    preview_viewer.set_line_overlays(lines)
 
     def shutdown(self) -> None:
         """Tear down the 3D viewers, the dialogs and the explorer's background timers."""
@@ -1727,11 +1762,16 @@ class EnergyBarriersWidget(SourceTableWidget):
         column_layout.setStretchFactor(viewer, 3)
         self._preview_viewer_placeholder.deleteLater()
         self._preview_viewer = viewer
+        self._refresh_tab_order()
+        return viewer
+
+    def _refresh_tab_order(self) -> None:
+        """Chain Tab in screen order again now, or on the next show."""
+
         if self.isVisible():
             set_screen_tab_order(self)
         else:
             self._tab_order_dirty = True
-        return viewer
 
     def _toggle_viewer_popout(self) -> None:
         if self._viewer_popout_window is not None:
@@ -1924,27 +1964,39 @@ def _frame_hop(
     )
 
 
-def _muon_trail(structures: Sequence[Structure]) -> list[_Point]:
-    """The muon's Cartesian position in each image, unwrapped so the trail is unbroken.
+def _band_with_muon_track(
+    structures: Sequence[Structure],
+) -> tuple[list[Structure], list[_Point]]:
+    """The band's images with the muon unwrapped along the band, and its Cartesian track.
 
-    Empty when an image has no single muon or no cell.
+    The viewer draws each image's muon where the track puts it, so the muon, its
+    highlight and its on-top marker stay together where the band crosses a cell
+    boundary. The images come back unchanged, with no track, unless each has one
+    muon and a cell.
     """
 
-    trail: list[_Point] = []
-    previous: np.ndarray | None = None
-    for structure in structures:
-        muons = _muon_atom_indexes(structure)
-        lattice = np.asarray(structure.lattice_vectors, dtype=float)
-        if len(muons) != 1 or lattice.shape != (3, 3):
-            return []
-        fractional = np.asarray(structure.fractional_positions[muons[0]], dtype=float)
-        if previous is not None:
-            step = fractional - previous
-            fractional = previous + step - np.round(step)
-        previous = fractional
-        cartesian = fractional @ lattice
-        trail.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
-    return trail
+    muons = [_muon_atom_indexes(structure) for structure in structures]
+    if not structures or any(len(indexes) != 1 for indexes in muons):
+        return list(structures), []
+    lattice = np.asarray(structures[0].lattice_vectors, dtype=float)
+    if lattice.shape != (3, 3):
+        return list(structures), []
+    track = unwrapped_track(
+        [
+            structure.fractional_positions[indexes[0]]
+            for structure, indexes in zip(structures, muons, strict=True)
+        ],
+        lattice,
+    )
+    shown: list[Structure] = []
+    points: list[_Point] = []
+    for structure, indexes, fractional in zip(structures, muons, track, strict=True):
+        positions = [list(position) for position in structure.fractional_positions]
+        positions[indexes[0]] = fractional
+        shown.append(dataclasses.replace(structure, fractional_positions=positions))
+        cartesian = np.asarray(fractional, dtype=float) @ lattice
+        points.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
+    return shown, points
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:

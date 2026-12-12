@@ -159,9 +159,9 @@ Running the workflow
    :alt: The Energy Barriers page for GdRu2Si2. The Hops table lists two site 1
          to site 1 hops, along c and along [1 -1 0], ready, and the site 1 to
          site 2 hop, completed, with Forward +495 meV, Reverse +213 meV and
-         Method NEB. The hop along c is selected: the viewer below shows its
-         arrow in the pristine supercell, and the step card beside it shows its
-         direct saddle route and NEB route.
+         Method NEB. The hop along [1 -1 0] is selected: the viewer below shows
+         its arrow over the atoms of the pristine supercell, and the step card
+         beside it shows its direct saddle route and NEB route.
 
    The hops of the GdRu₂Si₂ worked example (:doc:`/user_guide/examples/gdru2si2`),
    with one hop that has not run selected.
@@ -224,8 +224,9 @@ The step card
     ``Seed``, ``Linked saddle (relaxed)`` or ``Linked saddle (unrelaxed)`` when
     the band starts from the linked transition state, ``Linked saddle (stale)``
     when that link is stale, or ``Auto (IDPP)``, with ``Choose saddle / seed…``
-    and ``Reset to Auto``; a band submitted with a different seed adds
-    ``Submitted with: …``. ``Band``, the NEB job's status, with
+    and ``Reset to Auto``; a band submitted with a seed that reads differently,
+    another saddle or the same one in another relaxation state, adds
+    ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB job's status, with
     ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
     failure`` and ``Save peak as transition state``. A finished band shows its
     reaction profile under the status (see `Outputs and interpretation`_), then
@@ -235,9 +236,10 @@ The step card
   A stale hop (an endpoint or linked saddle reclassified) says why under its
   name and keeps only the actions that still apply; so does a finished band
   whose hop is no longer generated, which shows what is recorded: its
-  ``Seed`` is the one the band was submitted with, or ``Not recorded``, it has
-  no ``Candidate`` line, and it shows farms only when the band's settings were
-  kept.
+  ``Seed`` is the one the band was submitted with, named with its relaxation
+  state, or ``Not recorded``; it shows no direct saddle route, since what the
+  catalogue now says of a saddle is not what the band recorded; and it shows
+  farms only when the band's settings were kept.
 
 The ``Choose transition state`` window
   A resizable window beside the page holding the transition-state explorer,

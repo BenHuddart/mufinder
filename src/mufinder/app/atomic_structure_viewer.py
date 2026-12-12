@@ -2702,6 +2702,11 @@ class AtomicStructureViewer(QWidget):
 
         return self._structure is not None
 
+    def has_line_overlays(self) -> bool:
+        """Return whether line overlays are shown (loading a structure clears them)."""
+
+        return bool(self._line_overlay_specs)
+
     def set_empty_message(self, message: str) -> None:
         """Set what the viewer says while it holds no structure; empty says nothing."""
 
