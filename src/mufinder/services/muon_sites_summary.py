@@ -732,6 +732,32 @@ def relaxed_site_names(
     return site_record_names(document, candidates)
 
 
+def relaxed_site_row_name(
+    document: ProjectDocument | None,
+    key: str,
+    candidates: Sequence[QuantumSourceCandidate] | None = None,
+) -> str | None:
+    """Return the name a Quantum Corrections or Hyperfine Coupling row ``key`` gives its site.
+
+    The site's name from :func:`relaxed_site_names`, its stopping-site record's
+    name; a source relaxed in the site's second charge state adds that charge
+    state (``"Site 1 (muonium)"``), so one site's two rows read apart. ``None``
+    when the row's source is no longer eligible. The Journal names these rows'
+    jobs and findings with it.
+    """
+
+    if candidates is None:
+        candidates = eligible_quantum_source_candidates(document)
+    candidate = next((item for item in candidates if item.key == key), None)
+    if candidate is None:
+        return None
+    name = relaxed_site_names(document, candidates)[key]
+    charge_state = charge_state_for_job(candidate.job)
+    if key != str(candidate.site.id) and charge_state is not None:
+        name = f"{name} ({muon_charge_state_label(charge_state)})"
+    return name
+
+
 def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> list[PinnedMuonSite]:
     """Return the pinned stopping sites of ``charge_state``'s validated pin, in rank order.
 
@@ -870,6 +896,7 @@ __all__ = [
     "grouping_method_text",
     "relaxed_site_name",
     "relaxed_site_names",
+    "relaxed_site_row_name",
     "relaxed_sites_grouped_record",
     "grouping_summary",
     "grouping_symmetry_text",

@@ -1433,8 +1433,9 @@ defined by two of these modules, and a pinned count may only fall.
        latest finding about the same subject on the same local day. Each finding is built by the service that holds its result:
        ``muon_sites_summary`` for grouped sites, ``magnetic_field_results`` for
        fields, ``polarisation_simulations`` for simulations, this module for UEP
-       minima, and ``mufinder.services.job_findings`` for zero-point energies and
-       barriers, which ``JobExecutionController`` records as a job completes.
+       minima, and ``mufinder.services.job_findings`` for zero-point energies,
+       hyperfine couplings and barriers, which ``JobExecutionController`` records
+       as a job completes.
    * - ``mufinder.services.journal``
      - The Journal: the day-grouped cards built from provenance records
        (``build_journal``, ``recent_entries``, ``entry_details``), the findings

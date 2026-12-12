@@ -1,4 +1,5 @@
-"""Findings of completed jobs: a site's zero-point energy and a path's energy barrier.
+"""Findings of completed jobs: a site's zero-point energy and hyperfine coupling, and a path's
+energy barrier.
 
 :meth:`~mufinder.services.job_execution_controller.JobExecutionController.complete_job_with_result`
 calls :func:`record_job_finding` once a job's result is stored. See
@@ -17,7 +18,8 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job, ProvenanceRecord, Result
 from mufinder.services.job_results import parse_numeric
-from mufinder.services.muon_sites_summary import relaxed_site_names
+from mufinder.services.hyperfine_results import hyperfine_value_texts
+from mufinder.services.muon_sites_summary import relaxed_site_names, relaxed_site_row_name
 from mufinder.services.project_document import (
     ProjectDocument,
     definition_row_jobs,
@@ -35,9 +37,12 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_site_labels,
     neb_barrier_energies,
+    orphan_result_charge_label,
+    orphan_result_site_label,
     quantum_source_energy_group,
     quantum_source_relative_energies,
 )
+from mufinder.services.stopping_sites import stopping_sites_by_key
 from mufinder.services.zpe_ranking import ZpeRanking, zpe_ranking
 from mufinder.services.study_findings import (
     FINGERPRINT_KEY,
@@ -49,6 +54,7 @@ from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
 )
+from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 
 
@@ -60,6 +66,8 @@ def record_job_finding(document: ProjectDocument, job: Job, result: Result) -> b
         record = _quantum_corrected_record(document, job, result)
     elif result.result_type == NUDGED_ELASTIC_BAND_CALC_TYPE:
         record = _barrier_calculated_record(document, job, result)
+    elif result.result_type == HYPERFINE_CALC_TYPE:
+        record = _hyperfine_calculated_record(document, job, result)
     return record_finding(document, record) if record is not None else False
 
 
@@ -152,6 +160,83 @@ def _quantum_corrected_record(
                 str(candidate.run.id) if candidate is not None else None,
                 # A rerun that brings the ZPE into the ranking is news, whatever its inputs.
                 ranking.mark(key),
+            ),
+        },
+        job_id=job.id,
+    )
+
+
+def _hyperfine_calculated_record(
+    document: ProjectDocument, job: Job, result: Result
+) -> ProvenanceRecord | None:
+    """The coupling of a completed magres job, its site named as its row names it.
+
+    The numbers are the stored payload's, which the ``Hyperfine Jobs`` table shows;
+    a result without an isotropic coupling records nothing. The fingerprint adds the
+    numbers as the table shows them to the row's inputs, so a rerun on a source that
+    moved on while the job ran is not taken for a repeat.
+    """
+
+    data = result.data if isinstance(result.data, Mapping) else {}
+    isotropic = parse_numeric(data.get("isotropic_mhz"))
+    if isotropic is None:
+        return None
+    rows = _current_rows(
+        definitions_for_stage(
+            document, WorkflowStage.HYPERFINE_COUPLING, calc_type=HYPERFINE_SET_CALC_TYPE
+        )
+    )
+    definition, key = next(
+        ((row[0], row_key) for row_key, row in rows.items() if row[1] == str(job.id)),
+        (None, job.label),
+    )
+    candidates = eligible_quantum_source_candidates(document)
+    candidate = next((item for item in candidates if item.key == key), None)
+    # A source that is no longer eligible keeps the name and charge state its row shows.
+    records = stopping_sites_by_key(document)
+    site_label = relaxed_site_row_name(document, key, candidates) or orphan_result_site_label(
+        document,
+        result,
+        job,
+        {},
+        records=records,
+        bound_def=definition,
+        bound_key=key,
+        fallback=job.label,
+    )
+    texts = hyperfine_value_texts(data)
+    raw_charge = str(data.get("charge_state") or "").strip()
+    charge_state = raw_charge or (charge_state_for_job(candidate.job) if candidate else None)
+    dipolar = data.get("dipolar_principal_mhz")
+    return ProvenanceRecord(
+        action="hyperfine_calculated",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        actor="system",
+        description=f"Stored the hyperfine coupling of {job.label}",
+        parameters={
+            "job_label": job.label,
+            "site_label": site_label,
+            "charge_state": charge_state,
+            "charge_state_label": (
+                muon_charge_state_label(charge_state)
+                if charge_state
+                else orphan_result_charge_label(
+                    document, result, records=records, bound_def=definition, bound_key=key
+                )
+                or None
+            ),
+            "isotropic_mhz": isotropic,
+            "contact_field_T": parse_numeric(data.get("contact_field_T")),
+            "dipolar_principal_mhz": (
+                [parse_numeric(value) for value in dipolar] if isinstance(dipolar, list) else []
+            ),
+            SUBJECT_KEY: key,
+            FINGERPRINT_KEY: input_fingerprint(
+                key,
+                _row_settings(definition, key),
+                str(candidate.run.id) if candidate is not None else None,
+                # The source can move on while the job runs, so what it found is part of it.
+                (texts.isotropic_mhz, texts.contact_field_T, texts.dipolar_mhz),
             ),
         },
         job_id=job.id,

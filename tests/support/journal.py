@@ -38,3 +38,25 @@ def barrier_record(
             "forward_barrier_eV": forward_barrier_eV,
         },
     )
+
+
+def hyperfine_record(
+    timestamp: datetime,
+    *,
+    site: str = "24d · site 1",
+    isotropic_mhz: float = 512.344,
+) -> ProvenanceRecord:
+    """A hyperfine-coupling finding at ``site`` at ``timestamp``."""
+
+    return ProvenanceRecord(
+        timestamp=timestamp,
+        action="hyperfine_calculated",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        parameters={
+            "site_label": site,
+            "charge_state_label": "positive muon",
+            "isotropic_mhz": isotropic_mhz,
+            "contact_field_T": 0.47123,
+            "dipolar_principal_mhz": [-1.234, 0.5, 0.734],
+        },
+    )

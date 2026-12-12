@@ -63,13 +63,13 @@ from mufinder.services.hyperfine_results import (
     format_coupling,
     handoff_unavailable_reason,
     hyperfine_result_payload,
+    hyperfine_value_texts,
     mulliken_spins_in_structure_order,
     newest_hyperfine_results,
     plan_magnetic_field_handoff,
 )
 from mufinder.services.magnetic_field_rows import add_row_from_stopping_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
-from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.source_candidates import (
     QuantumSourceCandidate,
@@ -842,18 +842,12 @@ def _result_fields(document, result: Result | None) -> dict[str, object]:
             "handoff_reason": "",
             "warnings": (),
         }
-    data = result.data if isinstance(result.data, Mapping) else {}
-    contact = parse_numeric(data.get("contact_field_T"))
-    dipolar = data.get("dipolar_principal_mhz")
-    dipolar_parts = (
-        [_number(value, "{:.2f}") for value in dipolar] if isinstance(dipolar, list) else []
-    )
-    dipolar_text = ", ".join(part for part in dipolar_parts if part)
+    texts = hyperfine_value_texts(result.data if isinstance(result.data, Mapping) else {})
     handoff_reason = handoff_unavailable_reason(result)
     return {
-        "isotropic": _number(data.get("isotropic_mhz"), "{:.2f}") or NO_VALUE_TEXT,
-        "contact_field": _number(contact, "{:.4f}") or NO_VALUE_TEXT,
-        "dipolar": dipolar_text or NO_VALUE_TEXT,
+        "isotropic": texts.isotropic_mhz or NO_VALUE_TEXT,
+        "contact_field": texts.contact_field_T or NO_VALUE_TEXT,
+        "dipolar": texts.dipolar_mhz or NO_VALUE_TEXT,
         "result_id": str(result.id),
         "handoff_reason": handoff_reason,
         "warnings": _result_warnings(document, result, handoff_reason),
@@ -885,11 +879,6 @@ def _orphan_row(
         leaves_catalogue=leaves_catalogue,
         has_job=has_job,
     )
-
-
-def _number(value: object, template: str) -> str:
-    number = parse_numeric(value)
-    return "" if number is None else template.format(number)
 
 
 __all__ = ["HyperfineCouplingController", "HyperfineCouplingDeps"]

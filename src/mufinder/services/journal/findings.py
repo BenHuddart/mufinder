@@ -10,6 +10,7 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.routes import MAGNETIC_FIELDS_POLARISATION_ROUTE
 from mufinder.domain.text import format_whole_mev, plural
+from mufinder.services.hyperfine_results import hyperfine_value_texts
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.quantum_results import WARNING_MARK
 from mufinder.services.journal.model import JournalEntry, JournalJobTable
@@ -514,3 +515,23 @@ def _barrier_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
         detail_lines.extend(str(note).strip() for note in raw_notes if str(note).strip())
     entry = _finding(record, stamp_kind="success", title="Energy barrier calculated", body=body)
     return replace(entry, detail_lines=tuple(detail_lines))
+
+
+def _hyperfine_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
+    """``Hyperfine coupling at 24d · site 1: A_iso 512.34 MHz, contact field 0.4712 T``.
+
+    The numbers read as the ``Hyperfine Jobs`` table shows them.
+    """
+
+    texts = hyperfine_value_texts(record.parameters)
+    site = _text_param(record, "site_label") or "the muon site"
+    body = f"Hyperfine coupling at {site}: A_iso {texts.isotropic_mhz or '—'} MHz"
+    if texts.contact_field_T:
+        body += f", contact field {texts.contact_field_T} T"
+    lines = []
+    if charge := _text_param(record, "charge_state_label"):
+        lines.append(charge.capitalize())
+    if texts.dipolar_mhz:
+        lines.append(f"Dipolar principal values {texts.dipolar_mhz} MHz")
+    entry = _finding(record, stamp_kind="success", title="Hyperfine coupling calculated", body=body)
+    return replace(entry, detail_lines=tuple(lines))

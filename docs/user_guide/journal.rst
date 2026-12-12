@@ -189,6 +189,11 @@ entries ``Findings only`` shows.
        zero-point widths and ``w1``. With two or more comparable sites, a table of
        ``ΔE``, ``ZPE`` and ``Δ(E + ZPE)``. A phonon warning, such as the muon-mass
        check, stamps the entry ``Attention``.
+   * - ``Hyperfine coupling calculated``
+     - A Hyperfine Coupling magres job completes with a coupling
+     - ``Hyperfine coupling at 24d · site 1: A_iso 512.34 MHz, contact field
+       0.4712 T``. The charge state and the dipolar principal values. The numbers
+       are rounded as the ``Hyperfine Jobs`` table rounds them.
    * - ``Energy barrier calculated``
      - An Energy Barriers NEB job completes
      - ``Barrier 8g · site 1 → 16m · site 2: 495 meV``. The charge state, reverse barrier, endpoint
@@ -205,7 +210,8 @@ A field or simulation calculated at an unrelaxed UEP site says it is an estimate
 
 An entry keeps what it was written with: a later calculation adds a new entry
 rather than changing an old one. Each finding keeps a fingerprint of its inputs,
-and a UEP grouping, a site grouping and a magnetic field also of what they found.
+and a UEP grouping, a site grouping, a magnetic field and a hyperfine coupling
+also of what they found.
 A finding whose fingerprint matches the latest entry about the same thing (the
 same UEP job, workspace, Magnetic Fields page, simulation or row) on the same
 day adds no entry; on a later day it does. Some repeats add no entry on any
@@ -218,17 +224,17 @@ Site names
 
 An entry names a relaxed muon site as the page it comes from shows it:
 
-- A phonon or hyperfine calculation and a zero-point energy name the site as
-  the Site catalogue does (``24d · site 1``); a site the catalogue has no
-  record of, such as a manual site never grouped, keeps its own label
-  (``Manual Site 1``). An energy barrier names its ends as Energy Barriers
+- A phonon or hyperfine calculation, a zero-point energy and a hyperfine
+  coupling name the site as the Site catalogue does (``24d · site 1``); a site
+  the catalogue has no record of, such as a manual site never grouped, keeps
+  its own label (``Manual Site 1``). An energy barrier names its ends as Energy Barriers
   names a hop (``8g · site 1 → 16m · site 2``).
 - A magnetic field calculated at a pinned cluster takes the cluster's summary
   name (``24d · cluster 1``), and a field at a cluster that is not pinned
   keeps the name the Magnetic Fields page lists it by.
-- A phonon or hyperfine calculation of a site relaxed in its second charge
-  state adds that charge state (``Manual Site 1 (muonium)``), so the site's
-  two rows read apart.
+- A phonon or hyperfine calculation and a hyperfine coupling of a site relaxed
+  in its second charge state add that charge state (``Manual Site 1
+  (muonium)``), so the site's two rows read apart.
 
 An entry keeps the names it was written with: renaming a site in the Site
 catalogue, pinning, re-pinning or regrouping later leaves older entries as
@@ -260,7 +266,7 @@ reconstructing what happened during a project, including:
   sites for relaxation, and removing generated sites
 - creating a relaxation analysis workspace
 - findings: UEP minima, grouped sites, magnetic fields, polarisation simulations,
-  zero-point energies and energy barriers (see `Findings`_)
+  zero-point energies, hyperfine couplings and energy barriers (see `Findings`_)
 - calculation submission milestones with each batch's outcome, and continuation
   runs. A muon-relaxation batch names its charge state (``Muon relaxations
   launched: muonium``), so a positive-muon run and a muonium run of the same

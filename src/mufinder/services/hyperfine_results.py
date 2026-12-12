@@ -43,7 +43,8 @@ from mufinder.science.magnetic_fields import (
     MagneticFieldError,
     MagneticFieldOptions,
 )
-from mufinder.services.project_service import ProjectDocument
+from mufinder.services.job_results import parse_numeric
+from mufinder.services.project_document import ProjectDocument
 from mufinder.services.source_candidates import (
     RESULT_ROW_PREFIX,
     newest_results_for_calc_type,
@@ -179,6 +180,38 @@ def hyperfine_result_payload(
         "contact_shell": dict(shell) if shell is not None else None,
         **{key: value for key, value in source.items()},
     }
+
+
+@dataclass(frozen=True, slots=True)
+class HyperfineValueTexts:
+    """A hyperfine result's numbers as the ``Hyperfine Jobs`` table shows them.
+
+    ``A_iso`` and the dipolar principal values in MHz to two decimals, the
+    contact field in tesla to four; a value the result does not hold is ``""``.
+    The Journal's ``Hyperfine coupling calculated`` entry reads the same texts.
+    """
+
+    isotropic_mhz: str
+    contact_field_T: str
+    dipolar_mhz: str
+
+
+def hyperfine_value_texts(data: Mapping[str, Any]) -> HyperfineValueTexts:
+    """Return the shown texts of ``data``'s ``isotropic_mhz``, ``contact_field_T`` and
+    ``dipolar_principal_mhz``, the keys of a stored hyperfine payload."""
+
+    dipolar = data.get("dipolar_principal_mhz")
+    parts = [_value_text(value, "{:.2f}") for value in dipolar] if isinstance(dipolar, list) else []
+    return HyperfineValueTexts(
+        isotropic_mhz=_value_text(data.get("isotropic_mhz"), "{:.2f}"),
+        contact_field_T=_value_text(data.get("contact_field_T"), "{:.4f}"),
+        dipolar_mhz=", ".join(part for part in parts if part),
+    )
+
+
+def _value_text(value: object, template: str) -> str:
+    number = parse_numeric(value)
+    return "" if number is None else template.format(number)
 
 
 def hyperfine_results(document: ProjectDocument | None) -> list[Result]:
@@ -591,6 +624,7 @@ __all__ = [
     "HANDOFF_COUPLING_UNIT",
     "HandoffTarget",
     "HyperfinePrefillCandidate",
+    "HyperfineValueTexts",
     "NO_MULLIKEN_SPINS_WARNING",
     "apply_magnetic_field_handoff",
     "compute_hyperfine_coupling_for_shell",
@@ -601,6 +635,7 @@ __all__ = [
     "hyperfine_prefill_candidates_for_row",
     "hyperfine_result_payload",
     "hyperfine_results",
+    "hyperfine_value_texts",
     "mulliken_spins_in_structure_order",
     "plan_magnetic_field_handoff",
 ]

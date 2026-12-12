@@ -11,6 +11,7 @@ carries the numbers its expanded card shows, in the record's ``parameters``:
 ``polarisation_simulated``       ``services.polarisation_simulations``
 ``quantum_corrected``            ``services.job_findings``
 ``barrier_calculated``           ``services.job_findings``
+``hyperfine_calculated``         ``services.job_findings``
 ================================ ==============================================
 
 Recalculating with identical inputs adds nothing: each record names its subject

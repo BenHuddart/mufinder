@@ -36,10 +36,12 @@ from mufinder.workflow.energy_barriers import (
     NUDGED_ELASTIC_BAND_CALC_TYPE,
     NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
 )
+from mufinder.workflow.hyperfine import HYPERFINE_CALC_TYPE, HYPERFINE_SET_CALC_TYPE
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
 from tests.support.muon_sites import (
     ClusterSpec,
     add_relaxed_muon_site,
+    add_second_charge_state_relaxation,
     clustered_workspace,
     pin_workspace,
     relaxation_job_id,
@@ -545,6 +547,132 @@ def test_a_phonon_result_without_a_zpe_records_nothing(document, service) -> Non
     assert _actions(document, "quantum_corrected") == []
 
 
+def _hyperfine_rows(document: ProjectDocument) -> dict[str, Job]:
+    """One magres row per eligible relaxed source, by source key."""
+
+    jobs: dict[str, Job] = {}
+    for candidate in eligible_quantum_source_candidates(document):
+        job = Job(
+            label=f"hyperfine_{candidate.site.label}",
+            workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+            calc_type=HYPERFINE_CALC_TYPE,
+        )
+        document.jobs[job.id] = job
+        jobs[candidate.key] = job
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        calc_type=HYPERFINE_SET_CALC_TYPE,
+        parameters={"job_ids_by_label": {key: str(job.id) for key, job in jobs.items()}},
+    )
+    document.calculations[definition.id] = definition
+    return jobs
+
+
+def _coupling(isotropic: float = 512.344, **extra: object) -> dict:
+    return {
+        "isotropic_mhz": isotropic,
+        "contact_field_T": 0.47123,
+        "dipolar_principal_mhz": [-1.234, 0.5, 0.734],
+        "charge_state": "positive_muon",
+        **extra,
+    }
+
+
+def _finish_hyperfine(document, service, job: Job, data: dict) -> None:
+    _finish(document, service, job, data, HYPERFINE_CALC_TYPE)
+
+
+def test_a_hyperfine_result_records_its_site_and_coupling(document, service) -> None:
+    add_relaxed_muon_site(document, label="A")
+    (job,) = _hyperfine_rows(document).values()
+
+    _finish_hyperfine(document, service, job, _coupling())
+
+    (record,) = [
+        record
+        for record in service.load_project(document.project_root).provenance
+        if record.action == "hyperfine_calculated"
+    ]
+    assert record.job_id == job.id
+    assert record.workflow_stage == WorkflowStage.HYPERFINE_COUPLING
+    assert record.parameters["site_label"] == "A"
+    assert record.parameters["charge_state_label"] == "positive muon"
+    assert record.parameters["isotropic_mhz"] == 512.344
+    assert record.parameters["contact_field_T"] == 0.47123
+    assert record.parameters["dipolar_principal_mhz"] == [-1.234, 0.5, 0.734]
+
+
+def test_running_a_hyperfine_job_again_with_the_same_inputs_records_it_once(
+    document, service
+) -> None:
+    add_relaxed_muon_site(document, label="A")
+    (job,) = _hyperfine_rows(document).values()
+
+    _finish_hyperfine(document, service, job, _coupling())
+    _finish_hyperfine(document, service, job, _coupling())
+
+    assert len(_actions(document, "hyperfine_calculated")) == 1
+
+
+def test_a_hyperfine_job_run_with_changed_settings_is_a_new_finding(document, service) -> None:
+    add_relaxed_muon_site(document, label="A")
+    ((key, job),) = _hyperfine_rows(document).items()
+    _finish_hyperfine(document, service, job, _coupling())
+
+    definition = next(iter(document.calculations.values()))
+    definition.parameters["configuration"] = {
+        "row_settings": {key: {"parameter_values": {"cut_off_energy": 900.0}}}
+    }
+    _finish_hyperfine(document, service, job, _coupling(500.0))
+
+    assert len(_actions(document, "hyperfine_calculated")) == 2
+
+
+def test_a_hyperfine_rerun_after_the_source_moved_on_mid_run_is_a_new_finding(
+    document, service
+) -> None:
+    add_relaxed_muon_site(document, label="A")
+    (job,) = _hyperfine_rows(document).values()
+    # The source relaxation finished again while this job ran on its old geometry.
+    _finish_hyperfine(document, service, job, _coupling(512.344))
+
+    _finish_hyperfine(document, service, job, _coupling(498.1))
+
+    assert [
+        record.parameters["isotropic_mhz"] for record in _actions(document, "hyperfine_calculated")
+    ] == [512.344, 498.1]
+
+
+def test_a_hyperfine_result_without_a_coupling_records_nothing(document, service) -> None:
+    add_relaxed_muon_site(document, label="A")
+    (job,) = _hyperfine_rows(document).values()
+
+    _finish_hyperfine(document, service, job, {"charge_state": "positive_muon"})
+
+    assert _actions(document, "hyperfine_calculated") == []
+
+
+def test_a_hyperfine_result_names_a_second_charge_state_as_its_row(document, service) -> None:
+    host = host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    site = add_relaxed_muon_site(document, label="Manual Site 1")
+    _job, muonium_key = add_second_charge_state_relaxation(
+        document, site, charge_state=MUONIUM_CHARGE_STATE
+    )
+    jobs = _hyperfine_rows(document)
+
+    _finish_hyperfine(document, service, jobs[str(site.id)], _coupling())
+    _finish_hyperfine(
+        document, service, jobs[muonium_key], _coupling(800.0, charge_state="muonium")
+    )
+
+    first, second = _actions(document, "hyperfine_calculated")
+    assert first.parameters["site_label"] == "Manual Site 1"
+    assert second.parameters["site_label"] == "Manual Site 1 (muonium)"
+    assert second.parameters["charge_state_label"] == "muonium"
+
+
 def _neb_job(document: ProjectDocument, charge_state: str = "muon_plus") -> Job:
     """A NEB job bound to a generated path between two relaxed sites."""
 
@@ -615,6 +743,7 @@ def test_other_results_record_no_finding(document, service) -> None:
 
     assert _actions(document, "quantum_corrected") == []
     assert _actions(document, "barrier_calculated") == []
+    assert _actions(document, "hyperfine_calculated") == []
 
 
 def test_a_finding_that_cannot_be_written_keeps_the_result(document, monkeypatch) -> None:
@@ -868,6 +997,58 @@ def test_a_zpe_names_a_pinned_site_by_its_muon_sites_name(document, service) -> 
         "24d · site 1",
         "Manual Site 2",
     }
+
+
+def test_a_hyperfine_result_names_a_pinned_site_by_its_catalogue_name(document, service) -> None:
+    add_relaxed_muon_site(document, label="Manual Site 1")
+    (job,) = _hyperfine_rows(document).values()
+    _pin_sites(document, service, ("Manual Site 1", "24d"))
+
+    _finish_hyperfine(document, service, job, _coupling())
+
+    (record,) = _actions(document, "hyperfine_calculated")
+    assert record.parameters["site_label"] == "24d · site 1"
+
+
+def test_a_hyperfine_result_whose_source_restarted_keeps_its_charge_state(
+    document, service
+) -> None:
+    host = host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    site = add_relaxed_muon_site(document, label="Manual Site 1")
+    muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document, site, charge_state=MUONIUM_CHARGE_STATE
+    )
+    jobs = _hyperfine_rows(document)
+    muonium_job.status = JobStatus.ACTIVE
+    data = _coupling()
+    del data["charge_state"]
+
+    _finish_hyperfine(document, service, jobs[muonium_key], data)
+
+    (record,) = _actions(document, "hyperfine_calculated")
+    assert record.parameters["charge_state_label"] == "muonium"
+
+
+def test_a_hyperfine_result_whose_source_restarted_keeps_its_catalogue_name(
+    document, service
+) -> None:
+    site = add_relaxed_muon_site(document, label="Manual Site 1")
+    (job,) = _hyperfine_rows(document).values()
+    _pin_sites(document, service, ("Manual Site 1", "24d"))
+    relaxation = document.jobs[relaxation_job_id(document, site)]
+    relaxation.status = JobStatus.ACTIVE
+
+    _finish_hyperfine(
+        document,
+        service,
+        job,
+        _coupling(source_site_id=str(site.id), source_relaxation_job_id=str(relaxation.id)),
+    )
+
+    (record,) = _actions(document, "hyperfine_calculated")
+    assert record.parameters["site_label"] == "24d · site 1"
 
 
 def test_a_barrier_names_its_pinned_ends_as_energy_barriers_names_a_hop(document, service) -> None:

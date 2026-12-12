@@ -279,6 +279,42 @@ def test_build_result_stores_the_coupling_and_contact_shell(
     assert row.warnings == ()
 
 
+def test_a_completed_result_journal_entry_reads_the_numbers_its_row_shows(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.job_findings import record_job_finding
+    from mufinder.services.journal import build_journal, entry_details
+
+    document, controller, view, key, output_root = _setup(tmp_path)
+    (job,) = controller.materialize([key])
+    job_dir = output_root / job.label
+    shutil.copy(FIXTURES / "fe_tetrahedral_muon.magres", job_dir / f"{job.label}.magres")
+    artifacts = collect_job_artifacts(job_dir, job.label, want_magres=True)
+    run = _run(document, job)
+    payload = controller.build_result(job, completed_castep_result(), run, artifacts).payload
+    job.status = JobStatus.COMPLETED
+    result = Result(calculation_run_id=run.id, result_type=job.calc_type, data=payload)
+    run.result_id = result.id
+    document.results[result.id] = result
+
+    assert record_job_finding(document, job, result)
+    controller.refresh_view()
+
+    (row,) = view.sources[-1]
+    (entry,) = [
+        entry
+        for day in build_journal("H", document.provenance).days
+        for entry in day.entries
+        if entry.title == "Hyperfine coupling calculated"
+    ]
+    assert entry.body == (
+        f"Hyperfine coupling at {row.label}: A_iso {row.isotropic} MHz, "
+        f"contact field {row.contact_field} T"
+    )
+    assert entry.body == "Hyperfine coupling at siteA: A_iso -324.21 MHz, contact field -1.1946 T"
+    assert f"Dipolar principal values {row.dipolar} MHz" in entry_details(entry).lines
+
+
 def test_build_result_warns_without_mulliken_spins(tmp_path: Path) -> None:
     document, controller, _view, key, output_root = _setup(tmp_path, mulliken=False)
     (job,) = controller.materialize([key])
