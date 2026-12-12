@@ -14,6 +14,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
+    QCheckBox,
     QFrame,
     QLabel,
     QPushButton,
@@ -723,7 +724,8 @@ def test_findings_only_shows_a_hyperfine_coupling(qapp) -> None:
     widget.show()
     widget.set_records("Hyperfine", [_record(9), hyperfine_record(_local(10))])
 
-    widget._findings_only.setChecked(True)
+    (switch,) = [box for box in widget.findChildren(QCheckBox) if box.text() == "Findings only"]
+    switch.click()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     assert [card.entry.title for card in _cards(widget)] == ["Hyperfine coupling calculated"]

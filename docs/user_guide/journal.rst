@@ -210,7 +210,8 @@ A field or simulation calculated at an unrelaxed UEP site says it is an estimate
 
 An entry keeps what it was written with: a later calculation adds a new entry
 rather than changing an old one. Each finding keeps a fingerprint of its inputs,
-and a UEP grouping, a site grouping and a magnetic field also of what they found.
+and a UEP grouping, a site grouping, a magnetic field and a hyperfine coupling
+also of what they found.
 A finding whose fingerprint matches the latest entry about the same thing (the
 same UEP job, workspace, Magnetic Fields page, simulation or row) on the same
 day adds no entry; on a later day it does. Some repeats add no entry on any

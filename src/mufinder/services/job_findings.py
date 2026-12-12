@@ -18,6 +18,7 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job, ProvenanceRecord, Result
 from mufinder.services.job_results import parse_numeric
+from mufinder.services.hyperfine_results import hyperfine_value_texts
 from mufinder.services.muon_sites_summary import relaxed_site_names, relaxed_site_row_name
 from mufinder.services.project_document import (
     ProjectDocument,
@@ -36,9 +37,11 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_site_labels,
     neb_barrier_energies,
+    orphan_result_site_label,
     quantum_source_energy_group,
     quantum_source_relative_energies,
 )
+from mufinder.services.stopping_sites import stopping_sites_by_key
 from mufinder.services.zpe_ranking import ZpeRanking, zpe_ranking
 from mufinder.services.study_findings import (
     FINGERPRINT_KEY,
@@ -168,7 +171,9 @@ def _hyperfine_calculated_record(
     """The coupling of a completed magres job, its site named as its row names it.
 
     The numbers are the stored payload's, which the ``Hyperfine Jobs`` table shows;
-    a result without an isotropic coupling records nothing.
+    a result without an isotropic coupling records nothing. The fingerprint adds the
+    numbers as the table shows them to the row's inputs, so a rerun on a source that
+    moved on while the job ran is not taken for a repeat.
     """
 
     data = result.data if isinstance(result.data, Mapping) else {}
@@ -186,6 +191,18 @@ def _hyperfine_calculated_record(
     )
     candidates = eligible_quantum_source_candidates(document)
     candidate = next((item for item in candidates if item.key == key), None)
+    # A source that is no longer eligible keeps the name its read-only row shows.
+    site_label = relaxed_site_row_name(document, key, candidates) or orphan_result_site_label(
+        document,
+        result,
+        job,
+        {},
+        records=stopping_sites_by_key(document),
+        bound_def=definition,
+        bound_key=key,
+        fallback=job.label,
+    )
+    texts = hyperfine_value_texts(data)
     raw_charge = str(data.get("charge_state") or "").strip()
     charge_state = raw_charge or (charge_state_for_job(candidate.job) if candidate else None)
     dipolar = data.get("dipolar_principal_mhz")
@@ -196,7 +213,7 @@ def _hyperfine_calculated_record(
         description=f"Stored the hyperfine coupling of {job.label}",
         parameters={
             "job_label": job.label,
-            "site_label": relaxed_site_row_name(document, key, candidates) or job.label,
+            "site_label": site_label,
             "charge_state": charge_state,
             "charge_state_label": muon_charge_state_label(charge_state) if charge_state else None,
             "isotropic_mhz": isotropic,
@@ -209,6 +226,8 @@ def _hyperfine_calculated_record(
                 key,
                 _row_settings(definition, key),
                 str(candidate.run.id) if candidate is not None else None,
+                # The source can move on while the job runs, so what it found is part of it.
+                (texts.isotropic_mhz, texts.contact_field_T, texts.dipolar_mhz),
             ),
         },
         job_id=job.id,

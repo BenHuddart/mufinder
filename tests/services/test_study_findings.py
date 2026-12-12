@@ -588,7 +588,11 @@ def test_a_hyperfine_result_records_its_site_and_coupling(document, service) -> 
 
     _finish_hyperfine(document, service, job, _coupling())
 
-    (record,) = _actions(document, "hyperfine_calculated")
+    (record,) = [
+        record
+        for record in service.load_project(document.project_root).provenance
+        if record.action == "hyperfine_calculated"
+    ]
     assert record.job_id == job.id
     assert record.workflow_stage == WorkflowStage.HYPERFINE_COUPLING
     assert record.parameters["site_label"] == "A"
@@ -622,6 +626,21 @@ def test_a_hyperfine_job_run_with_changed_settings_is_a_new_finding(document, se
     _finish_hyperfine(document, service, job, _coupling(500.0))
 
     assert len(_actions(document, "hyperfine_calculated")) == 2
+
+
+def test_a_hyperfine_rerun_after_the_source_moved_on_mid_run_is_a_new_finding(
+    document, service
+) -> None:
+    add_relaxed_muon_site(document, label="A")
+    (job,) = _hyperfine_rows(document).values()
+    # The source relaxation finished again while this job ran on its old geometry.
+    _finish_hyperfine(document, service, job, _coupling(512.344))
+
+    _finish_hyperfine(document, service, job, _coupling(498.1))
+
+    assert [
+        record.parameters["isotropic_mhz"] for record in _actions(document, "hyperfine_calculated")
+    ] == [512.344, 498.1]
 
 
 def test_a_hyperfine_result_without_a_coupling_records_nothing(document, service) -> None:
@@ -986,6 +1005,26 @@ def test_a_hyperfine_result_names_a_pinned_site_by_its_catalogue_name(document, 
     _pin_sites(document, service, ("Manual Site 1", "24d"))
 
     _finish_hyperfine(document, service, job, _coupling())
+
+    (record,) = _actions(document, "hyperfine_calculated")
+    assert record.parameters["site_label"] == "24d · site 1"
+
+
+def test_a_hyperfine_result_whose_source_restarted_keeps_its_catalogue_name(
+    document, service
+) -> None:
+    site = add_relaxed_muon_site(document, label="Manual Site 1")
+    (job,) = _hyperfine_rows(document).values()
+    _pin_sites(document, service, ("Manual Site 1", "24d"))
+    relaxation = document.jobs[relaxation_job_id(document, site)]
+    relaxation.status = JobStatus.ACTIVE
+
+    _finish_hyperfine(
+        document,
+        service,
+        job,
+        _coupling(source_site_id=str(site.id), source_relaxation_job_id=str(relaxation.id)),
+    )
 
     (record,) = _actions(document, "hyperfine_calculated")
     assert record.parameters["site_label"] == "24d · site 1"
