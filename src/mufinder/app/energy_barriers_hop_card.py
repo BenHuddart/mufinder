@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.action_errors import run_guarded_action
+from mufinder.app.eliding_label import ElidingLabel
 from mufinder.app.theme import (
     SPACING,
     controls_scroll_area,
@@ -97,12 +98,15 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
 NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
 #: What the card says while the page has no hops.
 NO_HOPS_TEXT = "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
-ADD_HOPS_TEXT = "Add hops…"
 #: The tooltip of both routes' sections: they are alternatives, not steps.
 ROUTES_TOOLTIP = (
     "The direct saddle route and the NEB route are two ways to the same barrier. "
     "Either can be run on its own, or both, to compare them."
 )
+#: Pairs of a line's actions that sit on one row: beside the status or below, together.
+_KEPT_TOGETHER = (("run_local", "run_cluster"),)
+#: The one line under the heading that says so where it is always seen.
+ROUTES_CAPTION = "Two routes to one barrier: run either, or both to compare."
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,8 +140,7 @@ class HopCardModel:
 
     ``lines`` and ``actions`` are keyed by the ids in :data:`DIRECT_LINES`,
     :data:`NEB_LINES` and :data:`LINE_ACTIONS`; a missing line is hidden and a
-    missing action is hidden. ``empty_message`` replaces both sections; with
-    ``show_add_hops`` the empty state offers ``Add hops…``.
+    missing action is hidden. ``empty_message`` replaces both sections.
     """
 
     key: str = ""
@@ -146,11 +149,10 @@ class HopCardModel:
     lines: Mapping[str, HopCardLine] = field(default_factory=dict)
     actions: Mapping[str, HopCardAction] = field(default_factory=dict)
     empty_message: str = ""
-    show_add_hops: bool = False
 
     @classmethod
-    def empty(cls, message: str, *, show_add_hops: bool = False) -> HopCardModel:
-        return cls(empty_message=message, show_add_hops=show_add_hops)
+    def empty(cls, message: str) -> HopCardModel:
+        return cls(empty_message=message)
 
 
 class _CardLine:
@@ -204,6 +206,12 @@ class _CardLine:
             self._below_layout.addWidget(button)
             self.buttons[action_id] = button
         self._inline_count = 0
+        # A button that stays on the same row as the one after it.
+        self._kept_with_next = {
+            self.buttons[first]: self.buttons[second]
+            for first, second in _KEPT_TOGETHER
+            if first in self.buttons and second in self.buttons
+        }
         self.tone = ""
 
     def place_buttons(self, width: int) -> bool:
@@ -222,6 +230,9 @@ class _CardLine:
             if used > width:
                 break
             count += 1
+        # Buttons that belong together (Run local, Run on cluster) move as one.
+        while 0 < count < len(shown) and self._kept_with_next.get(shown[count - 1]) is shown[count]:
+            count -= 1
         # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
         self.status.setMinimumWidth(status if count else 0)
         moved = count != self._inline_count or self._misplaced(shown, count)
@@ -264,14 +275,13 @@ class HopStepCard(QWidget):
 
     #: An action of the current hop: the action id and the hop's key.
     action_requested = Signal(str, str)
-    add_hops_requested = Signal()
     #: Buttons moved between a line's rows, so the screen's Tab order changed.
     buttons_moved = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Hop steps")
-        self._model = HopCardModel.empty(NO_HOPS_TEXT, show_add_hops=True)
+        self._model = HopCardModel.empty(NO_HOPS_TEXT)
         self._lines: dict[str, _CardLine] = {}
         self._buttons: dict[str, QPushButton] = {}
 
@@ -299,6 +309,11 @@ class HopStepCard(QWidget):
         self._subheading_inline: bool | None = None
         self._place_subheading()
         outer.addWidget(self._heading_row)
+        self._routes_caption = ElidingLabel(ROUTES_CAPTION, self)
+        self._routes_caption.setAccessibleName("Routes")
+        self._routes_caption.setToolTip(ROUTES_TOOLTIP)
+        style_hint_text(self._routes_caption)
+        outer.addWidget(self._routes_caption)
 
         self._scroll = controls_scroll_area(self)
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -311,19 +326,15 @@ class HopStepCard(QWidget):
 
         self._empty_label = make_empty_state_label(NO_HOPS_TEXT, parent=body)
         layout.addWidget(self._empty_label)
-        self._add_hops_button = QPushButton(ADD_HOPS_TEXT, body)
-        self._add_hops_button.setAccessibleName("Add hops from the step card")
-        self._add_hops_button.setToolTip(
-            "Choose two relaxed stopping sites and generate the hops between them."
-        )
-        self._add_hops_button.clicked.connect(
-            lambda: run_guarded_action("adding hops", self.add_hops_requested.emit, parent=self)
-        )
-        layout.addWidget(self._add_hops_button, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._direct_group = self._build_section(body, DIRECT_SECTION_TITLE, DIRECT_LINES)
         layout.addWidget(self._direct_group)
         self._neb_group = self._build_section(body, NEB_SECTION_TITLE, NEB_LINES)
+        # Both sections' statuses start in one column.
+        captions = [line.caption for line in self._lines.values()]
+        caption_width = max(label.sizeHint().width() for label in captions)
+        for label in captions:
+            label.setMinimumWidth(caption_width)
         # The finished band's reaction profile, which the page hands over (set_band_profile).
         self._band_profile: QWidget | None = None
         layout.addWidget(self._neb_group)
@@ -407,21 +418,15 @@ class HopStepCard(QWidget):
         group_layout = QVBoxLayout(group)
         group_layout.setContentsMargins(0, 0, 0, 0)
         group_layout.setSpacing(form_spacing())
-        captions: list[QLabel] = []
         for line_id, caption in lines:
             line = _CardLine(group, line_id, caption)
             group_layout.addWidget(line.container)
             self._lines[line_id] = line
-            captions.append(line.caption)
             for action_id, button in line.buttons.items():
                 self._buttons[action_id] = button
                 button.clicked.connect(
                     lambda _checked=False, action=action_id: self._emit_action(action)
                 )
-        # The statuses of a section start in one column.
-        caption_width = max(label.sizeHint().width() for label in captions)
-        for label in captions:
-            label.setMinimumWidth(caption_width)
         return group
 
     # -- public ----------------------------------------------------------------
@@ -514,7 +519,6 @@ class HopStepCard(QWidget):
         empty = bool(model.empty_message)
         self._empty_label.setText(model.empty_message)
         self._empty_label.setVisible(empty)
-        self._add_hops_button.setVisible(empty and model.show_add_hops)
         self._heading.setText(model.heading)
         self._heading.setVisible(not empty and bool(model.heading))
         self._subheading.setText(model.subheading)
@@ -523,6 +527,7 @@ class HopStepCard(QWidget):
             not self._heading.isHidden() or not self._subheading.isHidden()
         )
         self._place_subheading()
+        self._routes_caption.setVisible(not empty)
         for line_id, line in self._lines.items():
             spec = model.lines.get(line_id)
             shown = spec is not None and spec.visible and not empty

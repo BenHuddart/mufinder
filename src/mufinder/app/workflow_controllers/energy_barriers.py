@@ -267,6 +267,7 @@ from mufinder.app.workflow_controllers.base import (
 )
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.energy_barrier_card import (
+    HELD_BY_RUNNING_NEB_TOOLTIP,
     HopSaddleActions,
     hop_card_model,
 )
@@ -1219,6 +1220,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         record = self._transition_state_record(document, site_id_str)
         if record is None:
             return False
+        if self._refuse_if_held_by_running_neb(document, record):
+            return False
         preview = preview_stopping_site_kind_change(document, record.id, SITE_KIND_STOPPING_SITE)
         if not preview.can_change:
             if preview.reason:
@@ -1415,6 +1418,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             return False
         record = self._transition_state_record(document, site_id_str)
         if record is None:
+            return False
+        if self._refuse_if_held_by_running_neb(document, record):
             return False
 
         charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
@@ -2063,7 +2068,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         if readout is None or document is None:
             return HopSaddleActions(hessian_notes=hessian_notes)
         return replace(
-            saved_transition_state_actions(document, readout), hessian_notes=hessian_notes
+            saved_transition_state_actions(document, readout),
+            hessian_notes=hessian_notes,
+            held_by_running_neb=readout.site_id
+            in self._transition_states_held_by_running_nebs(document),
         )
 
     def link_transition_state(self, hop_key: str, site_id: str) -> bool:
@@ -3508,6 +3516,7 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         charges = {canonical_charge_state(r.charge_state) for r in records}
         show_charge = len({c for c in charges if c}) > 1
+        held = self._transition_states_held_by_running_nebs(document)
         relax_rows_by_job = muon_relaxation_rows_by_job(document)
         newest_phonons = newest_phonon_results(document)
         rows: list[SavedTransitionStateRow] = []
@@ -3635,6 +3644,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     can_nudge_off_ridge=actions.can_nudge,
                     hessian_is_warning=hessian_is_warning,
                     tooltip="\n".join(tooltip_lines),
+                    held_reason=HELD_BY_RUNNING_NEB_TOOLTIP if record.id in held else "",
                 )
             )
         return rows
@@ -3804,11 +3814,16 @@ class EnergyBarriersController(CompletedRowEditsController):
             except ValueError:
                 can_promote_peak = False
 
+        # An active NEB job keeps its own status, and so its Cancel, whatever has gone
+        # stale under it; the row is stale once the job is no longer active.
+        job_active = base_status.strip().lower() in ACTIVE_WORKFLOW_ROW_STATUSES
         if endpoint_stale_reason:
-            status_text = "stale endpoint"
+            if not job_active:
+                status_text = "stale endpoint"
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
         elif saddle_stale_reason and band is None:
-            status_text = "stale saddle"
+            if not job_active:
+                status_text = "stale saddle"
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
 
@@ -3901,9 +3916,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             band_key=band.key if band is not None else "",
             transition_state_file=ts_file,
             configured=configured,
-            stale=bool(endpoint_stale_reason),
+            stale=bool(endpoint_stale_reason) and not job_active,
             stale_reason=endpoint_stale_reason or saddle_stale_reason,
-            saddle_stale=bool(saddle_stale_reason) and band is None and not endpoint_stale_reason,
+            saddle_stale=(
+                bool(saddle_stale_reason)
+                and band is None
+                and not endpoint_stale_reason
+                and not job_active
+            ),
             has_linked_saddle=live_record is not None or bool(saddle_stale_reason),
             can_promote_peak=can_promote_peak,
             has_job=has_job,
@@ -3912,6 +3932,54 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
 
     # --- internal helpers for TS, saddles, phonons, and UEP ---
+
+    def _transition_states_held_by_running_nebs(self, document: ProjectDocument) -> set[UUID]:
+        """The transition states a hop with an active NEB job links to or was seeded from.
+
+        Nothing may reclassify or remove one of these until the job ends: the one rule for
+        the card, the explorer and the mutation points alike.
+        """
+
+        definition = self.active_definition()
+        states = self.build_states()
+        held: set[UUID] = set()
+        source_keys: set[str] = set()
+        for key, state in states.items():
+            if str(getattr(state, "status", "")).strip().lower() not in (
+                ACTIVE_WORKFLOW_ROW_STATUSES
+            ):
+                continue
+            raw_id, raw_source_key, _stale = self._persisted_saddle_fields(
+                document, definition, key
+            )
+            if (site_id := uuid_or_none(raw_id)) is not None:
+                held.add(site_id)
+            if str(raw_source_key or "").strip():
+                source_keys.add(str(raw_source_key).strip())
+            job_id = getattr(state, "job_id", None)
+            if job_id is not None:
+                seeded = uuid_or_none(
+                    self._job_seed_provenance(job_id).get("seeded_saddle_site_id")
+                )
+                if seeded is not None:
+                    held.add(seeded)
+        if source_keys:
+            held.update(
+                record.id
+                for record in document.stopping_sites.values()
+                if record.source_key and record.source_key in source_keys
+            )
+        return held
+
+    def _refuse_if_held_by_running_neb(
+        self, document: ProjectDocument, record: StoppingSite
+    ) -> bool:
+        """Warn and return ``True`` when a running NEB job uses ``record``."""
+
+        if record.id not in self._transition_states_held_by_running_nebs(document):
+            return False
+        self._deps.show_warning("NEB job running", HELD_BY_RUNNING_NEB_TOOLTIP)
+        return True
 
     def _transition_state_record(
         self, document: ProjectDocument, site_id_str: str

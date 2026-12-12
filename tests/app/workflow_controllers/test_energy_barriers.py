@@ -4454,6 +4454,60 @@ def test_a_running_neb_keeps_its_transition_state_from_every_entry_point(tmp_pat
     card = _card_for(controller, view, "source-key")
     assert card.actions["unlink"].visible and not card.actions["unlink"].enabled
     assert not card.actions["choose_seed"].enabled
+    # Reset to Auto says why it is disabled, as Unlink does.
+    assert not card.actions["reset_auto"].enabled
+    assert card.actions["reset_auto"].tooltip.startswith("Wait for the NEB job to finish")
+
+    # Nothing may reclassify or remove the transition state the running band uses.
+    assert card.actions["mark_stopping"].visible
+    assert not card.actions["mark_stopping"].enabled
+    assert card.actions["mark_stopping"].tooltip == (
+        "Wait for the NEB job to finish before reclassifying or removing its transition state."
+    )
+    held_rows = {row.site_id: row for row in controller._saved_transition_state_rows(document)}
+    assert held_rows[str(ts_record.id)].held_reason.startswith("Wait for the NEB job")
+    assert held_rows[str(other.id)].held_reason == ""
+    warnings.clear()
+    assert controller.mark_transition_state_as_stopping_site(str(ts_record.id)) is False
+    assert controller.remove_transition_state(str(ts_record.id)) is False
+    assert [title for title, _text in warnings] == ["NEB job running", "NEB job running"]
+    assert ts_record.id in document.stopping_sites
+    assert document.stopping_sites[ts_record.id].origin_kind == "transition_state"
+    assert controller.hop_projection("source-key").link.name == "TS card"
+
+
+def test_an_active_neb_keeps_its_status_and_cancel_when_its_link_goes_stale(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.stopping_sites import set_stopping_site_kind
+
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS gone")
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    set_job_state(neb, "running")
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+    # Another page (the Site catalogue) reclassifies the saddle under the running job.
+    set_stopping_site_kind(document, ts_record.id, "stopping_site")
+
+    controller.refresh_view()
+    row = next(row for row in view.sources[-1] if row.key == "source-key")
+    assert row.status == "running"
+    assert not row.stale and not row.saddle_stale
+    assert "Linked saddle is stale" in row.tooltip
+    card = _card_for(controller, view, "source-key")
+    assert card.actions["cancel"].visible
+    assert card.lines["band"].status == "running"
+
+    # Once the job has ended, the row is stale.
+    set_job_state(neb, "failed")
+    controller.refresh_view()
+    row = next(row for row in view.sources[-1] if row.key == "source-key")
+    assert row.status == "stale saddle"
+    assert row.saddle_stale
 
 
 def test_hop_card_choose_opens_the_dialog_on_the_hop(tmp_path: Path) -> None:

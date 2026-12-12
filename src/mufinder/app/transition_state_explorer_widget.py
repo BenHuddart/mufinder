@@ -229,6 +229,8 @@ class SavedTransitionStateRow:
     can_nudge_off_ridge: bool | None = None
     hessian_is_warning: bool | None = None
     tooltip: str = ""
+    #: Why the record may not be reclassified or removed now (a running NEB job uses it).
+    held_reason: str = ""
 
     @property
     def effective_can_stage_relaxation(self) -> bool:
@@ -2910,9 +2912,11 @@ class TransitionStateExplorerWidget(QWidget):
         )
 
         # Mark as stopping site
-        can_mark = row.effective_can_mark_as_stopping_site
+        can_mark = row.effective_can_mark_as_stopping_site and not row.held_reason
         self._mark_stopping_site_button.setEnabled(can_mark)
-        if not can_mark:
+        if row.held_reason:
+            self._mark_stopping_site_button.setToolTip(row.held_reason)
+        elif not can_mark:
             if not row.is_relaxed:
                 self._mark_stopping_site_button.setToolTip(
                     "Relax this transition state before marking it as a stopping site."
@@ -2951,9 +2955,9 @@ class TransitionStateExplorerWidget(QWidget):
         )
 
         # Remove
-        self._remove_ts_button.setEnabled(True)
+        self._remove_ts_button.setEnabled(not row.held_reason)
         self._remove_ts_button.setToolTip(
-            f"Remove saved transition state '{row.label}' from the project."
+            row.held_reason or f"Remove saved transition state '{row.label}' from the project."
         )
 
     def _emit_stage_relaxation(self) -> None:
@@ -2973,7 +2977,7 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _emit_mark_as_stopping_site(self) -> None:
         row = self._selected_saved_row()
-        if row is not None and row.effective_can_mark_as_stopping_site:
+        if row is not None and row.effective_can_mark_as_stopping_site and not row.held_reason:
             self.mark_as_stopping_site_requested.emit(row.site_id)
 
     def _emit_nudge_off_ridge(self) -> None:
@@ -2983,7 +2987,8 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _on_remove_selected_transition_state(self) -> None:
         row = self._selected_saved_row()
-        if row is None:
+        # Delete and Backspace reach here even while a running NEB job holds the row.
+        if row is None or row.held_reason:
             return
         if not workflow_table_utils.confirm_destructive(
             self,

@@ -73,8 +73,7 @@ Energy Barriers needs:
 Running the workflow
 --------------------
 
-1. **Add hops.** Click ``Add hops…`` below the ``Hops`` table (or on the empty
-   step card). In the ``Add hops`` dialog, click ``Change…`` beside
+1. **Add hops.** Click ``Add hops…`` below the ``Hops`` table. In the ``Add hops`` dialog, click ``Change…`` beside
    ``Initial`` and ``Final`` to pick equilibrium stopping sites from the Site
    catalogue. Each pick is kept as soon as it is made, so it is still there
    when the dialog is opened again, even after ``Cancel``. Set ``Max length``
@@ -114,7 +113,13 @@ Running the workflow
    ``Auto (IDPP)``. A single transition state can be linked to several hops.
    While a hop's NEB job is queued or running, its transition state and seed
    stay as they are: ``Unlink`` and the seed actions are disabled, and
-   ``Link to this hop`` says to wait for the job.
+   ``Link to this hop`` says to wait for the job. That transition state can
+   be neither marked as a stopping site nor removed, from the card or the
+   ``Choose transition state`` window, until the job ends; ``Nudge off
+   ridge…`` stays, as it saves a new transition state and leaves the link
+   alone. The row keeps the job's status and ``Cancel`` while the job is
+   queued or running, even if the link goes stale meanwhile (the reason shows
+   in the row's tooltip); the row reads ``stale saddle`` once the job ends.
 6. **Remove hops you do not need.** Use a row's ``x`` button,
    ``Remove selected``, the row menu's ``Remove`` entry, or the ``Delete`` /
    ``Backspace`` shortcuts in the table. Removing a hop removes its
@@ -189,9 +194,11 @@ The viewer
   of the band, with the ``◀ Image n / N ▶`` stepper at the end of the viewer's
   controls, beside ``Pop out viewer`` where the row has room and on a row of its
   own otherwise. Either way the camera looks across the hop, with the hop
-  running across the view and at least its own length, and never less than
-  2 Å, of room on each side, and the hop's markers are drawn over the atoms so
-  no atom hides them. Hover over the viewer for its mouse controls. With no hops
+  running left to right across the middle of the view with its own length,
+  and never less than 1.5 Å, of host on each side, so a hop of 1.5 Å or more spans
+  a third of the view and the nearest atoms show. The
+  view widens only to keep the saddle and the band's track inside it. The hop's
+  markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
   the viewer is blank and only the card speaks.
 
 The step card
@@ -201,11 +208,11 @@ The step card
   where they fit; buttons that do not fit go on a row under the line's details.
   There is no overall status. The two routes are alternatives that reach the
   same barrier: either can be run on its own, or both, to compare them, as the
-  route headings' tooltips say. Each caveat or note shows once on the card,
+  muted line under the card's heading says. Each caveat or note shows once on the card,
   under the first line it applies to. The current
   hop is the table's current row while it is selected, and otherwise the
   first selected row; with no row selected the card asks for one, and with no
-  hops at all it offers ``Add hops…``.
+  hops at all it points to ``Add hops…`` below the table.
 
   ``Direct saddle route``
     ``Candidate``, the linked transition state (``Auto (no saddle linked)``

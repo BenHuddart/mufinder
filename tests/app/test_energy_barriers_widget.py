@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -10,11 +11,12 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QPushButton, QTabWidget
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
 from mufinder.app.energy_barriers_hop_card import (
+    ROUTES_CAPTION,
     ROUTES_TOOLTIP,
     HopCardAction,
     HopCardLine,
@@ -116,6 +118,12 @@ def test_energy_barriers_page_is_one_page_with_the_hops_table(qapp) -> None:
 
     assert widget._sources_group.title() == "Hops (2)"
     assert _path_table_cells(widget, 0) == ["A → B · 1.2 Å", "ready", "–", "–", "–", "–"]
+    # An empty Method's dash sits right, as the barrier columns' dashes do; a word sits left.
+    table = widget._sources_table
+    right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    assert Qt.AlignmentFlag(table.item(0, 5).textAlignment()) == right
+    assert Qt.AlignmentFlag(table.item(0, 4).textAlignment()) == right
+    assert not Qt.AlignmentFlag(table.item(1, 5).textAlignment()) & Qt.AlignmentFlag.AlignRight
     assert _path_table_cells(widget, 1) == [
         "A → B · 1.2 Å",
         "completed",
@@ -544,8 +552,9 @@ def test_energy_barriers_viewer_frames_the_hop_and_the_saddle(qapp) -> None:
     (x_low, x_high), (y_low, y_high), _z = viewer._limits
     assert x_low < 0.0 < 1.0 < x_high
     assert y_low < 0.0 < 0.5 < y_high
-    # A margin of host round the hop: its length, and at least 2 Å.
-    assert x_high - x_low == pytest.approx(1.0 + 2 * 2.0)
+    # A margin of host round the hop: its length, and at least 1.5 Å, across the view.
+    width, _height = viewer.visible_extent_ang()
+    assert width == pytest.approx(1.0 + 2 * 1.5)
     # The camera looks across the hop, not along it.
     assert abs(float(np.dot(viewer.current_view_direction(), (1.0, 0.0, 0.0)))) < 1e-6
     # The viewer's mouse help is a tooltip, and its selected-atom line is hidden.
@@ -565,13 +574,19 @@ def test_energy_barriers_viewer_frames_a_hop_across_with_both_endpoints(qapp, st
     widget.set_path_preview(structure=_sample_structure(), start_cartesian=start, end_cartesian=end)
     viewer = widget._preview_viewer
     length = float(np.linalg.norm(np.subtract(end, start)))
-    limits = viewer._limits
-    for axis, (low, high) in enumerate(limits):
-        for point in (start, end):
-            # Each endpoint sits inside the frame with the hop's length of host round it.
-            assert low + length - 1e-9 <= point[axis] <= high - length + 1e-9
     direction = np.subtract(end, start) / length
     assert abs(float(np.dot(viewer.current_view_direction(), direction))) < 1e-6
+    # The hop spans about a third of the view's width, its length of host each side.
+    width, height = viewer.visible_extent_ang()
+    assert length / width == pytest.approx(1 / 3)
+    # Both endpoints are inside the view, the hop running left to right.
+    right, up = viewer._screen_axes()
+    assert float(np.dot(right, direction)) == pytest.approx(1.0)
+    centre = np.mean([[sum(axis) / 2 for axis in viewer._limits]], axis=0)
+    for point in (start, end):
+        offset = np.subtract(point, centre)
+        assert abs(float(np.dot(offset, right))) <= width / 2 - 1.0
+        assert abs(float(np.dot(offset, up))) <= height / 2 - 1.0
     widget.close()
 
 
@@ -2748,7 +2763,7 @@ def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
         qapp.processEvents()
 
 
-def test_energy_barriers_empty_page_offers_add_hops_on_the_card(qapp) -> None:
+def test_energy_barriers_empty_card_points_to_the_add_hops_button(qapp) -> None:
     widget = EnergyBarriersWidget()
     _endpoints(widget)
     card = widget.hop_card
@@ -2756,17 +2771,16 @@ def test_energy_barriers_empty_page_offers_add_hops_on_the_card(qapp) -> None:
     assert card.empty_message() == (
         "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
     )
-    button = card._add_hops_button
-    assert not button.isHidden()
-    assert button.text() == "Add hops…"
-    button.click()
+    # One call to action: the button below the table, which the message names.
+    assert not any(b.text() == "Add hops…" for b in card.findChildren(QPushButton))
+    assert widget._add_hops_button.text() == "Add hops…"
+    widget._add_hops_button.click()
     assert widget.add_hops_dialog() is not None
     widget.add_hops_dialog().reject()
 
     # With hops but none selected, the card asks for a selection instead.
     widget.set_sources([_path_row("path-a")])
     assert card.empty_message() == "Select a hop to see what each route has done."
-    assert button.isHidden()
     widget.close()
 
 
@@ -2846,12 +2860,57 @@ def test_energy_barriers_card_puts_buttons_beside_the_status_where_they_fit(qapp
     card.close()
 
 
+def test_energy_barriers_card_keeps_run_local_and_run_on_cluster_together(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a", run_local=True, run_cluster=True), 900)
+    band = card._lines["band"]
+    local, cluster = card.button("run_local"), card.button("run_cluster")
+    assert local.parentWidget() is band.inline_row
+    assert cluster.parentWidget() is band.inline_row
+
+    # Room for Run local beside the status but not Run on cluster: both go below.
+    for width in range(900, 150, -4):
+        card.resize(width, 400)
+        qapp.processEvents()
+        assert local.parentWidget() is cluster.parentWidget(), width
+    assert local.parentWidget() is band.buttons_row
+    card.close()
+
+
+def test_energy_barriers_card_statuses_start_in_one_column(qapp) -> None:
+    model = _card_model("path-a")
+    model = replace(
+        model,
+        lines={
+            **model.lines,
+            "hessian": HopCardLine("completed"),
+            "result": HopCardLine("+120 meV"),
+        },
+    )
+    card = _shown_card(qapp, model, 640)
+
+    lefts = {
+        line_id: line.status.mapTo(card, QPoint(0, 0)).x()
+        for line_id, line in card._lines.items()
+        if not line.container.isHidden()
+    }
+    assert {"candidate", "seed", "band"} <= lefts.keys()
+    # The direct route's and the NEB's statuses line up.
+    assert len(set(lefts.values())) == 1, lefts
+    card.close()
+
+
 def test_energy_barriers_card_says_the_routes_are_alternatives(qapp) -> None:
     card = _shown_card(qapp, _card_model("path-a"), 420)
 
     for group in (card._direct_group, card._neb_group):
         assert group.toolTip() == ROUTES_TOOLTIP
     assert "Either can be run on its own, or both" in ROUTES_TOOLTIP
+    # It also says so in a muted line under the heading, always in view.
+    assert not card._routes_caption.isHidden()
+    assert card._routes_caption.text() == ROUTES_CAPTION
+    assert card._routes_caption.y() > card._heading_row.y()
+    card.set_model(HopCardModel.empty("No hops yet."))
+    assert card._routes_caption.isHidden()
     card.close()
 
 
@@ -3083,7 +3142,8 @@ def test_energy_barriers_hop_overlays_take_the_new_theme_colours(qapp, restore_a
 
 def test_energy_barriers_tab_follows_card_buttons_that_move(qapp) -> None:
     widget = EnergyBarriersWidget()
-    widget.resize(1000, 640)
+    # Wide enough that the card, beside the viewer's kept width, fits every button inline.
+    widget.resize(1200, 640)
     widget.show()
     widget.set_sources([_path_row("path-a")])
     widget._sources_table.selectRow(0)

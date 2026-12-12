@@ -374,8 +374,10 @@ class _BandProfilePlot(QWidget):
         self._axes: Axes | None = None
         self._selected_marker: Line2D | None = None
         self._background: Any = None
+        # Its height hint leaves a finished band's card unscrolled at 1280 × 960; a taller
+        # card gives the plot the rest.
         self._figure, self._canvas = create_plot_canvas(
-            figsize=(4.6, 2.4),
+            figsize=(4.6, 2.2),
             facecolor=self._drawn_palette.bg_primary,
             minimum_size=self._MINIMUM_CANVAS_SIZE,
         )
@@ -790,7 +792,6 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._lower_splitter.addWidget(self._build_viewer_column())
         self._hop_card = HopStepCard(self._lower_splitter)
         self._hop_card.action_requested.connect(self.card_action_requested)
-        self._hop_card.add_hops_requested.connect(self.open_add_hops_dialog)
         # The card's steps scroll under its heading.
         self._card_scroll = self._hop_card.scroll_area()
         self._hop_card.buttons_moved.connect(self._refresh_tab_order)
@@ -1119,7 +1120,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         if self._source_rows:
             self._hop_card.set_model(HopCardModel.empty(NO_HOP_SELECTED_TEXT))
         else:
-            self._hop_card.set_model(HopCardModel.empty(NO_HOPS_TEXT, show_add_hops=True))
+            self._hop_card.set_model(HopCardModel.empty(NO_HOPS_TEXT))
 
     # -- endpoints ---------------------------------------------------------
 
@@ -1213,7 +1214,9 @@ class EnergyBarriersWidget(SourceTableWidget):
             item = table.item(row_index, column)
             if item is not None:
                 item.setToolTip(tooltip)
-                if 2 <= column <= 4:
+                # The barriers, and an empty Method's dash, sit right as the other
+                # empty cells' dashes do.
+                if 2 <= column <= 4 or (column == 5 and not row.method):
                     item.setTextAlignment(
                         Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
                     )
@@ -1876,7 +1879,10 @@ _HOP_SADDLE_RADIUS = 0.34
 #: The hop arrow's width, in pixels: wide enough to read over atoms in both themes.
 _HOP_ARROW_WIDTH = 9.0
 #: The least margin of host round a framed hop, in Å; a longer hop gets its length.
-_HOP_FRAME_MARGIN_ANG = 2.0
+_HOP_FRAME_MARGIN_ANG = 1.5
+#: The least room between any framed point (an endpoint, the saddle, the band's track)
+#: and the edge of the view, in Å.
+_HOP_FRAME_EDGE_ANG = 0.5
 
 
 def _hop_overlays(
@@ -1957,10 +1963,16 @@ def _frame_hop(
 
     vector = np.subtract(end, start)
     length = float(np.linalg.norm(vector))
+    if length <= 1e-6:
+        viewer.frame_points([start, end, *extra], padding_ang=_HOP_FRAME_MARGIN_ANG)
+        return
+    # The hop spans about a third of the view: its own length of host on each side,
+    # and never less than _HOP_FRAME_MARGIN_ANG, so the nearest neighbours show.
     viewer.frame_points(
         [start, end, *extra],
-        padding_ang=max(_HOP_FRAME_MARGIN_ANG, length),
-        look_across=vector if length > 1e-6 else None,
+        padding_ang=_HOP_FRAME_EDGE_ANG,
+        look_across=vector,
+        visible_width_ang=length + 2.0 * max(length, _HOP_FRAME_MARGIN_ANG),
     )
 
 

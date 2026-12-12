@@ -1582,3 +1582,41 @@ def test_accessible_names_and_clean_layout_fit(
         widget.shutdown()
         widget.close()
         apply_theme(qapp, THEME_LIGHT)
+
+
+def test_saved_transition_state_held_by_a_running_neb_cannot_be_marked_or_removed(
+    explorer, qapp, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    reason = "Wait for the NEB job to finish before reclassifying or removing its transition state."
+    rows = [
+        replace(row, held_reason=reason) if row.site_id == "ts-min" else row
+        for row in _sample_saved_rows()
+    ]
+    explorer.set_saved_transition_states(rows, selected_site_id="ts-min")
+    qapp.processEvents()
+
+    assert not explorer._mark_stopping_site_button.isEnabled()
+    assert explorer._mark_stopping_site_button.toolTip() == reason
+    assert not explorer._remove_ts_button.isEnabled()
+    assert explorer._remove_ts_button.toolTip() == reason
+    # Delete or Backspace in the table neither asks nor removes it.
+    removed: list[str] = []
+    explorer.remove_transition_state_requested.connect(removed.append)
+    prompts: list[object] = []
+    monkeypatch.setattr(
+        workflow_table_utils, "confirm_destructive", lambda *a, **k: prompts.append(a) or True
+    )
+    open_and_take_focus(explorer)
+    for key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+        explorer._saved_table.setFocus()
+        qapp.processEvents()
+        QTest.keyClick(explorer._saved_table, key)
+        qapp.processEvents()
+    assert prompts == []
+    assert removed == []
+    # Another record stays free.
+    explorer.set_saved_transition_states(rows, selected_site_id="ts-unrelaxed")
+    qapp.processEvents()
+    assert explorer._remove_ts_button.isEnabled()

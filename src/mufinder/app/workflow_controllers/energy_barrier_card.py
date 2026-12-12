@@ -59,6 +59,12 @@ SEED_NOT_RECORDED_TEXT = "Not recorded"
 MUON_ONLY_FIRST_ORDER_TEXT = "One unstable mode with the host fixed"
 
 
+#: Why a transition state a running NEB job uses cannot be reclassified or removed.
+HELD_BY_RUNNING_NEB_TOOLTIP = (
+    "Wait for the NEB job to finish before reclassifying or removing its transition state."
+)
+
+
 @dataclass(frozen=True, slots=True)
 class HopSaddleActions:
     """Today's rules for the linked transition state's actions, and its relaxation's wording."""
@@ -67,6 +73,9 @@ class HopSaddleActions:
     can_stage: bool = False
     can_nudge: bool = False
     can_mark: bool = False
+    #: The transition state seeds or is linked to a hop whose NEB job is active, so
+    #: nothing may reclassify or remove it until that job ends.
+    held_by_running_neb: bool = False
     #: Extra lines under the Saddle Hessian line (an imaginary mode's angle to the hop).
     hessian_notes: tuple[str, ...] = ()
 
@@ -185,7 +194,12 @@ def _direct_route(
         )
         actions["mark_stopping"] = HopCardAction(
             visible=not frozen and saddle.can_mark,
-            tooltip="Reclassify this relaxed transition state as a stopping site.",
+            enabled=not saddle.held_by_running_neb,
+            tooltip=(
+                HELD_BY_RUNNING_NEB_TOOLTIP
+                if saddle.held_by_running_neb
+                else "Reclassify this relaxed transition state as a stopping site."
+            ),
         )
 
     direct = p.direct
@@ -356,8 +370,11 @@ def _neb_route(
     actions["reset_auto"] = HopCardAction(
         visible=not frozen and not link.is_auto,
         enabled=can_choose,
-        tooltip="Remove the link, so the NEB starts from Auto (IDPP) and the hop has no direct "
-        "barrier.",
+        tooltip=(
+            "Remove the link, so the NEB starts from Auto (IDPP) and the hop has no direct barrier."
+            if can_choose
+            else "Wait for the NEB job to finish before changing its seed."
+        ),
     )
 
     stale = row is not None and (row.stale or row.saddle_stale)

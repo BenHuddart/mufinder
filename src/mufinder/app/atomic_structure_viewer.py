@@ -929,6 +929,16 @@ def _camera_state_from_vectors(
     return _CameraState(elev=float(elev), azim=float(azim), roll=float(roll))
 
 
+#: The camera stands this many times the framed box's largest span from its centre.
+_FIT_DISTANCE_PER_SPAN = 2.6
+#: The PyVista camera's vertical view angle, in degrees (its default).
+_PYVISTA_VIEW_ANGLE_DEG = 30.0
+#: The height the view shows at the framed box's centre, per unit of its largest span.
+_VISIBLE_HEIGHT_PER_SPAN = (
+    2.0 * _FIT_DISTANCE_PER_SPAN * math.tan(math.radians(_PYVISTA_VIEW_ANGLE_DEG / 2.0))
+)
+
+
 def _camera_vectors_from_state(state: _CameraState) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     elev = math.radians(float(state.elev))
     azim = math.radians(float(state.azim))
@@ -2355,6 +2365,7 @@ class AtomicStructureViewer(QWidget):
         *,
         padding_ang: float = 2.5,
         look_across: Sequence[float] | None = None,
+        visible_width_ang: float | None = None,
     ) -> None:
         """Point the camera at ``points`` (Cartesian, Å), padded by ``padding_ang`` on every side.
 
@@ -2364,7 +2375,10 @@ class AtomicStructureViewer(QWidget):
 
         ``look_across`` (a Cartesian direction) turns the camera to look
         perpendicular to it, from the side nearest the current view, with the
-        direction running left to right across the canvas.
+        direction running left to right across the canvas. With it,
+        ``visible_width_ang`` sets how wide the view is at the points' centre;
+        the view widens past that only to keep every point ``padding_ang`` inside
+        its edges.
         """
 
         array = np.asarray(points, dtype=float).reshape(-1, 3)
@@ -2374,6 +2388,10 @@ class AtomicStructureViewer(QWidget):
             self._look_across(np.asarray(look_across, dtype=float).reshape(3))
         mins = np.min(array, axis=0) - float(padding_ang)
         maxs = np.max(array, axis=0) + float(padding_ang)
+        if look_across is not None and visible_width_ang is not None:
+            span = self._span_for_visible_width(array, float(visible_width_ang), float(padding_ang))
+            centre = 0.5 * (np.min(array, axis=0) + np.max(array, axis=0))
+            mins, maxs = centre - 0.5 * span, centre + 0.5 * span
         self._limits = (
             (float(mins[0]), float(maxs[0])),
             (float(mins[1]), float(maxs[1])),
@@ -2381,6 +2399,53 @@ class AtomicStructureViewer(QWidget):
         )
         self._pyvista_camera_snapshot = None
         self._render()
+
+    def _canvas_aspect(self) -> float:
+        width, height = self._canvas.width(), self._canvas.height()
+        return width / height if width > 0 and height > 0 else 1.0
+
+    def _screen_axes(self) -> tuple[np.ndarray, np.ndarray]:
+        """The camera's screen right and up directions, from its stored state."""
+
+        # As the PyVista camera is placed from the state (_apply_pyvista_camera).
+        state = self._camera_state
+        elev, azim = math.radians(float(state.elev)), math.radians(float(state.azim))
+        towards_camera = np.array(
+            [math.cos(elev) * math.cos(azim), math.cos(elev) * math.sin(azim), math.sin(elev)]
+        )
+        reference_up = np.array([0.0, 0.0, 1.0])
+        if abs(float(np.dot(towards_camera, reference_up))) > 0.96:
+            reference_up = np.array([0.0, 1.0, 0.0])
+        right = _normalized_vector(
+            np.cross(towards_camera, reference_up), np.array([1.0, 0.0, 0.0])
+        )
+        up = _normalized_vector(np.cross(right, towards_camera), np.array([0.0, 0.0, 1.0]))
+        angle = math.radians(float(state.roll))
+        up = up * math.cos(angle) + np.cross(towards_camera, up) * math.sin(angle)
+        return np.cross(up, towards_camera), up
+
+    def _span_for_visible_width(
+        self, points: np.ndarray, width_ang: float, margin_ang: float
+    ) -> float:
+        """The framed box's span that shows ``width_ang`` across, with every point inside."""
+
+        right, up = self._screen_axes()
+        centred = points - 0.5 * (np.min(points, axis=0) + np.max(points, axis=0))
+        across = 2.0 * float(np.max(np.abs(centred @ right))) + 2.0 * margin_ang
+        tall = 2.0 * float(np.max(np.abs(centred @ up))) + 2.0 * margin_ang
+        aspect = self._canvas_aspect()
+        height = max(max(width_ang, across) / aspect, tall)
+        return height / _VISIBLE_HEIGHT_PER_SPAN
+
+    def visible_extent_ang(self) -> tuple[float, float] | None:
+        """How wide and tall the view is at the framed centre, in Å; ``None`` before framing."""
+
+        if self._limits is None:
+            return None
+        span = max(high - low for low, high in self._limits)
+        # As the camera stands: never nearer than 1 Å, whatever the span.
+        height = _VISIBLE_HEIGHT_PER_SPAN * max(span, 1.0 / _FIT_DISTANCE_PER_SPAN)
+        return height * self._canvas_aspect(), height
 
     def _look_across(self, direction: np.ndarray) -> None:
         """Turn the camera to look perpendicular to ``direction``, which runs left to right."""
@@ -3973,7 +4038,7 @@ class AtomicStructureViewer(QWidget):
             dtype=float,
         )
         spans = np.array([xlim[1] - xlim[0], ylim[1] - ylim[0], zlim[1] - zlim[0]], dtype=float)
-        distance = float(max(np.max(spans) * 2.6, 1.0))
+        distance = float(max(np.max(spans) * _FIT_DISTANCE_PER_SPAN, 1.0))
         elev = math.radians(float(self._camera_state.elev))
         azim = math.radians(float(self._camera_state.azim))
         view_direction = np.array(
