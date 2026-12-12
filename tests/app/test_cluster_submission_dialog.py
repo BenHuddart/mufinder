@@ -1646,7 +1646,14 @@ def _assert_laid_out_in_full(dialog: ClusterSubmissionDialog) -> None:
             widget = item.widget() if item is not None else None
             if widget is None or not widget.isVisible() or any(w is widget for w, _ in placed):
                 continue
-            assert widget.height() >= widget.minimumSizeHint().height(), widget
+            # A wrapped label needs its lines at the width it has; its own
+            # minimum size hint is its height at its narrowest.
+            needed = (
+                widget.heightForWidth(widget.width())
+                if isinstance(widget, QLabel) and widget.wordWrap()
+                else widget.minimumSizeHint().height()
+            )
+            assert widget.height() >= needed, widget
             placed.append((widget, widget.rect().translated(widget.mapTo(dialog, QPoint(0, 0)))))
     for index, (widget, rect) in enumerate(placed):
         for other, other_rect in placed[index + 1 :]:
@@ -2480,4 +2487,31 @@ def test_with_room_on_screen_the_form_is_shown_whole_without_scrolling(
     assert dialog._scroll.verticalScrollBar().maximum() == 0
     form = dialog._scroll.widget()
     assert dialog._scroll.height() >= form.minimumSizeHint().height()
+    dialog.close()
+
+
+def test_a_dialog_grown_by_a_block_is_moved_back_onto_the_screen(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = _memory_redwood_dialog()
+    monkeypatch.setattr(dialog, "screen", lambda: _ShortScreen(700))
+    dialog.show()
+    QApplication.processEvents()
+    dialog.move(dialog.x(), 700 - dialog.frameGeometry().height())
+    QApplication.processEvents()
+
+    dialog._walltime_edit.setText("abc")
+    dialog._memory_spin.setValue(600.0)
+    for _ in range(3):
+        QApplication.processEvents()
+
+    assert dialog.frameGeometry().bottom() < 700
+    dialog.close()
+
+
+def test_the_scrolling_settings_are_named(qapp) -> None:
+    dialog = _memory_redwood_dialog()
+
+    assert dialog._scroll.accessibleName() == "Submission settings"
     dialog.close()

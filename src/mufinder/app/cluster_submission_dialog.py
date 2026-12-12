@@ -7,6 +7,7 @@ from dataclasses import replace
 import re
 
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -32,6 +33,7 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_ui_utils import resolve_cluster_credentials
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.farm_validation import check_farm_counts
+from mufinder.app.screen_utils import clamp_to_screen
 from mufinder.app.theme import (
     controls_scroll_area,
     scaled_to_text,
@@ -152,6 +154,12 @@ class ClusterSubmissionDialog(QDialog):
         self._automatic_working_directory = ""
         # Whether a refit to the screen waits for the next events.
         self._fit_pending = False
+        # Whether the form is too tall for the screen and scrolls.
+        self._form_scrolls = False
+        # The block last scrolled into view, shown again once the dialog settles.
+        self._revealed_block: QLabel | None = None
+        self._watching_screen = False
+        self._refitting = False
 
         self.setWindowTitle("Run calculations on a remote cluster")
         self.resize(620, _INITIAL_HEIGHT)
@@ -328,13 +336,16 @@ class ClusterSubmissionDialog(QDialog):
         # The form scrolls when the screen is too short for it, so OK and
         # Cancel below it always stay on screen (see _fit_to_screen).
         self._scroll = controls_scroll_area(self)
+        self._scroll.setAccessibleName("Submission settings")
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        # Spare height is shared out as it was with the group box in its place.
+        self._scroll.setSizePolicy(form_group.sizePolicy())
         content = QWidget(self._scroll)
         content_layout = _MinimumSizeLayout(content)
         content_layout.setContentsMargins(0, 0, 0, 0)
         content_layout.addWidget(form_group)
         self._scroll.setWidget(content)
-        layout.addWidget(self._scroll, 1)
+        layout.addWidget(self._scroll)
 
         self._button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
@@ -529,6 +540,7 @@ class ClusterSubmissionDialog(QDialog):
         self._fit_hint_heights()
         if appeared:
             # A new reason OK is disabled is never left scrolled out of sight.
+            self._revealed_block = appeared[-1]
             QTimer.singleShot(0, lambda: self._show_block(appeared[-1]))
 
     def _show_block(self, label: QLabel) -> None:
@@ -537,6 +549,11 @@ class ClusterSubmissionDialog(QDialog):
         if not isValid(label) or label.isHidden():
             return
         self._scroll.widget().layout().activate()
+        # The field being edited is kept in view where both fit; where they do
+        # not, the block wins, so OK is never disabled for a reason out of sight.
+        focused = QApplication.focusWidget()
+        if focused is not None and self._scroll.widget().isAncestorOf(focused):
+            self._scroll.ensureWidgetVisible(focused, 0, 0)
         self._scroll.ensureWidgetVisible(label, 0, 0)
 
     def _refresh_memory_hint(self) -> None:
@@ -992,6 +1009,8 @@ class ClusterSubmissionDialog(QDialog):
             default=0,
         )
         field_width = row_width - label_column - self._form.horizontalSpacing()
+        if self._form_scrolls:
+            field_width -= self._scroll.verticalScrollBar().sizeHint().width()
         for hint, hint_width in (
             (self._summary_label, width - outer.left() - outer.right()),
             (self._queue_issue, field_width),
@@ -1043,6 +1062,13 @@ class ClusterSubmissionDialog(QDialog):
                 self.maximumHeight(),
             ),
         )
+        clamp_to_screen(self)
+        window = self.windowHandle()
+        if window is not None and not self._watching_screen:
+            self._watching_screen = True
+            window.screenChanged.connect(lambda *_: isValid(self) and self._fit_to_screen())
+        if self._revealed_block is not None:
+            self._show_block(self._revealed_block)
 
     def _fit_to_screen(self) -> None:
         """Show the whole form where the screen has room, otherwise let it scroll.
@@ -1079,7 +1105,10 @@ class ClusterSubmissionDialog(QDialog):
                 + self._button_box.sizeHint().height()
                 + 2 * spacing
             )
-            room = max(available - others, scaled_to_text(_MINIMUM_SCROLL_HEIGHT))
+            room = available - others
+            if room >= scaled_to_text(_MINIMUM_SCROLL_HEIGHT):
+                room = max(room, scaled_to_text(_MINIMUM_SCROLL_HEIGHT))
+            room = max(room, 1)
             self.setMaximumHeight(available)
             if self.height() > available:
                 self.resize(self.width(), available)
@@ -1087,6 +1116,18 @@ class ClusterSubmissionDialog(QDialog):
         height = room if scrolls else content_height
         bar = self._scroll.verticalScrollBar().sizeHint().width() if scrolls else 0
         self._scroll.setMinimumSize(content_size.width() + bar, height)
+        if scrolls != self._form_scrolls and not self._refitting:
+            # The scroll bar takes width from the hints, so they wrap again,
+            # once: a refit that flips back is left as it is.
+            self._form_scrolls = scrolls
+            self._refitting = True
+            try:
+                self._fit_hint_heights()
+            finally:
+                self._refitting = False
+        if self.isVisible():
+            # Grown rows may push the bottom edge, and the buttons, off screen.
+            QTimer.singleShot(0, lambda: isValid(self) and clamp_to_screen(self))
 
     def _apply_initial_config(self, *, default_cluster_name: str | None) -> None:
         config = self._initial_config

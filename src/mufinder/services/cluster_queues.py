@@ -335,7 +335,8 @@ def memory_issue(
         if not available:
             return (
                 f"{per_node} processes at {_gb(memory)} each need {need} on a node, and no "
-                f"node in the cluster profile has that much ({groups})."
+                f"node in the cluster profile runs {per_node} processes with that much "
+                f"memory ({groups})."
             )
         return (
             f"{per_node} processes at {_gb(memory)} each need {need} on a node. The job "

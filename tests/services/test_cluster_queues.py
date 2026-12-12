@@ -248,7 +248,8 @@ def test_explicit_placement_that_fits_no_node_by_memory() -> None:
 
     assert memory_issue(32, 32, 7.5, groups) == (
         "32 processes at 7.5 GB each need 240 GB on a node, and no node in the cluster "
-        "profile has that much (18 nodes of 32 processes with 190 GB)."
+        "profile runs 32 processes with that much memory (18 nodes of 32 processes with "
+        "190 GB)."
     )
 
 
