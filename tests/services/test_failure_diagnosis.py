@@ -15,6 +15,7 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
+    OUT_OF_MEMORY_ADVICE,
     OUT_OF_MEMORY_NEXT_STEP,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_SUMMARY,
@@ -417,9 +418,11 @@ def test_out_of_memory_report_quotes_the_estimate_and_the_layout(tmp_path: Path)
     assert report.notes == (
         "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
         "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
-        "processes. To run it again, request more memory per core, or run on more "
-        "processor cores per job, choosing a larger multiple of the k-point count (for "
-        "each farm, in a task-farmed job).",
+        "processes.",
+        "CASTEP runs one process on each core. To run it again, change the request in "
+        "the cluster submission dialog: ask for more memory per core, or for more "
+        "processor cores per job so that each process holds fewer k-points. The "
+        "dialog's balanced choices list core counts that suit the k-point count.",
     )
 
 
@@ -427,19 +430,20 @@ def test_out_of_memory_report_with_the_estimate_only(tmp_path: Path) -> None:
     job = _job()
     _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=None, kpoints=None))
 
-    (note,) = _oom_report(job, tmp_path).notes
+    note, advice = _oom_report(job, tmp_path).notes
 
     assert note == (
         "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
-        f"own estimate; real use is often higher. {OUT_OF_MEMORY_NEXT_STEP}"
+        "own estimate; real use is often higher."
     )
+    assert advice == OUT_OF_MEMORY_ADVICE
 
 
 def test_out_of_memory_report_without_any_output_names_the_two_routes(tmp_path: Path) -> None:
     job = _job()
 
     assert castep_memory_report(tmp_path, job.label) is None
-    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_NEXT_STEP,)
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
 
 
 def test_out_of_memory_report_killed_before_the_estimate_gives_the_layout(
@@ -448,9 +452,10 @@ def test_out_of_memory_report_killed_before_the_estimate_gives_the_layout(
     job = _job()
     _write(tmp_path / f"{job.label}.castep", memory_run_text(kpoints=None, total=None))
 
-    (note,) = _oom_report(job, tmp_path).notes
-
-    assert note == f"The run used 8 MPI processes. {OUT_OF_MEMORY_NEXT_STEP}"
+    assert _oom_report(job, tmp_path).notes == (
+        "The run used 8 MPI processes.",
+        OUT_OF_MEMORY_ADVICE,
+    )
 
 
 def test_out_of_memory_report_without_an_output_folder_still_names_the_routes(
@@ -461,7 +466,7 @@ def test_out_of_memory_report_without_an_output_folder_still_names_the_routes(
     report = failed_job_report(job, _OOM, tmp_path / "gone", job.label)
 
     assert report.notes == (
-        OUT_OF_MEMORY_NEXT_STEP,
+        OUT_OF_MEMORY_ADVICE,
         "The job's output folder was not found, so there are no logs to show.",
     )
 
@@ -471,10 +476,10 @@ def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Pat
     _write(tmp_path / f"{job.label}.castep", RUN_BANNER)
     _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=4, farms=2))
 
-    (note,) = _oom_report(job, tmp_path).notes
+    note, _advice = _oom_report(job, tmp_path).notes
 
     assert "780.6 MB" in note
-    assert "The run used 4 k-points on 4 MPI processes in 2 farms." in note
+    assert note.endswith("The run used 4 k-points on 4 MPI processes in 2 farms.")
 
 
 def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
@@ -487,7 +492,7 @@ def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
     os.utime(farm, (an_hour_ago, an_hour_ago))
     _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8))
 
-    (note,) = _oom_report(job, tmp_path).notes
+    note, _advice = _oom_report(job, tmp_path).notes
 
     assert "on 8 MPI processes" in note
 
@@ -501,14 +506,18 @@ def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
     an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
     os.utime(output, (an_hour_ago, an_hour_ago))
 
-    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_NEXT_STEP,)
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
 
 
 def test_out_of_memory_advice_counts_in_words() -> None:
     one = CastepMemoryReport(kpoint_count=1, process_count=1)
 
-    assert out_of_memory_advice(one).startswith("The run used 1 k-point on 1 MPI process.")
-    assert out_of_memory_advice(None) == OUT_OF_MEMORY_NEXT_STEP
+    assert out_of_memory_advice(one) == (
+        "The run used 1 k-point on 1 MPI process.",
+        OUT_OF_MEMORY_ADVICE,
+    )
+    assert out_of_memory_advice(None) == (OUT_OF_MEMORY_ADVICE,)
+    assert OUT_OF_MEMORY_ADVICE.endswith(OUT_OF_MEMORY_NEXT_STEP)
 
 
 @pytest.mark.parametrize(

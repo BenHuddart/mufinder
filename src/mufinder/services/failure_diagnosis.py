@@ -79,14 +79,19 @@ FAILURE_REASON_SUMMARIES: dict[EndReason, str] = {
 
 UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 
-#: What to change before running an out-of-memory job again, for the
-#: dashboard tooltip and the failed-job dialog. A task-farmed job's farms each
-#: split the k-points over their own share of the cores.
+#: What to change before running an out-of-memory job again, in the cluster
+#: submission dialog's own words, for the dashboard tooltip and the failed-job
+#: dialog. The dialog's balanced choices already allow for task farms.
 OUT_OF_MEMORY_NEXT_STEP = (
-    "To run it again, request more memory per core, or run on more processor cores "
-    "per job, choosing a larger multiple of the k-point count (for each farm, in a "
-    "task-farmed job)."
+    "To run it again, change the request in the cluster submission dialog: ask for "
+    "more memory per core, or for more processor cores per job so that each process "
+    "holds fewer k-points. The dialog's balanced choices list core counts that suit "
+    "the k-point count."
 )
+
+#: The failed-job dialog's next-step note: CASTEP's figures are per process,
+#: the dialog's per core.
+OUT_OF_MEMORY_ADVICE = f"CASTEP runs one process on each core. {OUT_OF_MEMORY_NEXT_STEP}"
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
 #: thing a log receives, and a CASTEP error file is a few lines long.
@@ -351,7 +356,7 @@ def failed_job_report(
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
     if diagnosis.reason == EndReason.OUT_OF_MEMORY:
-        notes.append(out_of_memory_advice(memory_report))
+        notes.extend(out_of_memory_advice(memory_report))
     if folder is None:
         notes.append(
             "The job's output folder was not found, so there are no logs to show."
@@ -397,12 +402,13 @@ def castep_memory_report(
     return None
 
 
-def out_of_memory_advice(report: CastepMemoryReport | None) -> str:
-    """Return the failed-job dialog's advice for a job that ran out of memory.
+def out_of_memory_advice(report: CastepMemoryReport | None) -> tuple[str, ...]:
+    """Return the failed-job dialog's notes for a job that ran out of memory.
 
-    Quotes the memory per process CASTEP estimated for the run and the run's
-    k-point and process counts, each when the output printed it, then names
-    the two ways to run it again (:data:`OUT_OF_MEMORY_NEXT_STEP`).
+    The first note quotes the memory per process CASTEP estimated for the run
+    and the run's k-point and process counts, each when the output printed it,
+    and is left out when it printed none. The last names the two ways to run
+    it again (:data:`OUT_OF_MEMORY_ADVICE`).
     """
 
     sentences: list[str] = []
@@ -414,8 +420,8 @@ def out_of_memory_advice(report: CastepMemoryReport | None) -> str:
     layout = _parallel_layout(report)
     if layout:
         sentences.append(f"The run used {layout}.")
-    sentences.append(OUT_OF_MEMORY_NEXT_STEP)
-    return " ".join(sentences)
+    figures = (" ".join(sentences),) if sentences else ()
+    return (*figures, OUT_OF_MEMORY_ADVICE)
 
 
 def _parallel_layout(report: CastepMemoryReport | None) -> str:

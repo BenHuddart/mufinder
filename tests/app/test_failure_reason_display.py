@@ -9,7 +9,7 @@ import pytest
 from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
-from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_NEXT_STEP
+from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE
 from mufinder.services.project_service import ProjectService
 from tests.support.castep_output import memory_run_text
 from tests.support.jobs import set_job_state
@@ -93,7 +93,10 @@ def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> No
     assert item.toolTip() == (
         "The job ran out of memory and the scheduler killed it.\n\n"
         "Scheduler reported the job as OUT_OF_MEMORY.\n\n"
-        f"{OUT_OF_MEMORY_NEXT_STEP}"
+        "To run it again, change the request in the cluster submission dialog: ask for "
+        "more memory per core, or for more processor cores per job so that each process "
+        "holds fewer k-points. The dialog's balanced choices list core counts that suit "
+        "the k-point count."
     )
     window.close()
 
@@ -214,6 +217,7 @@ def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
     assert report.notes == (
         f"From slurm-4242.out: {oom_line}",
         "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
-        f"own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
-        f"processes. {OUT_OF_MEMORY_NEXT_STEP}",
+        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
+        "processes.",
+        OUT_OF_MEMORY_ADVICE,
     )

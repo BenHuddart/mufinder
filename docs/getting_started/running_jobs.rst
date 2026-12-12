@@ -995,21 +995,26 @@ in which case the recorded message is all there is. ``Log excerpt`` expands the
 context around the failure lines of each error file in the output folder
 (``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
 
-For a ``memory`` job, one more note says what to change before running it
-again. It quotes the memory per process CASTEP estimated for the run, from the
-estimate table in the job's ``<seed>_farm001.castep`` when the run was task
-farmed and ``<seed>.castep`` otherwise, and says that this is CASTEP's own
-estimate and that real use is often higher. It gives the run's k-point and MPI
-process counts (and its farm count), so you can see how the k-points were
-split, and names the two routes: request more memory per core, or run on more
-processor cores per job, choosing a larger multiple of the k-point count (for
-each farm, in a task-farmed job). Only the last run in the output counts, and
-only its complete estimate table (the one with the baseline row); an output
-written before the job was submitted is ignored. The output is read off the
-main window's thread, with a busy dialog if that takes long. Each figure
-appears only when the output printed it: a job killed before CASTEP printed its
-estimate, or a continued run that printed only a partial table, gets the two
-routes without a figure, and a run on one core prints no process count.
+For a ``memory`` job, two more notes say what to change before running it
+again. The first quotes the memory per process CASTEP estimated for the run,
+from the estimate table in the job's ``<seed>_farm001.castep`` when the run was
+task farmed and ``<seed>.castep`` otherwise, and says that this is CASTEP's own
+estimate and that real use is often higher; it then gives the run's k-point and
+MPI process counts (and its farm count), so you can see how the k-points were
+split. The second says that CASTEP runs one process on each core and names the
+two routes, both changed in the cluster submission dialog: ask for more memory
+per core, or for more processor cores per job so that each process holds fewer
+k-points, where the dialog's ``Balanced choices`` list core counts that suit
+the k-point count. Only the last run in the output counts, and only its
+complete estimate table (the one with the baseline row); an output written
+before the job was submitted is ignored. The output is read off the main
+window's thread, with a busy dialog if that takes long. Each figure appears
+only when the output printed it: a job killed before CASTEP printed anything,
+or a continued run that printed only a partial table, gets the second note
+alone, and a run on one core prints no process count.
+
+The dialog is never smaller than its wrapped text needs at its current width,
+so a narrow dialog grows taller rather than letting lines overlap.
 
 The dialog's buttons act on the job directly:
 
@@ -1029,6 +1034,8 @@ followed by one line per job that has it, ``Log excerpt`` holds each job's
 notes and excerpts under its name, and ``Resubmit…`` runs all their rows again. ``Continue relaxation…`` and
 ``Open folder`` act on one job, so they are offered only when one job is
 selected.
+The out-of-memory notes for a ``memory`` job appear under that job's name in
+``Log excerpt``.
 
 The cause is recorded when the job fails or stops, from the failure message and
 the job's logs in its local output directory: the scheduler's ``*-<id>.out``
@@ -1081,7 +1088,8 @@ raise the walltime or memory request, continue from the checkpoint, or fix the
 input. A ``walltime`` row's tooltip ends with that next step: ``Resubmit…`` to
 run its row again (continuing from its checkpoint or starting again, for a job
 that can continue), with a longer walltime in the cluster submission dialog if
-needed. A ``memory`` row's tooltip ends with the two routes above.
+needed. A ``memory`` row's tooltip ends with the two routes above, from
+"To run it again" onwards.
 
 .. _resubmit-continue-or-start-again:
 
