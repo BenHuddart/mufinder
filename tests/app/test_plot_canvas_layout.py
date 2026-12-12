@@ -353,6 +353,40 @@ def _energy_barriers_popped_out_profile() -> QWidget:
     return window
 
 
+def _choose_transition_state() -> QWidget:
+    """The Choose transition state window with a hop's clearance and UEP profile drawn."""
+
+    from mufinder.science.energy_barriers import HopProfile
+
+    page = EnergyBarriersWidget()
+    dialog = page.choose_dialog
+    # The page owns the window; keep it alive with the window.
+    dialog._owner_page = page
+    coordinates = tuple(index / 20 for index in range(21))
+    positions = tuple((value, 0.0, 0.0) for value in coordinates)
+
+    def _profile(values: list[float], unit: str) -> HopProfile:
+        return HopProfile(
+            reaction_coordinates=coordinates,
+            distances_ang=tuple(value * 2.4 for value in coordinates),
+            fractional_positions=positions,
+            cartesian_positions_ang=positions,
+            values=tuple(values),
+            unit=unit,
+        )
+
+    page.transition_state_explorer.profile_plot.set_profiles(
+        _profile([1.2 + 0.4 * abs(value - 0.5) for value in coordinates], "Å"),
+        uep_profile=_profile(
+            [-1250.0 + 900.0 * value * (1 - value) for value in coordinates], "meV"
+        ),
+        ts_reaction_coord=0.5,
+        ts_clearance_ang=1.2,
+        ts_uep_mev=-1025.0,
+    )
+    return dialog
+
+
 def _energy_barriers_real_band() -> QDialog:
     fixture = Path(__file__).resolve().parents[1] / "fixtures" / "gdru2si2" / "GdRu2Si2_12_neb.ts"
     images = parse_transition_state_file(fixture).images
@@ -368,6 +402,7 @@ def _energy_barriers_wide_ticks() -> QDialog:
 
 
 PLOT_DIALOGS: dict[str, Callable[[], QWidget]] = {
+    "energy-barriers-choose-transition-state": _choose_transition_state,
     "energy-barriers-popped-out-profile": _energy_barriers_popped_out_profile,
     "energy-barriers-real-band": _energy_barriers_real_band,
     "energy-barriers-wide-ticks": _energy_barriers_wide_ticks,

@@ -2244,9 +2244,9 @@ migration; code that imported one switches to the replacement named.
   check has no keys it leaves out. It needs no migration, since the key held
   no project data.
 
-The Energy Barriers page methods below were removed without a deprecation
-period when the page became one page with no tabs, so there is no tab to show
-or read. They were not persisted; the page's form state and row settings are
+The Energy Barriers page methods and signals below were removed without a
+deprecation period when the page became one page with no tabs, so there is no
+tab to show or read. They were not persisted; the page's form state and row settings are
 unchanged, so projects need no migration.
 
 - ``show_paths_tab``, ``show_transition_states_tab`` and ``active_tab_index``
@@ -2255,6 +2255,11 @@ unchanged, so projects need no migration.
   transition-state explorer is in the ``Choose transition state`` window:
   ``open_choose_dialog`` shows it and ``choose_dialog_open`` says whether it is
   open.
+- ``active_tab_changed`` (signal of ``EnergyBarriersWidget``): drop the
+  connection; nothing changes tab.
+- ``generate_paths_requested`` (signal of ``EnergyBarriersWidget``): pass a
+  handler to ``set_add_hops_handler`` instead. The ``Add hops`` window calls it
+  and stays open when it returns ``False``.
 
 The public helper below was removed once its ledger expiry (through 0.7.x)
 had passed. It was deprecated with a ``DeprecationWarning`` in 0.8.0, and its

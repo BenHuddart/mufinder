@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QDialog, QHeaderView, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QTabWidget
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
@@ -1444,9 +1444,19 @@ _PROFILE_PROVENANCE = ExportProvenance(
 )
 
 
+def _show_finished_hop(widget: EnergyBarriersWidget) -> None:
+    """Select a finished hop and show its card, as the controller does, so the band's
+    profile and Export profile… are on screen."""
+
+    widget.set_sources([_completed_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a", save_peak=True))
+
+
 def _band_widget(qapp, rows: list[EnergyBarrierPreviewImageRow]) -> EnergyBarriersWidget:
     widget = EnergyBarriersWidget()
     widget.resize(1100, 800)
+    _show_finished_hop(widget)
     widget.set_neb_preview(
         image_rows=rows,
         structures=[_sample_structure() for _ in rows],
@@ -1485,7 +1495,12 @@ class _SaveDialog:
 
 
 def _click_export(widget: EnergyBarriersWidget) -> None:
-    QTest.mouseClick(widget._export_profile_button, Qt.MouseButton.LeftButton)
+    button = widget._export_profile_button
+    # A click reaches only a control on screen: the card's NEB route must show it.
+    widget._card_scroll.ensureWidgetVisible(button)
+    QApplication.processEvents()
+    assert button.isVisible() and button.isEnabled()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
 
 def test_export_profile_is_enabled_only_while_a_finished_band_is_shown(qapp) -> None:
@@ -1643,6 +1658,7 @@ def test_export_profile_names_the_path_as_the_page_does_when_exporting(
 ) -> None:
     names = ["8g · site 1 → 16m · site 2"]
     widget = EnergyBarriersWidget()
+    _show_finished_hop(widget)
     widget.set_neb_preview(
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure()] * 3,
@@ -1934,6 +1950,59 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
     finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_closing_the_chooser_drops_discovery_it_asked_for(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    release = threading.Event()
+    started = threading.Event()
+    real_enumerate = eb_mod.enumerate_transition_state_candidates
+
+    def _slow_enumerate(**kwargs):
+        started.set()
+        release.wait(timeout=30)
+        return real_enumerate(**kwargs)
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _slow_enumerate)
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert started.wait(timeout=30)
+
+        # Closed while the search runs: its answer is not shown in the hidden window.
+        widget.choose_dialog.close()
+        release.set()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert explorer._candidates_table.rowCount() == 0
+
+        # Opening the window again shows the hop's loci.
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert explorer._candidates_table.rowCount() >= 1
+    finally:
+        release.set()
+        widget.choose_dialog.close()
         widget.close()
         widget.deleteLater()
         qapp.processEvents()

@@ -100,8 +100,11 @@ Running the workflow
    (``Quantum Corrections`` in Muon-only mode), ``Open modes`` (for a completed
    Hessian), ``Nudge off ridge…`` (to step off a higher-order saddle along a
    transverse imaginary mode) and ``Mark as stopping site`` (if a relaxed
-   candidate turns out to be a local minimum). The same actions are on each
-   saved transition state in the ``Choose transition state`` window. Once the
+   candidate turns out to be a local minimum). The card's
+   ``Stage relaxation…`` takes its calculation settings from the hop's initial
+   endpoint, so the relaxed saddle compares with that hop. The same actions
+   are on each saved transition state in the ``Choose transition state``
+   window. Once the
    linked transition state has a comparable completed relaxation, the hop's
    ``Forward``, ``Fwd + ΔZPE`` and ``Reverse`` fill in and ``Method`` reads
    ``direct``, without running NEB.
@@ -173,7 +176,8 @@ widen either; the card's width is remembered. The card scrolls when its lines
 do not fit.
 
 The ``Hops`` table
-  One row per hop, sorted by its sites, with a finished band whose hop is no
+  One row per hop, sorted by its sites as the ``Hop`` column names them,
+  then by length, with a finished band whose hop is no
   longer generated listed after them (see `Path generation and assumptions`_
   for the columns). The batch buttons and ``Add hops…`` sit below it.
 
@@ -214,7 +218,8 @@ The step card
 
   A stale hop (an endpoint or linked saddle reclassified) says why under its
   name and keeps only the actions that still apply; so does a finished band
-  whose hop is no longer generated, which shows what is recorded.
+  whose hop is no longer generated, which shows what is recorded: its
+  ``Seed`` is the one the band was submitted with, or ``Not recorded``.
 
 The ``Choose transition state`` window
   A resizable window beside the page holding the transition-state explorer:
@@ -226,10 +231,12 @@ The ``Choose transition state`` window
   above ``Saved transition states`` (showing locus, relaxation status,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
   the hand-off actions). ``Link to this hop`` links the selected saved
-  transition state to the hop the window shows. Candidate loci are found only
+  transition state to the hop the window shows; a transition state of
+  another charge state or another host structure is refused. Candidate loci are found only
   while the window is open, for the hop it shows; if finding them fails the
   window says why and offers ``Retry``, and does not try again by itself until
-  ``Retry``, the window is opened again or the hop changes.
+  ``Retry``, the window is opened again or the hop changes. Closing the window
+  drops any search it asked for.
 
 Site names come directly from the project's ``StoppingSite`` records (including
 pinned summary labels such as ``8g · site 1`` and custom names), with relative

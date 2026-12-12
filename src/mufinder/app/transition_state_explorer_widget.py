@@ -536,7 +536,9 @@ class _ExplorerSplitter(QSplitter):
 class _HopProfilePlot(QWidget):
     """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
 
-    _MINIMUM_CANVAS_SIZE = (240, 120)
+    # Wide enough for both y-axes' labels (clearance left, UEP right) at the
+    # Choose transition state window's smallest size.
+    _MINIMUM_CANVAS_SIZE = (280, 120)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)

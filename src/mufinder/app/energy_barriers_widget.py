@@ -700,6 +700,8 @@ class EnergyBarriersWidget(SourceTableWidget):
     save_peak_requested = Signal(str)
     #: The Choose transition state dialog was shown.
     choose_dialog_opened = Signal()
+    #: The Choose transition state dialog was closed.
+    choose_dialog_closed = Signal()
     #: Link a saved transition state to a hop: the hop's key, the site id.
     link_transition_state_requested = Signal(str, str)
     #: An action of the step card: the action id and the hop's key.
@@ -791,6 +793,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         self._choose_dialog = ChooseTransitionStateDialog(self)
         self._choose_dialog.opened.connect(self.choose_dialog_opened)
+        self._choose_dialog.finished.connect(lambda _result: self.choose_dialog_closed.emit())
         self._choose_dialog.link_requested.connect(self.link_transition_state_requested)
 
         self.clear_neb_preview()

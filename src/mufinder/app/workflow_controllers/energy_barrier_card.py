@@ -51,6 +51,8 @@ AUTO_SEED_TEXT = "Auto (IDPP)"
 DIRECT_RESULT_TEXT = "Direct energy difference; connection unverified"
 #: The heading of a finished band's energies.
 HIGHEST_IMAGE_TEXT = "Highest sampled image"
+#: The Seed line of a band whose hop is gone and that recorded no seed.
+SEED_NOT_RECORDED_TEXT = "Not recorded"
 #: The card's wording of a muon-only Hessian with one imaginary mode.
 MUON_ONLY_FIRST_ORDER_TEXT = "One unstable mode with the host fixed"
 
@@ -298,9 +300,13 @@ def _neb_route(
     if link.stale_reason:
         seed_details.append(link.stale_reason)
     submitted = _seed_text(p) if p.neb_job_id is not None else ""
+    if p.is_result_only:
+        # No hop is left to link: the seed is what the band recorded, if it did.
+        seed_status, seed_tone = (submitted, "") if submitted else (SEED_NOT_RECORDED_TEXT, "muted")
+        seed_details = []
     # A band keeps what it was submitted with: say so whenever that reads differently
     # from the live link (another site, a renamed one, or one since relaxed).
-    if submitted and (p.seed_differs_from_link or submitted != seed_status):
+    elif submitted and (p.seed_differs_from_link or submitted != seed_status):
         seed_details.append(f"Submitted with: {submitted}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
     status_word = (row.status if row is not None else p.neb_job_status).strip()

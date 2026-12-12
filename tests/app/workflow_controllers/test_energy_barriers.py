@@ -535,6 +535,43 @@ def test_energy_barriers_same_named_hops_give_their_direction(tmp_path: Path) ->
     ]
 
 
+def test_energy_barriers_hops_sort_by_the_site_names_the_table_shows(tmp_path: Path) -> None:
+    from mufinder.services.stopping_sites import (
+        reconcile_stopping_sites,
+        rename_stopping_site,
+        stopping_site_by_key,
+    )
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    backward = {
+        **source,
+        "key": "source-key-back",
+        "reactant_site_id": source["product_site_id"],
+        "product_site_id": source["reactant_site_id"],
+        "reactant_structure_id": source["product_structure_id"],
+        "product_structure_id": source["reactant_structure_id"],
+        "reactant_job_id": source["product_job_id"],
+        "product_job_id": source["reactant_job_id"],
+        "reactant_run_id": source["product_run_id"],
+        "product_run_id": source["reactant_run_id"],
+    }
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [source, backward]
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    assert [row.hop for row in view.sources[-1]] == ["siteA → siteB", "siteB → siteA"]
+
+    reconcile_stopping_sites(document)
+    site_a = stopping_site_by_key(document, controller.candidates()[0].reactant.key)
+    assert site_a is not None
+    rename_stopping_site(document, site_a.id, "zeta")
+    controller.refresh_view()
+
+    # The catalogue name is what the Hop column shows, so it is what orders the pairs.
+    assert [row.hop for row in view.sources[-1]] == ["siteB → zeta", "zeta → siteB"]
+
+
 def test_energy_barriers_hop_and_endpoints_name_a_site_alike(tmp_path: Path) -> None:
     """The endpoint label minus its energy is the name the hop gives the site."""
 
@@ -4168,6 +4205,9 @@ def test_hop_card_of_a_result_only_band_shows_what_is_recorded(tmp_path: Path) -
     assert "Highest sampled image:" in card.lines["band"].details
     assert "Forward +200 meV  ·  Reverse +100 meV" in card.lines["band"].details
     assert _visible_actions(card) <= {"save_peak"}
+    # No hop is left to link and the band recorded no seed: the card does not guess IDPP.
+    assert card.lines["seed"].status == "Not recorded"
+    assert card.lines["seed"].details == ()
 
 
 def test_hop_card_unlink_and_cancel_ask_first(tmp_path: Path, monkeypatch) -> None:
@@ -4262,6 +4302,65 @@ def test_hop_card_nudges_across_its_own_hop_not_the_explorers(tmp_path: Path, mo
 
     # The transverse direction is the card's hop, whatever the explorer shows.
     assert nudged == [(str(ts_record.id), "source-key")]
+
+
+def test_hop_card_stages_the_relaxation_with_its_own_hops_endpoint(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS card")
+    staged: list[dict] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(
+            stage_transition_state=lambda _site, **kwargs: staged.append(kwargs) or "row"
+        ),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    # Add hops last picked the other site as the initial endpoint.
+    document.ui_state["energy_barriers_form"]["selected_reactant_key"] = source["product_site_id"]
+    used: list[str] = []
+    real_values = energy_barriers_controller_module.source_relaxation_parameter_values
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "source_relaxation_parameter_values",
+        lambda job, directory: used.append(str(job.id)) or real_values(job, directory),
+    )
+
+    controller.run_card_action("stage_relaxation", "source-key")
+
+    # The card's hop starts from its own initial endpoint, not the dialog's last pick.
+    assert used == [source["reactant_job_id"]]
+    assert len(staged) == 1
+
+
+def test_a_transition_state_of_another_host_is_not_linked(tmp_path: Path) -> None:
+    from dataclasses import replace as _replace
+    from uuid import uuid4
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS other")
+    warnings: list[tuple[str, str]] = []
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        deps=_stub_energy_barriers_deps(
+            show_warning=lambda title, text: warnings.append((title, text))
+        ),
+    )
+    # The same charge state, saved while another crystal was the active host.
+    document.stopping_sites[ts_record.id] = _replace(ts_record, host_structure_id=uuid4())
+
+    assert controller.link_transition_state("source-key", str(ts_record.id)) is False
+    assert warnings[-1][0] == "Host mismatch"
+    assert controller.hop_projection("source-key").link.is_auto
 
 
 def test_a_running_neb_keeps_its_transition_state_from_every_entry_point(tmp_path: Path) -> None:

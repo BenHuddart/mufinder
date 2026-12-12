@@ -137,6 +137,7 @@ from mufinder.services.energy_barrier_hops import (
 from mufinder.services.energy_barrier_names import (
     charged_label,
     energy_barrier_hop_names,
+    energy_barrier_pair_names,
     more_than_one_charge_state,
 )
 from mufinder.services.generation_runs import staged_charge_states_by_site
@@ -522,6 +523,14 @@ class PathPreview:
     mode_angle_deg: float | None = None
 
 
+def _hop_host_structure_id(document: ProjectDocument, source: Mapping[str, object]) -> UUID | None:
+    """The host structure a hop's initial endpoint was relaxed from, when it is known."""
+
+    reactant_id = uuid_or_none(source.get("reactant_structure_id"))
+    reactant = document.structures.get(reactant_id) if reactant_id is not None else None
+    return reactant.parent_structure_id if reactant is not None else None
+
+
 def saved_transition_state_actions(
     document: ProjectDocument, readout: SavedTransitionStateReadout
 ) -> HopSaddleActions:
@@ -636,6 +645,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         view.save_peak_requested.connect(self.promote_neb_peak)
         view.path_selected.connect(self.show_path)
         view.choose_dialog_opened.connect(self._on_choose_dialog_opened)
+        view.choose_dialog_closed.connect(self._on_choose_dialog_closed)
         view.link_transition_state_requested.connect(self.link_transition_state)
         view.card_action_requested.connect(self.run_card_action)
         view.disposing.connect(self.cancel_ts_discovery)
@@ -1078,8 +1088,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._context.status_message(f"Saved transition state '{record.name}'")
         return record
 
-    def stage_transition_state_relaxation(self, site_id_str: str) -> str | None:
-        """Stage a saved transition state into ``Muon Sites > Relaxations``."""
+    def stage_transition_state_relaxation(self, site_id_str: str, hop_key: str = "") -> str | None:
+        """Stage a saved transition state into ``Muon Sites > Relaxations``.
+
+        The relaxation takes its settings from ``hop_key``'s initial endpoint, so its
+        energy compares with that hop's; without a hop, from the reference endpoint
+        of the transition state's charge state.
+        """
 
         document = self._context.document()
         if document is None or self._deps.stage_transition_state is None:
@@ -1102,10 +1117,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
         ts_meta = transition_state_metadata_for_charge(muon_site, charge_state)
         supercell_matrix = coerce_supercell_matrix(ts_meta.get("supercell_matrix"))
-        ref_candidate = self._reference_endpoint_for_charge(
-            document,
-            charge_state,
-            preferred_supercell_matrix=supercell_matrix,
+        hop = (
+            next((item for item in self.candidates() if item.key == hop_key), None)
+            if hop_key
+            else None
+        )
+        ref_candidate = (
+            hop.reactant
+            if hop is not None and charge_state_for_job(hop.reactant.job) == charge_state
+            else self._reference_endpoint_for_charge(
+                document,
+                charge_state,
+                preferred_supercell_matrix=supercell_matrix,
+            )
         )
         if supercell_matrix is None and ref_candidate is not None:
             host_id = record.host_structure_id or document.project.host_structure_id
@@ -1623,6 +1647,21 @@ class EnergyBarriersController(CompletedRowEditsController):
                     "does not match the selected path's muon charge state.",
                 )
                 return False
+            other_host = [
+                key
+                for key in valid_keys
+                if record.host_structure_id is not None
+                and (hop_host := _hop_host_structure_id(document, neb_by_key[key].source))
+                is not None
+                and hop_host != record.host_structure_id
+            ]
+            if other_host:
+                self._deps.show_warning(
+                    "Host mismatch",
+                    f"'{record.name}' was saved on another host structure. Link a "
+                    "transition state saved on the hop's own host.",
+                )
+                return False
 
         if record is None:
             for existing_def in self.path_definitions():
@@ -2077,7 +2116,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         elif action == "choose_seed":
             self.choose_saddle_for_paths([key])
         elif action == "stage_relaxation" and site_id:
-            self.stage_transition_state_relaxation(site_id)
+            self.stage_transition_state_relaxation(site_id, hop_key=key)
         elif action == "run_hessian" and site_id:
             self.run_transition_state_hessian(site_id)
         elif action == "open_modes" and site_id:
@@ -3218,6 +3257,17 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._failed_discovery = None
             self._request_hop_candidates(hop_key)
 
+    def _on_choose_dialog_closed(self) -> None:
+        """Drop discovery the closed dialog asked for; a running search drains unseen."""
+
+        # A newer generation makes whatever is queued or still running land as stale:
+        # it is cached, but nothing is shown in the hidden explorer.
+        self._ts_discovery_generation += 1
+        self._ts_discovery_pending = None
+        # Reopening asks afresh rather than waiting for the stale search.
+        self._ts_discovery_active_key = None
+        self._applied_explorer_hop_state = None
+
     def _retry_hop_candidates(self, hop_key: str) -> None:
         """Try discovering ``hop_key``'s loci again after a failure."""
 
@@ -3605,14 +3655,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         }
         rows: list[EnergyBarrierSourceRow] = []
         lengths: dict[str, float | None] = {}
-        pairs: dict[str, str] = {}
+        # The pair as the Hop column names it (catalogue names), before any direction.
+        pairs = energy_barrier_pair_names(document, self.candidates())
         for candidate in self.candidates():
             lengths[candidate.key] = candidate.path.length_ang
-            labels = energy_barrier_source_site_labels(
-                document, raw_sources_by_key.get(candidate.key)
-            )
-            if labels is not None:
-                pairs[candidate.key] = f"{labels[0]} → {labels[1]}"
             band = bands.get(candidate.key)
             raw_source = raw_sources_by_key.get(candidate.key, {})
             endpoint_stale = (

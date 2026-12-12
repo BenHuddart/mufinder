@@ -56,16 +56,16 @@ def _hop_direction(document: ProjectDocument, candidate: EnergyBarrierSourceCand
     )
 
 
-def energy_barrier_hop_names(
+def energy_barrier_pair_names(
     document: ProjectDocument | None,
     candidates: Sequence[EnergyBarrierSourceCandidate] | None = None,
 ) -> dict[str, str]:
-    """Return each eligible path's name by its key, as the Energy Barriers page gives it.
+    """Return each eligible path's site pair, ``initial → final``, by its key.
 
-    Endpoints are named directly from their :class:`~mufinder.domain.models.StoppingSite`
-    records (falling back to the relaxed site's label when no record exists).
-    Paths that would share a name also give the hop direction when it tells them
-    apart. ``candidates`` defaults to every eligible generated path.
+    The pair is the hop's name before any direction: endpoints are named from their
+    :class:`~mufinder.domain.models.StoppingSite` records (falling back to the relaxed
+    site's label when no record exists), with the charge state when the project has
+    more than one. ``candidates`` defaults to every eligible generated path.
     """
 
     if document is None:
@@ -96,6 +96,25 @@ def energy_barrier_hop_names(
         )
         for candidate in candidates
     }
+    return names
+
+
+def energy_barrier_hop_names(
+    document: ProjectDocument | None,
+    candidates: Sequence[EnergyBarrierSourceCandidate] | None = None,
+) -> dict[str, str]:
+    """Return each eligible path's name by its key, as the Energy Barriers page gives it.
+
+    The name is the path's site pair (:func:`energy_barrier_pair_names`); paths that
+    would share a name also give the hop direction when it tells them apart.
+    ``candidates`` defaults to every eligible generated path.
+    """
+
+    if document is None:
+        return {}
+    if candidates is None:
+        candidates = eligible_energy_barrier_source_candidates(document)
+    names = energy_barrier_pair_names(document, candidates)
     same_named: dict[str, list[EnergyBarrierSourceCandidate]] = {}
     for candidate in candidates:
         same_named.setdefault(names[candidate.key], []).append(candidate)
@@ -112,5 +131,6 @@ def energy_barrier_hop_names(
 __all__ = [
     "charged_label",
     "energy_barrier_hop_names",
+    "energy_barrier_pair_names",
     "more_than_one_charge_state",
 ]
