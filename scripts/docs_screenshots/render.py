@@ -144,7 +144,9 @@ class OffscreenInteractor(QWidget):
         """Re-render every visible viewer at its laid-out size."""
 
         for interactor in list(cls._instances):
-            interactor.render()
+            # A scene may still hold a viewer whose window has been deleted.
+            if shiboken6.isValid(interactor):
+                interactor.render()
 
 
 def install_offscreen_viewers() -> None:
