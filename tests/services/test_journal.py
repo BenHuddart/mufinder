@@ -816,9 +816,14 @@ def test_an_adopted_default_names_the_criterion_it_converged_under() -> None:
     assert not any("delta" in body for body in bodies)
 
 
-def _configure_record(action: str, stage: WorkflowStage, configuration: dict) -> ProvenanceRecord:
+def _configure_record(
+    action: str,
+    stage: WorkflowStage,
+    configuration: dict,
+    timestamp: datetime = datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+) -> ProvenanceRecord:
     return ProvenanceRecord(
-        timestamp=datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+        timestamp=timestamp,
         action=action,
         workflow_stage=stage,
         parameters={"configuration": configuration},
@@ -1975,7 +1980,13 @@ def test_batch_details_give_shared_parameters_and_energies_relative_to_the_minim
     details = entry_details(entry)
     # The muonium row of Site 1 is not in this positive-muon batch.
     assert details.lines == ("Supercell 2×2×2 · spin polarized",)
-    assert details.job_table.headers[0] == "Site"
+    assert details.job_table.headers == (
+        "Site",
+        "Status",
+        "ΔE (meV)",
+        "Max force (eV/Å)",
+        "Warnings",
+    )
     assert details.job_table.rows == (
         ("Site 1", "Completed", "250.0", "0.0123", "2"),
         ("Site 2", "Completed", "0.0", "—", "—"),
@@ -1994,9 +2005,11 @@ def test_batch_details_of_a_failure_and_an_unfinished_job() -> None:
     assert entry.card_summary == "2 sites on this computer, 8 to 16 processes · 1 of 2 failed"
     details = entry_details(entry)
     assert "Site 1: SCF did not converge." in details.lines
+    # No job has an energy, so there is nothing to compare: no ΔE column.
+    assert details.job_table.headers == ("Site", "Status", "Max force (eV/Å)", "Warnings")
     assert details.job_table.rows == (
-        ("Site 1", "Failed", "—", "—", "—"),
-        ("Site 2", "Submitted", "—", "—", "—"),
+        ("Site 1", "Failed", "—", "—"),
+        ("Site 2", "Submitted", "—", "—"),
     )
 
 
@@ -2024,6 +2037,68 @@ def test_a_batch_without_a_configuration_has_only_its_table() -> None:
     assert entry.card_summary == "1 job on this computer, 1 process"
     assert entry_details(entry).lines == ()
     assert entry_details(entry).job_table.headers[0] == "Calculation"
+
+
+def _stage_batch(stage: WorkflowStage, energies: list[float | None]) -> list[ProvenanceRecord]:
+    """A batch of ``stage`` whose jobs completed with ``energies`` and a max force."""
+
+    job_ids = [uuid4() for _ in energies]
+    submission = _details_record(
+        "submit_jobs",
+        stage,
+        execution_target="local",
+        jobs=[
+            {"job_id": str(job_id), "label": f"job_{n}", "num_processes": 1}
+            for n, job_id in enumerate(job_ids, start=1)
+        ],
+    )
+    outcomes = [
+        ProvenanceRecord(
+            timestamp=datetime(2026, 4, 21, 10, minute, tzinfo=UTC),
+            action="job_completed",
+            workflow_stage=stage,
+            parameters={"result_total_energy": energy, "result_max_force": 0.0051},
+            job_id=job_id,
+        )
+        for minute, (job_id, energy) in enumerate(zip(job_ids, energies, strict=True))
+    ]
+    return [submission, *outcomes]
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        WorkflowStage.CONVERGENCE_CUTOFF,
+        WorkflowStage.CONVERGENCE_KPOINT,
+        WorkflowStage.UEP,
+        WorkflowStage.HYPERFINE_COUPLING,
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        WorkflowStage.ENERGY_BARRIERS,
+        None,
+    ],
+)
+def test_a_batch_that_is_not_a_relaxation_gives_only_status_and_warnings(stage) -> None:
+    entry = _only_entry(*_stage_batch(stage, [-100.0, -100.25]))
+
+    table = entry_details(entry).job_table
+    assert table.headers == ("Calculation", "Status", "Warnings")
+    assert table.rows == (("job_1", "Completed", "—"), ("job_2", "Completed", "—"))
+
+
+@pytest.mark.parametrize(
+    "stage", [WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION]
+)
+def test_a_relaxation_batch_compares_energies_only_when_two_jobs_have_one(stage) -> None:
+    one = entry_details(_only_entry(*_stage_batch(stage, [-100.0]))).job_table
+    assert one.headers[1:] == ("Status", "Max force (eV/Å)", "Warnings")
+    assert one.rows[0][1:] == ("Completed", "0.0051", "—")
+
+    one_of_two = entry_details(_only_entry(*_stage_batch(stage, [-100.0, None]))).job_table
+    assert one_of_two.headers[1:] == ("Status", "Max force (eV/Å)", "Warnings")
+
+    two = entry_details(_only_entry(*_stage_batch(stage, [-100.0, -100.25, None]))).job_table
+    assert two.headers[1:] == ("Status", "ΔE (meV)", "Max force (eV/Å)", "Warnings")
+    assert [row[2] for row in two.rows] == ["250.0", "0.0", "—"]
 
 
 def test_comparison_table_entry_opens_the_table_and_older_records_have_no_link() -> None:
@@ -2151,6 +2226,38 @@ def test_one_uep_minimum_is_singular_and_an_unknown_method_is_not_shown() -> Non
     assert entry_details(entry).lines == ("Batch search of uep_source",)
 
 
+def test_positions_on_cards_are_wrapped_into_the_cell_after_rounding() -> None:
+    grouped = _finding_entry(
+        "sites_grouped",
+        WorkflowStage.SITE_ANALYSIS,
+        sites=[
+            {"wyckoff_label": "4c", "fractional_position": [0.99996, 0.5, -0.0001]},
+            {"wyckoff_label": "4d", "fractional_position": [-0.25, 1.5, 0.25]},
+        ],
+    )
+    uep = _finding_entry(
+        "uep_minima_found",
+        WorkflowStage.UEP,
+        job_label="uep_source",
+        minima=[{"size": 1, "fractional_position": [1.0, 0.5, 0], "minimum_energy_eV": -1.0}],
+    )
+    anchor = _muon_sites_record(
+        "cluster_candidate_positions",
+        parameters={"anchor_fractional": [1.00001, -0.5, 0.25]},
+        output_entity_ids=[uuid4()],
+    )
+
+    assert [row[1] for row in entry_details(grouped).job_table.rows] == [
+        "(0.000, 0.500, 0.000)",
+        "(0.750, 0.500, 0.250)",
+    ]
+    assert uep.body == "UEP: 1 distinct site; lowest at (0.000, 0.500, 0.000)"
+    assert (
+        "anchor (0.0000, 0.5000, 0.2500)"
+        in build_journal("Starts", [anchor]).days[0].entries[0].body
+    )
+
+
 def test_a_sites_grouped_entry_names_the_lowest_two_sites() -> None:
     entry = _finding_entry(
         "sites_grouped",
@@ -2221,11 +2328,13 @@ def test_a_field_entry_gives_the_size_terms_and_table() -> None:
     )
 
     assert entry.title == "Magnetic field calculated"
-    assert entry.body == "Field at 4c: 0.42 T (dipolar + contact)"
+    assert entry.body == "Field at 4c: 0.4200 T (dipolar + contact)"
     details = entry_details(entry)
     assert details.lines == ("On 'Magnetic Fields'", "Applied field (0, 0, 0.1) T")
     assert details.job_table.headers == ("Site", "Position", "|B| (T)", "Field (T)")
-    assert details.job_table.rows == (("Mu 1", "(0.000, 0.500, 0.000)", "0.42", "(0, 0, 0.42)"),)
+    assert details.job_table.rows == (
+        ("Mu 1", "(0.000, 0.500, 0.000)", "0.4200", "(0, 0, 0.4200)"),
+    )
 
     grouped_entry = _finding_entry(
         "field_calculated",
@@ -2307,7 +2416,8 @@ def test_a_field_entry_gives_the_range_over_equivalent_sites_and_marks_an_estima
     )
 
     assert (
-        entry.body == "Field at UEP 1: 0.12 to 0.42 T (dipolar); estimate at an unrelaxed UEP site"
+        entry.body
+        == "Field at UEP 1: 0.1200 to 0.4200 T (dipolar); estimate at an unrelaxed UEP site"
     )
 
 
@@ -2321,7 +2431,107 @@ def test_rounding_noise_in_a_field_vector_reads_as_zero() -> None:
         results=[{"site_label": "Mu 1", "total_rms_T": 0.1, "mean_T": [-4e-17, 0.02, 7.9e-17]}],
     )
 
-    assert entry_details(entry).job_table.rows[0][3] == "(0, 0.02, 0)"
+    assert entry_details(entry).job_table.rows[0][3] == "(0, 0.0200, 0)"
+
+
+def test_a_field_vector_is_given_to_the_decimals_of_its_size() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c site",
+        owner_title="Magnetic Fields",
+        terms=["dipolar", "Lorentz"],
+        results=[
+            {
+                "site_label": "site 1",
+                "muon_position": [1.0, 0.5, 0.9996],
+                "magnitude_T": 0.19960213,
+                "total_T": [5.539e-06, -4.691e-05, 0.19960212],
+            },
+            {
+                "site_label": "site 2",
+                "muon_position": [-0.25, 0.5, 0.0],
+                "magnitude_T": 12.3456,
+                "total_T": [-0.0042, 7.012, -10.16],
+            },
+            {
+                "site_label": "site 3",
+                "muon_position": [0.0, 0.0, 0.0],
+                "magnitude_T": 4.2e-05,
+                "total_T": [4.2e-05, 1e-12, 0.0],
+            },
+        ],
+    )
+
+    # The summary gives |B| to the same figures as the table.
+    assert entry.body == "Field at 4c site: 0.00004200 to 12.35 T (dipolar + Lorentz)"
+    assert entry_details(entry).job_table.rows == (
+        ("site 1", "(0.000, 0.500, 0.000)", "0.1996", "(0, 0, 0.1996)"),
+        ("site 2", "(0.750, 0.500, 0.000)", "12.35", "(0, 7.01, -10.16)"),
+        ("site 3", "(0.000, 0.000, 0.000)", "0.00004200", "(0.00004200, 0, 0)"),
+    )
+
+
+def test_a_field_of_rounding_noise_reads_zero_and_a_large_one_keeps_four_figures() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="AFM",
+        applied_field_T=[5e-13, 0.0, 0.0],
+        results=[
+            {"site_label": "a", "magnitude_T": 5e-13, "total_T": [5e-13, -1e-13, 0.0]},
+            {"site_label": "c", "magnitude_T": 2e-10, "total_T": [5e-13, 0.0, 2e-10]},
+            {"site_label": "b", "magnitude_T": 12345.6, "total_T": [0.4, -12345.6, 0.0]},
+        ],
+    )
+
+    assert entry.body == "Field at 4c: 0 to 12350 T"
+    assert [row[2:] for row in entry_details(entry).job_table.rows] == [
+        ("0", "(0, 0, 0)"),
+        ("0.0000000002000", "(0, 0, 0.0000000002000)"),
+        ("12350", "(0, -12350, 0)"),
+    ]
+
+
+def test_a_field_keeps_its_trailing_zeros_but_an_applied_field_reads_as_typed() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="AFM",
+        applied_field_T=[0.0, 0.0, 0.01],
+        results=[
+            {"site_label": "a", "magnitude_T": 3.1996, "total_T": [0.0, -2.26, 2.2648]},
+            {"site_label": "b", "magnitude_T": 0.5, "total_T": [-0.3, 0.4, 0.0]},
+            {"site_label": "c", "magnitude_T": 0.2, "total_T": [0.0, 0.0, 0.2]},
+        ],
+    )
+
+    assert entry.body == "Field at 4c: 0.2000 to 3.200 T"
+    details = entry_details(entry)
+    assert "Applied field (0, 0, 0.01) T" in details.lines
+    assert [row[2:] for row in details.job_table.rows] == [
+        ("3.200", "(0, -2.260, 2.265)"),
+        ("0.5000", "(-0.3000, 0.4000, 0)"),
+        ("0.2000", "(0, 0, 0.2000)"),
+    ]
+
+
+def test_a_field_summary_gives_one_size_to_the_figures_of_the_table() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="AFM",
+        results=[{"magnitude_T": 0.19960213}, {"magnitude_T": 0.19960999}],
+    )
+
+    assert entry.body == "Field at 4c: 0.1996 T"
 
 
 def test_a_distribution_entry_gives_the_rms_and_any_convergence_warning() -> None:
@@ -2342,7 +2552,7 @@ def test_a_distribution_entry_gives_the_rms_and_any_convergence_warning() -> Non
         ],
     )
 
-    assert entry.body == "RMS field at 4c: 0.1 T (dipolar)"
+    assert entry.body == "RMS field at 4c: 0.1000 T (dipolar)"
     details = entry_details(entry)
     assert "Too few samples." in details.lines
     assert details.job_table.headers[2:] == ("RMS (T)", "Mean field (T)")
@@ -2498,13 +2708,25 @@ def test_a_quantum_entry_gives_the_zpe_and_the_ordering(changed, suffix: str) ->
         "Positive muon",
         "Muon modes 3100, 1200 cm⁻¹",
         "Zero-point widths 0.18, 0.30 Å",
-        "w1 -0.008",
+        "Mode-mixing witness w1 -0.008",
     )
     assert details.job_table.headers == ("Site", "ΔE (eV)", "ZPE (eV)", "Δ(E + ZPE) (eV)")
     assert details.job_table.rows == (
         ("4c", "0.000", "0.680", "0.000"),
         ("T_A", "0.112", "0.700", "0.132"),
     )
+
+
+def test_a_quantum_entry_gives_a_witness_that_rounds_to_zero_as_the_page_does() -> None:
+    entry = _finding_entry(
+        "quantum_corrected",
+        WorkflowStage.QUANTUM_CORRECTIONS,
+        site_label="4c",
+        muon_zpe_total_eV=0.68,
+        w1=-0.0002,
+    )
+
+    assert "Mode-mixing witness w1 0.000" in entry_details(entry).lines
 
 
 def test_a_quantum_entry_with_a_warning_asks_for_attention_and_one_site_has_no_table() -> None:
@@ -2695,13 +2917,108 @@ def test_a_pristine_relaxation_entry_gives_what_the_relaxation_did_to_the_cell()
         "a (Å): 4.695 → 4.709 (+0.30 %)",
         "b (Å): 4.695 → 4.709 (+0.30 %)",
         "c (Å): 3.18 → 3.1736 (-0.20 %)",
-        "α (°): 90 → 90 (+0.00 %)",
-        "β (°): 90 → 90 (+0.00 %)",
-        "γ (°): 90 → 90 (+0.00 %)",
         "V (Å³): 70.098 → 70.373 (+0.39 %)",
         "RMSD (Å): 0.00412",
         "Max displacement (Å): 0.00631",
     )
+
+
+def test_a_pristine_relaxation_card_keeps_a_lattice_line_whose_value_reads_differently() -> None:
+    # a moves by less than 0.005 %, so the summary leaves it out, but its value
+    # reads differently at the table's precision, so its line stays.
+    record = pristine_record(_at(10), lattice_after={"a": 4.6951, "c": 3.1736})
+
+    lines = entry_details(build_journal("Study", [record]).days[0].entries[0]).lines
+
+    assert lines[:3] == (
+        "Pristine relaxation relax_1",
+        "a (Å): 4.695 → 4.6951 (+0.00 %)",
+        "c (Å): 3.18 → 3.1736 (-0.20 %)",
+    )
+
+
+def test_a_pristine_relaxation_gives_rmsd_and_displacement_to_three_figures() -> None:
+    record = pristine_record(_at(10))
+    record.parameters["rmsd_A"] = 0.0100
+    record.parameters["max_displacement_A"] = 1.23456e-05
+
+    lines = entry_details(build_journal("Study", [record]).days[0].entries[0]).lines
+
+    # Trailing zeros are kept, so each number shows its three figures.
+    assert lines[-2:] == ("RMSD (Å): 0.0100", "Max displacement (Å): 0.0000123")
+
+
+def _pristine_configuration(timestamp: datetime, labels: list[str]) -> ProvenanceRecord:
+    return _configure_record(
+        "configure_pristine_relaxation",
+        WorkflowStage.PRISTINE_RELAXATION,
+        {"rows": [{"label": label} for label in labels]},
+        timestamp,
+    )
+
+
+def _pristine_summaries(records: list[ProvenanceRecord]) -> list[str]:
+    return [
+        entry.card_summary
+        for day in build_journal("Study", records).days
+        for entry in day.entries
+        if entry.is_finding
+    ]
+
+
+def _pristine_launch(timestamp: datetime, row: str) -> tuple[ProvenanceRecord, ProvenanceRecord]:
+    """A submission of pristine relaxation ``row`` and its finding an hour later."""
+
+    job_id = uuid4()
+    submission = ProvenanceRecord(
+        timestamp=timestamp,
+        action="submit_jobs",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        parameters={
+            "execution_target": "local",
+            "jobs": [{"job_id": str(job_id), "label": row, "row_label": row}],
+        },
+    )
+    finding = pristine_record(timestamp + timedelta(hours=1))
+    finding.parameters["row_label"] = row
+    return submission, dataclasses.replace(finding, job_id=job_id)
+
+
+def test_a_pristine_relaxation_names_its_row_when_its_page_had_more_than_one() -> None:
+    first = _pristine_launch(_at(9), "relax_1")
+    second = _pristine_launch(_at(12), "relax_2")
+    records = [
+        _pristine_configuration(_at(8), ["relax_1", "relax_2"]),
+        *first,
+        # A later configuration of one row is not the one these were launched from.
+        _pristine_configuration(_at(11), ["other_host_relax"]),
+        _pristine_configuration(_at(11), ["relax_1", "relax_2"]),
+        *second,
+    ]
+
+    assert _pristine_summaries(records) == [
+        "Relaxed cell of relax_1: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged",
+        "Relaxed cell of relax_2: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged",
+    ]
+
+
+def test_a_pristine_relaxation_launched_from_one_row_does_not_name_it() -> None:
+    launch = _pristine_launch(_at(9), "relax_1")
+    records = [
+        _pristine_configuration(_at(8), ["relax_1"]),
+        launch[0],
+        # Rows added while it runs do not change the page it was launched from.
+        _pristine_configuration(_at(9) + timedelta(minutes=30), ["relax_1", "relax_2"]),
+        launch[1],
+    ]
+
+    assert _pristine_summaries(records) == [
+        "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
+    ]
+    # A finding without a launch on record does not name its row either.
+    assert _pristine_summaries(
+        [_pristine_configuration(_at(8), ["relax_1", "relax_2"]), pristine_record(_at(10))]
+    ) == ["Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"]
 
 
 def test_a_pristine_relaxation_leaves_out_what_did_not_change_at_the_shown_precision() -> None:
@@ -2726,7 +3043,12 @@ def test_a_fixed_cell_pristine_relaxation_says_cell_fixed() -> None:
     entry = build_journal("Study", [record]).days[0].entries[0]
 
     assert entry.body == "Relaxed cell: cell fixed; space group unchanged"
-    assert "a (Å): 4.695 → 4.695 (+0.00 %)" in entry_details(entry).lines
+    assert entry_details(entry).lines == (
+        "Pristine relaxation relax_1",
+        "Cell unchanged",
+        "RMSD (Å): 0.00412",
+        "Max displacement (Å): 0.00631",
+    )
 
 
 def test_a_pristine_relaxation_that_lowered_the_symmetry_names_both_space_groups() -> None:

@@ -328,7 +328,11 @@ The package
   off-screen viewer, the grab targets, ``render`` and its project cache,
   ``synthetic_runs``, ``magnetic_project`` and ``custom_site`` (the saved
   project of a host with a magnetic model and a Magnetic Fields form, and a
-  custom muon site) and the scene steps more than one example uses. After
+  custom muon site) and the scene steps more than one example uses. Before
+  each grab ``settle`` processes events and delivers the deferred deletes a
+  headless run would otherwise leave pending, so a widget given to
+  ``deleteLater`` is gone as it would be in the running application; a viewer
+  deleted that way is not rendered. After
   each scene it hides the windows the scene left shown (an analysis window,
   say) one at a time, delivering the events each hide queues, and only then
   hides and deletes the main window: Qt crashes delivering an Enter event to

@@ -54,6 +54,7 @@ from mufinder.services.journal.configuration import (
     _configure_pristine_relaxation_entry,
     _configure_quantum_corrections_entry,
     _configure_uep_entry,
+    _configured_row_count,
     _create_comparison_table_entry,
     _default_detail_lines,
     _import_castep_relaxations_entry,
@@ -149,6 +150,8 @@ def _entries(records: Iterable[ProvenanceRecord]) -> list[JournalEntry]:
     entries: list[JournalEntry] = []
     dismissals: list[ProvenanceRecord] = []
     configurations: dict[WorkflowStage | None, ProvenanceRecord] = {}
+    # Each submitted pristine relaxation job's row count on the page it was launched from.
+    launch_rows: dict[str, int] = {}
 
     def flush_dismissals() -> None:
         if dismissals:
@@ -165,8 +168,16 @@ def _entries(records: Iterable[ProvenanceRecord]) -> list[JournalEntry]:
             configurations[record.workflow_stage] = record
         new: list[JournalEntry] = []
         batch = by_submission.get(id(record))
+        if batch is not None and record.workflow_stage == WorkflowStage.PRISTINE_RELAXATION:
+            launched = configurations.get(record.workflow_stage)
+            rows = _configured_row_count(launched) if launched is not None else 0
+            launch_rows.update(dict.fromkeys(batch.jobs, rows))
         if batch is not None:
             new.append(_batch_entry(batch, configurations.get(record.workflow_stage)))
+        elif record.action == "pristine_relaxed":
+            # With more than one row on the page it ran from, the summary names the row.
+            rows = launch_rows.get(str(record.job_id), 0)
+            new.append(_pristine_relaxed_entry(record, name_row=rows > 1))
         elif id(record) not in folded and (entry := _entry_from_record(record)):
             new.append(entry)
         finished = by_last_outcome.get(id(record))
@@ -227,7 +238,6 @@ def _entry_from_record(record: ProvenanceRecord) -> JournalEntry | None:
         "quantum_corrected": _quantum_corrected_entry,
         "barrier_calculated": _barrier_calculated_entry,
         "hyperfine_calculated": _hyperfine_calculated_entry,
-        "pristine_relaxed": _pristine_relaxed_entry,
         "promote_uep_candidate": _promote_uep_candidate_entry,
         "reclassify_stopping_site": _reclassify_stopping_site_entry,
         "create_transition_state": _create_transition_state_entry,

@@ -864,10 +864,13 @@ def test_a_pristine_relaxation_entry_reads_the_numbers_of_its_comparison_table(
     for key in ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume"):
         label = f"{shown[key].label} ({shown[key].unit})"
         expected = f"{label}: {experimental[key]['display']} → {column['values'][key]['display']}"
-        assert expected in lines
+        # A line whose value reads the same before and after is left out.
+        unchanged = column["values"][key]["display"].startswith(f"{experimental[key]['display']} (")
+        assert (expected in lines) is not unchanged, key
     for key in ("rmsd", "max_displacement"):
+        # The card gives three significant figures where the table gives six.
         label = f"{shown[key].label} ({shown[key].unit})"
-        assert f"{label}: {column['values'][key]['display']}" in lines
+        assert f"{label}: {column['values'][key]['value']:#.3g}" in lines
     assert column["values"]["a"]["display"].endswith("(+0.30 %)")
     assert column["values"]["c"]["display"].endswith("(-0.20 %)")
     assert column["values"]["space_group_match"]["display"] == "Yes"

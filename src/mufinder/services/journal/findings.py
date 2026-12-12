@@ -23,9 +23,13 @@ from mufinder.services.quantum_results import WARNING_MARK
 from mufinder.services.journal.model import JournalEntry, JournalJobTable
 from mufinder.services.journal.formatting import (
     _entry,
+    _field_vector_text,
+    _fractional_position_text,
     _grid_text,
     _int_param,
     _number,
+    _significant_text,
+    _tesla_text,
     _text_param,
 )
 
@@ -52,33 +56,6 @@ def _group_relaxed_sites_entry(record: ProvenanceRecord) -> JournalEntry:
 def _mapping_rows(record: ProvenanceRecord, key: str) -> list[Mapping[str, Any]]:
     raw = record.parameters.get(key)
     return [row for row in raw if isinstance(row, Mapping)] if isinstance(raw, list) else []
-
-
-def _position_text(value: object) -> str:
-    """A fractional position as ``(0.000, 0.500, 0.000)``; empty when it is not one."""
-
-    if not isinstance(value, (list, tuple)) or len(value) != 3:
-        return ""
-    numbers = [_number(item) for item in value]
-    if any(number is None for number in numbers):
-        return ""
-    return "(" + ", ".join(f"{number:.3f}" for number in numbers) + ")"
-
-
-def _vector_text(value: object) -> str:
-    """A vector in tesla as ``(0, 0, 0.42)``; empty when it is not one.
-
-    A component far below any measurable field is rounding noise and reads as 0.
-    """
-
-    if not isinstance(value, (list, tuple)) or len(value) != 3:
-        return ""
-    numbers = [_number(item) for item in value]
-    if any(number is None for number in numbers):
-        return ""
-    return (
-        "(" + ", ".join(f"{number if abs(number) >= 1e-9 else 0.0:.4g}" for number in numbers) + ")"
-    )
 
 
 def _meV_text(value: float | None) -> str:
@@ -117,7 +94,7 @@ def _uep_minima_entry(record: ProvenanceRecord) -> JournalEntry:
 
     minima = _mapping_rows(record, "minima")
     count = plural(len(minima), "distinct site")
-    position = _position_text(minima[0].get("fractional_position")) if minima else ""
+    position = _fractional_position_text(minima[0].get("fractional_position")) if minima else ""
     body = f"UEP: {count}; lowest at {position}" if position else f"UEP: {count}"
     energies = [
         energy for row in minima if (energy := _number(row.get("minimum_energy_eV"))) is not None
@@ -126,7 +103,7 @@ def _uep_minima_entry(record: ProvenanceRecord) -> JournalEntry:
     rows = tuple(
         (
             str(index),
-            _position_text(row.get("fractional_position")),
+            _fractional_position_text(row.get("fractional_position")),
             str(row.get("size", "")),
             _meV_text(
                 energy - lowest
@@ -189,7 +166,7 @@ def _sites_grouped_entry(record: ProvenanceRecord) -> JournalEntry:
     rows = tuple(
         (
             _grouped_site_name(site),
-            _position_text(site.get("fractional_position")),
+            _fractional_position_text(site.get("fractional_position")),
             _meV_text(_number(site.get("relative_energy_ev"))),
         )
         for site in sites
@@ -209,14 +186,12 @@ def _sites_grouped_entry(record: ProvenanceRecord) -> JournalEntry:
 
 
 def _field_size_text(values: Sequence[float]) -> str:
-    """One value in tesla, or the range when equivalent sites differ."""
+    """One value in tesla, or the range when equivalent sites differ, as the table gives each."""
 
     if not values:
         return "no value"
-    low, high = min(values), max(values)
-    if f"{low:.3g}" == f"{high:.3g}":
-        return f"{high:.3g} T"
-    return f"{low:.3g} to {high:.3g} T"
+    low, high = _tesla_text(min(values)), _tesla_text(max(values))
+    return f"{high} T" if low == high else f"{low} to {high} T"
 
 
 def _field_settings_lines(settings: Mapping[str, Any]) -> list[str]:
@@ -261,7 +236,7 @@ def _field_settings_lines(settings: Mapping[str, Any]) -> list[str]:
 
 
 def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
-    """``Field at 4c: 0.42 T (dipolar + contact)``, or a distribution's RMS."""
+    """``Field at 4c: 0.4200 T (dipolar + contact)``, or a distribution's RMS."""
 
     rows = _mapping_rows(record, "results")
     distribution = record.parameters.get("kind") != "commensurate"
@@ -279,7 +254,7 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
         body += "; estimate at an unrelaxed UEP site"
     applied = record.parameters.get("applied_field_T")
     if isinstance(applied, list) and any(_number(value) for value in applied):
-        lines.append(f"Applied field {_vector_text(applied)} T")
+        lines.append(f"Applied field {_field_vector_text(applied, entered=True)} T")
     raw_settings = record.parameters.get("settings")
     lines.extend(_field_settings_lines(raw_settings if isinstance(raw_settings, Mapping) else {}))
     for row in rows:
@@ -291,9 +266,10 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
             if group_mean is not None and (rep_mag is None or abs(group_mean - rep_mag) > 1e-9):
                 label = str(row.get("site_label") or "Group")
                 lines.append(
-                    f"{label}: representative |B| = {rep_mag:.4g} T, group mean |B| = {group_mean:.4g} T"
+                    f"{label}: representative |B| = {_tesla_text(rep_mag)} T, "
+                    f"group mean |B| = {_tesla_text(group_mean)} T"
                     if rep_mag is not None
-                    else f"{label}: group mean |B| = {group_mean:.4g} T"
+                    else f"{label}: group mean |B| = {_tesla_text(group_mean)} T"
                 )
     vector_key = "mean_T" if distribution else "total_T"
     size_head = "RMS (T)" if distribution else "|B| (T)"
@@ -307,9 +283,9 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
                 and mult > 1
                 else str(row.get("site_label") or "")
             ),
-            _position_text(row.get("muon_position")),
-            f"{value:.4g}" if (value := _number(row.get(size_key))) is not None else "—",
-            _vector_text(row.get(vector_key)),
+            _fractional_position_text(row.get("muon_position")),
+            _tesla_text(size) if (size := _number(row.get(size_key))) is not None else "—",
+            _field_vector_text(row.get(vector_key), size),
         )
         for row in rows
     )
@@ -358,7 +334,7 @@ def _polarisation_simulated_entry(record: ProvenanceRecord) -> JournalEntry:
     else:
         added = settings.get("added_applied_field_T")
         if isinstance(added, list) and any(_number(value) for value in added):
-            parts.append(f"added field {_vector_text(added)} T")
+            parts.append(f"added field {_field_vector_text(added, entered=True)} T")
     include_nuclear = bool(settings.get("include_nuclear_fields"))
     legacy_from_nuclei = bool(settings.get("sigma_from_nuclear_widths"))
     dynamics_model = settings.get("dynamics_model")
@@ -448,7 +424,8 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
     if verdict_label := _text_param(record, "hessian_verdict_label"):
         lines.append(f"Hessian verdict: {verdict_label}")
     if w1 is not None and not is_muon_only:
-        lines.append(f"w1 {w1:.3f}")
+        # Named and rounded as the Quantum Corrections table's ``w1`` column and its tooltip.
+        lines.append(f"Mode-mixing witness w1 {0.0 if round(w1, 3) == 0 else w1:.3f}")
     warnings = [str(item) for item in record.parameters.get("warnings") or () if item]
     lines.extend(warnings)
     lines.extend(str(item) for item in record.parameters.get("ranking_notes") or () if item)
@@ -550,12 +527,17 @@ def _hyperfine_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
 _CELL_PARAMETER_KEYS = ("a", "b", "c", "alpha", "beta", "gamma")
 
 
-def _pristine_relaxed_entry(record: ProvenanceRecord) -> JournalEntry:
+def _pristine_relaxed_entry(record: ProvenanceRecord, *, name_row: bool = False) -> JournalEntry:
     """``Relaxed cell: a +0.30 %, c -0.20 %; space group unchanged``.
 
-    The numbers read as a comparison table of the relaxed structure against its
-    start shows them: a lattice parameter whose change rounds to ``+0.00 %`` is
-    left out of the summary, and a fixed-cell relaxation says ``cell fixed``.
+    The lattice numbers read as a comparison table of the relaxed structure
+    against its start shows them: a lattice parameter whose change rounds to
+    ``+0.00 %`` is left out of the summary, and a fixed-cell relaxation says
+    ``cell fixed``. The details leave out a lattice line whose value reads the
+    same before and after (``Cell unchanged`` when none is left), and give the
+    RMSD and largest displacement to three significant figures. ``name_row``
+    names the row in the summary (``Relaxed cell of relax_2: …``), for a project
+    with more than one pristine relaxation row.
     """
 
     definitions = {definition.key: definition for definition in metric_definitions()}
@@ -586,22 +568,31 @@ def _pristine_relaxed_entry(record: ProvenanceRecord) -> JournalEntry:
         old_group = _text_param(record, "space_group_before") or "N/A"
         new_group = _text_param(record, "space_group_after") or "N/A"
         parts.append(f"space group {old_group} → {new_group}")
-    body = "Relaxed cell: " + "; ".join(parts) if parts else "Relaxed cell"
+    row = _text_param(record, "row_label") or _text_param(record, "job_label")
+    subject = f"Relaxed cell of {row}" if name_row and row else "Relaxed cell"
+    body = f"{subject}: " + "; ".join(parts) if parts else subject
 
-    lines = []
-    if row := _text_param(record, "row_label") or _text_param(record, "job_label"):
-        lines.append(f"Pristine relaxation {row}")
-    for key in (*_CELL_PARAMETER_KEYS, "cell_volume"):
-        if (values := pair(key)) is not None:
-            definition = definitions[key]
-            lines.append(
-                f"{definition.label} ({definition.unit}): {format_metric_number(values[0])} → "
-                f"{format_with_change(values[1], values[0])}"
-            )
+    lines = [f"Pristine relaxation {row}"] if row else []
+    lattice_lines = []
+    lattice_pairs = [
+        (key, values)
+        for key in (*_CELL_PARAMETER_KEYS, "cell_volume")
+        if (values := pair(key)) is not None
+    ]
+    for key, (old, new) in lattice_pairs:
+        if format_metric_number(old) == format_metric_number(new):
+            continue
+        definition = definitions[key]
+        lattice_lines.append(
+            f"{definition.label} ({definition.unit}): {format_metric_number(old)} → "
+            f"{format_with_change(new, old)}"
+        )
+    if lattice_pairs:
+        lines.extend(lattice_lines or ["Cell unchanged"])
     for key, parameter in (("rmsd", "rmsd_A"), ("max_displacement", "max_displacement_A")):
         if (value := _number(record.parameters.get(parameter))) is not None:
             definition = definitions[key]
-            lines.append(f"{definition.label} ({definition.unit}): {format_metric_number(value)}")
+            lines.append(f"{definition.label} ({definition.unit}): {_significant_text(value, 3)}")
     raw_notes = record.parameters.get("notes")
     if isinstance(raw_notes, list):
         lines.extend(str(note).strip() for note in raw_notes if str(note).strip())

@@ -13,6 +13,7 @@ from mufinder.services.journal.model import JournalEntry
 from mufinder.services.journal.formatting import (
     _charge_state_text,
     _entry,
+    _fractional_position_text,
     _int_param,
     _label_summary,
     _text_param,
@@ -39,12 +40,8 @@ def _site_labels_text(record: ProvenanceRecord) -> str:
 
 def _cluster_positions_entry(record: ProvenanceRecord) -> JournalEntry:
     count = len(record.output_entity_ids)
-    anchor = record.parameters.get("anchor_fractional")
-    anchor_text = (
-        " (" + ", ".join(f"{float(value):.4f}" for value in anchor) + ")"
-        if isinstance(anchor, list) and len(anchor) == 3
-        else ""
-    )
+    anchor = _fractional_position_text(record.parameters.get("anchor_fractional"), decimals=4)
+    anchor_text = f" {anchor}" if anchor else ""
     return _entry(
         record,
         stamp_kind="milestone",

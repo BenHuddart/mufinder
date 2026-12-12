@@ -6,6 +6,7 @@ subprocess. The module imports no Qt.
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -229,3 +230,39 @@ def test_a_renamed_scratch_tree_that_resists_deletion_is_tried_again() -> None:
 
     assert completed.returncode == 0, completed.stderr
     assert completed.stdout.strip() == "[]"
+
+
+_SETTLE_AFTER_DELETE_LATER = """
+import sys
+sys.path.insert(0, {scripts!r})
+from docs_screenshots import render
+import shiboken6
+from PySide6.QtWidgets import QApplication, QWidget
+
+app = QApplication.instance() or QApplication([])
+widget = QWidget()
+viewer = render.OffscreenInteractor(widget)
+widget.deleteLater()
+render.settle(app)
+print(shiboken6.isValid(widget), shiboken6.isValid(viewer))
+render.remove_scratch()
+"""
+
+
+def test_settling_deletes_what_the_event_loop_would_have_deleted(tmp_path: Path) -> None:
+    # A widget given to ``deleteLater`` is gone before the running application
+    # handles its next event. A scene that kept it alive past a settle would
+    # show the window in a state no user sees. A viewer deleted with it is
+    # still held by the scene's Python reference and must not be rendered.
+    completed = subprocess.run(
+        [sys.executable, "-c", _SETTLE_AFTER_DELETE_LATER.format(scripts=str(SCRIPTS))],
+        capture_output=True,
+        text=True,
+        timeout=SUBPROCESS_TIMEOUT_S,
+        check=False,
+        # The render module makes its scratch directory in the temp area as it is imported.
+        env={**os.environ, "TMPDIR": str(tmp_path)},
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    assert completed.stdout.strip() == "False False"
