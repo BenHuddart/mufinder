@@ -20,12 +20,12 @@ from functools import lru_cache
 import math
 from uuid import UUID
 
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     is_muon_relaxation_calc_type,
     muon_charge_state_label,
-    muon_charge_state_prefix,
     muon_relaxation_calc_type,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -542,9 +542,7 @@ def muon_relaxation_job_for_row(
     older definitions, accepts any muon-relaxation calc type.
     """
 
-    keys = (
-        (f"{muon_charge_state_prefix(charge_state)}:{label}", label) if charge_state else (label,)
-    )
+    keys = (charge_qualified_row_key(charge_state, label), label) if charge_state else (label,)
     calc_type = muon_relaxation_calc_type(charge_state) if charge_state else None
     for key in keys:
         job = job_for_mapping_key(

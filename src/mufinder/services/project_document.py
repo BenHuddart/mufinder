@@ -7,6 +7,7 @@ Every project service module works on a :class:`ProjectDocument`;
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -228,6 +229,41 @@ def active_definition(
         if _matches(definition):
             return definition
     return None
+
+
+def row_settings_entry(definition: CalculationDefinition | None, key: str) -> Mapping[str, object]:
+    """Return the ``configuration["row_settings"]`` entry of a source-keyed row, as saved.
+
+    A missing definition, configuration, mapping or entry, or one that is not a
+    mapping, reads as ``{}``.
+    """
+
+    configuration = definition.parameters.get("configuration") if definition is not None else None
+    rows = configuration.get("row_settings") if isinstance(configuration, Mapping) else None
+    entry = rows.get(key) if isinstance(rows, Mapping) else None
+    return entry if isinstance(entry, Mapping) else {}
+
+
+#: The most CASTEP task farms (``NUM_FARMS``) a row can ask for. CASTEP 26.11
+#: rejects a value above 999 (observed in dry runs; see the ``NUM_FARMS`` entry
+#: of ``docs/castep/keyword_catalog.yaml``). Both Farms spin boxes stop here.
+MAX_FARM_COUNT = 999
+
+
+def num_farms_from_extras(extras: Mapping[str, object]) -> int:
+    """Return a row's CASTEP task-farm count from its extras, from 1 to ``MAX_FARM_COUNT``.
+
+    A saved count outside that range is brought to the nearest end of it, so a
+    row saved with more farms than CASTEP accepts shows, seeds its dialog and
+    writes ``NUM_FARMS`` as ``MAX_FARM_COUNT``. The saved value itself is left as
+    it is until the row's farm count is next stored.
+    """
+
+    raw = extras.get("num_farms", 1)
+    try:
+        return min(MAX_FARM_COUNT, max(1, int(raw)))
+    except (TypeError, ValueError):
+        return 1
 
 
 def job_for_mapping_key(

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -14,9 +15,15 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.services.energy_barrier_hops import (
     EnergyBarrierHopProjection,
+    HopRowState,
+    band_has_strict_interior_peak,
     energy_barrier_hop_projection,
+    energy_barrier_hop_row_state,
+    energy_barrier_neb_line,
+    energy_barrier_row_farms,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
+from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.project_document import definitions_for_stage
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import (
@@ -24,7 +31,10 @@ from mufinder.services.source_candidates import (
     eligible_energy_barrier_endpoint_candidates,
 )
 from mufinder.services.stopping_sites import create_transition_state_site
-from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+from mufinder.workflow.energy_barriers import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+)
 
 from tests.support.muon_sites import add_second_charge_state_relaxation
 from tests.support.energy_barriers import (
@@ -32,6 +42,8 @@ from tests.support.energy_barriers import (
     add_band,
     attach_comparable_relaxation_rows,
     attach_endpoint_energies_and_zpe,
+    bind_muon_hessian,
+    neb_job,
     seed_energy_barriers_document,
     seed_relaxed_transition_state,
 )
@@ -516,3 +528,271 @@ def test_a_positive_muon_hop_never_reads_the_muonium_run_of_its_site(tmp_path: P
     assert projection.direct is not None
     # Against the positive-muon run at −100.000 eV, not the muonium one at −105.0 eV.
     assert projection.direct.forward_eV == pytest.approx(0.050)
+
+
+# --- what each owner says, by its own query ------------------------------------------------
+
+
+def _endpoint_keys(document, source) -> tuple[str, str]:
+    projection = _projection(document, "source-key")
+    assert projection is not None
+    assert projection.initial_hessian is not None and projection.final_hessian is not None
+    return projection.initial_hessian.source_key, projection.final_hessian.source_key
+
+
+def test_a_hops_endpoint_hessians_come_from_quantum_corrections(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+
+    bare = _projection(document, "source-key")
+    assert bare is not None
+    assert bare.initial_hessian is not None and bare.final_hessian is not None
+    assert bare.initial_hessian.disposition is OwnerDisposition.MISSING
+    assert bare.final_hessian.disposition is OwnerDisposition.MISSING
+    assert bare.same_site_endpoints is False
+
+    initial_key, final_key = _endpoint_keys(document, source)
+    bind_muon_hessian(service, document, initial_key, source_run_id=UUID(source["reactant_run_id"]))
+    running, _none, _definition = bind_muon_hessian(
+        service, document, final_key, status=JobStatus.ACTIVE
+    )
+
+    projection = _projection(document, "source-key")
+    assert projection is not None
+    assert projection.initial_hessian is not None and projection.final_hessian is not None
+    assert projection.initial_hessian.disposition is OwnerDisposition.USABLE
+    assert projection.final_hessian.disposition is OwnerDisposition.ACTIVE
+    assert projection.final_hessian.job_id == running.id
+
+
+def test_a_hop_between_images_of_one_site_has_one_endpoint_hessian(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    same = {
+        **source,
+        **{
+            key.replace("reactant_", "product_"): value
+            for key, value in source.items()
+            if key.startswith("reactant_")
+        },
+        "path_end_fractional": [1.25, 0.25, 0.25],
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [same]
+    definition.parameters["configuration"]["sources"] = [same]
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None
+    assert projection.initial_hessian is not None
+    assert projection.final_hessian is None
+    assert projection.same_site_endpoints is True
+
+
+def test_a_linked_saddle_reads_its_relaxation_and_hessian_from_their_owners(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, job, _structure, phonon = _comparable_endpoints_and_saddle(
+        service, document, source, phonon_zpe_eV=0.5
+    )
+    _link(definition, "source-key", record.id)
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None
+    relaxation = projection.saddle_relaxation
+    assert relaxation is not None
+    assert relaxation.disposition is OwnerDisposition.USABLE
+    assert relaxation.job_id == job.id
+    assert relaxation.supercell_label == "unit cell"
+    hessian = projection.saddle_hessian
+    assert hessian is not None and phonon is not None
+    assert hessian.disposition is OwnerDisposition.USABLE
+    assert hessian.result_id == phonon.id
+    assert hessian.scope == "muon_only"
+    assert projection.saddle_actions is not None
+    assert projection.saddle_actions.can_stage is False
+
+
+def test_two_hops_sharing_a_saddle_read_the_same_owner_lines(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path, paths=2)
+    record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(
+        service, document, source, phonon_zpe_eV=0.5
+    )
+    _link(definition, "source-key", record.id)
+    _link(definition, "source-key-2", record.id)
+
+    first = _projection(document, "source-key")
+    second = _projection(document, "source-key-2")
+
+    assert first is not None and second is not None
+    assert first.saddle_relaxation == second.saddle_relaxation
+    assert first.saddle_hessian == second.saddle_hessian
+    assert first.initial_hessian == second.initial_hessian
+
+
+def test_an_unrelaxed_saddle_reads_staged_from_its_row_in_any_definition(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record = create_transition_state_site(document, (0.5, 0.25, 0.25), name="Draft TS")
+    _link(definition, "source-key", record.id)
+    for label, site_id in (("other", uuid4()), ("draft_ts", record.representative_site_id)):
+        rows_definition = CalculationDefinition(
+            workflow_stage=WorkflowStage.MUON_RELAXATION,
+            calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+            parameters={
+                "job_ids_by_label": {},
+                "configuration": {
+                    "rows": [
+                        {
+                            "label": label,
+                            "site_id": str(site_id),
+                            "charge_state": "positive_muon",
+                        }
+                    ]
+                },
+            },
+        )
+        document.calculations[rows_definition.id] = rows_definition
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None and projection.saddle_relaxation is not None
+    assert projection.saddle_relaxation.disposition is OwnerDisposition.STAGED
+    assert projection.saddle_actions is not None and projection.saddle_actions.can_stage
+
+
+def test_the_neb_line_reads_the_active_definitions_job(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+
+    unrun = _projection(document, "source-key")
+    assert unrun is not None and unrun.neb_line is not None
+    assert unrun.neb_line.disposition is OwnerDisposition.MISSING
+    assert unrun.row_state.status == "ready"
+
+    job = neb_job(service, document, "neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    job.status = JobStatus.ACTIVE
+    _bind(definition, "source-key", job.id)
+    running = _projection(document, "source-key")
+    assert running is not None and running.neb_line is not None
+    assert running.neb_line.disposition is OwnerDisposition.ACTIVE
+    assert running.neb_line.in_active_definition is True
+    assert running.neb_job_id == job.id
+    assert running.row_state.status == "active"
+    assert running.row_state.can_change_saddle is False
+
+    job.status = JobStatus.ENDED
+    failed = _projection(document, "source-key")
+    assert failed is not None and failed.neb_line is not None
+    assert failed.neb_line.disposition is OwnerDisposition.ENDED
+    assert failed.row_state.can_change_saddle is True
+
+
+def test_the_neb_line_finds_a_job_bound_by_an_earlier_definition(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    job, result = add_band(service, document)
+    _bind(definition, "source-key", job.id)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None and projection.neb_line is not None
+    assert projection.neb_line.job_id == job.id
+    assert projection.neb_line.definition_id == definition.id
+    assert projection.neb_line.in_active_definition is False
+    assert projection.neb_line.disposition is OwnerDisposition.USABLE
+    assert projection.neb_line.band_key == str(result.id)
+
+
+def test_a_stale_hop_without_a_job_is_ineligible_to_run(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    document.ui_state["energy_barriers_form"]["generated_sources"][0]["stale_reason"] = (
+        "Endpoint relaxed again."
+    )
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None and projection.neb_line is not None
+    assert projection.neb_line.disposition is OwnerDisposition.INELIGIBLE
+    assert projection.neb_line.reason == "Endpoint relaxed again."
+    assert projection.row_state == HopRowState("stale endpoint", stale=True)
+    assert projection.row_state.can_change_saddle is False
+
+
+def test_the_hop_row_state_keeps_an_active_jobs_status_whatever_went_stale() -> None:
+    assert energy_barrier_hop_row_state("running", endpoint_stale_reason="x") == HopRowState(
+        "running"
+    )
+    assert energy_barrier_hop_row_state("ready", endpoint_stale_reason="x") == HopRowState(
+        "stale endpoint", stale=True
+    )
+    assert energy_barrier_hop_row_state("ready", saddle_stale_reason="y") == HopRowState(
+        "stale saddle", saddle_stale=True
+    )
+    # A finished band keeps its status when only its saddle went stale.
+    assert energy_barrier_hop_row_state(
+        "completed", saddle_stale_reason="y", has_band=True
+    ) == HopRowState("completed")
+    assert energy_barrier_hop_row_state("").status == "ready"
+
+
+def test_a_hops_farms_and_configuration_come_from_its_row_settings(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(
+        service, tmp_path, row_settings={"num_farms": 4}
+    )
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None
+    assert (projection.farms, projection.configured) == (4, True)
+    assert energy_barrier_row_farms(definition, "source-key-none") == (1, False)
+    assert energy_barrier_row_farms(None, "source-key") == (1, False)
+
+
+def test_a_band_can_promote_its_peak_only_when_it_is_strictly_inside(tmp_path: Path) -> None:
+    images = list(parse_transition_state_file(NEB_TS_FIXTURE).images)
+
+    assert band_has_strict_interior_peak(images) is True
+    assert band_has_strict_interior_peak(None) is False
+    assert band_has_strict_interior_peak(images[:1]) is False
+
+
+def test_a_neb_job_reads_its_newest_band(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    job, first = add_band(service, document)
+    first.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    again = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, run_index=1)
+    newest = Result(
+        calculation_run_id=again.id,
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data=dict(first.data),
+    )
+    newest.created_at = datetime(2025, 1, 1, tzinfo=UTC)
+    again.result_id = newest.id
+    document.runs[again.id] = again
+    document.results[newest.id] = newest
+    _bind(definition, "source-key", job.id)
+
+    line = energy_barrier_neb_line(
+        document, "source-key", definition=definition, definitions=[definition]
+    )
+
+    assert line.disposition is OwnerDisposition.USABLE
+    assert line.band_key == str(newest.id)

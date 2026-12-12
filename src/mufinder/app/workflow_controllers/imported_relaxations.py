@@ -28,6 +28,7 @@ from typing import TypeVar
 from PySide6.QtCore import QObject, Slot
 from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox, QWidget
 
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Structure
 from mufinder.domain.text import KeptFolder, folder_outcome_status, plain_error, plural
@@ -61,7 +62,6 @@ from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
 from mufinder.app import blocking_call, workflow_table_utils
 from mufinder.app.cluster_ui_utils import show_detailed_warning
 from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
-from mufinder.app.relaxation_adapter import muon_charge_state_prefix
 from mufinder.app.relaxation_import_dialog import (
     RelaxationImportDialog,
     choose_import_batch,
@@ -972,7 +972,7 @@ class ImportedRelaxationsController:
                 # anyway would create exactly the mismatch described above.
                 continue
             rows.append(row)
-            key = f"{muon_charge_state_prefix(item.charge_state)}:{item.label}"
+            key = charge_qualified_row_key(item.charge_state, item.label)
             mapping[key] = str(item.job_id)
             seed_mapping[key] = item.seed_name
             if item.site_id not in definition.input_site_ids:

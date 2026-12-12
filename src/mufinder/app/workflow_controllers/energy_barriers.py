@@ -133,7 +133,11 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_saddle_link_fields,
     endpoint_rerun_reasons,
     resolve_energy_barrier_saddle_link,
+    saved_transition_state_actions,
     saved_transition_state_readout,
+    band_has_strict_interior_peak,
+    energy_barrier_hop_row_state,
+    energy_barrier_row_farms,
 )
 from mufinder.services.energy_barrier_names import (
     charged_label,
@@ -146,6 +150,7 @@ from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.project_service import ProjectDocument
+from mufinder.services.site_relaxations import integer_supercell_matrix
 from mufinder.services.quantum_results import (
     NEAR_ZERO_FREQUENCY_CM,
     PHONON_SCOPE_MUON_ONLY,
@@ -177,6 +182,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_path_symmetry_uses_magnetic_order,
     energy_barrier_source_site_labels,
     energy_barrier_source_stale_reason,
+    eligible_phonon_source_candidates,
     enumerate_energy_barrier_source_candidates,
     evaluate_path_barriers,
     evaluate_transition_state_hessian,
@@ -269,8 +275,9 @@ from mufinder.app.workflow_controllers.base import (
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.energy_barrier_card import (
     HELD_BY_RUNNING_NEB_TOOLTIP,
-    HopSaddleActions,
+    farm_count_label,
     hop_card_model,
+    relaxation_status_text,
 )
 from mufinder.app.workflow_controllers.labelled_rows import removed_row_keys
 from mufinder.app.workflow_dialogs import (
@@ -531,44 +538,6 @@ def _hop_host_structure_id(document: ProjectDocument, source: Mapping[str, objec
     reactant_id = uuid_or_none(source.get("reactant_structure_id"))
     reactant = document.structures.get(reactant_id) if reactant_id is not None else None
     return reactant.parent_structure_id if reactant is not None else None
-
-
-def saved_transition_state_actions(
-    document: ProjectDocument, readout: SavedTransitionStateReadout
-) -> HopSaddleActions:
-    """What a saved transition state allows: stage its relaxation, nudge it, mark it as a site.
-
-    The one home of these rules, for the explorer's saved-TS table and the hop card alike.
-    """
-
-    relaxation_text = readout.relaxation_status
-    candidate = readout.candidate
-    if isinstance(candidate, QuantumSourceCandidate):
-        host_id = document.project.host_structure_id
-        host = document.structures.get(host_id) if host_id is not None else None
-        supercell = _supercell_label(host, candidate.structure)
-        relaxation_text = f"relaxed ({supercell})" if supercell else "relaxed"
-    verdict = readout.hessian_verdict
-    verdict_kind = verdict.kind if verdict is not None else None
-    can_nudge = (
-        readout.zpe_source is PhononZpeSource.CURRENT
-        and verdict_kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
-        and readout.phonon_file_recorded
-    )
-    can_mark = (
-        readout.is_relaxed
-        and verdict_kind
-        not in (HessianVerdictKind.FIRST_ORDER_SADDLE, HessianVerdictKind.HIGHER_ORDER_SADDLE)
-        and preview_stopping_site_kind_change(
-            document, readout.site_id, SITE_KIND_STOPPING_SITE
-        ).can_change
-    )
-    return HopSaddleActions(
-        relaxation_text=relaxation_text,
-        can_stage=not readout.is_relaxed and not readout.relaxation_active,
-        can_nudge=can_nudge,
-        can_mark=can_mark,
-    )
 
 
 class EnergyBarriersController(CompletedRowEditsController):
@@ -1023,7 +992,7 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         supercell_matrix: list[list[int]] | None = None
         if hop_candidate is not None:
-            supercell_matrix = _integer_supercell_matrix(
+            supercell_matrix = integer_supercell_matrix(
                 host.lattice_vectors, hop_candidate.reactant.structure.lattice_vectors
             )
 
@@ -1137,7 +1106,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             host_id = record.host_structure_id or document.project.host_structure_id
             host = document.structures.get(host_id) if host_id is not None else None
             if host is not None:
-                detected = _integer_supercell_matrix(
+                detected = integer_supercell_matrix(
                     host.lattice_vectors, ref_candidate.structure.lattice_vectors
                 )
                 supercell_matrix = coerce_supercell_matrix(detected)
@@ -2053,26 +2022,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._card_notes = (key, hessian_revision, hessian_notes, band_notes)
         return hop_card_model(
             projection,
-            view.row_for_key(key),
             row_status=view.row_status_for_key(key),
-            saddle=self._hop_saddle_actions(projection, hessian_notes),
-            band_notes=band_notes,
-        )
-
-    def _hop_saddle_actions(
-        self, projection: EnergyBarrierHopProjection, hessian_notes: tuple[str, ...]
-    ) -> HopSaddleActions:
-        """The linked transition state's actions, by the rules the explorer's table applies."""
-
-        readout = projection.saddle
-        document = self._context.document()
-        if readout is None or document is None:
-            return HopSaddleActions(hessian_notes=hessian_notes)
-        return replace(
-            saved_transition_state_actions(document, readout),
             hessian_notes=hessian_notes,
-            held_by_running_neb=readout.site_id
-            in self._transition_states_held_by_running_nebs(document),
+            band_notes=band_notes,
         )
 
     def link_transition_state(self, hop_key: str, site_id: str) -> bool:
@@ -2130,6 +2082,15 @@ class EnergyBarriersController(CompletedRowEditsController):
             self.run_transition_state_hessian(site_id)
         elif action == "open_modes" and site_id:
             self.open_transition_state_modes(site_id)
+        elif action in ("open_initial_modes", "open_final_modes") and projection is not None:
+            line = (
+                projection.initial_hessian
+                if action == "open_initial_modes"
+                else projection.final_hessian
+            )
+            if line is not None and line.result_id is not None:
+                if self._deps.open_phonon_analysis is not None:
+                    self._deps.open_phonon_analysis(str(line.result_id))
         elif action == "nudge" and site_id:
             self.nudge_transition_state_off_ridge_action(site_id, hop_key=key)
         elif action == "mark_stopping" and site_id:
@@ -3520,6 +3481,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         held = self._transition_states_held_by_running_nebs(document)
         relax_rows_by_job = muon_relaxation_rows_by_job(document)
         newest_phonons = newest_phonon_results(document)
+        # Every phonon source, found once for the table rather than once per row.
+        phonon_sources = {
+            source.key: source
+            for source in eligible_phonon_source_candidates(
+                document, include_unrelaxed_transition_states=True
+            )
+        }
         rows: list[SavedTransitionStateRow] = []
 
         for record in records:
@@ -3528,6 +3496,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 record,
                 relax_rows_by_job=relax_rows_by_job,
                 newest_phonons=newest_phonons,
+                candidates=phonon_sources,
             )
             charge_state = readout.charge_state
             muon_site = (
@@ -3547,7 +3516,7 @@ class EnergyBarriersController(CompletedRowEditsController):
 
             candidate = readout.candidate
             actions = saved_transition_state_actions(document, readout)
-            relax_text = actions.relaxation_text
+            relax_text = relaxation_status_text(readout.relaxation)
 
             # ΔE (meV) against comparable reference endpoint in the same charge state.
             delta_e_text = NO_VALUE_TEXT
@@ -3748,9 +3717,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> EnergyBarrierSourceRow:
         """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
-        params, advanced, extras = workflow_row_configuration(definition, key)
-        farms_count = num_farms_from_extras(extras)
-        configured = bool(params or advanced or farms_count > 1)
+        farms_count, configured = energy_barrier_row_farms(definition, key)
         data = band.result.data if band is not None and isinstance(band.result.data, dict) else {}
 
         live_record, live_candidate, saddle_stale_reason = self._resolve_live_saddle(
@@ -3795,7 +3762,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             saddle_seed_text = "Missing saddle (stale)"
 
         # Evaluate barriers via evaluate_path_barriers when endpoints are live.
-        status_text = base_status
         forward_text = NO_VALUE_TEXT
         forward_zpe_text = NO_VALUE_TEXT
         reverse_text = NO_VALUE_TEXT
@@ -3804,27 +3770,23 @@ class EnergyBarriersController(CompletedRowEditsController):
         tooltip_lines: list[str] = []
         if distinct_live_note:
             tooltip_lines.append(distinct_live_note)
-        can_promote_peak = False
         inspector_rev_parts: list[str] = [saddle_seed_text]
 
         images = self._band_images(band.result) if band is not None else None
-        if images is not None:
-            try:
-                strict_interior_neb_peak(images)
-                can_promote_peak = True
-            except ValueError:
-                can_promote_peak = False
+        can_promote_peak = band_has_strict_interior_peak(images)
 
         # An active NEB job keeps its own status, and so its Cancel, whatever has gone
         # stale under it; the row is stale once the job is no longer active.
-        job_active = base_status.strip().lower() in ACTIVE_WORKFLOW_ROW_STATUSES
+        row_state = energy_barrier_hop_row_state(
+            base_status,
+            endpoint_stale_reason=endpoint_stale_reason,
+            saddle_stale_reason=saddle_stale_reason,
+            has_band=band is not None,
+        )
+        status_text = row_state.status
         if endpoint_stale_reason:
-            if not job_active:
-                status_text = "stale endpoint"
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
         elif saddle_stale_reason and band is None:
-            if not job_active:
-                status_text = "stale saddle"
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
 
@@ -3908,7 +3870,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             path_length="" if length_ang is None else f"{length_ang:.4g} Å",
             status=status_text,
             saddle_seed=saddle_seed_text,
-            farms=_farm_count_label(farms_count),
+            farms=farm_count_label(farms_count),
             barrier_forward=forward_text,
             barrier_forward_zpe=forward_zpe_text,
             barrier_reverse=reverse_text,
@@ -3917,14 +3879,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             band_key=band.key if band is not None else "",
             transition_state_file=ts_file,
             configured=configured,
-            stale=bool(endpoint_stale_reason) and not job_active,
+            stale=row_state.stale,
             stale_reason=endpoint_stale_reason or saddle_stale_reason,
-            saddle_stale=(
-                bool(saddle_stale_reason)
-                and band is None
-                and not endpoint_stale_reason
-                and not job_active
-            ),
+            saddle_stale=row_state.saddle_stale,
             has_linked_saddle=live_record is not None or bool(saddle_stale_reason),
             can_promote_peak=can_promote_peak,
             has_job=has_job,
@@ -4020,7 +3977,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 same_cell = [
                     cand
                     for cand in endpoints
-                    if _integer_supercell_matrix(
+                    if integer_supercell_matrix(
                         host.lattice_vectors, cand.structure.lattice_vectors
                     )
                     == list(list(row) for row in preferred_supercell_matrix)
@@ -4825,38 +4782,6 @@ def _saved_ts_locus_text(ts_meta: Mapping[str, object], record: StoppingSite) ->
     return "3D general"
 
 
-def _integer_supercell_matrix(
-    host_lattice: Sequence[Sequence[float]],
-    target_lattice: Sequence[Sequence[float]],
-) -> list[list[int]] | None:
-    try:
-        h = np.asarray(host_lattice, dtype=float)
-        t = np.asarray(target_lattice, dtype=float)
-        if h.shape != (3, 3) or t.shape != (3, 3):
-            return None
-        matrix = np.rint(t @ np.linalg.inv(h)).astype(int)
-        if not np.allclose(matrix @ h, t, atol=1e-4):
-            return None
-        return matrix.tolist()
-    except (np.linalg.LinAlgError, ValueError):
-        return None
-
-
-def _supercell_label(host: Structure | None, relaxed: Structure) -> str:
-    if host is None:
-        return ""
-    matrix = _integer_supercell_matrix(host.lattice_vectors, relaxed.lattice_vectors)
-    if matrix is None:
-        return ""
-    arr = np.asarray(matrix, dtype=int)
-    if np.array_equal(arr, np.eye(3, dtype=int)):
-        return "unit cell"
-    if np.array_equal(arr, np.diag(np.diag(arr))) and np.all(np.diag(arr) > 0):
-        return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
-    det = abs(int(round(float(np.linalg.det(arr)))))
-    return f"{det}× supercell" if det > 1 else "unit cell"
-
-
 def _structure_muon_supercell_fractional(
     host: Structure, structure: Structure
 ) -> np.ndarray | None:
@@ -4896,9 +4821,7 @@ def _ts_supercell_fractional(
     only falls back to ``_ts_host_fractional(...) @ inv(target_matrix)``.
     """
 
-    target_matrix = _integer_supercell_matrix(
-        host.lattice_vectors, target_structure.lattice_vectors
-    )
+    target_matrix = integer_supercell_matrix(host.lattice_vectors, target_structure.lattice_vectors)
     if target_matrix is None:
         return None
     for candidate_struct in (
@@ -4907,7 +4830,7 @@ def _ts_supercell_fractional(
     ):
         if candidate_struct is None:
             continue
-        struct_matrix = _integer_supercell_matrix(
+        struct_matrix = integer_supercell_matrix(
             host.lattice_vectors, candidate_struct.lattice_vectors
         )
         if struct_matrix == target_matrix:
@@ -5130,13 +5053,6 @@ def _endpoint_energy_suffix(relative_energy_ev: float | None) -> str:
     if not relative_energy_ev:
         return ""
     return f" ({format_energy_mev(relative_energy_ev, signed=True)})"
-
-
-def _farm_count_label(num_farms: int) -> str:
-    """Render a configured farm count for the path table."""
-
-    count = max(1, int(num_farms))
-    return "Off" if count == 1 else str(count)
 
 
 __all__ = [

@@ -2842,6 +2842,24 @@ own code and tests called them.
 - ``rename_source``: rename the site in the Site catalogue
   (``mufinder.services.stopping_sites.rename_stopping_site``).
 
+The Energy Barriers step-card names below
+(``mufinder.app.workflow_controllers.energy_barrier_card`` and
+``mufinder.app.workflow_controllers.energy_barriers``) were removed without a
+deprecation period or a shim when the card came to be built from the hop's
+projection alone. ``mufinder.app`` is not in the API reference, no project data
+depends on them, and only MuFinder's own code and tests used them.
+
+- ``HopSaddleActions`` and the ``row`` and ``saddle`` arguments of
+  ``hop_card_model``: the projection carries the linked transition state's
+  actions (``EnergyBarrierHopProjection.saddle_actions``, a
+  ``SavedTransitionStateActions``) and the row's state (``row_state``,
+  ``farms``, ``configured``, ``can_promote_peak``); ``hop_card_model`` takes
+  the projection, the row's status and the extra Saddle Hessian and Band notes.
+- ``saved_transition_state_actions`` of the controller module: it lives in
+  ``mufinder.services.energy_barrier_hops``, takes ``held_by_running_neb`` and
+  no longer words the relaxation; ``relaxation_status_text`` in the card module
+  does.
+
 Hyperfine Coupling reads CASTEP's PAW-reconstructed ``.magres`` output
 exclusively and does not write or retrieve ``.den_fmt``; the following
 pseudo-density fields and parameter are absent (no shim, and no persisted data

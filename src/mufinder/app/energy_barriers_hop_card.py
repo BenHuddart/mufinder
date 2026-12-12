@@ -3,13 +3,15 @@
 The card shows the page's current hop as two titled sections, ``Direct saddle
 route`` and ``NEB route``. Each line names a step (``Candidate``,
 ``Relaxation``, ``Saddle Hessian``, ``Result``; ``Seed``, ``Band``) with its own
-status, the details behind it, and the actions that apply to it now. There is
-no overall status.
+status, the details behind it, and the actions that apply to it now; the
+direct route's ``Initial Hessian`` and ``Final Hessian`` lines (one
+``Endpoint Hessian`` line for a hop between two images of one site) show the
+endpoints' muon Hessians beside the saddle's. There is no overall status.
 
 The card only shows a :class:`HopCardModel`; the Energy Barriers controller
 builds the model from the hop's projection
 (:func:`~mufinder.services.energy_barrier_hops.energy_barrier_hop_projection`)
-and the page's rows, and carries out the actions the card asks for through
+and carries out the actions the card asks for through
 :attr:`HopStepCard.action_requested`. Every button exists from the start and
 is shown or hidden by the model, so the keyboard order and the focus hold while
 the card refreshes.
@@ -30,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -58,6 +61,8 @@ DIRECT_LINES: tuple[tuple[str, str], ...] = (
     ("candidate", "Candidate"),
     ("relaxation", "Relaxation"),
     ("hessian", "Saddle Hessian"),
+    ("initial_hessian", "Initial Hessian"),
+    ("final_hessian", "Final Hessian"),
     ("result", "Result"),
 )
 NEB_LINES: tuple[tuple[str, str], ...] = (
@@ -76,6 +81,8 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
     ),
+    "initial_hessian": (("open_initial_modes", "Open modes", "Open initial Hessian modes"),),
+    "final_hessian": (("open_final_modes", "Open modes", "Open final Hessian modes"),),
     "result": (
         ("nudge", "Nudge off ridge…", "Nudge transition state off ridge"),
         ("mark_stopping", "Mark as stopping site", "Mark transition state as stopping site"),
@@ -115,23 +122,31 @@ class HopCardLine:
 
     ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
-    tables colour it.
+    tables colour it. ``caption`` replaces the line's own caption (the
+    caption column widens to fit it). ``tooltip`` is the status's tooltip, for a
+    line that keeps to one row and gives the rest there.
     """
 
     status: str = ""
     details: tuple[str, ...] = ()
     tone: str = ""
     visible: bool = True
+    caption: str = ""
+    tooltip: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class HopCardAction:
-    """Whether one of the card's buttons shows, and how; ``text`` overrides its label."""
+    """Whether one of the card's buttons shows, and how.
+
+    ``text`` and ``accessible_name`` override its label and its accessible name.
+    """
 
     visible: bool = False
     enabled: bool = True
     tooltip: str = ""
     text: str = ""
+    accessible_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -173,6 +188,7 @@ class _CardLine:
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(form_spacing())
+        self.default_caption = caption
         self.caption = QLabel(caption, self.container)
         top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status = QLabel("", self.container)
@@ -287,6 +303,14 @@ class _LineWidget(QWidget):
         super().__init__(parent)
         self.line = line
 
+    def event(self, event: QEvent) -> bool:
+        # A status or caption with no tooltip of its own shows none, rather than the
+        # tooltip of the route around it, which belongs to the route's heading.
+        if event.type() == QEvent.Type.ToolTip:
+            QToolTip.hideText()
+            return True
+        return super().event(event)
+
 
 class HopStepCard(QWidget):
     """The step card of the Energy Barriers page; see the module docstring."""
@@ -334,6 +358,7 @@ class HopStepCard(QWidget):
         outer.addWidget(self._routes_caption)
 
         self._scroll = controls_scroll_area(self)
+        self._scroll.setAccessibleName("Hop route steps")
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setWidgetResizable(True)
         body = QWidget(self._scroll)
@@ -348,11 +373,6 @@ class HopStepCard(QWidget):
         self._direct_group = self._build_section(body, DIRECT_SECTION_TITLE, DIRECT_LINES)
         layout.addWidget(self._direct_group)
         self._neb_group = self._build_section(body, NEB_SECTION_TITLE, NEB_LINES)
-        # Both sections' statuses start in one column.
-        captions = [line.caption for line in self._lines.values()]
-        caption_width = max(label.sizeHint().width() for label in captions)
-        for label in captions:
-            label.setMinimumWidth(caption_width)
         # The finished band's reaction profile, which the page hands over (set_band_profile).
         self._band_profile: QWidget | None = None
         layout.addWidget(self._neb_group)
@@ -551,19 +571,27 @@ class HopStepCard(QWidget):
             line.container.setVisible(shown)
             if spec is None:
                 continue
+            caption = spec.caption or line.default_caption
+            if line.caption.text() != caption:
+                line.caption.setText(caption)
+                line.status.setAccessibleName(f"{caption} status")
+                line.details.setAccessibleName(f"{caption} details")
             line.status.setText(spec.status)
+            line.status.setToolTip(spec.tooltip)
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
             line.tone = spec.tone
+        self._size_caption_column()
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())
-            default_text = next(
-                text
+            default_text, default_name = next(
+                (text, name)
                 for actions in LINE_ACTIONS.values()
-                for candidate_id, text, _name in actions
+                for candidate_id, text, name in actions
                 if candidate_id == action_id
             )
             button.setText(action.text or default_text)
+            button.setAccessibleName(action.accessible_name or default_name)
             button.setToolTip(action.tooltip)
             button.setEnabled(action.enabled)
             button.setVisible(action.visible and not empty)
@@ -579,6 +607,29 @@ class HopStepCard(QWidget):
         )
         self._place_line_buttons()
         self._apply_tones()
+
+    def _size_caption_column(self) -> None:
+        """Start both sections' statuses in one column, as wide as the captions shown need.
+
+        A column sized for captions the hop does not show would leave its statuses less room.
+        """
+
+        # Measured from the text, which a label's cached size hint may not follow.
+        shown = [line.caption for line in self._lines.values() if not line.container.isHidden()]
+        for label in shown:
+            label.ensurePolished()
+        width = max(
+            (
+                label.fontMetrics().size(0, label.text()).width()
+                + label.contentsMargins().left()
+                + label.contentsMargins().right()
+                for label in shown
+            ),
+            default=0,
+        )
+        # Fixed, not a minimum: a label's cached size hint can hold an earlier, wider minimum.
+        for line in self._lines.values():
+            line.caption.setFixedWidth(width)
 
     def _apply_tones(self) -> None:
         palette = current_palette()

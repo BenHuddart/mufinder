@@ -11,19 +11,43 @@ through the muon-relaxation row bound to the site
 (:func:`~mufinder.services.source_candidates.site_charge_state_relaxation_jobs`),
 so every downstream source key stays with one charge state even when a
 relaxation is reset and the other charge state finishes later.
+
+:func:`site_relaxation_line` is the page's read-only answer, for a page that
+only reads it (the Energy Barriers step card), to where a site's relaxation in
+one charge state stands: every row the page keeps for it, in its form and in
+every definition, its job, and the cell a completed relaxation ran in.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from uuid import UUID
 
-from mufinder.domain.models import CalculationRun, Job, MuonSite
-from mufinder.services.project_document import ProjectDocument
+import numpy as np
+
+from mufinder.domain.charge_states import (
+    POSITIVE_MUON_CHARGE_STATE,
+    canonical_charge_state,
+    charge_qualified_row_key,
+)
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.models import CalculationRun, Job, MuonSite, Structure, as_aware_utc
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+from mufinder.persistence.codec import uuid_or_none
+from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
+from mufinder.services.project_document import ProjectDocument, definitions_for_stage
+from mufinder.services.project_summary import muon_relaxation_job_for_row
 from mufinder.services.source_candidates import (
     SITE_KEY_CHARGE_STATE_PROPERTY,
+    QuantumSourceCandidate,
     charge_state_for_job,
+    muon_relaxation_rows_by_job,
     site_key_charge_state,
 )
+
+#: Where ``Muon Sites > Relaxations`` keeps its form (its staged rows) in ``ui_state``.
+MUON_RELAXATION_FORM_STATE_KEY = "muon_relaxation_form"
 
 
 def record_site_relaxation(
@@ -60,4 +84,254 @@ def record_site_relaxation(
     return True
 
 
-__all__ = ["record_site_relaxation"]
+# --- the Muon Sites relaxation of one site, for a page that only reads it ------
+
+
+#: Why a site's relaxation cannot be staged once its site record is gone.
+NO_SITE_RECORD_REASON = "This transition state no longer has a site record to relax."
+
+
+@dataclass(frozen=True, slots=True)
+class OwnerRelaxationRow:
+    """One ``Muon Sites > Relaxations`` row for a site in one charge state, where it is kept.
+
+    ``definition_id`` is the muon-relaxation definition holding the row, or
+    ``None`` for the page's own form (a row staged and not yet run).
+    ``parameter_values`` and ``supercell_matrix`` are the settings the row was
+    staged with, as stored.
+    """
+
+    row_key: str
+    definition_id: UUID | None
+    job_id: UUID | None = None
+    supercell_matrix: tuple[tuple[int, ...], ...] | None = None
+    parameter_values: Mapping[str, object] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, slots=True)
+class SiteRelaxationLine:
+    """What ``Muon Sites > Relaxations`` holds for one site's relaxation in one charge state.
+
+    ``disposition`` is one of :class:`~mufinder.services.job_monitoring.OwnerDisposition`
+    (never ``stale`` or ``different_scope``: the page has no rule for either).
+    ``row_key`` is the charge-qualified key of the row that decides it (``""``
+    without one), ``job_id`` its job, ``status`` that job's status word.
+    ``supercell_label`` names the relaxed cell of a usable relaxation and
+    ``reason`` says why an ineligible one cannot run. ``rows`` lists every row
+    the page keeps for the site in this charge state, in its form and in every
+    definition, so a reader can compare the settings each was staged with.
+    """
+
+    site_id: UUID | None
+    charge_state: str
+    disposition: OwnerDisposition
+    row_key: str = ""
+    job_id: UUID | None = None
+    status: str = ""
+    supercell_label: str = ""
+    reason: str = ""
+    rows: tuple[OwnerRelaxationRow, ...] = ()
+
+    @property
+    def staged_row(self) -> OwnerRelaxationRow | None:
+        """The row that decides the line, with the settings it was staged with, if any."""
+
+        if self.job_id is not None:
+            bound = next((row for row in self.rows if row.job_id == self.job_id), None)
+            if bound is not None:
+                return bound
+        return next((row for row in self.rows if row.row_key == self.row_key), None)
+
+
+def integer_supercell_matrix(
+    host_lattice: Sequence[Sequence[float]],
+    target_lattice: Sequence[Sequence[float]],
+) -> list[list[int]] | None:
+    """Return the integer matrix tiling ``host_lattice`` into ``target_lattice``, else ``None``."""
+
+    try:
+        h = np.asarray(host_lattice, dtype=float)
+        t = np.asarray(target_lattice, dtype=float)
+        if h.shape != (3, 3) or t.shape != (3, 3):
+            return None
+        matrix = np.rint(t @ np.linalg.inv(h)).astype(int)
+        if not np.allclose(matrix @ h, t, atol=1e-4):
+            return None
+        return matrix.tolist()
+    except (np.linalg.LinAlgError, ValueError):
+        return None
+
+
+def relaxed_supercell_label(host: Structure | None, relaxed: Structure) -> str:
+    """Name the cell ``relaxed`` tiles ``host`` into: ``2×2×2``, ``unit cell``, ``4× supercell``."""
+
+    if host is None:
+        return ""
+    matrix = integer_supercell_matrix(host.lattice_vectors, relaxed.lattice_vectors)
+    if matrix is None:
+        return ""
+    arr = np.asarray(matrix, dtype=int)
+    if np.array_equal(arr, np.eye(3, dtype=int)):
+        return "unit cell"
+    if np.array_equal(arr, np.diag(np.diag(arr))) and np.all(np.diag(arr) > 0):
+        return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
+    det = abs(int(round(float(np.linalg.det(arr)))))
+    return f"{det}× supercell" if det > 1 else "unit cell"
+
+
+def _stored_matrix(raw: object) -> tuple[tuple[int, ...], ...] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    try:
+        return tuple(tuple(int(value) for value in line) for line in raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def _row_matches(entry: object, site_id: UUID, charge_state: str) -> str:
+    """The row's label when ``entry`` stages ``site_id`` in ``charge_state``, else ``""``."""
+
+    if not isinstance(entry, Mapping) or uuid_or_none(entry.get("site_id")) != site_id:
+        return ""
+    row_charge = (
+        canonical_charge_state(str(entry.get("charge_state") or "")) or POSITIVE_MUON_CHARGE_STATE
+    )
+    if row_charge != charge_state:
+        return ""
+    return str(entry.get("label") or "").strip()
+
+
+def _owner_row(
+    entry: Mapping[str, object], label: str, charge_state: str, definition_id: UUID | None, job
+) -> OwnerRelaxationRow:
+    raw_values = entry.get("parameter_values", entry.get("params", {}))
+    return OwnerRelaxationRow(
+        row_key=charge_qualified_row_key(charge_state, label),
+        definition_id=definition_id,
+        job_id=job.id if job is not None else None,
+        supercell_matrix=_stored_matrix(entry.get("supercell_matrix")),
+        parameter_values=dict(raw_values) if isinstance(raw_values, Mapping) else {},
+    )
+
+
+def site_relaxation_rows(
+    document: ProjectDocument, site_id: UUID, charge_state: str
+) -> tuple[tuple[OwnerRelaxationRow, ...], dict[UUID, Job]]:
+    """Every Relaxations row that stages ``site_id`` in ``charge_state``, and their jobs.
+
+    The page's form comes first, then each muon-relaxation definition, newest
+    first; every match is kept, not only the first. A form row's job is the one
+    its stored copy binds, so only the definitions' rows carry jobs.
+    """
+
+    rows: list[OwnerRelaxationRow] = []
+    jobs: dict[UUID, Job] = {}
+    form_state = document.ui_state.get(MUON_RELAXATION_FORM_STATE_KEY)
+    form_rows = form_state.get("rows") if isinstance(form_state, Mapping) else None
+    for entry in form_rows if isinstance(form_rows, list) else []:
+        if label := _row_matches(entry, site_id, charge_state):
+            rows.append(_owner_row(entry, label, charge_state, None, None))
+    for definition in definitions_for_stage(
+        document, WorkflowStage.MUON_RELAXATION, calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE
+    ):
+        configuration = definition.parameters.get("configuration")
+        raw_rows = configuration.get("rows") if isinstance(configuration, Mapping) else None
+        for entry in raw_rows if isinstance(raw_rows, list) else []:
+            label = _row_matches(entry, site_id, charge_state)
+            if not label:
+                continue
+            job = muon_relaxation_job_for_row(document, definition, label, charge_state)
+            if job is not None:
+                jobs[job.id] = job
+            rows.append(_owner_row(entry, label, charge_state, definition.id, job))
+    return tuple(rows), jobs
+
+
+def _newest(jobs: Iterable[Job]) -> Job | None:
+    return max(jobs, key=lambda job: (as_aware_utc(job.created_at), str(job.id)), default=None)
+
+
+def site_relaxation_line(
+    document: ProjectDocument,
+    site_id: UUID | None,
+    charge_state: str,
+    *,
+    relaxed: QuantumSourceCandidate | None,
+    relax_rows_by_job: Mapping[UUID, Mapping[str, object]] | None = None,
+) -> SiteRelaxationLine:
+    """Return where ``Muon Sites > Relaxations`` stands on relaxing ``site_id`` in ``charge_state``.
+
+    ``relaxed`` is the site's completed relaxation in that charge state, or
+    ``None`` when it has none; the caller resolves it, as every reader of a
+    relaxed source does (a :class:`~mufinder.services.source_candidates.QuantumSourceCandidate`).
+    In order: a queued or running job of any of the site's rows is ``active``;
+    a completed relaxation is ``usable``, in the cell it relaxed in; a failed,
+    stopped or cancelled job (the newest) is ``ended``, as is a job that
+    completed without a relaxed structure; a job written but not submitted, or
+    a row without a job, is ``staged``; no row at all is ``missing``. A site
+    record that is gone is ``ineligible``. ``Muon Sites > Relaxations`` has no
+    rule for a relaxation of an earlier geometry or in another scope, so the
+    line is never ``stale`` or ``different_scope``. Only reads.
+    """
+
+    charge = canonical_charge_state(charge_state) or POSITIVE_MUON_CHARGE_STATE
+    site = document.sites.get(site_id) if site_id is not None else None
+    if site is None:
+        return SiteRelaxationLine(
+            site_id, charge, OwnerDisposition.INELIGIBLE, reason=NO_SITE_RECORD_REASON
+        )
+    rows, jobs = site_relaxation_rows(document, site.id, charge)
+
+    def row_key_for(job: Job) -> str:
+        bound = next((row.row_key for row in rows if row.job_id == job.id), "")
+        if bound:
+            return bound
+        entry = (relax_rows_by_job or muon_relaxation_rows_by_job(document)).get(job.id, {})
+        label = str(entry.get("label") or "").strip()
+        return charge_qualified_row_key(charge, label) if label else ""
+
+    def line(disposition: OwnerDisposition, job: Job | None, **extra: object) -> SiteRelaxationLine:
+        return SiteRelaxationLine(
+            site_id=site.id,
+            charge_state=charge,
+            disposition=disposition,
+            row_key=row_key_for(job) if job is not None else (rows[0].row_key if rows else ""),
+            job_id=job.id if job is not None else None,
+            status=job_status_word(job) if job is not None else "",
+            rows=rows,
+            **extra,  # type: ignore[arg-type]
+        )
+
+    active = _newest(job for job in jobs.values() if job.status == JobStatus.ACTIVE)
+    if active is not None:
+        return line(OwnerDisposition.ACTIVE, active)
+    if relaxed is not None:
+        host_id = document.project.host_structure_id
+        host = document.structures.get(host_id) if host_id is not None else None
+        return line(
+            OwnerDisposition.USABLE,
+            relaxed.job,
+            supercell_label=relaxed_supercell_label(host, relaxed.structure),
+        )
+    ended = _newest(
+        job for job in jobs.values() if job.status in (JobStatus.ENDED, JobStatus.COMPLETED)
+    )
+    if ended is not None:
+        return line(OwnerDisposition.ENDED, ended)
+    written = _newest(jobs.values())
+    if written is not None:
+        return line(OwnerDisposition.STAGED, written)
+    return line(OwnerDisposition.STAGED if rows else OwnerDisposition.MISSING, None)
+
+
+__all__ = [
+    "MUON_RELAXATION_FORM_STATE_KEY",
+    "NO_SITE_RECORD_REASON",
+    "OwnerRelaxationRow",
+    "SiteRelaxationLine",
+    "integer_supercell_matrix",
+    "record_site_relaxation",
+    "relaxed_supercell_label",
+    "site_relaxation_line",
+    "site_relaxation_rows",
+]

@@ -24,9 +24,9 @@ import re
 from typing import Any
 from uuid import UUID
 
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
-    muon_charge_state_prefix,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.magnetic_properties import (
@@ -579,7 +579,7 @@ def _row_is_locked(
         return label in locked_keys
     if stage == WorkflowStage.MUON_RELAXATION:
         charge_state = str(row.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
-        qualified_key = f"{muon_charge_state_prefix(charge_state)}:{label}"
+        qualified_key = charge_qualified_row_key(charge_state, label)
         if qualified_key in locked_keys:
             return True
         return charge_state == POSITIVE_MUON_CHARGE_STATE and label in locked_keys

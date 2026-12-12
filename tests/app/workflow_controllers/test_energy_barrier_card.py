@@ -1,0 +1,613 @@
+"""Tests for :mod:`mufinder.app.workflow_controllers.energy_barrier_card`: the step card's words.
+
+The card is built from the hop's projection only, so these tests build
+projections from seeded documents, or owner lines directly, and read the lines.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+
+from mufinder.app.workflow_controllers.energy_barrier_card import (
+    EARLIER_BAND_TEXT,
+    EARLIER_CONFIGURATION_TEXT,
+    ENDPOINT_HESSIAN_CAPTION,
+    ENDPOINT_UNCONFIRMED_TEXT,
+    FULL_CELL_FIRST_ORDER_TEXT,
+    FULL_CELL_MINIMUM_TEXT,
+    MUON_ONLY_FIRST_ORDER_TEXT,
+    MUON_ONLY_MINIMUM_TEXT,
+    NOT_RUN_TEXT,
+    NOT_STAGED_TEXT,
+    NO_MODE_FILE_TOOLTIP,
+    PREVIOUS_RELAXATION_TEXT,
+    STAGED_TEXT,
+    hessian_card_line,
+    hop_card_model,
+    relaxation_status_text,
+)
+from mufinder.domain.charge_states import charge_qualified_row_key
+from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+from mufinder.domain.models import CalculationDefinition, CalculationRun
+from mufinder.services.energy_barrier_hops import energy_barrier_hop_projection
+from mufinder.services.job_monitoring import OwnerDisposition
+from mufinder.services.muon_hessians import MuonHessianLine
+from mufinder.services.project_document import definitions_for_stage
+from mufinder.services.project_service import ProjectService
+from mufinder.services.quantum_results import (
+    PHONON_SCOPE_FULL_CELL,
+    PHONON_SCOPE_MUON_ONLY,
+    evaluate_hessian_saddle_verdict,
+)
+from mufinder.services.site_relaxations import SiteRelaxationLine
+from mufinder.services.source_candidates import (
+    PhononZpeSource,
+    TransitionStateHessianAssessment,
+)
+from mufinder.workflow.energy_barriers import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+)
+
+from tests.support.energy_barriers import (
+    add_band,
+    attach_comparable_relaxation_rows,
+    attach_endpoint_energies_and_zpe,
+    bind_muon_hessian,
+    neb_job,
+    seed_energy_barriers_document,
+    seed_relaxed_transition_state,
+)
+
+
+def _relaxation(disposition: OwnerDisposition, **extra) -> SiteRelaxationLine:
+    return SiteRelaxationLine(uuid4(), "positive_muon", disposition, **extra)
+
+
+@pytest.mark.parametrize(
+    ("line", "text"),
+    [
+        (None, NOT_STAGED_TEXT),
+        (_relaxation(OwnerDisposition.MISSING), "not staged"),
+        (_relaxation(OwnerDisposition.STAGED), "staged, not submitted"),
+        (_relaxation(OwnerDisposition.ACTIVE, status="running"), "running"),
+        (_relaxation(OwnerDisposition.ENDED, status="failed"), "failed"),
+        (_relaxation(OwnerDisposition.ENDED, status="cancelled"), "cancelled"),
+        (_relaxation(OwnerDisposition.USABLE, supercell_label="2×2×2"), "relaxed (2×2×2)"),
+        (_relaxation(OwnerDisposition.STALE), "earlier geometry"),
+        (_relaxation(OwnerDisposition.INELIGIBLE, reason="No site record."), "No site record."),
+    ],
+)
+def test_the_relaxation_line_words_each_disposition(line, text: str) -> None:
+    assert relaxation_status_text(line) == text
+
+
+def _hessian(
+    disposition: OwnerDisposition,
+    *,
+    frequencies: tuple[float, ...] = (1200.0, 1400.0, 1600.0),
+    scope: str = PHONON_SCOPE_MUON_ONLY,
+    source_state: PhononZpeSource = PhononZpeSource.CURRENT,
+    zpe_eV: float | None = 0.25,
+    **extra,
+) -> MuonHessianLine:
+    verdict = evaluate_hessian_saddle_verdict(
+        {
+            "phonon_scope": scope,
+            "muon_zpe_modes": [{"frequency_cm": freq} for freq in frequencies],
+        },
+        is_unrelaxed=False,
+    )
+    return MuonHessianLine(
+        "key",
+        disposition,
+        job_id=uuid4(),
+        result_id=uuid4(),
+        scope=scope,  # type: ignore[arg-type]
+        assessment=TransitionStateHessianAssessment(source_state, verdict),
+        zpe_eV=zpe_eV,
+        **extra,
+    )
+
+
+@pytest.mark.parametrize(
+    ("line", "status", "tone"),
+    [
+        (None, NOT_RUN_TEXT, "muted"),
+        (MuonHessianLine("k", OwnerDisposition.MISSING), "not run", "muted"),
+        (MuonHessianLine("k", OwnerDisposition.STAGED), STAGED_TEXT, "muted"),
+        (MuonHessianLine("k", OwnerDisposition.ACTIVE, status="queued"), "queued", "job:queued"),
+        (MuonHessianLine("k", OwnerDisposition.ENDED, status="failed"), "failed", "job:failed"),
+        (
+            MuonHessianLine("k", OwnerDisposition.INELIGIBLE, reason="Reclassified."),
+            "Reclassified.",
+            "warning",
+        ),
+    ],
+)
+def test_a_hessian_line_without_a_result_words_its_job(line, status: str, tone: str) -> None:
+    card_line = hessian_card_line(line, role="endpoint")
+
+    assert card_line.status == status
+    assert card_line.tone == tone
+
+
+def test_an_endpoint_hessian_reads_as_a_minimum_only_in_its_scope() -> None:
+    usable = _hessian(OwnerDisposition.USABLE)
+    muon_only = hessian_card_line(usable, role="endpoint")
+    assert usable.assessment is not None
+    full_cell_verdict = replace(usable.assessment.verdict, phonon_scope=PHONON_SCOPE_FULL_CELL)
+    full_cell = hessian_card_line(
+        replace(
+            usable,
+            scope=PHONON_SCOPE_FULL_CELL,
+            assessment=replace(usable.assessment, verdict=full_cell_verdict),
+        ),
+        role="endpoint",
+    )
+
+    # One row: the short verdict and the ZPE; the scope it is a minimum in is in the tooltip.
+    assert muon_only.status == "Minimum · ZPE 250 meV"
+    assert muon_only.details == ()
+    assert muon_only.tooltip.splitlines()[0] == MUON_ONLY_MINIMUM_TEXT
+    assert MUON_ONLY_MINIMUM_TEXT == "Minimum with the host fixed"
+    # A minimum is what an endpoint should be: no transition-state warning.
+    assert muon_only.tone == ""
+    assert full_cell.status == "Minimum · ZPE 250 meV"
+    assert full_cell.tooltip.splitlines()[0] == FULL_CELL_MINIMUM_TEXT
+    assert FULL_CELL_MINIMUM_TEXT == "Minimum in the full cell"
+
+
+def test_an_endpoint_with_an_unstable_mode_warns() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, 1100.0, 1300.0)), role="endpoint"
+    )
+
+    assert line.status == "Unstable · ZPE 250 meV"
+    assert line.tone == "warning"
+
+
+def test_an_endpoint_with_an_unstable_mode_is_worded_for_an_endpoint() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, -300.0, 1300.0)), role="endpoint"
+    )
+
+    assert line.tooltip.splitlines()[:2] == [
+        "2 unstable modes with the host fixed",
+        "The site is not a minimum.",
+    ]
+    assert "saddle" not in line.tooltip
+
+
+def test_a_full_cell_endpoint_without_its_host_spectrum_is_unconfirmed_as_a_minimum() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, scope=PHONON_SCOPE_FULL_CELL), role="endpoint"
+    )
+
+    assert line.status == f"{ENDPOINT_UNCONFIRMED_TEXT} · ZPE 250 meV"
+    assert line.tone == "warning"
+    assert "saddle" not in line.tooltip
+    assert "not confirmed" not in line.tooltip.splitlines()[0]
+    assert "missing or unreadable" in line.tooltip
+    assert "a minimum in the full cell" in line.tooltip
+
+
+def test_a_saddle_hessian_reads_as_one_unstable_mode_in_its_scope() -> None:
+    muon_only = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, 1100.0, 1300.0)), role="saddle"
+    )
+
+    assert muon_only.status == MUON_ONLY_FIRST_ORDER_TEXT == "One unstable mode with the host fixed"
+    assert FULL_CELL_FIRST_ORDER_TEXT == "One unstable mode in the full cell"
+
+
+def test_a_different_scope_hessian_names_its_scope_and_keeps_its_zpe() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.DIFFERENT_SCOPE, scope=PHONON_SCOPE_FULL_CELL), role="saddle"
+    )
+
+    assert any("full cell, not a muon-only Hessian" in text for text in line.details)
+    assert "ZPE 250 meV" in line.details
+    assert MUON_ONLY_FIRST_ORDER_TEXT not in line.status
+
+
+@pytest.mark.parametrize(
+    ("source_state", "mark"),
+    [(PhononZpeSource.EARLIER, "earlier"), (PhononZpeSource.UNCONFIRMED, "unconfirmed")],
+)
+def test_a_stale_hessian_says_which_geometry_it_is_of(
+    source_state: PhononZpeSource, mark: str
+) -> None:
+    saddle = hessian_card_line(
+        _hessian(OwnerDisposition.STALE, source_state=source_state), role="saddle"
+    )
+    endpoint = hessian_card_line(
+        _hessian(OwnerDisposition.STALE, source_state=source_state), role="endpoint"
+    )
+
+    assert saddle.status.endswith(f"({mark} geometry)")
+    assert f"ZPE 250 meV ({mark} geometry)" in saddle.details
+    assert saddle.tone == "warning"
+    assert endpoint.status == f"Minimum ({mark}) · ZPE 250 meV"
+    assert f"ZPE 250 meV ({mark} geometry)" in endpoint.tooltip
+    assert endpoint.tone == "warning"
+
+
+def test_a_stale_full_cell_saddle_hessian_names_its_scope_and_its_geometry() -> None:
+    line = hessian_card_line(
+        _hessian(
+            OwnerDisposition.STALE,
+            scope=PHONON_SCOPE_FULL_CELL,
+            source_state=PhononZpeSource.EARLIER,
+        ),
+        role="saddle",
+    )
+
+    assert line.status.endswith("(earlier geometry)")
+    assert any("full cell, not a muon-only Hessian" in text for text in line.details)
+
+
+def test_a_completed_hessian_without_a_readable_result_says_so() -> None:
+    line = hessian_card_line(
+        MuonHessianLine(
+            "k", OwnerDisposition.ENDED, job_state=JobStatus.COMPLETED, status="completed"
+        ),
+        role="endpoint",
+    )
+
+    assert line.status == "completed, no readable result"
+    assert line.tone == "warning"
+
+
+# --- the card built from a projection --------------------------------------------------------
+
+
+def _card(document, key: str = "source-key", row_status: str = "ready"):
+    definitions = definitions_for_stage(
+        document, WorkflowStage.ENERGY_BARRIERS, calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+    )
+    projection = energy_barrier_hop_projection(
+        document,
+        key,
+        definition=definitions[0] if definitions else None,
+        definitions=definitions,
+        path_definitions=definitions,
+        band_images=lambda _result: None,
+    )
+    assert projection is not None
+    return projection, hop_card_model(projection, row_status=row_status)
+
+
+def _linked_hop(tmp_path: Path, *, endpoint_zpe: bool):
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    attach_endpoint_energies_and_zpe(
+        service,
+        document,
+        source,
+        reactant_energy_eV=-100.0,
+        product_energy_eV=-100.01,
+        reactant_zpe_eV=0.6 if endpoint_zpe else None,
+        product_zpe_eV=None,
+    )
+    record, job, _structure, _phonon = seed_relaxed_transition_state(
+        service, document, total_energy_eV=-99.95, phonon_zpe_eV=0.5
+    )
+    attach_comparable_relaxation_rows(
+        document,
+        [
+            document.jobs[UUID(source["reactant_job_id"])],
+            document.jobs[UUID(source["product_job_id"])],
+            job,
+        ],
+    )
+    definition.parameters["configuration"].setdefault("row_settings", {})["source-key"] = {
+        "saddle_site_id": str(record.id)
+    }
+    return service, document, definition, source
+
+
+def test_a_linked_hop_shows_the_saddle_and_both_endpoint_hessians(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+
+    _projection, card = _card(document)
+
+    assert card.lines["relaxation"].status == "relaxed (unit cell)"
+    assert "hessian" in card.lines
+    assert card.lines["initial_hessian"].caption == ""
+    assert card.lines["initial_hessian"].status == "Minimum · ZPE 600 meV"
+    assert card.lines["final_hessian"].status == NOT_RUN_TEXT
+    assert card.actions["open_initial_modes"].visible is True
+    assert card.actions["open_initial_modes"].accessible_name == "Open initial Hessian modes"
+    assert card.actions["open_final_modes"].visible is False
+
+
+def test_the_result_line_says_which_hessians_the_zpe_correction_lacks(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+
+    projection, card = _card(document)
+
+    assert projection.direct is not None and projection.direct.forward_eV is not None
+    details = card.lines["result"].details
+    # The initial endpoint and the saddle have ZPEs; only the final one is missing.
+    assert "ΔZPE needs a usable final Hessian." in details
+
+
+def test_the_result_line_names_every_missing_hessian(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=False)
+
+    _projection, card = _card(document)
+
+    assert "ΔZPE needs usable initial and final Hessians." in card.lines["result"].details
+
+
+def test_the_result_line_needs_nothing_once_every_hessian_is_usable(tmp_path: Path) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    assert projection.final_hessian is not None
+    bind_muon_hessian(
+        service,
+        document,
+        projection.final_hessian.source_key,
+        zpe_eV=0.58,
+        source_run_id=UUID(source["product_run_id"]),
+    )
+
+    _projection, card = _card(document)
+
+    assert not any(text.startswith("ΔZPE needs") for text in card.lines["result"].details)
+    assert card.actions["open_final_modes"].visible is True
+
+
+def test_the_result_line_leaves_an_excluded_hessian_to_the_evaluators_reason(
+    tmp_path: Path,
+) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.final_hessian is not None
+    bind_muon_hessian(
+        service,
+        document,
+        projection.final_hessian.source_key,
+        zpe_eV=0.58,
+        source_run_id=UUID(source["product_run_id"]),
+        frequencies_cm=(-350.0, 1100.0, 1300.0),
+    )
+
+    _projection, card = _card(document)
+
+    details = card.lines["result"].details
+    assert any(text.startswith("Final-site ZPE was excluded") for text in details)
+    assert not any(text.startswith("ΔZPE needs") for text in details)
+
+
+def test_open_modes_needs_the_results_mode_file(tmp_path: Path) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.final_hessian is not None
+    bind_muon_hessian(
+        service,
+        document,
+        projection.final_hessian.source_key,
+        zpe_eV=0.58,
+        source_run_id=UUID(source["product_run_id"]),
+        phonon_file="final.phonon",
+    )
+
+    _projection, card = _card(document)
+
+    final = card.actions["open_final_modes"]
+    assert (final.visible, final.enabled) == (True, True)
+    # The saddle's and the initial site's results name no mode file: shown, but unavailable.
+    for action_id in ("open_modes", "open_initial_modes"):
+        action = card.actions[action_id]
+        assert (action.visible, action.enabled) == (True, False)
+        assert action.tooltip == NO_MODE_FILE_TOOLTIP
+
+
+def test_a_hop_between_images_of_one_site_shows_one_endpoint_line(tmp_path: Path) -> None:
+    _service, document, definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    same = {
+        **source,
+        **{
+            key.replace("reactant_", "product_"): value
+            for key, value in source.items()
+            if key.startswith("reactant_")
+        },
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [same]
+    definition.parameters["configuration"]["sources"] = [same]
+
+    _projection, card = _card(document)
+
+    assert card.lines["initial_hessian"].caption == ENDPOINT_HESSIAN_CAPTION == "Endpoint Hessian"
+    # The one endpoint line keeps the full wording behind its short status.
+    assert card.lines["initial_hessian"].tooltip.splitlines()[0] == MUON_ONLY_MINIMUM_TEXT
+    assert "final_hessian" not in card.lines
+    assert card.actions["open_initial_modes"].accessible_name == "Open endpoint Hessian modes"
+
+
+def test_an_unlinked_hop_shows_no_hessian_lines(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+
+    _projection, card = _card(document)
+
+    assert not {"relaxation", "hessian", "initial_hessian", "final_hessian"} & set(card.lines)
+
+
+def test_a_band_from_an_earlier_configuration_says_so(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    _projection, card = _card(document, row_status="completed")
+
+    assert card.lines["band"].status == "completed"
+    assert EARLIER_CONFIGURATION_TEXT in card.lines["band"].details
+
+
+def test_a_running_band_holds_its_saddle_link(tmp_path: Path) -> None:
+    _service, document, definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+
+    job = neb_job(ProjectService(), document, "neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    job.status = JobStatus.ACTIVE
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+
+    _projection, card = _card(document, row_status="active")
+
+    assert card.actions["unlink"].enabled is False
+    assert card.actions["choose_seed"].enabled is False
+    assert card.lines["band"].status == "active"
+
+
+def test_a_stale_endpoint_result_can_still_be_opened(tmp_path: Path) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=False)
+    projection, _before = _card(document)
+    assert projection.initial_hessian is not None
+    earlier = CalculationRun(job_id=UUID(source["reactant_job_id"]), status=JobStatus.COMPLETED)
+    document.runs[earlier.id] = earlier
+    bind_muon_hessian(
+        service, document, projection.initial_hessian.source_key, source_run_id=earlier.id
+    )
+
+    _projection, card = _card(document)
+
+    assert card.lines["initial_hessian"].status == "Minimum (earlier) · ZPE 500 meV"
+    assert card.actions["open_initial_modes"].visible is True
+
+
+def test_a_job_an_earlier_configuration_holds_is_named_beside_the_rows_status(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    running = neb_job(service, document, "neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    running.status = JobStatus.ACTIVE
+    definition.parameters["job_ids_by_label"]["source-key"] = str(running.id)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    projection, card = _card(document)
+
+    # The row, its menu and the card follow the active configuration's (absent) job.
+    assert projection.neb_job_id is None
+    assert card.lines["band"].status == "ready"
+    assert card.actions["run_local"].visible is True
+    assert "An earlier configuration of the hop has a NEB job: active." in (
+        card.lines["band"].details
+    )
+
+
+def test_a_band_from_an_earlier_job_says_so_beside_the_current_jobs_status(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    old_job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(old_job.id)
+    failed = neb_job(service, document, "neb-again", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    failed.status = JobStatus.ENDED
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"source-key": str(failed.id)},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    projection, card = _card(document, row_status="failed")
+
+    assert projection.neb_job_id == failed.id and projection.band_job_id == old_job.id
+    assert card.lines["band"].status == "failed"
+    assert EARLIER_BAND_TEXT in card.lines["band"].details
+
+
+def test_configure_follows_the_hops_row_not_the_band_shown(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+
+    _projection, editable = _card(document, row_status="ready")
+    _projection, locked = _card(document, row_status="completed")
+
+    assert editable.actions["configure"].text == "Configure…"
+    assert locked.actions["configure"].text == "Configured…"
+
+
+def test_a_running_relaxation_labels_the_previous_relaxations_force(tmp_path: Path) -> None:
+    service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.saddle is not None
+    run = next(
+        run for run in document.runs.values() if run.job_id == projection.saddle.relaxation_job_id
+    )
+    document.results[run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.012
+    # A second relaxation of the same transition state is running.
+    record = document.stopping_sites[projection.saddle.site_id]
+    rerun = service.add_job(
+        document,
+        label="ts_again",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    rerun.status = JobStatus.ACTIVE
+    rows = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {
+                charge_qualified_row_key("positive_muon", "ts_again"): str(rerun.id)
+            },
+            "configuration": {
+                "rows": [
+                    {
+                        "label": "ts_again",
+                        "site_id": str(record.representative_site_id),
+                        "charge_state": "positive_muon",
+                    }
+                ]
+            },
+        },
+    )
+    document.calculations[rows.id] = rows
+
+    _projection, card = _card(document)
+
+    line = card.lines["relaxation"]
+    assert line.status == "active"
+    assert line.details == (
+        f"{PREVIOUS_RELAXATION_TEXT}: pre-constraint muon force 0.012 eV/Å (tolerance 0.050 eV/Å)",
+    )

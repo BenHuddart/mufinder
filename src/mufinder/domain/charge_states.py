@@ -116,6 +116,12 @@ def muon_charge_state_prefix(charge_state: str) -> str:
     )
 
 
+def charge_qualified_row_key(charge_state: str, label: str) -> str:
+    """Return the key a muon-relaxation row is stored under: ``"{charge prefix}:{label}"``."""
+
+    return f"{muon_charge_state_prefix(charge_state)}:{label}"
+
+
 def muon_charge_for_state(charge_state: str) -> int:
     """Return the CASTEP total charge for one muon charge state."""
 

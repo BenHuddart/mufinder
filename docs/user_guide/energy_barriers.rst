@@ -210,7 +210,8 @@ The step card
   where they fit; buttons that do not fit go on a row under the line's details.
   There is no overall status. The two routes are alternatives that reach the
   same barrier: either can be run on its own, or both, to compare them, as the
-  muted line under the card's heading says. Each caveat or note shows once on the card,
+  muted line under the card's heading says; hovering a route's heading says so too.
+  Each caveat or note shows once on the card,
   under the first line it applies to. The current
   hop is the table's current row while it is selected, and otherwise the
   first selected row; with no row selected the card asks for one, and with no
@@ -219,23 +220,63 @@ The step card
   ``Direct saddle route``
     ``Candidate``, the linked transition state (``Auto (no saddle linked)``
     when there is none), with ``Choose…`` and ``Unlink``;
-    ``Relaxation``, its constrained relaxation and pre-constraint muon force,
-    with ``Stage relaxation…``; ``Saddle Hessian``, the verdict of a
-    Muon-only Hessian (``One unstable mode with the host fixed`` for a
-    first-order saddle) and its ZPE, with ``Run muon Hessian…`` and
-    ``Open modes``; ``Result``, the direct ``Forward`` and ``Reverse``
-    barriers, followed by ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint
-    ``ΔE`` when known, and last ``Direct energy difference; connection
-    unverified``, because a direct barrier does not show that the saddle
-    connects the two sites. ``Nudge off ridge…`` and ``Mark as stopping site``
-    sit here. Negative energies carry a true minus sign (``−10 meV``).
+    ``Relaxation``, where ``Muon Sites > Relaxations`` stands on relaxing it
+    (``not staged``, ``staged, not submitted``, the job's status, ``failed``
+    or ``cancelled``, or ``relaxed (2×2×2)`` with the cell it relaxed in) and
+    its pre-constraint muon force, with ``Stage relaxation…``;
+    ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
+    Hessian, then the verdict (``One unstable mode with the host fixed`` for a
+    first-order saddle, ``One unstable mode in the full cell`` for a full-cell
+    one) and its ZPE, with ``Run muon Hessian…`` and ``Open modes``;
+    ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
+    ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
+    two images of one site), each with ``Open modes`` once it has a result,
+    current or not. ``Open modes`` is available once the result records its
+    mode file; for a result that does not, it is greyed out and its tooltip
+    says so;
+    ``Result``, the direct ``Forward`` and ``Reverse`` barriers, followed by
+    ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint ``ΔE`` when known,
+    and last ``Direct energy difference; connection unverified``, because a
+    direct barrier does not show that the saddle connects the two sites.
+    ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. Negative
+    energies carry a true minus sign (``−10 meV``).
+
+    Each Hessian line reads the job ``Quantum Corrections`` binds for the site
+    now, so a failed or running rerun shows rather than an earlier result:
+    ``not run``, ``staged, not submitted`` (listed but not yet run), the job's
+    status, ``completed, no readable result``, or the result. An endpoint
+    line keeps to one row where the card's width allows: its verdict in a
+    word and its ZPE (``Minimum · ZPE 600 meV`` or ``Unstable · ZPE 600 meV``)
+    beside ``Open modes``; hovering the status gives the full verdict, which
+    reads as a minimum only in the scope it was computed in (``Minimum with
+    the host fixed`` for Muon-only, ``Minimum in the full cell``), and its ZPE.
+    A full-cell result that cannot check the host's own modes reads
+    ``Unconfirmed ⚠`` (not confirmed as a minimum in the full cell), and one
+    with unstable host modes ``Host unstable ⚠``. The statuses of both routes
+    start in one column, as wide as the captions the hop shows need. A result computed
+    for an earlier relaxation of the site, or one that does not record which
+    relaxation, adds ``(earlier geometry)`` or ``(unconfirmed geometry)`` to
+    the saddle line's status and its ZPE, and ``(earlier)`` or
+    ``(unconfirmed)`` to an endpoint's. A full-cell result on the saddle line
+    says it is not a Muon-only Hessian. While a relaxation runs or has failed
+    after an earlier one finished, the ``Relaxation`` line's force is labelled
+    ``Previous relaxation``. While the direct barriers lack a ZPE
+    correction, ``Result`` gives the barrier evaluation's reason for a ZPE it
+    left out, and names any other Hessian it needs, for example
+    ``ΔZPE needs a usable final Hessian.``
   ``NEB route``
     ``Seed``, ``Linked saddle (relaxed)`` or ``Linked saddle (unrelaxed)`` when
     the band starts from the linked transition state, ``Linked saddle (stale)``
     when that link is stale, or ``Auto (IDPP)``, with ``Choose saddle / seed…``
     and ``Reset to Auto``; a band submitted with a seed that reads differently,
     another saddle or the same one in another relaxation state, adds
-    ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB job's status, with
+    ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB
+    job's status, the active configuration's job or else the hop's finished
+    band (a band an earlier configuration of the hop ran adds
+    ``This band ran with an earlier configuration of the hop.``, a band from an
+    earlier job than the one the status follows adds
+    ``The band shown is from an earlier NEB job of this hop.``, and a job an
+    earlier configuration still holds is named with its status), with
     ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
     failure`` and ``Save peak as transition state``. A finished band shows its
     reaction profile under the status (see `Outputs and interpretation`_), then
@@ -258,7 +299,8 @@ The ``Choose transition state`` window
   planes/axes/points and optional UEP isosurface, live clearance and UEP
   profile plot, dimension-adaptive locus sliders and fractional edits,
   ``Snap to max clearance``, ``Snap to UEP`` and ``Save transition state``,
-  above ``Saved transition states`` (showing locus, relaxation status,
+  above ``Saved transition states`` (showing locus, relaxation status worded
+  as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
   the hand-off actions). ``Link to this hop`` links the selected saved
   transition state to the hop the window shows; a transition state of

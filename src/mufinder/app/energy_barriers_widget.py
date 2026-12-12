@@ -115,6 +115,7 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem
 from mufinder.science.energy_barriers import unwrapped_track
+from mufinder.services.energy_barrier_hops import HopRowState
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableColumn,
@@ -1842,9 +1843,13 @@ class EnergyBarriersWidget(SourceTableWidget):
 
 
 def row_can_choose_saddle(row: EnergyBarrierSourceRow) -> bool:
-    """Whether a hop's saddle or NEB seed can change: it is not stale and its NEB is not active."""
+    """Whether a hop's saddle or NEB seed can change: it is not stale and its NEB is not active.
 
-    return not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+    The rule is :attr:`~mufinder.services.energy_barrier_hops.HopRowState.can_change_saddle`,
+    which the step card reads from the hop's projection.
+    """
+
+    return HopRowState(row.status, stale=row.stale).can_change_saddle
 
 
 def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
