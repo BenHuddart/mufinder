@@ -6,6 +6,7 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Generic, TypeVar
 
+from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from uuid import UUID
@@ -121,6 +122,10 @@ class RunAgainPlan:
     #: Write back, over the rebuilt inputs, the ones the continued jobs keep
     #: from their previous run.
     keep_continued_inputs: Callable[[Sequence[Job]], object] = field(default=_keep_nothing)
+    #: The ``.cell`` and ``.param`` text each continued job keeps from its run,
+    #: by job id: what ``keep_continued_inputs`` writes, for a preview of the
+    #: inputs the submission sends.
+    continued_inputs: Mapping[UUID, JobInputTexts] = field(default_factory=dict)
 
     @property
     def job_ids(self) -> frozenset[UUID]:

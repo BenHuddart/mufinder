@@ -1749,9 +1749,11 @@ def test_picking_a_balanced_choice_sets_the_core_count(qapp) -> None:
 
 
 def test_picking_a_balanced_choice_from_the_keyboard_sets_the_core_count(qapp) -> None:
+    from tests.support.qt import open_and_take_focus
+
     dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
-    dialog.show()
     dialog._num_processes_spin.setValue(12)
+    open_and_take_focus(dialog)
     dialog._balanced_combo.setFocus()
     qapp.processEvents()
 
@@ -1799,7 +1801,7 @@ def test_jobs_without_a_count_are_counted_with_their_shared_reason(qapp) -> None
     )
 
     assert dialog._kpoint_hint.text() == (
-        "Each job's initial SCF uses 4 k-points. "
+        "One job's initial SCF uses 4 k-points. "
         "2 jobs have no k-point count: spin-orbit coupling is on."
     )
     # Only the job with a count decides the choices.
@@ -1818,9 +1820,27 @@ def test_jobs_without_a_count_for_different_reasons_are_only_counted(qapp) -> No
     )
 
     assert dialog._kpoint_hint.text() == (
-        "Each job's initial SCF uses 4 k-points. 2 jobs have no k-point count."
+        "One job's initial SCF uses 4 k-points. 2 jobs have no k-point count."
     )
     dialog.close()
+
+
+def test_the_jobs_with_a_count_are_numbered_when_others_have_none(qapp) -> None:
+    same = _kpoint_dialog(
+        {"a": InitialKpoints(4), "b": InitialKpoints(4), "c": InitialKpoints(None, "x")}
+    )
+    mixed = _kpoint_dialog(
+        {"a": InitialKpoints(4), "b": InitialKpoints(6), "c": InitialKpoints(None, "x")}
+    )
+
+    assert same._kpoint_hint.text() == (
+        "2 jobs' initial SCFs each use 4 k-points. 1 job has no k-point count: x."
+    )
+    assert mixed._kpoint_hint.text() == (
+        "2 jobs' initial SCFs use 4 to 6 k-points. 1 job has no k-point count: x."
+    )
+    same.close()
+    mixed.close()
 
 
 @pytest.mark.parametrize(

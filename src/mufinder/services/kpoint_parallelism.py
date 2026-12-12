@@ -24,9 +24,10 @@ Anything these rules do not model gives no count, with a short reason
 (:class:`InitialKpoints`): non-collinear spins, spin-orbit coupling, a
 ``SYMMETRY_TOL`` other than 0.001 Å, a k-point or symmetry entry other than
 those above (``KPOINT_MP_OFFSET``, ``SYMMETRY_OPS`` …), a cell entry not known
-to leave CASTEP's symmetry alone when symmetry is generated, no k-point
-specification, a species that names no element, or a symmetry search that
-fails. The count is a hint for choosing processes and never blocks anything.
+to leave CASTEP's symmetry alone when symmetry is generated, ``SPIN=`` values
+on ``POSITIONS_ABS`` rows, no k-point specification, a species that names no
+element, a symmetry search that fails, or inputs that cannot be read (any error
+while counting gives that reason). The count is a hint for choosing processes and never blocks anything.
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ import numpy as np
 from mufinder.castep_io import CellParseError, parse_cell_text, parse_param_assignments
 from mufinder.castep_io.input_diff import split_input_sections
 from mufinder.castep_io.param_parser import run_is_spin_polarized
+from mufinder.castep_io.schema import keyword_catalog_revision
 from mufinder.castep_io.types import ValueWithUnit
 from mufinder.science.kpoint_grids import (
     MAX_COUNTED_GRID_POINTS,
@@ -141,11 +143,21 @@ def initial_scf_kpoints(cell_text: str, param_text: str) -> InitialKpoints:
     rules and for what gives no count.
     """
 
-    return _initial_scf_kpoints(str(cell_text), str(param_text))
+    return _initial_scf_kpoints(str(cell_text), str(param_text), keyword_catalog_revision())
 
 
 @lru_cache(maxsize=256)
-def _initial_scf_kpoints(cell_text: str, param_text: str) -> InitialKpoints:
+def _initial_scf_kpoints(cell_text: str, param_text: str, catalog_revision: int) -> InitialKpoints:
+    """Count once per inputs and keyword catalog: a catalog installed since may read the cell."""
+
+    del catalog_revision
+    try:
+        return _count(cell_text, param_text)
+    except Exception:  # noqa: BLE001 - a hint never stops a submission
+        return _unavailable("the inputs could not be read")
+
+
+def _count(cell_text: str, param_text: str) -> InitialKpoints:
     param_sections = split_input_sections(param_text, "param")
     spin_treatment = param_sections.scalars.get("spin_treatment")
     if spin_treatment is not None and spin_treatment.strip().lower() not in (
@@ -174,6 +186,10 @@ def _initial_scf_kpoints(cell_text: str, param_text: str) -> InitialKpoints:
                 and not _is_other_task_kpoint_entry(name)
             ):
                 return _unavailable(f"the cell sets {name.upper()} with SYMMETRY_GENERATE")
+
+    # The cell parser keeps ``SPIN=`` only on fractional positions.
+    if any("spin" in line.lower() for line in cell_sections.blocks.get("positions_abs", ())):
+        return _unavailable("the cell sets spins in POSITIONS_ABS")
 
     try:
         parsed = parse_cell_text(cell_text)

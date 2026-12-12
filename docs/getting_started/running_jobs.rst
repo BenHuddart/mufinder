@@ -207,14 +207,19 @@ divides the k-point count, or is a whole multiple of it, keeps every core
 equally busy. MuFinder works out, without running CASTEP, how many k-points each
 job's initial SCF uses, from the ``.cell`` and ``.param`` inputs the submission
 sends: those a row's job will be written with, including a job run again after
-its row was edited, or the inputs already in the job's folder for a job
-submitted from the Job Dashboard as it stands.
+its row was edited; for a relaxation run again with ``Continue``, the inputs it
+keeps from its run; and for a relaxation continued with ``Continue
+relaxation…``, the inputs it has just written to its folder. The count runs
+before the dialog opens, behind a busy indicator when it takes a while.
 
 - The line under ``Processor cores per job`` gives the count: ``The initial SCF
   uses 12 k-points.`` for one job, ``Each job's initial SCF uses 12 k-points.``
   when every job uses the same number, and the range for a mixed batch. It also
   says how many jobs have no count, with the reason when they share one; the
   line's tooltip lists each such job with its reason.
+- For a mixed batch with jobs that have no count, the line says how many jobs
+  the count covers: ``2 jobs' initial SCFs each use 4 k-points. 1 job has no
+  k-point count: …``.
 - ``Balanced choices`` lists the core counts balanced for every job with a
   count, smallest first. A count is balanced for a job when it divides evenly
   into the job's task farms and each farm's cores divide the k-point count or
@@ -234,8 +239,9 @@ value. A ``KPOINTS_LIST`` counts its points. A job has no count when its inputs
 hold something this does not model: non-collinear spins, spin-orbit coupling,
 a ``SYMMETRY_TOL`` other than 0.001 Å, ``KPOINT_MP_OFFSET``, ``SYMMETRY_OPS``
 or another k-point or symmetry entry, a cell entry not known to leave the
-generated symmetry alone, a spacing in a unit other than ``1/ang``, a species
-that names no element, no k-point specification, or inputs that cannot be read.
+generated symmetry alone, ``SPIN=`` values on ``POSITIONS_ABS`` rows, a spacing
+in a unit other than ``1/ang``, a species that names no element, no k-point
+specification, or inputs that cannot be read.
 The count is for the initial SCF: a run that continues from a checkpoint, or a
 geometry that changes symmetry during a run, may use another.
 

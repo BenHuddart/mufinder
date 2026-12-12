@@ -357,12 +357,19 @@ class ClusterSubmissionDialog(QDialog):
             if shared:
                 return f"No k-point count for these {total} jobs: {shared}."
             return f"No k-point count for these {total} jobs."
+        known = total - len(reasons)
         if total == 1:
             text = f"The initial SCF uses {plural(counts[0], 'k-point')}."
-        elif len(counts) == 1:
+        elif not reasons and len(counts) == 1:
             text = f"Each job's initial SCF uses {plural(counts[0], 'k-point')}."
-        else:
+        elif not reasons:
             text = f"The jobs' initial SCFs use {counts[0]} to {counts[-1]} k-points."
+        elif known == 1:
+            text = f"One job's initial SCF uses {plural(counts[0], 'k-point')}."
+        elif len(counts) == 1:
+            text = f"{known} jobs' initial SCFs each use {plural(counts[0], 'k-point')}."
+        else:
+            text = f"{known} jobs' initial SCFs use {counts[0]} to {counts[-1]} k-points."
         if reasons:
             missing = plural(len(reasons), "job has", "jobs have")
             text += f" {missing} no k-point count" + (f": {shared}." if shared else ".")

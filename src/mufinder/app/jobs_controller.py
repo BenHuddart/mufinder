@@ -27,6 +27,7 @@ from uuid import UUID
 from dataclasses import dataclass
 
 from mufinder.app.action_errors import run_guarded_action
+from mufinder.app.blocking_call import run_blocking_call
 from mufinder.app.job_dashboard import ClusterQueueStatus, JobDashboard
 import logging
 from mufinder.domain.models import Result
@@ -803,37 +804,56 @@ class JobsController(QObject):
                 counts[job.label] = int(num_farms)
         return counts
 
-    def _initial_kpoints_for_jobs(self, jobs: Sequence[Job]) -> dict[str, InitialKpoints]:
+    def _initial_kpoints_for_jobs(
+        self, jobs: Sequence[Job], *, run_again: RunAgainPlan | None = None
+    ) -> dict[str, InitialKpoints]:
         """Map job label to its initial-SCF k-points, for the cluster submission dialog's hint.
 
-        Each count comes from the inputs the submission sends: those a planned or
-        rewritten row job will be written with once the dialog is accepted, so a
-        job run again from an edited row is described by its new inputs, and
-        otherwise the inputs already in the job's folder. Keyed by label, as
-        the farm counts are.
+        Each count comes from the inputs the submission sends: the inputs a
+        continued relaxation keeps from its run (``run_again``), those a planned
+        or rewritten row job will be written with once the dialog is accepted,
+        so a job run again from an edited row is described by its new inputs,
+        and otherwise the inputs already in the job's folder. The inputs are
+        gathered here and counted off the GUI thread. Keyed by label, as the
+        farm counts are.
         """
 
         controllers = self._deps.workflow_controllers()
-        counts: dict[str, InitialKpoints] = {}
-        for job in jobs:
-            inputs = self._submitted_inputs(controllers, job)
-            counts[job.label] = (
-                initial_scf_kpoints(inputs.cell, inputs.param)
-                if inputs is not None
-                else InitialKpoints(count=None, reason="the inputs could not be read")
-            )
-        return counts
+        kept = run_again.continued_inputs if run_again is not None else {}
+        inputs = {job.label: self._submitted_inputs(controllers, job, kept) for job in jobs}
+
+        def count() -> dict[str, InitialKpoints]:
+            return {
+                label: (
+                    initial_scf_kpoints(texts.cell, texts.param)
+                    if texts is not None
+                    else InitialKpoints(count=None, reason="the inputs could not be read")
+                )
+                for label, texts in inputs.items()
+            }
+
+        return run_blocking_call(
+            self._parent(),
+            count,
+            title="Counting k-points",
+            description="Counting the k-points of the jobs' initial SCF…",
+        )
 
     def _submitted_inputs(
-        self, controllers: Sequence[WorkflowJobController], job: Job
+        self,
+        controllers: Sequence[WorkflowJobController],
+        job: Job,
+        kept: Mapping[UUID, JobInputTexts],
     ) -> JobInputTexts | None:
         """Return the ``.cell`` and ``.param`` text a submission sends for ``job``, if readable."""
 
+        if job.id in kept:
+            return kept[job.id]
         spec = planned_job_spec(controllers, job)
         if spec is not None:
             try:
                 cell, param = render_job(spec)
-            except (TypeError, ValueError):
+            except Exception:  # noqa: BLE001 - a preview never blocks the submission
                 return None
             return JobInputTexts(cell=cell, param=param)
         directory = self._deps.job_output_directory(job)
@@ -1096,7 +1116,7 @@ class JobsController(QObject):
             return 0
 
         chosen = self._choose_cluster_submission(
-            eligible_jobs, default_cluster_name, remember=on_accepted is None
+            eligible_jobs, default_cluster_name, remember=on_accepted is None, run_again=run_again
         )
         if chosen is None:
             return 0
@@ -1261,6 +1281,7 @@ class JobsController(QObject):
         default_cluster_name: str | None,
         *,
         remember: bool = True,
+        run_again: RunAgainPlan | None = None,
     ) -> tuple[ClusterSubmissionConfig, ClusterConfig, SSHCredentials | None] | None:
         """Show the cluster submission dialog and resolve the chosen cluster.
 
@@ -1296,7 +1317,7 @@ class JobsController(QObject):
             connected_cluster_name=self._cluster_runner.connected_cluster_name,
             connected_username=self._cluster_runner.connected_username,
             farm_counts=self._farm_counts_for_jobs(eligible_jobs),
-            kpoint_counts=self._initial_kpoints_for_jobs(eligible_jobs),
+            kpoint_counts=self._initial_kpoints_for_jobs(eligible_jobs, run_again=run_again),
             edit_cluster=self._deps.edit_cluster_during_submission,
             parent=self._parent(),
         )
@@ -1960,6 +1981,7 @@ class JobsController(QObject):
             start_again_job_ids=(frozenset(job.id for job in ended_jobs) - continue_ids) | replaced,
             apply=self._apply_run_again,
             keep_continued_inputs=partial(self._write_kept_inputs, kept),
+            continued_inputs=dict(kept),
         )
 
     def _analysis_note_for_jobs(self, jobs: Sequence[Job]) -> str:

@@ -342,6 +342,23 @@ def test_species_labels_are_told_apart_by_their_full_label() -> None:
             "the k-point grid is too dense to count",
         ),
         ("%BLOCK LATTICE_CART\n", param_text(), "the cell could not be read"),
+        (
+            "%BLOCK LATTICE_CART\n4.87 0 0\n0 4.87 0\n0 0 3.31\n%ENDBLOCK LATTICE_CART\n"
+            "%BLOCK POSITIONS_ABS\nMn 0 0 0 SPIN=5\nMn 2.435 2.435 1.655 SPIN=-5\n"
+            "%ENDBLOCK POSITIONS_ABS\nKPOINT_MP_GRID 4 4 6\nSYMMETRY_GENERATE\n",
+            param_text(extra="SPIN_POLARIZED : TRUE\n"),
+            "the cell sets spins in POSITIONS_ABS",
+        ),
+        (
+            cell_text("rutile").replace("90 90 90", "30 30 90"),
+            param_text(),
+            "the inputs could not be read",
+        ),
+        (
+            cell_text("rutile", kpoints="KPOINT_MP_SPACING 1e-320 1/ang"),
+            param_text(),
+            "the inputs could not be read",
+        ),
     ],
 )
 def test_what_the_count_does_not_model_gives_a_reason(cell, param, reason) -> None:
@@ -470,3 +487,15 @@ def test_balanced_counts_stop_at_the_maximum() -> None:
 
 def test_no_jobs_give_no_balanced_counts() -> None:
     assert balanced_process_counts([], maximum=4096) == ()
+
+
+def test_a_new_keyword_catalog_counts_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    import mufinder.services.kpoint_parallelism as module
+
+    text = cell_text("rutile", "KPOINT_MP_GRID 3 4 5")
+    first = initial_scf_kpoints(text, param_text())
+    monkeypatch.setattr(module, "keyword_catalog_revision", lambda: 10_000)
+    monkeypatch.setattr(module, "_count", lambda *_a: module.InitialKpoints(count=7))
+
+    assert first.count == 30
+    assert initial_scf_kpoints(text, param_text()).count == 7

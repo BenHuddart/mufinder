@@ -2,8 +2,9 @@
 
 A row's new job is described by the inputs it will be written with, an ended
 job run again by the inputs it will be rewritten with (not its previous run's
-files), and a job the Job Dashboard submits as it stands by the inputs in its
-folder. The row's k-point grid is the k-point convergence row's key, and the
+files) or, when it continues, by the inputs it keeps from its run, and a job
+submitted as it stands (as ``Continue relaxation…`` submits the job it has
+just rewritten) by the inputs in its folder. The row's k-point grid is the k-point convergence row's key, and the
 host is a cubic two-atom cell written with ``SYMMETRY_GENERATE``, so its 48
 rotations reduce 2 x 2 x 2 to 1 k-point, 3 x 3 x 3 to 4 and 5 x 5 x 5 to 10.
 """
@@ -73,7 +74,7 @@ def test_an_ended_job_run_again_is_described_by_its_new_inputs_not_its_old_files
     assert window._kpoint_convergence_controller.planned_spec(job.id) is None
 
 
-def test_a_dashboard_submit_is_described_by_the_inputs_in_the_jobs_folder(
+def test_a_job_submitted_as_it_stands_is_described_by_the_inputs_in_its_folder(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window = main_window
@@ -86,7 +87,8 @@ def test_a_dashboard_submit_is_described_by_the_inputs_in_the_jobs_folder(
     assert "KPOINT_MP_GRID 2 2 2" in cell.read_text(encoding="utf-8")
     shown = _record_cluster_dialog(window, monkeypatch)
 
-    window._jobs._on_submit_from_dashboard([job.id])
+    # The call ``Continue relaxation…`` makes once it has rewritten the job's inputs.
+    window._jobs.submit_jobs_on_cluster([job], default_cluster_name="alpha")
 
     ((kwargs,),) = [shown]
     assert kwargs["kpoint_counts"] == {job.label: InitialKpoints(1)}
@@ -103,7 +105,7 @@ def test_a_job_whose_inputs_cannot_be_read_has_no_count(
     (folder / f"{folder.name}.param").unlink()
     shown = _record_cluster_dialog(window, monkeypatch)
 
-    window._jobs._on_submit_from_dashboard([job.id])
+    window._jobs.submit_jobs_on_cluster([job], default_cluster_name="alpha")
 
     ((kwargs,),) = [shown]
     assert kwargs["kpoint_counts"] == {
@@ -140,3 +142,24 @@ def test_muon_and_quantum_jobs_run_again_are_described_by_their_new_inputs(
 
     ((kwargs,),) = [shown]
     assert kwargs["kpoint_counts"] == {job.label: written}
+
+
+def test_a_continued_relaxation_is_described_by_the_inputs_it_keeps(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_submission import RunAgainPlan
+    from mufinder.castep_io.input_diff import JobInputTexts
+
+    window = main_window
+    _project(window, tmp_path, "kpoint", ended_target="alpha")
+    (job,) = _jobs(window, "kpoint")
+    folder = window._job_output_directory(job)
+    kept = JobInputTexts(
+        cell=(folder / f"{folder.name}.cell").read_text(encoding="utf-8").replace("3 3 3", "5 5 5"),
+        param=(folder / f"{folder.name}.param").read_text(encoding="utf-8"),
+    )
+    plan = RunAgainPlan(continue_job_ids=frozenset({job.id}), continued_inputs={job.id: kept})
+
+    counts = window._jobs._initial_kpoints_for_jobs([job], run_again=plan)
+
+    assert counts == {job.label: InitialKpoints(10)}
