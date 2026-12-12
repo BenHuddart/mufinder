@@ -33,6 +33,8 @@ from mufinder.services.script_template import (
     find_template_variables,
     format_mem_per_cpu,
     format_mem_per_cpu_directive,
+    mem_per_cpu_request_gb,
+    template_sends_memory_request,
     format_partition_directive,
     insert_partition_directive,
     insert_sbatch_directive,
@@ -1248,3 +1250,40 @@ def test_template_text_lines_break_only_at_newlines() -> None:
     assert render_template_text(text, values) == "#!/bin/bash\nsrun castep.mpi Si\n"
     preview = preview_template_lines(text, values)
     assert [line.omitted for line in preview[:3]] == [(), ("queue",), ()]
+
+
+@pytest.mark.parametrize(
+    ("mem_per_cpu_gb", "expected"),
+    [(None, None), (8.0, 8.0), (7.5, 7.5), (7.4999, 7.5), (5.93, 6072 / 1024), (0.0, None)],
+)
+def test_mem_per_cpu_request_gb_is_what_the_script_sends(
+    mem_per_cpu_gb: float | None, expected: float | None
+) -> None:
+    assert mem_per_cpu_request_gb(mem_per_cpu_gb) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "sends"),
+    [
+        ("#!/bin/bash\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n", True),
+        ("#!/bin/bash\n#SBATCH --mem=16G\n{{castep_command}}\n", False),
+        ("#!/bin/bash\n{{castep_command}}\n", False),
+        ("#!/bin/bash\n#SBATCH -J job_{{mem_per_cpu}}\n{{castep_command}}\n", False),
+        ("", True),
+    ],
+)
+def test_template_sends_memory_request(text: str, sends: bool) -> None:
+    config = template_profile(queues=(), default_queue_name="", template_script_text=text)
+
+    assert template_sends_memory_request(config, queue_name="") is sends
+
+
+def test_template_file_with_its_own_memory_line_keeps_it(tmp_path) -> None:  # noqa: ANN001
+    own = tmp_path / "own.sh"
+    own.write_text("#!/bin/bash\n#SBATCH --mem=16G\n$castep_command\n", encoding="utf-8")
+    plain = tmp_path / "plain.sh"
+    plain.write_text("#!/bin/bash\n#SBATCH -n 4\n$castep_command\n", encoding="utf-8")
+
+    for path, sends in ((own, False), (plain, True)):
+        config = template_profile(queues=(), default_queue_name="", template_script_path=str(path))
+        assert template_sends_memory_request(config, queue_name="") is sends

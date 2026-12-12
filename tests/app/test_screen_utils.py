@@ -105,3 +105,23 @@ def test_clamp_to_screen_noop_without_screen(qapp, monkeypatch) -> None:
         assert widget.geometry().height() == 100
     finally:
         widget.deleteLater()
+
+
+def test_available_screen_area_never_reaches_past_the_screen() -> None:
+    from PySide6.QtCore import QRect
+
+    from mufinder.app.screen_utils import available_screen_area
+
+    class _Screen:
+        def __init__(self, available: QRect) -> None:
+            self._available = available
+
+        def availableGeometry(self) -> QRect:  # noqa: N802 - QScreen's name
+            return self._available
+
+        def geometry(self) -> QRect:
+            return QRect(0, 0, 1371, 771)
+
+    # A scale factor can leave the work area offset by unscaled panel sizes.
+    assert available_screen_area(_Screen(QRect(134, 58, 1324, 751))) == QRect(134, 58, 1237, 713)
+    assert available_screen_area(_Screen(QRect(0, 30, 1371, 741))) == QRect(0, 30, 1371, 741)

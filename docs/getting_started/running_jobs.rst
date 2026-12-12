@@ -136,16 +136,18 @@ Cluster submission
 on a remote cluster``. It chooses the cluster and overrides its runtime
 settings for this submission.
 
-1. Pick the ``Remote cluster``.
+1. Pick the ``Remote cluster``. ``Edit cluster…`` beside it opens that
+   cluster's profile in ``Setup > HPC clusters``; when it closes, the dialog
+   shows the profile as saved and checks the request again, keeping what was
+   typed.
 2. Pick a ``Queue or partition``. It lists the profile's queues for SLURM and
    ``addqueue`` alike, starting on the default queue. Picking a queue fills
    cores per job, maximum runtime and memory from that queue; a hint shows the
    queue's maximum walltime, and says so when the job template sets its own
    partition. A name the profile does not list can be typed and is submitted as
    it is. Pressing ``Enter`` in the box keeps the typed name and does not
-   submit the dialog. The dialog refuses a walltime above the queue's maximum and a queue
-   name that would need quoting. The last-used queue is remembered per project
-   with the other last-used settings.
+   submit the dialog. The last-used queue is remembered per project with the
+   other last-used settings.
 3. Check ``Remote working directory`` and ``Username``, then set
    ``Processor cores per job`` and ``Maximum runtime`` (``HH:MM:SS``).
    The line under the core count says how many k-points the jobs' initial SCF
@@ -157,12 +159,15 @@ settings for this submission.
    request memory per allocated CPU; it is off by default, so jobs are
    submitted with no memory directive (see :ref:`slurm-memory-requests`). For
    an ``addqueue`` cluster set ``Memory per core (GB)`` and, optionally,
-   ``Submission note``.
+   ``Submission note``. Where the profile gives its nodes' memory, a hint under
+   the field gives the most memory per process the request fits (see
+   :ref:`cluster-node-memory`).
 5. Enter ``Cluster password or key passphrase``, and for a cluster behind a
    gateway ``Jump host password or key passphrase``, unless a matching
    connection is already active or the system keyring option supplies them (see
    `Cluster profiles and connections`_).
-6. Click ``OK``.
+6. Click ``OK``. It stays disabled while a request is certain to fail (see
+   :ref:`cluster-submission-checks`).
 
 MuFinder uploads the generated ``.cell`` / ``.param`` inputs and submits them to
 the cluster's scheduler.
@@ -196,6 +201,103 @@ the cluster's scheduler.
   SFTP, never through a remote shell command.
 - When a matching cluster connection is already active, submission reuses it
   and does not ask for a password or passphrase again.
+
+.. _cluster-submission-checks:
+
+Checks before submission
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The dialog blocks a request that is certain to fail or be refused, warns about
+one that would run but waste resources, and only hints where the judgement
+rests on an estimate. A block is shown in the error colour on its own line
+directly under the field it is about, which carries it as its accessible
+description too, and ``OK`` stays disabled until the field is corrected;
+``Enter`` does not submit past it. The block clears as soon as the request
+fits.
+
+The dialog opens showing all its settings where the screen has room. On a
+screen too short for them, the dialog is no taller than the screen, the
+``Submission Settings`` scroll, and ``OK`` and ``Cancel`` stay at the bottom; a
+block that appears is scrolled into view, so the reason ``OK`` is disabled is
+never out of sight.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 50 30 20
+
+   * - Check
+     - Shown under
+     - Outcome
+   * - More task farms than processor cores
+     - ``Processor cores per job``
+     - Block
+   * - More cores than the profile's nodes run, with ``Scheduler decides`` or
+       on SLURM
+     - ``Processor cores per job``
+     - Block
+   * - A node placement that does not divide the cores, or that the profile's
+       nodes cannot hold
+     - ``Node placement``
+     - Block
+   * - A walltime that is not readable, or longer than the queue's maximum
+     - ``Maximum runtime``
+     - Block
+   * - A queue name that would need quoting
+     - ``Queue or partition``
+     - Block
+   * - A memory request that fits no node of the profile
+     - The memory field
+     - Block
+   * - Cores that divide unevenly into task farms
+     - ``Processor cores per job``
+     - Warning
+   * - A job template that ignores the queue or the memory request
+     - ``Queue or partition``, ``Memory per CPU (GB)``
+     - Warning
+   * - A core count that shares the k-points unevenly
+     - ``Balanced choices``
+     - Hint
+
+A block that rests on the cluster profile's figures (its node list, node memory
+or a queue's maximum walltime) names them and ends *Use Edit cluster… if the
+cluster profile is out of date.* (*Correct the cluster profile in Setup > HPC
+clusters if it is out of date.* where the dialog cannot open the profile). A
+block about the request alone, such as a walltime that is not readable, does
+not. A missing cluster, username, working directory, SLURM walltime or
+password is still asked for when ``OK`` is clicked.
+
+.. _cluster-node-memory:
+
+Node memory
+^^^^^^^^^^^
+
+A profile's node list (see `Cluster nodes`_) may give each kind of node its
+memory. The memory each process asks for is ``Memory per core (GB)`` on an
+``addqueue`` cluster and ``Memory per CPU (GB)`` on a SLURM cluster while it is
+ticked, as the job script writes it (in whole megabytes). Unticked, or when the
+queue's job script template does not carry the request (it has no
+``{{mem_per_cpu}}``, or a memory line of its own), the scheduler or the template
+decides and no memory is checked.
+
+One node holds as many processes as both its processes per node and its memory
+allow. At 7.5 GB per process, a Redwood node of 32 processes and 190 GB holds
+25 (187.5 GB), the node of 155 GB holds 20, and a node of 64 processes and
+510 GB holds all 64. A node whose memory is not known limits nothing by memory.
+
+- With a ``Node placement`` of a number per node, enough nodes must each hold
+  that many processes. 32 per node at 7.5 GB needs 240 GB on each node, so on
+  Redwood it fits only the 28 nodes of 510 GB, and 29 such nodes are refused.
+- With ``Scheduler decides``, and on SLURM, the nodes together must hold the
+  job's processes.
+
+Nothing is rounded in the request's favour. The hint under the memory field
+gives the most memory per process the layout fits, rounded down to 0.01 GB:
+``Up to 15.93 GB per process fits the cluster profile's nodes at 32 per node.``
+With ``Scheduler decides``, and on SLURM, the figure allows the scheduler to
+spread the processes over as many nodes as it has, so it can be far above what
+a full node gives, and the hint says so. A SLURM template that fixes the
+processes on each node (``-N`` with ``--ntasks-per-node``) can need more memory
+per node than the hint allows. No hint shows when the profile gives no node memory.
 
 .. _balanced-core-counts:
 
@@ -260,16 +362,18 @@ The other entries split the total equally, one entry per number of processes
 per node that divides the total exactly, largest first: for 128 cores,
 ``2 nodes × 64 per node`` sends ``-n 2x64`` and ``4 nodes × 32 per node`` sends
 ``-n 4x32``. The line under the list shows the ``-n`` value that will be sent.
-Only splits the cluster's nodes can hold are listed. Redwood has 19 nodes that
-run up to 32 processes and 28 that run up to 64, so a split of more than 32 per
-node can use at most 28 nodes, one of 32 or fewer at most 47, and none can
-exceed 64 per node. A cluster with no recorded node list offers every exact split.
+Only splits the profile's node list (see `Cluster nodes`_) can hold are
+listed. Redwood has 19 nodes that run up to 32 processes and 28 that run up to
+64, so a split of more than 32 per node can use at most 28 nodes, one of 32 or
+fewer at most 47, and none can exceed 64 per node. The nodes' memory can narrow
+this further (see :ref:`cluster-node-memory`). A cluster with no recorded node
+list offers every exact split.
 Requesting 32 or fewer per node does not choose the node type; the scheduler
 may still place them on larger nodes.
 
 Changing ``Processor cores per job`` rebuilds the list and keeps the chosen
 processes per node. If that number no longer fits the new total, the entry is
-shown as ``(not possible)``, the line under it says why, and ``OK`` stays
+shown as ``(not possible)``, a block under it says why, and ``OK`` stays
 disabled until another split is picked or the total fits again. MuFinder never
 rounds the request. The choice is remembered with the other last-used
 submission settings; a project saved before the option existed starts on
@@ -1080,8 +1184,8 @@ stored globally, including built-in SCARF and Redwood presets.
    ``Duplicate`` copies the selected cluster and ``Remove`` (or Delete or
    Backspace in the cluster list) deletes it after asking. Cluster names must
    differ by more than letter case.
-2. Fill in the three tabs: ``Connection``, ``Scheduler`` and ``Queues``. Edits
-   are kept per cluster while you switch between clusters.
+2. Fill in the four tabs: ``Connection``, ``Scheduler``, ``Queues`` and
+   ``Nodes``. Edits are kept per cluster while you switch between clusters.
 3. Click ``Test connection`` to check the settings.
 4. Click ``OK`` to save all clusters together.
 
@@ -1132,11 +1236,9 @@ stored globally, including built-in SCARF and Redwood presets.
   Physics/bastion and Glamdring credentials because those accounts can differ.
   The preset submits with ``/usr/local/shared/bin/addqueue``; a saved profile
   keeps whatever submit command path it was saved with.
-- The Redwood preset records its compute nodes (19 that run up to 32 processes
-  and 28 that run up to 64) for :ref:`addqueue-node-placement`; a saved Redwood
-  profile on that host without the setting receives it. The node list is not edited in
-  ``Setup > HPC clusters``. ``Cores per node`` stays the pre-filled total, not a
-  limit.
+- ``Cores per node`` is the total the submission dialog starts with, not a
+  limit; the limits are the node list on the ``Nodes`` tab (see `Cluster
+  nodes`_).
 
 Job script templates
 ^^^^^^^^^^^^^^^^^^^^
@@ -1475,6 +1577,62 @@ executable to every job of a submission, and keyword generation runs on the
 default queue with its overrides. A profile saved with a single default queue
 name shows that queue as one row with no overrides (see
 :doc:`/compatibility_policy`).
+
+Cluster nodes
+~~~~~~~~~~~~~
+
+The ``Nodes`` tab lists the compute nodes of the profile's default queue, one
+row per kind of node, for SLURM and ``addqueue`` profiles alike: ``Nodes`` (how
+many), ``Processes per node`` and ``Memory per node (GB)``, left blank where it
+is not known. The submission dialog checks each request on the default queue,
+or on no named queue, against them (see :ref:`cluster-submission-checks`). A
+request on another queue, whose nodes may differ, and a profile without rows
+are not checked.
+
+1. Click ``Add node group``. The new row starts as one node of the profile's
+   ``Cores per node``; edit its cells.
+2. Select a row and click ``Remove node group`` (or press Delete or Backspace)
+   to delete it; MuFinder asks first.
+
+Saving refuses a node count or processes per node that is not a positive whole
+number and a memory that is not a positive number. The dialog also refuses to
+switch to another cluster until the table is valid.
+
+The presets record the nodes their schedulers listed on 12 December 2026:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Preset
+     - Nodes
+     - Processes per node
+     - Memory per node (GB)
+   * - SCARF (the default ``scarf`` partition)
+     - 388
+     - 64
+     - 257
+   * -
+     - 66
+     - 384
+     - 1536
+   * - Redwood
+     - 1
+     - 32
+     - 155
+   * -
+     - 18
+     - 32
+     - 190
+   * -
+     - 28
+     - 64
+     - 510
+
+A saved profile keeps the node list and ``Cores per node`` it was saved with,
+including a list with no memory figures, which the memory check skips. A SCARF
+or Redwood profile on the preset's host saved without any node list takes the
+preset's (see :doc:`/compatibility_policy`). Enter the figures above on the
+``Nodes`` tab to have an older saved profile checked against them.
 
 Monitoring and retrieval
 ~~~~~~~~~~~~~~~~~~~~~~~~

@@ -33,7 +33,22 @@ def _available_geometry(widget: QWidget):
             screen = app.primaryScreen()
     if screen is None:
         return None
-    return screen.availableGeometry()
+    return available_screen_area(screen)
+
+
+def available_screen_area(screen):  # noqa: ANN001, ANN201 - a QScreen or a stand-in
+    """The part of ``screen`` windows may use, never reaching past the screen itself.
+
+    With a scale factor set, some platforms report a work area offset by its
+    unscaled panel sizes, so part of it lies below or beside the screen.
+    """
+
+    area = screen.availableGeometry()
+    geometry = getattr(screen, "geometry", None)
+    if geometry is None:
+        return area
+    bounded = area.intersected(geometry())
+    return bounded if not bounded.isEmpty() else area
 
 
 def clamped_size(widget: QWidget, width: int, height: int, fraction: float = 0.9) -> QSize:

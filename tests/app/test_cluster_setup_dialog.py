@@ -21,6 +21,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
 from tests.support.qt import (
+    open_and_take_focus,
+    press_key,
     accessibility_active,
     assert_rows_laid_out_at_their_height,
     pump_until,
@@ -211,6 +213,7 @@ def test_cluster_setup_dialog_groups_settings_into_tabs(qapp) -> None:
         "Connection",
         "Scheduler",
         "Queues",
+        "Nodes",
     ]
     assert dialog._ssh_form.indexOf(dialog._hostname_edit) >= 0
     assert dialog._jump_form.indexOf(dialog._jump_key_path_row) >= 0
@@ -1598,3 +1601,206 @@ def test_saved_clusters_rows_keep_their_height_with_accessibility_on(restore_app
         dialog.hide()
         dialog.deleteLater()
         QApplication.processEvents()
+
+
+# Node groups: the compute nodes a submission is checked against.
+
+
+def _node_rows(dialog: ClusterSetupDialog) -> list[tuple[str, str, str]]:
+    table = dialog._node_table
+    return [
+        tuple(table.item(row, column).text() for column in range(3))
+        for row in range(table.rowCount())
+    ]
+
+
+def _set_node_cell(dialog: ClusterSetupDialog, row: int, column: int, text: str) -> None:
+    dialog._node_table.item(row, column).setText(text)
+
+
+def test_cluster_setup_dialog_lists_node_groups_for_slurm_and_addqueue(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+
+    # SCARF is a SLURM profile: its node list is shown and editable too.
+    assert dialog._queue_system_combo.currentText() == "SLURM"
+    assert _node_rows(dialog) == [("388", "64", "257"), ("66", "384", "1536")]
+    assert [dialog._node_table.horizontalHeaderItem(column).text() for column in range(3)] == [
+        "Nodes",
+        "Processes per node",
+        "Memory per node (GB)",
+    ]
+    assert dialog._node_table.accessibleName() == "Node groups"
+
+    dialog._select_cluster("Redwood")
+    assert _node_rows(dialog) == [("1", "32", "155"), ("18", "32", "190"), ("28", "64", "510")]
+
+    dialog._queue_system_combo.setCurrentText("SLURM")
+    assert not dialog._add_node_group_button.isHidden()
+    assert dialog._node_table.rowCount() == 3
+    dialog.close()
+
+
+def test_cluster_setup_dialog_saves_node_groups_with_memory(qapp) -> None:
+    from mufinder.domain.cluster import ClusterNodeGroup
+
+    settings = _FakeSettings()
+    dialog = ClusterSetupDialog(settings=settings)
+    _fill_valid_cluster(dialog)
+    dialog._cores_per_node_spin.setValue(48)
+
+    dialog._add_node_group_button.click()
+    # A new group starts as one node of the profile's cores per node, memory unknown.
+    assert _node_rows(dialog)[-1] == ("1", "48", "")
+    _set_node_cell(dialog, 2, dialog_module._NODE_COUNT_COLUMN, "12")
+    _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "250.5")
+    _set_node_cell(dialog, 1, dialog_module._NODE_MEMORY_COLUMN, "")
+
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
+
+    saved = next(config for config in load_cluster_configs(settings) if config.name == "PSI")
+    assert saved.node_groups == (
+        ClusterNodeGroup(count=388, processes=64, memory_gb=250.5),
+        ClusterNodeGroup(count=66, processes=384),
+        ClusterNodeGroup(count=12, processes=48),
+    )
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "text", "expected"),
+    [
+        (0, "0", "the number of nodes must be a positive whole number"),
+        (0, "", "the number of nodes must be a positive whole number"),
+        (1, "1.5", "processes per node must be a positive whole number"),
+        (2, "-4", "memory per node must be a positive number of GB"),
+        (2, "lots", "memory per node must be a positive number of GB"),
+    ],
+)
+def test_cluster_setup_dialog_refuses_invalid_node_groups(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    column: int,
+    text: str,
+    expected: str,
+) -> None:
+    settings = _FakeSettings()
+    dialog = ClusterSetupDialog(settings=settings)
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "warning", lambda _p, _t, message: warnings.append(message)
+    )
+    _fill_valid_cluster(dialog)
+    _set_node_cell(dialog, 1, column, text)
+
+    dialog._accept_and_save()
+
+    assert len(warnings) == 1
+    assert f"Cluster 'PSI': The node group in row 2: {expected}." in warnings[0]
+    assert "PSI" not in [config.name for config in load_cluster_configs(settings)]
+    dialog.close()
+
+
+def test_cluster_setup_dialog_stays_on_a_cluster_with_invalid_node_groups(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+    warnings: list[str] = []
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "warning", lambda _p, title, _m: warnings.append(title)
+    )
+    _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "lots")
+
+    dialog._select_cluster("Redwood")
+
+    assert warnings == ["Invalid node settings"]
+    assert dialog._name_edit.text() == "SCARF"
+    assert dialog._tabs.currentWidget() is dialog._node_table.parentWidget()
+    assert dialog._node_table.item(0, dialog_module._NODE_MEMORY_COLUMN).text() == "lots"
+    dialog.close()
+
+
+def test_cluster_setup_dialog_keeps_node_edits_when_switching_clusters(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+    _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "300")
+
+    dialog._select_cluster("Redwood")
+    dialog._select_cluster("SCARF")
+
+    assert _node_rows(dialog)[0] == ("388", "64", "300")
+    dialog.close()
+
+
+def test_cluster_setup_dialog_remove_node_group_is_confirmed(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    confirmed_destructive_actions: list[dict[str, str]],
+) -> None:
+    prompts: list[str] = []
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+    assert not dialog._remove_node_group_button.isEnabled()
+    dialog._node_table.selectRow(1)
+    assert dialog._remove_node_group_button.isEnabled()
+
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _parent, _title, text, *_a, **_k: prompts.append(text) or False,
+    )
+    dialog._remove_node_group()
+    assert dialog._node_table.rowCount() == 2
+    assert prompts == ["Remove the group of 66 × 384-process nodes from this cluster?"]
+
+    monkeypatch.undo()
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+    dialog._node_table.selectRow(1)
+    dialog._remove_node_group()
+    assert _node_rows(dialog) == [("388", "64", "257")]
+    dialog.close()
+
+
+@pytest.mark.parametrize("key", ["delete", "backspace"])
+def test_cluster_setup_dialog_delete_keys_remove_the_selected_node_group(
+    qapp,
+    key: str,
+    confirmed_destructive_actions: list[dict[str, str]],
+) -> None:
+    from PySide6.QtGui import QKeySequence
+
+    dialog = ClusterSetupDialog(settings=_FakeSettings())
+    sequence = (
+        QKeySequence(QKeySequence.StandardKey.Delete)
+        if key == "delete"
+        else QKeySequence(Qt.Key.Key_Backspace)
+    )
+
+    shortcut = next(s for s in dialog._node_table_shortcuts if s.key() == sequence)
+    assert shortcut.context() == Qt.ShortcutContext.WidgetShortcut
+    open_and_take_focus(dialog)
+    dialog._tabs.setCurrentWidget(dialog._node_table.parentWidget())
+    dialog._node_table.selectRow(0)
+    dialog._node_table.setFocus()
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is dialog._node_table
+    press_key(Qt.Key.Key_Delete if key == "delete" else Qt.Key.Key_Backspace)
+
+    assert _node_rows(dialog) == [("66", "384", "1536")]
+    assert [prompt["title"] for prompt in confirmed_destructive_actions] == ["Remove node group"]
+    dialog.close()
+
+
+def test_cluster_setup_dialog_keeps_node_memory_exactly(qapp) -> None:
+    from mufinder.domain.cluster import ClusterNodeGroup
+
+    settings = _FakeSettings()
+    dialog = ClusterSetupDialog(settings=settings)
+    _fill_valid_cluster(dialog)
+    _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "1234.565")
+    dialog._select_cluster("Redwood")
+    dialog._select_cluster("PSI")
+
+    assert _node_rows(dialog)[0] == ("388", "64", "1234.565")
+    dialog._accept_and_save()
+    saved = next(config for config in load_cluster_configs(settings) if config.name == "PSI")
+    assert saved.node_groups[0] == ClusterNodeGroup(count=388, processes=64, memory_gb=1234.565)
+    dialog.close()
