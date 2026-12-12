@@ -24,8 +24,8 @@ Reading and exporting the Journal
    `The Journal page`_).
 3. **Show only the findings.** Tick ``Findings only`` to see only the results
    that conclude a step of a study (see `Findings`_). Untick it to see every
-   entry again. The switch lasts until MuFinder is closed and is not saved in
-   the project.
+   entry again. Ticking or unticking it goes to the top of the page. The switch
+   is not saved in the project, and opening another project unticks it.
 4. **Expand an entry.** Click a card's top line, or press ``Enter`` or ``Space``
    while it has focus, to show what was logged (see `Expanded cards`_). Do the
    same again to close it.
@@ -46,11 +46,12 @@ The Journal page
 ----------------
 
 .. figure:: ../_generated/screenshots/journal_page.webp
-   :alt: The Journal with milestone entries for the convergence setup and the
-         generated muon sites.
+   :alt: The Journal, newest first: magnetic field and zero-point energy findings,
+         a Quantum Corrections launch and configuration, and grouped muon sites
+         under today's date.
 
-   The Journal of the CoF₂ project (:doc:`/user_guide/examples/cof2`) with configured
-   sweeps and generated sites.
+   The newest entries of the CoF₂ project (:doc:`/user_guide/examples/cof2`): its
+   findings, the Quantum Corrections run and the grouping of its relaxed sites.
 
 Entries are grouped by local calendar day under human-readable date headers
 such as ``Tuesday 21 April 2026``. The newest day is at the top, and within a

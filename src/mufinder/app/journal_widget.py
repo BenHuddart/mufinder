@@ -6,7 +6,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import datetime
 
-from PySide6.QtCore import QCoreApplication, QEvent, QTimer, Qt, Signal
+from PySide6.QtCore import QCoreApplication, QEvent, QSignalBlocker, QTimer, Qt, Signal
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -366,6 +366,10 @@ class JournalWidget(QWidget):
             # Another stream rebuilds anyway; do not keep the old one alive meanwhile.
             self._built_records = None
             self._expanded_entries.clear()
+            # Another project opens on all its entries, so it never reads as empty.
+            # Quietly: the refresh of the new stream builds it unfiltered.
+            with QSignalBlocker(self._findings_only):
+                self._findings_only.setChecked(False)
         if not self.isHidden():
             self._refresh()
 
@@ -430,6 +434,8 @@ class JournalWidget(QWidget):
             self._refresh()
         self._shown = self._filtered(self._journal)
         self._rebuild_view()
+        # Another list: the reader starts at its top rather than at a place in the old one.
+        self._scroll.verticalScrollBar().setValue(0)
         set_screen_tab_order(self)
         self._sync_export_button()
 

@@ -736,12 +736,12 @@ def test_findings_only_with_no_finding_says_so(qapp) -> None:
     widget.close()
 
 
-def test_findings_only_updates_in_place_and_stays_on_for_the_session(qapp) -> None:
+def test_findings_only_updates_in_place(qapp) -> None:
     records = [_finding_record(9)]
     widget = JournalWidget()
     widget.show()
-    widget._findings_only.setChecked(True)
     widget.set_records("Stream", records)
+    widget._findings_only.setChecked(True)
     first = _cards(widget)[0]
 
     # A routine record adds nothing; a new finding goes on top.
@@ -753,9 +753,49 @@ def test_findings_only_updates_in_place_and_stays_on_for_the_session(qapp) -> No
     assert _cards(widget)[1] is first
     assert _cards(widget)[0].entry.timestamp.hour == 11
 
-    widget.set_records("Another", [_record(9), _finding_record(10)])
+    widget.close()
+
+
+def test_toggling_findings_only_goes_to_the_top_of_the_page(qapp) -> None:
+    records = [_record(hour, count=hour) for hour in range(1, 20)]
+    records.insert(10, _finding_record(10))
+    records.extend(_finding_record(hour, day=22) for hour in range(1, 12))
+    widget = JournalWidget()
+    widget.resize(800, 300)
+    widget.show()
+    widget.set_records("Toggle", records)
+    bar = widget._scroll.verticalScrollBar()
+
+    for checked in (True, False):
+        QCoreApplication.processEvents()
+        bar.setValue(bar.maximum())
+        QCoreApplication.processEvents()
+        assert bar.value() > 0
+
+        widget._findings_only.setChecked(checked)
+        QCoreApplication.processEvents()
+
+        assert bar.value() == 0, checked
+    widget.close()
+
+
+def test_another_project_unticks_findings_only_and_a_refresh_keeps_it(qapp) -> None:
+    records = [_record(9), _finding_record(10)]
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("First", records)
+    widget._findings_only.setChecked(True)
+
+    records.append(_record(11))
+    widget.set_records("First", records)
     assert widget._findings_only.isChecked()
-    assert [card.entry.title for card in _cards(widget)] == ["Energy barrier calculated"]
+    assert len(_cards(widget)) == 1
+
+    widget.set_records("Second", [_record(9)])
+    assert not widget._findings_only.isChecked()
+    assert len(_cards(widget)) == 1
+    shown = [label.text() for label in widget.findChildren(QLabel) if not label.isHidden()]
+    assert "No findings have been recorded for this project yet." not in shown
     widget.close()
 
 
