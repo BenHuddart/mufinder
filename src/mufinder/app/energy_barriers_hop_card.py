@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -64,8 +65,6 @@ DIRECT_LINES: tuple[tuple[str, str], ...] = (
     ("final_hessian", "Final Hessian"),
     ("result", "Result"),
 )
-#: Other captions a line can take (:attr:`HopCardLine.caption`), which the caption column fits.
-ALTERNATIVE_CAPTIONS: tuple[str, ...] = ("Endpoint Hessian",)
 NEB_LINES: tuple[tuple[str, str], ...] = (
     ("seed", "Seed"),
     ("band", "Band"),
@@ -123,8 +122,8 @@ class HopCardLine:
 
     ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
-    tables colour it. ``caption`` replaces the line's own caption (one of
-    :data:`ALTERNATIVE_CAPTIONS`). ``tooltip`` is the status's tooltip, for a
+    tables colour it. ``caption`` replaces the line's own caption (the
+    caption column widens to fit it). ``tooltip`` is the status's tooltip, for a
     line that keeps to one row and gives the rest there.
     """
 
@@ -304,6 +303,14 @@ class _LineWidget(QWidget):
         super().__init__(parent)
         self.line = line
 
+    def event(self, event: QEvent) -> bool:
+        # A status or caption with no tooltip of its own shows none, rather than the
+        # tooltip of the route around it, which belongs to the route's heading.
+        if event.type() == QEvent.Type.ToolTip:
+            QToolTip.hideText()
+            return True
+        return super().event(event)
+
 
 class HopStepCard(QWidget):
     """The step card of the Energy Barriers page; see the module docstring."""
@@ -351,6 +358,7 @@ class HopStepCard(QWidget):
         outer.addWidget(self._routes_caption)
 
         self._scroll = controls_scroll_area(self)
+        self._scroll.setAccessibleName("Hop route steps")
         self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._scroll.setWidgetResizable(True)
         body = QWidget(self._scroll)
@@ -365,18 +373,6 @@ class HopStepCard(QWidget):
         self._direct_group = self._build_section(body, DIRECT_SECTION_TITLE, DIRECT_LINES)
         layout.addWidget(self._direct_group)
         self._neb_group = self._build_section(body, NEB_SECTION_TITLE, NEB_LINES)
-        # Both sections' statuses start in one column.
-        captions = [line.caption for line in self._lines.values()]
-        caption_width = max(label.sizeHint().width() for label in captions)
-        # A line can take another caption later: the column fits those too.
-        probe = captions[0]
-        own_text = probe.text()
-        for text in ALTERNATIVE_CAPTIONS:
-            probe.setText(text)
-            caption_width = max(caption_width, probe.sizeHint().width())
-        probe.setText(own_text)
-        for label in captions:
-            label.setMinimumWidth(caption_width)
         # The finished band's reaction profile, which the page hands over (set_band_profile).
         self._band_profile: QWidget | None = None
         layout.addWidget(self._neb_group)
@@ -585,6 +581,7 @@ class HopStepCard(QWidget):
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
             line.tone = spec.tone
+        self._size_caption_column()
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())
             default_text, default_name = next(
@@ -610,6 +607,29 @@ class HopStepCard(QWidget):
         )
         self._place_line_buttons()
         self._apply_tones()
+
+    def _size_caption_column(self) -> None:
+        """Start both sections' statuses in one column, as wide as the captions shown need.
+
+        A column sized for captions the hop does not show would leave its statuses less room.
+        """
+
+        # Measured from the text, which a label's cached size hint may not follow.
+        shown = [line.caption for line in self._lines.values() if not line.container.isHidden()]
+        for label in shown:
+            label.ensurePolished()
+        width = max(
+            (
+                label.fontMetrics().size(0, label.text()).width()
+                + label.contentsMargins().left()
+                + label.contentsMargins().right()
+                for label in shown
+            ),
+            default=0,
+        )
+        # Fixed, not a minimum: a label's cached size hint can hold an earlier, wider minimum.
+        for line in self._lines.values():
+            line.caption.setFixedWidth(width)
 
     def _apply_tones(self) -> None:
         palette = current_palette()

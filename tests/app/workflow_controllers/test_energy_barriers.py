@@ -4592,8 +4592,8 @@ def test_hop_card_opens_an_endpoints_hessian_modes(tmp_path: Path) -> None:
 
     assert projection is not None
     assert projection.initial_hessian is not None and projection.final_hessian is not None
-    assert card.lines["initial_hessian"].status == "Minimum · 600 meV"
-    assert card.lines["final_hessian"].status == "Minimum · 580 meV"
+    assert card.lines["initial_hessian"].status == "Minimum · ZPE 600 meV"
+    assert card.lines["final_hessian"].status == "Minimum · ZPE 580 meV"
     assert {"open_initial_modes", "open_final_modes"} <= _visible_actions(card)
     controller.run_card_action("open_final_modes", "source-key")
     controller.run_card_action("open_initial_modes", "source-key")

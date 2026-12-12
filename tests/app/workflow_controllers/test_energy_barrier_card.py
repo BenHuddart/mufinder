@@ -17,12 +17,14 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     EARLIER_BAND_TEXT,
     EARLIER_CONFIGURATION_TEXT,
     ENDPOINT_HESSIAN_CAPTION,
+    ENDPOINT_UNCONFIRMED_TEXT,
     FULL_CELL_FIRST_ORDER_TEXT,
     FULL_CELL_MINIMUM_TEXT,
     MUON_ONLY_FIRST_ORDER_TEXT,
     MUON_ONLY_MINIMUM_TEXT,
     NOT_RUN_TEXT,
     NOT_STAGED_TEXT,
+    NO_MODE_FILE_TOOLTIP,
     PREVIOUS_RELAXATION_TEXT,
     STAGED_TEXT,
     hessian_card_line,
@@ -151,13 +153,13 @@ def test_an_endpoint_hessian_reads_as_a_minimum_only_in_its_scope() -> None:
     )
 
     # One row: the short verdict and the ZPE; the scope it is a minimum in is in the tooltip.
-    assert muon_only.status == "Minimum · 250 meV"
+    assert muon_only.status == "Minimum · ZPE 250 meV"
     assert muon_only.details == ()
     assert muon_only.tooltip.splitlines()[0] == MUON_ONLY_MINIMUM_TEXT
     assert MUON_ONLY_MINIMUM_TEXT == "Minimum with the host fixed"
     # A minimum is what an endpoint should be: no transition-state warning.
     assert muon_only.tone == ""
-    assert full_cell.status == "Minimum · 250 meV"
+    assert full_cell.status == "Minimum · ZPE 250 meV"
     assert full_cell.tooltip.splitlines()[0] == FULL_CELL_MINIMUM_TEXT
     assert FULL_CELL_MINIMUM_TEXT == "Minimum in the full cell"
 
@@ -167,8 +169,33 @@ def test_an_endpoint_with_an_unstable_mode_warns() -> None:
         _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, 1100.0, 1300.0)), role="endpoint"
     )
 
-    assert line.status == "Unstable · 250 meV"
+    assert line.status == "Unstable · ZPE 250 meV"
     assert line.tone == "warning"
+
+
+def test_an_endpoint_with_an_unstable_mode_is_worded_for_an_endpoint() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, -300.0, 1300.0)), role="endpoint"
+    )
+
+    assert line.tooltip.splitlines()[:2] == [
+        "2 unstable modes with the host fixed",
+        "The site is not a minimum.",
+    ]
+    assert "saddle" not in line.tooltip
+
+
+def test_a_full_cell_endpoint_without_its_host_spectrum_is_unconfirmed_as_a_minimum() -> None:
+    line = hessian_card_line(
+        _hessian(OwnerDisposition.USABLE, scope=PHONON_SCOPE_FULL_CELL), role="endpoint"
+    )
+
+    assert line.status == f"{ENDPOINT_UNCONFIRMED_TEXT} · ZPE 250 meV"
+    assert line.tone == "warning"
+    assert "saddle" not in line.tooltip
+    assert "not confirmed" not in line.tooltip.splitlines()[0]
+    assert "missing or unreadable" in line.tooltip
+    assert "a minimum in the full cell" in line.tooltip
 
 
 def test_a_saddle_hessian_reads_as_one_unstable_mode_in_its_scope() -> None:
@@ -207,7 +234,7 @@ def test_a_stale_hessian_says_which_geometry_it_is_of(
     assert saddle.status.endswith(f"({mark} geometry)")
     assert f"ZPE 250 meV ({mark} geometry)" in saddle.details
     assert saddle.tone == "warning"
-    assert endpoint.status == f"Minimum ({mark}) · 250 meV"
+    assert endpoint.status == f"Minimum ({mark}) · ZPE 250 meV"
     assert f"ZPE 250 meV ({mark} geometry)" in endpoint.tooltip
     assert endpoint.tone == "warning"
 
@@ -294,7 +321,7 @@ def test_a_linked_hop_shows_the_saddle_and_both_endpoint_hessians(tmp_path: Path
     assert card.lines["relaxation"].status == "relaxed (unit cell)"
     assert "hessian" in card.lines
     assert card.lines["initial_hessian"].caption == ""
-    assert card.lines["initial_hessian"].status == "Minimum · 600 meV"
+    assert card.lines["initial_hessian"].status == "Minimum · ZPE 600 meV"
     assert card.lines["final_hessian"].status == NOT_RUN_TEXT
     assert card.actions["open_initial_modes"].visible is True
     assert card.actions["open_initial_modes"].accessible_name == "Open initial Hessian modes"
@@ -338,6 +365,52 @@ def test_the_result_line_needs_nothing_once_every_hessian_is_usable(tmp_path: Pa
     assert card.actions["open_final_modes"].visible is True
 
 
+def test_the_result_line_leaves_an_excluded_hessian_to_the_evaluators_reason(
+    tmp_path: Path,
+) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.final_hessian is not None
+    bind_muon_hessian(
+        service,
+        document,
+        projection.final_hessian.source_key,
+        zpe_eV=0.58,
+        source_run_id=UUID(source["product_run_id"]),
+        frequencies_cm=(-350.0, 1100.0, 1300.0),
+    )
+
+    _projection, card = _card(document)
+
+    details = card.lines["result"].details
+    assert any(text.startswith("Final-site ZPE was excluded") for text in details)
+    assert not any(text.startswith("ΔZPE needs") for text in details)
+
+
+def test_open_modes_needs_the_results_mode_file(tmp_path: Path) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.final_hessian is not None
+    bind_muon_hessian(
+        service,
+        document,
+        projection.final_hessian.source_key,
+        zpe_eV=0.58,
+        source_run_id=UUID(source["product_run_id"]),
+        phonon_file="final.phonon",
+    )
+
+    _projection, card = _card(document)
+
+    final = card.actions["open_final_modes"]
+    assert (final.visible, final.enabled) == (True, True)
+    # The saddle's and the initial site's results name no mode file: shown, but unavailable.
+    for action_id in ("open_modes", "open_initial_modes"):
+        action = card.actions[action_id]
+        assert (action.visible, action.enabled) == (True, False)
+        assert action.tooltip == NO_MODE_FILE_TOOLTIP
+
+
 def test_a_hop_between_images_of_one_site_shows_one_endpoint_line(tmp_path: Path) -> None:
     _service, document, definition, source = _linked_hop(tmp_path, endpoint_zpe=True)
     same = {
@@ -354,6 +427,8 @@ def test_a_hop_between_images_of_one_site_shows_one_endpoint_line(tmp_path: Path
     _projection, card = _card(document)
 
     assert card.lines["initial_hessian"].caption == ENDPOINT_HESSIAN_CAPTION == "Endpoint Hessian"
+    # The one endpoint line keeps the full wording behind its short status.
+    assert card.lines["initial_hessian"].tooltip.splitlines()[0] == MUON_ONLY_MINIMUM_TEXT
     assert "final_hessian" not in card.lines
     assert card.actions["open_initial_modes"].accessible_name == "Open endpoint Hessian modes"
 
@@ -416,7 +491,7 @@ def test_a_stale_endpoint_result_can_still_be_opened(tmp_path: Path) -> None:
 
     _projection, card = _card(document)
 
-    assert card.lines["initial_hessian"].status == "Minimum (earlier) · 500 meV"
+    assert card.lines["initial_hessian"].status == "Minimum (earlier) · ZPE 500 meV"
     assert card.actions["open_initial_modes"].visible is True
 
 

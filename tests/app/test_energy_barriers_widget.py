@@ -9,9 +9,18 @@ from matplotlib.colors import to_hex
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
-from PySide6.QtGui import QColor
+from PySide6.QtGui import QColor, QHelpEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QLabel, QPushButton, QTabWidget
+from PySide6.QtWidgets import (
+    QApplication,
+    QDialog,
+    QHeaderView,
+    QLabel,
+    QPushButton,
+    QTabWidget,
+    QToolTip,
+    QWidget,
+)
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
@@ -2821,6 +2830,7 @@ def test_energy_barriers_card_keeps_its_heading_above_the_scrolling_steps(qapp) 
     card = _shown_card(qapp, _card_model("path-a"), 420)
     scroll = card.scroll_area()
 
+    assert scroll.accessibleName() == "Hop route steps"
     assert not scroll.isAncestorOf(card._heading)
     assert not scroll.isAncestorOf(card._subheading)
     assert scroll.isAncestorOf(card._lines["band"].container)
@@ -2920,7 +2930,7 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
         lines={
             **model.lines,
             "initial_hessian": HopCardLine(
-                "Minimum · 600 meV", tooltip="Minimum with the host fixed"
+                "Minimum · ZPE 600 meV", tooltip="Minimum with the host fixed"
             ),
             "final_hessian": HopCardLine("not run"),
         },
@@ -2934,13 +2944,19 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
     initial_status = status(card, "Initial Hessian status")
     # The line keeps to one row and gives the full wording in its tooltip.
     assert initial_status.toolTip() == "Minimum with the host fixed"
-    status_left = initial_status.mapTo(card, QPoint(0, 0)).x()
+
+    def left(label: QLabel) -> int:
+        return label.mapTo(card, QPoint(0, 0)).x()
+
+    # Every status starts in one column, as wide as the captions shown need.
+    assert left(initial_status) == left(status(card, "Band status"))
+    two_site_column = left(initial_status)
 
     one_site = replace(
         model,
         lines={
             **model.lines,
-            "initial_hessian": HopCardLine("Minimum · 600 meV", caption="Endpoint Hessian"),
+            "initial_hessian": HopCardLine("Minimum · ZPE 600 meV", caption="Endpoint Hessian"),
         },
         actions={
             **model.actions,
@@ -2956,12 +2972,48 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
     assert status(card, "Endpoint Hessian status") is initial_status
     assert not card.line_shown("final_hessian")
     assert card.button("open_initial_modes").accessibleName() == "Open endpoint Hessian modes"
-    # The caption column was sized for the longer caption already: the status does not jump.
-    assert initial_status.mapTo(card, QPoint(0, 0)).x() == status_left
+    # The longer caption widens the column for every line alike.
+    assert left(initial_status) == left(status(card, "Band status")) > two_site_column
 
     card.set_model(two_sites)
+    qapp.processEvents()
     assert label(card, "Initial Hessian").isVisible()
+    assert left(initial_status) == two_site_column
     assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
+    card.close()
+
+
+def _hovered_tooltip(widget: QWidget) -> str:
+    """The tooltip Qt shows when the pointer rests on ``widget``, ``""`` for none."""
+
+    QToolTip.hideText()
+    centre = widget.rect().center()
+    event = QHelpEvent(QEvent.Type.ToolTip, centre, widget.mapToGlobal(centre))
+    QApplication.sendEvent(widget, event)
+    return QToolTip.text() if QToolTip.isVisible() else ""
+
+
+def test_energy_barriers_card_lines_do_not_borrow_the_routes_tooltip(qapp) -> None:
+    model = _card_model("path-a")
+    with_tooltip = replace(
+        model,
+        lines={**model.lines, "seed": HopCardLine("Minimum · ZPE 600 meV", tooltip="In full")},
+        actions={**model.actions, "choose_seed": HopCardAction(visible=True, tooltip="Link one")},
+    )
+    card = _shown_card(qapp, with_tooltip, 420)
+
+    band = next(
+        item for item in card.findChildren(QLabel) if item.accessibleName() == "Band status"
+    )
+    seed = next(
+        item for item in card.findChildren(QLabel) if item.accessibleName() == "Seed status"
+    )
+    # A status with no tooltip of its own shows none; the routes' tooltip stays on the routes.
+    assert _hovered_tooltip(band) == ""
+    assert _hovered_tooltip(seed) == "In full"
+    assert _hovered_tooltip(card.button("choose_seed")) == "Link one"
+    assert _hovered_tooltip(card._routes_caption) == ROUTES_TOOLTIP
+    QToolTip.hideText()
     card.close()
 
 

@@ -426,12 +426,13 @@ def bind_muon_hessian(
     frequencies_cm: tuple[float, ...] = (1200.0, 1400.0, 1600.0),
     definition: _CalculationDefinition | None = None,
     mapping: str = "phonon_job_ids_by_label",
+    phonon_file: str | None = None,
 ) -> tuple[Job, _Result | None, _CalculationDefinition]:
     """Bind a muon Hessian job for ``source_key`` in Quantum Corrections.
 
     A completed job gets a result with ``zpe_eV``, ``scope`` and
     ``frequencies_cm`` that names ``source_run_id`` as the relaxation it was
-    computed on. ``definition`` defaults to a new phonon definition; ``mapping``
+    computed on, and ``phonon_file`` as its mode file if given. ``definition`` defaults to a new phonon definition; ``mapping``
     is the parameter the job is bound under (``job_ids_by_label`` for the older
     alias). Returns the job, its result (``None`` unless completed) and the
     definition.
@@ -458,6 +459,8 @@ def bind_muon_hessian(
             data["muon_zpe_total_eV"] = zpe_eV
         if source_run_id is not None:
             data["source_relaxation_run_id"] = str(source_run_id)
+        if phonon_file is not None:
+            data["phonon_file"] = phonon_file
         result = _Result(calculation_run_id=run.id, result_type=QUANTUM_PHONON_CALC_TYPE, data=data)
         run.result_id = result.id
         document.runs[run.id] = run

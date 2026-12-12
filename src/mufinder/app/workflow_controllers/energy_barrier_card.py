@@ -20,6 +20,8 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
 from mufinder.app.workflow_table_utils import (
     format_energy_mev,
@@ -83,6 +85,12 @@ EARLIER_BAND_TEXT = "The band shown is from an earlier NEB job of this hop."
 PREVIOUS_RELAXATION_TEXT = "Previous relaxation"
 #: The caption of the one endpoint Hessian line of a hop between images of one site.
 ENDPOINT_HESSIAN_CAPTION = "Endpoint Hessian"
+#: An endpoint line's short verdict when the full cell cannot confirm the site is a minimum.
+ENDPOINT_UNCONFIRMED_TEXT = f"Unconfirmed {WARNING_MARK}"
+#: An endpoint line's short verdict when the full cell's host modes are unstable.
+ENDPOINT_HOST_UNSTABLE_TEXT = f"Host unstable {WARNING_MARK}"
+#: Why Open modes is unavailable for a Hessian result that names no mode file.
+NO_MODE_FILE_TOOLTIP = "The mode file is not recorded for this Hessian result."
 
 #: Why a transition state a running NEB job uses cannot be reclassified or removed.
 HELD_BY_RUNNING_NEB_TOOLTIP = (
@@ -224,8 +232,8 @@ def _direct_route(
                 else "Run a muon-only Hessian pre-screen on this unrelaxed transition state."
             ),
         )
-        actions["open_modes"] = HopCardAction(
-            visible=readout.phonon_result_id is not None,
+        actions["open_modes"] = _open_modes_action(
+            p.saddle_hessian,
             tooltip="Open the phonon mode analysis for this transition state.",
         )
         _endpoint_hessian_lines(p, lines, actions)
@@ -311,18 +319,28 @@ def _endpoint_hessian_lines(
         line = hessian_card_line(hessian, role="endpoint")
         if same_site:
             which = "endpoint"
-            line = HopCardLine(
-                status=line.status,
-                details=line.details,
-                tone=line.tone,
-                caption=ENDPOINT_HESSIAN_CAPTION,
-            )
+            line = replace(line, caption=ENDPOINT_HESSIAN_CAPTION)
         lines[line_id] = line
-        actions[action_id] = HopCardAction(
-            visible=hessian.result_id is not None,
+        actions[action_id] = _open_modes_action(
+            hessian,
             tooltip=f"Open the phonon mode analysis for the {which} site.",
             accessible_name=f"Open {which} Hessian modes",
         )
+
+
+def _open_modes_action(
+    line: MuonHessianLine | None, *, tooltip: str, accessible_name: str = ""
+) -> HopCardAction:
+    """Open modes for a Hessian result: shown for any result, enabled once it names its mode file."""
+
+    has_result = line is not None and line.result_id is not None
+    recorded = has_result and line is not None and line.phonon_file_recorded
+    return HopCardAction(
+        visible=has_result,
+        enabled=recorded,
+        tooltip=tooltip if recorded or not has_result else NO_MODE_FILE_TOOLTIP,
+        accessible_name=accessible_name,
+    )
 
 
 def hessian_card_line(
@@ -334,8 +352,9 @@ def hessian_card_line(
     A result is worded as far as its scope allows; one on an earlier geometry
     says so; a saddle result in another scope than the muon-only one asked for
     names its scope. An endpoint's result keeps to one row, its short verdict
-    and its ZPE (``Minimum · 600 meV``), with the full wording, its scope
-    and its detail in the status's tooltip.
+    and its ZPE (``Minimum · ZPE 600 meV``), with the full wording, its scope
+    and its detail in the status's tooltip; a verdict worded for a transition
+    state is worded for an endpoint instead.
     """
 
     if line is None or line.disposition is OwnerDisposition.MISSING:
@@ -351,6 +370,10 @@ def hessian_card_line(
 
     verdict = line.verdict
     status = _verdict_text(line, role)
+    # Where the verdict's words are for a transition state, an endpoint gets its own.
+    endpoint_detail = _endpoint_detail(line) if role == "endpoint" else None
+    if endpoint_detail is not None:
+        status = endpoint_detail[0]
     mark = ""
     if line.disposition is OwnerDisposition.STALE:
         mark = "unconfirmed" if line.source_state is PhononZpeSource.UNCONFIRMED else "earlier"
@@ -362,7 +385,9 @@ def hessian_card_line(
         and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM
     )
     details: list[str] = []
-    if verdict is not None and verdict.detail and not endpoint_minimum:
+    if endpoint_detail is not None:
+        details.append(endpoint_detail[1])
+    elif verdict is not None and verdict.detail and not endpoint_minimum:
         details.append(verdict.detail)
     # The saddle's Hessian is asked for with the host fixed; whatever else is
     # wrong with a result, one in another scope says so.
@@ -394,10 +419,8 @@ def hessian_card_line(
     short = _endpoint_short_text(line)
     if mark:
         short = f"{short} ({mark})"
-    # The ZPE in meV alone: with its name the row would not leave room for Open modes.
-    zpe_value = f"{round(line.zpe_eV * MEV_PER_EV):d} meV" if line.zpe_eV is not None else ""
     return HopCardLine(
-        status=" · ".join(text for text in (short, zpe_value) if text),
+        status=" · ".join(text for text in (short, zpe) if text),
         tone=tone,
         tooltip="\n".join((status, *details)),
     )
@@ -416,7 +439,57 @@ def _endpoint_short_text(line: MuonHessianLine) -> str:
         HessianVerdictKind.HIGHER_ORDER_SADDLE,
     ):
         return ENDPOINT_UNSTABLE_TEXT
+    if verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
+        return ENDPOINT_HOST_UNSTABLE_TEXT
+    if _full_cell_unverified(line):
+        return ENDPOINT_UNCONFIRMED_TEXT
     return verdict.label
+
+
+def _full_cell_unverified(line: MuonHessianLine) -> bool:
+    """Whether a full-cell result could not check the host's own modes."""
+
+    verdict = line.verdict
+    return (
+        verdict is not None
+        and verdict.kind is HessianVerdictKind.INCOMPLETE
+        and bool({"incomplete_full_spectrum", "acoustic_modes_unverified"} & verdict.flags)
+    )
+
+
+def _endpoint_detail(line: MuonHessianLine) -> tuple[str, str] | None:
+    """An endpoint's verdict and its detail where the verdict's own words are for a saddle."""
+
+    verdict = line.verdict
+    if verdict is None:
+        return None
+    unstable = verdict.muon_morse_index
+    if verdict.kind in (
+        HessianVerdictKind.FIRST_ORDER_SADDLE,
+        HessianVerdictKind.HIGHER_ORDER_SADDLE,
+    ):
+        modes = "One unstable mode" if unstable == 1 else f"{unstable} unstable modes"
+        where = (
+            "with the host fixed" if line.scope == PHONON_SCOPE_MUON_ONLY else "in the full cell"
+        )
+        return f"{modes} {where}", "The site is not a minimum."
+    if verdict.kind is HessianVerdictKind.HOST_INSTABILITY:
+        return (
+            f"Unstable host modes in the full cell {WARNING_MARK}",
+            "The full cell has imaginary host modes, so the site is not confirmed as a minimum.",
+        )
+    if _full_cell_unverified(line):
+        why = (
+            "is missing or unreadable"
+            if "incomplete_full_spectrum" in verdict.flags
+            else "lacks its three near-zero acoustic modes"
+        )
+        return (
+            f"Minimum unconfirmed in the full cell {WARNING_MARK}",
+            f"The full-cell spectrum {why}, so the host's modes cannot be checked "
+            "to confirm the site is a minimum in the full cell.",
+        )
+    return None
 
 
 def _verdict_text(line: MuonHessianLine, role: HessianRole) -> str:
@@ -433,8 +506,19 @@ def _verdict_text(line: MuonHessianLine, role: HessianRole) -> str:
     return verdict.label
 
 
+#: How the barrier evaluator's notes start when they say why a role's ZPE was left out.
+_EXCLUDED_ZPE_PREFIXES = {
+    "saddle": ("Transition-state ZPE was excluded", "Unrelaxed transition-state ZPE was excluded"),
+    "initial": ("Initial-site ZPE was excluded",),
+    "final": ("Final-site ZPE was excluded",),
+}
+
+
 def _missing_zpe_text(p: EnergyBarrierHopProjection, direct: HopBarrierEnergies) -> str:
-    """Which Hessians the direct ΔZPE lacks, as the barrier evaluator decided, else ``""``."""
+    """Which Hessians the direct ΔZPE lacks, as the barrier evaluator decided, else ``""``.
+
+    A Hessian the evaluator's own notes already say was excluded, and why, is not named again.
+    """
 
     evaluation = direct.evaluation
     if evaluation is None:
@@ -443,13 +527,18 @@ def _missing_zpe_text(p: EnergyBarrierHopProjection, direct: HopBarrierEnergies)
     reverse_missing = evaluation.quantum_reverse_eV is None
     if not (forward_missing or reverse_missing):
         return ""
+    explained = {
+        role
+        for role, prefixes in _EXCLUDED_ZPE_PREFIXES.items()
+        if any(text.startswith(prefixes) for text in (*direct.caveats, *direct.notes))
+    }
     names: list[str] = []
-    if evaluation.saddle_zpe_eV is None:
+    if evaluation.saddle_zpe_eV is None and "saddle" not in explained:
         names.append("saddle")
     endpoint = "endpoint" if p.same_site_endpoints else ""
-    if forward_missing and evaluation.reactant_zpe_eV is None:
+    if forward_missing and evaluation.reactant_zpe_eV is None and "initial" not in explained:
         names.append(endpoint or "initial")
-    if reverse_missing and evaluation.product_zpe_eV is None:
+    if reverse_missing and evaluation.product_zpe_eV is None and "final" not in explained:
         names.append(endpoint or "final")
     names = list(dict.fromkeys(names))
     if not names:
