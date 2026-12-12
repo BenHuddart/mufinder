@@ -1003,9 +1003,11 @@ estimate and that real use is often higher; it then gives the run's k-point and
 MPI process counts (and its farm count), so you can see how the k-points were
 split. The second says that CASTEP runs one process on each core and names the
 two routes, both changed in the cluster submission dialog: ask for more memory
-per core, or for more processor cores per job so that each process holds fewer
-k-points, where the dialog's ``Balanced choices`` list core counts that suit
-the k-point count. Only the last run in the output counts, and only its
+per core, or for more processor cores per job so that each process holds a
+smaller share of the calculation (beyond one process per k-point, CASTEP
+splits the plane-wave data instead). Where the dialog shows ``Balanced
+choices`` (it does when it knows the k-point count), they list core counts that
+suit the k-point count. Only the last run in the output counts, and only its
 complete estimate table (the one with the baseline row); an output written
 before the job was submitted is ignored. The output is read off the main
 window's thread, with a busy dialog if that takes long. Each figure appears

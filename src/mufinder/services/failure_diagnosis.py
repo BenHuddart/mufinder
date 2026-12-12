@@ -81,12 +81,13 @@ UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 
 #: What to change before running an out-of-memory job again, in the cluster
 #: submission dialog's own words, for the dashboard tooltip and the failed-job
-#: dialog. The dialog's balanced choices already allow for task farms.
+#: dialog. The dialog's balanced choices, shown when it knows the k-point count,
+#: already allow for task farms.
 OUT_OF_MEMORY_NEXT_STEP = (
     "To run it again, change the request in the cluster submission dialog: ask for "
     "more memory per core, or for more processor cores per job so that each process "
-    "holds fewer k-points. The dialog's 'Balanced choices' list core counts that suit "
-    "the k-point count."
+    "holds a smaller share of the calculation. Where the dialog shows 'Balanced "
+    "choices', they list core counts that suit the k-point count."
 )
 
 #: The failed-job dialog's next-step note: CASTEP's figures are per process,
