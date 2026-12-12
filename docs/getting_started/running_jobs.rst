@@ -223,7 +223,8 @@ before the dialog opens, behind a busy indicator when it takes a while.
 - ``Balanced choices`` lists the core counts balanced for every job with a
   count, smallest first. A count is balanced for a job when it divides evenly
   into the job's task farms and each farm's cores divide the k-point count or
-  are a whole multiple of it. The list stops at four times the largest k-point
+  are a whole multiple of it. A count must also divide evenly into the task
+  farms of a job with no k-point count. The list stops at four times the largest k-point
   count times its farms. Picking an entry sets ``Processor cores per job``; the
   list shows the entry the core count matches.
 - When the core count is not balanced for every job, a note under the list
@@ -240,7 +241,8 @@ hold something this does not model: non-collinear spins, spin-orbit coupling,
 a ``SYMMETRY_TOL`` other than 0.001 Å, ``KPOINT_MP_OFFSET``, ``SYMMETRY_OPS``
 or another k-point or symmetry entry, a cell entry not known to leave the
 generated symmetry alone, ``SPIN=`` values on ``POSITIONS_ABS`` rows, a spacing
-in a unit other than ``1/ang``, a species that names no element, no k-point
+in a unit other than ``1/ang``, a species not written as its element symbol
+(optionally followed by ``:`` and a tag, as in ``H:mu``), no k-point
 specification, or inputs that cannot be read.
 The count is for the initial SCF: a run that continues from a checkpoint, or a
 geometry that changes symmetry during a run, may use another.

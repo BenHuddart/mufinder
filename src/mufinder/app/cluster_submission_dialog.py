@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 import re
 
@@ -83,7 +83,9 @@ class ClusterSubmissionDialog(QDialog):
         connected_cluster_name: str | None = None,
         connected_username: str | None = None,
         farm_counts: Mapping[str, int] | None = None,
-        kpoint_counts: Mapping[str, InitialKpoints] | None = None,
+        kpoint_counts: Mapping[str, InitialKpoints]
+        | Iterable[tuple[str, InitialKpoints]]
+        | None = None,
         edit_cluster: Callable[[QWidget, str], list[ClusterConfig]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -93,11 +95,13 @@ class ClusterSubmissionDialog(QDialog):
         # Per-job CASTEP task-farm counts, keyed by job label; validated against
         # the requested rank count (see mufinder.app.farm_validation).
         self._farm_counts = {str(label): int(count) for label, count in (farm_counts or {}).items()}
-        # Per-job initial-SCF k-points, keyed by job label like the farm counts:
-        # the source of the balanced core counts offered under the core count.
-        self._kpoint_counts = {
-            str(label): kpoints for label, kpoints in (kpoint_counts or {}).items()
-        }
+        # Each job's label and initial-SCF k-points, one entry per job (two jobs
+        # may share a label): the source of the balanced core counts offered
+        # under the core count. A job's farms are looked up by its label.
+        entries = (
+            kpoint_counts.items() if isinstance(kpoint_counts, Mapping) else kpoint_counts or ()
+        )
+        self._kpoint_counts = [(str(label), kpoints) for label, kpoints in entries]
         self._cluster_configs = {config.name: config for config in cluster_configs}
         self._project_name = self._sanitize_path_component(project_name)
         self._workflow_type = self._sanitize_path_fragment(workflow_type)
@@ -318,7 +322,7 @@ class ClusterSubmissionDialog(QDialog):
 
         return [
             JobKpoints(kpoints=int(kpoints.count), farms=self._farm_counts.get(label, 1))
-            for label, kpoints in self._kpoint_counts.items()
+            for label, kpoints in self._kpoint_counts
             if kpoints.count is not None
         ]
 
@@ -328,13 +332,15 @@ class ClusterSubmissionDialog(QDialog):
         self._kpoint_hint.setText(self._kpoint_hint_text())
         unknown = [
             f"{label}: {kpoints.reason}"
-            for label, kpoints in self._kpoint_counts.items()
+            for label, kpoints in self._kpoint_counts
             if kpoints.count is None
         ]
         self._kpoint_hint.setToolTip("\n".join(unknown))
         self._form.setRowVisible(self._kpoint_hint, bool(self._kpoint_counts))
         choices = balanced_process_counts(
-            self._known_kpoint_jobs(), maximum=self._num_processes_spin.maximum()
+            self._known_kpoint_jobs(),
+            maximum=self._num_processes_spin.maximum(),
+            farms=self._farm_counts.values(),
         )
         self._balanced_combo.clear()
         for total in choices:
@@ -347,8 +353,8 @@ class ClusterSubmissionDialog(QDialog):
 
         if not self._kpoint_counts:
             return ""
-        counts = sorted({int(k.count) for k in self._kpoint_counts.values() if k.count is not None})
-        reasons = [k.reason for k in self._kpoint_counts.values() if k.count is None]
+        counts = sorted({int(k.count) for _, k in self._kpoint_counts if k.count is not None})
+        reasons = [k.reason for _, k in self._kpoint_counts if k.count is None]
         shared = reasons[0] if reasons and len(set(reasons)) == 1 else ""
         total = len(self._kpoint_counts)
         if not counts:

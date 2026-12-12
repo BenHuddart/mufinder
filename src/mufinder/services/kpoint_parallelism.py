@@ -25,8 +25,8 @@ Anything these rules do not model gives no count, with a short reason
 ``SYMMETRY_TOL`` other than 0.001 Å, a k-point or symmetry entry other than
 those above (``KPOINT_MP_OFFSET``, ``SYMMETRY_OPS`` …), a cell entry not known
 to leave CASTEP's symmetry alone when symmetry is generated, ``SPIN=`` values
-on ``POSITIONS_ABS`` rows, no k-point specification, a species that names no
-element, a symmetry search that fails, or inputs that cannot be read (any error
+on ``POSITIONS_ABS`` rows, no k-point specification, a species not written as
+its element symbol (optionally with a ``:`` tag), a symmetry search that fails, or inputs that cannot be read (any error
 while counting gives that reason). The count is a hint for choosing processes and never blocks anything.
 """
 
@@ -36,6 +36,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 import math
+import re
 
 import numpy as np
 
@@ -51,8 +52,8 @@ from mufinder.science.kpoint_grids import (
 )
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
+    species_element_symbol,
     symmetry_operations,
-    unrecognised_species,
 )
 
 
@@ -132,6 +133,8 @@ _SPACING_UNITS = frozenset({"1/ang"})
 _LENGTH_UNITS = frozenset({"ang"})
 _COLLINEAR_SPIN_TREATMENTS = frozenset({"none", "scalar"})
 _FALSE_WORDS = frozenset({"false", "f", ".false.", "0"})
+#: A ``SPIN=`` assignment on a position row.
+_SPIN_ASSIGNMENT = re.compile(r"\bspin\s*=", re.IGNORECASE)
 
 
 def initial_scf_kpoints(cell_text: str, param_text: str) -> InitialKpoints:
@@ -164,9 +167,10 @@ def _count(cell_text: str, param_text: str) -> InitialKpoints:
         _COLLINEAR_SPIN_TREATMENTS
     ):
         return _unavailable("the spins are non-collinear")
-    spin_orbit = param_sections.scalars.get("spin_orbit_coupling")
-    if spin_orbit is not None and spin_orbit.strip().lower() not in _FALSE_WORDS:
-        return _unavailable("spin-orbit coupling is on")
+    if "spin_orbit_coupling" in param_sections.scalars:
+        spin_orbit = parse_param_assignments(param_text, strict=False).get("spin_orbit_coupling")
+        if spin_orbit is not False:
+            return _unavailable("spin-orbit coupling is on")
 
     # Read before the cell is parsed, which refuses entries the keyword catalog lacks.
     cell_sections = split_input_sections(cell_text, "cell")
@@ -188,7 +192,7 @@ def _count(cell_text: str, param_text: str) -> InitialKpoints:
                 return _unavailable(f"the cell sets {name.upper()} with SYMMETRY_GENERATE")
 
     # The cell parser keeps ``SPIN=`` only on fractional positions.
-    if any("spin" in line.lower() for line in cell_sections.blocks.get("positions_abs", ())):
+    if any(_SPIN_ASSIGNMENT.search(line) for line in cell_sections.blocks.get("positions_abs", ())):
         return _unavailable("the cell sets spins in POSITIONS_ABS")
 
     try:
@@ -197,9 +201,11 @@ def _count(cell_text: str, param_text: str) -> InitialKpoints:
         return _unavailable("the cell could not be read")
     cell = parsed.cell_file
 
-    unknown = unrecognised_species(parsed.species)
-    if unknown:
-        return _unavailable(f"species '{unknown[0]}' names no element")
+    # Atoms are told apart by label, so only the spelling MuFinder writes is
+    # counted: the element symbol, optionally followed by ``:`` and a tag.
+    unwritten = [label for label in parsed.species if not _is_element_symbol_label(str(label))]
+    if unwritten:
+        return _unavailable(f"species '{unwritten[0]}' is not an element symbol")
 
     if cell.kpoints_list:
         return InitialKpoints(count=len(cell.kpoints_list))
@@ -228,6 +234,11 @@ def _count(cell_text: str, param_text: str) -> InitialKpoints:
         return InitialKpoints(count=irreducible_kpoint_count(grid, rotations))
     except ValueError:
         return _unavailable("the cell's symmetry could not be used")
+
+
+def _is_element_symbol_label(label: str) -> bool:
+    symbol = species_element_symbol(label)
+    return symbol is not None and (label == symbol or label.startswith(f"{symbol}:"))
 
 
 def _unavailable(reason: str) -> InitialKpoints:
@@ -320,19 +331,28 @@ def is_balanced(total: int, job: JobKpoints) -> bool:
     return kpoints % per_farm == 0 or per_farm % kpoints == 0
 
 
-def balanced_process_counts(jobs: Iterable[JobKpoints], *, maximum: int) -> tuple[int, ...]:
+def balanced_process_counts(
+    jobs: Iterable[JobKpoints], *, maximum: int, farms: Iterable[int] = ()
+) -> tuple[int, ...]:
     """Return the process counts balanced for every job, smallest first.
 
-    The list stops at four times the largest k-point count times its farms, or
-    at ``maximum``, whichever is smaller; it is empty without jobs.
+    ``farms`` are the farm counts of every job in the batch, counted or not: a
+    total must also divide evenly into each of them, so a job with no k-point
+    count still rules out the totals its farms cannot use. The list stops at
+    four times the largest k-point count times its farms, or at ``maximum``,
+    whichever is smaller; it is empty without jobs.
     """
 
     known = [job for job in jobs if int(job.kpoints) > 0]
     if not known:
         return ()
+    farm_counts = {int(count) for count in farms if int(count) > 1}
     limit = min(4 * max(int(job.kpoints) * max(1, int(job.farms)) for job in known), int(maximum))
     return tuple(
-        total for total in range(1, limit + 1) if all(is_balanced(total, job) for job in known)
+        total
+        for total in range(1, limit + 1)
+        if all(is_balanced(total, job) for job in known)
+        and all(total % count == 0 for count in farm_counts)
     )
 
 

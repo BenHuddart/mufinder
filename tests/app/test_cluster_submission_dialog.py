@@ -1890,3 +1890,24 @@ def test_the_kpoint_rows_are_named_for_assistive_technology(qapp) -> None:
     assert dialog._kpoint_hint.accessibleName() == "Initial SCF k-points"
     assert "unevenly" in dialog._num_processes_spin.accessibleDescription()
     dialog.close()
+
+
+def test_balanced_choices_suit_the_farms_of_a_job_with_no_count(qapp) -> None:
+    dialog = _kpoint_dialog(
+        {"a": InitialKpoints(2), "b": InitialKpoints(None, "x")}, farm_counts={"b": 8}
+    )
+
+    assert _choices(dialog) == [8]
+    dialog.close()
+
+
+def test_two_jobs_sharing_a_label_each_count(qapp) -> None:
+    dialog = ClusterSubmissionDialog(
+        job_labels=["a", "a"],
+        cluster_configs=_configs(),
+        kpoint_counts=[("a", InitialKpoints(2)), ("a", InitialKpoints(3))],
+    )
+
+    assert dialog._kpoint_hint.text() == "The jobs' initial SCFs use 2 to 3 k-points."
+    assert _choices(dialog) == [1, 6, 12]
+    dialog.close()

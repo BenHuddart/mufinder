@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from mufinder.services.kpoint_parallelism import (
+    InitialKpoints,
     JobKpoints,
     balanced_process_counts,
     clear_initial_scf_kpoints_cache,
@@ -334,7 +335,7 @@ def test_species_labels_are_told_apart_by_their_full_label() -> None:
         (
             cell_text("rutile_h_hmu").replace("H:mu", "Qq"),
             param_text(),
-            "species 'Qq' names no element",
+            "species 'Qq' is not an element symbol",
         ),
         (
             cell_text("rutile", kpoints="KPOINT_MP_GRID 70 70 70"),
@@ -499,3 +500,36 @@ def test_a_new_keyword_catalog_counts_again(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert first.count == 30
     assert initial_scf_kpoints(text, param_text()).count == 7
+
+
+@pytest.mark.parametrize("label", ["ti", "22", "Ti1"])
+def test_a_species_not_spelt_as_its_element_symbol_gives_no_count(label: str) -> None:
+    text = cell_text("rutile", symmetry=True).replace("\nTi ", f"\n{label} ", 1)
+
+    assert initial_scf_kpoints(text, param_text()) == InitialKpoints(
+        None, f"species '{label}' is not an element symbol"
+    )
+
+
+@pytest.mark.parametrize("word", ["FALSE", "NO", "F"])
+def test_spin_orbit_coupling_turned_off_keeps_the_count(word: str) -> None:
+    text = cell_text("rutile", "KPOINT_MP_GRID 4 4 6", symmetry=True)
+
+    assert initial_scf_kpoints(
+        text, param_text(extra=f"SPIN_ORBIT_COUPLING : {word}\n")
+    ) == initial_scf_kpoints(text, param_text())
+
+
+def test_a_tagged_species_in_absolute_positions_is_not_a_spin() -> None:
+    text = (
+        "%BLOCK LATTICE_CART\n3 0 0\n0 3 0\n0 0 3\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_ABS\nFe:spin 0 0 0\n%ENDBLOCK POSITIONS_ABS\n"
+        "KPOINT_MP_GRID 2 2 2\nSYMMETRY_GENERATE\n"
+    )
+
+    assert initial_scf_kpoints(text, param_text()).known
+
+
+def test_balanced_counts_leave_out_totals_another_jobs_farms_cannot_use() -> None:
+    assert balanced_process_counts([JobKpoints(2)], maximum=4096, farms=[8]) == (8,)
+    assert balanced_process_counts([JobKpoints(2)], maximum=4096, farms=[1]) == (1, 2, 4, 6, 8)

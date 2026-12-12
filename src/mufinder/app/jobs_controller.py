@@ -806,31 +806,39 @@ class JobsController(QObject):
 
     def _initial_kpoints_for_jobs(
         self, jobs: Sequence[Job], *, run_again: RunAgainPlan | None = None
-    ) -> dict[str, InitialKpoints]:
-        """Map job label to its initial-SCF k-points, for the cluster submission dialog's hint.
+    ) -> list[tuple[str, InitialKpoints]]:
+        """Return each job's label and initial-SCF k-points, for the cluster submission dialog.
 
         Each count comes from the inputs the submission sends: the inputs a
         continued relaxation keeps from its run (``run_again``), those a planned
         or rewritten row job will be written with once the dialog is accepted,
         so a job run again from an edited row is described by its new inputs,
-        and otherwise the inputs already in the job's folder. The inputs are
-        gathered here and counted off the GUI thread. Keyed by label, as the
-        farm counts are.
+        and otherwise the inputs already in the job's folder. Where each job's
+        inputs come from is decided here; reading, rendering and counting run
+        off the GUI thread. One entry per job, so two jobs sharing a label keep
+        a count each.
         """
 
         controllers = self._deps.workflow_controllers()
         kept = run_again.continued_inputs if run_again is not None else {}
-        inputs = {job.label: self._submitted_inputs(controllers, job, kept) for job in jobs}
+        sources = [(job.label, self._submitted_inputs(controllers, job, kept)) for job in jobs]
 
-        def count() -> dict[str, InitialKpoints]:
-            return {
-                label: (
-                    initial_scf_kpoints(texts.cell, texts.param)
-                    if texts is not None
-                    else InitialKpoints(count=None, reason="the inputs could not be read")
+        def count() -> list[tuple[str, InitialKpoints]]:
+            counts: list[tuple[str, InitialKpoints]] = []
+            for label, source in sources:
+                try:
+                    texts = source()
+                except Exception:  # noqa: BLE001 - a preview never blocks the submission
+                    texts = None
+                counts.append(
+                    (
+                        label,
+                        initial_scf_kpoints(texts.cell, texts.param)
+                        if texts is not None
+                        else InitialKpoints(count=None, reason="the inputs could not be read"),
+                    )
                 )
-                for label, texts in inputs.items()
-            }
+            return counts
 
         return run_blocking_call(
             self._parent(),
@@ -844,22 +852,29 @@ class JobsController(QObject):
         controllers: Sequence[WorkflowJobController],
         job: Job,
         kept: Mapping[UUID, JobInputTexts],
-    ) -> JobInputTexts | None:
-        """Return the ``.cell`` and ``.param`` text a submission sends for ``job``, if readable."""
+    ) -> Callable[[], JobInputTexts | None]:
+        """Return how to get the ``.cell`` and ``.param`` text a submission sends for ``job``.
+
+        The call it returns reads or renders, so it can run off the GUI thread;
+        it gives ``None`` when the inputs cannot be had.
+        """
 
         if job.id in kept:
-            return kept[job.id]
+            texts = kept[job.id]
+            return lambda: texts
         spec = planned_job_spec(controllers, job)
         if spec is not None:
-            try:
+
+            def rendered() -> JobInputTexts:
                 cell, param = render_job(spec)
-            except Exception:  # noqa: BLE001 - a preview never blocks the submission
-                return None
-            return JobInputTexts(cell=cell, param=param)
+                return JobInputTexts(cell=cell, param=param)
+
+            return rendered
         directory = self._deps.job_output_directory(job)
         if directory is None:
-            return None
-        return read_job_inputs(directory, self._deps.job_seed_name(job))
+            return lambda: None
+        seed = self._deps.job_seed_name(job)
+        return lambda: read_job_inputs(directory, seed)
 
     def without_jobs_in_another_jobs_folder(self, jobs: list[Job]) -> list[Job]:
         """Return ``jobs`` less those that would write into a folder another job uses.

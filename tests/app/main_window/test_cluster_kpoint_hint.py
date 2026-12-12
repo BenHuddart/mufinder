@@ -11,7 +11,9 @@ rotations reduce 2 x 2 x 2 to 1 k-point, 3 x 3 x 3 to 4 and 5 x 5 x 5 to 10.
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -46,9 +48,9 @@ def test_new_row_jobs_are_described_by_the_inputs_they_will_be_written_with(
     _run(window, "kpoint", keys, "alpha")
 
     ((kwargs,),) = [shown]
-    counts = sorted(kpoints.count for kpoints in kwargs["kpoint_counts"].values())
+    counts = sorted(kpoints.count for _label, kpoints in kwargs["kpoint_counts"])
     assert counts == [1, 4]
-    assert set(kwargs["kpoint_counts"]) == set(kwargs["job_labels"])
+    assert [label for label, _ in kwargs["kpoint_counts"]] == kwargs["job_labels"]
     # Nothing was written to read them from.
     assert _jobs(window, "kpoint") == []
 
@@ -69,7 +71,7 @@ def test_an_ended_job_run_again_is_described_by_its_new_inputs_not_its_old_files
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     ((kwargs,),) = [shown]
-    assert kwargs["kpoint_counts"] == {job.label: InitialKpoints(4)}
+    assert kwargs["kpoint_counts"] == [(job.label, InitialKpoints(4))]
     # The submission is over, so nothing it planned is left behind.
     assert window._kpoint_convergence_controller.planned_spec(job.id) is None
 
@@ -91,7 +93,7 @@ def test_a_job_submitted_as_it_stands_is_described_by_the_inputs_in_its_folder(
     window._jobs.submit_jobs_on_cluster([job], default_cluster_name="alpha")
 
     ((kwargs,),) = [shown]
-    assert kwargs["kpoint_counts"] == {job.label: InitialKpoints(1)}
+    assert kwargs["kpoint_counts"] == [(job.label, InitialKpoints(1))]
 
 
 def test_a_job_whose_inputs_cannot_be_read_has_no_count(
@@ -108,9 +110,9 @@ def test_a_job_whose_inputs_cannot_be_read_has_no_count(
     window._jobs.submit_jobs_on_cluster([job], default_cluster_name="alpha")
 
     ((kwargs,),) = [shown]
-    assert kwargs["kpoint_counts"] == {
-        job.label: InitialKpoints(None, "the inputs could not be read")
-    }
+    assert kwargs["kpoint_counts"] == [
+        (job.label, InitialKpoints(None, "the inputs could not be read"))
+    ]
 
 
 @pytest.mark.parametrize("workflow", ["muon", "quantum"])
@@ -141,25 +143,53 @@ def test_muon_and_quantum_jobs_run_again_are_described_by_their_new_inputs(
     window._jobs._on_resubmit_from_dashboard([job.id])
 
     ((kwargs,),) = [shown]
-    assert kwargs["kpoint_counts"] == {job.label: written}
+    assert kwargs["kpoint_counts"] == [(job.label, written)]
 
 
 def test_a_continued_relaxation_is_described_by_the_inputs_it_keeps(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.app.workflow_table_utils as workflow_table_utils
+    from tests.app.jobs_controller.test_continue_keeps_run_inputs import _adopt_defaults, _run_rows
+
+    # The run used 4 x 4 x 6; the project has adopted 7 x 7 x 9 since, which
+    # the row inherits but a continuation does not take.
+    ran = _run_rows(tmp_path, "pristine", defaults=(600.0, (4, 4, 6)))["row_1"]
+    before = ran.inputs()
+    kept = initial_scf_kpoints(before.cell, before.param)
+    adopted = initial_scf_kpoints(before.cell.replace("4 4 6", "7 7 9"), before.param)
+    assert kept.known and adopted.known and kept != adopted
+    _adopt_defaults(ran.window, ran.service, ran.doc, 900.0, (7, 7, 9))
+    shown = _record_cluster_dialog(ran.window, monkeypatch)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "continue")
+
+    # Run on a cluster from the row, answering Continue.
+    ran.controller().submit([ran.key], target="cluster", default_cluster_name="alpha")
+
+    ((kwargs,),) = [shown]
+    assert kwargs["kpoint_counts"] == [(ran.job.label, kept)]
+    ran.window.close()
+
+
+def test_two_jobs_sharing_a_label_keep_a_count_each(
     main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from mufinder.app.workflow_submission import RunAgainPlan
-    from mufinder.castep_io.input_diff import JobInputTexts
-
     window = main_window
     _project(window, tmp_path, "kpoint", ended_target="alpha")
     (job,) = _jobs(window, "kpoint")
-    folder = window._job_output_directory(job)
-    kept = JobInputTexts(
-        cell=(folder / f"{folder.name}.cell").read_text(encoding="utf-8").replace("3 3 3", "5 5 5"),
-        param=(folder / f"{folder.name}.param").read_text(encoding="utf-8"),
+    job.status = jobs_controller_module.JobStatus.DEFINED
+    twin = dataclasses.replace(job, id=uuid4())
+    monkeypatch.setattr(
+        window._jobs, "_submitted_inputs", lambda _c, j, _k: _inputs_of(window, job)
     )
-    plan = RunAgainPlan(continue_job_ids=frozenset({job.id}), continued_inputs={job.id: kept})
 
-    counts = window._jobs._initial_kpoints_for_jobs([job], run_again=plan)
+    counts = window._jobs._initial_kpoints_for_jobs([job, twin])
 
-    assert counts == {job.label: InitialKpoints(10)}
+    assert counts == [(job.label, InitialKpoints(4)), (job.label, InitialKpoints(4))]
+
+
+def _inputs_of(window, job):  # noqa: ANN001, ANN202
+    from mufinder.castep_io.input_diff import read_job_inputs
+
+    folder = window._job_output_directory(job)
+    return lambda: read_job_inputs(folder, folder.name)
