@@ -37,6 +37,7 @@ from dataclasses import dataclass, replace
 from functools import partial
 import math
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 import numpy as np
@@ -94,7 +95,7 @@ from mufinder.services.project_service import (
 from mufinder.services.quantum_results import DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
 from mufinder.services.relaxation_import import seed_is_usable
 from mufinder.services.site_generation_service import unstage_sites
-from mufinder.services.site_relaxations import record_site_relaxation
+from mufinder.services.site_relaxations import record_site_relaxation, site_relaxation_rows
 from mufinder.services.source_candidates import (
     MuonRelaxationRowJob,
     coerce_fractional_triplet,
@@ -1498,6 +1499,162 @@ class MuonRelaxationController(RelaxationController):
             f"({MUON_CONSTRAINT_LABELS[resolved_mode].lower()})"
         )
         return staged_key
+
+    # --- one row by its key, for a page that drives it from elsewhere ---
+    #
+    # The Energy Barriers step card stages, configures, runs, cancels and
+    # inspects a transition state's relaxation through these. Each acts on one
+    # row of this page as the page's own controls do, through the same dialogs,
+    # checks and confirmations, and leaves the row as the page would.
+
+    def _site_row_keys(self, site_id: UUID, charge_state: str) -> list[str]:
+        """The keys of the rows staging ``site_id`` in ``charge_state``: the page's, then stored."""
+
+        document = self._context.document()
+        keys: list[str] = []
+        view_state = self._view.collect_state()
+        raw_rows = view_state.get("rows", []) if isinstance(view_state, Mapping) else []
+        for row in raw_rows if isinstance(raw_rows, list) else []:
+            if not isinstance(row, Mapping) or uuid_or_none(row.get("site_id")) != site_id:
+                continue
+            row_charge = canonical_charge_state(row.get("charge_state")) or (
+                POSITIVE_MUON_CHARGE_STATE
+            )
+            label = str(row.get("label") or "").strip()
+            if row_charge == charge_state and label:
+                keys.append(charge_qualified_row_key(charge_state, label))
+        if document is not None:
+            stored, _jobs = site_relaxation_rows(document, site_id, charge_state)
+            keys.extend(row.row_key for row in stored)
+        return list(dict.fromkeys(keys))
+
+    def stage_transition_state_row(
+        self,
+        site: MuonSite | UUID | str,
+        *,
+        charge_state: str,
+        supercell_matrix: SupercellMatrix | None = None,
+        parameter_values: Mapping[str, object] | None = None,
+    ) -> str | None:
+        """Return the row that relaxes transition state ``site`` in ``charge_state``, staging one if none.
+
+        A row already staging the site in that charge state, on the page or
+        in any definition, is returned as it is: nothing is inserted or
+        overwritten. Otherwise the site is staged as
+        :meth:`stage_transition_state` stages it, with ``supercell_matrix`` and
+        ``parameter_values`` as its settings, without showing the page, and
+        saved. ``None`` when staging was abandoned.
+        """
+
+        site_uuid = site.id if isinstance(site, MuonSite) else uuid_or_none(site)
+        charge = canonical_charge_state(charge_state)
+        if site_uuid is None or charge is None:
+            raise ValueError(f"Cannot stage {site!r} in charge state {charge_state!r}.")
+        existing = self._site_row_keys(site_uuid, charge)
+        if existing:
+            return existing[0]
+        staged = self.stage_transition_state(
+            site_uuid,
+            charge_state=charge,
+            supercell_matrix=supercell_matrix,
+            parameter_values=parameter_values,
+            show_page=False,
+        )
+        self.refresh_view()
+        return staged
+
+    def configure_row(self, key: str) -> bool:
+        """Open row ``key``'s ``Configure…`` dialog over the window, as the row's own button does.
+
+        Accepting stores the row's parameters on the page and saves; dismissing
+        changes nothing. Returns whether it was accepted; ``False`` for a row
+        the page does not list.
+        """
+
+        if not self._view.configure_row(key, parent=self._deps.dialog_parent()):
+            return False
+        self._context.persist_ui_state(failure_message=self.parameters_autosave_failure)
+        return True
+
+    def run_row(self, key: str, *, target: Literal["local", "cluster"]) -> bool:
+        """Run row ``key`` on ``target`` as the page's ``Run local`` / ``Run on cluster`` does.
+
+        The page's checks first (each warns), then :meth:`configure`, then
+        :meth:`submit` for that row alone, with the submission dialog the
+        target shows. Jobs and folders are made only once it is accepted.
+        Returns whether anything was submitted.
+        """
+
+        config = self._view.submission_config([key])
+        if config is None or not self.configure(config):
+            return False
+        self.submit([key], target=target)
+        # The page's state after a run, as its run buttons leave it.
+        self.store_form_state(self._view.collect_state())
+        return self._last_submit_dispatched
+
+    def unstage_row(self, key: str) -> bool:
+        """Remove row ``key`` as its remove button does, after the page's confirmation.
+
+        Returns whether the row went.
+        """
+
+        return self._view.remove_row(key)
+
+    def _row_job_now(self, key: str, job_id: UUID) -> Job | None:
+        """Job ``job_id`` while row ``key`` is still bound to it, else ``None``."""
+
+        document = self._context.document()
+        job = document.jobs.get(job_id) if document is not None else None
+        if job is None:
+            return None
+        _definition, row = self.definition_and_row_for_job(job)
+        if row is None or muon_relaxation_row_key(row) != key:
+            return None
+        return job
+
+    def cancel_row_job(self, key: str, job_id: UUID) -> bool:
+        """Cancel job ``job_id`` while row ``key`` is bound to it and it is queued or running.
+
+        Through the window's cancellation, as the row menu's ``Cancel`` once
+        confirmed; the caller confirms. Returns whether cancellation was asked
+        for; ``False`` for a job that ended or a row bound to another job.
+        """
+
+        job = self._row_job_now(key, job_id)
+        if job is None or job.status != JobStatus.ACTIVE:
+            return False
+        self._context.cancel_jobs([job])
+        return True
+
+    def inspect_row_failure(self, key: str, job_id: UUID) -> bool:
+        """Show why job ``job_id`` of row ``key`` failed, through the row menu's ``Inspect failure``.
+
+        Returns ``False`` without showing anything for a job that has not
+        ended, or that the page's row ``key`` does not show.
+        """
+
+        job = self._row_job_now(key, job_id)
+        if job is None or job.status != JobStatus.ENDED:
+            return False
+        if [item.id for item in self.jobs_for_keys([key])] != [job.id]:
+            return False
+        self._view.inspect_failed_requested.emit([key])
+        return True
+
+    def show_row(self, key: str) -> bool:
+        """Show this page with row ``key`` selected in its charge state's tab.
+
+        Returns whether the page lists the row.
+        """
+
+        self._deps.show_staged_sites()
+        prefix, _, _label = key.partition(":")
+        charge = {name: state for state, name in MUON_RELAXATION_JOB_PREFIXES.items()}.get(
+            prefix, POSITIVE_MUON_CHARGE_STATE
+        )
+        self._view.focus_charge_state_row(charge, key)
+        return self._view.has_row(key)
 
     def _sync_project_defaults_to_view(
         self, document: ProjectDocument, host: Structure | None

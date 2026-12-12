@@ -76,7 +76,20 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("choose_ts", "Choose…", "Choose transition state for the direct saddle route"),
         ("unlink", "Unlink", "Unlink transition state"),
     ),
-    "relaxation": (("stage_relaxation", "Stage relaxation…", "Stage transition-state relaxation"),),
+    "relaxation": (
+        ("stage_relaxation", "Stage relaxation", "Stage transition-state relaxation"),
+        ("configure_relaxation", "Configure…", "Configure transition-state relaxation"),
+        ("run_relaxation_local", "Run local", "Run transition-state relaxation locally"),
+        ("run_relaxation_cluster", "Run on cluster", "Run transition-state relaxation on cluster"),
+        ("unstage_relaxation", "Unstage", "Unstage transition-state relaxation"),
+        ("cancel_relaxation", "Cancel", "Cancel transition-state relaxation"),
+        ("inspect_relaxation", "Inspect failure", "Inspect transition-state relaxation failure"),
+        (
+            "show_relaxation",
+            "Show in Muon Sites",
+            "Show transition-state relaxation in Muon Sites",
+        ),
+    ),
     "hessian": (
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
@@ -111,7 +124,9 @@ ROUTES_TOOLTIP = (
     "Either can be run on its own, or both, to compare them."
 )
 #: Pairs of a line's actions that sit on one row: beside the status or below, together.
-_KEPT_TOGETHER = (("run_local", "run_cluster"),)
+_KEPT_TOGETHER = (("run_local", "run_cluster"), ("run_relaxation_local", "run_relaxation_cluster"))
+#: Lines whose buttons stay together: all beside the status where they fit, else all below.
+_BUTTONS_AS_ONE = frozenset({"relaxation"})
 #: The one line under the heading that says so where it is always seen.
 ROUTES_CAPTION = "Two routes to one barrier: run either, or both to compare."
 
@@ -189,6 +204,7 @@ class _CardLine:
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(form_spacing())
         self.default_caption = caption
+        self.buttons_as_one = line_id in _BUTTONS_AS_ONE
         self.caption = QLabel(caption, self.container)
         top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status = QLabel("", self.container)
@@ -267,6 +283,8 @@ class _CardLine:
             if used > width:
                 break
             count += 1
+        if self.buttons_as_one and count < len(shown):
+            count = 0
         # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
         self.status.setMinimumWidth(status if count else 0)
         moved = count != self._inline_count or self._misplaced(shown, count)
@@ -505,6 +523,25 @@ class HopStepCard(QWidget):
         """The button of action ``action_id``, shown or not."""
 
         return self._buttons[action_id]
+
+    def focus_line_action(self, line_id: str, preferred: tuple[str, ...] = ()) -> bool:
+        """Give the keyboard focus to the first of ``preferred`` the line shows, else its first button.
+
+        Returns whether a button took it; a line with no button shown leaves the focus.
+        """
+
+        line = self._lines.get(line_id)
+        if line is None or line.container.isHidden():
+            return False
+        shown = [action_id for action_id, button in line.buttons.items() if not button.isHidden()]
+        target = next((action for action in preferred if action in shown), None)
+        target = target or (shown[0] if shown else None)
+        if target is None:
+            return False
+        button = line.buttons[target]
+        button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._scroll.ensureWidgetVisible(button)
+        return True
 
     def visible_action_ids(self) -> list[str]:
         """The ids of the actions the card shows now, in card order."""

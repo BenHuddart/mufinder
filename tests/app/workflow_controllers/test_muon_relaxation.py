@@ -11,6 +11,7 @@ from __future__ import annotations
 from mufinder.services.job_monitoring import job_status_word
 import copy
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -4366,3 +4367,114 @@ H:mu 0.55 0.25 0.25
     artifacts = collect_job_artifacts(out_dir, "LargeDrift", want_out_cell=True)
     result = controller.build_result(job, parsed, run, artifacts)
     assert result.payload["muon_excursion_ang"] == pytest.approx(0.0, abs=1e-6)
+
+
+def _row_keyed_controller(tmp_path: Path):
+    """A controller on a real page with one unrelaxed transition state on its host."""
+
+    from mufinder.app.muon_relaxation_widget import MuonRelaxationWidget
+    from mufinder.services.stopping_sites import create_transition_state_site
+
+    service = ProjectService()
+    document, host = muon_host_document(service, tmp_path)
+    record = create_transition_state_site(
+        document, (0.5, 0.5, 0.5), charge_state="positive_muon", label="ts"
+    )
+    site = document.sites[record.representative_site_id]
+    widget = MuonRelaxationWidget()
+    persisted: list[str] = []
+    window = SimpleNamespace(cancelled=[])
+    window.cancel_jobs = lambda jobs: window.cancelled.append(list(jobs))
+    context = make_context(
+        window=window, document=document, project_service=service, persisted=persisted
+    )
+    controller = MuonRelaxationController(context, _stub_muon_deps(), widget)
+    return service, document, host, site, widget, controller, persisted, window
+
+
+def test_staging_a_transition_state_row_reuses_the_row_it_has(qapp, tmp_path: Path) -> None:
+    _service, _document, _host, site, widget, controller, _persisted, _window = (
+        _row_keyed_controller(tmp_path)
+    )
+    try:
+        key = controller.stage_transition_state_row(site, charge_state="positive_muon")
+        assert key == "positivemuon:ts"
+        assert widget.has_row(key)
+        # Asked again, with other settings: the row it has, unchanged.
+        again = controller.stage_transition_state_row(
+            site.id,
+            charge_state="positive_muon",
+            supercell_matrix=((2, 0, 0), (0, 2, 0), (0, 0, 2)),
+        )
+        assert again == key
+        rows = widget.collect_state()["rows"]
+        assert len(rows) == 1
+        assert rows[0]["supercell_matrix"] in (None, [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+        # Another charge state gets its own row.
+        assert controller.stage_transition_state_row(site, charge_state="muonium") == "muonium:ts"
+        assert len(widget.collect_state()["rows"]) == 2
+        with pytest.raises(ValueError):
+            controller.stage_transition_state_row("not-a-site", charge_state="positive_muon")
+    finally:
+        widget.close()
+
+
+def test_a_row_the_page_does_not_list_is_not_configured_run_or_removed(
+    qapp, tmp_path: Path
+) -> None:
+    _service, _document, _host, _site, widget, controller, persisted, _window = (
+        _row_keyed_controller(tmp_path)
+    )
+    try:
+        assert controller.configure_row("positivemuon:absent") is False
+        assert controller.unstage_row("positivemuon:absent") is False
+        assert controller.show_row("positivemuon:absent") is False
+        assert persisted == []
+    finally:
+        widget.close()
+
+
+def test_a_rows_job_is_cancelled_or_inspected_only_while_the_row_holds_it(
+    qapp, tmp_path: Path
+) -> None:
+    from mufinder.app.relaxation_types import MuonRelaxationRow
+    from mufinder.workflow.muon_site import ACTIVE_MUON_RELAXATION_DEFINITION_KEY
+
+    service, document, host, site, widget, controller, _persisted, window = _row_keyed_controller(
+        tmp_path
+    )
+    cancelled = window.cancelled
+    inspected: list[list[str]] = []
+    widget.inspect_failed_requested.connect(lambda keys: inspected.append(list(keys)))
+    try:
+        definition = service.register_muon_relaxation_definition(
+            document,
+            input_structure_id=host.id,
+            parameters={"rows": []},
+            output_directory=document.project_root / "files" / "muon_relaxation",
+        )
+        row = MuonRelaxationRow(
+            site_id=site.id,
+            label="ts",
+            initial_fractional_position=(0.5, 0.5, 0.5),
+            charge_state="positive_muon",
+        )
+        job = _muon_job(service, document, "ts", "castep_positivemuon_relaxation")
+        _bind_rows(definition, [(row, job)])
+        document.ui_state[ACTIVE_MUON_RELAXATION_DEFINITION_KEY] = str(definition.id)
+        other = _muon_job(service, document, "other", "castep_positivemuon_relaxation")
+
+        job.status = JobStatus.ACTIVE
+        assert controller.inspect_row_failure("positivemuon:ts", job.id) is False
+        assert controller.cancel_row_job("positivemuon:ts", other.id) is False
+        assert controller.cancel_row_job("positivemuon:other", job.id) is False
+        assert controller.cancel_row_job("positivemuon:ts", job.id) is True
+        assert cancelled == [[job]]
+
+        job.status = JobStatus.ENDED
+        assert controller.cancel_row_job("positivemuon:ts", job.id) is False
+        assert controller.inspect_row_failure("positivemuon:ts", job.id) is True
+        assert inspected == [["positivemuon:ts"]]
+        assert cancelled == [[job]]
+    finally:
+        widget.close()

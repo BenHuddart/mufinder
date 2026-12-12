@@ -21,6 +21,7 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_hop_row_state,
     energy_barrier_neb_line,
     energy_barrier_row_farms,
+    hops_linking_transition_state,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import OwnerDisposition
@@ -46,6 +47,7 @@ from tests.support.energy_barriers import (
     neb_job,
     seed_energy_barriers_document,
     seed_relaxed_transition_state,
+    seed_unrelaxed_transition_state,
 )
 
 
@@ -796,3 +798,25 @@ def test_a_neb_job_reads_its_newest_band(tmp_path: Path) -> None:
 
     assert line.disposition is OwnerDisposition.USABLE
     assert line.band_key == str(newest.id)
+
+
+def test_the_hops_linking_a_transition_state_are_listed(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path, paths=3)
+    linked = seed_unrelaxed_transition_state(document, name="TS shared")
+    other = seed_unrelaxed_transition_state(
+        document, name="TS other", host_fractional=(0.5, 0.3, 0.25)
+    )
+    rows = definition.parameters["configuration"].setdefault("row_settings", {})
+    rows["source-key"] = {"saddle_site_id": str(linked.id)}
+    rows["source-key-2"] = {"saddle_site_id": str(other.id)}
+    rows["source-key-3"] = {"saddle_site_id": str(linked.id)}
+
+    assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
+        "source-key",
+        "source-key-3",
+    )
+    assert hops_linking_transition_state(document, definition, [definition], other.id) == (
+        "source-key-2",
+    )
+    assert hops_linking_transition_state(None, definition, [definition], linked.id) == ()

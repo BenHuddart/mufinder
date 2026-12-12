@@ -2223,7 +2223,7 @@ class MainWindow(QMainWindow):
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             dialog_parent=lambda: self,
             show_page=lambda route: self.show_page(route),
-            stage_transition_state=self._muon_relaxation_controller.stage_transition_state,
+            saddle_relaxations=self._muon_relaxation_controller,
             ensure_and_run_muon_hessian=(
                 self._quantum_corrections_controller.ensure_and_run_muon_hessian
             ),

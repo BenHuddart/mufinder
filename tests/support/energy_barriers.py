@@ -474,3 +474,69 @@ def bind_muon_hessian(
         document.calculations[definition.id] = definition
     definition.parameters.setdefault(mapping, {})[source_key] = str(job.id)
     return job, result, definition
+
+
+def seed_unrelaxed_transition_state(
+    document,
+    *,
+    name: str = "TS 1",
+    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    charge_state: str = "positive_muon",
+):
+    """Save a transition state in the Site catalogue that has not been relaxed; return its record."""
+
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+    )
+
+    record = create_transition_state_site(
+        document, host_fractional, name=name, charge_state=charge_state, origin="manual"
+    )
+    reconcile_stopping_sites(document)
+    return record
+
+
+class FakeSaddleRelaxationOwner:
+    """A stand-in for ``Muon Sites > Relaxations`` that records what Energy Barriers asks of it.
+
+    Each method appends ``(name, args, kwargs)`` to ``calls`` and answers with
+    ``answers[name]`` (a callable taking the same arguments, or a value);
+    ``stage_transition_state_row`` answers ``"positivemuon:TS 1"`` and the
+    rest ``True`` by default.
+    """
+
+    def __init__(self, **answers) -> None:
+        self.calls: list[tuple[str, tuple, dict]] = []
+        self.answers = answers
+
+    def _answer(self, name: str, default, *args, **kwargs):
+        self.calls.append((name, args, kwargs))
+        answer = self.answers.get(name, default)
+        return answer(*args, **kwargs) if callable(answer) else answer
+
+    def stage_transition_state_row(self, site, **kwargs):
+        return self._answer("stage_transition_state_row", "positivemuon:TS 1", site, **kwargs)
+
+    def configure_row(self, key):
+        return self._answer("configure_row", True, key)
+
+    def run_row(self, key, *, target):
+        return self._answer("run_row", True, key, target=target)
+
+    def unstage_row(self, key):
+        return self._answer("unstage_row", True, key)
+
+    def cancel_row_job(self, key, job_id):
+        return self._answer("cancel_row_job", True, key, job_id)
+
+    def inspect_row_failure(self, key, job_id):
+        return self._answer("inspect_row_failure", True, key, job_id)
+
+    def show_row(self, key):
+        return self._answer("show_row", True, key)
+
+    def names(self) -> list[str]:
+        """The methods asked, in order."""
+
+        return [name for name, _args, _kwargs in self.calls]

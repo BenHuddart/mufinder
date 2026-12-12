@@ -1474,7 +1474,10 @@ defined by two of these modules, and a pinned count may only fall.
        in its form and in every definition, ``site_relaxation_rows``, with the
        settings each was staged with). The page has no rule for an earlier
        geometry or another scope, so it never answers ``stale`` or
-       ``different_scope``. ``integer_supercell_matrix`` and
+       ``different_scope``. ``relaxation_row_differences`` names the settings
+       (``COMPARED_RELAXATION_SETTINGS``: the cell, then the cut-off energy,
+       basis precision and k-points) a row was staged with that another
+       relaxation did not use, comparing a parameter only where both name it. ``integer_supercell_matrix`` and
        ``relaxed_supercell_label`` read the cell a relaxation ran in.
    * - ``mufinder.services.muon_hessians``
      - The owner query for a site's muon Hessian in ``Quantum Corrections``:
@@ -3180,7 +3183,18 @@ Controller summary
        row-removal steps on its rows; ``MuonRelaxationDeps`` extends
        ``RelaxationDeps`` with the host-mismatch question, the dialog
        parent and the page refreshes after staging or after a removal
-       returns a site to ``generated``.
+       returns a site to ``generated``. Another page drives one of its rows
+       by key through its row-keyed entry points, each through the page's own
+       dialogs, checks and questions: ``stage_transition_state_row`` (the row
+       a transition state already has in a charge state, else a new one,
+       without showing the page), ``configure_row`` (the row's own
+       ``Configure…`` dialog, parented to the window), ``run_row`` (the page's
+       checks through ``RowTableWidget.submission_config``, which its own run
+       buttons use, then ``configure`` and ``submit`` for that row alone),
+       ``unstage_row`` (the row's removal and its question),
+       ``cancel_row_job`` and ``inspect_row_failure`` (only while the row
+       still holds that job; inspection goes through the page's
+       ``inspect_failed_requested``) and ``show_row``.
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
        priority order. ``active_definition`` resolves the active UEP definition
@@ -3289,7 +3303,8 @@ Controller summary
        discovered only while it is open, for its hop. It binds view signals
        through ``bind_view``. The explorer's and the card's saddle actions
        delegate through ``EnergyBarriersDeps`` to
-       ``MuonRelaxationController.stage_transition_state``,
+       ``MuonRelaxationController``'s row-keyed entry points (the
+       ``SaddleRelaxationOwner`` protocol, ``saddle_relaxations``),
        ``QuantumCorrectionsController.ensure_and_run_muon_hessian``,
        ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
        ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
@@ -3333,7 +3348,15 @@ Controller summary
        imaginary-mode vs hop/band tangent angle
        (``imaginary_mode_tangent_angle_deg``) on its ``Saddle Hessian`` line.
        ``run_card_action`` carries out the card's actions, confirming unlink
-       and cancel first; run, cancel and inspect follow
+       and cancel first. The ``Relaxation`` line's buttons
+       (``relaxation_card_actions``) go through ``run_relaxation_action``,
+       which checks the action again against the relaxation as it stands and
+       acts only on the row and job the card showed, takes one action at a
+       time, asks before cancelling (naming the other hops that link the
+       transition state, ``hops_linking_transition_state``), and leaves the
+       keyboard focus on the line's next button; the line names settings the
+       row does not share with the hop's initial endpoint. The band's run,
+       cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.
        Subclasses ``CompletedRowEditsController``, whose ``configure_sources``

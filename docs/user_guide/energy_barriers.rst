@@ -95,15 +95,16 @@ Running the workflow
    ``Saved transition states``, select it and click ``Link to this hop``.
 4. **Validate it (optional).** The card's ``Relaxation``, ``Saddle Hessian`` and
    ``Result`` lines take the linked transition state on:
-   ``Stage relaxation…`` (``Muon Sites > Relaxations``), ``Run muon Hessian…``
+   the ``Relaxation`` line stages, configures, runs, cancels and inspects its
+   relaxation (see `The Energy Barriers page`_), ``Run muon Hessian…``
    (``Quantum Corrections`` in Muon-only mode), ``Open modes`` (for a completed
    Hessian), ``Nudge off ridge…`` (to step off a higher-order saddle along a
    transverse imaginary mode) and ``Mark as stopping site`` (if a relaxed
-   candidate turns out to be a local minimum). The card's
-   ``Stage relaxation…`` takes its calculation settings from the hop's initial
-   endpoint, so the relaxed saddle compares with that hop. The same actions
-   are on each saved transition state in the ``Choose transition state``
-   window. Once the
+   candidate turns out to be a local minimum). ``Stage relaxation`` takes its
+   calculation settings from the hop's initial endpoint, so the relaxed saddle
+   compares with that hop. The same actions are on each saved transition state
+   in the ``Choose transition state`` window, whose ``Stage relaxation`` also
+   stages without leaving the window. Once the
    linked transition state has a comparable completed relaxation, the hop's
    ``Forward``, ``Fwd + ΔZPE`` and ``Reverse`` fill in and ``Method`` reads
    ``direct``, without running NEB.
@@ -223,7 +224,23 @@ The step card
     ``Relaxation``, where ``Muon Sites > Relaxations`` stands on relaxing it
     (``not staged``, ``staged, not submitted``, the job's status, ``failed``
     or ``cancelled``, or ``relaxed (2×2×2)`` with the cell it relaxed in) and
-    its pre-constraint muon force, with ``Stage relaxation…``;
+    its pre-constraint muon force. Its buttons drive the relaxation's row in
+    ``Muon Sites > Relaxations`` without leaving the page, through that page's
+    own dialogs and questions, and the row shows there as the card left it:
+    ``Stage relaxation`` when it has no row (a row the transition state already
+    has in its charge state is used, never a second one); ``Configure…``,
+    ``Run local``, ``Run on cluster`` and ``Unstage`` when it is staged;
+    ``Cancel`` while its job is queued or running, which asks first and names
+    the other hops that link the same transition state; and for a job that
+    failed, stopped or was cancelled, ``Inspect failure`` (failed or stopped)
+    with ``Configure…``, ``Run local`` and ``Run on cluster`` to run it again.
+    A completed relaxation is not run again from the card. ``Show in Muon
+    Sites`` opens the row on its page. A transition state that several hops
+    share has one relaxation: when its row was staged or run with a supercell,
+    basis or k-points that this hop's initial endpoint did not use, the line
+    says which (``Staged with a 2×2×2 supercell; this hop's endpoints use the
+    unit cell: energies will not be comparable.``) and the row is left as it
+    is;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
     Hessian, then the verdict (``One unstable mode with the host fixed`` for a
     first-order saddle, ``One unstable mode in the full cell`` for a full-cell

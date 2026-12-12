@@ -228,6 +228,28 @@ def resolve_energy_barrier_saddle_link(
     return record, candidate, ""
 
 
+def hops_linking_transition_state(
+    document: ProjectDocument | None,
+    definition: CalculationDefinition | None,
+    path_definitions: Sequence[CalculationDefinition],
+    site_id: UUID,
+) -> tuple[str, ...]:
+    """The keys of the generated hops whose live saddle link is transition state ``site_id``."""
+
+    if document is None:
+        return ()
+    return tuple(
+        candidate.key
+        for candidate in eligible_energy_barrier_source_candidates(document)
+        if uuid_or_none(
+            energy_barrier_saddle_link_fields(
+                document, definition, path_definitions, candidate.key
+            )[0]
+        )
+        == site_id
+    )
+
+
 def energy_barrier_job_seed_provenance(
     path_definitions: Sequence[CalculationDefinition], job_id: UUID
 ) -> dict[str, object]:
@@ -1328,6 +1350,7 @@ __all__ = [
     "energy_barrier_path_charge_state",
     "energy_barrier_row_farms",
     "energy_barrier_saddle_link_fields",
+    "hops_linking_transition_state",
     "resolve_energy_barrier_saddle_link",
     "saved_transition_state_actions",
     "saved_transition_state_readout",

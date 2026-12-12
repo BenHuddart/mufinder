@@ -1121,7 +1121,7 @@ class TransitionStateExplorerWidget(QWidget):
         buttons_layout = WrappingRowLayout(buttons_bar, spacing=SPACING.sm)
         buttons_layout.setContentsMargins(0, 0, 0, 0)
 
-        self._stage_relaxation_button = QPushButton("Stage relaxation…", buttons_bar)
+        self._stage_relaxation_button = QPushButton("Stage relaxation", buttons_bar)
         self._stage_relaxation_button.setAccessibleName("Stage relaxation")
         self._stage_relaxation_button.clicked.connect(self._emit_stage_relaxation)
 
@@ -2886,11 +2886,12 @@ class TransitionStateExplorerWidget(QWidget):
             self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
             return
 
-        # Stage relaxation…
+        # Stage relaxation
         can_stage = row.effective_can_stage_relaxation
         self._stage_relaxation_button.setEnabled(can_stage)
         self._stage_relaxation_button.setToolTip(
-            "Stage this transition state in Muon Sites > Relaxations."
+            "Stage this transition state in Muon Sites > Relaxations, or use the row it "
+            "already has there, without leaving this window."
             if can_stage
             else "This transition state already has a completed relaxation."
         )

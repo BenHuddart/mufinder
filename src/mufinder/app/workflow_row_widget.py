@@ -1968,7 +1968,14 @@ class RowTableWidget(QWidget):
 
         return handle
 
-    def _open_parameter_dialog(self, row_ids: tuple[int, ...]) -> None:
+    def _open_parameter_dialog(
+        self, row_ids: tuple[int, ...], *, parent: QWidget | None = None
+    ) -> bool:
+        """Open the parameter dialog for ``row_ids``; return whether it was accepted.
+
+        ``parent`` parents the dialog, the page by default.
+        """
+
         names = self._dialog_row_names(row_ids)
         read_only = self._row_parameters_locked(row_ids)
         has_extras = self._has_parameter_dialog_extras(row_ids)
@@ -1999,9 +2006,9 @@ class RowTableWidget(QWidget):
             ),
             snapshot_extras=(self._snapshot_parameter_dialog_extras if has_extras else None),
         )
-        result = run_row_parameter_dialog(request, parent=self)
+        result = run_row_parameter_dialog(request, parent=parent or self)
         if result is None:
-            return
+            return False
         for row_id, values in result.row_values.items():
             self._row_parameter_values[row_id] = self._stored_row_values(row_id, values)
             self._row_added_advanced[row_id] = result.row_advanced[row_id]
@@ -2009,6 +2016,53 @@ class RowTableWidget(QWidget):
             self._apply_parameter_dialog_extras(result.extras, row_ids)
         self._refresh_all_rows()
         self._emit_state()
+        return True
+
+    # -- One row by its key, for a page that drives it from elsewhere -----------
+
+    def _row_id_for_key(self, key: object) -> int | None:
+        location = self._row_location_for_key(str(key))
+        return None if location is None else self._row_id_at(location[1], table=location[0])
+
+    def has_row(self, key: object) -> bool:
+        """Whether the page lists a labelled row with submission key ``key``."""
+
+        return self._row_id_for_key(key) is not None
+
+    def configure_row(self, key: object, *, parent: QWidget | None = None) -> bool:
+        """Open row ``key``'s parameter dialog, as its own ``Configure…`` button does.
+
+        The same dialog, read-only for a row whose job is queued, running or
+        completed; ``parent`` parents it (the page by default). Returns whether
+        it was accepted, which stores the row's parameters as the button does;
+        ``False`` for a row the page does not list.
+        """
+
+        row_id = self._row_id_for_key(key)
+        if row_id is None:
+            return False
+        return self._open_parameter_dialog((row_id,), parent=parent)
+
+    def remove_row(self, key: object) -> bool:
+        """Remove row ``key`` as its own remove button does, after the same confirmation.
+
+        Returns whether the row is gone; ``False`` for a row the page does not
+        list, or a removal declined at a question.
+        """
+
+        row_id = self._row_id_for_key(key)
+        if row_id is None or not self._confirm_removal((row_id,)):
+            return False
+        self._remove_rows_by_id((row_id,))
+        return not self.has_row(key)
+
+    def submission_config(self, keys: Sequence[object]) -> object | None:
+        """The configuration to submit ``keys`` with, after the checks ``Run`` makes.
+
+        Each failed check warns, as running the selection does, and returns ``None``.
+        """
+
+        return self._build_config_or_warn(target_keys=[str(key) for key in keys])
 
     # -- Config and submission ---------------------------------------------------
 
@@ -2138,7 +2192,7 @@ class RowTableWidget(QWidget):
 
     def _submit_selected_rows(self, signal: Any) -> None:
         keys = self._selected_or_all_keys()
-        config = self._build_config_or_warn(target_keys=keys)
+        config = self.submission_config(keys)
         if config is None:
             return
         if not keys:

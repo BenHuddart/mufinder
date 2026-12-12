@@ -20,6 +20,7 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
@@ -42,7 +43,11 @@ from mufinder.services.quantum_results import (
     WARNING_MARK,
     HessianVerdictKind,
 )
-from mufinder.services.site_relaxations import SiteRelaxationLine
+from mufinder.services.site_relaxations import (
+    RelaxationSettingDifference,
+    SiteRelaxationLine,
+    supercell_matrix_label,
+)
 from mufinder.services.source_candidates import PhononZpeSource
 
 #: The Candidate line of an unlinked hop.
@@ -133,6 +138,7 @@ def hop_card_model(
     row_status: str,
     hessian_notes: tuple[str, ...] = (),
     band_notes: tuple[str, ...] = (),
+    relaxation_differences: tuple[RelaxationSettingDifference, ...] = (),
 ) -> HopCardModel:
     """Build the step card for ``projection``.
 
@@ -140,6 +146,10 @@ def hop_card_model(
     row), which the run, cancel and inspect buttons follow as the row menu does.
     ``hessian_notes`` are extra lines for the Saddle Hessian line (an
     imaginary mode's angle to the hop) and ``band_notes`` for the Band line.
+    ``relaxation_differences`` are the settings the transition state's
+    relaxation row was staged with that this hop's initial endpoint did not
+    use (:func:`~mufinder.services.site_relaxations.relaxation_row_differences`),
+    which the Relaxation line names.
     """
 
     p = projection
@@ -149,7 +159,7 @@ def hop_card_model(
 
     # Each caveat shows once on the card, on the first line that has it.
     shown: set[str] = set()
-    _direct_route(p, frozen, hessian_notes, lines, actions, shown)
+    _direct_route(p, frozen, hessian_notes, relaxation_differences, lines, actions, shown)
     _neb_route(p, row_status, frozen, band_notes, lines, actions, shown)
 
     subheading_parts = []
@@ -177,6 +187,7 @@ def _direct_route(
     p: EnergyBarrierHopProjection,
     frozen: bool,
     hessian_notes: tuple[str, ...],
+    relaxation_differences: tuple[RelaxationSettingDifference, ...],
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
     shown: set[str],
@@ -215,11 +226,8 @@ def _direct_route(
     readout = p.saddle
     saddle_actions = p.saddle_actions
     if readout is not None and saddle_actions is not None and not link.stale_reason:
-        lines["relaxation"] = _relaxation_line(p)
-        actions["stage_relaxation"] = HopCardAction(
-            visible=not frozen and saddle_actions.can_stage,
-            tooltip="Stage this transition state in Muon Sites > Relaxations.",
-        )
+        lines["relaxation"] = _relaxation_line(p, relaxation_differences)
+        actions.update(relaxation_card_actions(p))
         lines["hessian"] = hessian_card_line(p.saddle_hessian, role="saddle", notes=hessian_notes)
         phonon_active = (
             p.saddle_hessian is not None and p.saddle_hessian.disposition is OwnerDisposition.ACTIVE
@@ -270,7 +278,119 @@ def _direct_route(
         lines["result"] = HopCardLine(status="No energy difference yet", tone="muted")
 
 
-def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
+#: The Relaxation line's actions that act on the Muon Sites row the card shows.
+RELAXATION_ROW_ACTIONS = (
+    "configure_relaxation",
+    "run_relaxation_local",
+    "run_relaxation_cluster",
+    "unstage_relaxation",
+    "cancel_relaxation",
+    "inspect_relaxation",
+)
+
+
+def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardAction]:
+    """The Relaxation line's buttons, by where ``Muon Sites > Relaxations`` stands.
+
+    ``Stage relaxation`` for a transition state the page has no row for;
+    ``Configure…``, ``Run local``, ``Run on cluster`` and ``Unstage`` for a
+    staged row; ``Cancel`` for a queued or running job; for a job that
+    failed, stopped or was cancelled, ``Inspect failure`` where the row menu
+    offers it and the staged row's actions where the page runs it again; and
+    ``Show in Muon Sites`` for any row. A completed relaxation is not run again
+    from here, as the page does not run a completed row again. A stale or
+    result-only hop offers none. The Energy Barriers controller checks an
+    action against these again when it is invoked.
+    """
+
+    frozen = p.is_stale or p.is_result_only
+    line = p.saddle_relaxation
+    actions: dict[str, HopCardAction] = {}
+    if frozen or p.saddle is None or p.saddle_actions is None or p.link.stale_reason:
+        return actions
+    disposition = line.disposition if line is not None else OwnerDisposition.MISSING
+    status = line.status.strip().lower() if line is not None else ""
+    staged = disposition is OwnerDisposition.STAGED
+    rerun = disposition is OwnerDisposition.ENDED and row_status_can_run(status)
+    actions["stage_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.MISSING and p.saddle_actions.can_stage,
+        tooltip="Stage this transition state in Muon Sites > Relaxations with the calculation "
+        "settings of this hop's initial site, without leaving this page.",
+    )
+    actions["configure_relaxation"] = HopCardAction(
+        visible=staged or rerun,
+        tooltip="Set the relaxation's CASTEP parameters, as its row's Configure… in Muon Sites "
+        "does.",
+    )
+    actions["run_relaxation_local"] = HopCardAction(
+        visible=staged or rerun, tooltip="Run this transition state's relaxation on this computer."
+    )
+    actions["run_relaxation_cluster"] = HopCardAction(
+        visible=staged or rerun, tooltip="Run this transition state's relaxation on a cluster."
+    )
+    actions["unstage_relaxation"] = HopCardAction(
+        visible=staged and line is not None and line.job_id is None,
+        tooltip="Remove the relaxation's row from Muon Sites > Relaxations.",
+    )
+    actions["cancel_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.ACTIVE,
+        tooltip="Cancel this transition state's relaxation job.",
+    )
+    actions["inspect_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.ENDED and row_status_can_inspect(status),
+        tooltip="Show why this transition state's relaxation job did not finish.",
+    )
+    actions["show_relaxation"] = HopCardAction(
+        visible=line is not None and bool(line.row_key),
+        tooltip="Show the relaxation's row in Muon Sites > Relaxations.",
+    )
+    return actions
+
+
+def _settings_text(setting: str, value: object) -> str:
+    """One relaxation setting in words, for the Relaxation line's comparison."""
+
+    if setting == "supercell":
+        label = supercell_matrix_label(value)  # type: ignore[arg-type]
+        return "the unit cell" if label == "unit cell" else f"a {label} supercell"
+    if setting == "cut_off_energy":
+        if isinstance(value, Mapping):
+            value = f"{value.get('value')} {value.get('unit') or 'eV'}"
+        elif hasattr(value, "value") and hasattr(value, "unit"):
+            value = f"{value.value} {value.unit}"  # type: ignore[attr-defined]
+        elif not isinstance(value, str):
+            value = f"{value} eV"
+        return f"a {value} cut-off"
+    if setting == "basis_precision":
+        return f"{str(value).upper()} basis precision"
+    if setting == "kpoint_mp_grid":
+        grid = value.split() if isinstance(value, str) else value
+        return f"a {'×'.join(str(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
+    return f"a k-point spacing of {value}"
+
+
+def relaxation_differences_text(
+    differences: tuple[RelaxationSettingDifference, ...], *, staged: bool
+) -> str:
+    """Say which settings a shared transition state's relaxation row does not share with the hop.
+
+    ``Staged with a 2×2×2 supercell; this hop's endpoints use the unit cell:
+    energies will not be comparable.`` ``staged`` says the row has not run.
+    """
+
+    if not differences:
+        return ""
+    row = " and ".join(_settings_text(item.setting, item.row_value) for item in differences)
+    reference = " and ".join(
+        _settings_text(item.setting, item.reference_value) for item in differences
+    )
+    lead = "Staged with" if staged else "Run with"
+    return f"{lead} {row}; this hop's endpoints use {reference}: energies will not be comparable."
+
+
+def _relaxation_line(
+    p: EnergyBarrierHopProjection, differences: tuple[RelaxationSettingDifference, ...] = ()
+) -> HopCardLine:
     readout = p.saddle
     assert readout is not None
     line = readout.relaxation
@@ -299,6 +419,11 @@ def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
     if details and readout.is_relaxed and disposition is not OwnerDisposition.USABLE:
         # Another job decides the status: the force is the finished relaxation's.
         details = [f"{PREVIOUS_RELAXATION_TEXT}: {details[0][0].lower()}{details[0][1:]}"]
+    conflict = relaxation_differences_text(
+        differences, staged=disposition is OwnerDisposition.STAGED
+    )
+    if conflict:
+        details.append(conflict)
     return HopCardLine(status=relaxation_status_text(line), details=tuple(details), tone=tone)
 
 
