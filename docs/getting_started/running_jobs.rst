@@ -1002,9 +1002,11 @@ task-farmed job), and says that this is CASTEP's own estimate and that real use
 is often higher. It gives the run's k-point and MPI process counts (and its
 farm count), so you can see how the k-points were split, and names the two
 routes: request more memory per core, or run on more processor cores per job,
-choosing a larger multiple of the k-point count. Only the last run in the
-output counts, and only its complete estimate table (the one with the baseline
-row); an output written before the job was submitted is ignored. Each figure
+choosing a larger multiple of the k-point count (for each farm, in a farmed
+run). Only the last run in the output counts, and only its complete estimate
+table (the one with the baseline row); an output written before the job was
+submitted is ignored. Reading the output runs off the main window's thread,
+with a busy dialog if it takes long. Each figure
 appears only when the output printed it: a job killed before CASTEP printed its
 estimate, or a continued run that printed only a partial table, gets the two
 routes without a figure, and a run on one core prints no process count.

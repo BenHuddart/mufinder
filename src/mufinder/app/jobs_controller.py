@@ -1864,15 +1864,26 @@ class JobsController(QObject):
             )
             return
 
-        reports = [
-            failed_job_report(
+        inputs = [
+            (
                 job,
                 self._job_failure_diagnosis(job),
                 self._deps.job_output_directory(job),
                 self._deps.job_seed_name(job),
+                self._farm_count_for_job(job),
             )
             for job in failed_jobs
         ]
+        # An out-of-memory job's report reads its whole CASTEP output.
+        reports = run_blocking_call(
+            self._parent(),
+            lambda: [
+                failed_job_report(job, diagnosis, folder, seed, farm_count=farms)
+                for job, diagnosis, folder, seed, farms in inputs
+            ],
+            title="Failed job",
+            description="Reading the jobs' logs and output…",
+        )
         continue_relaxation = (
             self.continue_relaxation_for_job(failed_jobs[0]) if len(failed_jobs) == 1 else None
         )
@@ -2532,6 +2543,12 @@ class JobsController(QObject):
         # now. This runs before the jobs table is rebuilt, so no such job is
         # ever shown as running. Cluster jobs are asked about on the worker.
         self.check_jobs(project_opened=True)
+
+    def _farm_count_for_job(self, job: Job) -> int:
+        """Return how many task farms ``job`` runs in: 1 when it is not farmed."""
+
+        enabled, num_farms = self._task_farming_for_job(job)
+        return int(num_farms) if enabled and num_farms else 1
 
     def _task_farming_for_job(self, job: Job) -> tuple[bool, int | None]:
         """Return ``(farming_enabled, num_farms)`` for ``job`` via its owning controller.

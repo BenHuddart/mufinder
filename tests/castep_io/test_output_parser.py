@@ -8,6 +8,7 @@ import pytest
 
 from mufinder.castep_io.output_parser import (
     _FORCE_BLOCK_HEADER_RE,
+    CastepMemoryReport,
     parse_castep_memory_report,
     parse_castep_mulliken_atomic_spins,
     parse_castep_output,
@@ -1662,3 +1663,15 @@ def test_older_outputs_give_the_process_count_in_their_own_words() -> None:
     assert report.process_count == 180
     assert report.kpoint_count == 4
     assert report.memory_per_process == "971.9 MB"
+
+
+def test_a_restart_killed_before_run_started_does_not_report_the_previous_run(
+    tmp_path: Path,
+) -> None:
+    fixture = Path("tests/fixtures/geometry/Si2_lbfgs.castep").read_text(encoding="utf-8")
+    second_run = fixture.index(" Run started:", fixture.index(" Run started:") + 1)
+    path = _write(tmp_path, "si.castep", fixture[:second_run])
+
+    report = parse_castep_memory_report(path)
+
+    assert report == CastepMemoryReport()

@@ -28,6 +28,7 @@ from mufinder.castep_io.output_parser import CastepMemoryReport, parse_castep_me
 from mufinder.domain.enums import EndReason
 from mufinder.domain.models import Job
 from mufinder.domain.text import plural
+from mufinder.services.job_progress import castep_output_names
 from mufinder.services.job_monitoring import (
     # Compatibility alias, see the ledger in docs/compatibility_policy.rst.
     RESULT_NOT_RECORDED_PREFIX,  # noqa: F401
@@ -83,6 +84,13 @@ UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 OUT_OF_MEMORY_NEXT_STEP = (
     "To run it again, request more memory per core, or run on more processor cores "
     "per job, choosing a larger multiple of the k-point count."
+)
+
+#: :data:`OUT_OF_MEMORY_NEXT_STEP` for a task-farmed run, whose farms each
+#: split the k-points over their own share of the cores.
+FARMED_OUT_OF_MEMORY_NEXT_STEP = (
+    "To run it again, request more memory per core, or run on more processor cores "
+    "per job, choosing for each farm a larger multiple of the k-point count."
 )
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
@@ -324,12 +332,15 @@ def failed_job_report(
     diagnosis: FailureDiagnosis,
     output_directory: Path | None,
     seed_name: str,
+    *,
+    farm_count: int = 1,
 ) -> FailedJobReport:
     """Build the failed-job dialog's report for ``job``.
 
     ``diagnosis`` is the job's cause (see :func:`diagnose_failure`),
     ``output_directory`` its local output folder (``None`` or a missing path
-    when it has none) and ``seed_name`` its CASTEP seed, used to find its logs.
+    when it has none), ``seed_name`` its CASTEP seed, used to find its logs,
+    and ``farm_count`` its number of task farms, used to find its output.
     """
 
     headline = failure_headline(diagnosis, job.error_message)
@@ -348,7 +359,9 @@ def failed_job_report(
             out_of_memory_advice(
                 None
                 if folder is None
-                else castep_memory_report(folder, seed_name, not_before=job.submitted_at)
+                else castep_memory_report(
+                    folder, seed_name, farm_count=farm_count, not_before=job.submitted_at
+                )
             )
         )
     if folder is None:
@@ -368,18 +381,23 @@ def failed_job_report(
 
 
 def castep_memory_report(
-    output_dir: Path, seed_name: str, *, not_before: datetime | None = None
+    output_dir: Path,
+    seed_name: str,
+    *,
+    farm_count: int = 1,
+    not_before: datetime | None = None,
 ) -> CastepMemoryReport | None:
     """Read what ``seed_name``'s CASTEP output in ``output_dir`` says about memory.
 
-    A task-farmed job writes its calculation to ``<seed>_farm001.castep`` (the
-    farms run the same input, so the first stands for all of them); any other
-    job to ``<seed>.castep``. ``None`` when neither exists, is readable, or was
-    written since ``not_before`` (the job's submission): an older file is the
-    previous run's in a reused folder.
+    The output is found as the job progress reader finds it
+    (:func:`~mufinder.services.job_progress.castep_output_names`): a job with
+    more than one farm is read from ``<seed>_farm001.castep`` (the farms run
+    the same input, so the first stands for all of them). ``None`` when no
+    output exists, is readable, or was written since ``not_before`` (the job's
+    submission): an older file is the previous run's in a reused folder.
     """
 
-    for name in (f"{seed_name}_farm001.castep", f"{seed_name}.castep"):
+    for name in castep_output_names(seed_name, farm_count):
         path = output_dir / name
         try:
             if not path.is_file() or not _modified_since(path, not_before):
@@ -395,7 +413,8 @@ def out_of_memory_advice(report: CastepMemoryReport | None) -> str:
 
     Quotes the memory per process CASTEP estimated for the run and the run's
     k-point and process counts, each when the output printed it, then names
-    the two ways to run it again (:data:`OUT_OF_MEMORY_NEXT_STEP`).
+    the two ways to run it again (:data:`OUT_OF_MEMORY_NEXT_STEP`, or
+    :data:`FARMED_OUT_OF_MEMORY_NEXT_STEP` for a run split into farms).
     """
 
     sentences: list[str] = []
@@ -407,7 +426,8 @@ def out_of_memory_advice(report: CastepMemoryReport | None) -> str:
     layout = _parallel_layout(report)
     if layout:
         sentences.append(f"The run used {layout}.")
-    sentences.append(OUT_OF_MEMORY_NEXT_STEP)
+    farmed = report is not None and report.farm_count is not None and report.farm_count > 1
+    sentences.append(FARMED_OUT_OF_MEMORY_NEXT_STEP if farmed else OUT_OF_MEMORY_NEXT_STEP)
     return " ".join(sentences)
 
 

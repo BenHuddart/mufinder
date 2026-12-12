@@ -867,6 +867,8 @@ _MPI_PROCESSES_RE = re.compile(
     r"^\s*MPI\s+processes:\s*(\d+)\s*$|Calculation\s+parallelised\s+over\s+(\d+)\s+processes"
 )
 _FARMS_RE = re.compile(r"Calculation\s+is\s+split\s+into\s+(\d+)\s+farms")
+#: The welcome line of the banner each run prints before ``Run started:``.
+_RUN_WELCOME_RE = re.compile(r"Welcome\s+to\s+.*CASTEP\s+version", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -891,9 +893,11 @@ def parse_castep_memory_report(path: Path) -> CastepMemoryReport:
     """Read CASTEP's memory estimate and parallel layout from ``path``.
 
     Only the last run in the file counts: CASTEP appends a continued run's
-    output to the same file, so everything before the last ``Run started:``
-    banner (the boundary :func:`parse_castep_output` uses for completion) is
-    ignored. A run prints a complete estimate table (with the baseline row)
+    output to the same file, so everything before the last run's banner is
+    ignored. The boundary is the ``Run started:`` line
+    :func:`parse_castep_output` uses for completion, or the banner's earlier
+    ``Welcome to … CASTEP version`` line, so a run killed between the two
+    does not report the previous run's figures. A run prints a complete estimate table (with the baseline row)
     near its start and may print later partial ones without it (geometry
     steps); partial tables are skipped. The file is read a line at a time so
     a large output is never held in memory.
@@ -909,7 +913,7 @@ def parse_castep_memory_report(path: Path) -> CastepMemoryReport:
     table_has_baseline = False
     with Path(path).open(encoding="utf-8", errors="replace") as handle:
         for line in handle:
-            if _RUN_STARTED_RE.search(line):
+            if _RUN_STARTED_RE.search(line) or _RUN_WELCOME_RE.search(line):
                 memory = kpoints = processes = farms = None
                 in_table = table_has_baseline = False
                 continue

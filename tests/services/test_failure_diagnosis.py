@@ -15,6 +15,7 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
+    FARMED_OUT_OF_MEMORY_NEXT_STEP,
     OUT_OF_MEMORY_NEXT_STEP,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_SUMMARY,
@@ -485,10 +486,24 @@ def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Pat
         encoding="utf-8",
     )
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
+    (note,) = failed_job_report(job, _OOM, tmp_path, job.label, farm_count=2).notes
 
     assert "780.6 MB" in note
     assert "The run used 4 k-points on 4 MPI processes in 2 farms." in note
+    assert note.endswith(FARMED_OUT_OF_MEMORY_NEXT_STEP)
+    assert "for each farm a larger multiple of the k-point count" in note
+
+
+def test_out_of_memory_report_reads_an_unfarmed_job_from_its_seed_output(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+    _castep(tmp_path / f"{job.label}_farm001.castep", processes=64)
+    _castep(tmp_path / f"{job.label}.castep", processes=8)
+
+    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
+
+    assert "on 8 MPI processes" in note
 
 
 def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
