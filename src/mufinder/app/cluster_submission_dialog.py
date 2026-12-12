@@ -418,6 +418,9 @@ class ClusterSubmissionDialog(QDialog):
         queue_name = self.selected_queue_name()
         if queue_name and queue_name != config.default_queue_name.strip():
             return ()
+        if self._template_notes.queue:
+            # The template names a partition of its own, which may have other nodes.
+            return ()
         return config.node_groups
 
     def _memory_per_process_gb(self) -> float | None:
@@ -492,9 +495,16 @@ class ClusterSubmissionDialog(QDialog):
         """Say how much memory per process the profile's nodes fit for this layout."""
 
         per_node = self.selected_processes_per_node()
-        limit = max_memory_per_process_gb(
-            self._num_processes_spin.value(), per_node, self._node_groups()
-        )
+        node_groups = self._node_groups()
+        total = self._num_processes_spin.value()
+        limit = max_memory_per_process_gb(total, per_node, node_groups)
+        if limit is not None and not self._is_addqueue_cluster():
+            # SLURM is sent whole megabytes, so step down until the figure as
+            # sent still fits.
+            while limit > 0.01 and memory_issue(
+                total, per_node, mem_per_cpu_request_gb(limit), node_groups
+            ):
+                limit = round(limit - 0.01, 2)
         text = ""
         if limit is not None:
             # Without a placement the figure assumes the scheduler is free to
@@ -1226,12 +1236,23 @@ class ClusterSubmissionDialog(QDialog):
             # A queue cleared to the scheduler's default stays cleared.
             if not typed.queue_name:
                 self._queue_combo.setEditText("")
-            # Typed secrets go only to the endpoints they were typed for.
-            if before is not None and same_credential_target(
-                replace(before, username=typed.username), replace(after, username=typed.username)
-            ):
+            # Typed secrets, and an open connection, serve only the endpoints and
+            # sign-in methods they were for; otherwise the secrets are asked again.
+            same_target = (
+                before is not None
+                and same_credential_target(
+                    replace(before, username=typed.username),
+                    replace(after, username=typed.username),
+                )
+                and (before.auth_method, before.jump_auth_method)
+                == (after.auth_method, after.jump_auth_method)
+            )
+            if same_target:
                 self._target_secret_edit.setText(target_secret)
                 self._jump_secret_edit.setText(jump_secret)
+            else:
+                self._connected_cluster_name = ""
+                self._refresh_connection_state()
         self._refresh_blocks()
 
     def _accept_if_valid(self) -> None:

@@ -2318,3 +2318,70 @@ def test_edit_cluster_keeps_a_queue_cleared_to_the_scheduler_default(qapp) -> No
 
     assert dialog.config().queue_name == ""
     dialog.close()
+
+
+def test_edit_cluster_drops_a_passphrase_when_sign_in_changes_to_password(qapp) -> None:
+    alpha = _configs()[0]
+    responses = iter([[replace(alpha, auth_method="password", key_path="")]])
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[alpha], edit_cluster=lambda *_: next(responses)
+    )
+    dialog._target_secret_edit.setText("passphrase")
+
+    dialog._edit_cluster_button.click()
+
+    assert dialog._target_secret_edit.text() == ""
+    dialog.close()
+
+
+def test_edit_cluster_asks_for_the_password_after_an_endpoint_change(qapp) -> None:
+    beta = _configs()[1]
+    responses = iter([[replace(beta, hostname="elsewhere.example")]])
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"],
+        cluster_configs=[beta],
+        connected_cluster_name="beta",
+        connected_username="bob",
+        edit_cluster=lambda *_: next(responses),
+    )
+    dialog.show()
+    assert not dialog._password_edit.isVisible()
+
+    dialog._edit_cluster_button.click()
+
+    assert dialog._password_edit.isVisible()
+    dialog.close()
+
+
+def test_a_template_with_its_own_partition_is_not_held_to_the_node_list(
+    qapp,
+    tmp_path,  # noqa: ANN001
+) -> None:
+    groups = (ClusterNodeGroup(count=1, processes=8, memory_gb=16.0),)
+    config = replace(
+        _psi_config(template_script_path=_partition_template(tmp_path)),
+        node_groups=groups,
+    )
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+    dialog._queue_combo.setEditText(config.default_queue_name)
+    dialog._num_processes_spin.setValue(64)
+
+    assert dialog._cores_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_slurm_memory_hint_passes_the_check_as_sent(qapp) -> None:
+    groups = (ClusterNodeGroup(count=1, processes=1, memory_gb=1.03),)
+    config = replace(_psi_config(), node_groups=groups, queues=(), default_queue_name="")
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+    dialog._num_processes_spin.setValue(1)
+
+    # 1.03 GB is sent as 1055M, just over the node; 1.02 GB is sent as 1044M.
+    assert dialog._memory_hint.text().startswith("Up to 1.02 GB per process")
+    dialog._mem_per_cpu_check.setChecked(True)
+    dialog._mem_per_cpu_edit.setValue(1.02)
+    assert dialog._memory_issue.isHidden()
+    dialog._mem_per_cpu_edit.setValue(1.03)
+    assert not dialog._memory_issue.isHidden()
+    dialog.close()

@@ -1268,6 +1268,7 @@ def test_mem_per_cpu_request_gb_is_what_the_script_sends(
         ("#!/bin/bash\n#SBATCH --mem-per-cpu={{mem_per_cpu}}\n{{castep_command}}\n", True),
         ("#!/bin/bash\n#SBATCH --mem=16G\n{{castep_command}}\n", False),
         ("#!/bin/bash\n{{castep_command}}\n", False),
+        ("#!/bin/bash\n#SBATCH -J job_{{mem_per_cpu}}\n{{castep_command}}\n", False),
         ("", True),
     ],
 )

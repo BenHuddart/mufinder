@@ -1648,14 +1648,14 @@ def test_cluster_setup_dialog_saves_node_groups_with_memory(qapp) -> None:
     _fill_valid_cluster(dialog)
     dialog._cores_per_node_spin.setValue(48)
 
-    dialog._add_node_group()
+    dialog._add_node_group_button.click()
     # A new group starts as one node of the profile's cores per node, memory unknown.
     assert _node_rows(dialog)[-1] == ("1", "48", "")
     _set_node_cell(dialog, 2, dialog_module._NODE_COUNT_COLUMN, "12")
     _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "250.5")
     _set_node_cell(dialog, 1, dialog_module._NODE_MEMORY_COLUMN, "")
 
-    dialog._accept_and_save()
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
 
     saved = next(config for config in load_cluster_configs(settings) if config.name == "PSI")
     assert saved.node_groups == (

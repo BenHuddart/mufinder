@@ -1272,7 +1272,7 @@ def template_text_ignores_memory(text: str) -> bool:
 def template_sends_memory_request(config: ClusterConfig, *, queue_name: str) -> bool:
     """Whether the queue's job script carries the submission's per-CPU memory request.
 
-    Template text carries it where a directive ``sbatch`` reads uses
+    Template text carries it where a memory directive ``sbatch`` reads uses
     ``{{mem_per_cpu}}``. A file or built-in has the request's directive written
     in unless the template has a memory line of its own, which wins. A
     template that cannot be read is taken to carry it, as the writer would add
@@ -1283,7 +1283,8 @@ def template_sends_memory_request(config: ClusterConfig, *, queue_name: str) -> 
     text = queue_config.template_script_text
     if text.strip():
         return any(
-            any(use.name == "mem_per_cpu" for use in find_template_variables(line))
+            _SBATCH_MEMORY_LINE_RE.match(line)
+            and any(use.name == "mem_per_cpu" for use in find_template_variables(line))
             for _number, line in _active_directives(text)
         )
     try:

@@ -344,8 +344,8 @@ Compatibility ledger
      - Settings read default. Keep while profiles without the key may be loaded.
    * - ``memory_gb`` absent from a ``node_groups`` entry
      - ``mufinder.cluster_setup``
-     - A node group saved without the key, as every group was before node
-       memory was recorded, or with a value that is not a finite positive number, has
+     - A node group saved without the key, or with a value that is not a
+       finite positive number, has
        no memory figure (``ClusterNodeGroup.memory_gb`` is ``None``) and limits
        nothing by memory. Such an entry is saved again without the key. Node
        groups are read for SLURM profiles as well as ``addqueue`` ones.
