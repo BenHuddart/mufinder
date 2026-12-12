@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import math
 
 from mufinder.domain.charge_states import (
     MUON_RELAXATION_CALC_TYPES,
@@ -127,6 +128,90 @@ def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _number_triplet(value: object) -> tuple[float, float, float] | None:
+    """Three numbers recorded as a list or tuple, or ``None`` when ``value`` is not that."""
+
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    numbers = [_number(item) for item in value]
+    if any(number is None or not math.isfinite(number) for number in numbers):
+        return None
+    return (numbers[0], numbers[1], numbers[2])  # type: ignore[return-value]
+
+
+def _significant_decimals(value: float, figures: int) -> int:
+    """How many decimals give ``value`` ``figures`` significant figures; never fewer than 0."""
+
+    if value == 0.0 or not math.isfinite(value):
+        return 0
+    return max(0, figures - 1 - math.floor(math.log10(abs(value))))
+
+
+def _decimal_text(value: float, decimals: int) -> str:
+    """``value`` to ``decimals`` places, trailing zeros dropped and a value rounding to zero ``0``.
+
+    Never in exponent notation and never ``-0``: ``0.1996``, ``0.2``, ``0``.
+    """
+
+    text = f"{value:.{decimals}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return "0" if text in ("-0", "0", "") else text
+
+
+def _significant_text(value: float, figures: int) -> str:
+    """``value`` to ``figures`` significant figures in plain decimals: ``0.00707``, never ``7.07e-03``."""
+
+    return _decimal_text(value, _significant_decimals(value, figures))
+
+
+#: Significant figures of a field in tesla on a card; a field vector's components
+#: are given to the decimals of its size at this many figures.
+_FIELD_FIGURES = 4
+
+
+def _tesla_text(value: float) -> str:
+    """A field's size in tesla on a card: ``0.1996``."""
+
+    return _significant_text(value, _FIELD_FIGURES)
+
+
+def _field_vector_text(value: object, size: float | None = None) -> str:
+    """A field vector in tesla, each component to the decimals of ``size`` as :func:`_tesla_text` gives it.
+
+    ``size`` is the ``|B|`` or RMS the card shows beside the vector; without it,
+    the vector's own length. A component that rounds to zero reads ``0``:
+    ``(0, 0, 0.1996)``. Empty when ``value`` is not a vector.
+    """
+
+    vector = _number_triplet(value)
+    if vector is None:
+        return ""
+    if size is None:
+        size = math.sqrt(sum(component * component for component in vector))
+    decimals = _significant_decimals(size, _FIELD_FIGURES)
+    return "(" + ", ".join(_decimal_text(component, decimals) for component in vector) + ")"
+
+
+def _fractional_position_text(value: object, decimals: int = 3) -> str:
+    """A fractional position wrapped into [0, 1) after rounding: ``(0.000, 0.500, 0.000)``.
+
+    A coordinate that rounds to ``1.000`` reads ``0.000`` and one of ``-0.250``
+    reads ``0.750``; what is recorded is not changed. Empty when ``value`` is
+    not a position.
+    """
+
+    position = _number_triplet(value)
+    if position is None:
+        return ""
+    texts = []
+    for coordinate in position:
+        text = f"{round(coordinate, decimals) % 1.0:.{decimals}f}"
+        # Float error can leave a wrapped coordinate just under 1, which rounds back up.
+        texts.append(f"{0.0:.{decimals}f}" if text.startswith("1") else text)
+    return "(" + ", ".join(texts) + ")"
 
 
 def _charge_state_text(value: object) -> str | None:

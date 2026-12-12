@@ -44,7 +44,8 @@ class JournalEntry:
     ``body`` is the curated text exports print. ``summary`` is the shorter line a
     collapsed card shows when it differs from the body (see :attr:`card_summary`).
     ``detail_lines``, ``job_rows`` and ``table`` feed :func:`entry_details`:
-    ``job_column`` heads the first column of the job table, and a finding's own
+    ``job_column`` heads the first column of the job table, whose energy and
+    force columns are there only for a ``relaxation_batch``; a finding's own
     numbers come as ``table``. ``route`` is the navigator route of the page
     ``open_label`` opens. ``is_finding`` marks a finding, a result that concludes
     a step of a study; :func:`~mufinder.services.journal.findings_only` keeps
@@ -62,6 +63,7 @@ class JournalEntry:
     summary: str = ""
     detail_lines: tuple[str, ...] = ()
     job_column: str = "Calculation"
+    relaxation_batch: bool = False
     route: str | None = None
     open_label: str | None = None
     table: JournalJobTable | None = None

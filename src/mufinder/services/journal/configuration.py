@@ -170,10 +170,16 @@ def _configure_kpoint_entry(record: ProvenanceRecord) -> JournalEntry:
     )
 
 
-def _configure_pristine_relaxation_entry(record: ProvenanceRecord) -> JournalEntry:
-    count = _int_param(record, "configuration_count") or _count_sequence(
+def _configured_row_count(record: ProvenanceRecord) -> int:
+    """How many rows a row workflow's configuration record prepared."""
+
+    return _int_param(record, "configuration_count") or _count_sequence(
         record, "configuration", "rows"
     )
+
+
+def _configure_pristine_relaxation_entry(record: ProvenanceRecord) -> JournalEntry:
+    count = _configured_row_count(record)
     return _entry(
         record,
         stamp_kind="milestone",
@@ -183,9 +189,7 @@ def _configure_pristine_relaxation_entry(record: ProvenanceRecord) -> JournalEnt
 
 
 def _configure_uep_entry(record: ProvenanceRecord) -> JournalEntry:
-    count = _int_param(record, "configuration_count") or _count_sequence(
-        record, "configuration", "rows"
-    )
+    count = _configured_row_count(record)
     return _entry(
         record,
         stamp_kind="milestone",
