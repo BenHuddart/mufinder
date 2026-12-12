@@ -2824,7 +2824,11 @@ and a viewer shown inside a ``batch_update()`` block draws when the block ends.
 Callers therefore update a viewer the same way whether or not it is showing,
 and need no visibility check of their own. A viewer creates its VTK render
 windows, and imports PyVista and pyvistaqt, on its first show, so a viewer on a
-page that is never opened costs only its Qt controls. The pages that a dashboard
+page that is never opened costs only its Qt controls. Interactors are built one
+at a time: building one can send the viewer a show event, and pyvistaqt patches
+``BasePlotter.__init__`` for the whole process while it builds one, so a show
+event that arrives then is finished once the construction returns, and a cell
+survey asked for its viewer then creates it at that point. The pages that a dashboard
 refresh updates check what their viewer draws with ``structure_render_guard``
 and skip the update when nothing has changed. A spin edit on Host Structure
 reaches Generation at once: the page hands its viewer the new spins

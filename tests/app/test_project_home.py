@@ -493,6 +493,35 @@ def test_the_viewer_is_created_after_the_page_first_paints(
     home.close()
 
 
+def test_a_viewer_requested_while_another_builds_its_render_window_is_created_after(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The survey waits for another viewer's render window rather than giving up its own."""
+
+    home = _home(_pinned_project(tmp_path).document)
+    requested_mid_construction: list[object] = []
+
+    def request_the_survey_viewer(_parent) -> None:
+        if not requested_mid_construction:
+            requested_mid_construction.append(home.survey.create_viewer())
+
+    created = count_created_interactors(monkeypatch, while_constructing=request_the_survey_viewer)
+    home.show()
+    other = AtomicStructureViewer()
+    other.resize(400, 300)
+    other.show()
+    qapp.processEvents()
+
+    assert requested_mid_construction == [None]
+    viewer = home.survey.viewer
+    assert viewer is not None
+    assert viewer.backend_ready()
+    assert home.survey.placeholder_label.text() != VIEWER_UNAVAILABLE_TEXT
+    assert len(created) == 4  # the scene and the axes triad of each viewer
+    other.close()
+    home.close()
+
+
 def test_the_first_paint_schedules_the_viewer(qapp, tmp_path: Path) -> None:
     home = _home(_pinned_project(tmp_path).document)
     home.show()
