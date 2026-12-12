@@ -144,7 +144,9 @@ class OffscreenInteractor(QWidget):
         """Re-render every visible viewer at its laid-out size."""
 
         for interactor in list(cls._instances):
-            interactor.render()
+            # A scene may still hold a viewer whose window has been deleted.
+            if shiboken6.isValid(interactor):
+                interactor.render()
 
 
 def install_offscreen_viewers() -> None:
@@ -165,6 +167,10 @@ def settle(app: QApplication) -> None:
 
     for _ in range(3):
         app.processEvents()
+        # processEvents leaves deferred deletes for the event loop, which a
+        # headless run only enters inside a modal dialog. Deliver them, as the
+        # running application would before it handled anything else.
+        app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
         OffscreenInteractor.render_all()
     app.processEvents()
 
@@ -554,9 +560,8 @@ def opened(app: QApplication, project: Path, *, dashboard: bool = False) -> Iter
         window.close()
         window.deleteLater()
         app.processEvents()
-        # processEvents leaves deferred deletes for the event loop, which a
-        # headless run only enters inside a modal dialog. Delete the window
-        # now: every live widget slows the next window's style sheet.
+        # Delete the window now, not at the next settle: every live widget
+        # slows the next window's style sheet.
         app.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
 
 
