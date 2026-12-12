@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Iterable
 
@@ -15,7 +15,7 @@ from mufinder.services.journal.model import (
     JournalDocument,
     JournalEntry,
 )
-from mufinder.services.journal.formatting import _record_day, day_label
+from mufinder.services.journal.formatting import _record_day, _text_param, day_label
 from mufinder.services.journal.jobs import (
     _batch_entry,
     _dismissals_entry,
@@ -55,6 +55,7 @@ from mufinder.services.journal.configuration import (
     _configure_quantum_corrections_entry,
     _configure_uep_entry,
     _configured_row_count,
+    _configured_row_labels,
     _create_comparison_table_entry,
     _default_detail_lines,
     _import_castep_relaxations_entry,
@@ -150,6 +151,7 @@ def _entries(records: Iterable[ProvenanceRecord]) -> list[JournalEntry]:
     entries: list[JournalEntry] = []
     dismissals: list[ProvenanceRecord] = []
     configurations: dict[WorkflowStage | None, ProvenanceRecord] = {}
+    pristine: list[ProvenanceRecord] = []
 
     def flush_dismissals() -> None:
         if dismissals:
@@ -164,15 +166,16 @@ def _entries(records: Iterable[ProvenanceRecord]) -> list[JournalEntry]:
             continue
         if record.action in _CONFIGURE_ACTIONS:
             configurations[record.workflow_stage] = record
+            if record.workflow_stage == WorkflowStage.PRISTINE_RELAXATION:
+                pristine.append(record)
         new: list[JournalEntry] = []
         batch = by_submission.get(id(record))
         if batch is not None:
             new.append(_batch_entry(batch, configurations.get(record.workflow_stage)))
         elif record.action == "pristine_relaxed":
-            # With more than one row on the page, the summary says which row it is.
-            configuration = configurations.get(record.workflow_stage)
-            rows = _configured_row_count(configuration) if configuration else 0
-            new.append(_pristine_relaxed_entry(record, name_row=rows > 1))
+            new.append(
+                _pristine_relaxed_entry(record, name_row=_pristine_rows(record, pristine) > 1)
+            )
         elif id(record) not in folded and (entry := _entry_from_record(record)):
             new.append(entry)
         finished = by_last_outcome.get(id(record))
@@ -183,6 +186,24 @@ def _entries(records: Iterable[ProvenanceRecord]) -> list[JournalEntry]:
             entries.extend(new)
     flush_dismissals()
     return entries
+
+
+def _pristine_rows(finding: ProvenanceRecord, configurations: Sequence[ProvenanceRecord]) -> int:
+    """How many rows the page had when ``finding``'s row was last configured; 0 if unknown.
+
+    The latest Pristine Relaxation configuration that holds the finding's row
+    is the one it ran from, so a configuration of another host's rows does not
+    count.
+    """
+
+    row = _text_param(finding, "row_label")
+    if row is None:
+        return 0
+    configuration = next(
+        (record for record in reversed(configurations) if row in _configured_row_labels(record)),
+        None,
+    )
+    return _configured_row_count(configuration) if configuration is not None else 0
 
 
 def _group_days(entries: Iterable[JournalEntry]) -> tuple[JournalDay, ...]:

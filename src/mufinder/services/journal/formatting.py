@@ -142,20 +142,25 @@ def _number_triplet(value: object) -> tuple[float, float, float] | None:
 
 
 def _significant_decimals(value: float, figures: int) -> int:
-    """How many decimals give ``value`` ``figures`` significant figures; never fewer than 0."""
+    """The decimal places that give ``value`` ``figures`` significant figures.
+
+    Negative for a value whose last significant figure is tens or more, and
+    ``0`` for zero or a value that is not finite.
+    """
 
     if value == 0.0 or not math.isfinite(value):
         return 0
-    return max(0, figures - 1 - math.floor(math.log10(abs(value))))
+    return figures - 1 - math.floor(math.log10(abs(value)))
 
 
 def _decimal_text(value: float, decimals: int) -> str:
-    """``value`` to ``decimals`` places, trailing zeros dropped and a value rounding to zero ``0``.
+    """``value`` rounded to ``decimals`` places (tens and more when negative), in plain decimals.
 
-    Never in exponent notation and never ``-0``: ``0.1996``, ``0.2``, ``0``.
+    Trailing zeros are dropped, a value that rounds to zero is ``0`` and none
+    is ever ``-0`` or in exponent notation: ``0.1996``, ``0.2``, ``12350``, ``0``.
     """
 
-    text = f"{value:.{decimals}f}"
+    text = f"{round(value, decimals):.{max(decimals, 0)}f}"
     if "." in text:
         text = text.rstrip("0").rstrip(".")
     return "0" if text in ("-0", "0", "") else text
@@ -171,11 +176,15 @@ def _significant_text(value: float, figures: int) -> str:
 #: are given to the decimals of its size at this many figures.
 _FIELD_FIGURES = 4
 
+#: A field no larger than this, in tesla, is rounding noise and reads ``0``, as
+#: in the results tables (their absolute display-zero tolerance).
+_FIELD_NOISE_T = 1e-12
+
 
 def _tesla_text(value: float) -> str:
-    """A field's size in tesla on a card: ``0.1996``."""
+    """A field's size in tesla on a card: ``0.1996``; rounding noise reads ``0``."""
 
-    return _significant_text(value, _FIELD_FIGURES)
+    return "0" if abs(value) <= _FIELD_NOISE_T else _significant_text(value, _FIELD_FIGURES)
 
 
 def _field_vector_text(value: object, size: float | None = None) -> str:
@@ -183,7 +192,8 @@ def _field_vector_text(value: object, size: float | None = None) -> str:
 
     ``size`` is the ``|B|`` or RMS the card shows beside the vector; without it,
     the vector's own length. A component that rounds to zero reads ``0``:
-    ``(0, 0, 0.1996)``. Empty when ``value`` is not a vector.
+    ``(0, 0, 0.1996)``, and a vector whose size is rounding noise reads
+    ``(0, 0, 0)``. Empty when ``value`` is not a vector.
     """
 
     vector = _number_triplet(value)
@@ -191,6 +201,8 @@ def _field_vector_text(value: object, size: float | None = None) -> str:
         return ""
     if size is None:
         size = math.sqrt(sum(component * component for component in vector))
+    if abs(size) <= _FIELD_NOISE_T:
+        return "(0, 0, 0)"
     decimals = _significant_decimals(size, _FIELD_FIGURES)
     return "(" + ", ".join(_decimal_text(component, decimals) for component in vector) + ")"
 

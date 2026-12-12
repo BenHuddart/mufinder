@@ -816,9 +816,14 @@ def test_an_adopted_default_names_the_criterion_it_converged_under() -> None:
     assert not any("delta" in body for body in bodies)
 
 
-def _configure_record(action: str, stage: WorkflowStage, configuration: dict) -> ProvenanceRecord:
+def _configure_record(
+    action: str,
+    stage: WorkflowStage,
+    configuration: dict,
+    timestamp: datetime = datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+) -> ProvenanceRecord:
     return ProvenanceRecord(
-        timestamp=datetime(2026, 4, 21, 9, 0, tzinfo=UTC),
+        timestamp=timestamp,
         action=action,
         workflow_stage=stage,
         parameters={"configuration": configuration},
@@ -2465,6 +2470,27 @@ def test_a_field_vector_is_given_to_the_decimals_of_its_size() -> None:
     )
 
 
+def test_a_field_of_rounding_noise_reads_zero_and_a_large_one_keeps_four_figures() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="AFM",
+        applied_field_T=[5e-13, 0.0, 0.0],
+        results=[
+            {"site_label": "a", "magnitude_T": 5e-13, "total_T": [5e-13, -1e-13, 0.0]},
+            {"site_label": "b", "magnitude_T": 12345.6, "total_T": [0.4, -12345.6, 0.0]},
+        ],
+    )
+
+    assert entry.body == "Field at 4c: 0 to 12350 T"
+    assert [row[2:] for row in entry_details(entry).job_table.rows] == [
+        ("0", "(0, 0, 0)"),
+        ("12350", "(0, -12350, 0)"),
+    ]
+
+
 def test_a_field_summary_gives_one_size_to_the_figures_of_the_table() -> None:
     entry = _finding_entry(
         "field_calculated",
@@ -2892,12 +2918,21 @@ def test_a_pristine_relaxation_gives_rmsd_and_displacement_to_three_figures() ->
 
 
 def _pristine_configuration(timestamp: datetime, labels: list[str]) -> ProvenanceRecord:
-    return ProvenanceRecord(
-        timestamp=timestamp,
-        action="configure_pristine_relaxation",
-        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
-        parameters={"configuration": {"rows": [{"label": label} for label in labels]}},
+    return _configure_record(
+        "configure_pristine_relaxation",
+        WorkflowStage.PRISTINE_RELAXATION,
+        {"rows": [{"label": label} for label in labels]},
+        timestamp,
     )
+
+
+def _pristine_summaries(records: list[ProvenanceRecord]) -> list[str]:
+    return [
+        entry.card_summary
+        for day in build_journal("Study", records).days
+        for entry in day.entries
+        if entry.is_finding
+    ]
 
 
 def test_a_pristine_relaxation_names_its_row_when_the_page_has_more_than_one() -> None:
@@ -2906,27 +2941,27 @@ def test_a_pristine_relaxation_names_its_row_when_the_page_has_more_than_one() -
     records = [
         _pristine_configuration(_at(8), ["relax_1", "relax_2"]),
         pristine_record(_at(10)),
+        # A later configuration of another host's one row is not the one these ran from.
+        _pristine_configuration(_at(11), ["other_host_relax"]),
         second,
     ]
 
-    summaries = [
-        entry.card_summary
-        for entry in build_journal("Study", records).days[0].entries
-        if entry.is_finding
-    ]
-
-    assert summaries == [
+    assert _pristine_summaries(records) == [
         "Relaxed cell of relax_1: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged",
         "Relaxed cell of relax_2: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged",
     ]
 
 
 def test_a_pristine_relaxation_of_the_only_row_does_not_name_it() -> None:
-    records = [_pristine_configuration(_at(8), ["relax_1"]), pristine_record(_at(10))]
+    records = [
+        _pristine_configuration(_at(8), ["relax_1"]),
+        _pristine_configuration(_at(9), ["other_host_1", "other_host_2"]),
+        pristine_record(_at(10)),
+    ]
 
-    entry = build_journal("Study", records).days[0].entries[-1]
-
-    assert entry.card_summary.startswith("Relaxed cell: ")
+    assert _pristine_summaries(records) == [
+        "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
+    ]
 
 
 def test_a_pristine_relaxation_leaves_out_what_did_not_change_at_the_shown_precision() -> None:
