@@ -396,12 +396,20 @@ class PlotFrame(QWidget):
     popped_out_changed = Signal(bool)
 
     def __init__(
-        self, canvas: FigureCanvasQTAgg, *, title: str, parent: QWidget | None = None
+        self,
+        canvas: FigureCanvasQTAgg,
+        *,
+        title: str,
+        parent: QWidget | None = None,
+        window_context: str = "",
     ) -> None:
         super().__init__(parent)
         self.setObjectName("plotFrame")
         self._canvas = canvas
         self._title = title
+        # What the pop-out window's title names before the plot: the dialog's title,
+        # unless the plot sits on a page of the main window, which names its page.
+        self._window_context = window_context
         self._window: _PlotWindow | None = None
         self._watched_window: QWidget | None = None
 
@@ -487,7 +495,7 @@ class PlotFrame(QWidget):
         self._placeholder.show()
         self._pop_out_button.hide()
         self._position_overlay()
-        dialog_title = self.window().windowTitle()
+        dialog_title = self._window_context or self.window().windowTitle()
         title = f"{dialog_title} - {self._title}" if dialog_title else self._title
         self._window = _PlotWindow(self._canvas, title=title, owner=self)
         self._watched_window = self.window()

@@ -726,6 +726,28 @@ def hop_direction_label(
     return f"along [{' '.join(f'{value:.2g}' for value in scaled)}]"
 
 
+def unwrapped_track(
+    fractional_positions: Sequence[Sequence[float]], lattice_vectors: Sequence[Sequence[float]]
+) -> list[list[float]]:
+    """Return one atom's fractional positions through a band, unwrapped along it.
+
+    Each position is moved to the periodic image nearest the one before it, found
+    with the lattice metric (:func:`nearest_image_delta`), so the track does not jump
+    across the cell where the band crosses a cell boundary. The first position stays
+    where it is.
+    """
+
+    track: list[list[float]] = []
+    for position in fractional_positions:
+        fractional = [float(value) for value in position]
+        if track:
+            previous = track[-1]
+            delta = nearest_image_delta(fractional, previous, lattice_vectors)
+            fractional = [p + d for p, d in zip(previous, delta, strict=True)]
+        track.append(fractional)
+    return track
+
+
 def band_distances_ang(images: Sequence[TransitionStateImage]) -> list[float]:
     """Return each image's cumulative distance along a band from its first image, in Å.
 

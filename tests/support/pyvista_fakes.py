@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable
+import math
 from types import SimpleNamespace
 
 import numpy as np
@@ -141,7 +142,9 @@ class FakePlotter(QWidget):
         return
 
     def enable_parallel_projection(self) -> None:
-        return
+        # As PyVista does: the scale is reset from the camera's distance and 30° view angle.
+        offset = np.subtract(self.camera.position, self.camera.focal_point)
+        self.camera.parallel_scale = float(np.linalg.norm(offset)) * math.sin(math.radians(15.0))
 
     def enable_anti_aliasing(self, *_args, **_kwargs) -> None:
         return

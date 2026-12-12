@@ -13,10 +13,10 @@ Scientific intent
 This workflow answers how a muon moves between two established local minima
 rather than where it stops. You begin from two completed equilibrium stopping
 sites in the Site catalogue and enumerate the symmetry-distinct hops between
-them. From there, MuFinder supports two complementary routes in one two-tab
-workspace:
+them. From there, MuFinder supports two complementary routes for each hop, one
+page built around the hop:
 
-1. **Symmetry-guided transition states (``Transition states`` tab).** For
+1. **The direct saddle route.** For
    high-symmetry hops, crystal (or collinear magnetic) symmetry often restricts
    the saddle to a 0D point, 1D line, or 2D plane. Exploring those loci in 3D,
    relaxing a saved transition state under symmetry or muon-fixed constraints,
@@ -24,7 +24,7 @@ workspace:
    verifies whether the stationary point is a true first-order saddle (one
    imaginary mode) and provides direct classical and zero-point-corrected
    barriers without needing a full NEB band.
-2. **Climbing-image NEB (``Paths & barriers`` tab).** For curved or
+2. **The NEB route.** For curved or
    low-symmetry pathways, or to confirm a transition-state geometry, MuFinder
    builds a climbing-image NEB calculation seeded either from a linked
    transition state or from IDPP interpolation.
@@ -73,118 +73,206 @@ Energy Barriers needs:
 Running the workflow
 --------------------
 
-1. **Choose the endpoints.** In the shared header above the tabs, click
-   ``Change…`` beside ``Initial`` and ``Final`` to pick equilibrium stopping
-   sites from the Site catalogue.
-2. **Cap the path length (optional).** Set ``Max length`` to limit the hop
-   length for this generation pass, in Å. Leave it blank, shown as ``Auto``, to
-   use MuFinder's automatic cutoff.
-3. **Generate the paths.** Click ``Generate paths`` to enumerate
-   symmetry-distinct muon paths for that ordered pair only, including
+1. **Add hops.** Click ``Add hops…`` below the ``Hops`` table. In the ``Add hops`` dialog, click ``Change…`` beside
+   ``Initial`` and ``Final`` to pick equilibrium stopping sites from the Site
+   catalogue. Each pick is kept as soon as it is made, so it is still there
+   when the dialog is opened again, even after ``Cancel``. Set ``Max length``
+   to limit the hop length, in Å, or leave it blank, shown as ``Auto``, to use
+   MuFinder's automatic cutoff. Click ``Add hops`` to enumerate the
+   symmetry-distinct hops for that ordered pair only, including
    symmetry-equivalent hops of the same relaxed site when the same endpoint is
-   selected twice. Each path becomes a row of the ``Paths`` table on
-   ``Paths & barriers`` and a hop option on ``Transition states``.
-4. **Explore and validate transition states (optional, ``Transition states`` tab).**
-   Select a generated hop, inspect its 0D/1D/2D symmetry loci and geometric
-   corridor candidates in 3D alongside live host-clearance and optional UEP
-   profiles, slide free coordinates or snap to maximum clearance / UEP saddle,
-   and click ``Save transition state``. In ``Saved transition states`` below,
-   hand a saved transition state directly to ``Stage relaxation…``
-   (``Muon Sites > Relaxations``), ``Run muon Hessian…``
+   selected twice. The dialog closes once hops are added, and stays open, with
+   the reason, when none could be.
+2. **Pick a hop.** Each hop is a row of the ``Hops`` table. The selected row is
+   the current hop: the viewer frames it and the step card beside the viewer
+   shows what each route has done for it (see `The Energy Barriers page`_).
+3. **Find a transition state (optional).** Click ``Choose…`` on the card's
+   ``Candidate`` line. The ``Choose transition state`` window opens beside the
+   page with the hop selected: inspect its 0D/1D/2D symmetry loci and
+   geometric corridor candidates in 3D alongside live host-clearance and
+   optional UEP profiles, slide free coordinates or snap to maximum clearance /
+   UEP saddle, and click ``Save transition state``. Saving does not link it: in
+   ``Saved transition states``, select it and click ``Link to this hop``.
+4. **Validate it (optional).** The card's ``Relaxation``, ``Saddle Hessian`` and
+   ``Result`` lines take the linked transition state on:
+   ``Stage relaxation…`` (``Muon Sites > Relaxations``), ``Run muon Hessian…``
    (``Quantum Corrections`` in Muon-only mode), ``Open modes`` (for a completed
    Hessian), ``Nudge off ridge…`` (to step off a higher-order saddle along a
-   transverse imaginary mode), ``Mark as stopping site`` (if a relaxed candidate
-   turns out to be a local minimum), or ``Site catalogue…``.
-5. **Link a saddle or seed NEB (optional, ``Paths & barriers`` tab).** Select
-   one or more rows in ``Paths`` and click ``Choose saddle / seed…`` to link a
-   saved transition state (relaxed or unrelaxed, of matching charge state) or
-   reset to ``Auto (IDPP)``. A single transition state can be linked to several
-   hops. Once a linked transition state has a comparable completed relaxation,
-   the path's status reads ``linked saddle`` and its ``Forward``,
-   ``Fwd + ΔZPE`` and ``Reverse`` columns populate immediately without running
-   NEB.
-6. **Look at a hop (optional).** Select a row on ``Paths & barriers``:
-   ``Selected path`` below the table shows the hop in the pristine supercell
-   (with a diamond marker for any linked saddle and the acute angle between a
-   completed Hessian's imaginary mode and the hop tangent).
-7. **Remove paths you do not need.** Use a row's ``x`` button,
+   transverse imaginary mode) and ``Mark as stopping site`` (if a relaxed
+   candidate turns out to be a local minimum). The card's
+   ``Stage relaxation…`` takes its calculation settings from the hop's initial
+   endpoint, so the relaxed saddle compares with that hop. The same actions
+   are on each saved transition state in the ``Choose transition state``
+   window. Once the
+   linked transition state has a comparable completed relaxation, the hop's
+   ``Forward``, ``Fwd + ΔZPE`` and ``Reverse`` fill in and ``Method`` reads
+   ``direct``, without running NEB.
+5. **Seed the NEB (optional).** ``Choose saddle / seed…`` on the card's ``Seed``
+   line, or on the row menu for several hops at once, links a saved transition
+   state (relaxed or unrelaxed, of matching charge state) or resets to
+   ``Auto (IDPP)``. A single transition state can be linked to several hops.
+   While a hop's NEB job is queued or running, its transition state and seed
+   stay as they are: ``Unlink`` and the seed actions are disabled, and
+   ``Link to this hop`` says to wait for the job. That transition state can
+   be neither marked as a stopping site nor removed, from the card or the
+   ``Choose transition state`` window, until the job ends; ``Nudge off
+   ridge…`` stays, as it saves a new transition state and leaves the link
+   alone. The row keeps the job's status and ``Cancel`` while the job is
+   queued or running, even if the link goes stale meanwhile (the reason shows
+   in the row's tooltip). Once the job ends, a row whose job left no band
+   reads ``stale saddle``, and a finished band reads ``completed`` and keeps
+   its result.
+6. **Remove hops you do not need.** Use a row's ``x`` button,
    ``Remove selected``, the row menu's ``Remove`` entry, or the ``Delete`` /
-   ``Backspace`` shortcuts on ``Paths & barriers``. Removing a path removes its
+   ``Backspace`` shortcuts in the table. Removing a hop removes its
    NEB job from the project, and the confirmation says when a job is still
    queued or running and will be cancelled; such a job stays on the Job
    Dashboard until its cancellation is confirmed (see :ref:`removed-row-jobs`).
    When the job's folder holds files, the removal also asks what to do with
-   them, path by path in table order: ``Delete files`` deletes them,
+   them, hop by hop in table order: ``Delete files`` deletes them,
    ``Move files`` moves them into a ``removed_from_workflow`` folder, and
-   ``Cancel`` (the default, which Enter and Escape choose) keeps the path. When
-   several paths go, each question says which of them it is about
+   ``Cancel`` (the default, which Enter and Escape choose) keeps the hop. When
+   several hops go, each question says which of them it is about
    (``1 of 3 being removed``); when more than one folder may be asked about it
    adds ``Delete all`` and ``Move all``, which answer for that folder and every
    one still to be asked about. Every question is answered before anything
-   changes: only then are jobs cancelled, files deleted or moved and paths
+   changes: only then are jobs cancelled, files deleted or moved and hops
    removed, and ``Cancel`` at any question leaves the table as it was,
    selection included, running jobs still running. A queued or running job's
    folder is checked before the job is cancelled: a folder MuFinder has no
-   permission to delete or move keeps its path, with a warning that says why,
-   and its job keeps running; the other paths still go. If the files still
+   permission to delete or move keeps its hop, with a warning that says why,
+   and its job keeps running; the other hops still go. If the files still
    cannot be deleted or moved once the job is cancelled (a file another program
-   holds open), the path stays with a warning and shows its job cancelled.
-   After a removal the table has the keyboard focus, on the path that took the
-   place of the first path removed.
-8. **Configure the NEB jobs.** Click a row's ``Configure…`` button, or select
-   several paths and click ``Configure…`` below the table (see
-   `Configuration UI`_).
-9. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
-   buttons read ``Run selected …`` when rows are selected. MuFinder builds and
-   submits the NEB jobs (see :doc:`/getting_started/running_jobs`), snapshotting
-   each job's seeding mode and linked saddle identity into job and result
-   provenance so later live edits never relabel a completed band.
-10. **Read results and promote peaks.** When an NEB job completes, its barriers
-    fill its row and selecting the row shows its band (see
-    `Outputs and interpretation`_). For a completed NEB band with a strict
-    interior peak, ``Save peak as transition state`` promotes the peak image to
-    a transition-state record in the Site catalogue while preserving its
-    distorted supercell structure for follow-up relaxation or Hessian checks.
+   holds open), the hop stays with a warning and shows its job cancelled.
+   After a removal the table has the keyboard focus, on the hop that took the
+   place of the first hop removed.
+7. **Configure the NEB jobs.** Click a row's ``Configure…`` button or the
+   card's, or select several hops and click ``Configure…`` below the table
+   (see `Configuration UI`_).
+8. **Run them.** Click ``Run all locally`` or ``Run all on cluster``; the
+   buttons read ``Run selected …`` when rows are selected. The card's ``Band``
+   line runs the current hop alone. MuFinder builds and submits the NEB jobs
+   (see :doc:`/getting_started/running_jobs`), snapshotting each job's seeding
+   mode and linked saddle identity into job and result provenance so later
+   live edits never relabel a completed band.
+9. **Read results and promote peaks.** When an NEB job completes, its barriers
+   fill its row, ``Method`` reads ``NEB``, and selecting the row shows its band
+   (see `Outputs and interpretation`_). For a completed NEB band with a strict
+   interior peak, ``Save peak as transition state`` promotes the peak image to
+   a transition-state record in the Site catalogue while preserving its
+   distorted supercell structure for follow-up relaxation or Hessian checks.
 
 .. figure:: ../_generated/screenshots/gdru2si2_energy_barrier_paths.webp
-   :alt: The Energy Barriers Paths & barriers tab with GdRu2Si2 site 1 and site 2
-         as endpoints. The Paths table lists two site 1 to site 1 hops, along c
-         and along [1 -1 0], ready, and the site 1 to site 2 hop, completed with
-         4 farms and Forward 495 meV and Reverse 213 meV. The hop along c is
-         selected, and the pristine supercell below shows its arrow.
+   :alt: The Energy Barriers page for GdRu2Si2. The Hops table lists two site 1
+         to site 1 hops, along c and along [1 -1 0], ready, and the site 1 to
+         site 2 hop, completed, with Forward +495 meV, Reverse +213 meV and
+         Method NEB. The hop along [1 -1 0] is selected: the viewer below shows
+         its arrow over the atoms of the pristine supercell, and the step card
+         beside it shows its direct saddle route and NEB route.
 
-   The paths of the GdRu₂Si₂ worked example (:doc:`/user_guide/examples/gdru2si2`),
-   on ``Paths & barriers`` with one hop that has not run selected.
+   The hops of the GdRu₂Si₂ worked example (:doc:`/user_guide/examples/gdru2si2`),
+   with one hop that has not run selected.
 
 The Energy Barriers page
 ------------------------
 
-The page combines a shared header above two tabs:
+The page has no tabs. Under its title, the ``Hops`` table runs across the top,
+with the structure viewer below it on the left and the step card for the
+current hop on the right. Drag the divider between the viewer and the card to
+widen either; the card's width is remembered, and the viewer keeps at least
+560 px of width however wide the card is dragged, wherever the page has room
+for both. The card's heading stays in place while its steps scroll when they do
+not fit.
 
-Shared header
-  ``Initial`` and ``Final`` equilibrium stopping-site pickers (each with
-  ``Change…`` opening the Site catalogue in single-select equilibrium mode),
-  ``Max length``, ``Generate paths``, and the symmetry note. Site names come
-  directly from the project's ``StoppingSite`` records (including pinned
-  summary labels such as ``8g · site 1`` and custom names), with relative
-  energy in meV when comparable. A site relaxed in both charge states appears
-  once per charge state, and paths in each charge state stay separate.
-  Generated paths stay in ``Paths`` when the endpoint pickers change.
+The ``Hops`` table
+  One row per hop, sorted by its sites as the ``Hop`` column names them,
+  then by length, with a finished band whose hop is no
+  longer generated listed after them (see `Path generation and assumptions`_
+  for the columns). The batch buttons and ``Add hops…`` sit below it.
 
-``Transition states`` tab
-  Hosts ``Symmetry and saddle explorer`` (hop selector, ranked candidate loci,
-  3D corridor viewer with symmetry planes/axes/points and optional UEP
-  isosurface, live clearance and UEP profile plot, dimension-adaptive locus
-  sliders and fractional edits, ``Snap to max clearance``, ``Snap to UEP``
-  and ``Save transition state``) above ``Saved transition states`` (showing
-  locus, relaxation status, comparable ``ΔE``, pre-constraint ``|F_μ|``,
-  Hessian verdict, ``ZPE``, and the hand-off actions).
+The viewer
+  Shows the current hop: before its band, the pristine supercell framed on the
+  hop (see `A hop before its band`_); with a finished band, the selected image
+  of the band, with the ``◀ Image n / N ▶`` stepper at the end of the viewer's
+  controls, beside ``Pop out viewer`` where the row has room and on a row of its
+  own otherwise. Either way the camera looks across the hop, with the hop
+  running left to right across the middle of the view with its own length,
+  and never less than 1.5 Å, of host on each side, so a hop of 1.5 Å or more spans
+  a third of the view and the nearest atoms show. The
+  view widens only to keep the saddle and the band's track inside it. The hop's
+  markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
+  the viewer is blank and only the card speaks.
 
-``Paths & barriers`` tab
-  Holds the ``Paths`` table (showing up to five rows when the window has room,
-  always holding at least three without scrolling) above ``Selected path``
-  (showing the selected hop or finished NEB band, or ``No path selected`` when
-  nothing is selected).
+The step card
+  Names the current hop in full, with its length and its charge state beside
+  the name (or under it when the card is narrow), then shows what each route
+  has done, one line per step. A line's caption, status and buttons share a row
+  where they fit; buttons that do not fit go on a row under the line's details.
+  There is no overall status. The two routes are alternatives that reach the
+  same barrier: either can be run on its own, or both, to compare them, as the
+  muted line under the card's heading says. Each caveat or note shows once on the card,
+  under the first line it applies to. The current
+  hop is the table's current row while it is selected, and otherwise the
+  first selected row; with no row selected the card asks for one, and with no
+  hops at all it points to ``Add hops…`` below the table.
+
+  ``Direct saddle route``
+    ``Candidate``, the linked transition state (``Auto (no saddle linked)``
+    when there is none), with ``Choose…`` and ``Unlink``;
+    ``Relaxation``, its constrained relaxation and pre-constraint muon force,
+    with ``Stage relaxation…``; ``Saddle Hessian``, the verdict of a
+    Muon-only Hessian (``One unstable mode with the host fixed`` for a
+    first-order saddle) and its ZPE, with ``Run muon Hessian…`` and
+    ``Open modes``; ``Result``, the direct ``Forward`` and ``Reverse``
+    barriers, followed by ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint
+    ``ΔE`` when known, and last ``Direct energy difference; connection
+    unverified``, because a direct barrier does not show that the saddle
+    connects the two sites. ``Nudge off ridge…`` and ``Mark as stopping site``
+    sit here. Negative energies carry a true minus sign (``−10 meV``).
+  ``NEB route``
+    ``Seed``, ``Linked saddle (relaxed)`` or ``Linked saddle (unrelaxed)`` when
+    the band starts from the linked transition state, ``Linked saddle (stale)``
+    when that link is stale, or ``Auto (IDPP)``, with ``Choose saddle / seed…``
+    and ``Reset to Auto``; a band submitted with a seed that reads differently,
+    another saddle or the same one in another relaxation state, adds
+    ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB job's status, with
+    ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
+    failure`` and ``Save peak as transition state``. A finished band shows its
+    reaction profile under the status (see `Outputs and interpretation`_), then
+    its highest sampled image's barriers once, and its farms beside the endpoint
+    ``ΔE``.
+
+  A stale hop (an endpoint or linked saddle reclassified) says why under its
+  name and keeps only the actions that still apply; so does a finished band
+  whose hop is no longer generated, which shows what is recorded: its
+  ``Seed`` is the one the band was submitted with, named with its relaxation
+  state, or ``Not recorded``; it shows no direct saddle route, since what the
+  catalogue now says of a saddle is not what the band recorded; and it shows
+  farms only when the band's settings were kept.
+
+The ``Choose transition state`` window
+  A resizable window beside the page holding the transition-state explorer,
+  which scrolls sideways when the window is narrower than the explorer:
+  hop selector, candidate loci (with their ``Path bend``, the angle
+  initial site–transition state–final site, 180° when they are in line), 3D corridor viewer with symmetry
+  planes/axes/points and optional UEP isosurface, live clearance and UEP
+  profile plot, dimension-adaptive locus sliders and fractional edits,
+  ``Snap to max clearance``, ``Snap to UEP`` and ``Save transition state``,
+  above ``Saved transition states`` (showing locus, relaxation status,
+  comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
+  the hand-off actions). ``Link to this hop`` links the selected saved
+  transition state to the hop the window shows; a transition state of
+  another charge state or another host structure is refused. Candidate loci are found only
+  while the window is open, for the hop it shows; if finding them fails the
+  window says why and offers ``Retry``, and does not try again by itself until
+  ``Retry``, the window is opened again or the hop changes. Closing the window
+  drops any search it asked for.
+
+Site names come directly from the project's ``StoppingSite`` records (including
+pinned summary labels such as ``8g · site 1`` and custom names), with relative
+energy in meV when comparable. A site relaxed in both charge states appears
+once per charge state, and hops in each charge state stay separate. Hops stay
+in the table when the endpoint pickers change.
 
 Path generation and assumptions
 -------------------------------
@@ -237,69 +325,75 @@ the relaxed site only by such an operation stops with a message saying so.
 Without spins, or with non-collinear moments, paths use the crystal
 symmetry.
 
-Below ``Generate paths`` the page states which symmetry the paths from the
-selected initial endpoint use: "Paths use the crystal symmetry." or "Paths
+Under the endpoints, the ``Add hops`` dialog states which symmetry the hops
+from the selected initial endpoint use: "Hops use the crystal symmetry." or "Hops
 use the magnetic order's symmetry, which is lower than the crystal symmetry."
 
-Generating a pair again replaces its rows, with two exceptions that keep NEB
-jobs and settings with the hop they were made for. A generated path
+Adding the hops of a pair again replaces its rows, with two exceptions that
+keep NEB jobs and settings with the hop they were made for. A generated hop
 symmetry-equivalent to a stored one keeps that row's number and key; a stored
-path no longer generated (for example after a shorter ``Max length``, or
-after the grouping changed) stays when it has an NEB job or saved settings.
-Newly distinct paths take the next path numbers after those kept.
+hop no longer generated (for example after a shorter ``Max length``, or after
+the grouping changed) stays when it has an NEB job or saved settings. Newly
+distinct hops take the next path numbers after those kept.
 
-If no valid symmetry-distinct path can be constructed, the workflow does not
-generate a row.
+If no valid symmetry-distinct hop can be constructed, no row is added and the
+``Add hops`` dialog says so.
 
-The ``Paths`` table has these columns:
+The ``Hops`` table has these columns:
 
-- ``Hop``, the two sites named from their ``StoppingSite`` records
-  (``8g · site 1 → 16m · site 2``), with the charge state when the page holds
-  more than one. Rows that would share a name also give the hop's direction in
-  the host's axes when it tells them apart (``along c``, ``along [1 -1 0]``,
-  with the components scaled to a largest value of 1 when they are no simple
-  ratio);
-- ``Length``, the straight-line unwrapped hop distance in Å;
-- ``Saddle / seed``, the linked transition state (or snapshotted seed for a
-  completed NEB band), or ``Auto (IDPP)``;
-- ``Farms``, the configured task-farm count (``Off`` when farming is disabled);
-- ``Status``, the NEB job's status in the colours of every workflow table,
-  ``linked saddle`` when direct barriers come from a linked relaxed transition
-  state without an NEB job, or ``stale`` when an endpoint or linked saddle was
-  reclassified;
-- ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, see `Outputs and interpretation`_.
-  They read ``–`` until a comparable linked relaxed saddle or finished NEB band
-  is available; ``*`` on ``Fwd + ΔZPE`` marks provenance caveats (such as mixed
-  ``Full cell`` and ``Muon only`` phonon scopes or harmonic ZPE exceeding the
-  classical barrier), explained in the row tooltip and ``Selected path``;
+- ``Hop``, the two sites named from their ``StoppingSite`` records, then the
+  straight-line unwrapped hop length (``8g · site 1 → 16m · site 2 · 1.719 Å``),
+  with the charge state when the page holds more than one. Rows that would
+  share a name also give the hop's direction in the host's axes when it tells
+  them apart (``along c``, ``along [1 -1 0]``, with the components scaled to a
+  largest value of 1 when they are no simple ratio). The column takes the
+  table's spare width and shortens a long name with ``…``; the row tooltip and
+  the step card give it in full;
+- ``Status``, the NEB job's status in the colours of every workflow table, or
+  ``stale`` when an endpoint or linked saddle was reclassified;
+- ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, signed, see
+  `Outputs and interpretation`_. They read ``–`` until a comparable linked
+  relaxed saddle or finished NEB band is available; ``*`` marks provenance
+  caveats (such as mixed ``Full cell`` and ``Muon only`` phonon scopes or
+  harmonic ZPE exceeding the classical barrier), explained in the row tooltip
+  and on the step card;
+- ``Method``, where the barriers come from: ``NEB`` for a finished band, which
+  takes precedence, ``direct`` for a linked relaxed transition state, or
+  ``–``;
 - ``Parameters``, per-row ``Configure…`` (or ``Configured…`` / inspect);
-- ``x``, per-row path removal.
+- ``x``, per-row hop removal.
+
+The table shows three rows and scrolls for more. The row tooltip gives the full
+hop name, the length, the linked saddle or NEB seed (``Saddle / seed``), the
+task-farm count (``Farms``, ``Off`` when farming is disabled), the direct and
+NEB barriers, ``Reverse + ΔZPE``, endpoint ``ΔE``, provenance caveats, and any
+``.ts`` trajectory path.
 
 Right-clicking selected rows offers the shared row actions (``Run local``,
 ``Run on cluster``, ``Cancel``, ``Inspect failure``, ``Configure…``,
 ``Remove``), ``Choose saddle / seed…``, ``Save peak as transition state``,
-``Open containing folder`` and ``Export inputs/outputs…`` for a row with a job;
-the tooltip of a row summarizes its direct/NEB barriers, ``Reverse + ΔZPE``,
-endpoint ``ΔE``, provenance caveats, and any ``.ts`` trajectory path.
+``Open containing folder`` and ``Export inputs/outputs…`` for a row with a job.
 
-Generated path rows remain in the table after the endpoint pickers change, so
-hops generated earlier stay available for inspection and submission while the
-user prepares another pair. Stale endpoints (reclassified to a transition state)
-or stale linked saddles (reclassified to an equilibrium stopping site) are
-flagged on the row and blocked from NEB submission until resolved.
+Hop rows remain in the table after the endpoint pickers change, so hops added
+earlier stay available for inspection and submission while the user prepares
+another pair. Stale endpoints (reclassified to a transition state) or stale
+linked saddles (reclassified to an equilibrium stopping site) are flagged on
+the row and on the card and blocked from NEB submission until resolved.
 
 A hop before its band
 ---------------------
 
-Selecting a row that has no finished band shows, under ``Selected path``, the hop's
-endpoints, length and charge state, and the undistorted pristine supercell that
-matches the relaxed endpoint cell. Markers show the initial and final muon positions
-and an arrow joins them, from the start to the nearest periodic image of the end, so
-the migration direction is clear without relaxed host distortions. When a
-transition state is linked, a diamond marker shows its symmetry-mapped position
-near the hop midpoint, and the heading reports the acute angle (in degrees)
-between a completed Hessian's leading imaginary mode and the hop tangent. Atoms
-can hide the arrow; ``Along:`` and dragging turn the view.
+Selecting a hop that has no finished band shows, in the viewer, the undistorted
+pristine supercell that matches the relaxed endpoint cell, framed on the hop.
+Markers show the initial and final muon positions and an arrow joins them, from
+the start to the nearest periodic image of the end, so the migration direction
+is clear without relaxed host distortions. When a transition state is linked, a
+diamond marker shows its symmetry-mapped position near the hop midpoint. The
+markers and the arrow are drawn over the atoms, and the camera looks across the
+hop, so both ends are in view; ``Along:`` and dragging turn the view. With a
+finished band the endpoints stay marked and the muon's track through the images
+replaces the arrow, with the selected image's muon drawn over the atoms too. A hop whose
+structure cannot be shown says why in the viewer's place.
 
 What MuFinder writes
 --------------------
@@ -321,12 +415,12 @@ completed band.
 Configuration UI
 ----------------
 
-The first line of the configuration dialog names the paths it is for as the
-table does, each in single quotes and with its length as the ``Length`` column
-gives it (``Included paths: '8g · site 1 → 16m · site 2' · 1.719 Å``). When the
+The first line of the configuration dialog names the hops it is for as the
+``Hop`` column does, each in single quotes with its length
+(``Included paths: '8g · site 1 → 16m · site 2 · 1.719 Å'``). When the
 page holds both charge states the name carries the charge state too
-(``Included paths: '4c · site 1 → 4c · site 1 · positive muon' · 1.59 Å``), and
-hops the page tells apart by their direction name it. For more than three paths the line names the
+(``Included paths: '4c · site 1 → 4c · site 1 · positive muon · 1.59 Å'``), and
+hops the page tells apart by their direction name it. For more than three hops the line names the
 first three and counts the rest; its tooltip names them all.
 Its rows start with the settings
 shared by every workflow, then the three a band usually needs:
@@ -431,17 +525,17 @@ Outputs and interpretation
 --------------------------
 
 .. figure:: ../_generated/screenshots/gdru2si2_neb_analysis.webp
-   :alt: The Energy Barriers Paths & barriers tab with the completed GdRu2Si2
-         site 1 to site 2 path selected: Forward 495 meV and Reverse 213 meV in
-         the table, and below it the reaction profile against distance along the
-         band, and the transition-state image 23 of 42 in the viewer.
+   :alt: The Energy Barriers page with the completed GdRu2Si2 site 1 to site 2
+         hop selected: Forward +495 meV and Reverse +213 meV in the table, the
+         transition-state image 23 of 42 in the viewer, and the reaction
+         profile against distance along the band on the step card's NEB route.
 
    The real CASTEP band from GdRu₂Si₂ site 1 to site 2 (Huddart *et al.*
    2025), with its transition state in the viewer.
 
 MuFinder keeps the generated CASTEP files of completed NEB jobs and the parsed
-transition-state path data needed for later review. A path row with a completed
-NEB band or a comparable linked relaxed transition state gives, in whole meV:
+transition-state path data needed for later review. A hop with a completed
+NEB band or a comparable linked relaxed transition state gives, in signed whole meV:
 
 - ``Forward``, the saddle or peak energy minus the initial site energy;
 - ``Fwd + ΔZPE``, the zero-point-corrected forward barrier
@@ -451,11 +545,12 @@ NEB band or a comparable linked relaxed transition state gives, in whole meV:
 - ``Reverse``, the saddle or peak energy minus the final site energy.
 
 ``Reverse + ΔZPE``, endpoint ``ΔE``, and full comparability/scope notes appear
-in the row tooltip and in ``Selected path``. When both a linked relaxed
-transition state and a completed NEB band exist for the same path, the table
-reports the completed NEB band while preserving direct-saddle details in the
-tooltip. A finished band whose path has gone, or whose endpoints are no longer
-eligible, keeps a row of its own, named by its sites or its job.
+in the row tooltip and on the step card. When both a linked relaxed transition
+state and a completed NEB band exist for the same hop, the table reports the
+completed NEB band (``Method`` reads ``NEB``), and the card shows both: the
+direct barriers on the ``Result`` line and the band's on the ``Band`` line. A
+finished band whose hop has gone, or whose endpoints are no longer eligible,
+keeps a row of its own after the hops, named by its sites or its job.
 
 For a completed NEB band with a strict interior energy maximum, ``Save peak as
 transition state`` promotes the peak image into the Site catalogue as a
@@ -463,43 +558,47 @@ transition-state record, storing the full distorted supercell geometry of that
 image so follow-up relaxation or Muon-only Hessian calculations start from the
 relaxed host distortion around the saddle rather than an undistorted host.
 
-Selecting a finished row shows its band under ``Selected path``, headed by the hop,
-its length and the number of images. On the left is the reaction profile: ``E − E₀``
+Selecting a finished row shows its band: the viewer shows the selected image, and
+the step card's ``NEB route`` adds the reaction profile under the ``Band`` status: ``E − E₀``
 in meV against the distance along the band in Å. Energies are relative to the initial
 image, so the axis stays readable despite the large absolute CASTEP energies. A
 diamond marks the transition state, the highest image, with a dashed guide up from the
-initial energy and the forward barrier above it, which is the row's ``Forward``.
+initial energy and the signed forward barrier above it (``Forward +495 meV``), which is the row's ``Forward``.
 A band that never rises above its initial image has no such mark.
 
 The distance along the band is cumulative. Each step between consecutive images is the
 Euclidean norm, over all atoms together, of their minimum-image displacements, so it
 includes the relaxation of the host around the muon. This is the length CASTEP
 normalises its reaction coordinate by: the distance divided by the band's total is that
-coordinate. It is longer than the hop's straight-line ``Length`` and than the path of
+coordinate. It is longer than the hop's straight-line length and than the path of
 the muon alone. In the GdRu₂Si₂ band below the band is 2.02 Å long, the muon travels
 1.88 Å along it and the hop is 1.72 Å.
 
 The plot is the primary scrub surface: click or drag to select the nearest image,
 click the plot and use the Left/Right arrow keys to step, or use the
-``◀ Image n / N ▶`` stepper under the plot. A larger circle marks the selected image. The
-readout beside the heading gives its distance along the band and energy. The button in
-the plot's corner opens it in its own window with zoom, pan and save tools. The
+``◀ Image n / N ▶`` stepper among the viewer's controls. A larger circle marks the selected
+image, and the line under the plot, beside ``Export profile…``, gives its distance along
+the band and energy. The plot grows into the room a tall card leaves. The
+plot keeps its tick labels in view however narrow the card is made, and the barrier
+label stays inside the plot. The button in the plot's corner opens it in its own window,
+``Energy Barriers - Reaction profile``, with zoom, pan and save tools. The
 structure viewer follows the selected image and preserves the current camera
 orientation and zoom while scrubbing along the band; the view only resets when
-another path is selected. CASTEP writes the ``.ts`` file in atomic units (Hartree,
+another hop is selected. CASTEP writes the ``.ts`` file in atomic units (Hartree,
 Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on read,
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project.
 
-``Pop out viewer`` moves the structure viewer into its own resizable window while it
+``Pop out viewer`` moves the structure viewer into its own resizable window,
+``Energy Barriers - Structure viewer``, while it
 stays linked to the page, which is useful for larger supercells on small screens.
-The window floats above the main window and, for a band, carries its own image
-stepper, so the band can be scrubbed either from the page or from the popped-out viewer without hiding
-it. Closing the window (or clicking ``Restore viewer``) docks it back.
+The window floats above the main window and takes the image stepper with it, so the
+band can be scrubbed from the popped-out viewer, or from the profile on the card,
+without hiding it. Closing the window (or clicking ``Restore viewer``) docks it back.
 
 Because the workflow is anchored to a user-selected ordered endpoint pair, the
 reported barrier is a barrier for that specific hop definition. It should not be
-read as a complete diffusion network unless the relevant competing paths have
+read as a complete diffusion network unless the relevant competing hops have
 also been generated and compared.
 
 The Energy Barriers stage counts as complete in the workflow navigator and on
@@ -512,8 +611,7 @@ Each completed NEB job adds an ``Energy barrier calculated`` entry to the
 Exporting the profile
 ---------------------
 
-``Export profile…``, beside ``Pop out viewer`` in the heading of ``Selected path``,
-saves the reaction profile of the band shown as whitespace-separated ``.dat`` text or
+``Export profile…``, beside the line under the reaction profile on the step card, saves the reaction profile of the band shown as whitespace-separated ``.dat`` text or
 as ``.csv``. It is available only while a finished band is shown. The suggested file
 name comes from the hop (``8g_site_1_16m_site_2_profile.dat``). The file has one row
 per image, with these columns:

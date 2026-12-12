@@ -19,13 +19,15 @@ from mufinder.domain.constants import MEV_PER_EV
 def format_whole_mev(energy_ev: float | None, *, signed: bool = False, missing: str = "—") -> str:
     """Format an energy in eV as whole meV, returning ``missing`` for ``None`` or non-finite values.
 
-    Zero has no sign even when ``signed`` is true.
+    Zero has no sign even when ``signed`` is true. A negative value takes the
+    minus sign (U+2212), as the plots' tick labels do, not a hyphen.
     """
 
     if energy_ev is None or not math.isfinite(energy_ev):
         return missing
     rounded = round(float(energy_ev) * MEV_PER_EV)
-    return f"{rounded:+d} meV" if signed and rounded else f"{rounded:d} meV"
+    text = f"{rounded:+d} meV" if signed and rounded else f"{rounded:d} meV"
+    return text.replace("-", "\N{MINUS SIGN}")
 
 
 def plural(n: int, singular: str, plural: str | None = None) -> str:

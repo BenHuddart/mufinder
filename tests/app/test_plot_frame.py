@@ -32,7 +32,8 @@ from test_plot_canvas_layout import PLOT_DIALOGS  # noqa: E402
 
 # Dialogs whose only content is their plot: the dialog itself is already the
 # resizable plot window, so they have no pop-out button.
-_SINGLE_PLOT_DIALOGS = {"magnetic-field-distribution"}
+# The popped-out profile is already the window its pop-out button opens.
+_SINGLE_PLOT_DIALOGS = {"energy-barriers-popped-out-profile", "magnetic-field-distribution"}
 # Dialogs whose only canvas is a colour key: it has no data to zoom or pan.
 _COLOUR_KEY_DIALOGS = {"uep-potential"}
 

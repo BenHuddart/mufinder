@@ -1330,6 +1330,16 @@ def status_brush(status_value: str) -> QBrush:
     return QBrush(status_color(status_value))
 
 
+def set_label_text_colour(label: QLabel, colour: QColor | None) -> None:
+    """Colour ``label``'s text with ``colour``, or give it back the theme's text colour.
+
+    The base stylesheet sets every widget's text colour, so a label's palette alone
+    does not colour it. Call it again after a theme change.
+    """
+
+    label.setStyleSheet("" if colour is None else f"color: {colour.name()};")
+
+
 def muted_text_brush() -> QBrush:
     """Return a text brush for an item shown but set aside, such as a dismissed job."""
 
@@ -1626,19 +1636,21 @@ def structure_overlay_colours(
 ) -> StructureOverlayColours:
     """Return 3D structure overlay colours tuned for ``palette`` (default: current theme).
 
-    ``symmetry_plane``, ``symmetry_axis``, and ``transition_state_marker`` adapt
-    to the active light or dark viewer background so they retain strong contrast
+    ``path_arrow``, ``symmetry_plane``, ``symmetry_axis``, and
+    ``transition_state_marker`` adapt to the active light or dark viewer background so they retain strong contrast
     in both themes while keeping the fixed chemistry/path roles unchanged.
     """
 
     active = palette or current_palette()
     if active.mode == THEME_DARK:
         return StructureOverlayColours(
+            path_arrow="#4ADE80",
             symmetry_plane="#60A5FA",
             symmetry_axis="#FBBF24",
             transition_state_marker="#C084FC",
         )
     return StructureOverlayColours(
+        path_arrow="#166534",
         symmetry_plane="#1D4ED8",
         symmetry_axis="#A85600",
         transition_state_marker="#7C3AED",

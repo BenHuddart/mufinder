@@ -112,12 +112,12 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
     }
 )
 
-_CANDIDATE_HEADERS = ("Candidate", "Locus", "Clearance (Å)", "Angle")
+_CANDIDATE_HEADERS = ("Candidate", "Locus", "Clearance (Å)", "Path bend")
 _CANDIDATE_HEADER_TOOLTIPS = {
     "Candidate": "Symmetry label or geometric source of the candidate transition state.",
     "Locus": "Symmetry-invariant subspace dimension and site-symmetry symbol.",
     "Clearance (Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
-    "Angle": "Bend angle A–TS–B along the piecewise hop pathway (180° is collinear).",
+    "Path bend": "Bend angle A–TS–B along the piecewise hop pathway (180° is collinear).",
 }
 
 _SAVED_HEADERS = (
@@ -139,9 +139,13 @@ _SAVED_HEADER_TOOLTIPS = {
     "ZPE (meV)": "Harmonic zero-point energy of the positive muon modes in meV.",
 }
 
-_EMPTY_HOPS_MESSAGE = "Generate paths between two relaxed stopping sites to explore symmetry-guided transition states."
+_EMPTY_HOPS_MESSAGE = (
+    "No hops yet. Choose Add hops… on the Energy Barriers page to explore "
+    "symmetry-guided transition states."
+)
 _EMPTY_CANDIDATES_MESSAGE = "No candidate transition-state loci are available for this hop."
 _DISCOVERING_CANDIDATES_MESSAGE = "Discovering symmetry loci for this hop…"
+_DISCOVERY_FAILED_MESSAGE = "Could not discover symmetry loci for this hop: {reason}"
 _EMPTY_SAVED_MESSAGE = (
     "No transition states saved yet. Select a candidate locus above and click "
     "'Save transition state'."
@@ -225,6 +229,8 @@ class SavedTransitionStateRow:
     can_nudge_off_ridge: bool | None = None
     hessian_is_warning: bool | None = None
     tooltip: str = ""
+    #: Why the record may not be reclassified or removed now (a running NEB job uses it).
+    held_reason: str = ""
 
     @property
     def effective_can_stage_relaxation(self) -> bool:
@@ -532,7 +538,9 @@ class _ExplorerSplitter(QSplitter):
 class _HopProfilePlot(QWidget):
     """Live clearance d_min(s) and optional UEP potential V_UEP(s) profile along A → TS → B."""
 
-    _MINIMUM_CANVAS_SIZE = (240, 120)
+    # Wide enough for both y-axes' labels (clearance left, UEP right) at the
+    # Choose transition state window's smallest size.
+    _MINIMUM_CANVAS_SIZE = (280, 120)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -751,6 +759,10 @@ class TransitionStateExplorerWidget(QWidget):
     nudge_off_ridge_requested = Signal(str)
     open_site_catalogue_requested = Signal()
     remove_transition_state_requested = Signal(str)
+    #: Discovery of the hop's loci failed and the user asked to try again.
+    retry_discovery_requested = Signal(str)
+    #: The selected saved transition state changed.
+    saved_selection_changed = Signal()
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -767,6 +779,9 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._active_hop_key: str = ""
         self._discovering_hop_key: str = ""
+        #: The hop whose loci discovery failed, and why.
+        self._failed_hop_key: str = ""
+        self._failed_reason: str = ""
         self._raw_start_frac: tuple[float, float, float] | None = None
         self._raw_end_frac: tuple[float, float, float] | None = None
         self._active_start_frac: np.ndarray | None = None
@@ -891,6 +906,12 @@ class TransitionStateExplorerWidget(QWidget):
             _EMPTY_HOPS_MESSAGE, parent=self._candidates_pane
         )
         left_layout.addWidget(self._candidates_empty_label, 1)
+        self._retry_discovery_button = QPushButton("Retry", self._candidates_pane)
+        self._retry_discovery_button.setAccessibleName("Retry discovering symmetry loci")
+        self._retry_discovery_button.setToolTip("Discover this hop's symmetry loci again.")
+        self._retry_discovery_button.clicked.connect(self._on_retry_discovery_clicked)
+        self._retry_discovery_button.setVisible(False)
+        left_layout.addWidget(self._retry_discovery_button, 0, Qt.AlignmentFlag.AlignHCenter)
 
         self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
         self._right_splitter.setChildrenCollapsible(False)
@@ -1087,6 +1108,7 @@ class TransitionStateExplorerWidget(QWidget):
             "Select a saved transition state to relax, check its Hessian, reclassify, or remove it."
         )
         self._saved_table.itemSelectionChanged.connect(self._update_saved_action_states)
+        self._saved_table.itemSelectionChanged.connect(self.saved_selection_changed.emit)
         layout.addWidget(self._saved_table)
 
         self._saved_empty_label = QLabel(_EMPTY_SAVED_MESSAGE, self._saved_group)
@@ -1332,6 +1354,9 @@ class TransitionStateExplorerWidget(QWidget):
             self._default_uep_field = uep_field
         if self._discovering_hop_key == hop_key:
             self._discovering_hop_key = ""
+        if self._failed_hop_key == hop_key:
+            self._failed_hop_key = ""
+            self._failed_reason = ""
         if hop_key == self._active_hop_key:
             same_candidates = len(self._candidates) == len(candidate_tuple) and all(
                 existing is incoming
@@ -1361,10 +1386,44 @@ class TransitionStateExplorerWidget(QWidget):
 
         if discovering:
             self._discovering_hop_key = hop_key
+            if self._failed_hop_key == hop_key:
+                self._failed_hop_key = ""
+                self._failed_reason = ""
         elif self._discovering_hop_key == hop_key:
             self._discovering_hop_key = ""
         if hop_key == self._active_hop_key:
             self._refresh_empty_states()
+
+    def set_hop_discovery_failed(self, hop_key: str, reason: str) -> None:
+        """Say that discovering ``hop_key``'s loci failed, with ``Retry`` to try again."""
+
+        if self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        self._failed_hop_key = hop_key
+        self._failed_reason = (
+            reason.strip().rstrip(".") + "." if reason.strip() else "unknown error."
+        )
+        if hop_key == self._active_hop_key:
+            self._refresh_empty_states()
+
+    def discovery_failed_for(self, hop_key: str) -> bool:
+        """Whether the last discovery of ``hop_key``'s loci failed."""
+
+        return bool(hop_key) and self._failed_hop_key == hop_key
+
+    def select_hop(self, hop_key: str) -> bool:
+        """Select ``hop_key`` in the hop selector, as the user would; False when it is not listed."""
+
+        for index, hop in enumerate(self._hops):
+            if hop.key == hop_key:
+                self._hop_combo.setCurrentIndex(index)
+                return True
+        return False
+
+    def _on_retry_discovery_clicked(self) -> None:
+        hop_key = self._failed_hop_key
+        if hop_key:
+            self.retry_discovery_requested.emit(hop_key)
 
     def set_candidates(
         self,
@@ -1463,6 +1522,9 @@ class TransitionStateExplorerWidget(QWidget):
         )
         self._saved_empty_label.setVisible(not self._saved_rows)
         self._update_saved_action_states()
+        # The table's own signal was blocked while it was rebuilt; say once what is
+        # selected now, so a window acting on the selection (Link to this hop) follows.
+        self.saved_selection_changed.emit()
 
     def clear(self) -> None:
         """Reset hops, candidates, structure, overlays, and plot."""
@@ -1471,6 +1533,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._invalidate_uep_profile_requests()
         self._clear_edit_session()
         self._discovering_hop_key = ""
+        self._failed_hop_key = ""
+        self._failed_reason = ""
         self._uep_value_cache.clear()
         self._default_structure = None
         self._default_uep_field = None
@@ -1690,10 +1754,24 @@ class TransitionStateExplorerWidget(QWidget):
             and self._discovering_hop_key == self._active_hop_key
             and not has_candidates
         )
+        has_failed = bool(
+            self._failed_hop_key
+            and self._failed_hop_key == self._active_hop_key
+            and not has_candidates
+            and not is_discovering
+        )
         self._candidates_table.setVisible(has_candidates)
         self._candidates_empty_label.setVisible(not has_candidates)
+        retry_shown = not self._retry_discovery_button.isHidden()
+        self._retry_discovery_button.setVisible(has_failed)
+        if retry_shown != has_failed and self.isVisible():
+            set_screen_tab_order(self.window())
         if is_discovering:
             self._candidates_empty_label.setText(_DISCOVERING_CANDIDATES_MESSAGE)
+        elif has_failed:
+            self._candidates_empty_label.setText(
+                _DISCOVERY_FAILED_MESSAGE.format(reason=self._failed_reason)
+            )
         else:
             self._candidates_empty_label.setText(
                 _EMPTY_CANDIDATES_MESSAGE if has_hops else _EMPTY_HOPS_MESSAGE
@@ -2311,7 +2389,7 @@ class TransitionStateExplorerWidget(QWidget):
             if state.hop_angle_deg is not None
             else NO_VALUE_TEXT
         )
-        summary_parts = [f"Clearance {clearance_text} Å", f"Angle {angle_text}"]
+        summary_parts = [f"Clearance {clearance_text} Å", f"Path bend {angle_text}"]
         if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
             summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
         self._metrics_label.setText("  ·  ".join(summary_parts))
@@ -2834,9 +2912,11 @@ class TransitionStateExplorerWidget(QWidget):
         )
 
         # Mark as stopping site
-        can_mark = row.effective_can_mark_as_stopping_site
+        can_mark = row.effective_can_mark_as_stopping_site and not row.held_reason
         self._mark_stopping_site_button.setEnabled(can_mark)
-        if not can_mark:
+        if row.held_reason:
+            self._mark_stopping_site_button.setToolTip(row.held_reason)
+        elif not can_mark:
             if not row.is_relaxed:
                 self._mark_stopping_site_button.setToolTip(
                     "Relax this transition state before marking it as a stopping site."
@@ -2875,9 +2955,9 @@ class TransitionStateExplorerWidget(QWidget):
         )
 
         # Remove
-        self._remove_ts_button.setEnabled(True)
+        self._remove_ts_button.setEnabled(not row.held_reason)
         self._remove_ts_button.setToolTip(
-            f"Remove saved transition state '{row.label}' from the project."
+            row.held_reason or f"Remove saved transition state '{row.label}' from the project."
         )
 
     def _emit_stage_relaxation(self) -> None:
@@ -2897,7 +2977,7 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _emit_mark_as_stopping_site(self) -> None:
         row = self._selected_saved_row()
-        if row is not None and row.effective_can_mark_as_stopping_site:
+        if row is not None and row.effective_can_mark_as_stopping_site and not row.held_reason:
             self.mark_as_stopping_site_requested.emit(row.site_id)
 
     def _emit_nudge_off_ridge(self) -> None:
@@ -2907,7 +2987,8 @@ class TransitionStateExplorerWidget(QWidget):
 
     def _on_remove_selected_transition_state(self) -> None:
         row = self._selected_saved_row()
-        if row is None:
+        # Delete and Backspace reach here even while a running NEB job holds the row.
+        if row is None or row.held_reason:
             return
         if not workflow_table_utils.confirm_destructive(
             self,

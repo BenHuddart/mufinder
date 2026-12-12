@@ -58,6 +58,7 @@ from mufinder.app.workflow_dialogs import (
 from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from tests.support.accessible_names import buddy_addresses, counted_controls, unnamed_controls
 from tests.support.dashboard import add_dashboard_job
+from tests.support.energy_barriers import full_hop_card
 from tests.support.field_results import field_result
 from tests.support.main_window import flush_dashboard
 
@@ -155,10 +156,12 @@ def _show_quantum_rows(window) -> None:
 
 def _show_energy_barrier_rows(window) -> None:
     view = window._energy_barriers_view
-    view.show_paths_tab()
     view.set_sources(
         [EnergyBarrierSourceRow("mu1-mu2", "mu1 → mu2", "1.0 Å", "completed", band_key="neb-1")]
     )
+    # The step card with every action shown, so each of its controls is named.
+    view._sources_table.selectRow(0)
+    view.set_hop_card(full_hop_card("mu1-mu2"))
 
 
 # The source pages rebuild their rows from the project when they are shown, so

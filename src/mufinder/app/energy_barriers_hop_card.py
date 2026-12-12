@@ -1,0 +1,601 @@
+"""The Energy Barriers step card: what one hop's two routes have done, one line per step.
+
+The card shows the page's current hop as two titled sections, ``Direct saddle
+route`` and ``NEB route``. Each line names a step (``Candidate``,
+``Relaxation``, ``Saddle Hessian``, ``Result``; ``Seed``, ``Band``) with its own
+status, the details behind it, and the actions that apply to it now. There is
+no overall status.
+
+The card only shows a :class:`HopCardModel`; the Energy Barriers controller
+builds the model from the hop's projection
+(:func:`~mufinder.services.energy_barrier_hops.energy_barrier_hop_projection`)
+and the page's rows, and carries out the actions the card asks for through
+:attr:`HopStepCard.action_requested`. Every button exists from the start and
+is shown or hidden by the model, so the keyboard order and the focus hold while
+the card refreshes.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QColor, QResizeEvent
+from PySide6.QtWidgets import (
+    QGridLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QScrollArea,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
+)
+
+from mufinder.app.action_errors import run_guarded_action
+from mufinder.app.eliding_label import ElidingLabel
+from mufinder.app.theme import (
+    SPACING,
+    controls_scroll_area,
+    current_palette,
+    form_spacing,
+    is_theme_change_event,
+    make_empty_state_label,
+    set_label_text_colour,
+    status_brush,
+    style_hint_text,
+    style_inline_group,
+    style_subsection_title,
+)
+from mufinder.app.wrapping_layout import WrappingRowLayout
+
+#: The card's lines, by section, in the order they show.
+DIRECT_SECTION_TITLE = "Direct saddle route"
+NEB_SECTION_TITLE = "NEB route"
+DIRECT_LINES: tuple[tuple[str, str], ...] = (
+    ("candidate", "Candidate"),
+    ("relaxation", "Relaxation"),
+    ("hessian", "Saddle Hessian"),
+    ("result", "Result"),
+)
+NEB_LINES: tuple[tuple[str, str], ...] = (
+    ("seed", "Seed"),
+    ("band", "Band"),
+)
+
+#: Each line's actions: id, button text and accessible name, in the order they show.
+LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
+    "candidate": (
+        ("choose_ts", "Choose…", "Choose transition state for the direct saddle route"),
+        ("unlink", "Unlink", "Unlink transition state"),
+    ),
+    "relaxation": (("stage_relaxation", "Stage relaxation…", "Stage transition-state relaxation"),),
+    "hessian": (
+        ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
+        ("open_modes", "Open modes", "Open Hessian modes"),
+    ),
+    "result": (
+        ("nudge", "Nudge off ridge…", "Nudge transition state off ridge"),
+        ("mark_stopping", "Mark as stopping site", "Mark transition state as stopping site"),
+    ),
+    "seed": (
+        ("choose_seed", "Choose saddle / seed…", "Choose saddle or NEB seed"),
+        ("reset_auto", "Reset to Auto", "Reset NEB seed to Auto (IDPP)"),
+    ),
+    "band": (
+        ("configure", "Configure…", "Configure NEB for this hop"),
+        ("run_local", "Run local", "Run NEB locally for this hop"),
+        ("run_cluster", "Run on cluster", "Run NEB on cluster for this hop"),
+        ("cancel", "Cancel", "Cancel NEB job for this hop"),
+        ("inspect", "Inspect failure", "Inspect NEB failure for this hop"),
+        ("save_peak", "Save peak as transition state", "Save NEB peak as transition state"),
+    ),
+}
+
+#: What the card says while the page has hops but none is current.
+NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
+#: What the card says while the page has no hops.
+NO_HOPS_TEXT = "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
+#: The tooltip of both routes' sections: they are alternatives, not steps.
+ROUTES_TOOLTIP = (
+    "The direct saddle route and the NEB route are two ways to the same barrier. "
+    "Either can be run on its own, or both, to compare them."
+)
+#: Pairs of a line's actions that sit on one row: beside the status or below, together.
+_KEPT_TOGETHER = (("run_local", "run_cluster"),)
+#: The one line under the heading that says so where it is always seen.
+ROUTES_CAPTION = "Two routes to one barrier: run either, or both to compare."
+
+
+@dataclass(frozen=True, slots=True)
+class HopCardLine:
+    """One step of a route: its status, the details behind it, and its colour.
+
+    ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
+    ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
+    tables colour it.
+    """
+
+    status: str = ""
+    details: tuple[str, ...] = ()
+    tone: str = ""
+    visible: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class HopCardAction:
+    """Whether one of the card's buttons shows, and how; ``text`` overrides its label."""
+
+    visible: bool = False
+    enabled: bool = True
+    tooltip: str = ""
+    text: str = ""
+
+
+@dataclass(frozen=True)
+class HopCardModel:
+    """Everything the card shows for one hop, or its empty state.
+
+    ``lines`` and ``actions`` are keyed by the ids in :data:`DIRECT_LINES`,
+    :data:`NEB_LINES` and :data:`LINE_ACTIONS`; a missing line is hidden and a
+    missing action is hidden. ``empty_message`` replaces both sections.
+    """
+
+    key: str = ""
+    heading: str = ""
+    subheading: str = ""
+    lines: Mapping[str, HopCardLine] = field(default_factory=dict)
+    actions: Mapping[str, HopCardAction] = field(default_factory=dict)
+    empty_message: str = ""
+
+    @classmethod
+    def empty(cls, message: str) -> HopCardModel:
+        return cls(empty_message=message)
+
+
+class _CardLine:
+    """The widgets of one line: caption, status, details and its buttons.
+
+    The caption, the status and as many of the buttons as fit share one row; the
+    rest go on a row of their own under the details.
+    """
+
+    def __init__(self, parent: QWidget, line_id: str, caption: str) -> None:
+        self.container = _LineWidget(parent, self)
+        style_inline_group(self.container)
+        # A box layout leaves no gap for what is hidden (no details, no buttons below).
+        layout = QVBoxLayout(self.container)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACING.xs)
+        self.layout = layout
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(form_spacing())
+        self.caption = QLabel(caption, self.container)
+        top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.status = QLabel("", self.container)
+        self.status.setWordWrap(True)
+        self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self.status.setAccessibleName(f"{caption} status")
+        top.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+        # The buttons beside the status, and those that do not fit there, under the details.
+        self.inline_row = QWidget(self.container)
+        style_inline_group(self.inline_row)
+        self._inline_layout = WrappingRowLayout(self.inline_row, spacing=form_spacing())
+        self._inline_layout.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(self.inline_row, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(top)
+        self.details = QLabel("", self.container)
+        self.details.setWordWrap(True)
+        self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.details.setAccessibleName(f"{caption} details")
+        style_hint_text(self.details)
+        layout.addWidget(self.details)
+        self.buttons_row = QWidget(self.container)
+        style_inline_group(self.buttons_row)
+        self._below_layout = WrappingRowLayout(self.buttons_row, spacing=form_spacing())
+        self._below_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.buttons_row)
+        self.buttons: dict[str, QPushButton] = {}
+        for action_id, text, accessible_name in LINE_ACTIONS.get(line_id, ()):
+            button = QPushButton(text, self.buttons_row)
+            button.setAccessibleName(accessible_name)
+            button.setVisible(False)
+            self.buttons[action_id] = button
+        # What moves between the rows: a button, or a pair kept together in one holder
+        # (Run local and Run on cluster), which also wraps as one.
+        self._units: list[QWidget] = []
+        paired = {first: second for first, second in _KEPT_TOGETHER}
+        skip: set[str] = set()
+        for action_id, button in self.buttons.items():
+            if action_id in skip:
+                continue
+            second = paired.get(action_id)
+            if second in self.buttons:
+                holder = QWidget(self.buttons_row)
+                style_inline_group(holder)
+                pair = QHBoxLayout(holder)
+                pair.setContentsMargins(0, 0, 0, 0)
+                pair.setSpacing(form_spacing())
+                for member in (button, self.buttons[second]):
+                    member.setParent(holder)
+                    pair.addWidget(member)
+                skip.add(second)
+                self._units.append(holder)
+            else:
+                self._units.append(button)
+        for unit in self._units:
+            self._below_layout.addWidget(unit)
+        self._inline_count = 0
+        self.tone = ""
+
+    def place_buttons(self, width: int) -> bool:
+        """Put the first buttons beside the status while they fit ``width``; the rest below.
+
+        Return whether any button moved between the rows.
+        """
+
+        for unit in self._units:
+            if not isinstance(unit, QPushButton):
+                members = unit.findChildren(QPushButton)
+                unit.setVisible(any(not member.isHidden() for member in members))
+        shown = [unit for unit in self._units if not unit.isHidden()]
+        status = self.status.fontMetrics().horizontalAdvance(self.status.text())
+        caption = self.caption.minimumWidth() or self.caption.sizeHint().width()
+        used = caption + form_spacing() + status
+        count = 0
+        for unit in shown:
+            used += form_spacing() + unit.sizeHint().width()
+            if used > width:
+                break
+            count += 1
+        # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
+        self.status.setMinimumWidth(status if count else 0)
+        moved = count != self._inline_count or self._misplaced(shown, count)
+        if moved:
+            self._inline_count = count
+            for unit in self._units:
+                self._inline_layout.removeWidget(unit)
+                self._below_layout.removeWidget(unit)
+            inline = set(map(id, shown[:count]))
+            for unit in self._units:
+                hidden = unit.isHidden()
+                if id(unit) in inline:
+                    unit.setParent(self.inline_row)
+                    self._inline_layout.addWidget(unit)
+                else:
+                    unit.setParent(self.buttons_row)
+                    self._below_layout.addWidget(unit)
+                unit.setVisible(not hidden)
+        self.inline_row.setVisible(count > 0)
+        self.buttons_row.setVisible(len(shown) > count)
+        return moved
+
+    def _misplaced(self, shown: list[QWidget], count: int) -> bool:
+        inline = {id(unit) for unit in shown[:count]}
+        return any(
+            (unit.parentWidget() is self.inline_row) != (id(unit) in inline) for unit in shown
+        )
+
+
+class _LineWidget(QWidget):
+    """A card line's container; the card places its buttons as the card's width changes."""
+
+    def __init__(self, parent: QWidget, line: _CardLine) -> None:
+        super().__init__(parent)
+        self.line = line
+
+
+class HopStepCard(QWidget):
+    """The step card of the Energy Barriers page; see the module docstring."""
+
+    #: An action of the current hop: the action id and the hop's key.
+    action_requested = Signal(str, str)
+    #: Buttons moved between a line's rows, so the screen's Tab order changed.
+    buttons_moved = Signal()
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setAccessibleName("Hop steps")
+        self._model = HopCardModel.empty(NO_HOPS_TEXT)
+        self._lines: dict[str, _CardLine] = {}
+        self._buttons: dict[str, QPushButton] = {}
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(SPACING.xs)
+
+        # The hop's name stays in view above the steps, which scroll. Its length and
+        # charge state follow on the same row where they fit, and under it otherwise.
+        self._heading_row = QWidget(self)
+        style_inline_group(self._heading_row)
+        self._heading_grid = QGridLayout(self._heading_row)
+        self._heading_grid.setContentsMargins(0, 0, 0, 0)
+        self._heading_grid.setHorizontalSpacing(form_spacing())
+        self._heading_grid.setVerticalSpacing(SPACING.xs)
+        self._heading = QLabel("", self._heading_row)
+        self._heading.setWordWrap(True)
+        self._heading.setAccessibleName("Hop")
+        style_subsection_title(self._heading)
+        self._heading_grid.addWidget(self._heading, 0, 0)
+        self._subheading = QLabel("", self._heading_row)
+        self._subheading.setWordWrap(True)
+        self._subheading.setAccessibleName("Hop length and charge state")
+        style_hint_text(self._subheading)
+        self._subheading_inline: bool | None = None
+        self._place_subheading()
+        outer.addWidget(self._heading_row)
+        self._routes_caption = ElidingLabel(ROUTES_CAPTION, self)
+        self._routes_caption.setAccessibleName("Routes")
+        self._routes_caption.setToolTip(ROUTES_TOOLTIP)
+        style_hint_text(self._routes_caption)
+        outer.addWidget(self._routes_caption)
+
+        self._scroll = controls_scroll_area(self)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidgetResizable(True)
+        body = QWidget(self._scroll)
+        style_inline_group(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(form_spacing())
+
+        self._empty_label = make_empty_state_label(NO_HOPS_TEXT, parent=body)
+        layout.addWidget(self._empty_label)
+
+        self._direct_group = self._build_section(body, DIRECT_SECTION_TITLE, DIRECT_LINES)
+        layout.addWidget(self._direct_group)
+        self._neb_group = self._build_section(body, NEB_SECTION_TITLE, NEB_LINES)
+        # Both sections' statuses start in one column.
+        captions = [line.caption for line in self._lines.values()]
+        caption_width = max(label.sizeHint().width() for label in captions)
+        for label in captions:
+            label.setMinimumWidth(caption_width)
+        # The finished band's reaction profile, which the page hands over (set_band_profile).
+        self._band_profile: QWidget | None = None
+        layout.addWidget(self._neb_group)
+        layout.addStretch(1)
+        self._scroll.setWidget(body)
+        self._body = body
+        outer.addWidget(self._scroll, 1)
+        self._scroll.viewport().installEventFilter(self)
+        body.installEventFilter(self)
+        self._apply_model()
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if watched in (self._scroll.viewport(), self._body) and event.type() == QEvent.Type.Resize:
+            self._place_line_buttons()
+        elif watched is self._band_profile and event.type() in (
+            QEvent.Type.ShowToParent,
+            QEvent.Type.HideToParent,
+        ):
+            self._sync_profile_stretch()
+        return super().eventFilter(watched, event)
+
+    def _sync_profile_stretch(self) -> None:
+        """Let a shown profile take the room the steps leave; otherwise the steps sit at the top."""
+
+        shown = self._band_profile is not None and not self._band_profile.isHidden()
+        body_layout = self._body.layout()
+        assert isinstance(body_layout, QVBoxLayout)
+        body_layout.setStretchFactor(self._neb_group, 1 if shown else 0)
+        body_layout.setStretch(body_layout.count() - 1, 0 if shown else 1)
+        band = self._lines["band"]
+        neb_layout = self._neb_group.layout()
+        assert isinstance(neb_layout, QVBoxLayout)
+        neb_layout.setStretchFactor(band.container, 1 if shown else 0)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._place_subheading()
+        self._place_line_buttons()
+
+    def _place_subheading(self) -> None:
+        """Put the subheading beside the heading where both fit the card's width."""
+
+        self._heading.ensurePolished()
+        self._subheading.ensurePolished()
+        needed = (
+            self._heading.fontMetrics().horizontalAdvance(self._heading.text())
+            + form_spacing()
+            + self._subheading.fontMetrics().horizontalAdvance(self._subheading.text())
+        )
+        inline = needed <= self.width()
+        if inline == self._subheading_inline:
+            return
+        self._subheading_inline = inline
+        self._heading_grid.removeWidget(self._subheading)
+        if inline:
+            self._heading_grid.addWidget(
+                self._subheading, 0, 1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBaseline
+            )
+            self._heading_grid.setColumnStretch(1, 1)
+        else:
+            self._heading_grid.addWidget(self._subheading, 1, 0, 1, 2)
+            self._heading_grid.setColumnStretch(1, 0)
+
+    def _place_line_buttons(self) -> None:
+        """Put each line's buttons beside its status where they fit the card's width."""
+
+        # What the body is wider than the scroll area shows (an inline status that no
+        # longer fits holds it wider) comes off every line's width.
+        overflow = max(0, self._body.width() - self._scroll.viewport().width())
+        moved = False
+        for line in self._lines.values():
+            moved = line.place_buttons(line.container.width() - overflow) or moved
+        if moved:
+            self.buttons_moved.emit()
+
+    def _build_section(
+        self, parent: QWidget, title: str, lines: tuple[tuple[str, str], ...]
+    ) -> QGroupBox:
+        group = QGroupBox(title, parent)
+        group.setToolTip(ROUTES_TOOLTIP)
+        group_layout = QVBoxLayout(group)
+        group_layout.setContentsMargins(0, 0, 0, 0)
+        group_layout.setSpacing(form_spacing())
+        for line_id, caption in lines:
+            line = _CardLine(group, line_id, caption)
+            group_layout.addWidget(line.container)
+            self._lines[line_id] = line
+            for action_id, button in line.buttons.items():
+                self._buttons[action_id] = button
+                button.clicked.connect(
+                    lambda _checked=False, action=action_id: self._emit_action(action)
+                )
+        return group
+
+    # -- public ----------------------------------------------------------------
+
+    def scroll_area(self) -> QScrollArea:
+        """The scroll area of the card's steps; the heading stays above it."""
+
+        return self._scroll
+
+    def model(self) -> HopCardModel:
+        """The model the card shows."""
+
+        return self._model
+
+    def set_band_profile(self, widget: QWidget) -> None:
+        """Put ``widget`` (the band's reaction profile) under the Band line's status.
+
+        The profile comes before the band's numbers and buttons, so the plot is in view
+        before them on a short card; shown, it takes the height the steps leave.
+        """
+
+        self._band_profile = widget
+        band = self._lines["band"]
+        widget.setParent(band.container)
+        band.layout.insertWidget(1, widget, 1)
+        widget.installEventFilter(self)
+        self._sync_profile_stretch()
+
+    def set_model(self, model: HopCardModel) -> None:
+        """Show ``model``; the same model again changes nothing."""
+
+        if model == self._model:
+            return
+        self._model = model
+        self._apply_model()
+
+    def button(self, action_id: str) -> QPushButton:
+        """The button of action ``action_id``, shown or not."""
+
+        return self._buttons[action_id]
+
+    def visible_action_ids(self) -> list[str]:
+        """The ids of the actions the card shows now, in card order."""
+
+        return [
+            action_id
+            for action_id, button in self._buttons.items()
+            if not button.isHidden() and not self._button_section_hidden(action_id)
+        ]
+
+    def line_text(self, line_id: str) -> tuple[str, str]:
+        """The status and details a line shows, for tests and screen readers."""
+
+        line = self._lines[line_id]
+        return line.status.text(), line.details.text()
+
+    def line_shown(self, line_id: str) -> bool:
+        line = self._lines[line_id]
+        return not line.container.isHidden()
+
+    def heading_text(self) -> str:
+        return self._heading.text()
+
+    def subheading_text(self) -> str:
+        return self._subheading.text()
+
+    def empty_message(self) -> str:
+        """The empty state's text, ``""`` while a hop is shown."""
+
+        return self._empty_label.text() if not self._empty_label.isHidden() else ""
+
+    # -- internals -------------------------------------------------------------
+
+    def _button_section_hidden(self, action_id: str) -> bool:
+        for line in self._lines.values():
+            if action_id in line.buttons:
+                return line.container.isHidden() or bool(self._model.empty_message)
+        return True
+
+    def _emit_action(self, action_id: str) -> None:
+        key = self._model.key
+        if not key:
+            return
+        run_guarded_action(
+            "acting on the hop", lambda: self.action_requested.emit(action_id, key), parent=self
+        )
+
+    def _apply_model(self) -> None:
+        model = self._model
+        empty = bool(model.empty_message)
+        self._empty_label.setText(model.empty_message)
+        self._empty_label.setVisible(empty)
+        self._heading.setText(model.heading)
+        self._heading.setVisible(not empty and bool(model.heading))
+        self._subheading.setText(model.subheading)
+        self._subheading.setVisible(not empty and bool(model.subheading))
+        self._heading_row.setVisible(
+            not self._heading.isHidden() or not self._subheading.isHidden()
+        )
+        self._place_subheading()
+        for line_id, line in self._lines.items():
+            spec = model.lines.get(line_id)
+            shown = spec is not None and spec.visible and not empty
+            line.container.setVisible(shown)
+            if spec is None:
+                continue
+            line.status.setText(spec.status)
+            line.details.setText("\n".join(spec.details))
+            line.details.setVisible(bool(spec.details))
+            line.tone = spec.tone
+        for action_id, button in self._buttons.items():
+            action = model.actions.get(action_id, HopCardAction())
+            default_text = next(
+                text
+                for actions in LINE_ACTIONS.values()
+                for candidate_id, text, _name in actions
+                if candidate_id == action_id
+            )
+            button.setText(action.text or default_text)
+            button.setToolTip(action.tooltip)
+            button.setEnabled(action.enabled)
+            button.setVisible(action.visible and not empty)
+        # A route with no line to show (a result-only band's direct route) is not shown.
+        for group, section in ((self._direct_group, DIRECT_LINES), (self._neb_group, NEB_LINES)):
+            group.setVisible(
+                not empty
+                and any(not self._lines[line_id].container.isHidden() for line_id, _ in section)
+            )
+        # Only a hop with both routes to run has the choice the caption speaks of.
+        self._routes_caption.setVisible(
+            not self._direct_group.isHidden() and not self._neb_group.isHidden()
+        )
+        self._place_line_buttons()
+        self._apply_tones()
+
+    def _apply_tones(self) -> None:
+        palette = current_palette()
+        for line in self._lines.values():
+            tone = line.tone
+            colour: QColor | None
+            if tone.startswith("job:"):
+                colour = status_brush(tone[4:]).color()
+            elif tone == "warning":
+                colour = QColor(palette.warning)
+            elif tone == "muted":
+                colour = QColor(palette.text_muted)
+            else:
+                colour = None
+            set_label_text_colour(line.status, colour)
+
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event) and self._lines:
+            self._apply_tones()

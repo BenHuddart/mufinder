@@ -229,6 +229,50 @@ def energy_barrier_job_seed_provenance(
     return {}
 
 
+def transition_states_held_by_active_nebs(
+    document: ProjectDocument,
+    neb_definitions: Sequence[CalculationDefinition],
+    path_definitions: Sequence[CalculationDefinition],
+) -> set[UUID]:
+    """Return the transition states an active (queued or running) NEB job depends on.
+
+    For every hop that any of ``neb_definitions`` binds to an active job: the
+    transition state it links to (by id, or by the source key it is bound
+    under) and the one the job was seeded from. Nothing may reclassify or
+    remove one of these until its job ends.
+    """
+
+    held: set[UUID] = set()
+    source_keys: set[str] = set()
+    for definition in neb_definitions:
+        mapping = definition.parameters.get("job_ids_by_label")
+        if not isinstance(mapping, Mapping):
+            continue
+        for key in mapping:
+            job = job_for_mapping_key(
+                document, definition, str(key), calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE
+            )
+            if job is None or job.status != JobStatus.ACTIVE:
+                continue
+            raw_id, raw_source_key, _stale = energy_barrier_saddle_link_fields(
+                document, definition, path_definitions, str(key)
+            )
+            if (site_id := uuid_or_none(raw_id)) is not None:
+                held.add(site_id)
+            if str(raw_source_key or "").strip():
+                source_keys.add(str(raw_source_key).strip())
+            provenance = energy_barrier_job_seed_provenance(path_definitions, job.id)
+            if (seeded := uuid_or_none(provenance.get("seeded_saddle_site_id"))) is not None:
+                held.add(seeded)
+    if source_keys:
+        held.update(
+            record.id
+            for record in document.stopping_sites.values()
+            if record.source_key and record.source_key in source_keys
+        )
+    return held
+
+
 def energy_barrier_band_seed_provenance(
     document: ProjectDocument | None,
     band: EnergyBarrierCompletedNebCandidate,
@@ -786,9 +830,15 @@ def _endpoint_energy_run_id(
     return run.id if run is not None else None
 
 
-def _endpoint_rerun_reasons(
+def endpoint_rerun_reasons(
     document: ProjectDocument, reactant: QuantumSourceCandidate, product: QuantumSourceCandidate
 ) -> tuple[str, ...]:
+    """Say which of a hop's endpoints was relaxed again since the hop was generated.
+
+    Empty when both endpoints' energies still come from the hop's own runs; a direct
+    barrier is withheld otherwise.
+    """
+
     reasons: list[str] = []
     for role, endpoint in (("initial", reactant), ("final", product)):
         if _endpoint_energy_run_id(document, endpoint) != endpoint.run.id:
@@ -934,7 +984,7 @@ def energy_barrier_hop_projection(
             # A live link is the saddle evaluated, with or without a band; the
             # direct route belongs to it, never to a seed the hop no longer links.
             if summary.direct_saddle is not None and live_record is not None and not saddle_stale:
-                rerun = _endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
+                rerun = endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
                 direct = (
                     HopBarrierEnergies(method="direct", comparable=False, caveats=rerun)
                     if rerun

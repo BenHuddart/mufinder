@@ -2585,3 +2585,46 @@ def test_nearest_symmetry_image_prefers_pure_translation_on_distance_tie() -> No
     )
     np.testing.assert_allclose(pos, (0.75, 0.5, 0.5), atol=1e-6)
     np.testing.assert_allclose(rot, np.eye(3), atol=1e-6)
+
+
+def test_unwrapped_track_follows_the_nearest_image_by_the_lattice_metric() -> None:
+    from mufinder.science.energy_barriers import unwrapped_track
+    from mufinder.science.lattice import nearest_image_delta
+
+    # A strongly sheared cell: rounding each fractional component on its own picks a
+    # farther image than the lattice metric does.
+    lattice = [[5.0, 0.0, 0.0], [4.6, 2.0, 0.0], [0.0, 0.0, 5.0]]
+    positions = [[0.9, 0.1, 0.5], [0.4, 0.55, 0.5], [0.95, 0.05, 0.5]]
+
+    track = unwrapped_track(positions, lattice)
+
+    assert track[0] == positions[0]
+    metric = np.asarray(lattice, dtype=float)
+    for previous, current, raw in zip(track, track[1:], positions[1:], strict=False):
+        step = np.subtract(current, previous)
+        expected = nearest_image_delta(raw, previous, lattice)
+        assert np.allclose(step, expected)
+        # The same site: a whole number of cells from where the image holds it.
+        assert np.allclose(np.subtract(current, raw), np.round(np.subtract(current, raw)))
+        naive = np.subtract(raw, previous)
+        naive -= np.round(naive)
+        assert np.linalg.norm(step @ metric) <= np.linalg.norm(naive @ metric) + 1e-9
+    # At least one step is shorter than per-component rounding would give.
+    naive_steps = [
+        np.subtract(b, a) - np.round(np.subtract(b, a)) for a, b in zip(positions, positions[1:])
+    ]
+    assert any(
+        np.linalg.norm(np.subtract(b, a) @ metric) < np.linalg.norm(n @ metric) - 1e-6
+        for a, b, n in zip(track, track[1:], naive_steps)
+    )
+
+
+def test_unwrapped_track_crosses_a_cell_boundary_without_jumping() -> None:
+    from mufinder.science.energy_barriers import unwrapped_track
+
+    lattice = [[5.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0]]
+
+    track = unwrapped_track([[0.9, 0.5, 0.5], [0.95, 0.5, 0.5], [0.05, 0.5, 0.5]], lattice)
+
+    assert np.allclose(track, [[0.9, 0.5, 0.5], [0.95, 0.5, 0.5], [1.05, 0.5, 0.5]])
+    assert unwrapped_track([], lattice) == []

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from copy import deepcopy
@@ -10,7 +10,7 @@ from functools import cache, wraps
 import importlib.util
 import logging
 import math
-from typing import Literal
+from typing import Any, Literal
 
 from ase import Atoms
 from ase.data import atomic_numbers, covalent_radii
@@ -124,6 +124,7 @@ class _ViewerPointOverlaySpec:
     radii: np.ndarray
     alpha: float
     shape: PointOverlayShape = "sphere"
+    on_top: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,6 +135,7 @@ class _ViewerLineOverlaySpec:
     width: float
     alpha: float
     arrow: bool
+    on_top: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -925,6 +927,15 @@ def _camera_state_from_vectors(
     cos_roll = float(np.clip(np.dot(default_up, up_vector), -1.0, 1.0))
     roll = math.degrees(math.atan2(sin_roll, cos_roll))
     return _CameraState(elev=float(elev), azim=float(azim), roll=float(roll))
+
+
+#: The camera stands this many times the framed box's largest span from its centre.
+_FIT_DISTANCE_PER_SPAN = 2.6
+#: The camera's view angle in degrees (VTK's default). Enabling the parallel projection
+#: sets its scale (half the visible height) to the camera's distance × sin(angle / 2).
+_VIEW_ANGLE_DEG = 30.0
+#: The parallel scale per unit of the framed box's largest span, as rendered.
+_PARALLEL_SCALE_PER_SPAN = _FIT_DISTANCE_PER_SPAN * math.sin(math.radians(_VIEW_ANGLE_DEG / 2.0))
 
 
 def _camera_vectors_from_state(state: _CameraState) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -2220,6 +2231,9 @@ class AtomicStructureViewer(QWidget):
         # The sphere segments the drawn point overlays were built with.
         self._pyvista_point_overlay_resolution: int | None = None
         self._pyvista_line_overlay_actors: list[object] = []
+        # Overlay actors drawn over the atoms, and the renderer that draws them.
+        self._pyvista_on_top_actors: list[object] = []
+        self._pyvista_on_top_renderer: Any = None
         self._pyvista_selection_actor = None
         # The atoms the selection highlight draws, one sphere each, in mesh order.
         self._pyvista_selection_atoms: tuple[int, ...] = ()
@@ -2232,6 +2246,9 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_spin_rows = np.empty(0, dtype=int)
         self._pyvista_drawn_spins: np.ndarray | None = None
         self._pyvista_last_camera_signature: tuple[float, ...] | None = None
+        # A frame_points fit by visible width, held to refit when the canvas changes shape.
+        self._auto_fit: tuple[np.ndarray, np.ndarray, float, float] | None = None
+        self._auto_fit_aspect = 1.0
         self._pyvista_camera_snapshot: tuple[np.ndarray, np.ndarray, np.ndarray, float] | None = (
             None
         )
@@ -2333,6 +2350,174 @@ class AtomicStructureViewer(QWidget):
         self._selection_label.setHidden(compact)
         self._refresh_interaction_hint_layout()
 
+    def set_interaction_hint_as_tooltip(self, as_tooltip: bool) -> None:
+        """Give the mouse-hint line as the viewer's tooltip instead of a line of its own.
+
+        The selected-atom line stays; only the hint's height is given back to the view.
+        """
+
+        self._interaction_hint.setHidden(as_tooltip)
+        self.setToolTip(self._interaction_hint.text() if as_tooltip else "")
+        self._refresh_interaction_hint_layout()
+
+    @_renders_once
+    def frame_points(
+        self,
+        points: Sequence[Sequence[float]],
+        *,
+        padding_ang: float = 2.5,
+        look_across: Sequence[float] | None = None,
+        visible_width_ang: float | None = None,
+        centre: Sequence[float] | None = None,
+    ) -> None:
+        """Point the camera at ``points`` (Cartesian, Å), padded by ``padding_ang`` on every side.
+
+        It moves the camera only: every atom stays drawn. The framing holds while
+        the view is rotated or turned along an axis, until the structure is
+        replaced or ``Reset view`` frames the whole structure again.
+
+        ``look_across`` (a Cartesian direction) turns the camera to look
+        perpendicular to it, from the side nearest the current view, with the
+        direction running left to right across the canvas. With it,
+        ``visible_width_ang`` sets how wide the view is, centred on ``centre``
+        (the points' middle by default); the view widens past that only to keep
+        every point ``padding_ang`` inside its edges. That fit follows the
+        canvas's shape as it is laid out or resized, until the camera is moved.
+        """
+
+        array = np.asarray(points, dtype=float).reshape(-1, 3)
+        if not len(array) or not np.all(np.isfinite(array)):
+            return
+        self._auto_fit = None
+        if look_across is not None:
+            self._look_across(np.asarray(look_across, dtype=float).reshape(3))
+        if look_across is not None and visible_width_ang is not None:
+            middle = (
+                0.5 * (np.min(array, axis=0) + np.max(array, axis=0))
+                if centre is None
+                else np.asarray(centre, dtype=float).reshape(3)
+            )
+            self._auto_fit = (array, middle, float(visible_width_ang), float(padding_ang))
+            self._apply_auto_fit()
+            return
+        mins = np.min(array, axis=0) - float(padding_ang)
+        maxs = np.max(array, axis=0) + float(padding_ang)
+        self._set_limits(mins, maxs)
+
+    def _set_limits(self, mins: np.ndarray, maxs: np.ndarray) -> None:
+        self._limits = (
+            (float(mins[0]), float(maxs[0])),
+            (float(mins[1]), float(maxs[1])),
+            (float(mins[2]), float(maxs[2])),
+        )
+        self._pyvista_camera_snapshot = None
+        self._render()
+
+    def _apply_auto_fit(self) -> None:
+        """Frame the held visible-width fit at the canvas's current shape."""
+
+        if self._auto_fit is None:
+            return
+        points, middle, width_ang, margin_ang = self._auto_fit
+        span = self._span_for_visible_width(points, middle, width_ang, margin_ang)
+        self._set_limits(middle - 0.5 * span, middle + 0.5 * span)
+        self._auto_fit_aspect = self._canvas_aspect()
+
+    def _refit_after_resize(self) -> None:
+        """Fit again for the canvas's new shape, unless the camera was moved since."""
+
+        if self._auto_fit is None or self._shutting_down:
+            return
+        if abs(self._canvas_aspect() - self._auto_fit_aspect) < 1e-3:
+            return
+        signature = self._pyvista_camera_signature()
+        last = self._pyvista_last_camera_signature
+        if signature is not None and last is not None and signature != last:
+            # Rotated, zoomed or panned by hand since the fit: that view is the user's now.
+            self._auto_fit = None
+            return
+        self._apply_auto_fit()
+
+    def _canvas_aspect(self) -> float:
+        width, height = self._canvas.width(), self._canvas.height()
+        return width / height if width > 0 and height > 0 else 1.0
+
+    def _screen_axes(self) -> tuple[np.ndarray, np.ndarray]:
+        """The camera's screen right and up directions, from its stored state."""
+
+        # As the PyVista camera is placed from the state (_apply_pyvista_camera).
+        state = self._camera_state
+        elev, azim = math.radians(float(state.elev)), math.radians(float(state.azim))
+        towards_camera = np.array(
+            [math.cos(elev) * math.cos(azim), math.cos(elev) * math.sin(azim), math.sin(elev)]
+        )
+        reference_up = np.array([0.0, 0.0, 1.0])
+        if abs(float(np.dot(towards_camera, reference_up))) > 0.96:
+            reference_up = np.array([0.0, 1.0, 0.0])
+        right = _normalized_vector(
+            np.cross(towards_camera, reference_up), np.array([1.0, 0.0, 0.0])
+        )
+        up = _normalized_vector(np.cross(right, towards_camera), np.array([0.0, 0.0, 1.0]))
+        angle = math.radians(float(state.roll))
+        up = up * math.cos(angle) + np.cross(towards_camera, up) * math.sin(angle)
+        return np.cross(up, towards_camera), up
+
+    def _span_for_visible_width(
+        self, points: np.ndarray, middle: np.ndarray, width_ang: float, margin_ang: float
+    ) -> float:
+        """The framed box's span that shows ``width_ang`` across ``middle``, every point inside."""
+
+        right, up = self._screen_axes()
+        centred = points - middle
+        across = 2.0 * float(np.max(np.abs(centred @ right))) + 2.0 * margin_ang
+        tall = 2.0 * float(np.max(np.abs(centred @ up))) + 2.0 * margin_ang
+        aspect = self._canvas_aspect()
+        height = max(max(width_ang, across) / aspect, tall)
+        # The camera never stands nearer than 1 Å (_apply_pyvista_camera).
+        return max(height / (2.0 * _PARALLEL_SCALE_PER_SPAN), 1.0 / _FIT_DISTANCE_PER_SPAN)
+
+    def visible_extent_ang(self) -> tuple[float, float] | None:
+        """How wide and tall the view is at the framed centre, in Å; ``None`` before framing."""
+
+        if self._limits is None:
+            return None
+        span = max(high - low for low, high in self._limits)
+        # As _apply_pyvista_camera sets the parallel scale.
+        height = 2.0 * _PARALLEL_SCALE_PER_SPAN * max(span, 1.0 / _FIT_DISTANCE_PER_SPAN)
+        return height * self._canvas_aspect(), height
+
+    def _look_across(self, direction: np.ndarray) -> None:
+        """Turn the camera to look perpendicular to ``direction``, which runs left to right."""
+
+        length = float(np.linalg.norm(direction))
+        if not math.isfinite(length) or length <= 1e-9:
+            return
+        along = direction / length
+        camera_position, focal_point, _up = _camera_vectors_from_state(self._camera_state)
+        towards_camera = _normalized_vector(
+            np.asarray(camera_position, dtype=float) - np.asarray(focal_point, dtype=float),
+            np.array([0.0, 0.0, 1.0], dtype=float),
+        )
+        side = towards_camera - float(np.dot(towards_camera, along)) * along
+        if float(np.linalg.norm(side)) < 0.2:
+            # Looking (nearly) along the direction: step off it towards z, else x.
+            reference = np.array([0.0, 0.0, 1.0], dtype=float)
+            if abs(float(np.dot(reference, along))) > 0.9:
+                reference = np.array([1.0, 0.0, 0.0], dtype=float)
+            side = reference - float(np.dot(reference, along)) * along
+        side = side / float(np.linalg.norm(side))
+        # Screen right is forward × up; with up = along × forward it is ``along``.
+        forward = -side
+        up = np.cross(along, forward)
+        self._camera_state = _camera_state_from_vectors(
+            position=4.0 * side, focal_point=(0.0, 0.0, 0.0), view_up=up
+        )
+        self._axis.set_from_state(self._camera_state)
+        if self._triad_axis is not None:
+            self._triad_axis.set_from_state(self._camera_state)
+        self._view = (self._camera_state.elev, self._camera_state.azim)
+        self._view_roll = self._camera_state.roll
+
     def backend_ready(self) -> bool:
         """Whether the viewer has its VTK render windows, which its first show creates."""
 
@@ -2428,6 +2613,9 @@ class AtomicStructureViewer(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().resizeEvent(event)
         self._refresh_interaction_hint_layout()
+        if self._auto_fit is not None:
+            # After the layout has given the canvas its new size.
+            QTimer.singleShot(0, self, self._refit_after_resize)
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
@@ -2621,6 +2809,11 @@ class AtomicStructureViewer(QWidget):
 
         return self._structure is not None
 
+    def has_line_overlays(self) -> bool:
+        """Return whether line overlays are shown (loading a structure clears them)."""
+
+        return bool(self._line_overlay_specs)
+
     def set_empty_message(self, message: str) -> None:
         """Set what the viewer says while it holds no structure; empty says nothing."""
 
@@ -2684,6 +2877,7 @@ class AtomicStructureViewer(QWidget):
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
+        self._auto_fit = None
         self._pyvista_camera_snapshot = None
         self._pyvista_selection_actor = None
         self._pyvista_pick_actor = None
@@ -2975,8 +3169,9 @@ class AtomicStructureViewer(QWidget):
         ``(3,)`` / ``(N, 3)`` RGB floats in ``[0, 1]``), optional ``radii`` /
         ``sizes`` (scalar or length-``N`` Å, default ``0.22``), optional
         ``alpha`` (default ``0.92``), and optional ``shape`` (``"sphere"`` or
-        ``"diamond"``, default ``"sphere"``). Unknown ``shape`` values raise
-        :class:`ValueError`.
+        ``"diamond"``, default ``"sphere"``), and optional ``on_top``
+        (default ``False``): an overlay on top is drawn over the atoms, never
+        hidden behind them. Unknown ``shape`` values raise :class:`ValueError`.
         """
 
         specs: list[_ViewerPointOverlaySpec] = []
@@ -3078,6 +3273,7 @@ class AtomicStructureViewer(QWidget):
                         radii=np.asarray(radii, dtype=float).copy(),
                         alpha=float(np.clip(alpha, 0.0, 1.0)),
                         shape=shape,
+                        on_top=bool(entry.get("on_top", False)),
                     )
                 )
 
@@ -3090,7 +3286,12 @@ class AtomicStructureViewer(QWidget):
 
     @_renders_once
     def set_line_overlays(self, overlays: Iterable[Mapping[str, object]] | None) -> None:
-        """Attach zero or more line or arrow overlays."""
+        """Attach zero or more line or arrow overlays.
+
+        Each mapping gives ``start`` and ``end`` (or ``positions``, two rows), and
+        optionally ``color``, ``width``, ``alpha``, ``arrow`` and ``on_top``: an
+        overlay on top is drawn over the atoms, never hidden behind them.
+        """
 
         specs: list[_ViewerLineOverlaySpec] = []
         if overlays is not None:
@@ -3141,6 +3342,7 @@ class AtomicStructureViewer(QWidget):
                         width=max(1.0, width),
                         alpha=float(np.clip(alpha, 0.0, 1.0)),
                         arrow=bool(entry.get("arrow", False)),
+                        on_top=bool(entry.get("on_top", False)),
                     )
                 )
 
@@ -3304,6 +3506,7 @@ class AtomicStructureViewer(QWidget):
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
+        self._auto_fit = None
         self._pyvista_camera_snapshot = None
         self._render()
         self.view_state_changed.emit()
@@ -3705,6 +3908,9 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_bond_actors = []
         self._pyvista_spin_actors = []
         self._pyvista_drawn_spins = None
+        self._pyvista_on_top_actors = []
+        if self._pyvista_on_top_renderer is not None:
+            self._pyvista_on_top_renderer.RemoveAllViewProps()
         plotter.clear()
         _configure_transparent_pyvista_background(plotter)
         plotter.enable_parallel_projection()
@@ -3876,7 +4082,7 @@ class AtomicStructureViewer(QWidget):
             dtype=float,
         )
         spans = np.array([xlim[1] - xlim[0], ylim[1] - ylim[0], zlim[1] - zlim[0]], dtype=float)
-        distance = float(max(np.max(spans) * 2.6, 1.0))
+        distance = float(max(np.max(spans) * _FIT_DISTANCE_PER_SPAN, 1.0))
         elev = math.radians(float(self._camera_state.elev))
         azim = math.radians(float(self._camera_state.azim))
         view_direction = np.array(
@@ -3907,9 +4113,12 @@ class AtomicStructureViewer(QWidget):
         plotter.camera.position = tuple(float(value) for value in position)
         plotter.camera.focal_point = tuple(float(value) for value in center)
         plotter.camera.up = tuple(float(value) for value in up)
-        plotter.camera.parallel_scale = float(0.58 * max(np.max(spans), 1.0))
-        plotter.reset_camera_clipping_range()
         self._configure_pyvista_lighting(plotter, _pyvista_modules()[0], focal_point=center)
+        # After the lighting, whose parallel projection resets the scale from the distance.
+        plotter.camera.parallel_scale = float(
+            distance * math.sin(math.radians(_VIEW_ANGLE_DEG / 2.0))
+        )
+        plotter.reset_camera_clipping_range()
         self._capture_pyvista_camera_snapshot()
         self._pyvista_last_camera_signature = self._pyvista_camera_signature()
         self._axis.set_from_state(self._camera_state)
@@ -3957,6 +4166,8 @@ class AtomicStructureViewer(QWidget):
         )
         self._capture_pyvista_camera_snapshot()
         self._pyvista_last_camera_signature = signature
+        # Moved by hand: a held fit no longer follows the canvas.
+        self._auto_fit = None
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
         self._axis.set_from_state(self._camera_state)
@@ -4178,13 +4389,15 @@ class AtomicStructureViewer(QWidget):
                 render=False,
                 name=f"point-overlay-{index}",
             )
+            if spec.on_top:
+                self._raise_pyvista_actor(plotter, actor)
             self._pyvista_point_overlay_actors.append(actor)
             self._pyvista_drawn_point_overlay_specs.append(spec)
 
     def _draw_pyvista_line_overlays(self, plotter, pv) -> None:
         self._pyvista_line_overlay_actors = []
         grouped: dict[
-            tuple[tuple[float, float, float], float, float, bool],
+            tuple[tuple[float, float, float], float, float, bool, bool],
             list[tuple[np.ndarray, np.ndarray, np.ndarray, float, np.ndarray]],
         ] = {}
         for spec in self._line_overlay_specs:
@@ -4209,11 +4422,13 @@ class AtomicStructureViewer(QWidget):
                 shaft_end = end
                 cone_center = end
 
-            grouped.setdefault((color, width, alpha, arrow), []).append(
+            grouped.setdefault((color, width, alpha, arrow, bool(spec.on_top)), []).append(
                 (start, shaft_end, cone_center, float(head_length), unit)
             )
 
-        for group_index, ((color, width, alpha, arrow), segments) in enumerate(grouped.items()):
+        for group_index, ((color, width, alpha, arrow, on_top), segments) in enumerate(
+            grouped.items()
+        ):
             starts = np.asarray([segment[0] for segment in segments], dtype=float)
             shaft_ends = np.asarray([segment[1] for segment in segments], dtype=float)
             line_mesh = _build_pyvista_line_segments_mesh(pv, starts, shaft_ends)
@@ -4229,6 +4444,8 @@ class AtomicStructureViewer(QWidget):
                 name=f"line-overlay-{group_index}",
                 render=False,
             )
+            if on_top:
+                self._raise_pyvista_actor(plotter, line_actor)
             self._pyvista_line_overlay_actors.append(line_actor)
 
             if not arrow:
@@ -4257,6 +4474,8 @@ class AtomicStructureViewer(QWidget):
                 name=f"line-overlay-arrow-{group_index}",
                 render=False,
             )
+            if on_top:
+                self._raise_pyvista_actor(plotter, cone_actor)
             self._pyvista_line_overlay_actors.append(cone_actor)
 
     def _build_pyvista_isosurface_mesh(self, pv, *, vertices: np.ndarray, faces: np.ndarray):
@@ -4421,6 +4640,7 @@ class AtomicStructureViewer(QWidget):
         ):
             if (
                 new_spec.shape != drawn_spec.shape
+                or new_spec.on_top != drawn_spec.on_top
                 or new_spec.positions.shape != drawn_spec.positions.shape
                 or new_spec.radii.shape != drawn_spec.radii.shape
                 or new_spec.colors.shape != drawn_spec.colors.shape
@@ -4777,12 +4997,63 @@ class AtomicStructureViewer(QWidget):
 
         removed = False
         for actor in actors:
+            self._lower_pyvista_actor(actor)
             try:
                 plotter.remove_actor(actor, render=False)
                 removed = True
             except Exception:  # noqa: BLE001
                 continue
         return removed
+
+    def _on_top_renderer(self, plotter):
+        """The renderer drawn after the scene, over it, sharing its camera; made on first use.
+
+        It is a layer of its own in the render window, and a layer above the first
+        starts from an empty depth buffer, so what it draws is never hidden behind
+        the atoms. It takes no mouse events. ``None`` where the plotter has no
+        render window (a test fake).
+        """
+
+        main = getattr(plotter, "renderer", None)
+        window = getattr(plotter, "render_window", None)
+        if main is None or window is None:
+            return None
+        renderer = self._pyvista_on_top_renderer
+        if renderer is None:
+            from vtkmodules.vtkRenderingCore import vtkRenderer
+
+            renderer = vtkRenderer()
+            layer = int(window.GetNumberOfLayers())
+            window.SetNumberOfLayers(layer + 1)
+            renderer.SetLayer(layer)
+            renderer.InteractiveOff()
+            window.AddRenderer(renderer)
+            self._pyvista_on_top_renderer = renderer
+        renderer.SetViewport(*main.GetViewport())
+        renderer.SetActiveCamera(main.GetActiveCamera())
+        return renderer
+
+    def _raise_pyvista_actor(self, plotter, actor) -> None:
+        """Draw ``actor`` over the atoms: move it from the scene to the on-top renderer."""
+
+        self._pyvista_on_top_actors.append(actor)
+        renderer = self._on_top_renderer(plotter)
+        main = getattr(plotter, "renderer", None)
+        if renderer is None or main is None:
+            return
+        main.RemoveActor(actor)
+        renderer.AddActor(actor)
+
+    def _lower_pyvista_actor(self, actor) -> None:
+        """Take ``actor`` off the on-top renderer, if it is there."""
+
+        if not any(actor is drawn for drawn in self._pyvista_on_top_actors):
+            return
+        self._pyvista_on_top_actors = [
+            drawn for drawn in self._pyvista_on_top_actors if drawn is not actor
+        ]
+        if self._pyvista_on_top_renderer is not None:
+            self._pyvista_on_top_renderer.RemoveActor(actor)
 
     @staticmethod
     def _set_pyvista_actor_opacity(actor: object | None, opacity: float) -> bool:

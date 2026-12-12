@@ -2847,7 +2847,7 @@ def test_a_barrier_entry_formats_zero_and_negative_endpoint_delta_in_mev() -> No
     )
 
     assert entry_details(zero_entry).lines == ("endpoint ΔE 0 meV",)
-    assert entry_details(negative_entry).lines == ("endpoint ΔE -50 meV",)
+    assert entry_details(negative_entry).lines == ("endpoint ΔE \N{MINUS SIGN}50 meV",)
 
 
 def test_a_hyperfine_entry_gives_the_site_and_its_coupling() -> None:
@@ -3363,9 +3363,9 @@ def test_barrier_calculated_journal_entry_preserves_signed_negative_quantum_barr
     )
     entry = build_journal("Test", [record]).days[0].entries[0]
 
-    assert "200 meV (ZPE-corrected -182 meV)" in entry.body
+    assert "200 meV (ZPE-corrected \N{MINUS SIGN}182 meV)" in entry.body
     assert "saddle 4f · TS 1" in entry.detail_lines[0]
-    assert "reverse ZPE-corrected -182 meV" in entry.detail_lines[0]
+    assert "reverse ZPE-corrected \N{MINUS SIGN}182 meV" in entry.detail_lines[0]
     assert "Mixed ZPE scope: combines Full cell and Muon only phonons." in entry.detail_lines
 
 

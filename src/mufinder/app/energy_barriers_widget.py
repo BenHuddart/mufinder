@@ -1,16 +1,31 @@
-"""Energy Barriers workflow surface."""
+"""The Energy Barriers page: the Hops table, one large viewer and the current hop's step card.
+
+The page is built around the hop. The ``Hops`` table across the top lists
+every generated hop and every finished band whose hop is gone, with its NEB
+status, its barriers and the method they come from. Below it the structure
+viewer shows the current hop before its band (the pristine supercell with the
+hop's endpoints, arrow and linked saddle) or the selected image of its finished
+band, with the band's reaction profile in a strip underneath. Beside the viewer
+the step card (:class:`~mufinder.app.energy_barriers_hop_card.HopStepCard`)
+says what the hop's two routes have done and offers their next actions.
+
+``Add hops…`` and ``Choose…`` open the page's dialogs
+(:mod:`mufinder.app.energy_barriers_dialogs`).
+"""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+import dataclasses
 from dataclasses import dataclass
 from typing import Any
 
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import DrawEvent, KeyEvent, MouseButton, MouseEvent
 from matplotlib.lines import Line2D
+from matplotlib.text import Annotation
 import numpy as np
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -18,11 +33,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QPushButton,
-    QSizePolicy,
     QSplitter,
-    QTabWidget,
     QToolButton,
     QToolTip,
     QVBoxLayout,
@@ -30,22 +42,37 @@ from PySide6.QtWidgets import (
 )
 
 from mufinder.app.action_errors import run_guarded_action
-from mufinder.app.eliding_label import ElidingLabel
-from mufinder.app.text_editing import refresh_line_edit
 from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.eliding_label import ElidingLabel
+from mufinder.app.energy_barriers_dialogs import (
+    AddHopsDialog,
+    AddHopsEndpoints,
+    AddHopsHandler,
+    ChooseTransitionStateDialog,
+)
+from mufinder.app.energy_barriers_hop_card import (
+    NO_HOP_SELECTED_TEXT,
+    NO_HOPS_TEXT,
+    HopCardModel,
+    HopStepCard,
+)
 from mufinder.app.export_dialogs import (
     CSV_FORMAT,
     DAT_FORMAT,
     ask_save_path,
-    write_export,
     report_export_saved,
+    write_export,
 )
-from mufinder.app.plot_canvas import PlotFrame, create_plot_canvas
+from mufinder.app.plot_canvas import DEFAULT_MINIMUM_CANVAS_SIZE, PlotFrame, create_plot_canvas
+from mufinder.app.selection_snapshot import (
+    SelectionSnapshotToolButton,
+    focus_table_after_removal,
+    resolve_target_keys,
+)
 from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
     arrow_icon,
-    controls_scroll_area,
     current_palette,
     form_spacing,
     is_theme_change_event,
@@ -59,15 +86,10 @@ from mufinder.app.theme import (
     style_section_subtitle,
     style_section_title,
 )
-from mufinder.app.selection_snapshot import (
-    SelectionSnapshotToolButton,
-    focus_table_after_removal,
-    resolve_target_keys,
-)
 from mufinder.app.transition_state_explorer_widget import TransitionStateExplorerWidget
 from mufinder.app.workflow_row_widget import (
-    RowRemover,
     STALE_ROW_STATUS,
+    RowRemover,
     SourceTableWidget,
     confirm_removal_with_jobs,
 )
@@ -81,7 +103,6 @@ from mufinder.app.workflow_table_utils import (
     bind_delete_shortcuts,
     cancelled_jobs_text,
     create_workflow_table,
-    distribute_spare_column_width,
     fit_table_height_to_rows,
     format_energy_mev,
     name_row_control,
@@ -93,6 +114,7 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem
+from mufinder.science.energy_barriers import unwrapped_track
 from mufinder.services.tabular_export import (
     ExportProvenance,
     TableColumn,
@@ -101,45 +123,59 @@ from mufinder.services.tabular_export import (
     write_table_export,
 )
 
-# The path table shows up to this many rows when the page has room, and always holds
-# the smaller number, so a short path list never scrolls. The default window fits the
-# smaller number with the inspector at its minimum.
-_MAX_VISIBLE_PATH_ROWS = 5
-_MIN_HELD_PATH_ROWS = 3
+#: The Hops table shows this many rows; more scroll inside it.
+_VISIBLE_HOP_ROWS = 3
 
-_NO_ENDPOINT_SELECTED_TEXT = "None selected"
-_NO_ENDPOINTS_AVAILABLE_TEXT = "No relaxed stopping sites yet"
-_NO_PATH_SELECTED_TITLE = "No path selected"
-_SELECT_A_PATH_HINT = "Select a path to see its hop, or its band once it has run."
+#: Where the width the user dragged the step card to is remembered between runs.
+CARD_WIDTH_SETTINGS_KEY = "ui/energy_barriers_card_width"
+#: The page's title, which its pop-out windows' titles start with.
+PAGE_TITLE = "Energy Barriers"
+#: What the popped-out viewer window holds; its title is ``<page> - <this>``, as the
+#: plot pop-out windows are named.
+VIEWER_WINDOW_NAME = "Structure viewer"
+#: The step card's width before the user drags it, in average character widths.
+_DEFAULT_CARD_WIDTH_CHARS = 49
+#: The narrowest the step card goes, in average character widths.
+_MINIMUM_CARD_WIDTH_CHARS = 43
+#: The narrowest the viewer goes before the card gives way, in average character widths.
+_MINIMUM_VIEWER_WIDTH_CHARS = 48
+#: The width the viewer keeps however wide the card is dragged, where the page has room
+#: (a page at least 936 px wide), in pixels.
+_VIEWER_KEPT_WIDTH = 560
+
+_SELECT_A_HOP_HINT = "Select a hop to see it, or its band once it has run."
 _EXPORT_PROFILE_TEXT = "Export profile…"
+_EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a hop whose band has finished to export its profile."
 _EXPORT_PROFILE_TOOLTIP = (
     "Save the reaction profile of the band shown, one row per image, as a .dat or .csv file."
 )
-_EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a path whose band has finished to export its profile."
 _AUTO_IDPP_TEXT = "Auto (IDPP)"
-_LINKED_SADDLE_STATUS = "linked saddle"
 _SADDLE_REMOVE_COLUMN_WIDTH = 34
+#: What the Method column says for barriers from a linked transition state and from a band.
+METHOD_DIRECT = "direct"
+METHOD_NEB = "NEB"
 
-_PATH_COLUMNS: tuple[tuple[str, str], ...] = (
-    ("Hop", "Initial and final equilibrium stopping sites and hop direction"),
-    ("Length", "Straight-line distance between the unwrapped hop endpoints in Å"),
+_HOP_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("Hop", "Initial and final equilibrium stopping sites, hop direction and length"),
     (
-        "Saddle / seed",
-        "Linked transition state for direct barriers and NEB seeding, or Auto (IDPP)",
-    ),
-    ("Farms", "Configured CASTEP task farms (Off when farming is disabled)"),
-    (
+        # Every job table names its status column Status; this one is the hop's NEB job.
         "Status",
-        "NEB job status, or linked saddle when direct barriers come from a relaxed transition state",
+        "The hop's NEB job status; stale when the hop's endpoints or linked saddle changed",
     ),
-    ("Forward", "Classical forward barrier in meV"),
+    ("Forward", "Forward barrier in meV; * marks caveats"),
     (
         "Fwd + ΔZPE",
-        "Zero-point-corrected forward barrier (ΔE_cl + ZPE_TS − ZPE_IS) in meV; * marks provenance notes",
+        "Zero-point-corrected forward barrier (ΔE_cl + ZPE_TS − ZPE_IS) in meV; "
+        "* marks provenance notes",
     ),
-    ("Reverse", "Classical reverse barrier in meV"),
-    ("Parameters", "Configure or inspect NEB parameters for this path"),
-    ("", "Remove this path and any NEB job it has from Energy Barriers"),
+    ("Reverse", "Reverse barrier in meV; * marks caveats"),
+    (
+        "Method",
+        "Where the barriers come from: the highest image of a finished NEB band, or a "
+        "linked transition state (direct)",
+    ),
+    ("Parameters", "Configure or inspect NEB parameters for this hop"),
+    ("", "Remove this hop and any NEB job it has from Energy Barriers"),
 )
 
 
@@ -153,7 +189,14 @@ class EnergyBarrierEndpointRow:
 
 @dataclass(frozen=True, slots=True)
 class EnergyBarrierSourceRow:
-    """One hop in the Paths table, with its linked saddle / seed and barriers."""
+    """One hop in the Hops table, with its NEB status, barriers and where they come from.
+
+    ``status`` is the NEB job's status word (``stale endpoint`` or ``stale
+    saddle`` when the hop cannot run as it stands). ``method`` names where the
+    barriers come from: :data:`METHOD_NEB`, :data:`METHOD_DIRECT`, or ``""``.
+    ``path_length``, ``saddle_seed`` and ``farms`` show in the row's tooltip and
+    on the step card.
+    """
 
     key: str
     hop: str
@@ -166,7 +209,8 @@ class EnergyBarrierSourceRow:
     barrier_forward_zpe: str = NO_VALUE_TEXT
     barrier_reverse: str = NO_VALUE_TEXT
     delta_energy: str = NO_VALUE_TEXT
-    #: Id of the finished NEB result; the inspector shows its band instead of the hop.
+    method: str = ""
+    #: Id of the finished NEB result; the viewer shows its band instead of the hop.
     band_key: str = ""
     transition_state_file: str = ""
     configured: bool = False
@@ -246,10 +290,56 @@ def band_profile_export(
     )
 
 
+class _BarrierLabel(Annotation):
+    """The forward-barrier label: over the highest image, slid sideways to stay in the axes.
+
+    Each draw centres it over the peak, then moves it just far enough to keep it
+    inside the axes and short of the pop-out button at their top right, so it
+    stays readable however narrow the step card makes the plot.
+    """
+
+    _GAP_PT = 6.0
+
+    def __init__(
+        self, text: str, *, xy: tuple[float, float], right_clearance_pt: float, color: str
+    ) -> None:
+        super().__init__(
+            text,
+            xy=xy,
+            xytext=(0.0, self._GAP_PT),
+            textcoords="offset points",
+            horizontalalignment="center",
+            verticalalignment="bottom",
+            color=color,
+            clip_on=True,
+            in_layout=False,
+        )
+        self._right_clearance_pt = right_clearance_pt
+
+    def draw(self, renderer) -> None:
+        if renderer is not None and self.axes is not None:
+            self._slide_into_axes(renderer)
+        super().draw(renderer)
+
+    def _slide_into_axes(self, renderer) -> None:
+        self.xyann = (0.0, self._GAP_PT)
+        extent = self.get_window_extent(renderer)
+        box = self.axes.bbox
+        pixels_per_point = renderer.points_to_pixels(1.0)
+        right = box.x1 - self._right_clearance_pt * pixels_per_point
+        shift = 0.0
+        if extent.x1 > right:
+            shift = right - extent.x1
+        if extent.x0 + shift < box.x0:
+            # A pixel's inset, so rounding never leaves it a hair outside.
+            shift = box.x0 + 1.0 - extent.x0
+        self.xyann = (shift / pixels_per_point, self._GAP_PT)
+
+
 class _BandProfilePlot(QWidget):
     """Reaction profile of one band: E − E₀ in meV against distance along the band in Å.
 
-    The plot is the single scrub surface for the inspector: clicking or dragging
+    The plot is the single scrub surface for a band: clicking or dragging
     selects the nearest image, and Left/Right arrow keys step through images once
     the plot has focus. It marks the transition state, the highest image, with the
     forward barrier beside it.
@@ -268,8 +358,9 @@ class _BandProfilePlot(QWidget):
     _LABEL_HEADROOM = 0.25
     # A label ending at the plot's right side stops short of the pop-out button.
     _POP_OUT_BUTTON_CLEARANCE_PT = 24
-    # Wide enough for the barrier label over a peak anywhere along the band.
-    _MINIMUM_CANVAS_SIZE = (320, 160)
+    # The shared minimum height; wide enough for a band's widest tick labels, and narrow
+    # enough for the step card at its narrowest (_MINIMUM_CARD_WIDTH_CHARS).
+    _MINIMUM_CANVAS_SIZE = (240, DEFAULT_MINIMUM_CANVAS_SIZE[1])
     _SERIES_MARKER_SIZE = 4.0
     _HIGHLIGHT_MARKER_SIZE = 8.0
 
@@ -283,14 +374,18 @@ class _BandProfilePlot(QWidget):
         self._axes: Axes | None = None
         self._selected_marker: Line2D | None = None
         self._background: Any = None
+        # Its height hint leaves a finished band's card unscrolled at 1280 × 960; a taller
+        # card gives the plot the rest.
         self._figure, self._canvas = create_plot_canvas(
-            figsize=(4.6, 2.4),
+            figsize=(4.6, 2.2),
             facecolor=self._drawn_palette.bg_primary,
             minimum_size=self._MINIMUM_CANVAS_SIZE,
         )
         self._canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._canvas.setAccessibleName("Reaction profile")
-        self._frame = PlotFrame(self._canvas, title="Reaction profile", parent=self)
+        self._frame = PlotFrame(
+            self._canvas, title="Reaction profile", parent=self, window_context=PAGE_TITLE
+        )
         # Moving the canvas between windows can lose the release of a drag.
         self._frame.popped_out_changed.connect(self._end_drag)
         layout = QVBoxLayout(self)
@@ -430,24 +525,13 @@ class _BandProfilePlot(QWidget):
         # Above the highest image no curve can pass, whatever the band's shape.
         low, high = axes.get_ylim()
         axes.set_ylim(low, high + self._LABEL_HEADROOM * (high - low))
-        along_band = (peak_distance - distances[0]) / max(distances[-1] - distances[0], 1e-12)
-        if along_band < 0.25:
-            alignment, offset = "left", 0
-        elif along_band > 0.75:
-            alignment, offset = "right", -self._POP_OUT_BUTTON_CLEARANCE_PT
-        else:
-            alignment, offset = "center", 0
-        axes.annotate(
-            f"Forward {format_energy_mev(barrier_mev / MEV_PER_EV)}",
+        label = _BarrierLabel(
+            f"Forward {format_energy_mev(barrier_mev / MEV_PER_EV, signed=True)}",
             xy=(peak_distance, barrier_mev),
-            xytext=(offset, 6),
-            textcoords="offset points",
-            horizontalalignment=alignment,
-            verticalalignment="bottom",
+            right_clearance_pt=self._POP_OUT_BUTTON_CLEARANCE_PT,
             color=palette.text_primary,
-            clip_on=True,
-            in_layout=False,
         )
+        axes.add_artist(label)
 
     def _on_draw(self, event: DrawEvent) -> None:
         """Keep the plot without the selected-image marker, then paint the marker on it.
@@ -558,7 +642,7 @@ def _build_image_stepper(
 ) -> tuple[QToolButton, QLabel, QToolButton]:
     """Create the shared previous / position / next image-stepper controls.
 
-    Used by both the inspector controls and the pop-out window; callers arrange
+    Used by both the page and the pop-out window; callers arrange
     the returned widgets in their own layout. ``on_step`` receives -1 or +1.
     """
 
@@ -582,80 +666,44 @@ def _build_image_stepper(
 
 
 class _ViewerPopoutWindow(QWidget):
-    """Floating tool window that hosts the inspector's structure viewer.
+    """Floating tool window that hosts the page's structure viewer.
 
     The ``Qt.Tool`` flag keeps the window above the main window while the
-    application is active, so scrubbing the band from the main
-    window does not bury the popped-out viewer. A mirrored image stepper lets
-    the user step through images from this window directly.
+    application is active, so scrubbing the band from the main window does not
+    bury the popped-out viewer. The image stepper is in the viewer's own control
+    row, so it comes with the viewer.
     """
 
     closing = Signal()
-    step_requested = Signal(int)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool)
-        self.setWindowTitle("Energy barriers structure viewer")
+        self.setWindowTitle(f"{PAGE_TITLE} - {VIEWER_WINDOW_NAME}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
 
-        stepper_row = QHBoxLayout()
-        stepper_row.setSpacing(form_spacing())
-        self._prev_button, self._position_label, self._next_button = _build_image_stepper(
-            self, lambda delta: self.step_requested.emit(delta)
-        )
-        stepper_row.addStretch(1)
-        stepper_row.addWidget(self._prev_button)
-        stepper_row.addWidget(self._position_label)
-        stepper_row.addWidget(self._next_button)
-        stepper_row.addStretch(1)
-        layout.addLayout(stepper_row)
-
     def take_viewer(self, viewer: QWidget) -> None:
         layout = self.layout()
         layout.insertWidget(0, viewer, 1)
-
-    def update_position(self, text: str, *, has_previous: bool, has_next: bool) -> None:
-        """Show the image position; without one (no band) the stepper is hidden."""
-
-        self._position_label.setText(text)
-        self._prev_button.setEnabled(has_previous)
-        self._next_button.setEnabled(has_next)
-        self._prev_button.setVisible(bool(text))
-        self._position_label.setVisible(bool(text))
-        self._next_button.setVisible(bool(text))
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         self.closing.emit()
         super().closeEvent(event)
 
 
-class _InspectorSplitter(QSplitter):
-    """Splitter that asks only for its minimum height, so the path table is served first.
-
-    The structure viewer prefers about 500 px. Asked for by size hint, that would leave the
-    table at its minimum however tall the window; the splitter still takes what is left.
-    """
-
-    def sizeHint(self) -> QSize:  # noqa: N802 - Qt API naming.
-        return QSize(super().sizeHint().width(), self.minimumSizeHint().height())
-
-
 class EnergyBarriersWidget(SourceTableWidget):
-    """Two-tab Energy Barriers workspace: Transition states and Paths & barriers.
+    """The Energy Barriers page; see the module docstring.
 
-    Above the tabs sit the shared Site catalogue endpoint pickers (``Initial`` and
-    ``Final``), maximum path length, ``Generate paths`` and symmetry note. Tab 1
-    embeds :class:`TransitionStateExplorerWidget` for 3D symmetry-guided saddle
-    discovery and hand-offs; Tab 2 holds the ``Paths`` job table (backed by
-    :class:`SourceTableWidget`), ``Selected path`` inspector, and NEB submission
-    bar.
+    The current hop is the table's current row while it is selected, else the
+    first selected row; the viewer and the step card follow it
+    (:attr:`path_selected`). The controller fills the card with
+    :meth:`set_hop_card` and carries out its actions
+    (:attr:`card_action_requested`).
     """
 
     change_reactant_requested = Signal()
     change_product_requested = Signal()
-    generate_paths_requested = Signal(str, str, str)
     cancel_requested = Signal(object)
     inspect_failed_requested = Signal(object)
     configure_result_requested = Signal(object)
@@ -663,36 +711,46 @@ class EnergyBarriersWidget(SourceTableWidget):
     submit_neb_cluster_requested = Signal(list)
     choose_saddle_requested = Signal(list)
     save_peak_requested = Signal(str)
-    active_tab_changed = Signal(int)
+    #: The Choose transition state dialog was shown.
+    choose_dialog_opened = Signal()
+    #: The Choose transition state dialog was closed.
+    choose_dialog_closed = Signal()
+    #: Link a saved transition state to a hop: the hop's key, the site id.
+    link_transition_state_requested = Signal(str, str)
+    #: An action of the step card: the action id and the hop's key.
+    card_action_requested = Signal(str, str)
     disposing = Signal()
-    #: The path the inspector should show; empty when no row is selected.
+    #: The hop the viewer and card should show; empty when there is none.
     path_selected = Signal(str)
 
-    # Path table columns:
-    # 0 Hop, 1 Length, 2 Saddle / seed, 3 Farms, 4 Status,
-    # 5 Forward, 6 Fwd + ΔZPE, 7 Reverse, 8 Parameters, 9 Remove (x).
-    _SADDLE_COLUMN = 2
-    _SOURCE_STATUS_COLUMN = 4
-    _SOURCE_CONFIGURE_COLUMN = 8
-    _SOURCE_REMOVE_COLUMN = 9
+    # Hop table columns:
+    # 0 Hop, 1 NEB, 2 Forward, 3 Fwd + ΔZPE, 4 Reverse, 5 Method, 6 Parameters, 7 Remove (x).
+    _SOURCE_STATUS_COLUMN = 1
+    _METHOD_COLUMN = 5
+    _SOURCE_CONFIGURE_COLUMN = 6
+    _SOURCE_REMOVE_COLUMN = 7
     _SOURCE_WORKFLOW_LABEL = "Energy Barriers"
     _CONFIGURE_SIGNAL = "configure_result_requested"
     _SUBMIT_LOCAL_SIGNAL = "submit_neb_local_requested"
     _SUBMIT_CLUSTER_SIGNAL = "submit_neb_cluster_requested"
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(self, parent: QWidget | None = None, *, settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self.setAccessibleName("Energy Barriers workflow")
-        self._reactant_key: str = ""
-        self._product_key: str = ""
-        self._has_project: bool = False
-        self._has_eligible_endpoints: bool = False
+        self._settings = settings if settings is not None else QSettings("MuFinder", "MuFinder")
+        self._endpoints = AddHopsEndpoints()
+        self._add_hops_handler: AddHopsHandler | None = None
+        self._add_hops_dialog: AddHopsDialog | None = None
         self._source_rows: list[EnergyBarrierSourceRow]
         # Flush-path guard: set_sources skips an unchanged rebuild.
         self._source_rows_valid = False
-        # What the inspector was last asked to show.
+        # What the viewer and card were last asked to show.
         self._inspected: tuple[str, ...] = ("", "", "", "", "", "")
         self._preview_structures: list[Structure] = []
+        #: The muon's position in each image of the band shown, unwrapped (Å).
+        self._preview_trail: list[tuple[float, float, float]] = []
+        # The hop shown before its band, kept to redraw its overlays in a new theme.
+        self._hop_shown: tuple[_Point, _Point, _Point | None] | None = None
         self._preview_rows: list[EnergyBarrierPreviewImageRow] = []
         # Where the shown band's name and provenance come from, for its profile export.
         self._preview_path_name: Callable[[], str] = str
@@ -700,7 +758,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_index = 0
         self._preview_reset_pending = True
         self._tab_order_dirty = True
-        #: Removes paths with their jobs (:meth:`set_row_remover`).
+        self._card_width_restored = False
+        #: Removes hops with their jobs (:meth:`set_row_remover`).
         self._row_remover: RowRemover | None = None
         self._preview_viewer: AtomicStructureViewer | None = None
         self._viewer_popout_window: _ViewerPopoutWindow | None = None
@@ -710,188 +769,168 @@ class EnergyBarriersWidget(SourceTableWidget):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(SPACING.xs)
 
-        title_row = QHBoxLayout()
-        title_row.setContentsMargins(0, 0, 0, 0)
-        title_row.setSpacing(form_spacing())
-        title = QLabel("Energy Barriers")
+        # The title and subtitle sit together, so the viewer keeps the height they save.
+        header = QVBoxLayout()
+        header.setContentsMargins(0, 0, 0, 0)
+        header.setSpacing(0)
+        title = QLabel(PAGE_TITLE, self)
         style_section_title(title)
-        title_row.addWidget(title)
-        title_row.addStretch(1)
-        self._path_symmetry_note = ElidingLabel("", self)
-        style_hint_text(self._path_symmetry_note)
-        self._path_symmetry_note.setAlignment(
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
-        )
-        self._path_symmetry_note.setVisible(False)
-        title_row.addWidget(self._path_symmetry_note, 1)
-        layout.addLayout(title_row)
-
+        header.addWidget(title)
         subtitle = QLabel(
             "Explore symmetry-guided transition states, validate saddle modes, and compute "
-            "classical and ZPE-corrected barriers."
+            "classical and ZPE-corrected barriers.",
+            self,
         )
         subtitle.setWordWrap(True)
         style_section_subtitle(subtitle)
-        layout.addWidget(subtitle)
+        header.addWidget(subtitle)
+        layout.addLayout(header)
+        layout.addWidget(self._build_hops_group())
 
-        layout.addLayout(self._build_shared_header())
+        self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self._lower_splitter.setChildrenCollapsible(False)
+        self._lower_splitter.addWidget(self._build_viewer_column())
+        self._hop_card = HopStepCard(self._lower_splitter)
+        self._hop_card.action_requested.connect(self.card_action_requested)
+        # The card's steps scroll under its heading.
+        self._card_scroll = self._hop_card.scroll_area()
+        self._hop_card.buttons_moved.connect(self._refresh_tab_order)
+        self._hop_card.set_band_profile(self._build_band_profile_panel())
+        self._hop_card.setMinimumWidth(
+            self.fontMetrics().averageCharWidth() * _MINIMUM_CARD_WIDTH_CHARS
+        )
+        self._lower_splitter.addWidget(self._hop_card)
+        self._lower_splitter.setStretchFactor(0, 1)
+        self._lower_splitter.setStretchFactor(1, 0)
+        self._lower_splitter.handle(1).setAccessibleName("Resize step card")
+        self._lower_splitter.splitterMoved.connect(self._on_lower_splitter_moved)
+        layout.addWidget(self._lower_splitter, 1)
 
-        self._tabs = QTabWidget(self)
-        self._tabs.setAccessibleName("Energy Barriers tabs")
-        self._tabs.currentChanged.connect(self._on_tab_changed)
-
-        self._explorer_scroll = controls_scroll_area(self._tabs)
-        self._explorer_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._transition_state_explorer = TransitionStateExplorerWidget(self._explorer_scroll)
-        self._explorer_scroll.setWidget(self._transition_state_explorer)
-        self._tabs.addTab(self._explorer_scroll, "Transition states")
-
-        self._paths_scroll = controls_scroll_area(self._tabs)
-        self._paths_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._paths_tab = self._build_paths_tab(self._paths_scroll)
-        self._paths_scroll.setWidget(self._paths_tab)
-        self._tabs.addTab(self._paths_scroll, "Paths && barriers")
-        layout.addWidget(self._tabs, 1)
+        self._choose_dialog = ChooseTransitionStateDialog(self)
+        self._choose_dialog.opened.connect(self.choose_dialog_opened)
+        self._choose_dialog.finished.connect(lambda _result: self.choose_dialog_closed.emit())
+        self._choose_dialog.link_requested.connect(self.link_transition_state_requested)
 
         self.clear_neb_preview()
         self._delete_shortcut, self._backspace_shortcut = bind_delete_shortcuts(
-            self._paths_tab, self._delete_selected_sources, action="removing paths"
+            self._sources_group, self._delete_selected_sources, action="removing hops"
         )
         self._update_actions()
+        self._refresh_card_empty_state()
+
+    # -- public ------------------------------------------------------------
 
     @property
     def transition_state_explorer(self) -> TransitionStateExplorerWidget:
-        """The embedded Transition states tab explorer widget."""
+        """The explorer in the Choose transition state dialog."""
 
-        return self._transition_state_explorer
+        return self._choose_dialog.explorer
 
-    def show_transition_states_tab(self) -> None:
-        """Switch to the ``Transition states`` tab."""
+    @property
+    def choose_dialog(self) -> ChooseTransitionStateDialog:
+        return self._choose_dialog
 
-        self._tabs.setCurrentWidget(self._explorer_scroll)
+    @property
+    def hop_card(self) -> HopStepCard:
+        return self._hop_card
 
-    def show_paths_tab(self) -> None:
-        """Switch to the ``Paths & barriers`` tab."""
+    def choose_dialog_open(self) -> bool:
+        """Whether the Choose transition state dialog is on screen."""
 
-        self._tabs.setCurrentWidget(self._paths_scroll)
+        return self._choose_dialog.isVisible()
 
-    def active_tab_index(self) -> int:
-        """Return the currently active tab index (0: Transition states, 1: Paths & barriers)."""
+    def open_choose_dialog(self, hop_key: str = "") -> None:
+        """Show the Choose transition state dialog with ``hop_key`` selected."""
 
-        return self._tabs.currentIndex()
+        self._choose_dialog.show_for_hop(hop_key)
 
-    def select_rows_for_keys(self, keys: Sequence[object]) -> bool:
-        """Select the path rows ``keys`` name on ``Paths & barriers``, switching tabs if found."""
+    def add_hops_dialog(self) -> AddHopsDialog | None:
+        """The Add hops dialog while it is open."""
 
-        found = any(row.key in keys for row in self._source_rows)
-        if found:
-            self.show_paths_tab()
-        return super().select_rows_for_keys(keys)
+        return self._add_hops_dialog
 
-    def _on_tab_changed(self, index: int) -> None:
-        if self.isVisible():
-            set_screen_tab_order(self)
-        else:
-            self._tab_order_dirty = True
-        self.active_tab_changed.emit(index)
+    def set_add_hops_handler(self, handler: AddHopsHandler) -> None:
+        """Add hops through ``handler`` (the controller's ``generate_paths``)."""
+
+        self._add_hops_handler = handler
+
+    def open_add_hops_dialog(self) -> None:
+        """Open the Add hops dialog, or raise it when it is already open."""
+
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.raise_()
+            self._add_hops_dialog.activateWindow()
+            return
+        handler = self._add_hops_handler or (lambda _reactant, _product, _length: False)
+        dialog = AddHopsDialog(self._endpoints, handler, self)
+        dialog.change_reactant_requested.connect(self.change_reactant_requested)
+        dialog.change_product_requested.connect(self.change_product_requested)
+        dialog.finished.connect(lambda _result, closed=dialog: self._on_add_hops_closed(closed))
+        self._add_hops_dialog = dialog
+        dialog.open()
+
+    def close_add_hops_dialog(self) -> None:
+        """Close the Add hops dialog, as Cancel does, when it is open."""
+
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.reject()
+
+    def _on_add_hops_closed(self, dialog: AddHopsDialog) -> None:
+        if self._add_hops_dialog is dialog:
+            self._add_hops_dialog = None
+        dialog.deleteLater()
+
+    def set_hop_card(self, model: HopCardModel) -> None:
+        """Show ``model`` on the step card; an empty model shows the page's empty state."""
+
+        if not model.key and not model.empty_message:
+            self._refresh_card_empty_state()
+            return
+        self._hop_card.set_model(model)
+
+    def current_hop_key(self) -> str:
+        """The hop the viewer and card show: see :class:`EnergyBarriersWidget`."""
+
+        return self._inspected[0]
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._cap_card_width()
+
+    def _cap_card_width(self) -> None:
+        """Keep the viewer at least _VIEWER_KEPT_WIDTH wide while the card is dragged wider.
+
+        Where the splitter is too narrow for that, the card keeps its own minimum and
+        the viewer gives way down to its minimum instead.
+        """
+
+        splitter = self._lower_splitter
+        room = splitter.width() - splitter.handleWidth() - _VIEWER_KEPT_WIDTH
+        self._hop_card.setMaximumWidth(max(self._hop_card.minimumWidth(), room))
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._cap_card_width()
+        if not self._card_width_restored:
+            self._card_width_restored = True
+            self._restore_card_width()
         if self._tab_order_dirty:
             self._tab_order_dirty = False
             set_screen_tab_order(self)
 
-    def _build_shared_header(self) -> QVBoxLayout:
-        header = QVBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(SPACING.xs)
+    # -- layout ------------------------------------------------------------
 
-        endpoints_row = QHBoxLayout()
-        endpoints_row.setContentsMargins(0, 0, 0, 0)
-        endpoints_row.setSpacing(form_spacing())
-
-        endpoints_row.addWidget(QLabel("Initial:", self))
-        self._reactant_label = ElidingLabel(_NO_ENDPOINTS_AVAILABLE_TEXT, self)
-        self._reactant_label.setAccessibleName("Initial endpoint")
-        self._reactant_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-        endpoints_row.addWidget(self._reactant_label)
-        self._change_reactant_button = QPushButton("Change…", self)
-        self._change_reactant_button.setAccessibleName("Change initial endpoint")
-        self._change_reactant_button.setToolTip(
-            "Choose the initial equilibrium stopping site from the Site catalogue."
-        )
-        self._change_reactant_button.clicked.connect(
-            lambda: run_guarded_action(
-                "choosing the initial endpoint",
-                self.change_reactant_requested.emit,
-                parent=self,
-            )
-        )
-        endpoints_row.addWidget(self._change_reactant_button)
-
-        endpoints_row.addWidget(QLabel("→", self))
-
-        endpoints_row.addWidget(QLabel("Final:", self))
-        self._product_label = ElidingLabel(_NO_ENDPOINTS_AVAILABLE_TEXT, self)
-        self._product_label.setAccessibleName("Final endpoint")
-        self._product_label.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
-        endpoints_row.addWidget(self._product_label)
-        self._change_product_button = QPushButton("Change…", self)
-        self._change_product_button.setAccessibleName("Change final endpoint")
-        self._change_product_button.setToolTip(
-            "Choose the final equilibrium stopping site from the Site catalogue."
-        )
-        self._change_product_button.clicked.connect(
-            lambda: run_guarded_action(
-                "choosing the final endpoint",
-                self.change_product_requested.emit,
-                parent=self,
-            )
-        )
-        endpoints_row.addWidget(self._change_product_button)
-        endpoints_row.addStretch(1)
-
-        max_length_label = QLabel("Max length", self)
-        endpoints_row.addWidget(max_length_label)
-        self._max_path_length_input = QLineEdit(self)
-        self._max_path_length_input.setPlaceholderText("Auto")
-        self._max_path_length_input.setClearButtonEnabled(True)
-        for clear_button in self._max_path_length_input.findChildren(QToolButton):
-            clear_button.setAccessibleName("Clear maximum path length")
-        self._max_path_length_input.setMaximumWidth(self.fontMetrics().horizontalAdvance("0" * 10))
-        self._max_path_length_input.setAccessibleName("Maximum path length in Å")
-        self._max_path_length_input.setToolTip(
-            "Optional maximum path length in Å. Leave blank to use MuFinder's automatic cutoff."
-        )
-        max_length_label.setBuddy(self._max_path_length_input)
-        endpoints_row.addWidget(self._max_path_length_input)
-        endpoints_row.addWidget(QLabel("Å", self))
-        self._generate_paths_button = QPushButton("Generate paths", self)
-        self._generate_paths_button.setAccessibleName("Generate paths")
-        self._generate_paths_button.clicked.connect(self._emit_generate_paths)
-        endpoints_row.addWidget(self._generate_paths_button)
-        header.addLayout(endpoints_row)
-        return header
-
-    def _build_paths_tab(self, parent: QWidget | None = None) -> QWidget:
-        tab = QWidget(parent or self._tabs)
-        tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(0, 0, 0, 0)
-        tab_layout.setSpacing(SPACING.xs)
-        tab_layout.addWidget(self._build_paths_group())
-        tab_layout.addWidget(self._build_inspector_group(), 1)
-        return tab
-
-    def _build_paths_group(self) -> QGroupBox:
-        self._sources_group = QGroupBox("Paths", self)
+    def _build_hops_group(self) -> QGroupBox:
+        self._sources_group = QGroupBox("Hops", self)
         sources_layout = QVBoxLayout(self._sources_group)
+        # The group's own padding is the margin, so the three rows leave the viewer its height.
         sources_layout.setContentsMargins(0, 0, 0, 0)
         sources_layout.setSpacing(SPACING.xs)
         self._sources_table = create_workflow_table(
-            tuple(header for header, _tip in _PATH_COLUMNS),
+            tuple(header for header, _tip in _HOP_COLUMNS),
             default_resize_mode=QHeaderView.ResizeMode.ResizeToContents,
             stretch_last_section=False,
-            accessible_name="Paths",
+            accessible_name="Hops",
             prefer_maximum_height=True,
             parent=self._sources_group,
         )
@@ -901,16 +940,21 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._sources_table.setColumnWidth(self._SOURCE_REMOVE_COLUMN, _SADDLE_REMOVE_COLUMN_WIDTH)
         set_header_tooltips(
             self._sources_table,
-            {header_text: tip for header_text, tip in _PATH_COLUMNS if header_text and tip},
+            {header_text: tip for header_text, tip in _HOP_COLUMNS if header_text and tip},
         )
         remove_header = self._sources_table.horizontalHeaderItem(self._SOURCE_REMOVE_COLUMN)
         if remove_header is not None:
-            remove_header.setToolTip(_PATH_COLUMNS[self._SOURCE_REMOVE_COLUMN][1])
-        distribute_spare_column_width(self._sources_table, {0: 3, self._SADDLE_COLUMN: 2})
+            remove_header.setToolTip(_HOP_COLUMNS[self._SOURCE_REMOVE_COLUMN][1])
+        # The Hop column elides, so the numbers never do; the full name is in the tooltip.
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._sources_table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._sources_table.itemSelectionChanged.connect(self._on_path_selection_changed)
+        self._sources_table.selectionModel().currentRowChanged.connect(
+            lambda *_args: self._update_inspected_path()
+        )
         self._sources_table.setToolTip(
-            "Right-click selected rows to run, cancel, inspect, configure, choose a saddle, or remove them."
+            "Right-click selected rows to run, cancel, inspect, configure, choose a saddle, or "
+            "remove them."
         )
         self._bind_source_row_menu(
             remove=lambda _rows: self._delete_selected_sources(),
@@ -922,7 +966,7 @@ class EnergyBarriersWidget(SourceTableWidget):
                     tooltip_for=lambda keys: (
                         ""
                         if self._keys_can_choose_saddle([str(key) for key in keys])
-                        else "Select a generated path whose NEB job is not active."
+                        else "Select a generated hop whose NEB job is not active."
                     ),
                 ),
                 RowMenuAction(
@@ -942,32 +986,25 @@ class EnergyBarriersWidget(SourceTableWidget):
         actions = QHBoxLayout()
         actions.setContentsMargins(0, 0, 0, 0)
         actions.setSpacing(form_spacing())
-        self._choose_saddle_button = QPushButton("Choose saddle / seed…", self._sources_group)
-        self._choose_saddle_button.setAccessibleName("Choose saddle or seed")
-        self._choose_saddle_button.clicked.connect(
-            lambda: run_guarded_action(
-                "choosing a saddle or NEB seed",
-                lambda: self._emit_choose_saddle(self.selected_source_keys()),
-                parent=self,
-            )
+        self._add_hops_button = QPushButton("Add hops…", self._sources_group)
+        self._add_hops_button.setToolTip(
+            "Choose two relaxed stopping sites and generate the hops between them."
         )
-        self._save_peak_button = QPushButton("Save peak as transition state", self._sources_group)
-        self._save_peak_button.setAccessibleName("Save peak as transition state")
-        self._save_peak_button.clicked.connect(self._emit_save_peak)
+        self._add_hops_button.clicked.connect(
+            lambda: run_guarded_action("adding hops", self.open_add_hops_dialog, parent=self)
+        )
         self._selection_count_label = QLabel("", self._sources_group)
         style_hint_text(self._selection_count_label)
         self._remove_sources_button = QPushButton(REMOVE_SELECTED_TEXT, self._sources_group)
         self._remove_sources_button.clicked.connect(self._delete_selected_sources)
         self._batch_configure_button = QPushButton("Configure…", self._sources_group)
         self._batch_configure_button.clicked.connect(self._emit_batch_configure)
-
         self._submit_neb_local_button = QPushButton(self._sources_group)
         self._submit_neb_cluster_button = QPushButton(self._sources_group)
         self._submit_neb_local_button.clicked.connect(self._emit_submit_local)
         self._submit_neb_cluster_button.clicked.connect(self._emit_submit_cluster)
 
-        actions.addWidget(self._choose_saddle_button)
-        actions.addWidget(self._save_peak_button)
+        actions.addWidget(self._add_hops_button)
         actions.addWidget(self._batch_configure_button)
         actions.addWidget(self._submit_neb_local_button)
         actions.addWidget(self._submit_neb_cluster_button)
@@ -987,75 +1024,105 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._cap_path_table_height()
         return self._sources_group
 
-    def _build_inspector_group(self) -> QGroupBox:
-        group = QGroupBox("Selected path", self)
-        inspector_layout = QVBoxLayout(group)
-        inspector_layout.setContentsMargins(0, 0, 0, 0)
-        inspector_layout.setSpacing(SPACING.xs)
+    def _build_viewer_column(self) -> QWidget:
+        column = QWidget(self)
+        self._viewer_column = column
+        column.setMinimumWidth(self.fontMetrics().averageCharWidth() * _MINIMUM_VIEWER_WIDTH_CHARS)
+        column_layout = QVBoxLayout(column)
+        column_layout.setContentsMargins(0, 0, 0, 0)
+        column_layout.setSpacing(SPACING.xs)
 
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(form_spacing())
-        self._preview_title = ElidingLabel(_NO_PATH_SELECTED_TITLE, group)
-        header.addWidget(self._preview_title, 1)
-        self._preview_summary = ElidingLabel("", group)
-        style_hint_text(self._preview_summary)
-        header.addWidget(self._preview_summary, 1)
-        self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, group)
-        self._export_profile_button.setAccessibleName("Export reaction profile")
-        self._export_profile_button.clicked.connect(self._export_profile)
-        header.addWidget(self._export_profile_button)
-        self._popout_viewer_button = QPushButton("Pop out viewer", group)
+        # Empty until there are hops: the card alone says how to add them.
+        self._preview_viewer_placeholder = QLabel("", column)
+        self._preview_viewer_placeholder.setWordWrap(True)
+        self._preview_viewer_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        style_hint_text(self._preview_viewer_placeholder)
+        column_layout.addWidget(self._preview_viewer_placeholder, 1)
+
+        self._popout_viewer_button = QPushButton("Pop out viewer")
         self._popout_viewer_button.setToolTip(
             "Open the structure viewer in its own resizable window. It stays linked to this page."
         )
         self._popout_viewer_button.clicked.connect(self._toggle_viewer_popout)
-        header.addWidget(self._popout_viewer_button)
-        inspector_layout.addLayout(header)
 
-        self._preview_notes = ElidingLabel("", group)
-        style_hint_text(self._preview_notes)
-        self._preview_notes.setVisible(False)
-        inspector_layout.addWidget(self._preview_notes)
-
-        self._preview_splitter = _InspectorSplitter(Qt.Orientation.Horizontal, group)
-        self._preview_splitter.setChildrenCollapsible(False)
-        # The band's profile and image stepper; hidden while no band is shown.
-        self._band_controls = QWidget(self._preview_splitter)
-        controls_layout = QVBoxLayout(self._band_controls)
-        controls_layout.setContentsMargins(0, 0, 0, 0)
-        controls_layout.setSpacing(SPACING.xs)
-
-        self._profile_plot = _BandProfilePlot(self._band_controls)
-        self._profile_plot.point_selected.connect(self._apply_preview_index)
-        controls_layout.addWidget(self._profile_plot, 1)
-
-        stepper_row = QHBoxLayout()
+        # The finished band's image stepper, which joins the viewer's control row (so it
+        # goes with the viewer into the pop-out window); hidden without a band.
+        self._band_controls = QWidget(column)
+        stepper_row = QHBoxLayout(self._band_controls)
+        stepper_row.setContentsMargins(0, 0, 0, 0)
         stepper_row.setSpacing(form_spacing())
         self._preview_prev_button, self._preview_position_label, self._preview_next_button = (
             _build_image_stepper(self._band_controls, self._step_preview)
         )
-        stepper_row.addStretch(1)
         stepper_row.addWidget(self._preview_prev_button)
         stepper_row.addWidget(self._preview_position_label)
         stepper_row.addWidget(self._preview_next_button)
-        stepper_row.addStretch(1)
-        controls_layout.addLayout(stepper_row)
+        self._band_controls.setVisible(False)
+        return column
 
-        self._preview_viewer_placeholder = QLabel(
-            _SELECT_A_PATH_HINT,
-            self._preview_splitter,
-        )
-        self._preview_viewer_placeholder.setWordWrap(True)
-        self._preview_viewer_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        style_hint_text(self._preview_viewer_placeholder)
-        self._preview_splitter.addWidget(self._band_controls)
-        self._preview_splitter.addWidget(self._preview_viewer_placeholder)
-        self._preview_splitter.setStretchFactor(0, 0)
-        self._preview_splitter.setStretchFactor(1, 1)
-        self._preview_splitter.setSizes([380, 520])
-        inspector_layout.addWidget(self._preview_splitter, 1)
-        return group
+    def _build_band_profile_panel(self) -> QWidget:
+        """The finished band's reaction profile and its export, shown on the step card."""
+
+        panel = QWidget(self)
+        self._band_profile_panel = panel
+        panel_layout = QVBoxLayout(panel)
+        panel_layout.setContentsMargins(0, 0, 0, 0)
+        panel_layout.setSpacing(SPACING.xs)
+        self._profile_plot = _BandProfilePlot(panel)
+        self._profile_plot.point_selected.connect(self._apply_preview_index)
+        panel_layout.addWidget(self._profile_plot, 1)
+        # The selected image's readout and the export share a row under the plot.
+        readout_row = QHBoxLayout()
+        readout_row.setContentsMargins(0, 0, 0, 0)
+        readout_row.setSpacing(form_spacing())
+        self._preview_summary = ElidingLabel("", panel)
+        self._preview_summary.setAccessibleName("Selected image")
+        style_hint_text(self._preview_summary)
+        readout_row.addWidget(self._preview_summary, 1)
+        self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, panel)
+        self._export_profile_button.setAccessibleName("Export reaction profile")
+        self._export_profile_button.clicked.connect(self._export_profile)
+        readout_row.addWidget(self._export_profile_button)
+        panel_layout.addLayout(readout_row)
+        panel.setVisible(False)
+        return panel
+
+    def _restore_card_width(self) -> None:
+        default = self.fontMetrics().averageCharWidth() * _DEFAULT_CARD_WIDTH_CHARS
+        raw_value = self._settings.value(CARD_WIDTH_SETTINGS_KEY, default)
+        try:
+            width = int(raw_value)
+        except (TypeError, ValueError):
+            width = default
+        if width <= 0:
+            width = default
+        total = max(self._lower_splitter.width(), self.width())
+        self._lower_splitter.setSizes([max(total - width, 1), width])
+
+    def _on_lower_splitter_moved(self, _position: int, _index: int) -> None:
+        # Only a drag lands here; setSizes() does not.
+        self._settings.setValue(CARD_WIDTH_SETTINGS_KEY, self._hop_card.width())
+
+    def _viewer_hint(self) -> str:
+        """What the empty viewer says with no hop current: nothing while there are no hops."""
+
+        return _SELECT_A_HOP_HINT if self._source_rows else ""
+
+    def _refresh_card_empty_state(self) -> None:
+        """Show the card's empty state, and the empty viewer's hint, when no hop is current."""
+
+        if self._inspected[0]:
+            return
+        if self._preview_viewer is None:
+            self._preview_viewer_placeholder.setText(self._viewer_hint())
+        elif not self.shows_band():
+            self._preview_viewer.set_empty_message(self._viewer_hint())
+        if self._source_rows:
+            self._hop_card.set_model(HopCardModel.empty(NO_HOP_SELECTED_TEXT))
+        else:
+            self._hop_card.set_model(HopCardModel.empty(NO_HOPS_TEXT))
+
+    # -- endpoints ---------------------------------------------------------
 
     def set_endpoints(
         self,
@@ -1067,71 +1134,78 @@ class EnergyBarriersWidget(SourceTableWidget):
         max_path_length_text: str = "",
         preserve_edits: bool = False,
     ) -> None:
-        """Show the selected initial and final equilibrium stopping sites."""
+        """Remember the chosen initial and final stopping sites for the Add hops dialog."""
 
-        self._has_project = bool(has_project)
-        self._has_eligible_endpoints = (
-            bool(reactant is not None or product is not None)
-            if has_eligible_endpoints is None
-            else bool(has_eligible_endpoints)
+        self._endpoints = AddHopsEndpoints(
+            reactant_key=reactant.key.strip() if reactant is not None else "",
+            reactant_label=reactant.label if reactant is not None else "",
+            product_key=product.key.strip() if product is not None else "",
+            product_label=product.label if product is not None else "",
+            has_project=bool(has_project),
+            has_eligible_endpoints=(
+                bool(reactant is not None or product is not None)
+                if has_eligible_endpoints is None
+                else bool(has_eligible_endpoints)
+            ),
+            max_path_length_text=max_path_length_text,
+            symmetry_note=self._endpoints.symmetry_note,
         )
-        self._reactant_key = reactant.key.strip() if reactant is not None else ""
-        self._product_key = product.key.strip() if product is not None else ""
-
-        empty_text = (
-            _NO_ENDPOINT_SELECTED_TEXT
-            if self._has_eligible_endpoints
-            else _NO_ENDPOINTS_AVAILABLE_TEXT
-        )
-        reactant_text = reactant.label if reactant is not None else empty_text
-        product_text = product.label if product is not None else empty_text
-        self._reactant_label.setText(reactant_text)
-        self._reactant_label.setToolTip(reactant_text)
-        self._product_label.setText(product_text)
-        self._product_label.setToolTip(product_text)
-
-        refresh_line_edit(
-            self._max_path_length_input,
-            max_path_length_text.strip(),
-            force=not preserve_edits,
-            commit_on_finish=False,
-        )
-        self._change_reactant_button.setEnabled(self._has_project)
-        self._change_product_button.setEnabled(self._has_project)
-        self._update_actions()
+        self._add_hops_button.setEnabled(bool(has_project))
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.set_endpoints(self._endpoints, preserve_edits=preserve_edits)
 
     def set_path_symmetry_note(self, text: str) -> None:
-        """Show which symmetry groups the generated paths; hidden when ``text`` is empty."""
+        """Say in the Add hops dialog which symmetry groups the hops; empty hides it."""
 
-        self._path_symmetry_note.setText(text)
-        self._path_symmetry_note.setToolTip(text)
-        self._path_symmetry_note.setVisible(bool(text))
+        endpoints = self._endpoints
+        self._endpoints = AddHopsEndpoints(
+            reactant_key=endpoints.reactant_key,
+            reactant_label=endpoints.reactant_label,
+            product_key=endpoints.product_key,
+            product_label=endpoints.product_label,
+            has_project=endpoints.has_project,
+            has_eligible_endpoints=endpoints.has_eligible_endpoints,
+            max_path_length_text=endpoints.max_path_length_text,
+            symmetry_note=text,
+        )
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.set_endpoints(self._endpoints, preserve_edits=True)
+
+    def selected_endpoint_keys(self) -> tuple[str, str]:
+        return (self._endpoints.reactant_key, self._endpoints.product_key)
+
+    # -- rows --------------------------------------------------------------
 
     def set_sources(self, rows: list[EnergyBarrierSourceRow]) -> None:
-        """Show ``rows``, keeping the selected paths; unchanged rows skip the rebuild."""
+        """Show ``rows``, keeping the selected hops; unchanged rows skip the rebuild."""
 
         rows = list(rows)
         if self._source_rows_valid and rows == self._source_rows:
             return
         self._source_rows_valid = True
         selected = set(self.selected_source_keys())
-        self._sources_group.setTitle(f"Paths ({len(rows)})")
+        current_key = self._current_row_key()
+        self._sources_group.setTitle(f"Hops ({len(rows)})" if rows else "Hops")
         self._set_source_rows(rows)
-        self._select_source_keys(selected)
+        self._select_source_keys(selected, current_key=current_key)
         self._cap_path_table_height()
         self._update_inspected_path()
+        self._refresh_card_empty_state()
 
     def source_row_values(self, row: EnergyBarrierSourceRow) -> tuple[str, ...]:
+        hop = f"{row.hop} · {row.path_length}" if row.path_length else row.hop
         return (
-            row.hop,
-            row.path_length,
-            row.saddle_seed,
-            row.farms,
+            hop,
             row.status,
             row.barrier_forward,
             row.barrier_forward_zpe,
             row.barrier_reverse,
+            # No method yet: the same dash as the other empty cells.
+            row.method or NO_VALUE_TEXT,
         )
+
+    def source_row_label(self, row: EnergyBarrierSourceRow) -> str:
+        return row.hop
 
     def create_source_row_cells(self, row_index: int, row: EnergyBarrierSourceRow) -> None:
         table = self._sources_table
@@ -1140,20 +1214,19 @@ class EnergyBarriersWidget(SourceTableWidget):
             item = table.item(row_index, column)
             if item is not None:
                 item.setToolTip(tooltip)
+                # The barriers, and an empty Method's dash, sit right as the other
+                # empty cells' dashes do.
+                if 2 <= column <= 4 or (column == 5 and not row.method):
+                    item.setTextAlignment(
+                        Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+                    )
 
         configure_button = table.cellWidget(row_index, self._SOURCE_CONFIGURE_COLUMN)
         if isinstance(configure_button, QPushButton):
             if row.stale:
                 configure_button.setEnabled(False)
                 configure_button.setToolTip(
-                    row.stale_reason or "This path's endpoints are stale and cannot be configured."
-                )
-            elif row.status.strip().lower() == _LINKED_SADDLE_STATUS:
-                style_workflow_configure_button(
-                    configure_button,
-                    workflow_label=self._SOURCE_WORKFLOW_LABEL,
-                    configured=row.configured,
-                    locked=False,
+                    row.stale_reason or "This hop's endpoints are stale and cannot be configured."
                 )
             elif row.saddle_stale:
                 style_workflow_configure_button(
@@ -1171,10 +1244,10 @@ class EnergyBarriersWidget(SourceTableWidget):
         remove_button.setText("x")
         remove_button.setAutoRaise(True)
         name_row_control(remove_button, "Remove", self.source_row_label(row), row=row_index)
-        remove_button.setToolTip("Remove this path and any NEB job it has from Energy Barriers.")
+        remove_button.setToolTip("Remove this hop and any NEB job it has from Energy Barriers.")
         remove_button.clicked.connect(
             lambda _checked=False, btn=remove_button, key=row.key: run_guarded_action(
-                "removing paths", self._on_path_remove_button_clicked, btn, key, parent=self
+                "removing hops", self._on_path_remove_button_clicked, btn, key, parent=self
             )
         )
         table.setCellWidget(row_index, self._SOURCE_REMOVE_COLUMN, remove_button)
@@ -1186,34 +1259,18 @@ class EnergyBarriersWidget(SourceTableWidget):
         table = getattr(self, "_sources_table", None)
         if table is None:
             return
-        palette = current_palette()
-        linked_brush = QBrush(QColor(palette.accent))
-        warning_brush = QBrush(QColor(palette.warning))
+        warning_brush = QBrush(QColor(current_palette().warning))
         with QSignalBlocker(table):
             for row_index, row in enumerate(getattr(self, "_source_rows", ())):
-                if row.stale:
-                    for column in range(table.columnCount()):
-                        item = table.item(row_index, column)
-                        if item is not None:
-                            item.setForeground(
-                                warning_brush
-                                if column == self._SOURCE_STATUS_COLUMN
-                                else muted_text_brush()
-                            )
-                    continue
                 for column in range(table.columnCount()):
                     item = table.item(row_index, column)
                     if item is None:
                         continue
                     if column == self._SOURCE_STATUS_COLUMN:
-                        if row.status.strip().lower() == _LINKED_SADDLE_STATUS:
-                            item.setForeground(linked_brush)
-                        elif row.saddle_stale:
-                            item.setForeground(warning_brush)
-                        else:
-                            item.setForeground(status_brush(row.status))
-                    elif column == self._SADDLE_COLUMN and row.saddle_stale:
-                        item.setForeground(warning_brush)
+                        stale = row.stale or row.saddle_stale
+                        item.setForeground(warning_brush if stale else status_brush(row.status))
+                    elif row.stale:
+                        item.setForeground(muted_text_brush())
                     else:
                         item.setForeground(QBrush())
 
@@ -1222,8 +1279,6 @@ class EnergyBarriersWidget(SourceTableWidget):
             entry = self._source_rows[row]
             if entry.stale or entry.saddle_stale:
                 return STALE_ROW_STATUS
-            if entry.status.strip().lower() == _LINKED_SADDLE_STATUS:
-                return "ready"
         return super()._source_row_status(row)
 
     def _configure_menu_rule(self) -> dict[str, Any]:
@@ -1232,111 +1287,108 @@ class EnergyBarriersWidget(SourceTableWidget):
                 0 <= row < len(self._source_rows) and not self._source_rows[row].stale
             ),
             "not_configurable_reason": lambda _rows: (
-                "Stale paths whose endpoints were reclassified cannot be configured."
+                "Stale hops whose endpoints were reclassified cannot be configured."
             ),
         }
 
-    def _row_by_key(self, key: str) -> EnergyBarrierSourceRow | None:
+    def row_for_key(self, key: str) -> EnergyBarrierSourceRow | None:
+        """The row of hop ``key``, or ``None``."""
+
         for row in self._source_rows:
             if row.key == key:
                 return row
         return None
 
+    def row_status_for_key(self, key: str) -> str:
+        """The status the run, cancel and inspect rules read for hop ``key``."""
+
+        for index, row in enumerate(self._source_rows):
+            if row.key == key:
+                return self._source_row_status(index)
+        return ""
+
     def _keys_can_choose_saddle(self, keys: Sequence[str]) -> bool:
-        matched = [row for key in keys if (row := self._row_by_key(key)) is not None]
-        if not matched:
-            return False
-        return any(
-            not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
-            for row in matched
-        )
+        matched = [row for key in keys if (row := self.row_for_key(key)) is not None]
+        return any(row_can_choose_saddle(row) for row in matched)
 
     def _key_can_promote_peak(self, key: str) -> bool:
-        row = self._row_by_key(key)
+        row = self.row_for_key(key)
         return bool(row is not None and row.can_promote_peak)
 
     def _emit_choose_saddle(self, keys: Sequence[str]) -> None:
         eligible = [
             key
             for key in dict.fromkeys(keys)
-            if (row := self._row_by_key(key)) is not None
-            and not row.stale
-            and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+            if (row := self.row_for_key(key)) is not None and row_can_choose_saddle(row)
         ]
         if eligible:
             self.choose_saddle_requested.emit(eligible)
 
-    def _emit_save_peak(self) -> None:
-        selected = self._selected_source_rows()
-        if len(selected) == 1 and selected[0].can_promote_peak:
-            run_guarded_action(
-                "saving NEB peak as a transition state",
-                lambda: self.save_peak_requested.emit(selected[0].key),
-                parent=self,
-            )
-
     def refresh_source_actions(self, selected_rows: Sequence[EnergyBarrierSourceRow]) -> None:
-        reactant_key, product_key = self.selected_endpoint_keys()
-        can_generate = bool(reactant_key and product_key)
-        self._generate_paths_button.setEnabled(can_generate)
         if selected_rows and all(row.stale for row in selected_rows):
             self._batch_configure_button.setEnabled(False)
 
-        can_choose = any(
-            not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
-            for row in selected_rows
-        )
-        self._choose_saddle_button.setEnabled(can_choose)
-        self._choose_saddle_button.setToolTip(
-            "Link a transition state for direct barriers and NEB seeding, or reset to Auto (IDPP)."
-            if can_choose
-            else "Select one or more non-active paths to choose a saddle or NEB seed."
-        )
+    def _current_row_key(self) -> str:
+        table = self._sources_table
+        row = table.currentRow()
+        if 0 <= row < len(self._source_rows):
+            return self._source_rows[row].key
+        return ""
 
-        can_promote = len(selected_rows) == 1 and bool(selected_rows[0].can_promote_peak)
-        self._save_peak_button.setEnabled(can_promote)
-        self._save_peak_button.setToolTip(
-            "Save this completed NEB band's interior peak image as a transition state in the Site catalogue."
-            if can_promote
-            else "Select one completed NEB band with a strict interior energy maximum."
-        )
-
-    def _select_source_keys(self, keys: set[str]) -> None:
+    def _select_source_keys(self, keys: set[str], *, current_key: str = "") -> None:
         """Select the rows ``keys`` name without announcing it, then refresh the actions."""
 
         table = self._sources_table
+        model = table.selectionModel()
         previous = table.blockSignals(True)
+        previous_model = model.blockSignals(True)
         try:
             table.clearSelection()
-            model = table.selectionModel()
             for row_index, row in enumerate(self._source_rows):
+                if row.key == current_key:
+                    model.setCurrentIndex(
+                        table.model().index(row_index, 0), model.SelectionFlag.NoUpdate
+                    )
                 if row.key in keys:
                     model.select(
                         table.model().index(row_index, 0),
                         model.SelectionFlag.Select | model.SelectionFlag.Rows,
                     )
         finally:
+            model.blockSignals(previous_model)
             table.blockSignals(previous)
+        table.viewport().update()
         self._update_actions()
         self._sources_feedback.refresh()
 
     def _cap_path_table_height(self) -> None:
         fit_table_height_to_rows(
             self._sources_table,
-            minimum_rows=_MIN_HELD_PATH_ROWS,
-            maximum_rows=_MAX_VISIBLE_PATH_ROWS,
+            minimum_rows=1,
+            maximum_rows=_VISIBLE_HOP_ROWS,
         )
 
     def _on_path_selection_changed(self) -> None:
         self._update_actions()
         self._update_inspected_path()
 
-    def _update_inspected_path(self) -> None:
-        """Ask for the first selected path when it, its band, saddle or barriers changed."""
+    def _inspected_row(self) -> EnergyBarrierSourceRow | None:
+        """The current row while it is selected, else the first selected row."""
 
         selected = self._selected_source_rows()
-        if selected:
-            row = selected[0]
+        if not selected:
+            return None
+        current_key = self._current_row_key()
+        for row in selected:
+            if row.key == current_key:
+                return row
+        return selected[0]
+
+    def _update_inspected_path(self) -> None:
+        """Ask for the current hop when it, its band, saddle or barriers changed."""
+
+        row = self._inspected_row()
+        if row is not None:
             inspected: tuple[str, ...] = (
                 row.key,
                 row.band_key,
@@ -1350,145 +1402,80 @@ class EnergyBarriersWidget(SourceTableWidget):
         if inspected != self._inspected:
             self._inspected = inspected
             self.path_selected.emit(inspected[0])
+            self._refresh_card_empty_state()
+
+    # -- viewer ------------------------------------------------------------
 
     def set_path_preview(
         self,
         *,
-        title: str,
-        summary: str,
         structure: Structure,
         start_cartesian: Sequence[float],
         end_cartesian: Sequence[float],
         saddle_cartesian: Sequence[float] | None = None,
-        notes: str = "",
     ) -> None:
-        """Show a hop that has no band: the pristine supercell with the hop arrow (and optional saddle)."""
+        """Show a hop without a band: the pristine supercell, framed on the hop.
+
+        The endpoints are marked, an arrow runs between them (through the linked
+        saddle's diamond when there is one), and the camera frames the unwrapped
+        hop; every atom stays drawn. ``Reset view`` frames the whole cell.
+        """
 
         self._clear_band()
-        self._preview_title.setText(title)
-        self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
-        self._preview_summary.setText(summary)
-        self._preview_summary.setToolTip(summary)
-        self._preview_notes.setText(notes)
-        self._preview_notes.setToolTip(notes)
-        self._preview_notes.setVisible(bool(notes))
         self._popout_viewer_button.setEnabled(True)
         start = tuple(float(value) for value in start_cartesian)
         end = tuple(float(value) for value in end_cartesian)
-        overlays = structure_overlay_colours()
-        points: list[dict[str, Any]] = [
-            {
-                "positions": [start],
-                "colors": [overlays.path_start],
-                "radii": [0.28],
-                "shape": "sphere",
-            },
-            {
-                "positions": [end],
-                "colors": [overlays.path_end],
-                "radii": [0.28],
-                "shape": "sphere",
-            },
-        ]
-        lines: list[dict[str, Any]] = []
-        if saddle_cartesian is not None:
-            saddle = tuple(float(value) for value in saddle_cartesian)
-            points.append(
-                {
-                    "positions": [saddle],
-                    "colors": [overlays.transition_state_marker],
-                    "radii": [0.32],
-                    "shape": "diamond",
-                }
-            )
-            lines.append(
-                {
-                    "start": start,
-                    "end": saddle,
-                    "color": overlays.path_arrow,
-                    "width": 6.5,
-                    "alpha": 0.92,
-                    "arrow": True,
-                }
-            )
-            lines.append(
-                {
-                    "start": saddle,
-                    "end": end,
-                    "color": overlays.path_arrow,
-                    "width": 6.5,
-                    "alpha": 0.92,
-                    "arrow": True,
-                }
-            )
-        else:
-            lines.append(
-                {
-                    "start": start,
-                    "end": end,
-                    "color": overlays.path_arrow,
-                    "width": 7.0,
-                    "alpha": 0.92,
-                    "arrow": True,
-                }
-            )
+        saddle = (
+            tuple(float(value) for value in saddle_cartesian)
+            if saddle_cartesian is not None
+            else None
+        )
+        self._hop_shown = (start, end, saddle)
+        points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
             viewer.set_structure(structure)
             viewer.select_atoms([])
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
+            _frame_hop(viewer, start, end, [] if saddle is None else [saddle])
 
     def set_neb_preview(
         self,
         *,
-        title: str,
         image_rows: list[EnergyBarrierPreviewImageRow],
         structures: list[Structure],
         selected_index: int = 0,
         path_name: Callable[[], str] = str,
         provenance: Callable[[], ExportProvenance] = ExportProvenance,
-        notes: str = "",
     ) -> None:
-        """Show a finished band: its profile, image stepper and images in the viewer.
+        """Show a finished band: its images in the viewer, its profile and stepper below.
 
         What ``path_name`` (the hop as the page names it) and ``provenance``
         return when the user exports heads the band's profile export.
         """
 
         if not image_rows or not structures:
-            self.clear_neb_preview(title=title)
+            self.clear_neb_preview(message="The band has no images to show.")
             return
-        self._preview_title.setText(title)
-        self._preview_title.setToolTip(f"{title}\n{notes}".strip() if notes else title)
-        self._preview_notes.setText(notes)
-        self._preview_notes.setToolTip(notes)
-        self._preview_notes.setVisible(bool(notes))
         self._preview_rows = list(image_rows)
         self._preview_path_name = path_name
         self._preview_provenance = provenance
-        self._preview_structures = list(structures)
+        self._preview_structures, self._preview_trail = _band_with_muon_track(structures)
         self._preview_reset_pending = True
+        self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
+        self._band_profile_panel.setVisible(True)
         self._profile_plot.set_profile(self._preview_rows, selected_index=selected_index)
         self._update_export_profile_button()
         self._apply_preview_index(selected_index)
 
-    def clear_neb_preview(self, *, title: str | None = None) -> None:
-        """Empty the inspector; ``title`` says why when a path is selected."""
+    def clear_neb_preview(self, *, message: str | None = None) -> None:
+        """Empty the viewer; ``message`` says why when a hop is current."""
 
         self._clear_band()
-        text = title or _NO_PATH_SELECTED_TITLE
-        self._preview_title.setText(text)
-        self._preview_title.setToolTip(text)
-        self._preview_summary.setText("")
-        self._preview_summary.setToolTip("")
-        self._preview_notes.setText("")
-        self._preview_notes.setToolTip("")
-        self._preview_notes.setVisible(False)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
-        # A title says why a selected path shows nothing, so the empty area adds no text.
-        empty_message = "" if title else _SELECT_A_PATH_HINT
+        empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
             self._preview_viewer_placeholder.setText(empty_message)
         else:
@@ -1498,20 +1485,52 @@ class EnergyBarriersWidget(SourceTableWidget):
                 self._preview_viewer.set_line_overlays(None)
                 self._preview_viewer.set_structure(None)
 
+    def changeEvent(self, event: QEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().changeEvent(event)
+        if is_theme_change_event(event):
+            self._recolour_hop_overlays()
+
+    def _recolour_hop_overlays(self) -> None:
+        """Draw the hop's overlays again in the theme's colours; the camera stays."""
+
+        viewer = self._preview_viewer
+        if viewer is None or not viewer.has_structure():
+            return
+        trail = self._preview_trail
+        if self._preview_rows and trail:
+            index = min(self._preview_index, len(trail) - 1)
+            points, lines = _hop_overlays(trail[0], trail[-1], trail=trail, current=trail[index])
+        elif self._hop_shown is not None:
+            start, end, saddle = self._hop_shown
+            points, lines = _hop_overlays(start, end, saddle=saddle)
+        else:
+            return
+        with viewer.batch_update():
+            viewer.set_point_overlays(points)
+            viewer.set_line_overlays(lines)
+
+    def shows_band(self) -> bool:
+        """Whether a finished band shows: its stepper with the viewer, its profile on the card."""
+
+        return not self._band_controls.isHidden()
+
     def _clear_band(self) -> None:
+        self._hop_shown = None
         self._preview_rows = []
+        self._preview_trail = []
         self._preview_structures = []
         self._preview_index = 0
         self._preview_reset_pending = True
         self._preview_position_label.setText("")
+        self._preview_summary.setText("")
         self._preview_prev_button.setEnabled(False)
         self._preview_next_button.setEnabled(False)
         self._preview_path_name = str
         self._preview_provenance = ExportProvenance
         self._profile_plot.clear_profile()
         self._band_controls.setVisible(False)
+        self._band_profile_panel.setVisible(False)
         self._update_export_profile_button()
-        self._sync_popout_stepper()
 
     def _update_export_profile_button(self) -> None:
         available = self._profile_plot.point_count() > 0
@@ -1546,17 +1565,10 @@ class EnergyBarriersWidget(SourceTableWidget):
             return
         report_export_saved(self, path)
 
-    def selected_endpoint_keys(self) -> tuple[str, str]:
-        return (self._reactant_key, self._product_key)
-
-    def _emit_generate_paths(self) -> None:
-        reactant_key, product_key = self.selected_endpoint_keys()
-        self.generate_paths_requested.emit(
-            reactant_key, product_key, self._max_path_length_input.text().strip()
-        )
+    # -- removal -----------------------------------------------------------
 
     def set_row_remover(self, remover: RowRemover) -> None:
-        """Remove paths through ``remover`` (the controller's ``remove_keys``)."""
+        """Remove hops through ``remover`` (the controller's ``remove_keys``)."""
 
         self._row_remover = remover
 
@@ -1564,9 +1576,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self, matched: Sequence[tuple[int, EnergyBarrierSourceRow]]
     ) -> list[str]:
         return [
-            "ready"
-            if row.stale or row.saddle_stale or row.status.strip().lower() == _LINKED_SADDLE_STATUS
-            else self._source_row_status(index)
+            "ready" if row.stale or row.saddle_stale else self._source_row_status(index)
             for index, row in matched
         ]
 
@@ -1583,7 +1593,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             len(matched),
             self._path_removal_statuses(matched),
             remover.cancelled_job_count(keys),
-            noun=("path", "paths"),
+            noun=("hop", "hops"),
             submitted_jobs=remover.submitted_job_count(keys),
         )
 
@@ -1651,7 +1661,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             self._execute_path_removal(target_keys)
 
     def _delete_selected_sources(self) -> None:
-        """Remove the selected paths after confirming, then put the focus on the table."""
+        """Remove the selected hops after confirming, then put the focus on the table."""
 
         remover = self._row_remover
         table = self._sources_table
@@ -1667,23 +1677,15 @@ class EnergyBarriersWidget(SourceTableWidget):
             return
         self._execute_path_removal(keys)
 
+    # -- band stepping and the pop-out viewer ------------------------------
+
     def _step_preview(self, delta: int) -> None:
         if self._preview_rows:
             self._apply_preview_index(self._preview_index + delta)
 
-    def _sync_popout_stepper(self) -> None:
-        window = self._viewer_popout_window
-        if window is None:
-            return
-        window.update_position(
-            self._preview_position_label.text(),
-            has_previous=self._preview_prev_button.isEnabled(),
-            has_next=self._preview_next_button.isEnabled(),
-        )
-
     def _apply_preview_index(self, index: int) -> None:
         if not self._preview_rows or not self._preview_structures:
-            self.clear_neb_preview(title=self._preview_title.text())
+            self.clear_neb_preview(message="")
             return
         clamped = max(0, min(index, len(self._preview_rows) - 1, len(self._preview_structures) - 1))
         self._preview_index = clamped
@@ -1698,25 +1700,50 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_prev_button.setEnabled(clamped > 0)
         self._preview_next_button.setEnabled(clamped < len(self._preview_rows) - 1)
         self._popout_viewer_button.setEnabled(True)
-        self._sync_popout_stepper()
         preview_viewer = self._ensure_preview_viewer()
+        trail = self._preview_trail
         if self._preview_reset_pending:
-            # A new NEB result: load fresh so the viewer fits the new cell.
+            # A new NEB result: load fresh, framed on the band's hop like a hop before
+            # its band, with its endpoints, trail and muon drawn over the atoms.
             with preview_viewer.batch_update():
-                preview_viewer.set_point_overlays(None)
-                preview_viewer.set_line_overlays(None)
                 preview_viewer.set_structure(structure)
                 preview_viewer.select_atoms(_muon_atom_indexes(structure))
+                points, lines = _hop_overlays(
+                    trail[0] if trail else None,
+                    trail[-1] if trail else None,
+                    trail=trail,
+                    current=trail[clamped] if clamped < len(trail) else None,
+                )
+                preview_viewer.set_point_overlays(points)
+                preview_viewer.set_line_overlays(lines)
+                if trail:
+                    _frame_hop(preview_viewer, trail[0], trail[-1], trail)
             self._preview_reset_pending = False
         else:
-            # Scrubbing along one band: move the atoms, keep camera and zoom.
-            preview_viewer.update_structure_geometry_preserving_view(structure)
+            # Scrubbing along one band: move the atoms and the muon, keep camera and zoom.
+            with preview_viewer.batch_update():
+                preview_viewer.update_structure_geometry_preserving_view(structure)
+                points, lines = _hop_overlays(
+                    trail[0] if trail else None,
+                    trail[-1] if trail else None,
+                    trail=trail,
+                    current=trail[clamped] if clamped < len(trail) else None,
+                )
+                preview_viewer.set_point_overlays(points)
+                # An image the viewer cannot move into place loads afresh, which
+                # clears the trail and the muon's highlight: put them back.
+                if lines and not preview_viewer.has_line_overlays():
+                    preview_viewer.select_atoms(_muon_atom_indexes(structure))
+                    preview_viewer.set_line_overlays(lines)
 
     def shutdown(self) -> None:
-        """Tear down embedded 3D viewers and explorer background timers."""
+        """Tear down the 3D viewers, the dialogs and the explorer's background timers."""
 
         self.disposing.emit()
-        self._transition_state_explorer.shutdown()
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.reject()
+        self._choose_dialog.close()
+        self._choose_dialog.explorer.shutdown()
         self._shutdown_preview_viewer()
 
     def closeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
@@ -1727,14 +1754,27 @@ class EnergyBarriersWidget(SourceTableWidget):
         if self._preview_viewer is not None:
             return self._preview_viewer
 
-        # Created unparented: parenting to the splitter first would register the
-        # viewer as a sibling and make replaceWidget() refuse the swap.
         viewer = AtomicStructureViewer()
-        self._preview_splitter.replaceWidget(1, viewer)
+        viewer.setAccessibleName("Hop viewer")
+        viewer.set_compact_chrome(True)
+        viewer.set_interaction_hint_as_tooltip(True)
+        viewer.add_control_widget(self._popout_viewer_button)
+        viewer.add_control_widget(self._band_controls)
+        column_layout = self._viewer_column.layout()
+        column_layout.replaceWidget(self._preview_viewer_placeholder, viewer)
+        column_layout.setStretchFactor(viewer, 3)
         self._preview_viewer_placeholder.deleteLater()
         self._preview_viewer = viewer
-        self._preview_splitter.setStretchFactor(1, 1)
+        self._refresh_tab_order()
         return viewer
+
+    def _refresh_tab_order(self) -> None:
+        """Chain Tab in screen order again now, or on the next show."""
+
+        if self.isVisible():
+            set_screen_tab_order(self)
+        else:
+            self._tab_order_dirty = True
 
     def _toggle_viewer_popout(self) -> None:
         if self._viewer_popout_window is not None:
@@ -1743,22 +1783,23 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer = self._ensure_preview_viewer()
         window = _ViewerPopoutWindow(self)
         placeholder = QLabel(
-            "The structure viewer is open in its own window.\nClose that window or click Restore viewer to dock it back here."
+            "The structure viewer is open in its own window.\nClose that window or click "
+            "Restore viewer to dock it back here."
         )
         placeholder.setWordWrap(True)
         placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         style_hint_text(placeholder)
         self._viewer_popout_placeholder = placeholder
-        self._preview_splitter.replaceWidget(1, placeholder)
+        column_layout = self._viewer_column.layout()
+        column_layout.replaceWidget(viewer, placeholder)
+        column_layout.setStretchFactor(placeholder, 3)
         window.take_viewer(viewer)
         viewer.show()
         window.closing.connect(self._restore_viewer_from_popout)
-        window.step_requested.connect(self._step_preview)
         window.resize(960, 720)
         window.show()
         self._viewer_popout_window = window
         self._popout_viewer_button.setText("Restore viewer")
-        self._sync_popout_stepper()
 
     def _restore_viewer_from_popout(self) -> None:
         window = self._viewer_popout_window
@@ -1772,12 +1813,21 @@ class EnergyBarriersWidget(SourceTableWidget):
             # Taken out of the window first: PySide ties Python objects to the parent it
             # last saw, so deleting the window would kill the viewer's layout items.
             viewer.setParent(None)
-            self._preview_splitter.replaceWidget(1, viewer)
+            column_layout = self._viewer_column.layout()
+            column_layout.replaceWidget(placeholder, viewer)
+            column_layout.setStretchFactor(viewer, 3)
             placeholder.deleteLater()
             viewer.show()
         self._popout_viewer_button.setText("Pop out viewer")
         self._popout_viewer_button.setEnabled(viewer is not None and viewer.has_structure())
         window.deleteLater()
+        if self.isVisible():
+            set_screen_tab_order(self)
+            # The button left with the viewer and is back on the page: the keyboard
+            # follows it, so Tab carries on from where the viewer was docked.
+            self.window().activateWindow()
+            if self._popout_viewer_button.isEnabled():
+                self._popout_viewer_button.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _shutdown_preview_viewer(self) -> None:
         if self._viewer_popout_window is not None:
@@ -1791,19 +1841,176 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_viewer = None
 
 
-def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
-    """Return the multi-line tooltip for one row of the ``Paths`` table."""
+def row_can_choose_saddle(row: EnergyBarrierSourceRow) -> bool:
+    """Whether a hop's saddle or NEB seed can change: it is not stale and its NEB is not active."""
 
+    return not row.stale and row.status.strip().lower() not in ACTIVE_WORKFLOW_ROW_STATUSES
+
+
+def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
+    """Return the multi-line tooltip for one row of the ``Hops`` table."""
+
+    # The Hop column elides a long name, so the tooltip leads with it in full.
+    lines: list[str] = [row.hop]
+    if row.path_length:
+        lines.append(f"Length: {row.path_length}")
+    if row.saddle_seed:
+        lines.append(f"Saddle / seed: {row.saddle_seed}")
+    if row.farms:
+        lines.append(f"Farms: {row.farms}")
     if row.tooltip:
-        return row.tooltip
-    lines: list[str] = []
-    if row.stale_reason:
-        lines.append(row.stale_reason)
-    if row.delta_energy and row.delta_energy != NO_VALUE_TEXT:
-        lines.append(f"Endpoint ΔE: {row.delta_energy}")
-    if row.transition_state_file:
-        lines.append(f"Trajectory file: {row.transition_state_file}")
+        lines.append(row.tooltip)
+    else:
+        if row.stale_reason:
+            lines.append(row.stale_reason)
+        if row.delta_energy and row.delta_energy != NO_VALUE_TEXT:
+            lines.append(f"Endpoint ΔE: {row.delta_energy}")
+        if row.transition_state_file:
+            lines.append(f"Trajectory file: {row.transition_state_file}")
     return "\n".join(lines)
+
+
+_Point = tuple[float, float, float]
+
+#: The hop's endpoint markers, the band's muon and the linked saddle's diamond (Å).
+_HOP_ENDPOINT_RADIUS = 0.3
+_HOP_MUON_RADIUS = 0.34
+_HOP_SADDLE_RADIUS = 0.34
+#: The hop arrow's width, in pixels: wide enough to read over atoms in both themes.
+_HOP_ARROW_WIDTH = 9.0
+#: The least margin of host round a framed hop, in Å; a longer hop gets its length.
+_HOP_FRAME_MARGIN_ANG = 1.5
+#: The least room between any framed point (an endpoint, the saddle, the band's track)
+#: and the edge of the view, in Å.
+_HOP_FRAME_EDGE_ANG = 0.5
+
+
+def _hop_overlays(
+    start: _Point | None,
+    end: _Point | None,
+    *,
+    saddle: _Point | None = None,
+    trail: Sequence[_Point] = (),
+    current: _Point | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The viewer's point and line overlays for a hop, all drawn over the atoms.
+
+    The endpoints are marked and an arrow runs between them, through ``saddle``'s
+    diamond when there is one; with a band, ``trail`` (the muon's position in each
+    image) replaces the straight arrow and ``current`` marks the muon shown.
+    """
+
+    colours = structure_overlay_colours()
+    points: list[dict[str, Any]] = []
+    lines: list[dict[str, Any]] = []
+    for position, colour in ((start, colours.path_start), (end, colours.path_end)):
+        if position is not None:
+            points.append(
+                {
+                    "positions": [position],
+                    "colors": [colour],
+                    "radii": [_HOP_ENDPOINT_RADIUS],
+                    "shape": "sphere",
+                    "on_top": True,
+                }
+            )
+    if saddle is not None:
+        points.append(
+            {
+                "positions": [saddle],
+                "colors": [colours.transition_state_marker],
+                "radii": [_HOP_SADDLE_RADIUS],
+                "shape": "diamond",
+                "on_top": True,
+            }
+        )
+    if current is not None:
+        points.append(
+            {
+                "positions": [current],
+                "colors": [colours.muon],
+                "radii": [_HOP_MUON_RADIUS],
+                "shape": "sphere",
+                "on_top": True,
+            }
+        )
+    if len(trail) >= 2:
+        legs = list(zip(trail[:-1], trail[1:]))
+    elif start is not None and end is not None:
+        legs = [(start, saddle), (saddle, end)] if saddle is not None else [(start, end)]
+    else:
+        legs = []
+    for index, (leg_start, leg_end) in enumerate(legs):
+        lines.append(
+            {
+                "start": leg_start,
+                "end": leg_end,
+                "color": colours.path_arrow,
+                "width": _HOP_ARROW_WIDTH,
+                "alpha": 0.95,
+                # A band's trail has one arrowhead, at its end.
+                "arrow": not trail or index == len(legs) - 1,
+                "on_top": True,
+            }
+        )
+    return points, lines
+
+
+def _frame_hop(
+    viewer: AtomicStructureViewer, start: _Point, end: _Point, extra: Sequence[_Point]
+) -> None:
+    """Look across the hop and frame it with a margin of host round it."""
+
+    vector = np.subtract(end, start)
+    length = float(np.linalg.norm(vector))
+    if length <= 1e-6:
+        viewer.frame_points([start, end, *extra], padding_ang=_HOP_FRAME_MARGIN_ANG)
+        return
+    # The hop spans about a third of the view: its own length of host on each side,
+    # and never less than _HOP_FRAME_MARGIN_ANG, so the nearest neighbours show.
+    viewer.frame_points(
+        [start, end, *extra],
+        padding_ang=_HOP_FRAME_EDGE_ANG,
+        look_across=vector,
+        visible_width_ang=length + 2.0 * max(length, _HOP_FRAME_MARGIN_ANG),
+        # The hop stays in the middle; an off-line saddle or track only widens the view.
+        centre=0.5 * (np.asarray(start, dtype=float) + np.asarray(end, dtype=float)),
+    )
+
+
+def _band_with_muon_track(
+    structures: Sequence[Structure],
+) -> tuple[list[Structure], list[_Point]]:
+    """The band's images with the muon unwrapped along the band, and its Cartesian track.
+
+    The viewer draws each image's muon where the track puts it, so the muon, its
+    highlight and its on-top marker stay together where the band crosses a cell
+    boundary. The images come back unchanged, with no track, unless each has one
+    muon and a cell.
+    """
+
+    muons = [_muon_atom_indexes(structure) for structure in structures]
+    if not structures or any(len(indexes) != 1 for indexes in muons):
+        return list(structures), []
+    lattice = np.asarray(structures[0].lattice_vectors, dtype=float)
+    if lattice.shape != (3, 3):
+        return list(structures), []
+    track = unwrapped_track(
+        [
+            structure.fractional_positions[indexes[0]]
+            for structure, indexes in zip(structures, muons, strict=True)
+        ],
+        lattice,
+    )
+    shown: list[Structure] = []
+    points: list[_Point] = []
+    for structure, indexes, fractional in zip(structures, muons, track, strict=True):
+        positions = [list(position) for position in structure.fractional_positions]
+        positions[indexes[0]] = fractional
+        shown.append(dataclasses.replace(structure, fractional_positions=positions))
+        cartesian = np.asarray(fractional, dtype=float) @ lattice
+        points.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
+    return shown, points
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:

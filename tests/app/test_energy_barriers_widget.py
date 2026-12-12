@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -7,13 +8,21 @@ from pathlib import Path
 from matplotlib.colors import to_hex
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPoint, QSize, Qt
+from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QPushButton, QTabWidget
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
-from mufinder.app.atomic_structure_viewer import AtomicStructureViewer
+from mufinder.app.energy_barriers_hop_card import (
+    ROUTES_CAPTION,
+    ROUTES_TOOLTIP,
+    HopCardAction,
+    HopCardLine,
+    HopCardModel,
+    HopStepCard,
+)
 from mufinder.app.plot_canvas import hover_annotations
 from mufinder.app.theme import (
     THEME_DARK,
@@ -21,6 +30,7 @@ from mufinder.app.theme import (
     apply_theme,
     current_palette,
     status_brush,
+    structure_overlay_colours,
 )
 from mufinder.app.energy_barriers_widget import (
     _BandProfilePlot,
@@ -33,7 +43,7 @@ from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import band_distances_ang
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -64,8 +74,8 @@ def _completed_row(key: str = "path-a", hop: str = "A → B", **fields) -> Energ
         key,
         hop,
         status="completed",
-        barrier_forward="495 meV",
-        barrier_reverse="213 meV",
+        barrier_forward="+495 meV",
+        barrier_reverse="+213 meV",
         delta_energy="+283 meV",
         band_key="result-a",
         transition_state_file="/projects/neb_job/neb_job.ts",
@@ -75,31 +85,24 @@ def _completed_row(key: str = "path-a", hop: str = "A → B", **fields) -> Energ
 
 def _path_table_cells(widget: EnergyBarriersWidget, row: int) -> list[str]:
     table = widget._sources_table
-    return [table.item(row, column).text() for column in range(8)]
+    return [table.item(row, column).text() for column in range(6)]
 
 
-def test_energy_barriers_page_has_two_tabs_and_ten_column_paths_table(qapp) -> None:
+def test_energy_barriers_page_is_one_page_with_the_hops_table(qapp) -> None:
     widget = EnergyBarriersWidget()
     table = widget._sources_table
-    tabs = widget.findChildren(QTabWidget)
-    assert len(tabs) == 1
-    assert [tabs[0].tabText(i).replace("&&", "&") for i in range(tabs[0].count())] == [
-        "Transition states",
-        "Paths & barriers",
-    ]
-    assert tabs[0].tabText(1) == "Paths && barriers"
+    assert widget.findChildren(QTabWidget) == []
     assert [table.horizontalHeaderItem(index).text() for index in range(table.columnCount())] == [
         "Hop",
-        "Length",
-        "Saddle / seed",
-        "Farms",
         "Status",
         "Forward",
         "Fwd + ΔZPE",
         "Reverse",
+        "Method",
         "Parameters",
         "",
     ]
+    assert table.horizontalHeader().sectionResizeMode(0) == QHeaderView.ResizeMode.Stretch
 
     widget.set_sources(
         [
@@ -107,36 +110,40 @@ def test_energy_barriers_page_has_two_tabs_and_ten_column_paths_table(qapp) -> N
             _completed_row(
                 farms="4",
                 saddle_seed="TS 1 (relaxed)",
-                barrier_forward_zpe="432 meV",
+                barrier_forward_zpe="+432 meV",
+                method="NEB",
             ),
         ]
     )
 
-    assert widget._sources_group.title() == "Paths (2)"
-    assert _path_table_cells(widget, 0) == [
-        "A → B",
-        "1.2 Å",
-        "Auto (IDPP)",
-        "Off",
-        "ready",
-        "–",
-        "–",
-        "–",
-    ]
+    assert widget._sources_group.title() == "Hops (2)"
+    assert _path_table_cells(widget, 0) == ["A → B · 1.2 Å", "ready", "–", "–", "–", "–"]
+    # An empty Method's dash sits right, as the barrier columns' dashes do; a word sits left.
+    table = widget._sources_table
+    right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    assert Qt.AlignmentFlag(table.item(0, 5).textAlignment()) == right
+    assert Qt.AlignmentFlag(table.item(0, 4).textAlignment()) == right
+    assert not Qt.AlignmentFlag(table.item(1, 5).textAlignment()) & Qt.AlignmentFlag.AlignRight
     assert _path_table_cells(widget, 1) == [
-        "A → B",
-        "1.2 Å",
-        "TS 1 (relaxed)",
-        "4",
+        "A → B · 1.2 Å",
         "completed",
-        "495 meV",
-        "432 meV",
-        "213 meV",
+        "+495 meV",
+        "+432 meV",
+        "+213 meV",
+        "NEB",
     ]
-    assert table.item(1, 4).foreground().color().name() == status_brush("completed").color().name()
-    assert "/projects/neb_job/neb_job.ts" in table.item(1, 0).toolTip()
-    assert table.cellWidget(0, 8) is not None
-    assert table.cellWidget(0, 9) is not None
+    assert table.item(1, 1).foreground().color().name() == status_brush("completed").color().name()
+    tooltip = table.item(1, 0).toolTip()
+    # Length, saddle / seed and farms live in the tooltip (and on the card), not in columns.
+    assert tooltip.splitlines()[:4] == [
+        "A → B",
+        "Length: 1.2 Å",
+        "Saddle / seed: TS 1 (relaxed)",
+        "Farms: 4",
+    ]
+    assert "/projects/neb_job/neb_job.ts" in tooltip
+    assert table.cellWidget(0, 6) is not None
+    assert table.cellWidget(0, 7) is not None
     widget.close()
 
 
@@ -155,37 +162,101 @@ def test_energy_barriers_configure_button_acts_on_the_selection(qapp) -> None:
     widget.close()
 
 
-def test_energy_barriers_widget_emits_generate_paths_with_max_length(qapp) -> None:
+def _endpoints(widget: EnergyBarriersWidget, **fields) -> None:
+    fields.setdefault("reactant", EnergyBarrierEndpointRow("site-a", "A"))
+    fields.setdefault("product", EnergyBarrierEndpointRow("site-b", "B (+100 meV)"))
+    fields.setdefault("max_path_length_text", "2.5")
+    fields.setdefault("has_eligible_endpoints", True)
+    widget.set_endpoints(**fields)
+
+
+def test_add_hops_dialog_adds_the_hops_and_closes(qapp) -> None:
     widget = EnergyBarriersWidget()
-    widget.set_endpoints(
-        reactant=EnergyBarrierEndpointRow("site-a", "A"),
-        product=EnergyBarrierEndpointRow("site-b", "B (+100 meV)"),
-        max_path_length_text="2.5",
-        has_eligible_endpoints=True,
-    )
-    assert widget._reactant_label.text() == "A"
-    assert widget._product_label.text() == "B (+100 meV)"
+    _endpoints(widget)
+    added: list[tuple[str, str, str]] = []
 
-    generated: list[tuple[str, str, str]] = []
-    widget.generate_paths_requested.connect(
-        lambda reactant, product, max_length: generated.append((reactant, product, max_length))
-    )
+    def add(reactant: str, product: str, max_length: str) -> bool:
+        added.append((reactant, product, max_length))
+        return True
 
-    widget._emit_generate_paths()
+    widget.set_add_hops_handler(add)
+    widget._add_hops_button.click()
+    dialog = widget.add_hops_dialog()
+    assert dialog is not None
+    assert dialog.windowTitle() == "Add hops"
+    assert dialog._reactant_label.text() == "A"
+    assert dialog._product_label.text() == "B (+100 meV)"
+    assert dialog.max_length_text() == "2.5"
+    assert dialog._add_button.text() == "Add hops"
+    assert dialog._add_button.isDefault()
 
-    assert generated == [("site-a", "site-b", "2.5")]
+    dialog._max_length_input.setText("3.0")
+    dialog._add_button.click()
+
+    assert added == [("site-a", "site-b", "3.0")]
+    assert dialog.result() == QDialog.DialogCode.Accepted
     widget.close()
 
 
-def test_energy_barriers_widget_shows_the_path_symmetry_note_only_when_set(qapp) -> None:
+def test_add_hops_dialog_stays_open_when_no_hop_is_added_and_cancel_adds_nothing(qapp) -> None:
     widget = EnergyBarriersWidget()
+    _endpoints(widget)
+    added: list[tuple[str, str, str]] = []
 
-    assert widget._path_symmetry_note.isHidden()
-    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
-    assert not widget._path_symmetry_note.isHidden()
-    assert widget._path_symmetry_note.text() == "Paths use the crystal symmetry."
+    def refuse(reactant: str, product: str, max_length: str) -> bool:
+        added.append((reactant, product, max_length))
+        return False
+
+    widget.set_add_hops_handler(refuse)
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+    dialog._add_button.click()
+    assert added == [("site-a", "site-b", "2.5")]
+    assert dialog.isVisible()
+
+    dialog.reject()
+    qapp.processEvents()
+    assert added == [("site-a", "site-b", "2.5")]
+    assert widget.add_hops_dialog() is None
+    widget.close()
+
+
+def test_add_hops_dialog_needs_both_endpoints_and_asks_the_page_to_change_them(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    _endpoints(widget, product=None)
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+    assert not dialog._add_button.isEnabled()
+    asked: list[str] = []
+    widget.change_reactant_requested.connect(lambda: asked.append("initial"))
+    widget.change_product_requested.connect(lambda: asked.append("final"))
+
+    dialog._change_reactant_button.click()
+    dialog._change_product_button.click()
+    assert asked == ["initial", "final"]
+
+    # The picked site reaches the open dialog.
+    _endpoints(widget, preserve_edits=True)
+    assert dialog._add_button.isEnabled()
+    assert dialog._product_label.text() == "B (+100 meV)"
+    dialog.reject()
+    widget.close()
+
+
+def test_add_hops_dialog_shows_the_path_symmetry_note_only_when_set(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    _endpoints(widget)
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+
+    assert dialog._symmetry_note.isHidden()
+    widget.set_path_symmetry_note("Hops use the crystal symmetry.")
+    assert not dialog._symmetry_note.isHidden()
+    assert dialog._symmetry_note.text() == "Hops use the crystal symmetry."
     widget.set_path_symmetry_note("")
-    assert widget._path_symmetry_note.isHidden()
+    assert dialog._symmetry_note.isHidden()
+    dialog.reject()
+    widget.close()
 
 
 def test_energy_barriers_widget_delete_shortcuts_include_child_focus(qapp) -> None:
@@ -203,7 +274,6 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
 
@@ -219,6 +289,35 @@ def test_energy_barriers_widget_delete_keys_remove_the_selected_path_after_confi
     # The table has the focus, on the row that took the removed row's place.
     assert widget._sources_table.hasFocus()
     assert widget.selected_source_keys() == ["path-b"]
+    widget.close()
+
+
+@pytest.mark.parametrize("key", [Qt.Key.Key_Delete, Qt.Key.Key_Backspace])
+def test_energy_barriers_delete_keys_on_the_step_card_remove_nothing(
+    qapp, monkeypatch: pytest.MonkeyPatch, key: Qt.Key
+) -> None:
+    """The delete keys belong to the Hops table: on the card they remove no hop."""
+
+    asked: list[object] = []
+    monkeypatch.setattr(
+        energy_barriers_widget_module,
+        "confirm_removal_with_jobs",
+        lambda *args, **_kwargs: asked.append(args) or True,
+    )
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    removed = _remove_through_controller(widget)
+    open_and_take_focus(widget)
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
+    button = widget.hop_card.button("choose_seed")
+    button.setFocus()
+    qapp.processEvents()
+
+    QTest.keyClick(button, key)
+
+    assert removed == []
+    assert asked == []
     widget.close()
 
 
@@ -249,7 +348,6 @@ def test_energy_barriers_widget_focuses_the_row_after_the_first_path_that_went(
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_args, **_kwargs: True
     )
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
     widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c", "path-d")])
 
     def keep_the_first(keys) -> None:
@@ -290,6 +388,23 @@ def _remove_through_controller(widget: EnergyBarriersWidget) -> list[list[str]]:
     return removed
 
 
+def _card_model(key: str, **actions: bool) -> HopCardModel:
+    """A card for ``key`` whose visible actions are ``actions`` (all enabled)."""
+
+    shown = {"choose_seed": True, **actions}
+    return HopCardModel(
+        key=key,
+        heading=f"Hop {key}",
+        subheading="1.2 Å  ·  positive muon",
+        lines={
+            "candidate": HopCardLine("Auto (no saddle linked)"),
+            "seed": HopCardLine("Auto (IDPP)"),
+            "band": HopCardLine("ready"),
+        },
+        actions={action: HopCardAction(visible=visible) for action, visible in shown.items()},
+    )
+
+
 def test_energy_barriers_inspector_follows_the_table_selection(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
@@ -301,6 +416,31 @@ def test_energy_barriers_inspector_follows_the_table_selection(qapp) -> None:
     widget._sources_table.clearSelection()
 
     assert selected == ["path-b", "path-a", ""]
+    widget.close()
+
+
+def test_energy_barriers_current_hop_is_the_current_row_while_selected(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row(key) for key in ("path-a", "path-b", "path-c")])
+    table = widget._sources_table
+    selection = table.selectionModel()
+    flags = selection.SelectionFlag.Select | selection.SelectionFlag.Rows
+
+    table.selectRow(0)
+    selection.select(table.model().index(2, 0), flags)
+    selection.setCurrentIndex(table.model().index(2, 0), selection.SelectionFlag.NoUpdate)
+    assert widget.current_hop_key() == "path-c"
+
+    # The current row leaves the selection: the first selected row is the hop shown.
+    selection.select(
+        table.model().index(2, 0),
+        selection.SelectionFlag.Deselect | selection.SelectionFlag.Rows,
+    )
+    assert widget.selected_source_keys() == ["path-a"]
+    assert widget.current_hop_key() == "path-a"
+
+    table.clearSelection()
+    assert widget.current_hop_key() == ""
     widget.close()
 
 
@@ -339,15 +479,14 @@ def test_energy_barriers_refresh_keeps_the_selection_and_reloads_only_a_new_band
     widget.close()
 
 
-def test_energy_barriers_inspector_switches_between_hop_and_band(qapp) -> None:
+def test_energy_barriers_viewer_switches_between_hop_and_band(qapp) -> None:
     widget = EnergyBarriersWidget()
-    assert widget._preview_title.text() == "No path selected"
-    assert widget._band_controls.isHidden()
+    widget.set_sources([_path_row("path-a")])
+    assert widget._preview_viewer_placeholder.text().startswith("Select a hop")
+    assert not widget.shows_band()
     assert not widget._popout_viewer_button.isEnabled()
 
     widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å  ·  positive muon  ·  pristine supercell",
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
         end_cartesian=(1.0, 0.0, 0.0),
@@ -355,133 +494,117 @@ def test_energy_barriers_inspector_switches_between_hop_and_band(qapp) -> None:
 
     viewer = widget._preview_viewer
     assert viewer is not None
-    assert widget._preview_title.text() == "A → B"
-    assert widget._band_controls.isHidden()
+    assert not widget.shows_band()
+    assert widget._band_profile_panel.isHidden()
     assert widget._popout_viewer_button.isEnabled()
     assert len(viewer._point_overlay_specs) == 2
     assert len(viewer._line_overlay_specs) == 1
+    # The hop's markers and arrow are drawn over the atoms.
+    assert all(spec.on_top for spec in viewer._point_overlay_specs)
+    assert all(spec.on_top for spec in viewer._line_overlay_specs)
 
     widget.set_neb_preview(
-        title="A → B  ·  3 images",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
 
     assert widget._preview_viewer is viewer
-    assert not widget._band_controls.isHidden()
+    assert widget.shows_band()
+    # The stepper is in the viewer's own control row; the profile is on the step card.
+    assert widget._band_controls.parentWidget() is viewer._controls_layout.parentWidget()
+    assert widget.hop_card.isAncestorOf(widget._band_profile_panel)
+    assert not widget._band_profile_panel.isHidden()
     assert widget._profile_plot.point_count() == 3
-    assert list(viewer._point_overlay_specs) == []
-    assert list(viewer._line_overlay_specs) == []
+    # The band keeps its endpoints and trail, with the muon shown, all over the atoms.
+    colours = structure_overlay_colours()
+    point_colours = [
+        QColor.fromRgbF(*spec.colors[0]).name() for spec in viewer._point_overlay_specs
+    ]
+    assert point_colours == [
+        QColor(colours.path_start).name(),
+        QColor(colours.path_end).name(),
+        QColor(colours.muon).name(),
+    ]
+    assert len(viewer._line_overlay_specs) == 2
+    assert all(spec.on_top for spec in viewer._point_overlay_specs)
+    assert all(spec.on_top for spec in viewer._line_overlay_specs)
 
     widget.clear_neb_preview()
 
-    assert widget._preview_title.text() == "No path selected"
-    assert widget._band_controls.isHidden()
+    assert not widget.shows_band()
+    assert widget._band_profile_panel.isHidden()
     assert widget._profile_plot.point_count() == 0
     widget.close()
 
 
-def _viewer_with_its_real_size_hint(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Give the viewer the size hint it has on a real display; offscreen it asks for less."""
-
-    monkeypatch.setattr(AtomicStructureViewer, "sizeHint", lambda _self: QSize(640, 496))
-
-
-def _show_band_at_default_size(qapp, widget: EnergyBarriersWidget, height: int = 674) -> None:
-    widget.show_paths_tab()
-    widget.set_neb_preview(
-        title="A → B  ·  3 images",
-        image_rows=_sample_preview_rows(),
-        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+def test_energy_barriers_viewer_frames_the_hop_and_the_saddle(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(1.0, 0.0, 0.0),
+        saddle_cartesian=(0.5, 0.5, 0.0),
     )
-    widget.resize(1089, height)
-    widget.show()
-    for _ in range(3):
-        qapp.processEvents()
+    viewer = widget._preview_viewer
+    shapes = [spec.shape for spec in viewer._point_overlay_specs]
+    assert shapes == ["sphere", "sphere", "diamond"]
+    # The camera frames the hop, not the cell; every atom stays drawn.
+    (x_low, x_high), (y_low, y_high), _z = viewer._limits
+    assert x_low < 0.0 < 1.0 < x_high
+    assert y_low < 0.0 < 0.5 < y_high
+    # A margin of host round the hop: its length, and at least 1.5 Å, across the view.
+    width, _height = viewer.visible_extent_ang()
+    assert width == pytest.approx(1.0 + 2 * 1.5)
+    # The camera looks across the hop, not along it.
+    assert abs(float(np.dot(viewer.current_view_direction(), (1.0, 0.0, 0.0)))) < 1e-6
+    # The viewer's mouse help is a tooltip, and its selected-atom line is hidden.
+    assert viewer._interaction_hint.isHidden()
+    assert viewer.toolTip()
+    assert viewer._selection_label.isHidden()
+    widget.close()
 
 
-def _rows_shown_without_scrolling(table) -> int:
-    return table.viewport().height() // table.rowHeight(0)
-
-
-@pytest.mark.parametrize("height", [674, 700, 814])
-def test_energy_barriers_table_holds_three_rows_beside_a_real_viewer(
-    qapp, monkeypatch: pytest.MonkeyPatch, height: int
-) -> None:
-    _viewer_with_its_real_size_hint(monkeypatch)
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [((0.0, 0.0, 0.0), (0.0, 0.0, 3.5)), ((0.5, 0.5, 0.25), (3.0, 1.5, 0.25))],
+    ids=["along-c", "in-plane"],
+)
+def test_energy_barriers_viewer_frames_a_hop_across_with_both_endpoints(qapp, start, end) -> None:
     widget = EnergyBarriersWidget()
-    try:
-        widget.set_sources([_path_row(f"path-{index}") for index in range(3)])
-        _show_band_at_default_size(qapp, widget, height)
-
-        table = widget._sources_table
-        assert table.verticalScrollBar().maximum() == 0
-        assert _rows_shown_without_scrolling(table) == 3
-    finally:
-        widget.close()
-        widget.deleteLater()
-        qapp.processEvents()
-
-
-def test_energy_barriers_long_table_holds_three_rows_and_grows_to_five_then_scrolls(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _viewer_with_its_real_size_hint(monkeypatch)
-    widget = EnergyBarriersWidget()
-    try:
-        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-        _show_band_at_default_size(qapp, widget)
-
-        table = widget._sources_table
-        assert _rows_shown_without_scrolling(table) >= 3
-        assert table.verticalScrollBar().maximum() > 0
-
-        widget.resize(1089, 900)
-        qapp.processEvents()
-
-        assert _rows_shown_without_scrolling(table) == 5
-        assert table.verticalScrollBar().maximum() > 0
-    finally:
-        widget.close()
-        widget.deleteLater()
-        qapp.processEvents()
+    widget.set_path_preview(structure=_sample_structure(), start_cartesian=start, end_cartesian=end)
+    viewer = widget._preview_viewer
+    length = float(np.linalg.norm(np.subtract(end, start)))
+    direction = np.subtract(end, start) / length
+    assert abs(float(np.dot(viewer.current_view_direction(), direction))) < 1e-6
+    # The hop spans about a third of the view's width, its length of host each side.
+    width, height = viewer.visible_extent_ang()
+    assert length / width == pytest.approx(1 / 3)
+    # Both endpoints are inside the view, the hop running left to right.
+    right, up = viewer._screen_axes()
+    assert float(np.dot(right, direction)) == pytest.approx(1.0)
+    centre = np.mean([[sum(axis) / 2 for axis in viewer._limits]], axis=0)
+    for point in (start, end):
+        offset = np.subtract(point, centre)
+        assert abs(float(np.dot(offset, right))) <= width / 2 - 1.0
+        assert abs(float(np.dot(offset, up))) <= height / 2 - 1.0
+    widget.close()
 
 
-def test_energy_barriers_page_fits_the_default_window(
-    qapp, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The page's minimum fits what a 1,333 × 864 window leaves it, with a full table."""
-
-    _viewer_with_its_real_size_hint(monkeypatch)
-    widget = EnergyBarriersWidget()
-    try:
-        widget.set_sources([_path_row(f"path-{index}") for index in range(10)])
-        _show_band_at_default_size(qapp, widget)
-
-        minimum = widget.minimumSizeHint()
-        assert minimum.width() <= 1089
-        assert minimum.height() <= 674
-        assert (
-            widget._preview_splitter.height() >= widget._preview_viewer.minimumSizeHint().height()
-        )
-    finally:
-        widget.close()
-        widget.deleteLater()
-        qapp.processEvents()
-
-
-def test_energy_barriers_placeholder_defers_to_the_title_that_says_why(qapp) -> None:
+def test_energy_barriers_placeholder_says_why_before_any_viewer_exists(qapp) -> None:
     """A first selection that cannot be shown, before any viewer exists."""
 
     widget = EnergyBarriersWidget()
+    # With no hops the card alone speaks: the viewer says nothing.
+    assert widget._preview_viewer_placeholder.text() == ""
+    assert widget.hop_card.empty_message().startswith("No hops yet")
+    widget.set_sources([_path_row("path-a")])
     hint = widget._preview_viewer_placeholder.text()
-    assert hint.startswith("Select a path")
+    assert hint.startswith("Select a hop")
 
-    widget.clear_neb_preview(title="A → B: the band file was not found")
+    widget.clear_neb_preview(message="The band file was not found.")
 
     assert widget._preview_viewer is None
-    assert widget._preview_title.text() == "A → B: the band file was not found"
-    assert widget._preview_viewer_placeholder.text() == ""
+    assert widget._preview_viewer_placeholder.text() == "The band file was not found."
 
     # Deselecting asks for a selection again.
     widget.clear_neb_preview()
@@ -489,47 +612,28 @@ def test_energy_barriers_placeholder_defers_to_the_title_that_says_why(qapp) -> 
     widget.close()
 
 
-def test_energy_barriers_clearing_after_the_viewer_replaced_the_placeholder(qapp) -> None:
+def test_energy_barriers_empty_viewer_says_something_true(qapp) -> None:
+    """Deselecting never tells a project with a host to load one."""
+
     widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
     widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å",
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
         end_cartesian=(1.0, 0.0, 0.0),
     )
     qapp.processEvents()
     qapp.sendPostedEvents(None, QEvent.Type.DeferredDelete.value)
-
-    widget.clear_neb_preview(title="A → B: the band file was not found")
-    widget.clear_neb_preview()
-
-    assert widget._preview_title.text() == "No path selected"
-    widget.close()
-
-
-def test_energy_barriers_empty_viewer_says_something_true(qapp) -> None:
-    """Deselecting never tells a project with a host to load one."""
-
-    widget = EnergyBarriersWidget()
-    widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å",
-        structure=_sample_structure(),
-        start_cartesian=(0.0, 0.0, 0.0),
-        end_cartesian=(1.0, 0.0, 0.0),
-    )
     viewer = widget._preview_viewer
 
     widget.clear_neb_preview()
 
-    assert widget._preview_title.text() == "No path selected"
     assert viewer._structure is None
-    assert viewer._empty_message.startswith("Select a path")
+    assert viewer._empty_message.startswith("Select a hop")
 
-    # A selected path that cannot be shown says why in the title; the viewer adds nothing.
-    widget.clear_neb_preview(title="A → B: the band file was not found")
-    assert viewer._empty_message == ""
+    # A selected hop that cannot be shown says why.
+    widget.clear_neb_preview(message="The band file was not found.")
+    assert viewer._empty_message == "The band file was not found."
     widget.close()
 
 
@@ -545,12 +649,10 @@ def test_energy_barriers_widget_stepper_and_plot_navigate_neb_preview(qapp) -> N
     widget = EnergyBarriersWidget()
 
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
 
-    assert not hasattr(widget, "_preview_slider")
     assert widget._preview_position_label.text() == "Image 1 / 3"
     assert not widget._preview_prev_button.isEnabled()
     assert widget._preview_next_button.isEnabled()
@@ -581,7 +683,6 @@ def test_energy_barriers_widget_preserves_viewer_camera_while_scrubbing(qapp) ->
 
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
@@ -602,12 +703,12 @@ def test_energy_barriers_widget_preserves_viewer_camera_while_scrubbing(qapp) ->
 def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
     viewer = widget._preview_viewer
     assert viewer is not None
+    column = widget._viewer_column.layout()
     assert widget._popout_viewer_button.text() == "Pop out viewer"
 
     widget._popout_viewer_button.click()
@@ -615,27 +716,52 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     window = widget._viewer_popout_window
     assert window is not None
     assert viewer.window() is window
+    # Named as the other pop-out windows are: the page, then what the window holds.
+    assert window.windowTitle() == "Energy Barriers - Structure viewer"
     # Tool windows float above the main window, so scrubbing from the main
     # window never buries the popped-out viewer.
     assert window.windowFlags() & Qt.WindowType.Tool
-    assert widget._preview_splitter.widget(1) is widget._viewer_popout_placeholder
+    assert column.itemAt(0).widget() is widget._viewer_popout_placeholder
     assert widget._popout_viewer_button.text() == "Restore viewer"
+    # The stepper goes with the viewer, in its control row.
+    assert window.isAncestorOf(widget._preview_next_button)
 
     widget._preview_next_button.click()
     assert "0.500 Å" in widget._preview_summary.text()
-    assert window._position_label.text() == "Image 2 / 3"
-
-    window._next_button.click()
-    assert "1.250 Å" in widget._preview_summary.text()
+    assert widget._preview_position_label.text() == "Image 2 / 3"
+    # The profile on the page still steps the popped-out viewer.
+    QTest.keyClick(widget._profile_plot._canvas, Qt.Key.Key_Right)
     assert widget._preview_position_label.text() == "Image 3 / 3"
-    assert not window._next_button.isEnabled()
+    assert not widget._preview_next_button.isEnabled()
 
     widget._popout_viewer_button.click()
 
     assert widget._viewer_popout_window is None
     assert widget._viewer_popout_placeholder is None
-    assert widget._preview_splitter.widget(1) is viewer
+    assert column.itemAt(0).widget() is viewer
     assert widget._popout_viewer_button.text() == "Pop out viewer"
+    assert widget.isAncestorOf(widget._preview_next_button)
+    widget.close()
+
+
+def test_restoring_the_viewer_gives_the_keyboard_back_to_the_page(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    open_and_take_focus(widget)
+    widget._popout_viewer_button.click()
+    window = widget._viewer_popout_window
+    open_and_take_focus(window)
+
+    window.close()
+
+    # The pop-out button docked back with the viewer, and the keyboard with it once
+    # the window manager has given the page's window back its activation.
+    assert pump_until(widget.isActiveWindow)
+    assert widget.isAncestorOf(widget._popout_viewer_button)
+    assert widget._popout_viewer_button.hasFocus()
     widget.close()
 
 
@@ -648,7 +774,6 @@ def _delete_deferred(qapp) -> None:
 def test_energy_barriers_viewer_survives_popping_out_and_restoring_twice(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
@@ -674,36 +799,29 @@ def test_energy_barriers_viewer_survives_popping_out_and_restoring_twice(qapp) -
     widget.close()
 
 
-def test_energy_barriers_popout_stepper_shows_only_for_a_band(qapp) -> None:
+def test_energy_barriers_stepper_shows_only_for_a_band(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å",
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
         end_cartesian=(1.0, 0.0, 0.0),
     )
     widget._popout_viewer_button.click()
-    window = widget._viewer_popout_window
-    assert window._prev_button.isHidden()
-    assert window._next_button.isHidden()
+    assert widget._band_controls.isHidden()
 
     widget.set_neb_preview(
-        title="A → B  ·  3 images",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
-    assert not window._next_button.isHidden()
-    assert window._position_label.text() == "Image 1 / 3"
+    assert not widget._band_controls.isHidden()
+    assert widget._preview_position_label.text() == "Image 1 / 3"
 
     widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å",
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
         end_cartesian=(1.0, 0.0, 0.0),
     )
-    assert window._next_button.isHidden()
+    assert widget._band_controls.isHidden()
     widget.close()
 
 
@@ -756,7 +874,7 @@ def test_band_profile_plots_energy_in_mev_against_distance_in_angstrom(qapp) -> 
 def test_band_profile_marks_the_transition_state_with_the_forward_barrier(qapp) -> None:
     plot = _profile_plot(qapp, _sample_preview_rows())
 
-    assert _annotations(plot) == ["Forward 200 meV"]
+    assert _annotations(plot) == ["Forward +200 meV"]
     transition_state = next(line for line in plot._axes.lines if line.get_marker() == "D")
     assert list(transition_state.get_xdata()) == [0.5]
     assert transition_state.get_ydata()[0] == pytest.approx(200.0)
@@ -865,7 +983,7 @@ def test_band_profile_barrier_label_stays_clear_of_the_real_band(qapp) -> None:
         ],
     )
 
-    assert _annotations(plot) == ["Forward 495 meV"]
+    assert _annotations(plot) == ["Forward +495 meV"]
     _assert_label_inside_axes_and_clear_of_curve(plot)
     plot.close()
 
@@ -896,7 +1014,7 @@ def test_band_profile_shows_a_band_with_a_diverged_image(qapp) -> None:
     selected: list[int] = []
     plot.point_selected.connect(selected.append)
 
-    assert _annotations(plot) == ["Forward 100 meV"]
+    assert _annotations(plot) == ["Forward +100 meV"]
     QTest.mouseClick(plot._canvas, Qt.MouseButton.LeftButton, pos=_image_pixel(plot, 2))
 
     assert selected == [2]
@@ -1026,7 +1144,6 @@ def test_band_profile_stepping_repaints_only_the_selected_marker(qapp) -> None:
 def test_band_page_stepping_does_not_redraw_the_plot(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
@@ -1048,7 +1165,6 @@ def test_band_page_stepping_does_not_redraw_the_plot(qapp) -> None:
 def test_band_profile_click_on_the_page_moves_the_stepper(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
@@ -1068,7 +1184,6 @@ def test_band_profile_click_on_the_page_moves_the_stepper(qapp) -> None:
 def test_band_profile_popped_out_steps_and_leaves_the_mouse_to_its_tools(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
@@ -1125,53 +1240,50 @@ def test_band_profile_follows_the_theme(qapp) -> None:
         plot.close()
 
 
-def test_energy_barriers_widget_stepper_stays_below_plot_in_short_panes(qapp) -> None:
+def test_energy_barriers_profile_on_the_narrowest_card_keeps_its_labels(qapp) -> None:
+    """The step card at its narrowest still shows the whole profile: no clipped tick label."""
+
     widget = EnergyBarriersWidget()
+    widget.set_sources([_completed_row()])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
     widget.set_neb_preview(
-        title="NEB preview",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure(), _sample_structure(), _sample_structure()],
     )
-    widget.resize(1900, 520)
+    widget.resize(1100, 640)
     widget.show()
-    qapp.processEvents()
+    widget._lower_splitter.setSizes([10_000, 1])
+    for _ in range(3):
+        qapp.processEvents()
 
-    plot_bottom = widget._profile_plot.mapTo(widget, QPoint(0, widget._profile_plot.height())).y()
-    stepper_top = widget._preview_prev_button.mapTo(widget, QPoint(0, 0)).y()
-    # The plot must shrink in short panes instead of overpainting the stepper
-    # (1px adjacency is tolerated when the layout is in deficit).
-    assert stepper_top >= plot_bottom - 1
+    assert widget._hop_card.width() == widget._hop_card.minimumWidth()
+    assert widget._card_scroll.horizontalScrollBar().maximum() == 0
+    plot = widget._profile_plot
+    figure = plot._figure
+    figure.canvas.draw()
+    renderer = figure.canvas.get_renderer()
+    for axes in figure.axes:
+        tight = axes.get_tightbbox(renderer)
+        assert tight.x0 >= 0 and tight.y0 >= 0
+        assert tight.x1 <= figure.bbox.x1 and tight.y1 <= figure.bbox.y1
     widget.close()
 
 
-def test_energy_barriers_widget_shows_task_farm_column(qapp) -> None:
-    """The path table surfaces each path's configured farm count.
-
-    Farming is a per-path setting that changes both the runtime cost and the
-    output filenames, so it needs to be visible without opening Configure."""
+def test_energy_barriers_row_tooltip_gives_the_farm_count(qapp) -> None:
+    """Farming changes the runtime cost and the output names: the row tooltip says it."""
 
     widget = EnergyBarriersWidget()
     widget.set_sources(
         [
-            EnergyBarrierSourceRow(
-                key="path-a",
-                hop="A → B",
-                path_length="1.2 ang",
-                status="ready",
-                farms="3",
-            ),
-            EnergyBarrierSourceRow(
-                key="path-b",
-                hop="A → C",
-                path_length="1.4 ang",
-                status="ready",
-            ),
+            _path_row("path-a", farms="3"),
+            _path_row("path-b", hop="A → C", farms="Off"),
         ]
     )
 
-    assert widget._sources_table.item(0, 3).text() == "3"
-    # Farming defaults to off, and reads as such rather than as a bare "1".
-    assert widget._sources_table.item(1, 3).text() == "Off"
+    assert "Farms: 3" in widget._sources_table.item(0, 0).toolTip().splitlines()
+    assert "Farms: Off" in widget._sources_table.item(1, 0).toolTip().splitlines()
+    widget.close()
 
 
 def _neb_source(key: str, status: str) -> EnergyBarrierSourceRow:
@@ -1248,10 +1360,10 @@ def test_energy_barriers_remove_selected_confirms_with_path_wording(
     widget._delete_shortcut.activated.emit()
     assert removed == [["path-a", "path-b"]]
     assert prompts[1] == (
-        "Remove paths",
-        "Remove 2 paths?",
-        "1 path already has a submitted job.",
-        "Remove 2 paths",
+        "Remove hops",
+        "Remove 2 hops?",
+        "1 hop already has a submitted job.",
+        "Remove 2 hops",
     )
 
 
@@ -1274,10 +1386,10 @@ def test_energy_barriers_remove_selected_says_how_many_jobs_it_cancels(
 
     assert prompts == [
         (
-            "Remove paths",
-            "Remove 2 paths?",
-            "1 job is queued or running and will be cancelled. 1 path already has a submitted job.",
-            "Remove 2 paths",
+            "Remove hops",
+            "Remove 2 hops?",
+            "1 job is queued or running and will be cancelled. 1 hop already has a submitted job.",
+            "Remove 2 hops",
         )
     ]
 
@@ -1400,11 +1512,20 @@ _PROFILE_PROVENANCE = ExportProvenance(
 )
 
 
+def _show_finished_hop(widget: EnergyBarriersWidget) -> None:
+    """Select a finished hop and show its card, as the controller does, so the band's
+    profile and Export profile… are on screen."""
+
+    widget.set_sources([_completed_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a", save_peak=True))
+
+
 def _band_widget(qapp, rows: list[EnergyBarrierPreviewImageRow]) -> EnergyBarriersWidget:
     widget = EnergyBarriersWidget()
     widget.resize(1100, 800)
+    _show_finished_hop(widget)
     widget.set_neb_preview(
-        title="8g · site 1 → 16m · site 2  ·  42 images",
         image_rows=rows,
         structures=[_sample_structure() for _ in rows],
         path_name=lambda: "8g · site 1 → 16m · site 2",
@@ -1442,7 +1563,12 @@ class _SaveDialog:
 
 
 def _click_export(widget: EnergyBarriersWidget) -> None:
-    QTest.mouseClick(widget._export_profile_button, Qt.MouseButton.LeftButton)
+    button = widget._export_profile_button
+    # A click reaches only a control on screen: the card's NEB route must show it.
+    widget._card_scroll.ensureWidgetVisible(button)
+    QApplication.processEvents()
+    assert button.isVisible() and button.isEnabled()
+    QTest.mouseClick(button, Qt.MouseButton.LeftButton)
 
 
 def test_export_profile_is_enabled_only_while_a_finished_band_is_shown(qapp) -> None:
@@ -1455,21 +1581,17 @@ def test_export_profile_is_enabled_only_while_a_finished_band_is_shown(qapp) -> 
     assert "finished" in button.toolTip()
 
     widget.set_path_preview(
-        title="A → B",
-        summary="1.2 Å",
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
         end_cartesian=(1.0, 0.0, 0.0),
     )
     assert not button.isEnabled()
 
-    widget.set_neb_preview(
-        title="A → B", image_rows=_sample_preview_rows(), structures=[_sample_structure()] * 3
-    )
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=[_sample_structure()] * 3)
     assert button.isEnabled()
     assert button.toolTip().endswith(".dat or .csv file.")
 
-    widget.clear_neb_preview(title="A → B: the band file was not found")
+    widget.clear_neb_preview(message="The band file was not found.")
     assert not button.isEnabled()
     widget.close()
 
@@ -1604,8 +1726,8 @@ def test_export_profile_names_the_path_as_the_page_does_when_exporting(
 ) -> None:
     names = ["8g · site 1 → 16m · site 2"]
     widget = EnergyBarriersWidget()
+    _show_finished_hop(widget)
     widget.set_neb_preview(
-        title="band",
         image_rows=_sample_preview_rows(),
         structures=[_sample_structure()] * 3,
         path_name=lambda: names[-1],
@@ -1623,7 +1745,7 @@ def test_export_profile_names_the_path_as_the_page_does_when_exporting(
     widget.close()
 
 
-def test_energy_barriers_endpoint_pickers_emit_change_signals_and_toggle_generate(qapp) -> None:
+def test_add_hops_dialog_endpoint_pickers_follow_the_project(qapp) -> None:
     widget = EnergyBarriersWidget()
     changes: list[str] = []
     widget.change_reactant_requested.connect(lambda: changes.append("reactant"))
@@ -1635,9 +1757,7 @@ def test_energy_barriers_endpoint_pickers_emit_change_signals_and_toggle_generat
         has_project=False,
         has_eligible_endpoints=False,
     )
-    assert not widget._change_reactant_button.isEnabled()
-    assert not widget._change_product_button.isEnabled()
-    assert not widget._generate_paths_button.isEnabled()
+    assert not widget._add_hops_button.isEnabled()
 
     widget.set_endpoints(
         reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
@@ -1645,63 +1765,74 @@ def test_energy_barriers_endpoint_pickers_emit_change_signals_and_toggle_generat
         has_project=True,
         has_eligible_endpoints=True,
     )
-    assert widget._change_reactant_button.isEnabled()
-    assert widget._change_product_button.isEnabled()
-    assert widget._generate_paths_button.isEnabled()
-    widget._change_reactant_button.click()
-    widget._change_product_button.click()
+    assert widget._add_hops_button.isEnabled()
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+    assert dialog._change_reactant_button.isEnabled()
+    assert dialog._change_product_button.isEnabled()
+    assert dialog._add_button.isEnabled()
+    dialog._change_reactant_button.click()
+    dialog._change_product_button.click()
     assert changes == ["reactant", "product"]
+
+    # The project closes under the open dialog: nothing can be picked or added.
+    widget.set_endpoints(
+        reactant=None, product=None, has_project=False, has_eligible_endpoints=False
+    )
+    assert not dialog._change_reactant_button.isEnabled()
+    assert not dialog._add_button.isEnabled()
+    assert dialog._reactant_label.text() == "No relaxed stopping sites yet"
+    dialog.reject()
     widget.close()
 
 
-def test_energy_barriers_select_rows_for_keys_switches_to_paths_tab(qapp) -> None:
+def test_energy_barriers_select_rows_for_keys_selects_the_hop(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
-    assert widget.active_tab_index() == 0
 
     assert widget.select_rows_for_keys(["path-b"]) is True
-    assert widget.active_tab_index() == 1
     assert widget.selected_source_keys() == ["path-b"]
+    assert widget.current_hop_key() == "path-b"
     widget.close()
 
 
-def test_energy_barriers_linked_saddle_row_keeps_configure_unlocked_and_shows_zpe(qapp) -> None:
+def test_energy_barriers_direct_result_row_keeps_configure_unlocked_and_shows_zpe(qapp) -> None:
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
     widget.set_sources(
         [
             EnergyBarrierSourceRow(
                 key="path-linked",
                 hop="A → B",
                 path_length="1.5 Å",
-                status="linked saddle",
+                status="ready",
                 saddle_seed="TS 1 (relaxed)",
-                barrier_forward="120 meV",
-                barrier_forward_zpe="-18 meV*",
-                barrier_reverse="90 meV",
-                tooltip="Reverse + ΔZPE: -48 meV*\n* Mixed phonon scope.",
+                barrier_forward="+120 meV",
+                barrier_forward_zpe="−18 meV*",
+                barrier_reverse="+90 meV",
+                method="direct",
+                tooltip="Reverse + ΔZPE: −48 meV*\n* Mixed phonon scope.",
                 configured=False,
             )
         ]
     )
     table = widget._sources_table
     assert _path_table_cells(widget, 0) == [
-        "A → B",
-        "1.5 Å",
-        "TS 1 (relaxed)",
-        "Off",
-        "linked saddle",
-        "120 meV",
-        "-18 meV*",
-        "90 meV",
+        "A → B · 1.5 Å",
+        "ready",
+        "+120 meV",
+        "−18 meV*",
+        "+90 meV",
+        "direct",
     ]
-    assert table.item(0, 4).foreground().color().name() == current_palette().accent.lower()
-    assert "Reverse + ΔZPE: -48 meV*" in table.item(0, 0).toolTip()
+    # The numbers are right-aligned so their signs and units line up.
+    for column in (2, 3, 4):
+        assert table.item(0, column).textAlignment() & Qt.AlignmentFlag.AlignRight
+    assert "Reverse + ΔZPE: −48 meV*" in table.item(0, 0).toolTip()
     assert "* Mixed phonon scope." in table.item(0, 0).toolTip()
 
     configured: list[list[str]] = []
     widget.configure_result_requested.connect(configured.append)
-    configure_button = table.cellWidget(0, 8)
+    configure_button = table.cellWidget(0, 6)
     assert configure_button.text() == "Configure…"
     assert configure_button.isEnabled()
     configure_button.click()
@@ -1710,9 +1841,10 @@ def test_energy_barriers_linked_saddle_row_keeps_configure_unlocked_and_shows_zp
     widget.close()
 
 
-def test_energy_barriers_choose_saddle_and_save_peak_buttons_and_stale_rows(qapp) -> None:
+def test_energy_barriers_row_menu_offers_choose_saddle_and_save_peak_and_stale_rows_stay(
+    qapp, monkeypatch
+) -> None:
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
     widget.set_sources(
         [
             _completed_row("path-peak", can_promote_peak=True),
@@ -1720,7 +1852,7 @@ def test_energy_barriers_choose_saddle_and_save_peak_buttons_and_stale_rows(qapp
             _path_row("path-stale", stale=True, stale_reason="Endpoint reclassified."),
             _path_row(
                 "path-stale-saddle",
-                status="ready",
+                status="stale saddle",
                 saddle_seed="TS 2 (reclassified)",
                 saddle_stale=True,
                 tooltip="Linked saddle was reclassified.",
@@ -1731,34 +1863,43 @@ def test_energy_barriers_choose_saddle_and_save_peak_buttons_and_stale_rows(qapp
     promoted: list[str] = []
     widget.choose_saddle_requested.connect(chosen.append)
     widget.save_peak_requested.connect(promoted.append)
+    install_fake_menu(monkeypatch)
 
     table = widget._sources_table
-    assert not table.cellWidget(2, 8).isEnabled()
+    assert not table.cellWidget(2, 6).isEnabled()
     assert "Endpoint reclassified." in table.item(2, 0).toolTip()
     assert "Linked saddle was reclassified." in table.item(3, 0).toolTip()
-    assert table.item(3, 2).foreground().color().name() == current_palette().warning.lower()
+    warning = current_palette().warning.lower()
+    assert table.item(2, 1).foreground().color().name() == warning
+    assert table.item(3, 1).foreground().color().name() == warning
 
     table.selectRow(0)
-    assert widget._choose_saddle_button.isEnabled()
-    assert widget._save_peak_button.isEnabled()
-    widget._choose_saddle_button.click()
-    widget._save_peak_button.click()
+    menu = open_row_menu(table, row=0)
+    trigger(menu, "Choose saddle / seed…")
+    trigger(menu, "Save peak as transition state")
     assert chosen == [["path-peak"]]
     assert promoted == ["path-peak"]
 
     table.selectRow(1)
-    assert not widget._choose_saddle_button.isEnabled()
-    assert not widget._save_peak_button.isEnabled()
+    menu = open_row_menu(table, row=1)
+    assert not _menu_action(menu, "Choose saddle / seed…").enabled
+    assert not _menu_action(menu, "Save peak as transition state").enabled
 
     table.selectRow(2)
-    assert not widget._choose_saddle_button.isEnabled()
     assert not widget._batch_configure_button.isEnabled()
     assert not widget._submit_neb_local_button.isEnabled()
+    menu = open_row_menu(table, row=2)
+    assert not _menu_action(menu, "Choose saddle / seed…").enabled
 
     table.selectRow(3)
-    assert widget._choose_saddle_button.isEnabled()
+    menu = open_row_menu(table, row=3)
+    assert _menu_action(menu, "Choose saddle / seed…").enabled
     assert not widget._submit_neb_local_button.isEnabled()
     widget.close()
+
+
+def _menu_action(menu, text: str):
+    return next(action for action in menu.actions if action.text == text)
 
 
 def test_energy_barriers_per_row_remove_button_confirms_and_removes(
@@ -1768,11 +1909,10 @@ def test_energy_barriers_per_row_remove_button_confirms_and_removes(
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
     )
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
 
-    remove_btn = widget._sources_table.cellWidget(1, 9)
+    remove_btn = widget._sources_table.cellWidget(1, 7)
     assert remove_btn is not None
     assert remove_btn.accessibleName().startswith("Remove ")
     remove_btn.click()
@@ -1782,53 +1922,36 @@ def test_energy_barriers_per_row_remove_button_confirms_and_removes(
     widget.close()
 
 
-def test_energy_barriers_path_preview_renders_saddle_marker_and_notes(qapp) -> None:
-    widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
-    widget.set_path_preview(
-        title="A → B",
-        summary="1.5 Å  ·  positive muon",
-        structure=_sample_structure(),
-        start_cartesian=(0.0, 0.0, 0.0),
-        end_cartesian=(1.5, 0.0, 0.0),
-        saddle_cartesian=(0.75, 0.1, 0.0),
-        notes="Imaginary mode vs hop tangent: 8.4° (aligned).",
-    )
-    viewer = widget._preview_viewer
-    assert viewer is not None
-    assert len(viewer._point_overlay_specs) == 3
-    assert any(spec.shape == "diamond" for spec in viewer._point_overlay_specs)
-    assert not widget._preview_notes.isHidden()
-    assert "8.4°" in widget._preview_notes.text()
-    widget.close()
-
-
-def test_energy_barriers_backspace_in_max_length_does_not_remove_paths(
+def test_energy_barriers_backspace_in_max_length_does_not_remove_hops(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(
         energy_barriers_widget_module, "confirm_removal_with_jobs", lambda *_a, **_k: True
     )
     widget = EnergyBarriersWidget()
-    widget.show_paths_tab()
+    _endpoints(widget)
     widget.set_sources([_path_row("path-a"), _path_row("path-b")])
     removed = _remove_through_controller(widget)
     open_and_take_focus(widget)
     widget._sources_table.selectRow(0)
-    widget._max_path_length_input.setText("2.5")
-    widget._max_path_length_input.setFocus()
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+    field = dialog._max_length_input
+    field.setText("2.5")
+    field.setFocus()
     qapp.processEvents()
 
-    QTest.keyClick(widget._max_path_length_input, Qt.Key.Key_Backspace)
+    QTest.keyClick(field, Qt.Key.Key_Backspace)
 
     assert removed == []
-    assert widget._max_path_length_input.text() == "2."
+    assert field.text() == "2."
     assert widget._sources_table.rowCount() == 2
+    dialog.reject()
     widget.close()
 
 
 @pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
-def test_energy_barriers_both_tabs_fit_1160x776_cleanly(
+def test_energy_barriers_page_fits_1160x776_cleanly(
     qapp, restore_app_theme, theme_mode: str
 ) -> None:
     from PySide6.QtWidgets import QPushButton
@@ -1836,36 +1959,34 @@ def test_energy_barriers_both_tabs_fit_1160x776_cleanly(
 
     apply_theme(qapp, theme_mode)
     widget = EnergyBarriersWidget()
-    widget.set_endpoints(
-        reactant=EnergyBarrierEndpointRow("s1", "4c · site 1"),
-        product=EnergyBarrierEndpointRow("s2", "8g · site 2"),
-        max_path_length_text="3.0",
-        has_eligible_endpoints=True,
-    )
-    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
+    _endpoints(widget)
+    widget.set_path_symmetry_note("Hops use the crystal symmetry.")
     widget.set_sources(
         [
-            _path_row("path-1", saddle_seed="TS 1 (relaxed)", status="linked saddle"),
-            _completed_row("path-2", barrier_forward_zpe="430 meV", can_promote_peak=True),
+            _path_row("path-1", saddle_seed="TS 1 (relaxed)", method="direct"),
+            _completed_row("path-2", barrier_forward_zpe="+430 meV", can_promote_peak=True),
         ]
     )
     widget.resize(1160, 776)
     widget.show()
+    widget._sources_table.selectRow(1)
+    widget.set_hop_card(_card_model("path-2", configure=True, save_peak=True))
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
     qapp.processEvents()
 
     try:
-        for switch in (widget.show_transition_states_tab, widget.show_paths_tab):
-            switch()
-            qapp.processEvents()
-            assert unnamed_controls(widget, buddy_addresses(widget)) == []
-            rect = widget.rect()
-            for button in widget.findChildren(QPushButton):
-                if not button.isVisible():
-                    continue
-                tl = button.mapTo(widget, button.rect().topLeft())
-                br = button.mapTo(widget, button.rect().bottomRight())
-                assert tl.x() >= rect.left() and br.x() <= rect.right() + 1
-                assert tl.y() >= rect.top() and br.y() <= rect.bottom() + 1
+        assert unnamed_controls(widget, buddy_addresses(widget)) == []
+        rect = widget.rect()
+        for button in widget.findChildren(QPushButton):
+            if not button.isVisible() or widget._card_scroll.isAncestorOf(button):
+                continue
+            tl = button.mapTo(widget, button.rect().topLeft())
+            br = button.mapTo(widget, button.rect().bottomRight())
+            assert tl.x() >= rect.left() and br.x() <= rect.right() + 1
+            assert tl.y() >= rect.top() and br.y() <= rect.bottom() + 1
     finally:
         widget.close()
 
@@ -1887,17 +2008,168 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
     controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
     controller.bind_view(widget)
     try:
-        # Start on Paths & barriers: no discovery runs.
-        widget.show_paths_tab()
+        # With the Choose transition state dialog closed, no discovery runs.
         controller.refresh_view()
         assert widget.transition_state_explorer._candidates_table.rowCount() == 0
 
-        # Switching to Transition states dispatches off-thread discovery for the active hop.
-        widget.show_transition_states_tab()
+        # Opening it dispatches off-thread discovery for the hop it shows.
+        widget.open_choose_dialog()
         assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
     finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_closing_the_chooser_drops_discovery_it_asked_for(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    release = threading.Event()
+    started = threading.Event()
+    real_enumerate = eb_mod.enumerate_transition_state_candidates
+
+    def _slow_enumerate(**kwargs):
+        started.set()
+        release.wait(timeout=30)
+        return real_enumerate(**kwargs)
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _slow_enumerate)
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert started.wait(timeout=30)
+
+        # Closed while the search runs: its answer is not shown in the hidden window.
+        widget.choose_dialog.close()
+        release.set()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert explorer._candidates_table.rowCount() == 0
+
+        # Opening the window again shows the hop's loci.
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert explorer._candidates_table.rowCount() >= 1
+    finally:
+        release.set()
+        widget.choose_dialog.close()
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_add_hops_closes_when_its_site_picker_goes_to_another_page(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import muon_sites_dialog
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+        _stub_energy_barriers_deps,
+    )
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    shown: list[str] = []
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: widget,
+        deps=_stub_energy_barriers_deps(show_page=lambda route: shown.append(route) or True),
+    )
+    controller.bind_view(widget)
+    monkeypatch.setattr(
+        muon_sites_dialog,
+        "choose_sites",
+        lambda *_args, **_kwargs: muon_sites_dialog.SiteChoice(requested_route="muon_sites"),
+    )
+    try:
+        controller.refresh_view()
+        widget.open_add_hops_dialog()
+        dialog = widget.add_hops_dialog()
+        assert dialog is not None
+
+        # The catalogue's empty state sends the user to Muon Sites: Add hops must not
+        # stay over that page.
+        dialog._change_reactant_button.click()
+        qapp.processEvents()
+
+        assert shown == ["muon_sites"]
+        assert widget.add_hops_dialog() is None
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_failed_discovery_waits_for_retry_through_refreshes(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    attempts: list[int] = []
+
+    def _flaky_enumerate(**_kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ValueError("The hop's endpoints coincide.")
+        return ()
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _flaky_enumerate)
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1]
+        assert explorer._retry_discovery_button.isVisibleTo(explorer)
+
+        # A refresh that changes nothing the hop's loci depend on does not try again.
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1]
+        assert explorer._retry_discovery_button.isVisibleTo(explorer)
+
+        explorer._retry_discovery_button.click()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1, 1]
+        assert not explorer._retry_discovery_button.isVisibleTo(explorer)
+    finally:
+        widget.choose_dialog.close()
         widget.close()
         widget.deleteLater()
         qapp.processEvents()
@@ -1976,8 +2248,8 @@ def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
     controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
     controller.bind_view(widget)
     try:
-        widget.show_transition_states_tab()
         controller.refresh_view()
+        widget.open_choose_dialog()
         assert first_started.wait(timeout=5.0) is True
 
         # Change the hop list while the first worker is still blocked in flight.
@@ -2023,7 +2295,7 @@ def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
 def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Refreshing on Tab 0 or switching Tab 0 -> Tab 1 -> Tab 0 keeps the user's edited locus."""
+    """Refreshing, or closing and reopening Choose transition state, keeps the edited locus."""
 
     import numpy as np
 
@@ -2108,8 +2380,8 @@ def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
     controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
     controller.bind_view(widget)
     try:
-        widget.show_transition_states_tab()
         controller.refresh_view()
+        widget.open_choose_dialog()
         assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
         qapp.processEvents()
 
@@ -2132,7 +2404,7 @@ def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
         assert edited_state is not None
         assert edited_state.fractional_position != initial_state.fractional_position
 
-        # Refreshing while staying on Tab 0 preserves both row selection and edited coordinates.
+        # Refreshing with the dialog open preserves both row selection and edited coordinates.
         controller.refresh_view()
         qapp.processEvents()
         after_refresh = explorer.active_candidate_state()
@@ -2140,10 +2412,10 @@ def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
         assert explorer._active_candidate_index == movable_index
         assert after_refresh.fractional_position == pytest.approx(edited_state.fractional_position)
 
-        # Switching to Paths & barriers and back to Transition states also preserves the edits.
-        widget.show_paths_tab()
+        # Closing the dialog and opening it again also preserves the edits.
+        widget.choose_dialog.close()
         qapp.processEvents()
-        widget.show_transition_states_tab()
+        widget.open_choose_dialog(explorer.selected_hop_key())
         qapp.processEvents()
         after_tab_roundtrip = explorer.active_candidate_state()
         assert after_tab_roundtrip is not None
@@ -2230,20 +2502,19 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
     )
     controller.bind_view(widget)
     try:
-        # 1. On Tab 1 (Paths & barriers): zero UEP file parsing during refresh_view.
-        widget.show_paths_tab()
+        # 1. With Choose transition state closed: zero UEP file parsing during refresh_view.
         controller.refresh_view()
         assert load_calls == []
 
-        # 2. On Tab 0 with zero hops: still zero UEP file parsing.
+        # 2. With the dialog open and zero hops: still zero UEP file parsing.
         saved_sources = list(document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"])
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
         controller.refresh_view()
-        widget.show_transition_states_tab()
+        widget.open_choose_dialog()
         controller.refresh_view()
         assert load_calls == []
 
-        # 3. Restore a hop on Tab 0: UEP loads off the UI thread inside the discovery worker.
+        # 3. Restore a hop with the dialog open: UEP loads off the UI thread in the worker.
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = saved_sources
         controller.refresh_view()
         assert controller.wait_for_ts_discovery(timeout_ms=10_000) is True
@@ -2262,11 +2533,36 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
         qapp.processEvents()
 
 
+def _rows_shown_without_scrolling(table) -> int:
+    return table.viewport().height() // table.rowHeight(0)
+
+
+def _scroll_area_ranges(widget) -> list[tuple[int, int]]:
+    """The vertical and horizontal scroll ranges of every scroll area holding ``widget``."""
+
+    from PySide6.QtWidgets import QScrollArea
+
+    ranges: list[tuple[int, int]] = []
+    ancestor = widget.parentWidget()
+    while ancestor is not None:
+        if isinstance(ancestor, QScrollArea):
+            ranges.append(
+                (ancestor.verticalScrollBar().maximum(), ancestor.horizontalScrollBar().maximum())
+            )
+        ancestor = ancestor.parentWidget()
+    return ranges
+
+
 @pytest.mark.parametrize("theme_mode", [THEME_LIGHT, THEME_DARK])
-def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow(
+def test_energy_barriers_main_window_1160x776_keeps_the_viewer_large(
     qapp, restore_app_theme, tmp_path: Path, theme_mode: str
 ) -> None:
-    """Both tabs fit inside MainWindow at 1160×776 with sidebar and Job Dashboard open."""
+    """At 1160×776 with the Job Dashboard open the viewer stays at least 560 × 350.
+
+    That holds with and without a finished band, with no page scrollbar, no elided
+    number and no rise in the window's minimum height; the Choose transition state
+    dialog shows 50 candidate loci without a horizontal scrollbar.
+    """
 
     from mufinder.app.main_window import MainWindow
     from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
@@ -2275,7 +2571,7 @@ def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow
     from mufinder.services.project_service import ProjectService
 
     project_dir = tmp_path / f"eb_fit_{theme_mode}"
-    ProjectService().create_project(project_dir, "GdRu2Si2 Energy Barriers")
+    ProjectService().create_project(project_dir, "Energy Barriers fit")
 
     host = Structure(
         lattice_vectors=((4.16, 0.0, 0.0), (0.0, 4.16, 0.0), (0.0, 0.0, 9.61)),
@@ -2324,16 +2620,80 @@ def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow
         window.show()
         for _ in range(4):
             qapp.processEvents()
+        minimum_height_without_the_page = window.minimumSizeHint().height()
         assert window.show_page("energy_barriers") is True
         for _ in range(4):
             qapp.processEvents()
 
         eb = window._energy_barriers_view
         assert eb is not None
-        eb.set_path_symmetry_note("Paths use the crystal symmetry.")
+        eb.set_sources(
+            [
+                EnergyBarrierSourceRow(
+                    key=f"p{index}",
+                    hop="Site 1 → Site 2 along [1 0.72 -0.31] · muonium",
+                    path_length="1.719 Å",
+                    status=("completed", "stale endpoint", "running")[index % 3],
+                    saddle_seed="Auto (IDPP)",
+                    barrier_forward="+1263 meV*",
+                    barrier_forward_zpe="−1048 meV*",
+                    barrier_reverse="+1000 meV*",
+                    method="NEB",
+                    band_key=f"band-{index}",
+                    stale=index % 3 == 1,
+                    stale_reason="Reclassified as a transition state." if index % 3 == 1 else "",
+                    configured=True,
+                )
+                for index in range(6)
+            ]
+        )
+        eb._sources_table.selectRow(0)
+        eb.set_hop_card(_card_model("p0", configure=True, save_peak=True))
+        for _ in range(4):
+            qapp.processEvents()
+        table = eb._sources_table
+        assert table.horizontalScrollBar().maximum() == 0
+        assert _rows_shown_without_scrolling(table) == 3
+        for column in range(1, 6):
+            needed = max(
+                table.sizeHintForColumn(column), table.horizontalHeader().sectionSizeHint(column)
+            )
+            assert table.columnWidth(column) >= needed
+        assert (
+            table.item(1, eb._SOURCE_STATUS_COLUMN).foreground().color().name()
+            == current_palette().warning.lower()
+        )
 
-        # Tab 1: 50 Candidate loci fit without horizontal scrolling or clipping Angle.
-        eb.show_transition_states_tab()
+        image_rows = [
+            EnergyBarrierPreviewImageRow(
+                label=f"Image {index + 1}",
+                distance=f"{index * 0.05:.3f} Å",
+                energy=f"{index * 5} meV",
+                distance_value=index * 0.05,
+                energy_value=index * 0.005,
+            )
+            for index in range(42)
+        ]
+        states = (
+            lambda: eb.set_path_preview(
+                structure=host,
+                start_cartesian=(0.0, 0.0, 1.92),
+                end_cartesian=(2.08, 0.0, 1.92),
+            ),
+            lambda: eb.set_neb_preview(image_rows=image_rows, structures=[host] * 42),
+        )
+        for show in states:
+            show()
+            for _ in range(4):
+                qapp.processEvents()
+            viewer = eb._preview_viewer
+            assert viewer.width() >= 560
+            assert viewer.height() >= 350
+            assert all(extent == (0, 0) for extent in _scroll_area_ranges(eb))
+            assert window.minimumSizeHint().height() <= minimum_height_without_the_page
+
+        dialog = eb.choose_dialog
+        eb.open_choose_dialog()
         eb.transition_state_explorer.set_hops(
             [
                 ExplorerHopOption(
@@ -2352,106 +2712,7 @@ def test_energy_barriers_main_window_1160x776_no_clipping_or_horizontal_overflow
         cand_table = eb.transition_state_explorer._candidates_table
         assert cand_table.rowCount() == 50
         assert cand_table.horizontalScrollBar().maximum() == 0
-        total_cand_width = sum(cand_table.columnWidth(c) for c in range(cand_table.columnCount()))
-        assert total_cand_width <= cand_table.viewport().width()
-
-        # Tab 2: Completed 42-image NEB band with Job Dashboard open fits stepper + Selected atom.
-        eb.show_paths_tab()
-        eb.set_sources(
-            [
-                EnergyBarrierSourceRow(
-                    key=f"p{index}",
-                    hop="Site 1 → Site 2 along [1 0.72 -0.31]",
-                    path_length="1.719 Å",
-                    status="completed",
-                    saddle_seed="Auto (IDPP)",
-                    barrier_forward="495 meV",
-                    barrier_forward_zpe="–",
-                    barrier_reverse="213 meV",
-                    band_key=f"band-{index}",
-                    configured=True,
-                )
-                for index in range(6)
-            ]
-        )
-        image_rows = [
-            EnergyBarrierPreviewImageRow(
-                label=f"Image {index + 1}",
-                distance=f"{index * 0.05:.3f} Å",
-                energy=f"{index * 5} meV",
-                distance_value=index * 0.05,
-                energy_value=index * 0.005,
-            )
-            for index in range(42)
-        ]
-        eb.set_neb_preview(
-            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
-            image_rows=image_rows,
-            structures=[host] * 42,
-        )
-        for _ in range(4):
-            qapp.processEvents()
-
-        min_hint = window.minimumSizeHint()
-        assert min_hint.width() <= 1050
-        assert min_hint.height() <= 600
-        assert eb._paths_scroll.verticalScrollBar().maximum() == 0
-        viewport = eb._paths_scroll.viewport()
-        stepper_bottom = eb._preview_position_label.mapTo(
-            viewport, eb._preview_position_label.rect().bottomRight()
-        ).y()
-        assert stepper_bottom <= viewport.rect().bottom()
-        assert eb._preview_viewer is not None
-        selected_bottom = eb._preview_viewer._selection_label.mapTo(
-            viewport, eb._preview_viewer._selection_label.rect().bottomRight()
-        ).y()
-        assert selected_bottom <= viewport.rect().bottom()
-
-        # Showing provenance notes keeps the paths table compact (3 rows, never expanding to 5).
-        eb.set_neb_preview(
-            title="Site 1 → Site 2 along [1 0.72 -0.31]  ·  1.719 Å  ·  42 images",
-            image_rows=image_rows,
-            structures=[host] * 42,
-            notes="Linked saddle TS mirror is stale: Reclassified as a stopping site.",
-        )
-        for _ in range(4):
-            qapp.processEvents()
-        assert eb._paths_tab.height() <= 520
-
-        # Stale endpoint uses compact badge so Parameters and x columns fit with zero overflow.
-        eb.set_sources(
-            [
-                EnergyBarrierSourceRow(
-                    key="p-stale",
-                    hop="8g · TS 1 → 8g · TS 1",
-                    path_length="2.944 Å",
-                    status="stale endpoint",
-                    saddle_seed="TS mirror (stale)",
-                    stale=True,
-                    stale_reason="Reclassified as a transition state.",
-                    tooltip="Stale path: Reclassified as a transition state.",
-                ),
-                EnergyBarrierSourceRow(
-                    key="p-done",
-                    hop="8g · TS 1 → Site 2 along [1 0.72 -0.31]",
-                    path_length="1.719 Å",
-                    status="completed",
-                    saddle_seed="Auto (IDPP)",
-                    barrier_forward="495 meV",
-                    barrier_reverse="213 meV",
-                    configured=True,
-                ),
-            ]
-        )
-        for _ in range(4):
-            qapp.processEvents()
-        paths_table = eb._sources_table
-        assert paths_table.horizontalScrollBar().maximum() == 0
-        assert (
-            paths_table.item(0, eb._SOURCE_STATUS_COLUMN).foreground().color().name()
-            == current_palette().warning.lower()
-        )
-        assert "Reclassified as a transition state." in paths_table.item(0, 0).toolTip()
+        dialog.close()
     finally:
         window.close()
         window.deleteLater()
@@ -2484,7 +2745,6 @@ def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
     controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
     controller.bind_view(widget)
     try:
-        widget.show_paths_tab()
         controller.refresh_view()
         spec = next(iter(controller._explorer_hop_specs.values()))
         controller._ts_discovery_generation += 1
@@ -2501,3 +2761,437 @@ def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
         widget.close()
         widget.deleteLater()
         qapp.processEvents()
+
+
+def test_energy_barriers_empty_card_points_to_the_add_hops_button(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    _endpoints(widget)
+    card = widget.hop_card
+
+    assert card.empty_message() == (
+        "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
+    )
+    # One call to action: the button below the table, which the message names.
+    assert not any(b.text() == "Add hops…" for b in card.findChildren(QPushButton))
+    assert widget._add_hops_button.text() == "Add hops…"
+    widget._add_hops_button.click()
+    assert widget.add_hops_dialog() is not None
+    widget.add_hops_dialog().reject()
+
+    # With hops but none selected, the card asks for a selection instead.
+    widget.set_sources([_path_row("path-a")])
+    assert card.empty_message() == "Select a hop to see what each route has done."
+    widget.close()
+
+
+def test_energy_barriers_card_shows_the_hop_and_sends_its_actions(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    requested: list[tuple[str, str]] = []
+    widget.card_action_requested.connect(lambda action, key: requested.append((action, key)))
+
+    widget.set_hop_card(_card_model("path-a", configure=True, unlink=False))
+    card = widget.hop_card
+
+    assert card.heading_text() == "Hop path-a"
+    assert card.subheading_text() == "1.2 Å  ·  positive muon"
+    assert card.line_text("candidate") == ("Auto (no saddle linked)", "")
+    assert card.line_shown("band")
+    assert not card.line_shown("hessian")
+    assert card.visible_action_ids() == ["choose_seed", "configure"]
+    for action in ("choose_seed", "configure"):
+        assert card.button(action).accessibleName()
+    card.button("configure").click()
+    card.button("choose_seed").click()
+    assert requested == [("configure", "path-a"), ("choose_seed", "path-a")]
+    widget.close()
+
+
+def _shown_card(qapp, model: HopCardModel, width: int) -> HopStepCard:
+    card = HopStepCard()
+    card.set_model(model)
+    card.resize(width, 400)
+    card.show()
+    qapp.processEvents()
+    return card
+
+
+def test_energy_barriers_card_keeps_its_heading_above_the_scrolling_steps(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a"), 420)
+    scroll = card.scroll_area()
+
+    assert not scroll.isAncestorOf(card._heading)
+    assert not scroll.isAncestorOf(card._subheading)
+    assert scroll.isAncestorOf(card._lines["band"].container)
+    # Room to spare: the length and charge state share the heading's row.
+    assert card._subheading.geometry().top() < card._heading.geometry().bottom()
+    card.close()
+
+    narrow = _shown_card(qapp, _card_model("path-a"), 120)
+    # No room: they go under it.
+    assert narrow._subheading.geometry().top() >= narrow._heading.geometry().bottom()
+    narrow.close()
+
+
+def test_energy_barriers_card_puts_buttons_beside_the_status_where_they_fit(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a", configure=True), 640)
+    seed = card._lines["seed"]
+    band = card._lines["band"]
+
+    assert card.button("choose_seed").parentWidget() is seed.inline_row
+    assert card.button("configure").parentWidget() is band.inline_row
+    assert seed.buttons_row.isHidden()
+    # One row: the button sits level with the caption.
+    button = card.button("choose_seed")
+    assert button.geometry().top() <= seed.caption.geometry().center().y() - seed.inline_row.y()
+
+    card.resize(220, 400)
+    qapp.processEvents()
+    # Too narrow: the buttons go on a row of their own under the line.
+    assert card.button("choose_seed").parentWidget() is seed.buttons_row
+    assert not seed.buttons_row.isHidden()
+    assert seed.inline_row.isHidden()
+    # The button still sends its action from its new row.
+    requested: list[tuple[str, str]] = []
+    card.action_requested.connect(lambda action, key: requested.append((action, key)))
+    card.button("choose_seed").click()
+    assert requested == [("choose_seed", "path-a")]
+    card.close()
+
+
+def test_energy_barriers_card_keeps_run_local_and_run_on_cluster_together(qapp) -> None:
+    card = _shown_card(
+        qapp, _card_model("path-a", configure=True, run_local=True, run_cluster=True), 900
+    )
+    band = card._lines["band"]
+    local, cluster = card.button("run_local"), card.button("run_cluster")
+
+    def top(button) -> int:
+        return button.mapTo(card, QPoint(0, 0)).y()
+
+    assert band.inline_row.isAncestorOf(local) and band.inline_row.isAncestorOf(cluster)
+    rows = set()
+    # Whatever the width, the two share a row: beside the status or below, together.
+    for width in range(900, 150, -4):
+        card.resize(width, 400)
+        qapp.processEvents()
+        assert top(local) == top(cluster), width
+        assert local.mapTo(card, QPoint(0, 0)).x() < cluster.mapTo(card, QPoint(0, 0)).x()
+        rows.add(band.inline_row.isAncestorOf(local))
+    assert rows == {True, False}
+    assert band.buttons_row.isAncestorOf(local)
+    card.close()
+
+
+def test_energy_barriers_card_statuses_start_in_one_column(qapp) -> None:
+    model = _card_model("path-a")
+    model = replace(
+        model,
+        lines={
+            **model.lines,
+            "hessian": HopCardLine("completed"),
+            "result": HopCardLine("+120 meV"),
+        },
+    )
+    card = _shown_card(qapp, model, 640)
+
+    lefts = {
+        line_id: line.status.mapTo(card, QPoint(0, 0)).x()
+        for line_id, line in card._lines.items()
+        if not line.container.isHidden()
+    }
+    assert {"candidate", "seed", "band"} <= lefts.keys()
+    # The direct route's and the NEB's statuses line up.
+    assert len(set(lefts.values())) == 1, lefts
+    card.close()
+
+
+def test_energy_barriers_card_says_the_routes_are_alternatives(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a"), 420)
+
+    for group in (card._direct_group, card._neb_group):
+        assert group.toolTip() == ROUTES_TOOLTIP
+    assert "Either can be run on its own, or both" in ROUTES_TOOLTIP
+    # It also says so in a muted line under the heading, always in view.
+    assert not card._routes_caption.isHidden()
+    assert card._routes_caption.text() == ROUTES_CAPTION
+    assert card._routes_caption.y() > card._heading_row.y()
+    card.set_model(HopCardModel.empty("No hops yet."))
+    assert card._routes_caption.isHidden()
+    # A result-only band has no direct route to run, so no choice to describe.
+    result_only = replace(_card_model("path-a"), lines={"band": HopCardLine("completed")})
+    card.set_model(result_only)
+    assert card._direct_group.isHidden()
+    assert card._routes_caption.isHidden()
+    card.close()
+
+
+def test_energy_barriers_card_shows_the_profile_under_the_band_status(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    band = widget.hop_card._lines["band"]
+
+    panel = widget._band_profile_panel
+    assert panel.parentWidget() is band.container
+    # Under the status row, before the band's numbers and buttons.
+    assert band.layout.indexOf(panel) == 1
+    assert band.layout.indexOf(band.details) > band.layout.indexOf(panel)
+
+    # Popped out, the profile is named as the other pop-out windows are.
+    frame = widget._profile_plot._frame
+    frame.pop_out_button.click()
+    qapp.processEvents()
+    window = frame.popped_out_window
+    assert window is not None
+    assert window.windowTitle() == "Energy Barriers - Reaction profile"
+    frame.show_here()
+    widget.close()
+
+
+def test_energy_barriers_page_minimum_height_does_not_grow_with_a_band(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1000, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
+    widget.set_path_preview(
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(1.0, 0.0, 0.0),
+    )
+    qapp.processEvents()
+    without_band = widget.minimumSizeHint().height()
+
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    qapp.processEvents()
+    # The profile scrolls with the card, so showing it asks the window for no more height.
+    assert not widget._band_profile_panel.isHidden()
+    assert widget.minimumSizeHint().height() <= without_band
+    widget.close()
+
+
+def test_energy_barriers_viewer_keeps_its_width_when_the_card_is_dragged_wide(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1000, 640)
+    widget.show()
+    qapp.processEvents()
+    splitter = widget._lower_splitter
+    assert splitter.width() >= 936 - 2 * splitter.handleWidth()
+
+    # Drag the handle as far left as it goes.
+    splitter.moveSplitter(0, 1)
+    qapp.processEvents()
+    assert widget._viewer_column.width() >= 560
+    assert widget._hop_card.width() > widget._hop_card.minimumWidth()
+    widget.close()
+
+
+def test_energy_barriers_card_width_is_remembered(qapp, tmp_path: Path) -> None:
+    from PySide6.QtCore import QSettings
+
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    widget = EnergyBarriersWidget(settings=settings)
+    widget.resize(1100, 640)
+    widget.show()
+    qapp.processEvents()
+    default_width = widget._hop_card.width()
+    handle = widget._lower_splitter.handle(1)
+    # A drag on the handle (moveSplitter is what a drag calls) is remembered.
+    widget._lower_splitter.moveSplitter(handle.x() - 60, 1)
+    qapp.processEvents()
+    dragged = widget._hop_card.width()
+    assert dragged > default_width
+    assert int(settings.value(energy_barriers_widget_module.CARD_WIDTH_SETTINGS_KEY)) == dragged
+    widget.close()
+
+    again = EnergyBarriersWidget(settings=settings)
+    again.resize(1100, 640)
+    again.show()
+    qapp.processEvents()
+    assert again._hop_card.width() == dragged
+    again.close()
+
+
+def test_choose_dialog_scrolls_the_explorer_sideways_rather_than_clipping_it(qapp) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.show()
+        dialog.resize(300, 400)
+        qapp.processEvents()
+        needed = explorer.minimumSizeHint().width()
+        assert dialog.width() < needed
+        assert explorer.width() >= needed
+        # The part the window cuts off is reachable: a sideways scroll bar is shown.
+        bar = dialog._scroll.horizontalScrollBar()
+        assert bar.isVisible()
+        assert bar.maximum() >= needed - dialog._scroll.viewport().width()
+    finally:
+        explorer.shutdown()
+        dialog.close()
+
+
+def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+    from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from tests.app.test_transition_state_explorer_widget import (
+        _all_dimension_candidates,
+        _cubic_host,
+        _sample_saved_rows,
+    )
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        explorer.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-1",
+                    label="Site 1 → Site 2",
+                    start_fractional=(0.5, 0.5, 0.0),
+                    end_fractional=(0.5, 0.5, 0.5),
+                    structure=_cubic_host(),
+                    candidates=_all_dimension_candidates(),
+                )
+            ]
+        )
+        dialog.show_for_hop("hop-1")
+        rows = _sample_saved_rows()
+        explorer.set_saved_transition_states(rows)
+        assert not dialog._link_button.isEnabled()
+
+        # Saving selects the new record without a click; Link follows the selection.
+        explorer.set_saved_transition_states(rows, selected_site_id="ts-saddle")
+        assert dialog._link_button.isEnabled()
+        linked: list[tuple[str, str]] = []
+        dialog.link_requested.connect(lambda hop, site: linked.append((hop, site)))
+        dialog._link_button.click()
+        assert linked == [("hop-1", "ts-saddle")]
+    finally:
+        explorer.shutdown()
+        dialog.close()
+
+
+def _band_across_the_seam() -> list:
+    return [
+        _sample_structure(positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (x, 0.25, 0.25)))
+        for x in (0.85, 0.95, 0.05)
+    ]
+
+
+def test_energy_barriers_band_draws_the_muon_where_its_marker_is_across_the_seam(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=_band_across_the_seam())
+    viewer = widget._preview_viewer
+    assert viewer is not None
+
+    widget._apply_preview_index(2)
+
+    # The band leaves the cell at x = 1: the drawn muon and its marker go on together,
+    # rather than the atom jumping back to x = 0.05 while the marker sits at 1.05.
+    shown = viewer._structure
+    assert shown is not None
+    assert shown.fractional_positions[2][0] == pytest.approx(1.05)
+    muon_marker = viewer._point_overlay_specs[-1].positions[0]
+    assert muon_marker[0] == pytest.approx(1.05 * 5.0)
+    trail_end = viewer._line_overlay_specs[-1].end
+    assert trail_end[0] == pytest.approx(1.05 * 5.0)
+    widget.close()
+
+
+def test_energy_barriers_band_trail_returns_after_an_image_loads_afresh(qapp, monkeypatch) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    assert len(viewer._line_overlay_specs) == 2
+    # An image the viewer cannot move into place loads as new, clearing the overlays.
+    monkeypatch.setattr(viewer, "_can_update_structure_geometry_in_place", lambda _s: False)
+
+    widget._apply_preview_index(1)
+
+    assert len(viewer._line_overlay_specs) == 2
+    assert viewer._selected_indexes == [2]
+    widget.close()
+
+
+def test_energy_barriers_hop_overlays_take_the_new_theme_colours(qapp, restore_app_theme) -> None:
+    apply_theme(qapp, THEME_LIGHT)
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(2.0, 0.0, 0.0),
+    )
+    viewer = widget._preview_viewer
+    assert viewer is not None
+    light = QColor(structure_overlay_colours().path_arrow).name()
+    assert QColor.fromRgbF(*viewer._line_overlay_specs[0].color).name() == light
+
+    apply_theme(qapp, THEME_DARK)
+    qapp.processEvents()
+
+    dark = QColor(structure_overlay_colours().path_arrow).name()
+    assert dark != light
+    assert QColor.fromRgbF(*viewer._line_overlay_specs[0].color).name() == dark
+    widget.close()
+
+
+def test_energy_barriers_tab_follows_card_buttons_that_move(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    # Wide enough that the card, beside the viewer's kept width, fits every button inline.
+    widget.resize(1200, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a", configure=True, save_peak=True))
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    qapp.processEvents()
+    card = widget.hop_card
+    controls = [card.button("configure"), card.button("save_peak"), widget._export_profile_button]
+
+    def in_tab_order() -> list[str]:
+        order, current = [], controls[0]
+        for _ in range(200):
+            if current in controls and current.text() not in order:
+                order.append(current.text())
+            current = current.nextInFocusChain()
+            if current is controls[0]:
+                break
+        return order
+
+    def on_screen() -> list[str]:
+        def place(button):
+            point = button.mapTo(card, QPoint(0, 0))
+            return (point.y(), point.x())
+
+        return [button.text() for button in sorted(controls, key=place)]
+
+    placements = set()
+    for width in (card.minimumWidth(), 900):
+        widget._lower_splitter.setSizes([max(1, widget._lower_splitter.width() - width), width])
+        qapp.processEvents()
+        placements.add(tuple(on_screen()))
+        assert in_tab_order() == on_screen()
+    # The two widths place the buttons differently, so Tab had to follow a move.
+    assert len(placements) == 2
+    widget.close()

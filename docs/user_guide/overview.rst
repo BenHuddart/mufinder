@@ -425,19 +425,21 @@ energies of two sites with a barrier.
 Energy Barriers
 ~~~~~~~~~~~~~~~
 
-``Energy Barriers`` provides a two-tab workspace (``Transition states`` and
-``Paths & barriers``) beneath shared Site catalogue endpoint pickers and
-symmetry-distinct hop generation (including same-site hops with an optional
-maximum length). On ``Transition states``, an interactive 3D explorer discovers
+``Energy Barriers`` is one page built around the hop: a ``Hops`` table filled
+by ``Add hops…`` (Site catalogue endpoint pickers and symmetry-distinct hop
+generation, including same-site hops with an optional maximum length), a
+structure viewer, and a step card showing what the hop's direct saddle route
+and NEB route have done. From the card, the ``Choose transition state``
+window's interactive 3D explorer discovers
 symmetry loci and corridor saddle candidates along a hop, previews clearance
 and optional UEP profiles, saves transition states to the Site catalogue, and
 hands them directly to ``Muon Sites > Relaxations`` and ``Quantum Corrections``
 (Muon-only Hessian) to verify first-order saddle modes, nudge off higher-order
-ridges, or reclassify false saddles. On ``Paths & barriers``, paths can link a
+ridges, or reclassify false saddles. Hops can link a
 shared transition state (reporting direct classical and zero-point-corrected
 ``Fwd + ΔZPE`` barriers once relaxed, and seeding ``POSITIONS_FRAC_INTERMEDIATE``)
 or run climbing-image NEB from ``Auto (IDPP)``, with per-row configuration and
-task farming, an interactive reaction-profile inspector with linked 3D viewer,
+task farming, an interactive reaction profile on the card linked to the 3D viewer,
 and promotion of completed NEB peaks to transition states.
 
 See :doc:`/user_guide/energy_barriers`. :doc:`/user_guide/examples/gdru2si2`

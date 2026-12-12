@@ -2001,7 +2001,7 @@ def test_table_natural_width_counts_a_shortened_column_at_the_width_given(qapp) 
         (None, False, "–"),
         (0.495247, False, "495 meV"),
         (0.282726, True, "+283 meV"),
-        (-0.282726, True, "-283 meV"),
+        (-0.282726, True, "\N{MINUS SIGN}283 meV"),
         (-0.0001, True, "0 meV"),
         (float("nan"), False, "–"),
         (float("inf"), True, "–"),

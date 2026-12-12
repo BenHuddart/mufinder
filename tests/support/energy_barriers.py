@@ -383,3 +383,31 @@ def attach_comparable_relaxation_rows(document, jobs: list) -> None:
         },
     )
     document.calculations[definition.id] = definition
+
+
+def full_hop_card(key: str, heading: str = "Site 1 → Site 2"):
+    """A step card for hop ``key`` with every line filled and every action shown.
+
+    For walks over the card's controls (accessible names, Tab order).
+    """
+
+    from mufinder.app.energy_barriers_hop_card import (
+        DIRECT_LINES,
+        LINE_ACTIONS,
+        NEB_LINES,
+        HopCardAction,
+        HopCardLine,
+        HopCardModel,
+    )
+
+    return HopCardModel(
+        key=key,
+        heading=heading,
+        subheading="1.0 Å  ·  positive muon",
+        lines={line: HopCardLine(caption) for line, caption in (*DIRECT_LINES, *NEB_LINES)},
+        actions={
+            action: HopCardAction(visible=True)
+            for line_actions in LINE_ACTIONS.values()
+            for action, _text, _name in line_actions
+        },
+    )

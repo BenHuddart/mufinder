@@ -115,26 +115,28 @@ the sites Energy Barriers and Quantum Corrections offer.
 The paths between them
 ----------------------
 
-On the Energy Barriers page, ``Generate paths`` with site 1 as both endpoints
+On the Energy Barriers page, ``Add hops…`` with site 1 as both endpoints
 lists the symmetry-distinct hops between copies of site 1. The automatic
 length cutoff keeps only the 1.375 Å hop along c, across the Gd plane to the
 mirror image of site 1 below it; with ``Max length`` set to 3 Å it also
 lists the 2.944 Å hop in the plane, from (½, 0, z) to (0, ½, z). That second
 hop is the paper's 1 → 1′ path, and its minimum-energy path passes through
 site 2, on the diagonal mirror half way between the two copies of site 1. With
-site 2 as the final endpoint, ``Generate paths`` gives one hop of 1.719 Å, the
+site 2 as the final endpoint, ``Add hops…`` gives one hop of 1.719 Å, the
 first half of that path.
 
-Selecting a row shows its hop in the pristine supercell, here the hop along c
-viewed down b. The table names the two hops of site 1 by their directions, along c
-and along [1 -1 0].
+Selecting a row shows its hop in the pristine supercell, here the 2.944 Å hop
+along [1 -1 0], seen from across the hop so it runs left to right, and the step
+card beside it shows what its two routes have done.
+The table names the two hops of site 1 by their directions, along c and along
+[1 -1 0].
 
 .. figure:: ../../_generated/screenshots/gdru2si2_energy_barrier_paths.webp
-   :alt: The Energy Barriers Paths & barriers tab with site 1 and site 2 as
-         endpoints and three paths: site 1 to site 1 along c, 1.375 A, and
-         along [1 -1 0], 2.944 A, ready, and site 1 to site 2, 1.719 A, run
-         with 4 farms, completed. The pristine supercell below shows the arrow
-         of the hop along c.
+   :alt: The Energy Barriers page with three hops: site 1 to site 1 along c,
+         1.375 A, and along [1 -1 0], 2.944 A, ready, and site 1 to site 2,
+         1.719 A, completed by NEB. The pristine supercell below shows the
+         arrow of the hop along [1 -1 0], drawn over the atoms, and the step
+         card beside it the hop's two routes.
 
    The 1 → 1′ hops and the 1 → 2 hop that the NEB band follows.
 
@@ -143,7 +145,7 @@ The NEB band
 
 The paper's band from site 1 to site 2 had 40 images, 4 task farms, a
 transition-state force tolerance of 0.08 eV/Å and a 3 × 3 × 3 grid. The NEB
-dialog of the 1 → 2 row inherits the cut-off, functional and spin treatment of
+dialog of the 1 → 2 hop inherits the cut-off, functional and spin treatment of
 the site 1 relaxation and takes those four settings. ``TSSEARCH_MAX_PATH_POINTS``
 counts the intermediate images, not the endpoints. MuFinder always runs
 climbing-image NEB, and with climbing on CASTEP adds one image to an even
@@ -163,10 +165,10 @@ then holds the barriers, and selecting it shows the band with 42 images: the 40 
 the final iteration between the two endpoints.
 
 .. figure:: ../../_generated/screenshots/gdru2si2_neb_analysis.webp
-   :alt: The Energy Barriers Paths & barriers tab with the site 1 to site 2 path
-         selected: a forward barrier of 495 meV and a reverse barrier of 213 meV
-         in its row, and the reaction profile with image 23 of 42, the
-         transition state, in the viewer.
+   :alt: The Energy Barriers page with the site 1 to site 2 hop selected: a
+         forward barrier of +495 meV and a reverse barrier of +213 meV in its
+         row, image 23 of 42, the transition state, in the viewer, and the
+         reaction profile on the step card.
 
    The paper's NEB band, with its highest image, 23 of 42, in the viewer.
 

@@ -352,7 +352,6 @@ JOB_TABLES: dict[str, JobTable] = {
             table=lambda window: window._energy_barriers_view._sources_table,
             add_rows=_add_energy_barrier_rows,
             count_label=lambda window: window._energy_barriers_view._selection_count_label,
-            tab="Paths & barriers",
             not_applicable={
                 "blank_rows_run_nothing": NO_FREE_TEXT_ROW,
                 "blank_row_controls_named": NO_FREE_TEXT_ROW,
