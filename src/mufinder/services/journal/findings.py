@@ -236,7 +236,7 @@ def _field_settings_lines(settings: Mapping[str, Any]) -> list[str]:
 
 
 def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
-    """``Field at 4c: 0.42 T (dipolar + contact)``, or a distribution's RMS."""
+    """``Field at 4c: 0.4200 T (dipolar + contact)``, or a distribution's RMS."""
 
     rows = _mapping_rows(record, "results")
     distribution = record.parameters.get("kind") != "commensurate"
@@ -254,7 +254,7 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
         body += "; estimate at an unrelaxed UEP site"
     applied = record.parameters.get("applied_field_T")
     if isinstance(applied, list) and any(_number(value) for value in applied):
-        lines.append(f"Applied field {_field_vector_text(applied)} T")
+        lines.append(f"Applied field {_field_vector_text(applied, entered=True)} T")
     raw_settings = record.parameters.get("settings")
     lines.extend(_field_settings_lines(raw_settings if isinstance(raw_settings, Mapping) else {}))
     for row in rows:
@@ -334,7 +334,7 @@ def _polarisation_simulated_entry(record: ProvenanceRecord) -> JournalEntry:
     else:
         added = settings.get("added_applied_field_T")
         if isinstance(added, list) and any(_number(value) for value in added):
-            parts.append(f"added field {_field_vector_text(added)} T")
+            parts.append(f"added field {_field_vector_text(added, entered=True)} T")
     include_nuclear = bool(settings.get("include_nuclear_fields"))
     legacy_from_nuclei = bool(settings.get("sigma_from_nuclear_widths"))
     dynamics_model = settings.get("dynamics_model")

@@ -146,29 +146,43 @@ def _significant_decimals(value: float, figures: int) -> int:
     """The decimal places that give ``value`` ``figures`` significant figures.
 
     Negative for a value whose last significant figure is tens or more, and
-    ``0`` for zero or a value that is not finite.
+    ``0`` for zero or a value that is not finite. A value that rounds up to the
+    next power of ten (``0.99996`` to four figures) takes the decimals of
+    ``1.000``.
     """
 
     if value == 0.0 or not math.isfinite(value):
         return 0
-    return figures - 1 - math.floor(math.log10(abs(value)))
+    decimals = figures - 1 - math.floor(math.log10(abs(value)))
+    rounded = round(value, decimals)
+    if rounded == 0.0:
+        return decimals
+    return figures - 1 - math.floor(math.log10(abs(rounded)))
 
 
-def _decimal_text(value: float, decimals: int) -> str:
+def _decimal_text(value: float, decimals: int, *, keep_zeros: bool = True) -> str:
     """``value`` rounded to ``decimals`` places (tens and more when negative), in plain decimals.
 
-    Trailing zeros are dropped, a value that rounds to zero is ``0`` and none
-    is ever ``-0`` or in exponent notation: ``0.1996``, ``0.2``, ``12350``, ``0``.
+    Trailing zeros are kept, so the text shows the figures it was rounded to
+    (``0.2000``), unless ``keep_zeros`` is false (``0.2``). A value that rounds
+    to zero is the bare ``0``; none is ever ``-0`` or in exponent notation.
     """
 
     text = f"{round(value, decimals):.{max(decimals, 0)}f}"
-    if "." in text:
+    if float(text) == 0.0:
+        return "0"
+    if not keep_zeros and "." in text:
         text = text.rstrip("0").rstrip(".")
-    return "0" if text in ("-0", "0", "") else text
+    return text
 
 
 def _significant_text(value: float, figures: int) -> str:
-    """``value`` to ``figures`` significant figures in plain decimals: ``0.00707``, never ``7.07e-03``."""
+    """``value`` to ``figures`` significant figures in plain decimals, trailing zeros kept.
+
+    ``0.00707``, ``0.0100``, ``3.200``; a value of ``figures`` or more integer
+    digits is a whole number rounded to ``figures`` figures (``12350``). Never in
+    exponent notation.
+    """
 
     return _decimal_text(value, _significant_decimals(value, figures))
 
@@ -185,18 +199,20 @@ _FIELD_NOISE_RELATIVE = 1e-9
 
 
 def _tesla_text(value: float) -> str:
-    """A field's size in tesla on a card: ``0.1996``; rounding noise reads ``0``."""
+    """A field's size in tesla on a card to four figures: ``0.2000``; rounding noise reads ``0``."""
 
     return "0" if abs(value) <= _FIELD_NOISE_T else _significant_text(value, _FIELD_FIGURES)
 
 
-def _field_vector_text(value: object, size: float | None = None) -> str:
+def _field_vector_text(value: object, size: float | None = None, *, entered: bool = False) -> str:
     """A field vector in tesla, each component to the decimals of ``size`` as :func:`_tesla_text` gives it.
 
     ``size`` is the ``|B|`` or RMS the card shows beside the vector; without it,
-    the vector's own length. A component that rounds to zero reads ``0``:
-    ``(0, 0, 0.1996)``, and a vector whose size is rounding noise reads
-    ``(0, 0, 0)``. Empty when ``value`` is not a vector.
+    the vector's own length. Every non-zero component has the same decimals
+    (``(0, -8.730, 8.700)``); one that rounds to zero, or is rounding noise,
+    reads ``0``, and a vector whose size is rounding noise reads ``(0, 0, 0)``.
+    An ``entered`` vector, an applied field as the user typed it, drops
+    trailing zeros (``(0, 0, 0.01)``). Empty when ``value`` is not a vector.
     """
 
     vector = _number_triplet(value)
@@ -211,7 +227,9 @@ def _field_vector_text(value: object, size: float | None = None) -> str:
     return (
         "("
         + ", ".join(
-            "0" if abs(component) <= noise else _decimal_text(component, decimals)
+            "0"
+            if abs(component) <= noise
+            else _decimal_text(component, decimals, keep_zeros=not entered)
             for component in vector
         )
         + ")"

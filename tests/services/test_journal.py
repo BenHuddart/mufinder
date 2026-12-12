@@ -2328,11 +2328,13 @@ def test_a_field_entry_gives_the_size_terms_and_table() -> None:
     )
 
     assert entry.title == "Magnetic field calculated"
-    assert entry.body == "Field at 4c: 0.42 T (dipolar + contact)"
+    assert entry.body == "Field at 4c: 0.4200 T (dipolar + contact)"
     details = entry_details(entry)
     assert details.lines == ("On 'Magnetic Fields'", "Applied field (0, 0, 0.1) T")
     assert details.job_table.headers == ("Site", "Position", "|B| (T)", "Field (T)")
-    assert details.job_table.rows == (("Mu 1", "(0.000, 0.500, 0.000)", "0.42", "(0, 0, 0.42)"),)
+    assert details.job_table.rows == (
+        ("Mu 1", "(0.000, 0.500, 0.000)", "0.4200", "(0, 0, 0.4200)"),
+    )
 
     grouped_entry = _finding_entry(
         "field_calculated",
@@ -2414,7 +2416,8 @@ def test_a_field_entry_gives_the_range_over_equivalent_sites_and_marks_an_estima
     )
 
     assert (
-        entry.body == "Field at UEP 1: 0.12 to 0.42 T (dipolar); estimate at an unrelaxed UEP site"
+        entry.body
+        == "Field at UEP 1: 0.1200 to 0.4200 T (dipolar); estimate at an unrelaxed UEP site"
     )
 
 
@@ -2428,7 +2431,7 @@ def test_rounding_noise_in_a_field_vector_reads_as_zero() -> None:
         results=[{"site_label": "Mu 1", "total_rms_T": 0.1, "mean_T": [-4e-17, 0.02, 7.9e-17]}],
     )
 
-    assert entry_details(entry).job_table.rows[0][3] == "(0, 0.02, 0)"
+    assert entry_details(entry).job_table.rows[0][3] == "(0, 0.0200, 0)"
 
 
 def test_a_field_vector_is_given_to_the_decimals_of_its_size() -> None:
@@ -2462,11 +2465,11 @@ def test_a_field_vector_is_given_to_the_decimals_of_its_size() -> None:
     )
 
     # The summary gives |B| to the same figures as the table.
-    assert entry.body == "Field at 4c site: 0.000042 to 12.35 T (dipolar + Lorentz)"
+    assert entry.body == "Field at 4c site: 0.00004200 to 12.35 T (dipolar + Lorentz)"
     assert entry_details(entry).job_table.rows == (
         ("site 1", "(0.000, 0.500, 0.000)", "0.1996", "(0, 0, 0.1996)"),
         ("site 2", "(0.750, 0.500, 0.000)", "12.35", "(0, 7.01, -10.16)"),
-        ("site 3", "(0.000, 0.000, 0.000)", "0.000042", "(0.000042, 0, 0)"),
+        ("site 3", "(0.000, 0.000, 0.000)", "0.00004200", "(0.00004200, 0, 0)"),
     )
 
 
@@ -2488,8 +2491,33 @@ def test_a_field_of_rounding_noise_reads_zero_and_a_large_one_keeps_four_figures
     assert entry.body == "Field at 4c: 0 to 12350 T"
     assert [row[2:] for row in entry_details(entry).job_table.rows] == [
         ("0", "(0, 0, 0)"),
-        ("0.0000000002", "(0, 0, 0.0000000002)"),
+        ("0.0000000002000", "(0, 0, 0.0000000002000)"),
         ("12350", "(0, -12350, 0)"),
+    ]
+
+
+def test_a_field_keeps_its_trailing_zeros_but_an_applied_field_reads_as_typed() -> None:
+    entry = _finding_entry(
+        "field_calculated",
+        WorkflowStage.MAGNETIC_FIELD,
+        kind="commensurate",
+        site_label="4c",
+        owner_title="AFM",
+        applied_field_T=[0.0, 0.0, 0.01],
+        results=[
+            {"site_label": "a", "magnitude_T": 3.1996, "total_T": [0.0, -2.26, 2.2648]},
+            {"site_label": "b", "magnitude_T": 0.5, "total_T": [-0.3, 0.4, 0.0]},
+            {"site_label": "c", "magnitude_T": 0.2, "total_T": [0.0, 0.0, 0.2]},
+        ],
+    )
+
+    assert entry.body == "Field at 4c: 0.2000 to 3.200 T"
+    details = entry_details(entry)
+    assert "Applied field (0, 0, 0.01) T" in details.lines
+    assert [row[2:] for row in details.job_table.rows] == [
+        ("3.200", "(0, -2.260, 2.265)"),
+        ("0.5000", "(-0.3000, 0.4000, 0)"),
+        ("0.2000", "(0, 0, 0.2000)"),
     ]
 
 
@@ -2524,7 +2552,7 @@ def test_a_distribution_entry_gives_the_rms_and_any_convergence_warning() -> Non
         ],
     )
 
-    assert entry.body == "RMS field at 4c: 0.1 T (dipolar)"
+    assert entry.body == "RMS field at 4c: 0.1000 T (dipolar)"
     details = entry_details(entry)
     assert "Too few samples." in details.lines
     assert details.job_table.headers[2:] == ("RMS (T)", "Mean field (T)")
@@ -2911,12 +2939,13 @@ def test_a_pristine_relaxation_card_keeps_a_lattice_line_whose_value_reads_diffe
 
 def test_a_pristine_relaxation_gives_rmsd_and_displacement_to_three_figures() -> None:
     record = pristine_record(_at(10))
-    record.parameters["rmsd_A"] = 0.00706888
+    record.parameters["rmsd_A"] = 0.0100
     record.parameters["max_displacement_A"] = 1.23456e-05
 
     lines = entry_details(build_journal("Study", [record]).days[0].entries[0]).lines
 
-    assert lines[-2:] == ("RMSD (Å): 0.00707", "Max displacement (Å): 0.0000123")
+    # Trailing zeros are kept, so each number shows its three figures.
+    assert lines[-2:] == ("RMSD (Å): 0.0100", "Max displacement (Å): 0.0000123")
 
 
 def _pristine_configuration(timestamp: datetime, labels: list[str]) -> ProvenanceRecord:

@@ -219,7 +219,8 @@ entries ``Findings only`` shows.
        relaxed structure against the structure it started from shows, rounded
        as the table rounds them; a lattice line whose value reads the same
        before and after is left out. The RMSD and the largest displacement
-       are given to three significant figures.
+       are given to three significant figures, trailing zeros kept
+       (``0.0100``).
    * - ``UEP minima found``
      - A UEP batch search that found minima is grouped
      - ``UEP: 3 distinct sites; lowest at (0.000, 0.500, 0.000)``. Each site's
@@ -231,14 +232,17 @@ entries ``Findings only`` shows.
        group. A site is named by its Wyckoff label, or as ``site <n>`` without one.
    * - ``Magnetic field calculated``
      - A Magnetic Fields calculation gives new values
-     - ``Field at 4c: 0.42 T (dipolar + contact)``, a range over equivalent sites
+     - ``Field at 4c: 0.4200 T (dipolar + contact)``, a range over equivalent sites
        that differ, or the RMS of an incommensurate distribution. Each site's
        ``|B|`` and field vector, or RMS and mean field; the applied field, the
        contact coupling and its shell, the supercell, and a distribution's phase
        samples and seed. ``|B|`` and the RMS are given to four significant
-       figures, the same in the summary and the table, and a vector's components
-       to the same decimals as the size beside it, so a component that rounds
-       to zero reads ``0``: ``(0, 0, 0.1996)``.
+       figures with trailing zeros kept (``0.2000``, ``3.200``; ``12350`` for a
+       field of four or more whole digits), the same in the summary and the
+       table. Every non-zero component of a vector has the decimals of the size
+       beside it, and a component that rounds to zero reads ``0``:
+       ``(0, 0, 0.1996)``, ``(-0.3000, 0.4000, 0)``. An applied field reads as
+       it was entered (``(0, 0, 0.01)``).
    * - ``Polarisation simulated``
      - A polarisation simulation gives new traces
      - ``ZF polycrystal simulation from 2 sites``. Its title, its field sources with
