@@ -183,3 +183,38 @@ def test_inspect_keeps_a_recorded_cause_the_logs_cannot_show(
     assert report.headline == "MuFinder lost track of the job before it finished."
     assert not any(note.startswith("From ") for note in report.notes)
     window.close()
+
+
+def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, job = _window_with_job(tmp_path, label="oom", status="failed")
+    job.end_reason = EndReason.OUT_OF_MEMORY
+    job.remote_job_id = "4242"
+    output_dir = doc.project_root / "files" / "convergence_cutoff" / job.label
+    output_dir.mkdir(parents=True, exist_ok=True)
+    oom_line = "slurmstepd: error: Detected 1 oom-kill event(s) in StepId=4242.0."
+    (output_dir / "slurm-4242.out").write_text(f"{oom_line}\n", encoding="utf-8")
+    (output_dir / "oom.castep").write_text(
+        " Run started: Sat, 12 Dec 2026 22:31:12 +0000\n"
+        "   MPI processes:                          8\n"
+        "                       Number of kpoints used =             4\n"
+        "+---------------- MEMORY AND SCRATCH DISK ESTIMATES PER PROCESS --------------+\n"
+        "| Baseline code, static data and system overhead      690.0 MB         0.0 MB |\n"
+        "| Approx. total storage required per process          780.6 MB         0.0 MB |\n",
+        encoding="utf-8",
+    )
+    dialogs = capture_failed_job_dialogs(monkeypatch)
+
+    window._jobs.inspect_failed_jobs([job])
+
+    (report,) = dialogs[0]._reports
+    assert report.headline == "The job ran out of memory and the scheduler killed it."
+    assert report.notes == (
+        f"From slurm-4242.out: {oom_line}",
+        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
+        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
+        "processes. To run it again, request more memory per core, or run on more "
+        "processor cores per job, choosing a larger multiple of the k-point count.",
+    )
+    window.close()

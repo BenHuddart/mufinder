@@ -995,6 +995,20 @@ in which case the recorded message is all there is. ``Log excerpt`` expands the
 context around the failure lines of each error file in the output folder
 (``<seed>.err``, ``<seed>.NNNN.err`` and scheduler ``slurm-*.out`` files).
 
+For a ``memory`` job, one more note says what to change before running it
+again. It quotes the memory per process CASTEP estimated for the run, from the
+estimate table in the job's ``<seed>.castep`` (``<seed>_farm001.castep`` for a
+task-farmed job), and says that this is CASTEP's own estimate and that real use
+is often higher. It gives the run's k-point and MPI process counts (and its
+farm count), so you can see how the k-points were split, and names the two
+routes: request more memory per core, or run on more processor cores per job,
+choosing a larger multiple of the k-point count. Only the last run in the
+output counts, and only its complete estimate table (the one with the baseline
+row); an output written before the job was submitted is ignored. Each figure
+appears only when the output printed it: a job killed before CASTEP printed its
+estimate, or a continued run that printed only a partial table, gets the two
+routes without a figure, and a run on one core prints no process count.
+
 The dialog's buttons act on the job directly:
 
 - ``Resubmit…`` (when the job's workflow row still holds it) runs the
@@ -1065,7 +1079,7 @@ raise the walltime or memory request, continue from the checkpoint, or fix the
 input. A ``walltime`` row's tooltip ends with that next step: ``Resubmit…`` to
 run its row again (continuing from its checkpoint or starting again, for a job
 that can continue), with a longer walltime in the cluster submission dialog if
-needed.
+needed. A ``memory`` row's tooltip ends with the two routes above.
 
 .. _resubmit-continue-or-start-again:
 
