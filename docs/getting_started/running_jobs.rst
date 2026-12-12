@@ -997,16 +997,16 @@ context around the failure lines of each error file in the output folder
 
 For a ``memory`` job, one more note says what to change before running it
 again. It quotes the memory per process CASTEP estimated for the run, from the
-estimate table in the job's ``<seed>.castep`` (``<seed>_farm001.castep`` for a
-task-farmed job), and says that this is CASTEP's own estimate and that real use
-is often higher. It gives the run's k-point and MPI process counts (and its
-farm count), so you can see how the k-points were split, and names the two
-routes: request more memory per core, or run on more processor cores per job,
-choosing a larger multiple of the k-point count (for each farm, in a farmed
-run). Only the last run in the output counts, and only its complete estimate
-table (the one with the baseline row); an output written before the job was
-submitted is ignored. Reading the output runs off the main window's thread,
-with a busy dialog if it takes long. Each figure
+estimate table in the job's ``<seed>_farm001.castep`` when the run was task
+farmed and ``<seed>.castep`` otherwise, and says that this is CASTEP's own
+estimate and that real use is often higher. It gives the run's k-point and MPI
+process counts (and its farm count), so you can see how the k-points were
+split, and names the two routes: request more memory per core, or run on more
+processor cores per job, choosing a larger multiple of the k-point count (for
+each farm, in a task-farmed job). Only the last run in the output counts, and
+only its complete estimate table (the one with the baseline row); an output
+written before the job was submitted is ignored. The output is read off the
+main window's thread, with a busy dialog if that takes long. Each figure
 appears only when the output printed it: a job killed before CASTEP printed its
 estimate, or a continued run that printed only a partial table, gets the two
 routes without a figure, and a run on one core prints no process count.

@@ -15,7 +15,6 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
-    FARMED_OUT_OF_MEMORY_NEXT_STEP,
     OUT_OF_MEMORY_NEXT_STEP,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_SUMMARY,
@@ -28,11 +27,14 @@ from mufinder.services.failure_diagnosis import (
     failure_reason_label,
     failure_reason_summary,
     find_failure_log_files,
+    castep_memory_report,
     group_reports_by_headline,
     out_of_memory_advice,
     read_error_contexts,
     read_log_tail,
 )
+from tests.support.castep_output import RUN_BANNER, memory_run_text
+
 
 _SLURM_TIMEOUT = (
     "slurmstepd: error: *** JOB 4242 ON node017 CANCELLED AT 2026-10-04T10:00:00 "
@@ -399,45 +401,33 @@ def test_the_result_not_recorded_prefix_still_imports_from_its_former_module() -
 
 _OOM = FailureDiagnosis(reason=EndReason.OUT_OF_MEMORY)
 
-_MEMORY_TABLE = (
-    "+---------------- MEMORY AND SCRATCH DISK ESTIMATES PER PROCESS --------------+\n"
-    "| Baseline code, static data and system overhead      690.0 MB         0.0 MB |\n"
-    "| Approx. total storage required per process          780.6 MB         0.0 MB |\n"
-    "+-----------------------------------------------------------------------------+\n"
-)
 
-
-def _castep(path: Path, *, processes: int | None = 8, kpoints: int | None = 4, table=True):
-    text = " Run started: Sat, 12 Dec 2026 22:31:12 +0000\n"
-    if processes is not None:
-        text += f"   MPI processes:                          {processes}\n"
-    if kpoints is not None:
-        text += f"                       Number of kpoints used =             {kpoints}\n"
-    if table:
-        text += _MEMORY_TABLE
-    return _write(path, text)
+def _oom_report(job: Job, folder: Path):
+    memory = castep_memory_report(folder, job.label, not_before=job.submitted_at)
+    return failed_job_report(job, _OOM, folder, job.label, memory_report=memory)
 
 
 def test_out_of_memory_report_quotes_the_estimate_and_the_layout(tmp_path: Path) -> None:
     job = _job()
-    _castep(tmp_path / f"{job.label}.castep")
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8, kpoints=4))
 
-    report = failed_job_report(job, _OOM, tmp_path, job.label)
+    report = _oom_report(job, tmp_path)
 
     assert report.headline == "The job ran out of memory and the scheduler killed it."
     assert report.notes == (
         "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
         "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
         "processes. To run it again, request more memory per core, or run on more "
-        "processor cores per job, choosing a larger multiple of the k-point count.",
+        "processor cores per job, choosing a larger multiple of the k-point count (for "
+        "each farm, in a task-farmed job).",
     )
 
 
 def test_out_of_memory_report_with_the_estimate_only(tmp_path: Path) -> None:
     job = _job()
-    _castep(tmp_path / f"{job.label}.castep", processes=None, kpoints=None)
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=None, kpoints=None))
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
+    (note,) = _oom_report(job, tmp_path).notes
 
     assert note == (
         "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
@@ -448,18 +438,17 @@ def test_out_of_memory_report_with_the_estimate_only(tmp_path: Path) -> None:
 def test_out_of_memory_report_without_any_output_names_the_two_routes(tmp_path: Path) -> None:
     job = _job()
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
-
-    assert note == OUT_OF_MEMORY_NEXT_STEP
+    assert castep_memory_report(tmp_path, job.label) is None
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_NEXT_STEP,)
 
 
 def test_out_of_memory_report_killed_before_the_estimate_gives_the_layout(
     tmp_path: Path,
 ) -> None:
     job = _job()
-    _castep(tmp_path / f"{job.label}.castep", kpoints=None, table=False)
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(kpoints=None, total=None))
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
+    (note,) = _oom_report(job, tmp_path).notes
 
     assert note == f"The run used 8 MPI processes. {OUT_OF_MEMORY_NEXT_STEP}"
 
@@ -479,29 +468,26 @@ def test_out_of_memory_report_without_an_output_folder_still_names_the_routes(
 
 def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Path) -> None:
     job = _job()
-    _write(tmp_path / f"{job.label}.castep", " Run started: Sat, 12 Dec 2026\n")
-    farm = _castep(tmp_path / f"{job.label}_farm001.castep", processes=4)
-    farm.write_text(
-        farm.read_text(encoding="utf-8") + "Calculation is split into 2 farms.\n",
-        encoding="utf-8",
-    )
+    _write(tmp_path / f"{job.label}.castep", RUN_BANNER)
+    _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=4, farms=2))
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label, farm_count=2).notes
+    (note,) = _oom_report(job, tmp_path).notes
 
     assert "780.6 MB" in note
     assert "The run used 4 k-points on 4 MPI processes in 2 farms." in note
-    assert note.endswith(FARMED_OUT_OF_MEMORY_NEXT_STEP)
-    assert "for each farm a larger multiple of the k-point count" in note
 
 
-def test_out_of_memory_report_reads_an_unfarmed_job_from_its_seed_output(
+def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
     tmp_path: Path,
 ) -> None:
     job = _job()
-    _castep(tmp_path / f"{job.label}_farm001.castep", processes=64)
-    _castep(tmp_path / f"{job.label}.castep", processes=8)
+    job.submitted_at = datetime.now(tz=UTC)
+    farm = _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=64))
+    an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
+    os.utime(farm, (an_hour_ago, an_hour_ago))
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8))
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
+    (note,) = _oom_report(job, tmp_path).notes
 
     assert "on 8 MPI processes" in note
 
@@ -511,13 +497,11 @@ def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
 ) -> None:
     job = _job()
     job.submitted_at = datetime.now(tz=UTC)
-    output = _castep(tmp_path / f"{job.label}.castep")
+    output = _write(tmp_path / f"{job.label}.castep", memory_run_text())
     an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
     os.utime(output, (an_hour_ago, an_hour_ago))
 
-    (note,) = failed_job_report(job, _OOM, tmp_path, job.label).notes
-
-    assert note == OUT_OF_MEMORY_NEXT_STEP
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_NEXT_STEP,)
 
 
 def test_out_of_memory_advice_counts_in_words() -> None:
@@ -532,8 +516,10 @@ def test_out_of_memory_advice_counts_in_words() -> None:
 )
 def test_other_causes_get_no_memory_advice(tmp_path: Path, reason: EndReason) -> None:
     job = _job()
-    _castep(tmp_path / f"{job.label}.castep")
+    memory = CastepMemoryReport("780.6 MB", kpoint_count=4, process_count=8)
 
-    report = failed_job_report(job, FailureDiagnosis(reason=reason), tmp_path, job.label)
+    report = failed_job_report(
+        job, FailureDiagnosis(reason=reason), tmp_path, job.label, memory_report=memory
+    )
 
     assert not any("memory" in note for note in report.notes)

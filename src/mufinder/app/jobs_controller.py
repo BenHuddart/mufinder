@@ -40,7 +40,7 @@ from mufinder.castep_io.input_diff import (
     read_job_inputs,
     write_job_inputs,
 )
-from mufinder.castep_io.output_parser import CastepResult
+from mufinder.castep_io.output_parser import CastepMemoryReport, CastepResult
 from mufinder.services.cluster_status import (
     ClusterConnectionTone,
     cluster_status,
@@ -129,6 +129,7 @@ from mufinder.services.job_execution_controller import (
 )
 from mufinder.services.failure_diagnosis import (
     FailureDiagnosis,
+    castep_memory_report,
     failed_job_report,
 )
 from mufinder.services.job_artifacts import (
@@ -1851,11 +1852,14 @@ class JobsController(QObject):
         if self._document is None:
             return
 
-        failed_jobs = [
-            job
-            for job in jobs
-            if job.status == JobStatus.ENDED and job.end_reason != EndReason.CANCELLED
-        ]
+        def ended(candidates: Sequence[Job]) -> list[Job]:
+            return [
+                job
+                for job in candidates
+                if job.status == JobStatus.ENDED and job.end_reason != EndReason.CANCELLED
+            ]
+
+        failed_jobs = ended(jobs)
         if not failed_jobs:
             QMessageBox.information(
                 self._parent(),
@@ -1864,26 +1868,24 @@ class JobsController(QObject):
             )
             return
 
-        inputs = [
-            (
+        diagnoses = {job.id: self._job_failure_diagnosis(job) for job in failed_jobs}
+        memory_reports = self._out_of_memory_reports(
+            [job for job in failed_jobs if diagnoses[job.id].reason == EndReason.OUT_OF_MEMORY]
+        )
+        # A check answered while the outputs were read may have changed a job.
+        failed_jobs = ended(failed_jobs)
+        if not failed_jobs:
+            return
+        reports = [
+            failed_job_report(
                 job,
-                self._job_failure_diagnosis(job),
+                diagnoses[job.id],
                 self._deps.job_output_directory(job),
                 self._deps.job_seed_name(job),
-                self._farm_count_for_job(job),
+                memory_report=memory_reports.get(job.id),
             )
             for job in failed_jobs
         ]
-        # An out-of-memory job's report reads its whole CASTEP output.
-        reports = run_blocking_call(
-            self._parent(),
-            lambda: [
-                failed_job_report(job, diagnosis, folder, seed, farm_count=farms)
-                for job, diagnosis, folder, seed, farms in inputs
-            ],
-            title="Failed job",
-            description="Reading the jobs' logs and output…",
-        )
         continue_relaxation = (
             self.continue_relaxation_for_job(failed_jobs[0]) if len(failed_jobs) == 1 else None
         )
@@ -2544,11 +2546,35 @@ class JobsController(QObject):
         # ever shown as running. Cluster jobs are asked about on the worker.
         self.check_jobs(project_opened=True)
 
-    def _farm_count_for_job(self, job: Job) -> int:
-        """Return how many task farms ``job`` runs in: 1 when it is not farmed."""
+    def _out_of_memory_reports(self, jobs: Sequence[Job]) -> dict[UUID, CastepMemoryReport]:
+        """Read what each of ``jobs``' CASTEP output says about memory, off the GUI thread.
 
-        enabled, num_farms = self._task_farming_for_job(job)
-        return int(num_farms) if enabled and num_farms else 1
+        An output is read whole, so the worker gets only paths and times, never
+        a live job. Jobs with no output folder or no readable output are left out.
+        """
+
+        targets = [
+            (job.id, folder, self._deps.job_seed_name(job), job.submitted_at)
+            for job in jobs
+            if (folder := self._deps.job_output_directory(job)) is not None and folder.is_dir()
+        ]
+        if not targets:
+            return {}
+
+        def read() -> dict[UUID, CastepMemoryReport]:
+            reports: dict[UUID, CastepMemoryReport] = {}
+            for job_id, folder, seed, submitted_at in targets:
+                report = castep_memory_report(folder, seed, not_before=submitted_at)
+                if report is not None:
+                    reports[job_id] = report
+            return reports
+
+        return run_blocking_call(
+            self._parent(),
+            read,
+            title="Failed job",
+            description="Reading the CASTEP output…",
+        )
 
     def _task_farming_for_job(self, job: Job) -> tuple[bool, int | None]:
         """Return ``(farming_enabled, num_farms)`` for ``job`` via its owning controller.
