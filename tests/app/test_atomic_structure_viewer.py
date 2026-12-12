@@ -1235,6 +1235,43 @@ def test_a_show_event_sent_while_an_interactor_is_built_does_not_build_another(
     viewer.close()
 
 
+def test_a_viewer_shown_while_another_builds_its_interactor_is_ready_once_that_returns(
+    qapp, monkeypatch
+) -> None:
+    """A second viewer shown mid-construction gets its backend after the construction.
+
+    Events processed during the construction do not finish its show early, which
+    would start a nested interactor and leave the viewer without a backend.
+    """
+
+    ready_inside_construction: list[bool] = []
+
+    def show_the_second_viewer(_parent) -> None:
+        if ready_inside_construction:
+            return
+        second.show()
+        QCoreApplication.processEvents()
+        ready_inside_construction.append(second.backend_ready())
+
+    interactors = count_created_interactors(monkeypatch, while_constructing=show_the_second_viewer)
+    # Built after the production canvases are installed, as the first viewer is.
+    second = AtomicStructureViewer()
+    second.set_structure(_magnetic_host())
+    second.resize(600, 500)
+    first = AtomicStructureViewer()
+    first.set_structure(_magnetic_host())
+    first.resize(600, 500)
+    first.show()
+    qapp.processEvents()
+
+    assert ready_inside_construction == [False]
+    assert first.backend_ready()
+    assert second.backend_ready()
+    assert len(interactors) == 4
+    first.close()
+    second.close()
+
+
 def test_atomic_structure_viewer_pauses_camera_poll_while_hidden(qapp) -> None:
     """The camera poll timer must stop while hidden and resume when shown again.
 

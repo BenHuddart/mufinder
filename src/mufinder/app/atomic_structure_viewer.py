@@ -18,6 +18,7 @@ from ase.data.colors import jmol_colors
 from ase.neighborlist import NeighborList
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+import shiboken6
 from PySide6.QtGui import (
     QColor,
     QLinearGradient,
@@ -1720,13 +1721,30 @@ def _configure_pyvista_vesta_style(
 #: builds the widget with ``BasePlotter.__init__`` patched to a no-op for the
 #: whole process, so an interactor started from one of those events is left
 #: without its renderers and later crashes Qt. ``_create_qt_interactor``
-#: refuses to nest, and ``AtomicStructureViewer.showEvent`` waits for the
-#: construction to finish.
+#: refuses to nest, and a viewer shown meanwhile waits in
+#: ``_viewers_waiting_to_show`` until the construction returns.
 _interactor_under_construction = False
+_viewers_waiting_to_show: list[QWidget] = []
 
 
 def _interactor_being_created() -> bool:
     return _interactor_under_construction
+
+
+def _show_after_interactor_construction(viewer: QWidget) -> None:
+    """Finish ``viewer``'s show once the interactor being built is complete."""
+
+    if not any(waiting is viewer for waiting in _viewers_waiting_to_show):
+        _viewers_waiting_to_show.append(viewer)
+
+
+def _release_waiting_viewers() -> None:
+    waiting = list(_viewers_waiting_to_show)
+    _viewers_waiting_to_show.clear()
+    for viewer in waiting:
+        if shiboken6.isValid(viewer):
+            # Bound to the viewer, so the call is dropped if it is deleted first.
+            QTimer.singleShot(0, viewer, viewer._finish_deferred_show)
 
 
 def _create_qt_interactor(parent: QWidget):
@@ -1747,6 +1765,7 @@ def _create_qt_interactor(parent: QWidget):
         plotter = qt_interactor(parent, auto_update=False)
     finally:
         _interactor_under_construction = False
+        _release_waiting_viewers()
     plotter.enable_parallel_projection()
     try:
         plotter.enable_anti_aliasing("ssaa")
@@ -2354,12 +2373,15 @@ class AtomicStructureViewer(QWidget):
         if _interactor_being_created():
             # Sent from inside an interactor's construction (_create_qt_interactor);
             # the viewer finishes showing once that construction returns.
-            QTimer.singleShot(0, self, self._finish_deferred_show)
+            _show_after_interactor_construction(self)
             return
         self._finish_show()
 
     def _finish_deferred_show(self) -> None:
-        if self.isVisible():
+        if _interactor_being_created():
+            # Another construction started before this call ran: wait for it too.
+            _show_after_interactor_construction(self)
+        elif self.isVisible():
             self._finish_show()
 
     def _finish_show(self) -> None:
