@@ -47,8 +47,8 @@ The Journal page
 
 .. figure:: ../_generated/screenshots/journal_page.webp
    :alt: The Journal, newest first: magnetic field and zero-point energy findings,
-         a Quantum Corrections launch and configuration, and grouped muon sites
-         under today's date.
+         Phonon calculation launched and Quantum Corrections configured, and
+         grouped muon sites under today's date.
 
    The newest entries of the CoF₂ project (:doc:`/user_guide/examples/cof2`): its
    findings, the Quantum Corrections run and the grouping of its relaxed sites.
