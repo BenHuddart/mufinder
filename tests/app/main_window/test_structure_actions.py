@@ -765,10 +765,7 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
     window._host_structure_view._supercell_button.click()
 
     assert len(confirmed_destructive_actions) == 1
-    assert (
-        "Pristine Relaxation, UEP and Muon Sites > Relaxations"
-        in confirmed_destructive_actions[0]["text"]
-    )
+    assert "Pristine Relaxation, UEP and Relaxations" in confirmed_destructive_actions[0]["text"]
     expected_tuple = ((3, 0, 0), (0, 2, 0), (0, 0, 2))
     assert window._pristine_relaxation_view.row_supercell_matrix(1) == expected_tuple
     assert window._uep_view.row_supercell_matrix(1) == expected_tuple
@@ -793,8 +790,7 @@ def test_open_supercell_editor_syncs_live_row_views_on_update_and_delete(
 
     assert len(confirmed_destructive_actions) == 1
     assert (
-        "Pristine Relaxation, UEP and Muon Sites > Relaxations"
-        in (confirmed_destructive_actions[0]["detail"])
+        "Pristine Relaxation, UEP and Relaxations" in (confirmed_destructive_actions[0]["detail"])
     )
     assert window._pristine_relaxation_view.row_supercell_matrix(1) is None
     assert window._uep_view.row_supercell_matrix(1) is None

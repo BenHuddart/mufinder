@@ -80,14 +80,18 @@ The ``Name`` column takes the spare width, so the columns reach the table's
 right edge, and hovering over a name that does not fit shows it in full.
 ``Usage`` reads:
 
-- ``Used by Convergence Testing > Cutoff Energy`` when configured calculations
-  of a workflow use the cell (a convergence sweep, or configured rows on
-  Pristine Relaxation, UEP or Muon Sites > Relaxations that use its matrix on
-  the same source structure), so its matrix can no longer change;
-- ``Selected by Convergence Testing > K-Point Grid`` when a workflow's
-  ``Simulation cell`` or any row on Pristine Relaxation, UEP or
-  Muon Sites > Relaxations selects this cell for the jobs it configures next;
+- ``Used by Cutoff Energy`` when configured calculations of a workflow use the
+  cell (a convergence sweep, or configured rows on Pristine Relaxation, UEP or
+  Muon Sites > Relaxations that use its matrix on the same source structure),
+  so its matrix can no longer change;
+- ``Selected by K-Point Grid`` when a workflow's ``Simulation cell`` or any row
+  on Pristine Relaxation, UEP or Muon Sites > Relaxations selects this cell for
+  the jobs it configures next;
 - ``Not selected`` otherwise.
+
+The column, its tooltip and the prompt before a shared cell changes name each
+workflow by its page without the navigator section above it (``Cutoff
+Energy``, ``Relaxations``), so a saved cell's name keeps its width.
 
 When two or more workflows qualify, the cell gives their number (``Selected
 by 2 workflows``); hovering over it names every workflow, with both the jobs

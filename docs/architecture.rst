@@ -2072,8 +2072,9 @@ defined by two of these modules, and a pinned count may only fall.
        sections (``NAVIGATOR_SECTIONS`` of ``NavigatorSection``; a stage's
        ``section``, from which the navigator builds its groups) and a page's
        name as the navigator shows it, after its section, which the Journal
-       and the supercell editor use (``stage_page_name``:
-       ``Convergence Testing > Cutoff Energy``), and every job
+       uses (``stage_page_name``: ``Convergence Testing > Cutoff Energy``), or
+       without it, which the supercell editor uses (``with_section=False``:
+       ``Cutoff Energy``), and every job
        ``calc_type`` (``CALC_TYPE_SPECS``, ``CalcTypeSpec``,
        ``calc_type_spec``), including legacy read-only calc types. Owns the
        canonical ``*_CALC_TYPE`` and definition job-mapping constants

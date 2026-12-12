@@ -471,15 +471,18 @@ def stage_spec(stage: WorkflowStage) -> StageSpec:
     return STAGE_SPECS[stage]
 
 
-def stage_page_name(stage: WorkflowStage) -> str:
+def stage_page_name(stage: WorkflowStage, *, with_section: bool = True) -> str:
     """Name ``stage``'s page as the navigator does, after its section when it has one.
 
     ``Convergence Testing > Cutoff Energy``, ``Muon Sites > Relaxations``; a
-    top-level page is its title alone (``Energy Barriers``).
+    top-level page is its title alone (``Energy Barriers``). With
+    ``with_section=False`` a page in a section is its title alone too
+    (``Cutoff Energy``, ``Relaxations``), for a narrow list where the section
+    would crowd the name out.
     """
 
     spec = STAGE_SPECS[stage]
-    if spec.section is None:
+    if spec.section is None or not with_section:
         return spec.title
     return f"{_SECTIONS_BY_KEY[spec.section].title} > {spec.title}"
 
