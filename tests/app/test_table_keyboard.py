@@ -1949,19 +1949,25 @@ def test_a_step_along_the_focus_chain_leaves_each_widget_with_its_own_parent(qap
         window.close()
 
 
+def _pyside_owner(widget: QWidget) -> list[str]:
+    return [line for line in shiboken6.dump(widget).splitlines() if line.startswith("parent")]
+
+
 def test_reading_the_focus_chain_leaves_a_window_qt_owns_to_qt(qapp) -> None:
-    """A completer owns its popup: a walk that reaches the popup must not hand it to Python."""
+    """A completer owns its popup: a walk that reaches the popup must leave it the completer's."""
     completer = QCompleter(["a"])
     popup = QListView()
     completer.setPopup(popup)
-    assert not shiboken6.ownedByPython(popup)
+    owner = _pyside_owner(popup)
+    assert owner and not shiboken6.ownedByPython(popup)
 
     first = next_in_focus_chain(popup)
     assert previous_in_focus_chain(first) is popup
+    last = previous_in_focus_chain(popup)
+    assert next_in_focus_chain(last) is popup
 
     assert not shiboken6.ownedByPython(popup)
-    del popup
-    assert shiboken6.isValid(completer.popup())
+    assert _pyside_owner(popup) == owner
 
 
 def test_reading_the_focus_chain_leaves_a_window_python_owns_to_python(qapp) -> None:

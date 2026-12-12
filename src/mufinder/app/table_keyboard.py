@@ -13,7 +13,7 @@ makes an exclusive group's chosen option its one stop.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 import itertools
 
 import shiboken6
@@ -309,43 +309,62 @@ def next_in_focus_chain(widget: QWidget) -> QWidget:
     Qt-made object beneath the other, such as a custom layout's items.
     """
 
-    return _read_chain(widget, QWidget.nextInFocusChain)
+    return _read_chain(widget, forwards=True)
 
 
 def previous_in_focus_chain(widget: QWidget) -> QWidget:
     """The widget before ``widget`` in the focus chain; see :func:`next_in_focus_chain`."""
 
-    return _read_chain(widget, QWidget.previousInFocusChain)
+    return _read_chain(widget, forwards=False)
 
 
-def _read_chain(widget: QWidget, step: Callable[[QWidget], QWidget]) -> QWidget:
-    """``step`` from ``widget``, with the widget found left under the owner it had."""
+def _read_chain(widget: QWidget, forwards: bool) -> QWidget:
+    """One step from ``widget`` along the focus chain, each widget left with its owner.
+
+    A window Python owns is taken back after the step. One it does not own, such
+    as a completer's popup, has an owner that cannot be put back, so the step is
+    never taken onto it: the window is asked for its neighbour on that side, and
+    is itself the answer when that neighbour is ``widget``. A window is not asked
+    for its parent either, which with some PySide versions hands it to Python.
+    """
 
     window = widget.window()
     python_owns_window = shiboken6.ownedByPython(window)
-    found = step(widget)
-    if found.parentWidget() is not None:
-        return _owned_by_its_parent(found)
-    if found is window and python_owns_window:
-        # Python owned the window until the step gave it to ``widget``.
+    if not python_owns_window and not _same_widget(widget, window):
+        beside = window.previousInFocusChain() if forwards else window.nextInFocusChain()
+        if _same_widget(beside, window):
+            return window
+        _owned_by_its_parent(beside, window)
+        if _same_widget(beside, widget):
+            return window
+    found = widget.nextInFocusChain() if forwards else widget.previousInFocusChain()
+    if not _same_widget(found, window):
+        return _owned_by_its_parent(found, window)
+    if python_owns_window and found.parentWidget() is None:
         found.setParent(None)
     return found
 
 
-def _owned_by_its_parent(widget: QWidget) -> QWidget:
-    """Have PySide record ``widget`` as owned by its parent widget again.
+def _same_widget(first: QWidget, second: QWidget) -> bool:
+    """Whether two Python objects stand for one Qt widget."""
+
+    return shiboken6.getCppPointer(first)[0] == shiboken6.getCppPointer(second)[0]
+
+
+def _owned_by_its_parent(widget: QWidget, window: QWidget) -> QWidget:
+    """Have PySide record ``widget``, a widget inside ``window``, as owned by its parent again.
 
     Setting the parent a widget already has changes nothing in Qt, and PySide
     records that parent as the owner. A parent Qt made has no lasting Python
-    object until it is owned in turn, so it is given its own parent first. A
-    window has no parent to go back to and is left as it is.
+    object until it is owned in turn, so it is given its own parent first, up to
+    ``window``, which keeps the owner it has.
     """
 
     parent = widget.parentWidget()
     if parent is None:
         return widget
-    if not shiboken6.createdByPython(parent):
-        _owned_by_its_parent(parent)
+    if not shiboken6.createdByPython(parent) and not _same_widget(parent, window):
+        _owned_by_its_parent(parent, window)
     widget.setParent(parent)
     return widget
 
