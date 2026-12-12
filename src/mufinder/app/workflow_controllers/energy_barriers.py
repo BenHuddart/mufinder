@@ -212,6 +212,7 @@ from mufinder.services.source_candidates import (
 )
 from mufinder.services.stopping_sites import (
     SiteSelectionRequest,
+    observed_relaxation_settings,
     create_transition_state_site,
     nudge_transition_state_off_ridge,
     preview_stopping_site_kind_change,
@@ -390,10 +391,16 @@ class SaddleRelaxationOwner(Protocol):
 
     def show_row(self, key: str) -> bool: ...
 
+    def row_site(self, key: str) -> UUID | None: ...
+
 
 #: The step card's Relaxation-line actions, carried out through Muon Sites.
 _RELAXATION_CARD_ACTIONS = frozenset(
     {"stage_relaxation", "show_relaxation", *RELAXATION_ROW_ACTIONS}
+)
+#: The Relaxation-line actions on the row the Muon Sites page lists under its key.
+_RELAXATION_PAGE_ROW_ACTIONS = frozenset(
+    {"configure_relaxation", "run_relaxation_local", "run_relaxation_cluster", "unstage_relaxation"}
 )
 #: Where the keyboard focus goes on the Relaxation line after each of its actions.
 _RELAXATION_NEXT_FOCUS: dict[str, tuple[str, ...]] = {
@@ -1121,16 +1128,15 @@ class EnergyBarriersController(CompletedRowEditsController):
 
     def _relaxation_reference(
         self, document: ProjectDocument, record: StoppingSite, muon_site: MuonSite, hop_key: str
-    ) -> tuple[str, object, object, dict[str, object] | None]:
+    ) -> tuple[str, object, QuantumSourceCandidate | None, object]:
         """What a transition state's relaxation takes its settings from, for hop ``hop_key``.
 
-        Returns ``(charge_state, supercell_matrix, reference_supercell,
-        parameter_values)``: the transition state's charge state; the cell to
-        stage it in (the one it was saved in, else its reference's);
-        the cell the reference relaxed in (``None`` when not known); and the
-        settings the reference ran with. The reference is ``hop_key``'s initial
-        endpoint when it is in the same charge state, else the reference
-        endpoint of that charge state.
+        Returns ``(charge_state, supercell_matrix, reference, reference_supercell)``:
+        the transition state's charge state; the cell to stage it in (the one
+        it was saved in, else its reference's); the reference relaxation; and
+        the cell the reference relaxed in (``None`` when not known). The
+        reference is ``hop_key``'s initial endpoint when it is in the same
+        charge state, else the reference endpoint of that charge state.
         """
 
         charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
@@ -1141,7 +1147,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             if hop_key
             else None
         )
-        ref_candidate = (
+        reference = (
             hop.reactant
             if hop is not None and charge_state_for_job(hop.reactant.job) == charge_state
             else self._reference_endpoint_for_charge(
@@ -1151,25 +1157,18 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
         )
         reference_supercell = None
-        if ref_candidate is not None:
+        if reference is not None:
             host_id = record.host_structure_id or document.project.host_structure_id
             host = document.structures.get(host_id) if host_id is not None else None
             if host is not None:
                 reference_supercell = coerce_supercell_matrix(
                     integer_supercell_matrix(
-                        host.lattice_vectors, ref_candidate.structure.lattice_vectors
+                        host.lattice_vectors, reference.structure.lattice_vectors
                     )
                 )
         if supercell_matrix is None:
             supercell_matrix = reference_supercell
-        parameter_values = (
-            source_relaxation_parameter_values(
-                ref_candidate.job, self._context.job_output_directory
-            )
-            if ref_candidate is not None
-            else None
-        )
-        return charge_state, supercell_matrix, reference_supercell, parameter_values
+        return charge_state, supercell_matrix, reference, reference_supercell
 
     def _transition_state_site(
         self, document: ProjectDocument, site_id_str: str
@@ -1180,14 +1179,17 @@ class EnergyBarriersController(CompletedRowEditsController):
         muon_site = document.sites.get(record.representative_site_id)
         return None if muon_site is None else (record, muon_site)
 
-    def stage_transition_state_relaxation(self, site_id_str: str, hop_key: str = "") -> str | None:
+    def stage_transition_state_relaxation(
+        self, site_id_str: str, hop_key: str = "", *, refresh: bool = True
+    ) -> str | None:
         """Stage a saved transition state in ``Muon Sites > Relaxations``, staying on this page.
 
         A row the page already has for the transition state in its charge state
         is used as it is. Otherwise the relaxation takes its settings from
         ``hop_key``'s initial endpoint, so its energy compares with that hop's;
         without a hop, from the reference endpoint of its charge state. Returns
-        the row's key.
+        the row's key. ``refresh`` shows the page afresh afterwards; a caller
+        that does so itself passes ``False``.
         """
 
         document = self._context.document()
@@ -1202,8 +1204,13 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             return None
         record, muon_site = found
-        charge_state, supercell_matrix, _reference, parameter_values = self._relaxation_reference(
+        charge_state, supercell_matrix, reference, _cell = self._relaxation_reference(
             document, record, muon_site, hop_key
+        )
+        parameter_values = (
+            source_relaxation_parameter_values(reference.job, self._context.job_output_directory)
+            if reference is not None
+            else None
         )
         try:
             staged_key = owner.stage_transition_state_row(
@@ -1219,36 +1226,45 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._context.status_message(
                 f"Staged the relaxation of '{record.name}' in Muon Sites > Relaxations"
             )
-        self.refresh_view()
+        if refresh:
+            self.refresh_view()
         return staged_key
 
     def _relaxation_differences(
         self, key: str, projection: EnergyBarrierHopProjection
     ) -> tuple[RelaxationSettingDifference, ...]:
-        """The settings the saddle's relaxation row has that hop ``key``'s endpoints do not."""
+        """The settings the saddle's relaxation row has that hop ``key``'s endpoints do not.
+
+        The row is the one that decides the Relaxation line (its job's, else
+        the staged one); the endpoint's settings are read from its own inputs
+        while no newer job has written over them.
+        """
 
         document = self._context.document()
         line = projection.saddle_relaxation
         site_id = projection.link.site_id
-        if document is None or line is None or site_id is None or not line.row_key:
+        if document is None or line is None or site_id is None:
             return ()
-        row = next((item for item in line.rows if item.row_key == line.row_key), None)
+        row = line.staged_row
         found = self._transition_state_site(document, str(site_id))
         if row is None or found is None:
             return ()
         record, muon_site = found
-        _charge, _cell, reference_supercell, parameter_values = self._relaxation_reference(
+        _charge, _cell, reference, reference_supercell = self._relaxation_reference(
             document, record, muon_site, key
         )
-        if parameter_values is None:
+        if reference is None:
             return ()
+        settings = observed_relaxation_settings(
+            document, reference.job, self._context.job_output_directory
+        )
         return relaxation_row_differences(
             row,
             # A reference cell that is not known is not compared.
             reference_supercell=(
                 reference_supercell if reference_supercell is not None else row.supercell_matrix
             ),
-            reference_parameters=parameter_values,
+            reference_parameters=settings or {},
         )
 
     def run_transition_state_hessian(self, site_id_str: str) -> bool:
@@ -2266,6 +2282,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _run_relaxation_action(self, action: str, key: str) -> bool:
         owner = self._deps.saddle_relaxations
         projection = self.hop_projection(key)
+        document = self._context.document()
         if owner is None or projection is None or projection.link.site_id is None:
             return False
         offered = relaxation_card_actions(projection).get(action)
@@ -2284,9 +2301,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         site_id = str(projection.link.site_id)
         row_key = current[0]
         if action == "stage_relaxation":
-            return bool(self.stage_transition_state_relaxation(site_id, hop_key=key))
+            return bool(self.stage_transition_state_relaxation(site_id, hop_key=key, refresh=False))
         if action == "show_relaxation":
             return owner.show_row(row_key)
+        if action in _RELAXATION_PAGE_ROW_ACTIONS:
+            # The page's row under that key must be this transition state's, not another
+            # site's that took its label.
+            found = self._transition_state_site(document, site_id) if document else None
+            if found is None or owner.row_site(row_key) != found[1].id:
+                self._context.status_message(
+                    "The relaxation's row is not on Muon Sites > Relaxations; "
+                    "use Show in Muon Sites to find it"
+                )
+                return False
         if action == "configure_relaxation":
             return owner.configure_row(row_key)
         if action in ("run_relaxation_local", "run_relaxation_cluster"):
@@ -2330,9 +2357,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             if site_id is not None
             else []
         )
+        names = [
+            other.name if (other := self.hop_projection(hop)) is not None else hop for hop in others
+        ]
         detail = (
             f"{plural(len(others), 'other hop links', 'other hops link')} this transition state "
-            "and will lose its relaxation too."
+            f"and will lose its relaxation too: {', '.join(names)}."
             if others
             else "The transition state stays in the Site catalogue and can be relaxed again."
         )

@@ -3041,6 +3041,19 @@ def _normalize_cell_block_token(token: object) -> object:
     return _comparable_value(token)
 
 
+def observed_input_settings(
+    job: Job, output_directory: Callable[[Job], Path | None]
+) -> dict[str, object]:
+    """The settings ``job``'s own ``.param`` and ``.cell`` give, in their comparable form.
+
+    The comparability check's reading of the files, ``.param`` then ``.cell``
+    settings in one mapping; empty when there are none.
+    """
+
+    observed = _observed_comparability_parameters(job, output_directory)
+    return {**observed.param_values, **observed.cell_values}
+
+
 def _observed_comparability_parameters(
     job: Job,
     output_directory: Callable[[Job], Path | None],
@@ -4534,6 +4547,7 @@ __all__ = [
     "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
     "newest_phonon_results",
+    "observed_input_settings",
     "newest_results_for_calc_type",
     "orphan_result_charge_label",
     "orphan_result_site_label",

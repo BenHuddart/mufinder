@@ -1642,6 +1642,18 @@ class MuonRelaxationController(RelaxationController):
         self._view.inspect_failed_requested.emit([key])
         return True
 
+    def row_site(self, key: str) -> UUID | None:
+        """The site the page's row ``key`` relaxes, or ``None`` when the page lists no such row."""
+
+        state = self._view.collect_state()
+        for row in state.get("rows", []) if isinstance(state, Mapping) else []:
+            if not isinstance(row, Mapping) or not str(row.get("label") or "").strip():
+                continue
+            charge = canonical_charge_state(row.get("charge_state")) or POSITIVE_MUON_CHARGE_STATE
+            if charge_qualified_row_key(charge, str(row["label"]).strip()) == key:
+                return uuid_or_none(row.get("site_id"))
+        return None
+
     def show_row(self, key: str) -> bool:
         """Show this page with row ``key`` selected in its charge state's tab.
 

@@ -502,8 +502,8 @@ class FakeSaddleRelaxationOwner:
 
     Each method appends ``(name, args, kwargs)`` to ``calls`` and answers with
     ``answers[name]`` (a callable taking the same arguments, or a value);
-    ``stage_transition_state_row`` answers ``"positivemuon:TS 1"`` and the
-    rest ``True`` by default.
+    ``stage_transition_state_row`` answers ``"positivemuon:TS 1"``,
+    ``row_site`` ``None`` and the rest ``True`` by default.
     """
 
     def __init__(self, **answers) -> None:
@@ -535,6 +535,9 @@ class FakeSaddleRelaxationOwner:
 
     def show_row(self, key):
         return self._answer("show_row", True, key)
+
+    def row_site(self, key):
+        return self._answer("row_site", None, key)
 
     def names(self) -> list[str]:
         """The methods asked, in order."""

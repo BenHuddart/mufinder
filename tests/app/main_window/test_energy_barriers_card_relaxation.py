@@ -9,6 +9,7 @@ card left it.
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from PySide6.QtCore import Qt, QTimer
@@ -33,6 +34,7 @@ from tests.support.main_window import (
     fake_local_submission,
     select_route,
 )
+from tests.support.job_tables import table_row_control
 from tests.support.qt import answer_next_message_box
 
 STAGED_ACTIONS = [
@@ -61,6 +63,8 @@ def card_page(main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """Open a project whose two hops share one unrelaxed transition state; show the first."""
 
     window = main_window
+    # The jobs these tests start have no process behind them: nothing polls for one.
+    window._jobs.check_timer.stop()
     window.show()
     window.resize(1280, 960)
     window.activateWindow()
@@ -78,6 +82,15 @@ def card_page(main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         energy_barriers_module,
         "source_relaxation_parameter_values",
         lambda job, _directory: dict(ENDPOINT_SETTINGS) if str(job.id) == reactant_job_id else {},
+    )
+    monkeypatch.setattr(
+        energy_barriers_module,
+        "observed_relaxation_settings",
+        lambda _document, job, _directory: (
+            {"cut_off_energy": (400.0, "ev"), "kpoint_mp_grid": (2, 2, 2)}
+            if str(job.id) == reactant_job_id
+            else None
+        ),
     )
     select_route(window, "energy_barriers")
     controller = window._energy_barriers_controller
@@ -261,6 +274,7 @@ def test_cancel_names_the_saddle_and_the_other_hops_that_use_it(
     view.hop_card.button("cancel_relaxation").click()
     assert "'TS 1'" in seen["text"]
     assert "1 other hop links this transition state" in seen["informative"]
+    assert "siteA → siteB" in seen["informative"]
     assert cancelled == []
 
     seen = answer_next_message_box(click="Cancel relaxation")
@@ -343,9 +357,12 @@ def test_unstage_goes_through_the_pages_removal_question(
 def test_show_in_muon_sites_selects_the_row(card_page) -> None:
     window, doc, ts, controller, view = card_page
     key = _staged(card_page)
+    page = window._muon_relaxation_view
+    for table in page._all_tables():
+        table.clearSelection()
     view.hop_card.button("show_relaxation").click()
     assert _route(window) == "muon_relaxations"
-    assert window._muon_relaxation_view._selected_or_all_keys() == [key]
+    assert page._selected_keys() == [key]
 
 
 def test_a_row_staged_with_other_settings_is_named_not_overwritten(
@@ -424,7 +441,9 @@ def test_the_card_opens_the_same_dialog_as_the_rows_own_configure(
     page = window._muon_relaxation_view
     location = page._row_location_for_key(key)
     assert location is not None
-    page._open_parameter_dialog((page._row_id_at(location[1], table=location[0]),))
+    control = table_row_control(location[0], location[1], "Configure")
+    assert control is not None
+    control.click()
 
     assert len(shown) == 2
     assert shown[0] == shown[1]
@@ -435,21 +454,48 @@ def test_escape_dismisses_the_dialog_the_card_opens(card_page) -> None:
     _staged(card_page)
     before = _muon_rows(window, ts.representative_site_id)
     seen: dict[str, object] = {}
+    timer = QTimer()
+    timer.setInterval(10)
 
     def _escape() -> None:
         dialog = QApplication.activeModalWidget()
         if not isinstance(dialog, ParameterDialog):
-            QTimer.singleShot(10, _escape)
             return
+        timer.stop()
         seen["default"] = next(
             (button.text() for button in dialog.findChildren(QPushButton) if button.isDefault()),
             None,
         )
         QTest.keyClick(dialog, Qt.Key.Key_Escape)
 
-    QTimer.singleShot(10, _escape)
-    view.hop_card.button("configure_relaxation").click()
+    timer.timeout.connect(_escape)
+    timer.start()
+    try:
+        view.hop_card.button("configure_relaxation").click()
+    finally:
+        timer.stop()
 
     assert seen["default"] == "OK"
     assert _muon_rows(window, ts.representative_site_id) == before
     assert window.focusWidget() is view.hop_card.button("run_relaxation_local")
+
+
+def test_a_page_row_of_another_site_under_the_key_is_not_touched(
+    card_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, ts, controller, view = card_page
+    key = _staged(card_page)
+    owner = window._muon_relaxation_controller
+    assert owner.row_site(key) == ts.representative_site_id
+    # The page's row under that key now relaxes another site.
+    monkeypatch.setattr(owner, "row_site", lambda _key: uuid4())
+    opened: list[object] = []
+    monkeypatch.setattr(ParameterDialog, "exec", lambda dialog: opened.append(dialog) or 0)
+    submitted = _submitting(window, monkeypatch)
+
+    view.hop_card.button("configure_relaxation").click()
+    view.hop_card.button("run_relaxation_local").click()
+
+    assert opened == []
+    assert submitted == []
+    assert "not on Muon Sites" in window.statusBar().currentMessage()

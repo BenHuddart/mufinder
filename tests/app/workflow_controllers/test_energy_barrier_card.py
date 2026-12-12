@@ -756,9 +756,25 @@ def test_the_relaxation_line_names_the_settings_the_hop_does_not_share(tmp_path:
     ("difference", "staged", "text"),
     [
         (
+            RelaxationSettingDifference(
+                "supercell", ((1, 1, 0), (0, 1, 0), (0, 0, 2)), ((2, 0, 0), (0, 1, 0), (0, 0, 1))
+            ),
+            True,
+            "Staged with the [1 1 0; 0 1 0; 0 0 2] supercell; this hop's endpoints use a "
+            "2×1×1 supercell: energies will not be comparable.",
+        ),
+        (
+            RelaxationSettingDifference(
+                "cut_off_energy", (30.0, "ha"), {"value": 800, "unit": "eV"}
+            ),
+            True,
+            "Staged with a cut-off of 30 Ha; this hop's endpoints use a cut-off of 800 eV: "
+            "energies will not be comparable.",
+        ),
+        (
             RelaxationSettingDifference("cut_off_energy", "500 eV", 400.0),
             False,
-            "Run with a 500 eV cut-off; this hop's endpoints use a 400.0 eV cut-off: "
+            "Run with a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
             "energies will not be comparable.",
         ),
         (
@@ -770,8 +786,8 @@ def test_the_relaxation_line_names_the_settings_the_hop_does_not_share(tmp_path:
         (
             RelaxationSettingDifference("kpoint_mp_spacing", 0.05, 0.03),
             True,
-            "Staged with a k-point spacing of 0.05; this hop's endpoints use a k-point spacing "
-            "of 0.03: energies will not be comparable.",
+            "Staged with a k-point spacing of 0.05 Å⁻¹; this hop's endpoints use a k-point "
+            "spacing of 0.03 Å⁻¹: energies will not be comparable.",
         ),
     ],
 )

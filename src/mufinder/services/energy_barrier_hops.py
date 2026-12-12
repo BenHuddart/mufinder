@@ -234,20 +234,22 @@ def hops_linking_transition_state(
     path_definitions: Sequence[CalculationDefinition],
     site_id: UUID,
 ) -> tuple[str, ...]:
-    """The keys of the generated hops whose live saddle link is transition state ``site_id``."""
+    """The keys of the generated hops whose live saddle link resolves to transition state ``site_id``.
+
+    Resolved as :func:`resolve_energy_barrier_saddle_link` resolves each hop's
+    link (by id or by source key); a stale link is not live.
+    """
 
     if document is None:
         return ()
-    return tuple(
-        candidate.key
-        for candidate in eligible_energy_barrier_source_candidates(document)
-        if uuid_or_none(
-            energy_barrier_saddle_link_fields(
-                document, definition, path_definitions, candidate.key
-            )[0]
+    keys: list[str] = []
+    for candidate in eligible_energy_barrier_source_candidates(document):
+        record, _candidate, stale = resolve_energy_barrier_saddle_link(
+            document, definition, path_definitions, candidate.key
         )
-        == site_id
-    )
+        if record is not None and record.id == site_id and not stale:
+            keys.append(candidate.key)
+    return tuple(keys)
 
 
 def energy_barrier_job_seed_provenance(

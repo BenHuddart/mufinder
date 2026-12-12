@@ -1477,7 +1477,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``different_scope``. ``relaxation_row_differences`` names the settings
        (``COMPARED_RELAXATION_SETTINGS``: the cell, then the cut-off energy,
        basis precision and k-points) a row was staged with that another
-       relaxation did not use, comparing a parameter only where both name it. ``integer_supercell_matrix`` and
+       relaxation did not use, comparing a parameter only where both name it,
+       and a cut-off or spacing by magnitude and unit
+       (``relaxation_quantity``). ``integer_supercell_matrix`` and
        ``relaxed_supercell_label`` read the cell a relaxation ran in.
    * - ``mufinder.services.muon_hessians``
      - The owner query for a site's muon Hessian in ``Quantum Corrections``:
@@ -3194,7 +3196,8 @@ Controller summary
        ``unstage_row`` (the row's removal and its question),
        ``cancel_row_job`` and ``inspect_row_failure`` (only while the row
        still holds that job; inspection goes through the page's
-       ``inspect_failed_requested``) and ``show_row``.
+       ``inspect_failed_requested``), ``show_row`` and ``row_site`` (the site
+       the page's row under a key relaxes).
    * - ``UepController``
      - Keyed by row label; rows sync by row signature under the convergence
        priority order. ``active_definition`` resolves the active UEP definition
@@ -3353,9 +3356,13 @@ Controller summary
        which checks the action again against the relaxation as it stands and
        acts only on the row and job the card showed, takes one action at a
        time, asks before cancelling (naming the other hops that link the
-       transition state, ``hops_linking_transition_state``), and leaves the
-       keyboard focus on the line's next button; the line names settings the
-       row does not share with the hop's initial endpoint. The band's run,
+       transition state, ``hops_linking_transition_state``), acts on a page
+       row only while ``row_site`` says it is the transition state's, and
+       leaves the keyboard focus on the line's next button. The line names
+       the settings the deciding row (``SiteRelaxationLine.staged_row``) does
+       not share with the hop's initial endpoint, read from the endpoint's
+       own inputs (``observed_relaxation_settings``,
+       ``mufinder.services.stopping_sites``). The band's run,
        cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.

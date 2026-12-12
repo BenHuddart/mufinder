@@ -20,7 +20,6 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from dataclasses import replace
 
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
@@ -46,6 +45,7 @@ from mufinder.services.quantum_results import (
 from mufinder.services.site_relaxations import (
     RelaxationSettingDifference,
     SiteRelaxationLine,
+    relaxation_quantity,
     supercell_matrix_label,
 )
 from mufinder.services.source_candidates import PhononZpeSource
@@ -347,26 +347,39 @@ def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardA
     return actions
 
 
+#: How the card writes the units a cut-off or a k-point spacing may be stored in.
+_UNIT_TEXT = {"ev": "eV", "mev": "meV", "ha": "Ha", "hartree": "Ha", "ry": "Ry", "1/ang": "Å⁻¹"}
+
+
 def _settings_text(setting: str, value: object) -> str:
     """One relaxation setting in words, for the Relaxation line's comparison."""
 
     if setting == "supercell":
-        label = supercell_matrix_label(value)  # type: ignore[arg-type]
+        matrix = tuple(tuple(int(item) for item in line) for line in value)  # type: ignore[union-attr]
+        diagonal = all(matrix[i][j] == 0 for i in range(3) for j in range(3) if i != j)
+        if not diagonal:
+            # Two other matrices of one volume read alike by volume: name the matrix.
+            rows = "; ".join(" ".join(str(item) for item in line) for line in matrix)
+            return f"the [{rows}] supercell"
+        label = supercell_matrix_label(matrix)
         return "the unit cell" if label == "unit cell" else f"a {label} supercell"
-    if setting == "cut_off_energy":
-        if isinstance(value, Mapping):
-            value = f"{value.get('value')} {value.get('unit') or 'eV'}"
-        elif hasattr(value, "value") and hasattr(value, "unit"):
-            value = f"{value.value} {value.unit}"  # type: ignore[attr-defined]
-        elif not isinstance(value, str):
-            value = f"{value} eV"
-        return f"a {value} cut-off"
+    if setting in ("cut_off_energy", "kpoint_mp_spacing"):
+        default = "ev" if setting == "cut_off_energy" else "1/ang"
+        quantity = relaxation_quantity(value, default)
+        text = (
+            f"{quantity[0]:g} {_UNIT_TEXT.get(quantity[1], quantity[1])}"
+            if quantity is not None
+            else str(value)
+        )
+        return (
+            f"a cut-off of {text}"
+            if setting == "cut_off_energy"
+            else f"a k-point spacing of {text}"
+        )
     if setting == "basis_precision":
         return f"{str(value).upper()} basis precision"
-    if setting == "kpoint_mp_grid":
-        grid = value.split() if isinstance(value, str) else value
-        return f"a {'×'.join(str(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
-    return f"a k-point spacing of {value}"
+    grid = value.split() if isinstance(value, str) else value
+    return f"a {'×'.join(str(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
 
 
 def relaxation_differences_text(

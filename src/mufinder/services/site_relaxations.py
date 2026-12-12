@@ -212,23 +212,28 @@ class RelaxationSettingDifference:
     reference_value: object
 
 
-def _energy_ev(value: object) -> float | None:
-    """An energy in eV from a stored value (``400``, ``"400 eV"``, ``{"value", "unit"}``)."""
+def relaxation_quantity(value: object, default_unit: str) -> tuple[float, str] | None:
+    """A stored quantity as ``(magnitude, unit)``, the unit case-folded.
 
-    unit = "ev"
+    Reads ``400``, ``"400 eV"``, ``{"value": 400, "unit": "eV"}``, a value
+    with a unit, and the ``(400.0, "ev")`` pairs comparisons store; a bare
+    number is in ``default_unit``. ``None`` for anything else.
+    """
+
+    unit: object = default_unit
     raw: object = value
     if isinstance(value, Mapping):
-        raw, unit = value.get("value"), str(value.get("unit") or "ev")
+        raw, unit = value.get("value"), value.get("unit") or default_unit
     elif hasattr(value, "value") and hasattr(value, "unit"):
-        raw, unit = value.value, str(value.unit or "ev")  # type: ignore[attr-defined]
+        raw, unit = value.value, value.unit or default_unit  # type: ignore[attr-defined]
     elif isinstance(value, str):
         parts = value.split()
         raw = parts[0] if parts else ""
-        unit = parts[1] if len(parts) > 1 else "ev"
-    if unit.strip().casefold() != "ev":
-        return None
+        unit = parts[1] if len(parts) > 1 else default_unit
+    elif isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[1], str):
+        raw, unit = value
     try:
-        return round(float(raw), 6)  # type: ignore[arg-type]
+        return round(float(raw), 6), str(unit).strip().casefold()  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
 
@@ -243,20 +248,20 @@ def _grid(value: object) -> tuple[int, ...] | None:
         return None
 
 
+#: The unit a bare number of each compared quantity is in.
+_DEFAULT_UNITS = {"cut_off_energy": "ev", "kpoint_mp_spacing": "1/ang"}
+
+
 def _same_setting(setting: str, left: object, right: object) -> bool:
-    if setting == "cut_off_energy":
-        left_ev, right_ev = _energy_ev(left), _energy_ev(right)
-        if left_ev is not None and right_ev is not None:
-            return left_ev == right_ev
+    if setting in _DEFAULT_UNITS:
+        unit = _DEFAULT_UNITS[setting]
+        left_q, right_q = relaxation_quantity(left, unit), relaxation_quantity(right, unit)
+        if left_q is not None and right_q is not None:
+            return left_q == right_q
     elif setting == "kpoint_mp_grid":
         left_grid, right_grid = _grid(left), _grid(right)
         if left_grid is not None and right_grid is not None:
             return left_grid == right_grid
-    elif setting == "kpoint_mp_spacing":
-        try:
-            return round(float(left), 6) == round(float(right), 6)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            pass
     return str(left).strip().casefold() == str(right).strip().casefold()
 
 
@@ -270,7 +275,7 @@ def relaxation_row_differences(
 
     ``reference_supercell`` is the cell the reference relaxed in (``None`` for
     the unit cell, as a row stores it) and ``reference_parameters`` the
-    settings it ran with (``source_relaxation_parameter_values``). The cell is
+    settings it ran with (``observed_relaxation_settings``). The cell is
     always compared; a parameter (:data:`COMPARED_RELAXATION_SETTINGS`) only
     where both name it, since a row stores only what it overrides and a value
     it inherits is not known here. Only reads.
@@ -450,6 +455,7 @@ __all__ = [
     "SiteRelaxationLine",
     "integer_supercell_matrix",
     "record_site_relaxation",
+    "relaxation_quantity",
     "relaxation_row_differences",
     "relaxed_supercell_label",
     "site_relaxation_line",

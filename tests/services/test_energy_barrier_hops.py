@@ -810,7 +810,7 @@ def test_the_hops_linking_a_transition_state_are_listed(tmp_path: Path) -> None:
     rows = definition.parameters["configuration"].setdefault("row_settings", {})
     rows["source-key"] = {"saddle_site_id": str(linked.id)}
     rows["source-key-2"] = {"saddle_site_id": str(other.id)}
-    rows["source-key-3"] = {"saddle_site_id": str(linked.id)}
+    rows["source-key-3"] = {"saddle_source_key": linked.source_key}
 
     assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
         "source-key",
@@ -820,3 +820,8 @@ def test_the_hops_linking_a_transition_state_are_listed(tmp_path: Path) -> None:
         "source-key-2",
     )
     assert hops_linking_transition_state(None, definition, [definition], linked.id) == ()
+    # A stale link is not live.
+    rows["source-key"]["saddle_stale_reason"] = "Endpoint moved."
+    assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
+        "source-key-3",
+    )
