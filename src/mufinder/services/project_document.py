@@ -318,13 +318,22 @@ _ENCODED_ROW_KEY_STAGES = ENCODED_ROW_KEY_STAGES
 def job_row_key(document: ProjectDocument, job: Job) -> str | None:
     """Return the key of the workflow row that owns ``job``, as :func:`job_row_label` finds it."""
 
+    binding = job_row_binding(document, job)
+    return binding[1] if binding is not None else None
+
+
+def job_row_binding(
+    document: ProjectDocument, job: Job
+) -> tuple[CalculationDefinition, str] | None:
+    """Return the definition and row key that own ``job``: the newest definition binding it."""
+
     if job.workflow_stage not in _LABELLED_ROW_STAGES:
         return None
     job_key = str(job.id)
     for definition in definitions_for_stage(document, job.workflow_stage):
         for key, raw_job_id in definition_row_jobs(definition):
             if raw_job_id == job_key:
-                return key
+                return definition, key
     return None
 
 

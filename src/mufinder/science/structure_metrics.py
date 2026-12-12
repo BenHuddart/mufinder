@@ -127,7 +127,9 @@ def metric_definitions() -> tuple[MetricDefinition, ...]:
     return _METRIC_DEFINITIONS
 
 
-def _format_number(value: float | None, *, digits: int = 6) -> str:
+def format_metric_number(value: float | None, *, digits: int = 6) -> str:
+    """A comparison-table number to ``digits`` significant figures: ``4.695``; ``N/A`` for none."""
+
     if value is None:
         return "N/A"
     return f"{float(value):.{digits}g}"
@@ -139,6 +141,38 @@ def _safe_percent_change(reference: float, value: float) -> float | None:
     return 100.0 * (value - reference) / reference
 
 
+def shown_percent_change(value: float, reference: float | None) -> float | None:
+    """The percent change of ``value`` against ``reference`` as the table shows it.
+
+    Rounded to two decimals, and ``0.0`` (never ``-0.0``) for a change that
+    rounds to zero. ``None`` without a usable ``reference``.
+    """
+
+    change = None if reference is None else _safe_percent_change(reference, value)
+    if change is None:
+        return None
+    # A change that rounds to zero reads "+0.00 %", never "-0.00 %".
+    if abs(change) < 0.005:
+        return 0.0
+    # Read back from its two-decimal text, so it is exactly what the table prints.
+    return float(f"{float(change):.2f}")
+
+
+def format_percent_change(value: float, reference: float | None) -> str:
+    """The signed percent change of ``value`` against ``reference``: ``+0.30 %``.
+
+    Empty without a usable ``reference``.
+    """
+
+    change = None if reference is None else _safe_percent_change(reference, value)
+    if change is None:
+        return ""
+    # A change that rounds to zero reads "+0.00 %", never "-0.00 %".
+    if abs(change) < 0.005:
+        change = 0.0
+    return f"{change:+.2f} %"
+
+
 def format_with_change(value: float, reference: float | None, *, digits: int = 6) -> str:
     """``value`` with its signed percent change against ``reference``: ``4.7091 (+0.30 %)``.
 
@@ -146,13 +180,9 @@ def format_with_change(value: float, reference: float | None, *, digits: int = 6
     number of significant figures of the value.
     """
 
-    change = None if reference is None else _safe_percent_change(reference, value)
-    if change is None:
-        return _format_number(value, digits=digits)
-    # A change that rounds to zero reads "+0.00 %", never "-0.00 %".
-    if abs(change) < 0.005:
-        change = 0.0
-    return f"{_format_number(value, digits=digits)} ({change:+.2f} %)"
+    number = format_metric_number(value, digits=digits)
+    change = format_percent_change(value, reference)
+    return f"{number} ({change})" if change else number
 
 
 def _format_space_group(group: SpaceGroupResult) -> str:
@@ -180,7 +210,8 @@ def lattice_metrics(lattice_vectors: Sequence[Sequence[float]] | np.ndarray) -> 
     }
 
 
-_LATTICE_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
+#: The lattice rows of the comparison table, in its order.
+LATTICE_METRIC_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
 
 
 def experimental_metric_values(experimental: Structure) -> dict[str, MetricValue]:
@@ -189,8 +220,8 @@ def experimental_metric_values(experimental: Structure) -> dict[str, MetricValue
     lattice_values = lattice_metrics(experimental.lattice_vectors)
     space_group = detect_space_group(experimental)
     values: dict[str, MetricValue] = {
-        key: MetricValue(lattice_values[key], _format_number(lattice_values[key]))
-        for key in _LATTICE_KEYS
+        key: MetricValue(lattice_values[key], format_metric_number(lattice_values[key]))
+        for key in LATTICE_METRIC_KEYS
     }
     values["rmsd"] = MetricValue(0.0, "0")
     values["max_displacement"] = MetricValue(0.0, "0")
@@ -244,11 +275,11 @@ def dft_metric_values(
             format_with_change(dft_lattice[key], experimental_lattice[key]),
             warning=warning,
         )
-        for key in _LATTICE_KEYS
+        for key in LATTICE_METRIC_KEYS
     }
-    values["rmsd"] = MetricValue(rmsd, _format_number(rmsd), warning=warning)
+    values["rmsd"] = MetricValue(rmsd, format_metric_number(rmsd), warning=warning)
     values["max_displacement"] = MetricValue(
-        max_displacement, _format_number(max_displacement), warning=warning
+        max_displacement, format_metric_number(max_displacement), warning=warning
     )
     dft_space_group = _format_space_group(dft_sg)
     values["space_group"] = MetricValue(dft_space_group, dft_space_group)

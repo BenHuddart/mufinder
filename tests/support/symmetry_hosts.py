@@ -113,12 +113,24 @@ def si_primitive_host() -> Structure:
     )
 
 
-def cof2_host(*, cobalt_label: str = "Co") -> Structure:
-    # Rutile CoF2, P4_2/mnm (16 operations); every F is on one 4f orbit.
-    a, c, u = 4.695, 3.18, 0.303
+def cof2_host(
+    *,
+    cobalt_label: str = "Co",
+    a: float = 4.695,
+    b: float | None = None,
+    c: float = 3.18,
+    u: float = 0.303,
+    **fields: object,
+) -> Structure:
+    """Rutile CoF2, P4_2/mnm (16 operations); every F is on one 4f orbit.
+
+    ``a``, ``b`` (``a`` when not given), ``c`` and the fluorine coordinate ``u``
+    strain or distort it, as a relaxation would; ``fields`` go to the structure.
+    """
+
+    fields.setdefault("label", "CoF2")
     return Structure(
-        label="CoF2",
-        lattice_vectors=[[a, 0.0, 0.0], [0.0, a, 0.0], [0.0, 0.0, c]],
+        lattice_vectors=[[a, 0.0, 0.0], [0.0, a if b is None else b, 0.0], [0.0, 0.0, c]],
         species=[cobalt_label, cobalt_label, "F", "F", "F", "F"],
         fractional_positions=[
             [0.0, 0.0, 0.0],
@@ -128,6 +140,7 @@ def cof2_host(*, cobalt_label: str = "Co") -> Structure:
             [0.5 + u, 0.5 - u, 0.5],
             [0.5 - u, 0.5 + u, 0.5],
         ],
+        **fields,
     )
 
 

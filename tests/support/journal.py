@@ -60,3 +60,48 @@ def hyperfine_record(
             "dipolar_principal_mhz": [-1.234, 0.5, 0.734],
         },
     )
+
+
+def pristine_record(
+    timestamp: datetime,
+    *,
+    lattice_after: dict[str, float] | None = None,
+    fixed_cell: bool = False,
+    same_space_group: bool | None = True,
+    space_group_after: str = "P4₂/mnm (136)",
+) -> ProvenanceRecord:
+    """A pristine-relaxation finding for rutile CoF₂ at ``timestamp``."""
+
+    before = {
+        "a": 4.695,
+        "b": 4.695,
+        "c": 3.18,
+        "alpha": 90.0,
+        "beta": 90.0,
+        "gamma": 90.0,
+        "cell_volume": 70.098,
+    }
+    after = dict(before)
+    after.update(
+        lattice_after
+        if lattice_after is not None
+        else {"a": 4.709, "b": 4.709, "c": 3.1736, "cell_volume": 70.373}
+    )
+    return ProvenanceRecord(
+        timestamp=timestamp,
+        action="pristine_relaxed",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        parameters={
+            "job_label": "pristine_relax_relax_1",
+            "row_label": "relax_1",
+            "fixed_cell": fixed_cell,
+            "lattice_before": before,
+            "lattice_after": after,
+            "rmsd_A": 0.00412,
+            "max_displacement_A": 0.00631,
+            "space_group_before": "P4₂/mnm (136)",
+            "space_group_after": space_group_after,
+            "same_space_group": same_space_group,
+            "notes": [],
+        },
+    )

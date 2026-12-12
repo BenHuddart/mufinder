@@ -1,5 +1,5 @@
-"""Findings of completed jobs: a site's zero-point energy and hyperfine coupling, and a path's
-energy barrier.
+"""Findings of completed jobs: what a pristine relaxation did to the cell, a site's zero-point
+energy and hyperfine coupling, and a path's energy barrier.
 
 :meth:`~mufinder.services.job_execution_controller.JobExecutionController.complete_job_with_result`
 calls :func:`record_job_finding` once a job's result is stored. See
@@ -17,6 +17,8 @@ from typing import Any
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job, ProvenanceRecord, Result
+from mufinder.domain.workflows import PRISTINE_RELAXATION_CALC_TYPE
+from mufinder.science.structure_metrics import format_metric_number, format_with_change
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.hyperfine_results import hyperfine_value_texts
 from mufinder.services.muon_sites_summary import relaxed_site_names, relaxed_site_row_name
@@ -24,6 +26,7 @@ from mufinder.services.project_document import (
     ProjectDocument,
     definition_row_jobs,
     definitions_for_stage,
+    job_row_binding,
 )
 from mufinder.services.quantum_results import (
     mode_widths_from_result_data,
@@ -43,6 +46,7 @@ from mufinder.services.source_candidates import (
     quantum_source_relative_energies,
 )
 from mufinder.services.stopping_sites import stopping_sites_by_key
+from mufinder.services.structure_comparison import relaxed_cell_change
 from mufinder.services.zpe_ranking import ZpeRanking, zpe_ranking
 from mufinder.services.study_findings import (
     FINGERPRINT_KEY,
@@ -62,7 +66,9 @@ def record_job_finding(document: ProjectDocument, job: Job, result: Result) -> b
     """Record the finding of ``job``'s stored ``result``, if its kind concludes anything."""
 
     record: ProvenanceRecord | None = None
-    if result.result_type == QUANTUM_PHONON_CALC_TYPE:
+    if result.result_type == PRISTINE_RELAXATION_CALC_TYPE:
+        record = _pristine_relaxed_record(document, job, result)
+    elif result.result_type == QUANTUM_PHONON_CALC_TYPE:
         record = _quantum_corrected_record(document, job, result)
     elif result.result_type == NUDGED_ELASTIC_BAND_CALC_TYPE:
         record = _barrier_calculated_record(document, job, result)
@@ -89,6 +95,98 @@ def _current_rows(
         for key, job_id in definition_row_jobs(definition):
             rows.setdefault(key, (definition, job_id))
     return rows
+
+
+def _pristine_row(
+    document: ProjectDocument, job: Job
+) -> tuple[CalculationDefinition | None, str | None, Mapping[str, Any] | None]:
+    """The Pristine Relaxation definition and row that bind ``job``, and the row's settings.
+
+    Matched by the job's id, newest definition first, so a row of the same label
+    on another host is never taken for it.
+    """
+
+    definition, key = job_row_binding(document, job) or (None, None)
+    configuration = definition.parameters.get("configuration") if definition else None
+    stored = configuration.get("rows") if isinstance(configuration, Mapping) else None
+    settings = next(
+        (
+            row
+            for row in stored or ()
+            if isinstance(row, Mapping) and str(row.get("label", "")).strip() == key
+        ),
+        None,
+    )
+    return definition, key, settings
+
+
+def _pristine_relaxed_record(
+    document: ProjectDocument, job: Job, result: Result
+) -> ProvenanceRecord | None:
+    """What a completed pristine relaxation did to the cell it started from.
+
+    The numbers are those a comparison table of the relaxed structure against its
+    start holds (:func:`~mufinder.services.structure_comparison.relaxed_cell_change`).
+    A result without a relaxed structure, without a start on record, or one that
+    cannot be compared with its start, records nothing. The fingerprint is the row, its stored settings, the
+    start and what the relaxation found, so a continuation that moves the cell
+    again is a new finding.
+    """
+
+    relaxed = (
+        document.structures.get(result.derived_structure_ids[0])
+        if result.derived_structure_ids
+        else None
+    )
+    if relaxed is None:
+        return None
+    definition, row_label, settings = _pristine_row(document, job)
+    # The structure it started from: the one it records, else its row's input.
+    start_id = relaxed.parent_structure_id or next(
+        iter(definition.input_structure_ids if definition is not None else ()), None
+    )
+    start = document.structures.get(start_id) if start_id is not None else None
+    if start is None:
+        return None
+    try:
+        change = relaxed_cell_change(start, relaxed, label=f"DFT ({row_label or job.label})")
+    except ValueError:
+        return None
+    fixed_cell = bool(settings.get("fix_all_cell")) if settings is not None else False
+    return ProvenanceRecord(
+        action="pristine_relaxed",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        actor="system",
+        description=f"Compared the relaxed cell of {job.label} with its start",
+        parameters={
+            "job_label": job.label,
+            "row_label": row_label,
+            "fixed_cell": fixed_cell,
+            "lattice_before": change.lattice_before,
+            "lattice_after": change.lattice_after,
+            "rmsd_A": change.rmsd_A,
+            "max_displacement_A": change.max_displacement_A,
+            "space_group_before": change.space_group_before,
+            "space_group_after": change.space_group_after,
+            "same_space_group": change.same_space_group,
+            "notes": list(change.notes),
+            SUBJECT_KEY: str(job.id),
+            FINGERPRINT_KEY: input_fingerprint(
+                row_label,
+                settings,
+                str(start.id),
+                # What it found, as the table shows it.
+                [
+                    format_with_change(change.lattice_after[key], change.lattice_before[key])
+                    for key in change.lattice_after
+                ],
+                format_metric_number(change.rmsd_A),
+                format_metric_number(change.max_displacement_A),
+                change.space_group_after,
+            ),
+        },
+        job_id=job.id,
+    )
 
 
 def _quantum_corrected_record(

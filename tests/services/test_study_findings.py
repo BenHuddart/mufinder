@@ -16,7 +16,10 @@ from mufinder.domain.models import (
     Job,
     ProvenanceRecord,
     Result,
+    Structure,
 )
+from mufinder.domain.workflows import PRISTINE_RELAXATION_CALC_TYPE
+from mufinder.science.structure_metrics import metric_definitions
 from mufinder.persistence.json_store import ProjectStore
 from mufinder.services.job_execution_controller import JobExecutionController
 from mufinder.services.magnetic_field_results import (
@@ -24,7 +27,13 @@ from mufinder.services.magnetic_field_results import (
     store_magnetic_field_results,
 )
 from mufinder.services.project_service import ProjectDocument, ProjectService
-from mufinder.services.source_candidates import eligible_quantum_source_candidates
+from mufinder.services.journal import build_journal, entry_details
+from mufinder.services.project_document import pristine_host_structure
+from mufinder.services.source_candidates import (
+    CompletedPristineJob,
+    eligible_quantum_source_candidates,
+)
+from mufinder.services.structure_comparison import build_comparison_table, comparison_inputs
 from mufinder.services.study_findings import (
     FINGERPRINT_KEY,
     SUBJECT_KEY,
@@ -46,7 +55,8 @@ from tests.support.muon_sites import (
     pin_workspace,
     relaxation_job_id,
 )
-from tests.support.structures import host_structure
+from tests.support.structures import attach_pristine_relaxation_result, host_structure
+from tests.support.symmetry_hosts import cof2_host
 
 
 @pytest.fixture
@@ -735,6 +745,232 @@ def test_a_neb_result_with_no_energies_records_nothing(document, service) -> Non
     assert _actions(document, "barrier_calculated") == []
 
 
+def _pristine_job(
+    document: ProjectDocument, service: ProjectService, *, fix_all_cell: bool = False
+) -> tuple[Job, Structure]:
+    """A Pristine Relaxation row ``relax_1`` on the CoF₂ host, with its job."""
+
+    host = cof2_host(a=4.695, c=3.18)
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    job = Job(
+        label="pristine_relax_relax_1",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type=PRISTINE_RELAXATION_CALC_TYPE,
+    )
+    document.jobs[job.id] = job
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type=PRISTINE_RELAXATION_CALC_TYPE,
+        input_structure_ids=[host.id],
+        parameters={
+            "job_ids_by_label": {"relax_1": str(job.id)},
+            "configuration": {
+                "rows": [{"label": "relax_1", "fix_all_cell": fix_all_cell, "parameter_values": {}}]
+            },
+        },
+    )
+    document.calculations[definition.id] = definition
+    return job, host
+
+
+def _finish_pristine(
+    document: ProjectDocument, service: ProjectService, job: Job, relaxed: Structure | None
+) -> None:
+    """Complete ``job`` as the Pristine Relaxation controller stores its result."""
+
+    job.status = JobStatus.ACTIVE
+    job.activity = JobActivity.RUNNING
+    structure = relaxed if relaxed is not None else cof2_host()
+    _run, result = attach_pristine_relaxation_result(
+        document, structure, job=job, status=JobStatus.ACTIVE, convergence_achieved=None
+    )
+    if relaxed is None:
+        result.derived_structure_ids = []
+    else:
+        document.structures[relaxed.id] = relaxed
+    _controller(document, service).complete_job_with_result(
+        job, result=result, warnings=[], convergence_achieved=None
+    )
+
+
+def test_a_pristine_relaxation_records_what_it_did_to_the_cell(document, service) -> None:
+    job, host = _pristine_job(document, service)
+
+    _finish_pristine(
+        document, service, job, cof2_host(a=4.709, c=3.1736, u=0.3035, parent_structure_id=host.id)
+    )
+
+    (record,) = [
+        record
+        for record in service.load_project(document.project_root).provenance
+        if record.action == "pristine_relaxed"
+    ]
+    assert record.job_id == job.id
+    assert record.workflow_stage == WorkflowStage.PRISTINE_RELAXATION
+    assert record.parameters["row_label"] == "relax_1"
+    assert record.parameters["fixed_cell"] is False
+    assert record.parameters["lattice_before"]["a"] == pytest.approx(4.695)
+    assert record.parameters["lattice_after"]["c"] == pytest.approx(3.1736)
+    assert record.parameters["rmsd_A"] > 0
+    assert record.parameters["space_group_before"] == "P4₂/mnm (136)"
+    assert record.parameters["same_space_group"] is True
+
+
+def test_a_pristine_relaxation_entry_reads_the_numbers_of_its_comparison_table(
+    document, service
+) -> None:
+    job, host = _pristine_job(document, service)
+    relaxed = cof2_host(a=4.709, c=3.1736, u=0.3035, parent_structure_id=host.id)
+    _finish_pristine(document, service, job, relaxed)
+
+    table = build_comparison_table(
+        label="Comparison 1",
+        host=pristine_host_structure(document),
+        inputs=comparison_inputs(document, [_completed_pristine(job, relaxed)]),
+        jobs=[_completed_pristine(job, relaxed)],
+    )
+    (entry,) = [
+        entry
+        for day in build_journal("Study", document.provenance).days
+        for entry in day.entries
+        if entry.title == "Pristine relaxation finished"
+    ]
+
+    experimental = table.result_data["experimental_values"]
+    (column,) = table.result_data["dft_columns"]
+    shown = {definition.key: definition for definition in metric_definitions()}
+    lines = entry_details(entry).lines
+    for key in ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume"):
+        label = f"{shown[key].label} ({shown[key].unit})"
+        expected = f"{label}: {experimental[key]['display']} → {column['values'][key]['display']}"
+        assert expected in lines
+    for key in ("rmsd", "max_displacement"):
+        label = f"{shown[key].label} ({shown[key].unit})"
+        assert f"{label}: {column['values'][key]['display']}" in lines
+    assert column["values"]["a"]["display"].endswith("(+0.30 %)")
+    assert column["values"]["c"]["display"].endswith("(-0.20 %)")
+    assert column["values"]["space_group_match"]["display"] == "Yes"
+    assert entry.body == "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
+
+
+def _completed_pristine(job: Job, relaxed: Structure) -> CompletedPristineJob:
+    return CompletedPristineJob(
+        job_id=job.id,
+        job_label="relax_1",
+        structure_id=relaxed.id,
+        supercell_label="Unit cell",
+        status="completed",
+        total_energy=None,
+        lattice_a=None,
+        lattice_b=None,
+        lattice_c=None,
+        parameter_values={},
+    )
+
+
+def test_a_pristine_relaxation_that_lowered_the_symmetry_names_both_groups(
+    document, service
+) -> None:
+    job, host = _pristine_job(document, service)
+
+    _finish_pristine(
+        document, service, job, cof2_host(a=4.709, c=3.18, b=4.68, parent_structure_id=host.id)
+    )
+
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["same_space_group"] is False
+    assert record.parameters["space_group_after"] == "Pnnm (58)"
+    (entry,) = build_journal("Study", [record]).days[0].entries
+    assert entry.body == (
+        "Relaxed cell: a +0.30 %, b -0.32 %; space group P4₂/mnm (136) → Pnnm (58)"
+    )
+
+
+def test_a_fixed_cell_pristine_relaxation_says_cell_fixed(document, service) -> None:
+    job, host = _pristine_job(document, service, fix_all_cell=True)
+
+    _finish_pristine(
+        document, service, job, cof2_host(a=4.695, c=3.18, u=0.3035, parent_structure_id=host.id)
+    )
+
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["fixed_cell"] is True
+    (entry,) = build_journal("Study", [record]).days[0].entries
+    assert entry.body == "Relaxed cell: cell fixed; space group unchanged"
+
+
+def test_a_pristine_relaxation_without_a_relaxed_structure_records_nothing(
+    document, service
+) -> None:
+    job, _host = _pristine_job(document, service)
+
+    _finish_pristine(document, service, job, None)
+
+    assert _actions(document, "pristine_relaxed") == []
+
+
+def test_running_a_pristine_relaxation_again_with_the_same_result_records_it_once(
+    document, service
+) -> None:
+    job, host = _pristine_job(document, service)
+    relaxed = cof2_host(a=4.709, c=3.1736, parent_structure_id=host.id)
+
+    _finish_pristine(document, service, job, relaxed)
+    _finish_pristine(document, service, job, relaxed)
+    # A continuation that moves the cell again is a new finding.
+    _finish_pristine(
+        document, service, job, cof2_host(a=4.712, c=3.1736, parent_structure_id=host.id)
+    )
+
+    assert [
+        round(record.parameters["lattice_after"]["a"], 3)
+        for record in _actions(document, "pristine_relaxed")
+    ] == [4.709, 4.712]
+
+
+def test_a_pristine_relaxation_finds_its_row_by_job_when_another_host_has_the_label(
+    document, service
+) -> None:
+    job, host = _pristine_job(document, service, fix_all_cell=True)
+    # A later definition on another host has a row of the same label bound to another job.
+    other_host = cof2_host(a=4.8, c=3.2, label="Other")
+    service.add_structure(document, other_host)
+    later = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type=PRISTINE_RELAXATION_CALC_TYPE,
+        input_structure_ids=[other_host.id],
+        parameters={
+            "job_ids_by_label": {"relax_1": str(uuid4())},
+            "configuration": {"rows": [{"label": "relax_1", "fix_all_cell": False}]},
+        },
+    )
+    document.calculations[later.id] = later
+
+    _finish_pristine(document, service, job, cof2_host(parent_structure_id=host.id))
+
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["row_label"] == "relax_1"
+    assert record.parameters["fixed_cell"] is True
+
+
+def test_a_pristine_relaxation_starts_from_its_row_input_and_needs_one(document, service) -> None:
+    job, host = _pristine_job(document, service)
+    # Without a recorded parent, the row's input structure is the start.
+    _finish_pristine(document, service, job, cof2_host(a=4.709, c=3.1736))
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["lattice_before"]["a"] == pytest.approx(4.695)
+
+    # Another host becoming active is never taken for a start that is gone.
+    other_host = cof2_host(a=4.8, c=3.2, label="Other")
+    service.add_structure(document, other_host)
+    document.project.host_structure_id = other_host.id
+    del document.structures[host.id]
+    _finish_pristine(document, service, job, cof2_host(a=4.712, c=3.1736))
+
+    assert len(_actions(document, "pristine_relaxed")) == 1
+
+
 def test_other_results_record_no_finding(document, service) -> None:
     job = Job(label="relax", calc_type="castep_geometry_optimization")
     document.jobs[job.id] = job
@@ -744,6 +980,7 @@ def test_other_results_record_no_finding(document, service) -> None:
     assert _actions(document, "quantum_corrected") == []
     assert _actions(document, "barrier_calculated") == []
     assert _actions(document, "hyperfine_calculated") == []
+    assert _actions(document, "pristine_relaxed") == []
 
 
 def test_a_finding_that_cannot_be_written_keeps_the_result(document, monkeypatch) -> None:

@@ -12,6 +12,7 @@ carries the numbers its expanded card shows, in the record's ``parameters``:
 ``quantum_corrected``            ``services.job_findings``
 ``barrier_calculated``           ``services.job_findings``
 ``hyperfine_calculated``         ``services.job_findings``
+``pristine_relaxed``             ``services.job_findings``
 ================================ ==============================================
 
 Recalculating with identical inputs adds nothing: each record names its subject
