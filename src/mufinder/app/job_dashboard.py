@@ -81,7 +81,11 @@ from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job, as_aware_utc, utc_now
 from mufinder.domain.text import plural
-from mufinder.services.failure_diagnosis import failure_reason_summary, failure_status_reason
+from mufinder.services.failure_diagnosis import (
+    OUT_OF_MEMORY_NEXT_STEP,
+    failure_reason_summary,
+    failure_status_reason,
+)
 from mufinder.services.job_monitoring import (
     awaits_cluster_answer,
     check_now_reason,
@@ -855,6 +859,8 @@ class JobDashboard(QWidget):
                 if job_resumes_from_checkpoint(job)
                 else cls._WALLTIME_NEXT_STEP
             )
+        elif job.end_reason == EndReason.OUT_OF_MEMORY:
+            parts.append(OUT_OF_MEMORY_NEXT_STEP)
         return "\n\n".join(parts)
 
     def refresh_job_status(self, job_id: UUID) -> None:

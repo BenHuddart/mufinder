@@ -24,8 +24,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
+from mufinder.castep_io.output_parser import CastepMemoryReport, parse_castep_memory_report
 from mufinder.domain.enums import EndReason
 from mufinder.domain.models import Job
+from mufinder.domain.text import plural
 from mufinder.services.job_monitoring import (
     # Compatibility alias, see the ledger in docs/compatibility_policy.rst.
     RESULT_NOT_RECORDED_PREFIX,  # noqa: F401
@@ -75,6 +77,13 @@ FAILURE_REASON_SUMMARIES: dict[EndReason, str] = {
 }
 
 UNDIAGNOSED_SUMMARY = "No cause found in the logs."
+
+#: What to change before running an out-of-memory job again, for the
+#: dashboard tooltip and the failed-job dialog.
+OUT_OF_MEMORY_NEXT_STEP = (
+    "To run it again, request more memory per core, or run on more processor cores "
+    "per job, choosing a larger multiple of the k-point count."
+)
 
 #: Bytes read from the end of each log. Scheduler kill messages are the last
 #: thing a log receives, and a CASTEP error file is a few lines long.
@@ -334,6 +343,14 @@ def failed_job_report(
     folder = (
         output_directory if output_directory is not None and output_directory.is_dir() else None
     )
+    if diagnosis.reason == EndReason.OUT_OF_MEMORY:
+        notes.append(
+            out_of_memory_advice(
+                None
+                if folder is None
+                else castep_memory_report(folder, seed_name, not_before=job.submitted_at)
+            )
+        )
     if folder is None:
         notes.append(
             "The job's output folder was not found, so there are no logs to show."
@@ -348,6 +365,66 @@ def failed_job_report(
         log_excerpt=failure_log_excerpt(job, folder, seed_name) if folder is not None else "",
         output_directory=folder,
     )
+
+
+def castep_memory_report(
+    output_dir: Path, seed_name: str, *, not_before: datetime | None = None
+) -> CastepMemoryReport | None:
+    """Read what ``seed_name``'s CASTEP output in ``output_dir`` says about memory.
+
+    A task-farmed job writes its calculation to ``<seed>_farm001.castep`` (the
+    farms run the same input, so the first stands for all of them); any other
+    job to ``<seed>.castep``. ``None`` when neither exists, is readable, or was
+    written since ``not_before`` (the job's submission): an older file is the
+    previous run's in a reused folder.
+    """
+
+    for name in (f"{seed_name}_farm001.castep", f"{seed_name}.castep"):
+        path = output_dir / name
+        try:
+            if not path.is_file() or not _modified_since(path, not_before):
+                continue
+            return parse_castep_memory_report(path)
+        except OSError:
+            continue
+    return None
+
+
+def out_of_memory_advice(report: CastepMemoryReport | None) -> str:
+    """Return the failed-job dialog's advice for a job that ran out of memory.
+
+    Quotes the memory per process CASTEP estimated for the run and the run's
+    k-point and process counts, each when the output printed it, then names
+    the two ways to run it again (:data:`OUT_OF_MEMORY_NEXT_STEP`).
+    """
+
+    sentences: list[str] = []
+    if report is not None and report.memory_per_process:
+        sentences.append(
+            f"CASTEP estimated {report.memory_per_process} of memory per process for this "
+            "run. This is CASTEP's own estimate; real use is often higher."
+        )
+    layout = _parallel_layout(report)
+    if layout:
+        sentences.append(f"The run used {layout}.")
+    sentences.append(OUT_OF_MEMORY_NEXT_STEP)
+    return " ".join(sentences)
+
+
+def _parallel_layout(report: CastepMemoryReport | None) -> str:
+    """Return ``4 k-points on 8 MPI processes in 2 farms``, or the parts printed."""
+
+    if report is None:
+        return ""
+    parts: list[str] = []
+    if report.kpoint_count is not None:
+        parts.append(plural(report.kpoint_count, "k-point"))
+    if report.process_count is not None:
+        processes = plural(report.process_count, "MPI process", "MPI processes")
+        parts.append(f"on {processes}" if parts else processes)
+        if report.farm_count is not None and report.farm_count > 1:
+            parts.append(f"in {report.farm_count} farms")
+    return " ".join(parts)
 
 
 def group_reports_by_headline(
@@ -427,15 +504,23 @@ def read_error_contexts(path: Path, *, context_lines: int = 2, max_matches: int 
     return "\n\n…\n\n".join(excerpts)
 
 
+def _modified_since(path: Path, not_before: datetime | None) -> bool:
+    """Return whether ``path`` was last modified at or after ``not_before``.
+
+    Raises :class:`OSError` when ``path`` cannot be read.
+    """
+
+    if not_before is None:
+        return True
+    modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
+    threshold = not_before if not_before.tzinfo is not None else not_before.replace(tzinfo=UTC)
+    return modified >= threshold - _FRESHNESS_SLACK
+
+
 def _fresh_log_text(path: Path, not_before: datetime | None) -> str | None:
     try:
-        if not_before is not None:
-            modified = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
-            threshold = (
-                not_before if not_before.tzinfo is not None else not_before.replace(tzinfo=UTC)
-            )
-            if modified < threshold - _FRESHNESS_SLACK:
-                return None
+        if not _modified_since(path, not_before):
+            return None
         return read_log_tail(path)
     except OSError:
         return None

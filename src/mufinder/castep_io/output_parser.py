@@ -857,6 +857,87 @@ def _compute_max_force_magnitude(rows: tuple[tuple[str, float, float, float], ..
     return max(magnitudes)
 
 
+_MEMORY_TABLE_HEADER_RE = re.compile(r"MEMORY\s+AND\s+SCRATCH\s+DISK\s+ESTIMATES\s+PER\s+PROCESS")
+_MEMORY_BASELINE_ROW_RE = re.compile(r"^\W*Baseline\s+code\b", re.IGNORECASE)
+_MEMORY_TOTAL_ROW_RE = re.compile(
+    rf"Approx\.\s+total\s+storage\s+required\s+per\s+process\s+({_FLOAT_RE})\s*([KMGT]?B)\b"
+)
+_KPOINTS_USED_RE = re.compile(r"Number\s+of\s+kpoints\s+used\s*=\s*(\d+)")
+_MPI_PROCESSES_RE = re.compile(
+    r"^\s*MPI\s+processes:\s*(\d+)\s*$|Calculation\s+parallelised\s+over\s+(\d+)\s+processes"
+)
+_FARMS_RE = re.compile(r"Calculation\s+is\s+split\s+into\s+(\d+)\s+farms")
+
+
+@dataclass(frozen=True, slots=True)
+class CastepMemoryReport:
+    """What a ``.castep`` output says about the memory its last run needed.
+
+    Every field is ``None`` when the run did not print it.
+    ``memory_per_process`` is the memory column of CASTEP's last complete
+    estimate table (one with the baseline row), as printed (``780.6 MB``).
+    ``kpoint_count`` is the last ``Number of kpoints used``; ``process_count``
+    the MPI process count (a run on one core prints none); ``farm_count`` the
+    number of task farms, set only when the calculation is split into farms.
+    """
+
+    memory_per_process: str | None = None
+    kpoint_count: int | None = None
+    process_count: int | None = None
+    farm_count: int | None = None
+
+
+def parse_castep_memory_report(path: Path) -> CastepMemoryReport:
+    """Read CASTEP's memory estimate and parallel layout from ``path``.
+
+    Only the last run in the file counts: CASTEP appends a continued run's
+    output to the same file, so everything before the last ``Run started:``
+    banner (the boundary :func:`parse_castep_output` uses for completion) is
+    ignored. A run prints a complete estimate table (with the baseline row)
+    near its start and may print later partial ones without it (geometry
+    steps); partial tables are skipped. The file is read a line at a time so
+    a large output is never held in memory.
+
+    Raises :class:`OSError` when the file cannot be read.
+    """
+
+    memory: str | None = None
+    kpoints: int | None = None
+    processes: int | None = None
+    farms: int | None = None
+    in_table = False
+    table_has_baseline = False
+    with Path(path).open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            if _RUN_STARTED_RE.search(line):
+                memory = kpoints = processes = farms = None
+                in_table = table_has_baseline = False
+                continue
+            if _MEMORY_TABLE_HEADER_RE.search(line):
+                in_table, table_has_baseline = True, False
+                continue
+            if in_table:
+                if _MEMORY_BASELINE_ROW_RE.search(line):
+                    table_has_baseline = True
+                elif match := _MEMORY_TOTAL_ROW_RE.search(line):
+                    if table_has_baseline:
+                        memory = f"{match.group(1)} {match.group(2)}"
+                    in_table = False
+                continue
+            if match := _KPOINTS_USED_RE.search(line):
+                kpoints = int(match.group(1))
+            elif match := _MPI_PROCESSES_RE.search(line):
+                processes = int(match.group(1) or match.group(2))
+            elif match := _FARMS_RE.search(line):
+                farms = int(match.group(1))
+    return CastepMemoryReport(
+        memory_per_process=memory,
+        kpoint_count=kpoints,
+        process_count=processes,
+        farm_count=farms,
+    )
+
+
 def _compute_max_abs_component(rows: tuple[tuple[object, ...], ...]) -> float | None:
     values: list[float] = []
     for row in rows:

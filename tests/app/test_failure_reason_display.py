@@ -90,7 +90,9 @@ def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> No
     assert item.text() == "failed · memory"
     assert item.toolTip() == (
         "The job ran out of memory and the scheduler killed it.\n\n"
-        "Scheduler reported the job as OUT_OF_MEMORY."
+        "Scheduler reported the job as OUT_OF_MEMORY.\n\n"
+        "To run it again, request more memory per core, or run on more processor cores "
+        "per job, choosing a larger multiple of the k-point count."
     )
     window.close()
 
