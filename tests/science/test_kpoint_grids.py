@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
 import pytest
 
 from mufinder.science.kpoint_grids import (
@@ -16,6 +17,7 @@ from mufinder.science.kpoint_grids import (
     format_kpoint_grid,
     generate_kpoint_grids,
     grid_from_spacing,
+    irreducible_kpoint_count,
     kpoint_count,
     kpoint_count_for_spacing,
     lattice_parameters,
@@ -471,3 +473,60 @@ def test_most_uniform_grid_keeps_the_earlier_grid_on_a_tie() -> None:
 def test_most_uniform_grid_requires_a_grid() -> None:
     with pytest.raises(ValueError):
         most_uniform_grid([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], [])
+
+
+# Irreducible Monkhorst-Pack counts
+
+_FOURFOLD_Z = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
+_THREEFOLD_HEXAGONAL = ((0, -1, 0), (1, -1, 0), (0, 0, 1))
+
+
+def test_irreducible_count_without_symmetry_pairs_k_with_minus_k() -> None:
+    # An even grid leaves Gamma out, so every point pairs with another.
+    assert irreducible_kpoint_count((2, 2, 2)) == 4
+    assert irreducible_kpoint_count((6, 6, 6)) == 108
+    # An odd grid holds Gamma, which is its own partner.
+    assert irreducible_kpoint_count((5, 5, 5)) == 63
+
+
+def test_irreducible_count_without_time_reversal_is_the_grid() -> None:
+    assert irreducible_kpoint_count((3, 4, 5), time_reversal=False) == 60
+
+
+def test_irreducible_count_completes_the_group_its_rotations_generate() -> None:
+    generator_only = irreducible_kpoint_count((4, 4, 3), [_FOURFOLD_Z])
+    whole_group = irreducible_kpoint_count(
+        (4, 4, 3),
+        [
+            _FOURFOLD_Z,
+            ((-1, 0, 0), (0, -1, 0), (0, 0, 1)),
+            ((0, 1, 0), (-1, 0, 0), (0, 0, 1)),
+        ],
+    )
+
+    # Observed in a CASTEP dry run of a cell with these four operations: 8.
+    assert generator_only == whole_group == 8
+
+
+def test_irreducible_count_is_the_same_for_a_rotation_and_its_inverse() -> None:
+    inverse = tuple(tuple(int(v) for v in row) for row in np.linalg.inv(_THREEFOLD_HEXAGONAL))
+
+    # Observed in a CASTEP dry run of a threefold cell on a 4 x 4 x 3 grid: 24.
+    assert irreducible_kpoint_count((4, 4, 3), [_THREEFOLD_HEXAGONAL]) == 24
+    assert irreducible_kpoint_count((4, 4, 3), [inverse]) == 24
+
+
+@pytest.mark.parametrize(
+    ("grid", "rotations"),
+    [
+        ((0, 2, 2), ()),
+        ((2, 2), ()),
+        ((100, 100, 100), ()),
+        ((2, 2, 2), [((0.5, 0, 0), (0, 1, 0), (0, 0, 1))]),
+        ((2, 2, 2), [((2, 0, 0), (0, 1, 0), (0, 0, 1))]),
+        ((2, 2, 2), [((1, 1, 0), (0, 1, 0), (0, 0, 1))]),
+    ],
+)
+def test_irreducible_count_refuses_what_it_cannot_count(grid, rotations) -> None:
+    with pytest.raises(ValueError):
+        irreducible_kpoint_count(grid, rotations)

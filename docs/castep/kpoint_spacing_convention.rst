@@ -145,3 +145,19 @@ Key modules
    * - ``tests/science/test_kpoint_grids.py``
      - The round-trip, sweep and floating-point cases above, including
        hexagonal AlF\ :sub:`3` and cubic LiF checks.
+
+Irreducible k-points
+--------------------
+
+``irreducible_kpoint_count(grid, rotations, time_reversal=True)`` counts the
+symmetry-distinct points of a Monkhorst-Pack grid. The grid has the points
+``k_i = (2r − q_i − 1) / (2 q_i)`` for ``r = 1 … q_i``, so an even ``q_i`` leaves
+Gamma out. Two points are the same when an operation of the group the
+rotations generate, with time reversal (``k → −k``), maps one onto the other
+modulo a reciprocal lattice vector; an image that falls between grid points
+still belongs to its orbit. The rotations are spglib's fractional real-space
+matrices and act on ``k`` through their transpose. The arithmetic is exact, on
+integers over the common denominator ``2 · lcm(q_1, q_2, q_3)``. These rules
+reproduced the ``Number of kpoints used`` of CASTEP dry runs of synthetic cells
+in every case tested; ``mufinder.services.kpoint_parallelism`` resolves a job's
+inputs into this count.

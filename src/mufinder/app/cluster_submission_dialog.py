@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
 import re
 
@@ -40,6 +40,12 @@ from mufinder.services.cluster_queues import (
     walltime_issue,
 )
 from mufinder.services.keychain import credential_store_for_display, is_glamdring_keychain_supported
+from mufinder.services.kpoint_parallelism import (
+    InitialKpoints,
+    JobKpoints,
+    balanced_process_counts,
+    is_balanced,
+)
 from mufinder.services.script_template import (
     SubmissionTemplateNotes,
     submission_template_notes,
@@ -77,6 +83,9 @@ class ClusterSubmissionDialog(QDialog):
         connected_cluster_name: str | None = None,
         connected_username: str | None = None,
         farm_counts: Mapping[str, int] | None = None,
+        kpoint_counts: Mapping[str, InitialKpoints]
+        | Iterable[tuple[str, InitialKpoints]]
+        | None = None,
         edit_cluster: Callable[[QWidget, str], list[ClusterConfig]] | None = None,
         parent: QWidget | None = None,
     ) -> None:
@@ -86,6 +95,13 @@ class ClusterSubmissionDialog(QDialog):
         # Per-job CASTEP task-farm counts, keyed by job label; validated against
         # the requested rank count (see mufinder.app.farm_validation).
         self._farm_counts = {str(label): int(count) for label, count in (farm_counts or {}).items()}
+        # Each job's label and initial-SCF k-points, one entry per job (two jobs
+        # may share a label): the source of the balanced core counts offered
+        # under the core count. A job's farms are looked up by its label.
+        entries = (
+            kpoint_counts.items() if isinstance(kpoint_counts, Mapping) else kpoint_counts or ()
+        )
+        self._kpoint_counts = [(str(label), kpoints) for label, kpoints in entries]
         self._cluster_configs = {config.name: config for config in cluster_configs}
         self._project_name = self._sanitize_path_component(project_name)
         self._workflow_type = self._sanitize_path_fragment(workflow_type)
@@ -143,6 +159,27 @@ class ClusterSubmissionDialog(QDialog):
         self._num_processes_spin.setRange(1, 4096)
         self._num_processes_spin.setValue(1)
         form.addRow("Processor cores per job", self._num_processes_spin)
+
+        # The k-points of the jobs' initial SCF and the core counts that share
+        # them evenly; a hint only, never a block.
+        self._kpoint_hint = QLabel(form_group)
+        self._kpoint_hint.setWordWrap(True)
+        self._kpoint_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._kpoint_hint.setAccessibleName("Initial SCF k-points")
+        style_hint_text(self._kpoint_hint)
+        form.addRow("", self._kpoint_hint)
+        self._balanced_label = QLabel("Balanced choices", form_group)
+        self._balanced_combo = QComboBox(form_group)
+        self._balanced_combo.setAccessibleName("Balanced processor core counts")
+        self._balanced_combo.setPlaceholderText("Choose a balanced count")
+        form.addRow(self._balanced_label, self._balanced_combo)
+        self._balance_note = QLabel(form_group)
+        self._balance_note.setWordWrap(True)
+        self._balance_note.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._balance_note.setAccessibleName("Processor core balance")
+        style_hint_text(self._balance_note)
+        form.addRow("", self._balance_note)
+        self._build_kpoint_rows()
 
         # addqueue only: the equal splits of the total that the profile's nodes
         # can hold, rebuilt whenever the total or the cluster changes.
@@ -239,6 +276,7 @@ class ClusterSubmissionDialog(QDialog):
         self._mem_per_cpu_edit.setEnabled(self._mem_per_cpu_check.isChecked())
         self._num_processes_spin.valueChanged.connect(lambda *_: self._on_total_changed())
         self._placement_combo.currentIndexChanged.connect(lambda *_: self._refresh_placement())
+        self._balanced_combo.currentIndexChanged.connect(self._on_balanced_choice)
 
         if default_cluster_name:
             index = self._cluster_combo.findText(default_cluster_name)
@@ -252,6 +290,7 @@ class ClusterSubmissionDialog(QDialog):
         self._apply_cluster_defaults()
         self._apply_initial_config(default_cluster_name=default_cluster_name)
         self._refresh_farm_validation()
+        self._refresh_kpoint_balance()
 
     def _refresh_farm_validation(self) -> None:
         """Block or warn when the requested ranks cannot serve the farm counts."""
@@ -276,6 +315,100 @@ class ClusterSubmissionDialog(QDialog):
     def _on_total_changed(self) -> None:
         self._rebuild_placement_options(self.selected_processes_per_node())
         self._refresh_farm_validation()
+        self._refresh_kpoint_balance()
+
+    def _known_kpoint_jobs(self) -> list[JobKpoints]:
+        """The jobs with a k-point count, each with its farm count."""
+
+        return [
+            JobKpoints(kpoints=int(kpoints.count), farms=self._farm_counts.get(label, 1))
+            for label, kpoints in self._kpoint_counts
+            if kpoints.count is not None
+        ]
+
+    def _build_kpoint_rows(self) -> None:
+        """Fill the k-point hint and the balanced choices; both are fixed while the dialog is open."""
+
+        self._kpoint_hint.setText(self._kpoint_hint_text())
+        unknown = [
+            f"{label}: {kpoints.reason}"
+            for label, kpoints in self._kpoint_counts
+            if kpoints.count is None
+        ]
+        self._kpoint_hint.setToolTip("\n".join(unknown))
+        self._form.setRowVisible(self._kpoint_hint, bool(self._kpoint_counts))
+        choices = balanced_process_counts(
+            self._known_kpoint_jobs(),
+            maximum=self._num_processes_spin.maximum(),
+            farms=self._farm_counts.values(),
+        )
+        self._balanced_combo.clear()
+        for total in choices:
+            self._balanced_combo.addItem(str(total), total)
+        self._balanced_combo.setCurrentIndex(-1)
+        self._form.setRowVisible(self._balanced_combo, bool(choices))
+
+    def _kpoint_hint_text(self) -> str:
+        """Say how many k-points the jobs' initial SCF uses, and how many jobs have no count."""
+
+        if not self._kpoint_counts:
+            return ""
+        counts = sorted({int(k.count) for _, k in self._kpoint_counts if k.count is not None})
+        reasons = [k.reason for _, k in self._kpoint_counts if k.count is None]
+        shared = reasons[0] if reasons and len(set(reasons)) == 1 else ""
+        total = len(self._kpoint_counts)
+        if not counts:
+            if total == 1:
+                return f"No k-point count: {shared}."
+            if shared:
+                return f"No k-point count for these {total} jobs: {shared}."
+            return f"No k-point count for these {total} jobs."
+        known = total - len(reasons)
+        if total == 1:
+            text = f"The initial SCF uses {plural(counts[0], 'k-point')}."
+        elif not reasons and len(counts) == 1:
+            text = f"Each job's initial SCF uses {plural(counts[0], 'k-point')}."
+        elif not reasons:
+            text = f"The jobs' initial SCFs use {counts[0]} to {counts[-1]} k-points."
+        elif known == 1:
+            text = f"One job's initial SCF uses {plural(counts[0], 'k-point')}."
+        elif len(counts) == 1:
+            text = f"{known} jobs' initial SCFs each use {plural(counts[0], 'k-point')}."
+        else:
+            text = f"{known} jobs' initial SCFs use {counts[0]} to {counts[-1]} k-points."
+        if reasons:
+            missing = plural(len(reasons), "job has", "jobs have")
+            text += f" {missing} no k-point count" + (f": {shared}." if shared else ".")
+        return text
+
+    def _on_balanced_choice(self, index: int) -> None:
+        """Set the core count to the balanced choice picked."""
+
+        value = self._balanced_combo.itemData(index) if index >= 0 else None
+        if value is not None and int(value) != self._num_processes_spin.value():
+            self._num_processes_spin.setValue(int(value))
+
+    def _refresh_kpoint_balance(self) -> None:
+        """Show the core count among the balanced choices, or say it shares the k-points unevenly."""
+
+        total = self._num_processes_spin.value()
+        combo = self._balanced_combo
+        combo.blockSignals(True)
+        combo.setCurrentIndex(combo.findData(total))
+        combo.blockSignals(False)
+        jobs = self._known_kpoint_jobs()
+        note = ""
+        if jobs and not all(is_balanced(total, job) for job in jobs):
+            note = (
+                f"{plural(total, 'core shares', 'cores share')} these k-points unevenly, so some cores "
+                "wait for others. A balanced choice keeps every core busy."
+            )
+        self._balance_note.setText(note)
+        self._form.setRowVisible(self._balance_note, bool(note))
+        self._num_processes_spin.setAccessibleDescription(
+            " ".join(text for text in (self._kpoint_hint.text(), note) if text)
+        )
+        self._fit_hint_heights()
 
     def selected_processes_per_node(self) -> int | None:
         """The chosen processes per node, or ``None`` when the scheduler places them."""
@@ -578,6 +711,8 @@ class ClusterSubmissionDialog(QDialog):
             (self._queue_warning, field_width),
             (self._memory_warning, field_width),
             (self._placement_hint, field_width),
+            (self._kpoint_hint, field_width),
+            (self._balance_note, field_width),
             (self._farm_warning, row_width),
         ):
             hint.setMinimumHeight(0)

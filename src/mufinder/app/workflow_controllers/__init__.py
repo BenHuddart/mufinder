@@ -23,6 +23,7 @@ from mufinder.app.workflow_controllers.base import (
     owning_controller,
     planned_job_entry,
     planned_job_folder,
+    planned_job_spec,
     validate_controller_artifacts,
 )
 from mufinder.app.workflow_controllers.analysis_workspaces import (
@@ -117,5 +118,6 @@ __all__ = [
     "owning_controller",
     "planned_job_entry",
     "planned_job_folder",
+    "planned_job_spec",
     "validate_controller_artifacts",
 ]

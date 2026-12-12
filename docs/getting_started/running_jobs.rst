@@ -148,6 +148,9 @@ settings for this submission.
    with the other last-used settings.
 3. Check ``Remote working directory`` and ``Username``, then set
    ``Processor cores per job`` and ``Maximum runtime`` (``HH:MM:SS``).
+   The line under the core count says how many k-points the jobs' initial SCF
+   uses, and ``Balanced choices`` lists core counts that share them evenly (see
+   :ref:`balanced-core-counts`).
    For an ``addqueue`` cluster, ``Node placement`` sets how the cores spread
    across compute nodes (see :ref:`addqueue-node-placement`).
 4. Set the memory request. For a SLURM cluster tick ``Memory per CPU (GB)`` to
@@ -193,6 +196,56 @@ the cluster's scheduler.
   SFTP, never through a remote shell command.
 - When a matching cluster connection is already active, submission reuses it
   and does not ask for a password or passphrase again.
+
+.. _balanced-core-counts:
+
+Balanced core counts
+^^^^^^^^^^^^^^^^^^^^
+
+CASTEP shares a job's k-points among its processes, so a core count that
+divides the k-point count, or is a whole multiple of it, keeps every core
+equally busy. MuFinder works out, without running CASTEP, how many k-points each
+job's initial SCF uses, from the ``.cell`` and ``.param`` inputs the submission
+sends: those a row's job will be written with, including a job run again after
+its row was edited; for a relaxation run again with ``Continue``, the inputs it
+keeps from its run; and for a relaxation continued with ``Continue
+relaxation…``, the inputs it has just written to its folder. The count runs
+before the dialog opens, behind a busy indicator when it takes a while.
+
+- The line under ``Processor cores per job`` gives the count: ``The initial SCF
+  uses 12 k-points.`` for one job, ``Each job's initial SCF uses 12 k-points.``
+  when every job uses the same number, and the range for a mixed batch. It also
+  says how many jobs have no count, with the reason when they share one; the
+  line's tooltip lists each such job with its reason.
+- For a mixed batch with jobs that have no count, the line says how many jobs
+  the count covers: ``2 jobs' initial SCFs each use 4 k-points. 1 job has no
+  k-point count: …``.
+- ``Balanced choices`` lists the core counts balanced for every job with a
+  count, smallest first. A count is balanced for a job when it divides evenly
+  into the job's task farms and each farm's cores divide the k-point count or
+  are a whole multiple of it. A count must also divide evenly into the task
+  farms of a job with no k-point count. The list stops at four times the largest k-point
+  count times its farms. Picking an entry sets ``Processor cores per job``; the
+  list shows the entry the core count matches.
+- When the core count is not balanced for every job, a note under the list
+  says so. It is advice only: ``OK`` stays enabled, and the task-farm checks
+  are unchanged.
+
+The count is the number of symmetry-distinct points of the Monkhorst-Pack grid
+(``KPOINT_MP_GRID``, or the grid ``KPOINT_MP_SPACING`` gives) under time
+reversal and, when the cell sets ``SYMMETRY_GENERATE``, the symmetry operations
+spglib finds at 0.001 Å, with atoms told apart by their full species label
+(``H`` and ``H:mu`` differ) and, for a spin-polarised run, by their ``SPIN=``
+value. A ``KPOINTS_LIST`` counts its points. A job has no count when its inputs
+hold something this does not model: non-collinear spins, spin-orbit coupling,
+a ``SYMMETRY_TOL`` other than 0.001 Å, ``KPOINT_MP_OFFSET``, ``SYMMETRY_OPS``
+or another k-point or symmetry entry, a cell entry not known to leave the
+generated symmetry alone, ``SPIN=`` values on ``POSITIONS_ABS`` rows, a spacing
+in a unit other than ``1/ang``, a species not written as its element symbol
+(optionally followed by ``:`` and a tag, as in ``H:mu``), no k-point
+specification, or inputs that cannot be read.
+The count is for the initial SCF: a run that continues from a checkpoint, or a
+geometry that changes symmetry during a run, may use another.
 
 .. _addqueue-node-placement:
 

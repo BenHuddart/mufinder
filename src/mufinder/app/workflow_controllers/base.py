@@ -316,6 +316,8 @@ class WorkflowJobController:
         self._rewritten_folders: dict[UUID, Path] = {}
         #: Existing jobs the submission in progress will rewrite in another folder.
         self._planned_moves: dict[UUID, Path] = {}
+        #: The spec each existing row job of the submission in progress is rewritten from.
+        self._planned_rewrites: dict[UUID, JobSpec] = {}
         #: Folder-ownership snapshot taken once per submission while planning new jobs.
         self._planned_folder_snapshot: FolderOwnershipSnapshot | None = None
         #: Unbound job folder names cached per workflow stage during a submission.
@@ -484,6 +486,26 @@ class WorkflowJobController:
 
         return tuple(planned.job for planned in self._planned.values())
 
+    def plan_rewrite(self, job: Job, spec: JobSpec | None) -> None:
+        """Note that the submission in progress rewrites existing row job ``job`` from ``spec``.
+
+        :meth:`planned_spec` answers with it until the submission ends, so the
+        cluster submission dialog describes the inputs the accept step writes,
+        not the previous run's. A job that is not rewritten (it is neither
+        ``defined`` nor running again) is never in the dialog.
+        """
+
+        if spec is not None:
+            self._planned_rewrites[job.id] = spec
+
+    def planned_spec(self, job_id: UUID) -> JobSpec | None:
+        """Return the spec the submission in progress writes for ``job_id``, if it planned one."""
+
+        planned = self._planned.get(job_id)
+        if planned is not None:
+            return planned.spec
+        return self._planned_rewrites.get(job_id)
+
     def planned_for_key(self, key: object) -> PlannedJob | None:
         """Return the planned job of row ``key``, if the submission in progress planned one."""
 
@@ -494,6 +516,7 @@ class WorkflowJobController:
 
         self._planned.clear()
         self._planned_moves.clear()
+        self._planned_rewrites.clear()
         self._planned_folder_snapshot = None
         self._planned_unbound_names.clear()
 
@@ -706,6 +729,7 @@ class WorkflowJobController:
         for key, spec, existing in rows:
             if existing is not None:
                 jobs.append(existing)
+                self.plan_rewrite(existing, spec)
                 self.plan_existing(existing, spec, output_root)
             elif spec is not None:
                 jobs.append(
@@ -2356,6 +2380,15 @@ def planned_job_entry(controllers: Iterable[WorkflowJobController], job: Job) ->
     return next(
         (planned for c in controllers if (planned := c.planned_job(job.id)) is not None), None
     )
+
+
+def planned_job_spec(controllers: Iterable[WorkflowJobController], job: Job) -> JobSpec | None:
+    """Return the spec a submission in progress writes for ``job``: planned, or rewritten from its row.
+
+    ``None`` when no controller planned ``job``: its inputs on disk are what is submitted.
+    """
+
+    return next((spec for c in controllers if (spec := c.planned_spec(job.id)) is not None), None)
 
 
 def planned_job_folder(
