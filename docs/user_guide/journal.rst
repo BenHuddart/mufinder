@@ -113,9 +113,13 @@ below, and the exact time with its time zone.
   gives its count and first three names, each as its page shows it (see
   `Names`_).
 - **Batches** show the parameters their rows share, as above, and one row per
-  calculation with its status, ``ΔE (meV)``, ``Max force (eV/Å)`` and warnings.
-  ``ΔE`` is relative to the lowest total energy in that batch, whatever the
-  calculations in it are. A failed calculation's reason is listed above the table.
+  calculation with its status and warnings. A Pristine Relaxation or muon
+  relaxation batch also gives each calculation's ``Max force (eV/Å)`` and, when
+  two or more of its calculations have a total energy, ``ΔE (meV)``, relative to
+  the lowest total energy in that batch. Other batches (convergence, UEP,
+  Hyperfine Coupling, phonon and NEB calculations) have no energy or force
+  columns, since their energies compare nothing. A failed calculation's reason
+  is listed above the table.
 - **Adopted defaults** show the tolerances they met and the functional.
 - **Muon site generation** shows the run's inputs and random seed in a full
   sentence, ready for a methods section.
@@ -206,11 +210,17 @@ entries ``Findings only`` shows.
        unchanged``, or ``space group P4₂/mnm (136) → Pnnm (58)`` when the
        symmetry changed. A lattice parameter whose change rounds to
        ``+0.00 %`` is left out (``lattice unchanged`` when none changed), and a
-       fixed-cell relaxation says ``cell fixed``. The row
-       (``Pristine relaxation relax_1``), the lattice before and after, the
-       RMSD and the largest displacement. The numbers are those a
-       comparison table of the relaxed structure against the structure it
-       started from shows, rounded as the table rounds them.
+       fixed-cell relaxation says ``cell fixed``. When the Pristine Relaxation
+       page had more than one row when the job was launched, the summary names
+       the row (``Relaxed cell of relax_2: …``). The row (``Pristine relaxation relax_1``), each
+       lattice parameter and the volume that changed, before and after
+       (``Cell unchanged`` when none did), the RMSD and the largest
+       displacement. The lattice numbers are those a comparison table of the
+       relaxed structure against the structure it started from shows, rounded
+       as the table rounds them; a lattice line whose value reads the same
+       before and after is left out. The RMSD and the largest displacement
+       are given to three significant figures, trailing zeros kept
+       (``0.0100``).
    * - ``UEP minima found``
      - A UEP batch search that found minima is grouped
      - ``UEP: 3 distinct sites; lowest at (0.000, 0.500, 0.000)``. Each site's
@@ -222,11 +232,17 @@ entries ``Findings only`` shows.
        group. A site is named by its Wyckoff label, or as ``site <n>`` without one.
    * - ``Magnetic field calculated``
      - A Magnetic Fields calculation gives new values
-     - ``Field at 4c: 0.42 T (dipolar + contact)``, a range over equivalent sites
+     - ``Field at 4c: 0.4200 T (dipolar + contact)``, a range over equivalent sites
        that differ, or the RMS of an incommensurate distribution. Each site's
        ``|B|`` and field vector, or RMS and mean field; the applied field, the
        contact coupling and its shell, the supercell, and a distribution's phase
-       samples and seed.
+       samples and seed. ``|B|`` and the RMS are given to four significant
+       figures with trailing zeros kept (``0.2000``, ``3.200``; ``12350`` for a
+       field of four or more whole digits), the same in the summary and the
+       table. Every non-zero component of a vector has the decimals of the size
+       beside it, and a component that rounds to zero reads ``0``:
+       ``(0, 0, 0.1996)``, ``(-0.3000, 0.4000, 0)``. An applied field reads as
+       it was entered (``(0, 0, 0.01)``).
    * - ``Polarisation simulated``
      - A polarisation simulation gives new traces
      - ``ZF polycrystal simulation from 2 sites``. Its title, its field sources with
@@ -234,7 +250,8 @@ entries ``Findings only`` shows.
    * - ``Zero-point energy calculated``
      - A Quantum Corrections phonon job completes
      - ``ZPE at 8g · site 1: 0.558 eV; ordering unchanged``. The charge state, muon modes,
-       zero-point widths and ``w1``. With two or more comparable sites, a table of
+       zero-point widths and the mode-mixing witness ``w1``, named and rounded
+       as the Quantum Corrections table gives it. With two or more comparable sites, a table of
        ``ΔE``, ``ZPE`` and ``Δ(E + ZPE)``. A phonon warning, such as the muon-mass
        check, stamps the entry ``Attention``.
    * - ``Hyperfine coupling calculated``
@@ -255,6 +272,10 @@ site's current relaxation is marked ``(earlier)`` or ``(unconfirmed)`` or listed
 under ``Not ranked``, and a ``⚠`` marks a site stored with a warning.
 
 A field or simulation calculated at an unrelaxed UEP site says it is an estimate.
+
+A fractional position on a card is wrapped into the cell after rounding, so a
+coordinate that rounds to ``1.000`` reads ``0.000``. The position stored in the
+project is not changed.
 
 An entry keeps what it was written with: a later calculation adds a new entry
 rather than changing an old one. Each finding keeps a fingerprint of its inputs,

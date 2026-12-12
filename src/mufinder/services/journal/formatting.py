@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime
+import math
 
 from mufinder.domain.charge_states import (
     MUON_RELAXATION_CALC_TYPES,
@@ -13,6 +14,7 @@ from mufinder.domain.charge_states import (
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.workflows import STAGE_SPECS, NavigatorSection, stage_page_name
+from mufinder.science.lattice import wrap_fractional
 from mufinder.services.journal.model import JournalEntry
 
 
@@ -127,6 +129,131 @@ def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _number_triplet(value: object) -> tuple[float, float, float] | None:
+    """Three numbers recorded as a list or tuple, or ``None`` when ``value`` is not that."""
+
+    if not isinstance(value, (list, tuple)) or len(value) != 3:
+        return None
+    numbers = [_number(item) for item in value]
+    if any(number is None or not math.isfinite(number) for number in numbers):
+        return None
+    return (numbers[0], numbers[1], numbers[2])  # type: ignore[return-value]
+
+
+def _significant_decimals(value: float, figures: int) -> int:
+    """The decimal places that give ``value`` ``figures`` significant figures.
+
+    Negative for a value whose last significant figure is tens or more, and
+    ``0`` for zero or a value that is not finite. A value that rounds up to the
+    next power of ten (``0.99996`` to four figures) takes the decimals of
+    ``1.000``.
+    """
+
+    if value == 0.0 or not math.isfinite(value):
+        return 0
+    decimals = figures - 1 - math.floor(math.log10(abs(value)))
+    rounded = round(value, decimals)
+    if rounded == 0.0:
+        return decimals
+    return figures - 1 - math.floor(math.log10(abs(rounded)))
+
+
+def _decimal_text(value: float, decimals: int, *, keep_zeros: bool = True) -> str:
+    """``value`` rounded to ``decimals`` places (tens and more when negative), in plain decimals.
+
+    Trailing zeros are kept, so the text shows the figures it was rounded to
+    (``0.2000``), unless ``keep_zeros`` is false (``0.2``). A value that rounds
+    to zero is the bare ``0``; none is ever ``-0`` or in exponent notation.
+    """
+
+    text = f"{round(value, decimals):.{max(decimals, 0)}f}"
+    if float(text) == 0.0:
+        return "0"
+    if not keep_zeros and "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def _significant_text(value: float, figures: int) -> str:
+    """``value`` to ``figures`` significant figures in plain decimals, trailing zeros kept.
+
+    ``0.00707``, ``0.0100``, ``3.200``; a value of ``figures`` or more integer
+    digits is a whole number rounded to ``figures`` figures (``12350``). Never in
+    exponent notation.
+    """
+
+    return _decimal_text(value, _significant_decimals(value, figures))
+
+
+#: Significant figures of a field in tesla on a card; a field vector's components
+#: are given to the decimals of its size at this many figures.
+_FIELD_FIGURES = 4
+
+#: A field no larger than this, in tesla, or than ``_FIELD_NOISE_RELATIVE`` times
+#: the size of its vector, is rounding noise and reads ``0``: the display-zero
+#: tolerances of the results tables, which cannot be imported from the app layer.
+_FIELD_NOISE_T = 1e-12
+_FIELD_NOISE_RELATIVE = 1e-9
+
+
+def _tesla_text(value: float) -> str:
+    """A field's size in tesla on a card to four figures: ``0.2000``; rounding noise reads ``0``."""
+
+    return "0" if abs(value) <= _FIELD_NOISE_T else _significant_text(value, _FIELD_FIGURES)
+
+
+def _field_vector_text(value: object, size: float | None = None, *, entered: bool = False) -> str:
+    """A field vector in tesla, each component to the decimals of ``size`` as :func:`_tesla_text` gives it.
+
+    ``size`` is the ``|B|`` or RMS the card shows beside the vector; without it,
+    the vector's own length. Every non-zero component has the same decimals
+    (``(0, -8.730, 8.700)``); one that rounds to zero, or is rounding noise,
+    reads ``0``, and a vector whose size is rounding noise reads ``(0, 0, 0)``.
+    An ``entered`` vector, an applied field as the user typed it, drops
+    trailing zeros (``(0, 0, 0.01)``). Empty when ``value`` is not a vector.
+    """
+
+    vector = _number_triplet(value)
+    if vector is None:
+        return ""
+    if size is None:
+        size = math.sqrt(sum(component * component for component in vector))
+    if abs(size) <= _FIELD_NOISE_T:
+        return "(0, 0, 0)"
+    decimals = _significant_decimals(size, _FIELD_FIGURES)
+    noise = max(_FIELD_NOISE_T, _FIELD_NOISE_RELATIVE * abs(size))
+    return (
+        "("
+        + ", ".join(
+            "0"
+            if abs(component) <= noise
+            else _decimal_text(component, decimals, keep_zeros=not entered)
+            for component in vector
+        )
+        + ")"
+    )
+
+
+def _fractional_position_text(value: object, decimals: int = 3) -> str:
+    """A fractional position wrapped into [0, 1) after rounding: ``(0.000, 0.500, 0.000)``.
+
+    A coordinate that rounds to ``1.000`` reads ``0.000`` and one of ``-0.250``
+    reads ``0.750``; what is recorded is not changed. Empty when ``value`` is
+    not a position.
+    """
+
+    position = _number_triplet(value)
+    if position is None:
+        return ""
+    # Rounded first, so a coordinate that rounds to 1 wraps to 0; the snap
+    # catches float error leaving a wrapped coordinate just under 1.
+    wrapped = wrap_fractional(
+        [round(coordinate, decimals) for coordinate in position],
+        snap_tolerance=0.5 * 10.0**-decimals,
+    )
+    return "(" + ", ".join(f"{coordinate:.{decimals}f}" for coordinate in wrapped) + ")"
 
 
 def _charge_state_text(value: object) -> str | None:

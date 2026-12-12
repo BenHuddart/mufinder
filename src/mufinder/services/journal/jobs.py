@@ -64,31 +64,41 @@ _OUTCOME_VERBS: dict[str, str] = {
 _FOLD_BREAKING_ACTIONS = frozenset({"job_reset", "job_continuation"})
 
 
+#: Workflows whose batch table gives each job's energy and largest force.
+_RELAXATION_STAGES = frozenset({WorkflowStage.PRISTINE_RELAXATION, WorkflowStage.MUON_RELAXATION})
+
+
 def _job_table(entry: JournalEntry) -> JournalJobTable:
-    """Per-job rows, with each energy relative to the batch's lowest in meV."""
+    """Per-job rows: each job's status and warnings.
+
+    A relaxation batch also gives each job's largest force and, when two or
+    more of its jobs have a total energy, each energy relative to the batch's
+    lowest in meV. No other batch's energies or forces compare anything.
+    """
 
     energies = [row.total_energy for row in entry.job_rows if row.total_energy is not None]
+    show_energy = entry.relaxation_batch and len(energies) > 1
     lowest = min(energies, default=0.0)
+    headers = [entry.job_column, "Status"]
+    if show_energy:
+        headers.append("ΔE (meV)")
+    if entry.relaxation_batch:
+        headers.append("Max force (eV/Å)")
+    headers.append("Warnings")
     rows = []
     for row in entry.job_rows:
-        relative = (
-            f"{(row.total_energy - lowest) * MEV_PER_EV:.1f}"
-            if row.total_energy is not None
-            else "—"
-        )
-        rows.append(
-            (
-                row.label,
-                row.status.capitalize(),
-                relative,
-                f"{row.max_force:.3g}" if row.max_force is not None else "—",
-                str(row.warnings_count) if row.warnings_count else "—",
+        cells = [row.label, row.status.capitalize()]
+        if show_energy:
+            cells.append(
+                f"{(row.total_energy - lowest) * MEV_PER_EV:.1f}"
+                if row.total_energy is not None
+                else "—"
             )
-        )
-    return JournalJobTable(
-        headers=(entry.job_column, "Status", "ΔE (meV)", "Max force (eV/Å)", "Warnings"),
-        rows=tuple(rows),
-    )
+        if entry.relaxation_batch:
+            cells.append(f"{row.max_force:.3g}" if row.max_force is not None else "—")
+        cells.append(str(row.warnings_count) if row.warnings_count else "—")
+        rows.append(tuple(cells))
+    return JournalJobTable(headers=tuple(headers), rows=tuple(rows))
 
 
 def _job_description(record: ProvenanceRecord, *, sentence_start: bool = False) -> str:
@@ -337,6 +347,7 @@ def _batch_entry(batch: _SubmittedBatch, configuration: ProvenanceRecord | None)
         summary=_batch_summary(batch, outcome),
         detail_lines=(line,) if line else (),
         job_column="Site" if stage == WorkflowStage.MUON_RELAXATION else "Calculation",
+        relaxation_batch=stage in _RELAXATION_STAGES,
     )
 
 

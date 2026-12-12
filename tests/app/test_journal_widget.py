@@ -1134,14 +1134,13 @@ def test_an_expanded_batch_card_shows_its_job_table(qapp) -> None:
 
     table = card.findChild(QTableWidget)
     assert table.accessibleName() == "Calculations in this batch"
+    # A UEP batch's energies compare nothing, so its table has no ΔE or force column.
     assert [table.horizontalHeaderItem(i).text() for i in range(table.columnCount())] == [
         "Calculation",
         "Status",
-        "ΔE (meV)",
-        "Max force (eV/Å)",
         "Warnings",
     ]
-    assert [table.item(row, 2).text() for row in range(2)] == ["1000.0", "0.0"]
+    assert [table.item(row, 1).text() for row in range(2)] == ["Completed", "Completed"]
     assert table.verticalScrollBarPolicy() == Qt.ScrollBarPolicy.ScrollBarAlwaysOff
     widget.close()
 
