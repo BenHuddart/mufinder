@@ -1715,9 +1715,26 @@ def _configure_pyvista_vesta_style(
     plotter.add_light(light)
 
 
+#: Whether a ``QtInteractor`` is being constructed. Its ``QOpenGLWidget``
+#: constructor can send show events to the widgets above it, and pyvistaqt
+#: builds the widget with ``BasePlotter.__init__`` patched to a no-op for the
+#: whole process, so an interactor started from one of those events is left
+#: without its renderers and later crashes Qt. ``_create_qt_interactor``
+#: refuses to nest, and ``AtomicStructureViewer.showEvent`` waits for the
+#: construction to finish.
+_interactor_under_construction = False
+
+
+def _interactor_being_created() -> bool:
+    return _interactor_under_construction
+
+
 def _create_qt_interactor(parent: QWidget):
     """Import PyVista and build a ``QtInteractor`` (its VTK render window) in ``parent``."""
 
+    global _interactor_under_construction
+    if _interactor_under_construction:
+        raise RuntimeError("A QtInteractor is already being created; it cannot nest.")
     pv, qt_interactor = _pyvista_modules()
     if pv is None or qt_interactor is None:
         raise RuntimeError("PyVista backend requested but PyVista is not installed.")
@@ -1725,7 +1742,11 @@ def _create_qt_interactor(parent: QWidget):
     # otherwise calls plotter.render() ~5x/sec forever regardless of
     # visibility. We drive rendering explicitly (_render/draw_idle), so the
     # timer is pure waste and pegged the CPU even on tabs without the view.
-    plotter = qt_interactor(parent, auto_update=False)
+    _interactor_under_construction = True
+    try:
+        plotter = qt_interactor(parent, auto_update=False)
+    finally:
+        _interactor_under_construction = False
     plotter.enable_parallel_projection()
     try:
         plotter.enable_anti_aliasing("ssaa")
@@ -2330,6 +2351,22 @@ class AtomicStructureViewer(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        if _interactor_being_created():
+            # Sent from inside an interactor's construction (_create_qt_interactor);
+            # the viewer finishes showing once that construction returns.
+            QTimer.singleShot(0, self, self._finish_deferred_show)
+            return
+        self._finish_show()
+
+    def _finish_deferred_show(self) -> None:
+        if self.isVisible():
+            self._finish_show()
+
+    def _finish_show(self) -> None:
+        """Create the backend if needed, draw what changed while hidden, resume the camera poll."""
+
+        if self._shutting_down:
+            return
         self._ensure_backend()
         # Draw changes made while hidden first, so the camera poll below reads the
         # camera of the scene now on screen rather than the stale one.

@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 
 from mufinder.app import theme as theme_module
@@ -1200,6 +1200,39 @@ def test_pyvista_canvas_disables_pyvistaqt_auto_update_render_timer(qapp, monkey
         assert captured.get("auto_update") is False
     finally:
         canvas.deleteLater()
+
+
+def test_a_show_event_sent_while_an_interactor_is_built_does_not_build_another(
+    qapp, monkeypatch
+) -> None:
+    """An interactor built from inside another's construction crashed the app.
+
+    A ``QOpenGLWidget`` constructor can send the viewer a show event, and
+    pyvistaqt patches ``BasePlotter.__init__`` for the whole process while it
+    builds one, so a second interactor started then has no renderers. The
+    viewer finishes such a show once the construction returns.
+    """
+
+    from PySide6.QtGui import QShowEvent
+
+    viewers: list[AtomicStructureViewer] = []
+
+    def show_the_viewer(_parent) -> None:
+        for viewer in viewers:
+            QCoreApplication.sendEvent(viewer, QShowEvent())
+
+    interactors = count_created_interactors(monkeypatch, while_constructing=show_the_viewer)
+    viewer = AtomicStructureViewer()
+    viewers.append(viewer)
+    viewer.set_structure(_magnetic_host())
+    viewer.resize(600, 500)
+    viewer.show()
+    qapp.processEvents()
+
+    assert len(interactors) == 2
+    assert {viewer._canvas.plotter, viewer._triad_canvas.plotter} == set(interactors)
+    assert viewer._pyvista_camera_timer.isActive()
+    viewer.close()
 
 
 def test_atomic_structure_viewer_pauses_camera_poll_while_hidden(qapp) -> None:

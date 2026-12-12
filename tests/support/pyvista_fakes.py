@@ -9,6 +9,7 @@ tests that exercise the production canvases.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import numpy as np
@@ -250,11 +251,17 @@ class FakePyVistaTriadCanvas(QWidget):
             self._plotter.render()
 
 
-def count_created_interactors(monkeypatch: pytest.MonkeyPatch) -> list[FakePlotter]:
+def count_created_interactors(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    while_constructing: Callable[[QWidget | None], None] | None = None,
+) -> list[FakePlotter]:
     """Give viewers their production canvases, building a ``FakePlotter`` per interactor.
 
     Returns the list each new interactor (each would-be VTK render window) is
     appended to, so a test can count the render windows a viewer creates.
+    ``while_constructing`` runs with the interactor's parent in the middle of
+    its construction, as the events a real ``QOpenGLWidget`` constructor sends do.
     """
 
     import pyvista as pv
@@ -264,6 +271,8 @@ def count_created_interactors(monkeypatch: pytest.MonkeyPatch) -> list[FakePlott
     class _CountedInteractor(FakePlotter):
         def __init__(self, parent: QWidget | None = None, **kwargs: object) -> None:
             super().__init__(parent, **kwargs)
+            if while_constructing is not None:
+                while_constructing(parent)
             created.append(self)
 
     canvas, triad_canvas = _PRODUCTION_CANVASES

@@ -758,7 +758,9 @@ the call site or binds them once with ``functools.partial``.
   ``FakePyVistaTriadCanvas`` for the structure viewer's canvases, which
   ``tests/conftest.py`` installs in every Qt test;
   ``count_created_interactors`` gives viewers their production canvases and
-  records each interactor (each VTK render window) they create;
+  records each interactor (each VTK render window) they create, optionally
+  running a callback mid-construction as a ``QOpenGLWidget`` constructor's
+  events would;
   ``install_fake_picker`` gives a viewer a canvas whose VTK picker hits a
   chosen point, or nothing, for click-selection tests.
 - ``tests/support/controllers.py``: ``RecordingBackend`` and ``make_context``
