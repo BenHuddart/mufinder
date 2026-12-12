@@ -1306,6 +1306,12 @@ def test_a_phonon_job_record_names_its_site_as_quantum_corrections_shows_it(
     record = doc.provenance[-1]
     assert record.parameters["calculation_definition_id"] == str(configured.id)
     assert record.parameters["shown_source_names"] == dict(zip(keys, names, strict=True))
+    # The bulk lookup names each row as the one-row lookup does.
+    from mufinder.services.muon_sites_summary import relaxed_site_row_name, relaxed_site_row_names
+
+    assert relaxed_site_row_names(doc, [*keys, "gone"]) == {
+        key: relaxed_site_row_name(doc, key) for key in keys
+    }
     (entry,) = build_journal("Configured", [record]).days[0].entries
     assert entry.detail_lines == (f"3 sources: {', '.join(names)}",)
 

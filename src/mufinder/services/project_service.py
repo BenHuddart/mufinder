@@ -88,7 +88,6 @@ from mufinder.services.project_document import (
     active_host_structure,
     completed_relaxation_results,
     definition_job_ids,
-    definition_row_jobs,
     definitions_for_stage as definitions_for_stage,
     job_for_mapping_key as job_for_mapping_key,
     job_row_key,
@@ -99,8 +98,8 @@ from mufinder.services.project_document import (
 from mufinder.services.magnetic_field_results import record_host_moment_method_versions
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.journal import SHOWN_SOURCE_NAMES_KEY
-from mufinder.services.muon_sites_summary import relaxed_site_row_name
-from mufinder.services.source_candidates import eligible_quantum_source_candidates
+from mufinder.services.muon_sites_summary import relaxed_site_row_name, relaxed_site_row_names
+from mufinder.services.source_candidates import energy_barrier_neb_sources_by_job_id
 from mufinder.services.supercell_assets import (
     WORKFLOW_SUPERCELL_UNIT_CELL,
     WorkflowStructureResolution,
@@ -343,18 +342,22 @@ def _energy_barrier_hop_names_by_job(document: ProjectDocument) -> dict[UUID, st
     """Name each NEB job by the path it runs, as Energy Barriers names it, by job id.
 
     ``"8g · site 1 → 16m · site 2"``, from
-    :func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`.
-    A job no definition binds to a path that is still eligible has no entry;
-    the first binding names a job.
+    :func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`,
+    for the path the page binds the job to
+    (:func:`~mufinder.services.source_candidates.energy_barrier_neb_sources_by_job_id`
+    over the NEB definitions, as the energy barrier finding reads it). A job
+    bound to no path that is still eligible has no entry.
     """
 
     names = energy_barrier_hop_names(document)
+    definitions = definitions_for_stage(
+        document, WorkflowStage.ENERGY_BARRIERS, calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+    )
     by_job: dict[UUID, str] = {}
-    for definition in definitions_for_stage(document, WorkflowStage.ENERGY_BARRIERS):
-        for row_key, raw_job_id in definition_row_jobs(definition):
-            job_id = uuid_or_none(raw_job_id)
-            if job_id is not None and row_key in names:
-                by_job.setdefault(job_id, names[row_key])
+    for job_id, source in energy_barrier_neb_sources_by_job_id(document, definitions).items():
+        name = names.get(str(source.get("key", "")).strip())
+        if name:
+            by_job[job_id] = name
     return by_job
 
 
@@ -379,9 +382,7 @@ def _shown_source_names(
         WorkflowStage.QUANTUM_CORRECTIONS,
         WorkflowStage.HYPERFINE_COUPLING,
     }:
-        candidates = eligible_quantum_source_candidates(document)
-        names = {key: relaxed_site_row_name(document, key, candidates) for key in keys}
-        return {key: name for key, name in names.items() if name}
+        return relaxed_site_row_names(document, keys)
     if definition.workflow_stage == WorkflowStage.ENERGY_BARRIERS:
         names = energy_barrier_hop_names(document)
         return {key: names[key] for key in keys if key in names}

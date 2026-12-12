@@ -746,16 +746,35 @@ def relaxed_site_row_name(
     jobs and findings with it.
     """
 
+    return relaxed_site_row_names(document, [key], candidates).get(key)
+
+
+def relaxed_site_row_names(
+    document: ProjectDocument | None,
+    keys: Sequence[str],
+    candidates: Sequence[QuantumSourceCandidate] | None = None,
+) -> dict[str, str]:
+    """Return :func:`relaxed_site_row_name` of each of ``keys`` that has one, by key.
+
+    The site names are resolved once for all ``keys``.
+    """
+
     if candidates is None:
         candidates = eligible_quantum_source_candidates(document)
-    candidate = next((item for item in candidates if item.key == key), None)
-    if candidate is None:
-        return None
-    name = relaxed_site_names(document, candidates)[key]
-    charge_state = charge_state_for_job(candidate.job)
-    if key != str(candidate.site.id) and charge_state is not None:
-        name = f"{name} ({muon_charge_state_label(charge_state)})"
-    return name
+    by_key = {candidate.key: candidate for candidate in candidates}
+    wanted = [key for key in keys if key in by_key]
+    if not wanted:
+        return {}
+    names = relaxed_site_names(document, candidates)
+    shown: dict[str, str] = {}
+    for key in wanted:
+        candidate = by_key[key]
+        name = names[key]
+        charge_state = charge_state_for_job(candidate.job)
+        if key != str(candidate.site.id) and charge_state is not None:
+            name = f"{name} ({muon_charge_state_label(charge_state)})"
+        shown[key] = name
+    return shown
 
 
 def pinned_muon_sites(document: ProjectDocument | None, charge_state: str) -> list[PinnedMuonSite]:
@@ -897,6 +916,7 @@ __all__ = [
     "relaxed_site_name",
     "relaxed_site_names",
     "relaxed_site_row_name",
+    "relaxed_site_row_names",
     "relaxed_sites_grouped_record",
     "grouping_summary",
     "grouping_symmetry_text",
