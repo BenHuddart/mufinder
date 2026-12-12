@@ -2515,3 +2515,40 @@ def test_the_scrolling_settings_are_named(qapp) -> None:
 
     assert dialog._scroll.accessibleName() == "Submission settings"
     dialog.close()
+
+
+def test_a_frame_reported_after_opening_lowers_the_cap(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PySide6.QtCore import QRect
+
+    dialog = _worst_case_dialog(monkeypatch, 600)
+    assert dialog.maximumHeight() >= 590
+
+    # The window manager reports a 30 px title bar only once the dialog is up.
+    def framed() -> QRect:
+        return QRect(dialog.x(), dialog.y() - 30, dialog.width(), dialog.height() + 30)
+
+    monkeypatch.setattr(dialog, "frameGeometry", framed)
+    dialog.move(dialog.x(), dialog.y() + 1)
+    for _ in range(3):
+        QApplication.processEvents()
+
+    assert dialog.maximumHeight() == 570
+    assert dialog.height() <= 570
+    assert framed().bottom() < 600
+    buttons = dialog._button_box
+    assert buttons.mapTo(dialog, buttons.rect().bottomLeft()).y() < dialog.height()
+    dialog.close()
+
+
+def test_the_frame_is_estimated_until_the_window_manager_reports_it(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = _memory_redwood_dialog()
+    monkeypatch.setattr(dialog_module.QGuiApplication, "platformName", lambda: "xcb")
+
+    assert dialog._frame_height() > 0
+    dialog.close()

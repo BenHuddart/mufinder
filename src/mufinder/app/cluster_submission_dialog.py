@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSpinBox,
+    QStyle,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -27,13 +28,13 @@ from PySide6.QtWidgets import (
 
 from PySide6.QtCore import Qt, QTimer
 from shiboken6 import isValid
-from PySide6.QtGui import QKeyEvent, QShowEvent
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QMoveEvent, QResizeEvent, QShowEvent
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_ui_utils import resolve_cluster_credentials
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.farm_validation import check_farm_counts
-from mufinder.app.screen_utils import clamp_to_screen
+from mufinder.app.screen_utils import available_screen_area, clamp_to_screen
 from mufinder.app.theme import (
     controls_scroll_area,
     scaled_to_text,
@@ -160,6 +161,10 @@ class ClusterSubmissionDialog(QDialog):
         self._revealed_block: QLabel | None = None
         self._watching_screen = False
         self._refitting = False
+        # The frame height the last fit allowed for, and whether a refit for a
+        # newly reported frame is waiting (_refit_when_framed).
+        self._fitted_frame = 0
+        self._refit_queued = False
 
         self.setWindowTitle("Run calculations on a remote cluster")
         self.resize(620, _INITIAL_HEIGHT)
@@ -1070,6 +1075,56 @@ class ClusterSubmissionDialog(QDialog):
         if self._revealed_block is not None:
             self._show_block(self._revealed_block)
 
+    def _frame_height(self) -> int:
+        """The height the window frame adds, estimated until the window manager reports it.
+
+        A decorated window's frame is known only once the window manager has
+        placed it, after the dialog has opened; until then the style's title
+        bar and frame stand in for it, so the dialog does not open taller
+        than the screen by its title bar.
+        """
+
+        measured = self.frameGeometry().height() - self.height()
+        if measured > 0:
+            return measured
+        if QGuiApplication.platformName() in {"offscreen", "minimal"} or (
+            self.windowFlags() & Qt.WindowType.FramelessWindowHint
+        ):
+            return 0
+        style = self.style()
+        return style.pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight, None, self) + (
+            2 * style.pixelMetric(QStyle.PixelMetric.PM_DefaultFrameWidth, None, self)
+        )
+
+    def moveEvent(self, event: QMoveEvent) -> None:  # noqa: N802 - Qt override
+        super().moveEvent(event)
+        self._refit_when_framed()
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        self._refit_when_framed()
+
+    def _refit_when_framed(self) -> None:
+        """Fit again, and move onto the screen, when the reported frame differs from the fit's.
+
+        The window manager reports the frame after the dialog has opened; a
+        refit uses the reported frame, so it is asked for once per change.
+        """
+
+        if not self.isVisible() or self._refit_queued:
+            return
+        measured = self.frameGeometry().height() - self.height()
+        if measured <= 0 or measured == self._fitted_frame:
+            return
+        self._refit_queued = True
+
+        def refit() -> None:
+            if isValid(self):
+                self._refit_queued = False
+                self._settle_on_screen()
+
+        QTimer.singleShot(0, refit)
+
     def _fit_to_screen(self) -> None:
         """Show the whole form where the screen has room, otherwise let it scroll.
 
@@ -1091,8 +1146,8 @@ class ClusterSubmissionDialog(QDialog):
         room = None
         screen = self.screen()
         if screen is not None:
-            frame = max(self.frameGeometry().height() - self.height(), 0)
-            available = screen.availableGeometry().height() - frame
+            self._fitted_frame = self._frame_height()
+            available = available_screen_area(screen).height() - self._fitted_frame
             outer = self.layout().contentsMargins()
             spacing = self.layout().spacing()
             others = (
