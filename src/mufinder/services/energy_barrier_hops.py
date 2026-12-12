@@ -47,7 +47,7 @@ from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_document import ProjectDocument, job_for_mapping_key
-from mufinder.services.project_summary import muon_relaxation_job_for_row
+from mufinder.services.project_summary import latest_run_for_job, muon_relaxation_job_for_row
 from mufinder.services.quantum_results import (
     DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
     HessianSaddleVerdict,
@@ -64,6 +64,7 @@ from mufinder.services.source_candidates import (
     completed_energy_barrier_neb_candidates,
     eligible_energy_barrier_source_candidates,
     energy_barrier_generated_sources,
+    energy_barrier_neb_path_source_for_result,
     energy_barrier_neb_result_path_label,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_stale_reason,
@@ -691,11 +692,18 @@ class EnergyBarrierHopProjection:
 
     @property
     def seed_differs_from_link(self) -> bool:
-        """Whether the submitted seed is not the saddle the hop links now."""
+        """Whether the submitted seed is known and is not the saddle the hop links now.
 
-        if self.submitted_seed is None:
+        A seed recorded without a mode, or as a transition state without its
+        site, is unknown and never reads as differing.
+        """
+
+        seed = self.submitted_seed
+        if seed is None or not seed.seeding_mode:
             return False
-        return self.submitted_seed.saddle_site_id != self.link.site_id
+        if seed.seeding_mode in TRANSITION_STATE_SEEDING_MODES:
+            return seed.saddle_site_id is not None and seed.saddle_site_id != self.link.site_id
+        return not self.link.is_auto
 
 
 def _submitted_seed(
@@ -756,6 +764,35 @@ def _band_record_energies(band_data: Mapping[str, object]) -> HopBarrierEnergies
     )
 
 
+def _endpoint_energy_run_id(
+    document: ProjectDocument, endpoint: QuantumSourceCandidate
+) -> UUID | None:
+    """Return the run whose energy a stored endpoint carries.
+
+    A stored endpoint keyed by its bare site id carries the site's own energy,
+    which follows the site's current relaxation link; another charge state's
+    carries its job's latest run.
+    """
+
+    if endpoint.key == str(endpoint.site.id):
+        return endpoint.site.relaxation_run_id
+    run = latest_run_for_job(document, endpoint.job.id)
+    return run.id if run is not None else None
+
+
+def _endpoint_rerun_reasons(
+    document: ProjectDocument, reactant: QuantumSourceCandidate, product: QuantumSourceCandidate
+) -> tuple[str, ...]:
+    reasons: list[str] = []
+    for role, endpoint in (("initial", reactant), ("final", product)):
+        if _endpoint_energy_run_id(document, endpoint) != endpoint.run.id:
+            reasons.append(
+                f"The {role} site was relaxed again after this hop was generated; "
+                f"its energy is no longer from this hop's {role} run."
+            )
+    return tuple(reasons)
+
+
 def energy_barrier_hop_projection(
     document: ProjectDocument,
     key: str,
@@ -775,8 +812,9 @@ def energy_barrier_hop_projection(
     the page has no row for. Only reads.
 
     Direct-saddle energies are evaluated against the hop's own endpoint runs,
-    never another endpoint; when they are not comparable the values are
-    ``None`` and ``direct.caveats`` say why.
+    never another endpoint. When they are not comparable, or an endpoint was
+    relaxed again so its energy is no longer from the hop's own run, the values
+    are ``None`` and ``direct.caveats`` say why.
     """
 
     key = str(key).strip()
@@ -817,8 +855,13 @@ def energy_barrier_hop_projection(
         charge_state = (
             energy_barrier_path_charge_state(document, source) if source is not None else None
         )
-        initial_run_id = uuid_from_source(source, "reactant_run_id") if source else None
-        final_run_id = uuid_from_source(source, "product_run_id") if source else None
+        snapshot = (
+            source
+            if source is not None
+            else energy_barrier_neb_path_source_for_result(document, band.result)
+        )
+        initial_run_id = uuid_from_source(snapshot, "reactant_run_id") if snapshot else None
+        final_run_id = uuid_from_source(snapshot, "product_run_id") if snapshot else None
         stale_reason = ""
         neb_job = band.job
     else:
@@ -876,7 +919,12 @@ def energy_barrier_hop_projection(
             # A live link is the saddle evaluated, with or without a band; the
             # direct route belongs to it, never to a seed the hop no longer links.
             if summary.direct_saddle is not None and live_record is not None and not saddle_stale:
-                direct = _energies("direct", summary.direct_saddle)
+                rerun = _endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
+                direct = (
+                    HopBarrierEnergies(method="direct", comparable=False, caveats=rerun)
+                    if rerun
+                    else _energies("direct", summary.direct_saddle)
+                )
             if band is not None and summary.neb_peak is not None:
                 neb = _energies("neb", summary.neb_peak, band_data)
                 geometries_differ = summary.geometries_differ

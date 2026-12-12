@@ -9,7 +9,7 @@ import pytest
 
 from mufinder.domain.charge_states import muon_charge_state_prefix
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Result, Structure
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.services.energy_barrier_hops import (
     EnergyBarrierHopProjection,
@@ -25,6 +25,7 @@ from mufinder.services.source_candidates import (
 from mufinder.services.stopping_sites import create_transition_state_site
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_SET_CALC_TYPE
 
+from tests.support.muon_sites import add_second_charge_state_relaxation
 from tests.support.energy_barriers import (
     add_band,
     attach_comparable_relaxation_rows,
@@ -250,6 +251,8 @@ def test_a_band_keeps_its_submitted_seed_apart_from_a_later_live_link(tmp_path: 
     )
     _bind(definition, "source-key", job.id)
     _link(definition, "source-key", later.id)
+    service.save_project(document)
+    document = service.load_project(document.project_root)
 
     projection = _projection(document, "source-key")
 
@@ -270,7 +273,12 @@ def test_a_band_keeps_its_submitted_seed_apart_from_a_later_live_link(tmp_path: 
     assert projection.neb.forward_eV == pytest.approx(0.2)
 
     # Linking the seed again makes the two agree.
-    _link(definition, "source-key", seeded.id)
+    reopened = next(
+        item
+        for item in document.calculations.values()
+        if item.calc_type == NUDGED_ELASTIC_BAND_SET_CALC_TYPE
+    )
+    _link(reopened, "source-key", seeded.id)
     relinked = _projection(document, "source-key")
     assert relinked is not None and relinked.seed_differs_from_link is False
 
@@ -288,6 +296,24 @@ def test_a_band_seeded_from_idpp_reads_as_auto(tmp_path: Path) -> None:
     assert projection.submitted_seed.seeding_mode == "auto_idpp"
     assert projection.submitted_seed.saddle_site_id is None
     assert projection.link.is_auto
+    assert projection.seed_differs_from_link is False
+
+
+def test_a_band_submitted_before_seeds_were_recorded_never_reads_as_differing(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = seed_relaxed_transition_state(service, document)
+    job, _result = add_band(service, document)
+    _bind(definition, "source-key", job.id)
+    _link(definition, "source-key", record.id)
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None and projection.submitted_seed is not None
+    assert projection.submitted_seed.seeding_mode == ""
+    assert projection.link.site_id == record.id
     assert projection.seed_differs_from_link is False
 
 
@@ -357,60 +383,76 @@ def test_a_band_without_its_path_is_a_result_only_projection(tmp_path: Path) -> 
     assert neb.endpoint_delta_eV == pytest.approx(0.1)
 
 
-def _relax_as_muonium(service, document, source, *, total_energy_eV: float) -> None:
-    """Relax the path's initial site again as muonium, bound by a Muon Sites row."""
+def test_a_result_only_band_keeps_the_endpoint_runs_its_definition_recorded(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    job, result = add_band(service, document)
+    _bind(definition, "source-key", job.id)
+    # The path left the page and its endpoints are gone; the definition keeps its snapshot.
+    document.ui_state["energy_barriers_form"]["generated_sources"] = []
+    del document.sites[UUID(source["reactant_site_id"])]
 
-    site_id = UUID(source["reactant_site_id"])
-    positive = document.structures[UUID(source["reactant_structure_id"])]
-    structure = Structure(
-        label="siteA muonium relaxed",
-        origin="muon_relaxation",
-        lattice_vectors=[list(row) for row in positive.lattice_vectors],
-        species=list(positive.species),
-        fractional_positions=[list(row) for row in positive.fractional_positions],
-        parent_structure_id=positive.parent_structure_id,
-        properties=dict(positive.properties),
+    projection = _projection(document, str(result.id))
+
+    assert projection is not None and projection.is_result_only
+    assert projection.initial_run_id == UUID(source["reactant_run_id"])
+    assert projection.final_run_id == UUID(source["product_run_id"])
+
+
+def test_direct_energies_are_withheld_once_an_endpoint_is_relaxed_again(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
+    _link(definition, "source-key", record.id)
+    before = _projection(document, "source-key")
+    assert before is not None and before.direct is not None
+    assert before.direct.forward_eV == pytest.approx(0.050)
+
+    # A rerun of the initial site's job: a new run, and the site's link and energy follow it.
+    site = document.sites[UUID(source["reactant_site_id"])]
+    rerun = CalculationRun(
+        job_id=UUID(source["reactant_job_id"]),
+        status=JobStatus.COMPLETED,
+        convergence_achieved=True,
+        run_index=1,
     )
-    document.structures[structure.id] = structure
-    job = service.add_job(
-        document,
-        label="mu0-siteA",
-        workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type="castep_muonium_relaxation",
-    )
-    job.status = JobStatus.COMPLETED
-    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
-    result = Result(
-        calculation_run_id=run.id,
-        derived_structure_ids=[structure.id],
-        data={"final_energy_eV": total_energy_eV},
-    )
-    run.result_id = result.id
-    document.runs[run.id] = run
-    document.results[result.id] = result
-    prefix = muon_charge_state_prefix("muonium")
-    definition = CalculationDefinition(
-        workflow_stage=WorkflowStage.MUON_RELAXATION,
-        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
-        parameters={
-            "job_ids_by_label": {f"{prefix}:{job.label}": str(job.id)},
-            "configuration": {
-                "rows": [{"label": job.label, "site_id": str(site_id), "charge_state": "muonium"}]
-            },
-        },
-    )
-    document.calculations[definition.id] = definition
+    rerun_result = Result(calculation_run_id=rerun.id, data={"final_energy_eV": -101.0})
+    rerun.result_id = rerun_result.id
+    document.runs[rerun.id] = rerun
+    document.results[rerun_result.id] = rerun_result
+    site.record_relaxation(rerun.id, total_energy_eV=-101.0, fractional_position=None)
+
+    projection = _projection(document, "source-key")
+
+    assert projection is not None
+    assert projection.initial_run_id == UUID(source["reactant_run_id"])
+    direct = projection.direct
+    assert direct is not None
+    assert direct.comparable is False
+    assert direct.forward_eV is None and direct.reverse_eV is None
+    assert direct.endpoint_delta_eV is None
+    assert any("initial site was relaxed again" in text for text in direct.caveats)
 
 
 def test_a_positive_muon_hop_never_reads_the_muonium_run_of_its_site(tmp_path: Path) -> None:
     service = ProjectService()
     document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
     record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
-    _relax_as_muonium(service, document, source, total_energy_eV=-105.0)
+    site = document.sites[UUID(source["reactant_site_id"])]
+    muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document,
+        site,
+        charge_state="muonium",
+        species=("Si", "Si", "H:mu"),
+        total_energy=-105.0,
+    )
     _link(definition, "source-key", record.id)
-    site_id = source["reactant_site_id"]
     assert any(
-        candidate.site.id == UUID(site_id) and candidate.job.label == "mu0-siteA"
+        candidate.key == muonium_key and candidate.job.id == muonium_job.id
         for candidate in eligible_energy_barrier_endpoint_candidates(document)
     )
 

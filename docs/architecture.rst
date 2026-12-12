@@ -1588,8 +1588,11 @@ defined by two of these modules, and a pinned count may only fall.
        and NEB energies as two ``HopBarrierEnergies`` from
        ``evaluate_path_barriers``, and the NEB job and band key. Its
        direct-saddle energies are always against the hop's own initial
-       endpoint run, never the page's endpoint picker; when that run is not
-       comparable the values are empty and the caveats say why. The Energy
+       endpoint run, never the page's endpoint picker; when the runs are not
+       comparable, or an endpoint was relaxed again so its energy is no longer
+       from the hop's run, the values are empty and the caveats say why. A
+       submitted seed recorded without its mode or site never reads as
+       differing from the live link. The Energy
        Barriers controller's saddle-link, seed and saved-transition-state
        lookups and its ``hop_projection`` method use it.
    * - ``mufinder.services.analysis_workspaces``
