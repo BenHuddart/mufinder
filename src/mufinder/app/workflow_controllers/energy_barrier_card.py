@@ -30,6 +30,7 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
+from mufinder.domain.enums import JobStatus
 from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import HessianRole, MuonHessianLine
@@ -70,6 +71,16 @@ NOT_STAGED_TEXT = "not staged"
 STAGED_TEXT = "staged, not submitted"
 #: The Band line's note when the hop's band ran with an earlier configuration of the hop.
 EARLIER_CONFIGURATION_TEXT = "This band ran with an earlier configuration of the hop."
+#: An endpoint line's short verdict for a minimum; its scope is in the status's tooltip.
+ENDPOINT_MINIMUM_TEXT = "Minimum"
+#: An endpoint line's short verdict for a result with unstable modes.
+ENDPOINT_UNSTABLE_TEXT = "Unstable"
+#: A Hessian job that completed without a result the card can read.
+NO_READABLE_RESULT_TEXT = "completed, no readable result"
+#: The Band line's note when the band shown is not from the job the status follows.
+EARLIER_BAND_TEXT = "The band shown is from an earlier NEB job of this hop."
+#: Leads the force a finished relaxation recorded while another job decides the line.
+PREVIOUS_RELAXATION_TEXT = "Previous relaxation"
 #: The caption of the one endpoint Hessian line of a hop between images of one site.
 ENDPOINT_HESSIAN_CAPTION = "Endpoint Hessian"
 
@@ -277,6 +288,9 @@ def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
         details.append("Pre-constraint muon force unavailable: the muon was held fixed.")
     elif readout.is_relaxed:
         details.append("Pre-constraint muon force not recorded.")
+    if details and readout.is_relaxed and disposition is not OwnerDisposition.USABLE:
+        # Another job decides the status: the force is the finished relaxation's.
+        details = [f"{PREVIOUS_RELAXATION_TEXT}: {details[0][0].lower()}{details[0][1:]}"]
     return HopCardLine(status=relaxation_status_text(line), details=tuple(details), tone=tone)
 
 
@@ -318,13 +332,18 @@ def hessian_card_line(
 
     ``role`` is what the site is to the hop: its ``saddle``, or an ``endpoint``.
     A result is worded as far as its scope allows; one on an earlier geometry
-    says so; one in another scope than asked for names its scope.
+    says so; a saddle result in another scope than the muon-only one asked for
+    names its scope. An endpoint's result keeps to one row, its short verdict
+    and its ZPE (``Minimum · 600 meV``), with the full wording, its scope
+    and its detail in the status's tooltip.
     """
 
     if line is None or line.disposition is OwnerDisposition.MISSING:
         return HopCardLine(status=NOT_RUN_TEXT, details=notes, tone="muted")
     if line.disposition is OwnerDisposition.STAGED:
         return HopCardLine(status=STAGED_TEXT, details=notes, tone="muted")
+    if line.disposition is OwnerDisposition.ENDED and line.job_state is JobStatus.COMPLETED:
+        return HopCardLine(status=NO_READABLE_RESULT_TEXT, details=notes, tone="warning")
     if line.disposition in (OwnerDisposition.ACTIVE, OwnerDisposition.ENDED):
         return HopCardLine(status=line.status, details=notes, tone=f"job:{line.status}")
     if line.disposition is OwnerDisposition.INELIGIBLE:
@@ -345,12 +364,14 @@ def hessian_card_line(
     details: list[str] = []
     if verdict is not None and verdict.detail and not endpoint_minimum:
         details.append(verdict.detail)
-    if line.disposition is OwnerDisposition.DIFFERENT_SCOPE and line.scope is not None:
+    # The saddle's Hessian is asked for with the host fixed; whatever else is
+    # wrong with a result, one in another scope says so.
+    if role == "saddle" and line.scope is not None and line.scope != PHONON_SCOPE_MUON_ONLY:
         details.append(
             f"Computed for the {_SCOPE_TEXT.get(line.scope, line.scope)}, not a muon-only Hessian."
         )
-    if line.zpe_eV is not None:
-        zpe = f"ZPE {round(line.zpe_eV * MEV_PER_EV):d} meV"
+    zpe = f"ZPE {round(line.zpe_eV * MEV_PER_EV):d} meV" if line.zpe_eV is not None else ""
+    if zpe:
         details.append(f"{zpe} ({mark} geometry)" if mark else zpe)
     details.extend(notes)
     endpoint_unstable = (
@@ -367,7 +388,35 @@ def hessian_card_line(
             and ((verdict is not None and verdict.is_warning) or WARNING_MARK in status)
         )
     )
-    return HopCardLine(status=status, details=tuple(details), tone="warning" if warning else "")
+    tone = "warning" if warning else ""
+    if role == "saddle":
+        return HopCardLine(status=status, details=tuple(details), tone=tone)
+    short = _endpoint_short_text(line)
+    if mark:
+        short = f"{short} ({mark})"
+    # The ZPE in meV alone: with its name the row would not leave room for Open modes.
+    zpe_value = f"{round(line.zpe_eV * MEV_PER_EV):d} meV" if line.zpe_eV is not None else ""
+    return HopCardLine(
+        status=" · ".join(text for text in (short, zpe_value) if text),
+        tone=tone,
+        tooltip="\n".join((status, *details)),
+    )
+
+
+def _endpoint_short_text(line: MuonHessianLine) -> str:
+    """An endpoint verdict in a word or two, so the line keeps to one row."""
+
+    verdict = line.verdict
+    if verdict is None:
+        return "completed"
+    if verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
+        return ENDPOINT_MINIMUM_TEXT
+    if verdict.kind in (
+        HessianVerdictKind.FIRST_ORDER_SADDLE,
+        HessianVerdictKind.HIGHER_ORDER_SADDLE,
+    ):
+        return ENDPOINT_UNSTABLE_TEXT
+    return verdict.label
 
 
 def _verdict_text(line: MuonHessianLine, role: HessianRole) -> str:
@@ -519,17 +568,21 @@ def _neb_route(
     stale = state.stale or state.saddle_stale
     band_details: list[str] = []
     neb_line = p.neb_line
-    if (
+    # The status follows the active configuration's job, or else the hop's band;
+    # what the band shows, or another configuration's job, says whose it is.
+    if p.band_job_id is not None and p.band_job_id != p.neb_job_id:
+        band_details.append(EARLIER_BAND_TEXT)
+    elif (
         neb_line is not None
         and neb_line.job_id is not None
+        and neb_line.job_id == p.neb_job_id
         and neb_line.definition_id is not None
         and not neb_line.in_active_definition
     ):
-        # The row's status follows the active configuration's job, or the hop's band.
+        band_details.append(EARLIER_CONFIGURATION_TEXT)
+    if neb_line is not None and neb_line.job_id not in (None, p.neb_job_id, p.band_job_id):
         band_details.append(
-            EARLIER_CONFIGURATION_TEXT
-            if neb_line.job_id == p.neb_job_id
-            else f"An earlier configuration of the hop has a NEB job: {neb_line.status}."
+            f"An earlier configuration of the hop has a NEB job: {neb_line.status}."
         )
     # A band whose hop is gone shows its farms only when its settings were kept.
     farms = f"Farms: {farm_count_label(p.farms)}" if not p.is_result_only or p.configured else ""
@@ -561,7 +614,8 @@ def _neb_route(
 
     lowered = row_status.strip().lower()
     can_run = not frozen and row_status_can_run(lowered)
-    locked = not stale and workflow_row_is_locked(status_word)
+    # Configure opens the hop's row as the row menu does, whatever band shows above.
+    locked = not stale and workflow_row_is_locked(lowered)
     actions["configure"] = HopCardAction(
         visible=not frozen,
         text="Configured…" if p.configured or locked else "Configure…",

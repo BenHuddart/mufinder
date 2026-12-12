@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QPushButton, QTabWidget
+from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QLabel, QPushButton, QTabWidget
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
@@ -2908,31 +2908,39 @@ def test_energy_barriers_card_statuses_start_in_one_column(qapp) -> None:
 
 
 def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) -> None:
+    def label(card, text: str) -> QLabel:
+        return next(item for item in card.findChildren(QLabel) if item.text() == text)
+
+    def status(card, name: str) -> QLabel:
+        return next(item for item in card.findChildren(QLabel) if item.accessibleName() == name)
+
     model = _card_model("path-a")
     two_sites = replace(
         model,
         lines={
             **model.lines,
-            "initial_hessian": HopCardLine("Minimum with the host fixed"),
+            "initial_hessian": HopCardLine(
+                "Minimum · 600 meV", tooltip="Minimum with the host fixed"
+            ),
             "final_hessian": HopCardLine("not run"),
         },
         actions={**model.actions, "open_initial_modes": HopCardAction(visible=True)},
     )
     card = _shown_card(qapp, two_sites, 640)
-    initial = card._lines["initial_hessian"]
 
-    assert initial.caption.text() == "Initial Hessian"
-    assert not card._lines["final_hessian"].container.isHidden()
+    assert label(card, "Initial Hessian").isVisible()
+    assert card.line_shown("final_hessian")
     assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
-    status_left = initial.status.mapTo(card, QPoint(0, 0)).x()
+    initial_status = status(card, "Initial Hessian status")
+    # The line keeps to one row and gives the full wording in its tooltip.
+    assert initial_status.toolTip() == "Minimum with the host fixed"
+    status_left = initial_status.mapTo(card, QPoint(0, 0)).x()
 
     one_site = replace(
         model,
         lines={
             **model.lines,
-            "initial_hessian": HopCardLine(
-                "Minimum with the host fixed", caption="Endpoint Hessian"
-            ),
+            "initial_hessian": HopCardLine("Minimum · 600 meV", caption="Endpoint Hessian"),
         },
         actions={
             **model.actions,
@@ -2944,15 +2952,15 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
     card.set_model(one_site)
     qapp.processEvents()
 
-    assert initial.caption.text() == "Endpoint Hessian"
-    assert initial.status.accessibleName() == "Endpoint Hessian status"
-    assert card._lines["final_hessian"].container.isHidden()
+    assert label(card, "Endpoint Hessian").isVisible()
+    assert status(card, "Endpoint Hessian status") is initial_status
+    assert not card.line_shown("final_hessian")
     assert card.button("open_initial_modes").accessibleName() == "Open endpoint Hessian modes"
     # The caption column was sized for the longer caption already: the status does not jump.
-    assert initial.status.mapTo(card, QPoint(0, 0)).x() == status_left
+    assert initial_status.mapTo(card, QPoint(0, 0)).x() == status_left
 
     card.set_model(two_sites)
-    assert initial.caption.text() == "Initial Hessian"
+    assert label(card, "Initial Hessian").isVisible()
     assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
     card.close()
 

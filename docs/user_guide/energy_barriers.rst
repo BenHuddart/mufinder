@@ -241,13 +241,19 @@ The step card
     Each Hessian line reads the job ``Quantum Corrections`` binds for the site
     now, so a failed or running rerun shows rather than an earlier result:
     ``not run``, ``staged, not submitted`` (listed but not yet run), the job's
-    status, or the result. An endpoint's result reads as a minimum only in the
-    scope it was computed in: ``Minimum with the host fixed`` (Muon-only) or
-    ``Minimum in the full cell``. A result computed for an earlier relaxation
-    of the site, or one that does not record which relaxation, adds
-    ``(earlier geometry)`` or ``(unconfirmed geometry)`` to its status and its
-    ZPE. A full-cell result on the saddle line says it is not a Muon-only
-    Hessian. While the direct barriers lack a ZPE
+    status, ``completed, no readable result``, or the result. An endpoint
+    line keeps to one row: its verdict in a word and its ZPE
+    (``Minimum · 600 meV`` or ``Unstable · 600 meV``) beside ``Open modes``;
+    hovering the status gives the full verdict, which reads as a minimum only
+    in the scope it was computed in (``Minimum with the host fixed`` for
+    Muon-only, ``Minimum in the full cell``), and its ZPE. A result computed
+    for an earlier relaxation of the site, or one that does not record which
+    relaxation, adds ``(earlier geometry)`` or ``(unconfirmed geometry)`` to
+    the saddle line's status and its ZPE, and ``(earlier)`` or
+    ``(unconfirmed)`` to an endpoint's. A full-cell result on the saddle line
+    says it is not a Muon-only Hessian. While a relaxation runs or has failed
+    after an earlier one finished, the ``Relaxation`` line's force is labelled
+    ``Previous relaxation``. While the direct barriers lack a ZPE
     correction, ``Result`` names the Hessians it needs, for example
     ``ΔZPE needs a usable final Hessian.``
   ``NEB route``
@@ -259,8 +265,10 @@ The step card
     ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB
     job's status, the active configuration's job or else the hop's finished
     band (a band an earlier configuration of the hop ran adds
-    ``This band ran with an earlier configuration of the hop.``, and a job
-    an earlier configuration still holds is named with its status), with
+    ``This band ran with an earlier configuration of the hop.``, a band from an
+    earlier job than the one the status follows adds
+    ``The band shown is from an earlier NEB job of this hop.``, and a job an
+    earlier configuration still holds is named with its status), with
     ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
     failure`` and ``Save peak as transition state``. A finished band shows its
     reaction profile under the status (see `Outputs and interpretation`_), then

@@ -19,6 +19,7 @@ from mufinder.services.energy_barrier_hops import (
     band_has_strict_interior_peak,
     energy_barrier_hop_projection,
     energy_barrier_hop_row_state,
+    energy_barrier_neb_line,
     energy_barrier_row_farms,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
@@ -770,3 +771,28 @@ def test_a_band_can_promote_its_peak_only_when_it_is_strictly_inside(tmp_path: P
     assert band_has_strict_interior_peak(images) is True
     assert band_has_strict_interior_peak(None) is False
     assert band_has_strict_interior_peak(images[:1]) is False
+
+
+def test_a_neb_job_reads_its_newest_band(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    job, first = add_band(service, document)
+    first.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    again = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, run_index=1)
+    newest = Result(
+        calculation_run_id=again.id,
+        result_type=NUDGED_ELASTIC_BAND_CALC_TYPE,
+        data=dict(first.data),
+    )
+    newest.created_at = datetime(2025, 1, 1, tzinfo=UTC)
+    again.result_id = newest.id
+    document.runs[again.id] = again
+    document.results[newest.id] = newest
+    _bind(definition, "source-key", job.id)
+
+    line = energy_barrier_neb_line(
+        document, "source-key", definition=definition, definitions=[definition]
+    )
+
+    assert line.disposition is OwnerDisposition.USABLE
+    assert line.band_key == str(newest.id)

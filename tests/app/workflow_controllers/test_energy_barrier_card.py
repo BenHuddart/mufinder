@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from mufinder.app.workflow_controllers.energy_barrier_card import (
+    EARLIER_BAND_TEXT,
     EARLIER_CONFIGURATION_TEXT,
     ENDPOINT_HESSIAN_CAPTION,
     FULL_CELL_FIRST_ORDER_TEXT,
@@ -22,12 +23,15 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     MUON_ONLY_MINIMUM_TEXT,
     NOT_RUN_TEXT,
     NOT_STAGED_TEXT,
+    PREVIOUS_RELAXATION_TEXT,
     STAGED_TEXT,
     hessian_card_line,
     hop_card_model,
     relaxation_status_text,
 )
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.services.energy_barrier_hops import energy_barrier_hop_projection
 from mufinder.services.job_monitoring import OwnerDisposition
@@ -146,11 +150,16 @@ def test_an_endpoint_hessian_reads_as_a_minimum_only_in_its_scope() -> None:
         role="endpoint",
     )
 
-    assert muon_only.status == MUON_ONLY_MINIMUM_TEXT == "Minimum with the host fixed"
-    assert muon_only.details == ("ZPE 250 meV",)
+    # One row: the short verdict and the ZPE; the scope it is a minimum in is in the tooltip.
+    assert muon_only.status == "Minimum · 250 meV"
+    assert muon_only.details == ()
+    assert muon_only.tooltip.splitlines()[0] == MUON_ONLY_MINIMUM_TEXT
+    assert MUON_ONLY_MINIMUM_TEXT == "Minimum with the host fixed"
     # A minimum is what an endpoint should be: no transition-state warning.
     assert muon_only.tone == ""
-    assert full_cell.status == FULL_CELL_MINIMUM_TEXT == "Minimum in the full cell"
+    assert full_cell.status == "Minimum · 250 meV"
+    assert full_cell.tooltip.splitlines()[0] == FULL_CELL_MINIMUM_TEXT
+    assert FULL_CELL_MINIMUM_TEXT == "Minimum in the full cell"
 
 
 def test_an_endpoint_with_an_unstable_mode_warns() -> None:
@@ -158,8 +167,7 @@ def test_an_endpoint_with_an_unstable_mode_warns() -> None:
         _hessian(OwnerDisposition.USABLE, frequencies=(-350.0, 1100.0, 1300.0)), role="endpoint"
     )
 
-    assert line.status != MUON_ONLY_MINIMUM_TEXT
-    assert line.status != MUON_ONLY_FIRST_ORDER_TEXT
+    assert line.status == "Unstable · 250 meV"
     assert line.tone == "warning"
 
 
@@ -189,12 +197,44 @@ def test_a_different_scope_hessian_names_its_scope_and_keeps_its_zpe() -> None:
 def test_a_stale_hessian_says_which_geometry_it_is_of(
     source_state: PhononZpeSource, mark: str
 ) -> None:
-    line = hessian_card_line(
+    saddle = hessian_card_line(
+        _hessian(OwnerDisposition.STALE, source_state=source_state), role="saddle"
+    )
+    endpoint = hessian_card_line(
         _hessian(OwnerDisposition.STALE, source_state=source_state), role="endpoint"
     )
 
-    assert line.status.endswith(f"({mark} geometry)")
-    assert f"ZPE 250 meV ({mark} geometry)" in line.details
+    assert saddle.status.endswith(f"({mark} geometry)")
+    assert f"ZPE 250 meV ({mark} geometry)" in saddle.details
+    assert saddle.tone == "warning"
+    assert endpoint.status == f"Minimum ({mark}) · 250 meV"
+    assert f"ZPE 250 meV ({mark} geometry)" in endpoint.tooltip
+    assert endpoint.tone == "warning"
+
+
+def test_a_stale_full_cell_saddle_hessian_names_its_scope_and_its_geometry() -> None:
+    line = hessian_card_line(
+        _hessian(
+            OwnerDisposition.STALE,
+            scope=PHONON_SCOPE_FULL_CELL,
+            source_state=PhononZpeSource.EARLIER,
+        ),
+        role="saddle",
+    )
+
+    assert line.status.endswith("(earlier geometry)")
+    assert any("full cell, not a muon-only Hessian" in text for text in line.details)
+
+
+def test_a_completed_hessian_without_a_readable_result_says_so() -> None:
+    line = hessian_card_line(
+        MuonHessianLine(
+            "k", OwnerDisposition.ENDED, job_state=JobStatus.COMPLETED, status="completed"
+        ),
+        role="endpoint",
+    )
+
+    assert line.status == "completed, no readable result"
     assert line.tone == "warning"
 
 
@@ -254,7 +294,7 @@ def test_a_linked_hop_shows_the_saddle_and_both_endpoint_hessians(tmp_path: Path
     assert card.lines["relaxation"].status == "relaxed (unit cell)"
     assert "hessian" in card.lines
     assert card.lines["initial_hessian"].caption == ""
-    assert card.lines["initial_hessian"].status == MUON_ONLY_MINIMUM_TEXT
+    assert card.lines["initial_hessian"].status == "Minimum · 600 meV"
     assert card.lines["final_hessian"].status == NOT_RUN_TEXT
     assert card.actions["open_initial_modes"].visible is True
     assert card.actions["open_initial_modes"].accessible_name == "Open initial Hessian modes"
@@ -376,7 +416,7 @@ def test_a_stale_endpoint_result_can_still_be_opened(tmp_path: Path) -> None:
 
     _projection, card = _card(document)
 
-    assert card.lines["initial_hessian"].status.endswith("(earlier geometry)")
+    assert card.lines["initial_hessian"].status == "Minimum (earlier) · 500 meV"
     assert card.actions["open_initial_modes"].visible is True
 
 
@@ -408,4 +448,91 @@ def test_a_job_an_earlier_configuration_holds_is_named_beside_the_rows_status(
     assert card.actions["run_local"].visible is True
     assert "An earlier configuration of the hop has a NEB job: active." in (
         card.lines["band"].details
+    )
+
+
+def test_a_band_from_an_earlier_job_says_so_beside_the_current_jobs_status(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    old_job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(old_job.id)
+    failed = neb_job(service, document, "neb-again", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    failed.status = JobStatus.ENDED
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {"source-key": str(failed.id)},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    projection, card = _card(document, row_status="failed")
+
+    assert projection.neb_job_id == failed.id and projection.band_job_id == old_job.id
+    assert card.lines["band"].status == "failed"
+    assert EARLIER_BAND_TEXT in card.lines["band"].details
+
+
+def test_configure_follows_the_hops_row_not_the_band_shown(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    job, _result = add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+
+    _projection, editable = _card(document, row_status="ready")
+    _projection, locked = _card(document, row_status="completed")
+
+    assert editable.actions["configure"].text == "Configure…"
+    assert locked.actions["configure"].text == "Configured…"
+
+
+def test_a_running_relaxation_labels_the_previous_relaxations_force(tmp_path: Path) -> None:
+    service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _before = _card(document)
+    assert projection.saddle is not None
+    run = next(
+        run for run in document.runs.values() if run.job_id == projection.saddle.relaxation_job_id
+    )
+    document.results[run.result_id].data["unconstrained_muon_force_eV_per_A"] = 0.012
+    # A second relaxation of the same transition state is running.
+    record = document.stopping_sites[projection.saddle.site_id]
+    rerun = service.add_job(
+        document,
+        label="ts_again",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type="castep_positivemuon_relaxation",
+    )
+    rerun.status = JobStatus.ACTIVE
+    rows = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {
+                charge_qualified_row_key("positive_muon", "ts_again"): str(rerun.id)
+            },
+            "configuration": {
+                "rows": [
+                    {
+                        "label": "ts_again",
+                        "site_id": str(record.representative_site_id),
+                        "charge_state": "positive_muon",
+                    }
+                ]
+            },
+        },
+    )
+    document.calculations[rows.id] = rows
+
+    _projection, card = _card(document)
+
+    line = card.lines["relaxation"]
+    assert line.status == "active"
+    assert line.details == (
+        f"{PREVIOUS_RELAXATION_TEXT}: pre-constraint muon force 0.012 eV/Å (tolerance 0.050 eV/Å)",
     )

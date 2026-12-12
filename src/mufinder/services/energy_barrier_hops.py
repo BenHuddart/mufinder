@@ -676,13 +676,14 @@ def energy_barrier_neb_line(
             own_band = (
                 band
                 if band is not None and band.job.id == job.id
-                else next(
+                else max(
                     (
                         item
                         for item in completed_energy_barrier_neb_candidates(document)
                         if item.job.id == job.id
                     ),
-                    None,
+                    key=lambda item: as_aware_utc(item.result.created_at),
+                    default=None,
                 )
             )
             if own_band is not None:
@@ -882,7 +883,9 @@ class EnergyBarrierHopProjection:
     a hop between two images of one site, whose one line is
     ``initial_hessian``), all from Quantum Corrections, and the hop's NEB band
     (``neb_line``, across every NEB definition). ``neb_job_id``,
-    ``neb_job_state`` and ``neb_job_status`` are ``neb_line``'s job.
+    ``neb_job_id``, ``neb_job_state`` and ``neb_job_status`` are the job the
+    hop's row follows (the active definition's, else the band's);
+    ``band_job_id`` is the job of the band ``band_key`` and ``neb`` show.
     ``row_state`` is the hop's status word and what it allows, by the rule the
     Hops table uses; ``farms`` and ``configured`` its row's task farms and
     whether it stores settings; ``can_promote_peak`` whether its band's
@@ -909,6 +912,7 @@ class EnergyBarrierHopProjection:
     neb_job_status: str
     band_key: str
     neb_line: EnergyBarrierNebLine | None = None
+    band_job_id: UUID | None = None
     initial_hessian: MuonHessianLine | None = None
     final_hessian: MuonHessianLine | None = None
     row_state: HopRowState = HopRowState("ready")
@@ -1287,6 +1291,7 @@ def energy_barrier_hop_projection(
         neb_job_status=job_status_word(neb_job) if neb_job is not None else "",
         band_key=band.key if band is not None else "",
         neb_line=neb_line,
+        band_job_id=band.job.id if band is not None else None,
         initial_hessian=initial_hessian,
         final_hessian=final_hessian,
         row_state=row_state,

@@ -269,7 +269,9 @@ def site_relaxation_line(
     stopped or cancelled job (the newest) is ``ended``, as is a job that
     completed without a relaxed structure; a job written but not submitted, or
     a row without a job, is ``staged``; no row at all is ``missing``. A site
-    record that is gone is ``ineligible``. Only reads.
+    record that is gone is ``ineligible``. ``Muon Sites > Relaxations`` has no
+    rule for a relaxation of an earlier geometry or in another scope, so the
+    line is never ``stale`` or ``different_scope``. Only reads.
     """
 
     charge = canonical_charge_state(charge_state) or POSITIVE_MUON_CHARGE_STATE

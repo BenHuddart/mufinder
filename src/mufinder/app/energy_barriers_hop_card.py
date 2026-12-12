@@ -124,7 +124,8 @@ class HopCardLine:
     ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
     tables colour it. ``caption`` replaces the line's own caption (one of
-    :data:`ALTERNATIVE_CAPTIONS`).
+    :data:`ALTERNATIVE_CAPTIONS`). ``tooltip`` is the status's tooltip, for a
+    line that keeps to one row and gives the rest there.
     """
 
     status: str = ""
@@ -132,6 +133,7 @@ class HopCardLine:
     tone: str = ""
     visible: bool = True
     caption: str = ""
+    tooltip: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -579,6 +581,7 @@ class HopStepCard(QWidget):
                 line.status.setAccessibleName(f"{caption} status")
                 line.details.setAccessibleName(f"{caption} details")
             line.status.setText(spec.status)
+            line.status.setToolTip(spec.tooltip)
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
             line.tone = spec.tone
