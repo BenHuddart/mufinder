@@ -2844,6 +2844,14 @@ atom meshes, and a change of species, order or cell loads the structure as
 new. Stepping an NEB band or animating a phonon mode therefore adds no atom
 mesh per frame.
 
+A point or line overlay entry with ``"on_top": True`` is drawn over the atoms:
+its actors go to a second renderer on the next render-window layer, which shares
+the scene's camera and takes no interaction, so the depth test never hides them.
+Energy Barriers draws its hop markers, arrow, saddle diamond, band track and
+current muon this way. ``frame_points(points, look_across=direction)`` frames a set
+of points with the camera looking across ``direction``, which then runs left to
+right across the view.
+
 A viewer that is not visible (on a page, tab or dialog that is not showing)
 does not render at all. A change, including a theme change, records its state
 and marks the scene stale; the viewer's ``showEvent`` draws a stale scene once,
@@ -3619,7 +3627,9 @@ Rules for plot widgets:
   so constrained layout reserves room for it.
 - put a plot that shares a dialog or tab with other content in a
   ``PlotFrame`` (also in ``mufinder.app.plot_canvas``), with a short title. Its
-  corner button opens the plot in a separate resizable window with zoom, pan
+  corner button opens the plot in a separate resizable window, titled
+  ``<context> - <title>`` where the context is the host window's title or the
+  frame's ``window_context`` (a page in the main window passes its own name), with zoom, pan
   and save; the window borrows the live canvas, so the plot keeps updating and
   stays interactive, and it returns when the window or dialog closes. While
   it is out, any navigation toolbar the dialog had on that canvas is switched
@@ -3739,10 +3749,10 @@ name the user chose (a row label, a site, a path) is in single quotes, as
 ``docs/ui_text.rst`` asks; a value the app writes (``300 eV``, ``2 x 2 x 2``) is
 not. A muon relaxation, Hyperfine Coupling or Quantum Corrections row adds its
 charge state in brackets after the name (``'siteA' (positive muon)``); an
-energy-barrier path adds its length (``'siteA → siteB' · 2.5 Å``). Past the
+energy-barrier hop gives its length inside the quotes (``'siteA → siteB · 2.5 Å'``). Past the
 third name the rest are counted (``Included rows: 'a', 'b', 'c' and 27
 more``), with no-break spaces so ``and 27 more`` stays on one line. A row with a blank label is named by its place in its table
-(``row 3``), and a path with no name ``Unnamed path``, neither in quotes. A workflow's own note follows
+(``row 3``), and a hop with no name ``Unnamed hop · 2.5 Å``, neither in quotes. A workflow's own note follows
 on the next line. When the line is cut short, its tooltip and accessible name
 name every row (``included_rows_text(..., every=True)``, passed as
 ``intro_full_text``); otherwise the accessible name is the line itself. The

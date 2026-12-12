@@ -1636,19 +1636,21 @@ def structure_overlay_colours(
 ) -> StructureOverlayColours:
     """Return 3D structure overlay colours tuned for ``palette`` (default: current theme).
 
-    ``symmetry_plane``, ``symmetry_axis``, and ``transition_state_marker`` adapt
-    to the active light or dark viewer background so they retain strong contrast
+    ``path_arrow``, ``symmetry_plane``, ``symmetry_axis``, and
+    ``transition_state_marker`` adapt to the active light or dark viewer background so they retain strong contrast
     in both themes while keeping the fixed chemistry/path roles unchanged.
     """
 
     active = palette or current_palette()
     if active.mode == THEME_DARK:
         return StructureOverlayColours(
+            path_arrow="#4ADE80",
             symmetry_plane="#60A5FA",
             symmetry_axis="#FBBF24",
             transition_state_marker="#C084FC",
         )
     return StructureOverlayColours(
+        path_arrow="#166534",
         symmetry_plane="#1D4ED8",
         symmetry_axis="#A85600",
         transition_state_marker="#7C3AED",

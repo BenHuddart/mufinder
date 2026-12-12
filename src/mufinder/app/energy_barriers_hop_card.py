@@ -20,13 +20,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from PySide6.QtCore import QEvent, Qt, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import QEvent, QObject, Qt, Signal
+from PySide6.QtGui import QColor, QResizeEvent
 from PySide6.QtWidgets import (
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -35,7 +37,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.action_errors import run_guarded_action
 from mufinder.app.theme import (
     SPACING,
-    card_margins,
+    controls_scroll_area,
     current_palette,
     form_spacing,
     is_theme_change_event,
@@ -43,6 +45,7 @@ from mufinder.app.theme import (
     set_label_text_colour,
     status_brush,
     style_hint_text,
+    style_inline_group,
     style_subsection_title,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
@@ -95,14 +98,19 @@ NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
 #: What the card says while the page has no hops.
 NO_HOPS_TEXT = "No hops yet. Choose Add hops… to generate hops between two relaxed stopping sites."
 ADD_HOPS_TEXT = "Add hops…"
+#: The tooltip of both routes' sections: they are alternatives, not steps.
+ROUTES_TOOLTIP = (
+    "The direct saddle route and the NEB route are two ways to the same barrier. "
+    "Either can be run on its own, or both, to compare them."
+)
 
 
 @dataclass(frozen=True, slots=True)
 class HopCardLine:
     """One step of a route: its status, the details behind it, and its colour.
 
-    ``tone`` colours the status: ``""`` (plain), ``"warning"``, ``"muted"``,
-    ``"accent"``, or ``"job:<status word>"`` for a job status coloured as the
+    ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
+    ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
     tables colour it.
     """
 
@@ -146,25 +154,37 @@ class HopCardModel:
 
 
 class _CardLine:
-    """The widgets of one line: caption, status, details and its buttons."""
+    """The widgets of one line: caption, status, details and its buttons.
+
+    The caption, the status and as many of the buttons as fit share one row; the
+    rest go on a row of their own under the details.
+    """
 
     def __init__(self, parent: QWidget, line_id: str, caption: str) -> None:
-        self.container = QWidget(parent)
+        self.container = _LineWidget(parent, self)
+        style_inline_group(self.container)
+        # A box layout leaves no gap for what is hidden (no details, no buttons below).
         layout = QVBoxLayout(self.container)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(SPACING.xs)
-        heading = QHBoxLayout()
-        heading.setContentsMargins(0, 0, 0, 0)
-        heading.setSpacing(form_spacing())
+        self.layout = layout
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(form_spacing())
         self.caption = QLabel(caption, self.container)
-        self.caption.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
-        heading.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignTop)
+        top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status = QLabel("", self.container)
         self.status.setWordWrap(True)
         self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.status.setAccessibleName(f"{caption} status")
-        heading.addWidget(self.status, 1)
-        layout.addLayout(heading)
+        top.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+        # The buttons beside the status, and those that do not fit there, under the details.
+        self.inline_row = QWidget(self.container)
+        style_inline_group(self.inline_row)
+        self._inline_layout = WrappingRowLayout(self.inline_row, spacing=form_spacing())
+        self._inline_layout.setContentsMargins(0, 0, 0, 0)
+        top.addWidget(self.inline_row, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addLayout(top)
         self.details = QLabel("", self.container)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -172,16 +192,66 @@ class _CardLine:
         style_hint_text(self.details)
         layout.addWidget(self.details)
         self.buttons_row = QWidget(self.container)
-        buttons_layout = WrappingRowLayout(self.buttons_row, spacing=form_spacing())
+        style_inline_group(self.buttons_row)
+        self._below_layout = WrappingRowLayout(self.buttons_row, spacing=form_spacing())
+        self._below_layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(self.buttons_row)
         self.buttons: dict[str, QPushButton] = {}
         for action_id, text, accessible_name in LINE_ACTIONS.get(line_id, ()):
             button = QPushButton(text, self.buttons_row)
             button.setAccessibleName(accessible_name)
             button.setVisible(False)
-            buttons_layout.addWidget(button)
+            self._below_layout.addWidget(button)
             self.buttons[action_id] = button
-        layout.addWidget(self.buttons_row)
+        self._inline_count = 0
         self.tone = ""
+
+    def place_buttons(self, width: int) -> None:
+        """Put the first buttons beside the status while they fit ``width``; the rest below."""
+
+        shown = [button for button in self.buttons.values() if not button.isHidden()]
+        status = self.status.fontMetrics().horizontalAdvance(self.status.text())
+        caption = self.caption.minimumWidth() or self.caption.sizeHint().width()
+        used = caption + form_spacing() + status
+        count = 0
+        for button in shown:
+            used += form_spacing() + button.sizeHint().width()
+            if used > width:
+                break
+            count += 1
+        # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
+        self.status.setMinimumWidth(status if count else 0)
+        if count != self._inline_count or self._misplaced(shown, count):
+            self._inline_count = count
+            for button in self.buttons.values():
+                self._inline_layout.removeWidget(button)
+                self._below_layout.removeWidget(button)
+            inline = set(map(id, shown[:count]))
+            for button in self.buttons.values():
+                hidden = button.isHidden()
+                if id(button) in inline:
+                    button.setParent(self.inline_row)
+                    self._inline_layout.addWidget(button)
+                else:
+                    button.setParent(self.buttons_row)
+                    self._below_layout.addWidget(button)
+                button.setVisible(not hidden)
+        self.inline_row.setVisible(count > 0)
+        self.buttons_row.setVisible(len(shown) > count)
+
+    def _misplaced(self, shown: list[QPushButton], count: int) -> bool:
+        inline = {id(button) for button in shown[:count]}
+        return any(
+            (button.parentWidget() is self.inline_row) != (id(button) in inline) for button in shown
+        )
+
+
+class _LineWidget(QWidget):
+    """A card line's container; the card places its buttons as the card's width changes."""
+
+    def __init__(self, parent: QWidget, line: _CardLine) -> None:
+        super().__init__(parent)
+        self.line = line
 
 
 class HopStepCard(QWidget):
@@ -198,24 +268,43 @@ class HopStepCard(QWidget):
         self._lines: dict[str, _CardLine] = {}
         self._buttons: dict[str, QPushButton] = {}
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(form_spacing())
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(SPACING.xs)
 
-        self._heading = QLabel("", self)
+        # The hop's name stays in view above the steps, which scroll. Its length and
+        # charge state follow on the same row where they fit, and under it otherwise.
+        self._heading_row = QWidget(self)
+        style_inline_group(self._heading_row)
+        self._heading_grid = QGridLayout(self._heading_row)
+        self._heading_grid.setContentsMargins(0, 0, 0, 0)
+        self._heading_grid.setHorizontalSpacing(form_spacing())
+        self._heading_grid.setVerticalSpacing(SPACING.xs)
+        self._heading = QLabel("", self._heading_row)
         self._heading.setWordWrap(True)
         self._heading.setAccessibleName("Hop")
         style_subsection_title(self._heading)
-        layout.addWidget(self._heading)
-        self._subheading = QLabel("", self)
+        self._heading_grid.addWidget(self._heading, 0, 0)
+        self._subheading = QLabel("", self._heading_row)
         self._subheading.setWordWrap(True)
         self._subheading.setAccessibleName("Hop length and charge state")
         style_hint_text(self._subheading)
-        layout.addWidget(self._subheading)
+        self._subheading_inline: bool | None = None
+        self._place_subheading()
+        outer.addWidget(self._heading_row)
 
-        self._empty_label = make_empty_state_label(NO_HOPS_TEXT, parent=self)
+        self._scroll = controls_scroll_area(self)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll.setWidgetResizable(True)
+        body = QWidget(self._scroll)
+        style_inline_group(body)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(form_spacing())
+
+        self._empty_label = make_empty_state_label(NO_HOPS_TEXT, parent=body)
         layout.addWidget(self._empty_label)
-        self._add_hops_button = QPushButton(ADD_HOPS_TEXT, self)
+        self._add_hops_button = QPushButton(ADD_HOPS_TEXT, body)
         self._add_hops_button.setAccessibleName("Add hops from the step card")
         self._add_hops_button.setToolTip(
             "Choose two relaxed stopping sites and generate the hops between them."
@@ -225,32 +314,112 @@ class HopStepCard(QWidget):
         )
         layout.addWidget(self._add_hops_button, 0, Qt.AlignmentFlag.AlignHCenter)
 
-        self._direct_group = self._build_section(DIRECT_SECTION_TITLE, DIRECT_LINES)
+        self._direct_group = self._build_section(body, DIRECT_SECTION_TITLE, DIRECT_LINES)
         layout.addWidget(self._direct_group)
-        self._neb_group = self._build_section(NEB_SECTION_TITLE, NEB_LINES)
+        self._neb_group = self._build_section(body, NEB_SECTION_TITLE, NEB_LINES)
         # The finished band's reaction profile, which the page hands over (set_band_profile).
         self._band_profile: QWidget | None = None
         layout.addWidget(self._neb_group)
         layout.addStretch(1)
+        self._scroll.setWidget(body)
+        self._body = body
+        outer.addWidget(self._scroll, 1)
+        self._scroll.viewport().installEventFilter(self)
+        body.installEventFilter(self)
         self._apply_model()
 
-    def _build_section(self, title: str, lines: tuple[tuple[str, str], ...]) -> QGroupBox:
-        group = QGroupBox(title, self)
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:  # noqa: N802 - Qt API naming.
+        if watched in (self._scroll.viewport(), self._body) and event.type() == QEvent.Type.Resize:
+            self._place_line_buttons()
+        elif watched is self._band_profile and event.type() in (
+            QEvent.Type.ShowToParent,
+            QEvent.Type.HideToParent,
+        ):
+            self._sync_profile_stretch()
+        return super().eventFilter(watched, event)
+
+    def _sync_profile_stretch(self) -> None:
+        """Let a shown profile take the room the steps leave; otherwise the steps sit at the top."""
+
+        shown = self._band_profile is not None and not self._band_profile.isHidden()
+        body_layout = self._body.layout()
+        assert isinstance(body_layout, QVBoxLayout)
+        body_layout.setStretchFactor(self._neb_group, 1 if shown else 0)
+        body_layout.setStretch(body_layout.count() - 1, 0 if shown else 1)
+        band = self._lines["band"]
+        neb_layout = self._neb_group.layout()
+        assert isinstance(neb_layout, QVBoxLayout)
+        neb_layout.setStretchFactor(band.container, 1 if shown else 0)
+
+    def resizeEvent(self, event: QResizeEvent) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._place_subheading()
+        self._place_line_buttons()
+
+    def _place_subheading(self) -> None:
+        """Put the subheading beside the heading where both fit the card's width."""
+
+        self._heading.ensurePolished()
+        self._subheading.ensurePolished()
+        needed = (
+            self._heading.fontMetrics().horizontalAdvance(self._heading.text())
+            + form_spacing()
+            + self._subheading.fontMetrics().horizontalAdvance(self._subheading.text())
+        )
+        inline = needed <= self.width()
+        if inline == self._subheading_inline:
+            return
+        self._subheading_inline = inline
+        self._heading_grid.removeWidget(self._subheading)
+        if inline:
+            self._heading_grid.addWidget(
+                self._subheading, 0, 1, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignBaseline
+            )
+            self._heading_grid.setColumnStretch(1, 1)
+        else:
+            self._heading_grid.addWidget(self._subheading, 1, 0, 1, 2)
+            self._heading_grid.setColumnStretch(1, 0)
+
+    def _place_line_buttons(self) -> None:
+        """Put each line's buttons beside its status where they fit the card's width."""
+
+        # What the body is wider than the scroll area shows (an inline status that no
+        # longer fits holds it wider) comes off every line's width.
+        overflow = max(0, self._body.width() - self._scroll.viewport().width())
+        for line in self._lines.values():
+            line.place_buttons(line.container.width() - overflow)
+
+    def _build_section(
+        self, parent: QWidget, title: str, lines: tuple[tuple[str, str], ...]
+    ) -> QGroupBox:
+        group = QGroupBox(title, parent)
+        group.setToolTip(ROUTES_TOOLTIP)
         group_layout = QVBoxLayout(group)
-        group_layout.setContentsMargins(card_margins())
+        group_layout.setContentsMargins(0, 0, 0, 0)
         group_layout.setSpacing(form_spacing())
+        captions: list[QLabel] = []
         for line_id, caption in lines:
             line = _CardLine(group, line_id, caption)
             group_layout.addWidget(line.container)
             self._lines[line_id] = line
+            captions.append(line.caption)
             for action_id, button in line.buttons.items():
                 self._buttons[action_id] = button
                 button.clicked.connect(
                     lambda _checked=False, action=action_id: self._emit_action(action)
                 )
+        # The statuses of a section start in one column.
+        caption_width = max(label.sizeHint().width() for label in captions)
+        for label in captions:
+            label.setMinimumWidth(caption_width)
         return group
 
     # -- public ----------------------------------------------------------------
+
+    def scroll_area(self) -> QScrollArea:
+        """The scroll area of the card's steps; the heading stays above it."""
+
+        return self._scroll
 
     def model(self) -> HopCardModel:
         """The model the card shows."""
@@ -258,13 +427,18 @@ class HopStepCard(QWidget):
         return self._model
 
     def set_band_profile(self, widget: QWidget) -> None:
-        """Put ``widget`` (the band's reaction profile) at the end of the NEB route section."""
+        """Put ``widget`` (the band's reaction profile) under the Band line's status.
+
+        The profile comes before the band's numbers and buttons, so the plot is in view
+        before them on a short card; shown, it takes the height the steps leave.
+        """
 
         self._band_profile = widget
-        widget.setParent(self._neb_group)
-        layout = self._neb_group.layout()
-        assert isinstance(layout, QVBoxLayout)
-        layout.addWidget(widget)
+        band = self._lines["band"]
+        widget.setParent(band.container)
+        band.layout.insertWidget(1, widget, 1)
+        widget.installEventFilter(self)
+        self._sync_profile_stretch()
 
     def set_model(self, model: HopCardModel) -> None:
         """Show ``model``; the same model again changes nothing."""
@@ -335,8 +509,10 @@ class HopStepCard(QWidget):
         self._heading.setVisible(not empty and bool(model.heading))
         self._subheading.setText(model.subheading)
         self._subheading.setVisible(not empty and bool(model.subheading))
-        self._direct_group.setVisible(not empty)
-        self._neb_group.setVisible(not empty)
+        self._heading_row.setVisible(
+            not self._heading.isHidden() or not self._subheading.isHidden()
+        )
+        self._place_subheading()
         for line_id, line in self._lines.items():
             spec = model.lines.get(line_id)
             shown = spec is not None and spec.visible and not empty
@@ -359,10 +535,13 @@ class HopStepCard(QWidget):
             button.setToolTip(action.tooltip)
             button.setEnabled(action.enabled)
             button.setVisible(action.visible and not empty)
-        for line in self._lines.values():
-            line.buttons_row.setVisible(
-                any(not button.isHidden() for button in line.buttons.values())
+        # A route with no line to show (a result-only band's direct route) is not shown.
+        for group, section in ((self._direct_group, DIRECT_LINES), (self._neb_group, NEB_LINES)):
+            group.setVisible(
+                not empty
+                and any(not self._lines[line_id].container.isHidden() for line_id, _ in section)
             )
+        self._place_line_buttons()
         self._apply_tones()
 
     def _apply_tones(self) -> None:
@@ -376,8 +555,6 @@ class HopStepCard(QWidget):
                 colour = QColor(palette.warning)
             elif tone == "muted":
                 colour = QColor(palette.text_muted)
-            elif tone == "accent":
-                colour = QColor(palette.accent)
             else:
                 colour = None
             set_label_text_colour(line.status, colour)

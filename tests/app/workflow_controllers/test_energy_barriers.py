@@ -790,14 +790,14 @@ def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path
 @pytest.mark.parametrize(
     ("host_spins", "note"),
     [
-        (None, "Paths use the crystal symmetry."),
+        (None, "Hops use the crystal symmetry."),
         # The body-centre translation swaps the two Si; with equal and opposite
         # spins that is a global flip, so the crystal symmetry still holds.
-        ([1.0, -1.0], "Paths use the crystal symmetry."),
+        ([1.0, -1.0], "Hops use the crystal symmetry."),
         # Unequal moments: the swap maps the spins onto neither pattern.
         (
             [2.0, -1.0],
-            "Paths use the magnetic order's symmetry, which is lower than the crystal symmetry.",
+            "Hops use the magnetic order's symmetry, which is lower than the crystal symmetry.",
         ),
     ],
 )
@@ -828,10 +828,10 @@ def test_energy_barriers_controller_path_symmetry_note_follows_host_spin_edits(
     host = document.structures[document.project.host_structure_id]
     reactant = source["reactant_site_id"]
 
-    assert controller.path_symmetry_note(reactant) == "Paths use the crystal symmetry."
+    assert controller.path_symmetry_note(reactant) == "Hops use the crystal symmetry."
     host.properties["atomic_spins"] = [2.0, -1.0]
     assert controller.path_symmetry_note(reactant).startswith(
-        "Paths use the magnetic order's symmetry"
+        "Hops use the magnetic order's symmetry"
     )
 
 
@@ -1413,7 +1413,7 @@ def test_neb_dialog_heading_falls_back_when_the_endpoints_no_longer_resolve(
     del document.sites[UUID(source["reactant_site_id"])]
     request = controller.configure_request(["source-key"])
     assert request is not None
-    assert request.intro_text == "Included paths: Unnamed path · 2.5 Å"
+    assert request.intro_text == "Included paths: Unnamed hop · 2.5 Å"
 
 
 def test_energy_barriers_controller_configure_request_and_apply(tmp_path: Path) -> None:
@@ -2302,9 +2302,12 @@ def test_energy_barriers_linked_saddle_barriers_show_signed_negative_zpe_and_cav
     assert row.method == "direct"
     assert row.saddle_seed.startswith("Low-ZPE TS")
     assert row.barrier_forward == "+50 meV"
-    assert row.barrier_forward_zpe == "-50 meV*"
+    assert row.barrier_forward_zpe == "\N{MINUS SIGN}50 meV*"
     assert row.barrier_reverse == "+60 meV"
-    assert "Direct saddle + ΔZPE: Forward -50 meV, Reverse -20 meV" in row.tooltip
+    assert (
+        "Direct saddle + ΔZPE: Forward \N{MINUS SIGN}50 meV, Reverse \N{MINUS SIGN}20 meV"
+        in row.tooltip
+    )
     assert "Full cell and Muon only phonon calculations" in row.tooltip
 
 
@@ -3051,9 +3054,14 @@ def test_completed_band_preserves_recorded_seed_label_across_renames_and_later_l
     controller.refresh_view()
     row_b = view.sources[-1][0]
     assert row_b.saddle_seed == "Original TS"
-    # The card's Seed line names the live link and keeps the band's recorded seed.
-    seed_line = _card_for(controller, view, "source-key").lines["seed"]
-    assert seed_line.status == "Renamed TS"
+    # The card names the live link on its candidate line; the Seed line says the band
+    # seeds from it and keeps the band's recorded seed.
+    card_b = _card_for(controller, view, "source-key")
+    assert card_b.lines["candidate"].status == "Renamed TS"
+    assert card_b.lines["candidate"].tone == ""
+    seed_line = card_b.lines["seed"]
+    assert seed_line.status in {"Linked saddle (relaxed)", "Linked saddle (unrelaxed)"}
+    assert seed_line.tone == ""
     assert "Submitted with: Original TS" in seed_line.details
 
     # Case C: Linking a distinct TS afterwards keeps Original TS primary and surfaces Post-hoc TS.
@@ -4074,7 +4082,13 @@ def _visible_actions(card) -> set[str]:
 def _card_for(controller, view, key: str = "source-key"):
     controller.refresh_view()
     view.current_key = key
-    return controller.hop_card(key)
+    card = controller.hop_card(key)
+    if card is not None:
+        # Every caveat and note shows once per card, however many lines it applies to.
+        texts = [text for line in card.lines.values() if line.visible for text in line.details]
+        duplicated = {text for text in texts if texts.count(text) > 1}
+        assert not duplicated, duplicated
+    return card
 
 
 def test_hop_card_of_an_unlinked_hop_offers_choosing_a_saddle_and_running_the_neb(
@@ -4155,15 +4169,45 @@ def test_hop_card_shows_a_failed_band_a_direct_result_and_an_active_hessian_at_o
     assert card.lines["candidate"].status == "Direct TS"
     assert card.lines["relaxation"].status.startswith("relaxed")
     assert card.lines["hessian"].status == "running"
-    assert card.lines["result"].status == "Direct energy difference; connection unverified"
-    assert card.lines["result"].details[0] == "Forward +50 meV  ·  Reverse +60 meV"
-    assert card.lines["seed"].status == "Direct TS"
+    # The barriers are the Result line's status; what they are follows once, below.
+    assert card.lines["result"].status == "Forward +50 meV  ·  Reverse +60 meV"
+    assert card.lines["result"].details[-1] == "Direct energy difference; connection unverified"
+    assert card.lines["seed"].status == "Linked saddle (relaxed)"
     assert card.lines["band"].status == "failed"
+    # Status colours are for statuses only: the linked name reads in the normal colour.
+    assert card.lines["candidate"].tone == ""
+    assert card.lines["seed"].tone == ""
     visible = _visible_actions(card)
     # No second Hessian while one runs; the failed band can be inspected or run again.
     assert "run_hessian" not in visible
     assert {"choose_ts", "unlink", "inspect", "run_local", "run_cluster", "reset_auto"} <= visible
     assert "cancel" not in visible and "save_peak" not in visible
+
+
+def test_hop_card_says_once_why_a_linked_saddle_is_stale(tmp_path: Path) -> None:
+    from mufinder.services.stopping_sites import reconcile_stopping_sites, set_stopping_site_kind
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reconcile_stopping_sites(document)
+    ts_record, _j, _s, _p = _seed_relaxed_transition_state(service, document, name="TS stale")
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    set_stopping_site_kind(document, ts_record.id, "stopping_site")
+
+    card = _card_for(controller, view)
+
+    # The Seed line says the link is stale; why shows once on the card.
+    assert card.lines["seed"].status == "Linked saddle (stale)"
+    assert card.lines["seed"].tone == "warning"
+    texts = [
+        text
+        for line in card.lines.values()
+        if line.visible
+        for text in (line.status, *line.details)
+    ]
+    assert len([text for text in texts if "Reclassified" in text]) == 1, texts
 
 
 def test_hop_card_of_a_stale_hop_offers_only_what_still_applies(tmp_path: Path) -> None:
@@ -4202,8 +4246,13 @@ def test_hop_card_of_a_result_only_band_shows_what_is_recorded(tmp_path: Path) -
     assert card.heading == "barrier_neb"
     assert card.subheading.startswith("Result only: ")
     assert card.lines["band"].status == "completed"
-    assert "Highest sampled image:" in card.lines["band"].details
-    assert "Forward +200 meV  ·  Reverse +100 meV" in card.lines["band"].details
+    # The band's barriers show once, on one line; no Farms line was recorded.
+    assert card.lines["band"].details[0] == (
+        "Highest sampled image: Forward +200 meV  ·  Reverse +100 meV"
+    )
+    assert not any("Farms" in text for text in card.lines["band"].details)
+    # No hop is left, so there is no live candidate to show.
+    assert "candidate" not in card.lines or not card.lines["candidate"].visible
     assert _visible_actions(card) <= {"save_peak"}
     # No hop is left to link and the band recorded no seed: the card does not guess IDPP.
     assert card.lines["seed"].status == "Not recorded"

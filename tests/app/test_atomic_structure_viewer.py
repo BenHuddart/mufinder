@@ -2259,6 +2259,61 @@ def test_point_overlays_render_sphere_and_diamond_glyphs_and_clean_up(viewer) ->
         assert actor not in viewer._canvas.plotter._actors
 
 
+def test_overlays_on_top_are_drawn_over_the_atoms_and_taken_off_with_them(viewer) -> None:
+    viewer.set_structure(cof2_host())
+    viewer.set_point_overlays(
+        [
+            {"positions": [[0.5, 0.5, 0.5]], "colors": "#ff0000", "on_top": True},
+            {"positions": [[1.0, 1.0, 1.0]], "colors": "#00ff00"},
+        ]
+    )
+    viewer.set_line_overlays(
+        [{"start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0], "arrow": True, "on_top": True}]
+    )
+
+    on_top, beneath = viewer._pyvista_point_overlay_actors
+    raised = viewer._pyvista_on_top_actors
+    assert any(actor is on_top for actor in raised)
+    assert not any(actor is beneath for actor in raised)
+    # The arrow's shaft and head both go over the atoms.
+    assert all(
+        any(actor is drawn for drawn in raised) for actor in viewer._pyvista_line_overlay_actors
+    )
+    assert len(viewer._pyvista_line_overlay_actors) == 2
+
+    viewer.set_point_overlays(None)
+    viewer.set_line_overlays(None)
+    assert viewer._pyvista_on_top_actors == []
+
+
+def test_the_on_top_renderer_is_a_layer_above_the_scene_sharing_its_camera(viewer) -> None:
+    from types import SimpleNamespace
+
+    from vtkmodules.vtkRenderingCore import vtkActor, vtkRenderer, vtkRenderWindow
+
+    window = vtkRenderWindow()
+    scene = vtkRenderer()
+    window.AddRenderer(scene)
+    plotter = SimpleNamespace(renderer=scene, render_window=window)
+    actor = vtkActor()
+    scene.AddActor(actor)
+
+    viewer._raise_pyvista_actor(plotter, actor)
+
+    renderer = viewer._pyvista_on_top_renderer
+    # A layer above the scene's starts from an empty depth buffer: nothing hides it.
+    assert renderer.GetLayer() > scene.GetLayer()
+    assert window.GetNumberOfLayers() > renderer.GetLayer()
+    assert not renderer.GetPreserveDepthBuffer()
+    assert not renderer.GetInteractive()
+    assert renderer.GetActiveCamera() is scene.GetActiveCamera()
+    assert renderer.GetActors().IsItemPresent(actor)
+    assert not scene.GetActors().IsItemPresent(actor)
+
+    viewer._lower_pyvista_actor(actor)
+    assert not renderer.GetActors().IsItemPresent(actor)
+
+
 @pytest.mark.parametrize("bad_shape", ["cube", "", "DIAMOND", 42])
 def test_point_overlays_reject_unknown_shape_without_corrupting_drawn_state(
     viewer, bad_shape

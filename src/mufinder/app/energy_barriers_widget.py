@@ -72,7 +72,6 @@ from mufinder.app.table_keyboard import set_screen_tab_order
 from mufinder.app.theme import (
     SPACING,
     arrow_icon,
-    controls_scroll_area,
     current_palette,
     form_spacing,
     is_theme_change_event,
@@ -127,12 +126,20 @@ _VISIBLE_HOP_ROWS = 3
 
 #: Where the width the user dragged the step card to is remembered between runs.
 CARD_WIDTH_SETTINGS_KEY = "ui/energy_barriers_card_width"
+#: The page's title, which its pop-out windows' titles start with.
+PAGE_TITLE = "Energy Barriers"
+#: What the popped-out viewer window holds; its title is ``<page> - <this>``, as the
+#: plot pop-out windows are named.
+VIEWER_WINDOW_NAME = "Structure viewer"
 #: The step card's width before the user drags it, in average character widths.
-_DEFAULT_CARD_WIDTH_CHARS = 46
+_DEFAULT_CARD_WIDTH_CHARS = 49
 #: The narrowest the step card goes, in average character widths.
 _MINIMUM_CARD_WIDTH_CHARS = 43
 #: The narrowest the viewer goes before the card gives way, in average character widths.
 _MINIMUM_VIEWER_WIDTH_CHARS = 48
+#: The width the viewer keeps however wide the card is dragged, where the page has room
+#: (a page at least 936 px wide), in pixels.
+_VIEWER_KEPT_WIDTH = 560
 
 _SELECT_A_HOP_HINT = "Select a hop to see it, or its band once it has run."
 _EXPORT_PROFILE_TEXT = "Export profile…"
@@ -372,7 +379,9 @@ class _BandProfilePlot(QWidget):
         )
         self._canvas.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         self._canvas.setAccessibleName("Reaction profile")
-        self._frame = PlotFrame(self._canvas, title="Reaction profile", parent=self)
+        self._frame = PlotFrame(
+            self._canvas, title="Reaction profile", parent=self, window_context=PAGE_TITLE
+        )
         # Moving the canvas between windows can lose the release of a drag.
         self._frame.popped_out_changed.connect(self._end_drag)
         layout = QVBoxLayout(self)
@@ -513,7 +522,7 @@ class _BandProfilePlot(QWidget):
         low, high = axes.get_ylim()
         axes.set_ylim(low, high + self._LABEL_HEADROOM * (high - low))
         label = _BarrierLabel(
-            f"Forward {format_energy_mev(barrier_mev / MEV_PER_EV)}",
+            f"Forward {format_energy_mev(barrier_mev / MEV_PER_EV, signed=True)}",
             xy=(peak_distance, barrier_mev),
             right_clearance_pt=self._POP_OUT_BUTTON_CLEARANCE_PT,
             color=palette.text_primary,
@@ -665,7 +674,7 @@ class _ViewerPopoutWindow(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent, Qt.WindowType.Tool)
-        self.setWindowTitle("Energy barriers structure viewer")
+        self.setWindowTitle(f"{PAGE_TITLE} - {VIEWER_WINDOW_NAME}")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
@@ -734,6 +743,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         # What the viewer and card were last asked to show.
         self._inspected: tuple[str, ...] = ("", "", "", "", "", "")
         self._preview_structures: list[Structure] = []
+        #: The muon's position in each image of the band shown, unwrapped (Å).
+        self._preview_trail: list[tuple[float, float, float]] = []
         self._preview_rows: list[EnergyBarrierPreviewImageRow] = []
         # Where the shown band's name and provenance come from, for its profile export.
         self._preview_path_name: Callable[[], str] = str
@@ -756,7 +767,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         header = QVBoxLayout()
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(0)
-        title = QLabel("Energy Barriers", self)
+        title = QLabel(PAGE_TITLE, self)
         style_section_title(title)
         header.addWidget(title)
         subtitle = QLabel(
@@ -773,18 +784,16 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._lower_splitter = QSplitter(Qt.Orientation.Horizontal, self)
         self._lower_splitter.setChildrenCollapsible(False)
         self._lower_splitter.addWidget(self._build_viewer_column())
-        self._card_scroll = controls_scroll_area(self._lower_splitter)
-        self._card_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._card_scroll.setWidgetResizable(True)
-        self._hop_card = HopStepCard(self._card_scroll)
+        self._hop_card = HopStepCard(self._lower_splitter)
         self._hop_card.action_requested.connect(self.card_action_requested)
         self._hop_card.add_hops_requested.connect(self.open_add_hops_dialog)
-        self._card_scroll.setWidget(self._hop_card)
+        # The card's steps scroll under its heading.
+        self._card_scroll = self._hop_card.scroll_area()
         self._hop_card.set_band_profile(self._build_band_profile_panel())
-        self._card_scroll.setMinimumWidth(
+        self._hop_card.setMinimumWidth(
             self.fontMetrics().averageCharWidth() * _MINIMUM_CARD_WIDTH_CHARS
         )
-        self._lower_splitter.addWidget(self._card_scroll)
+        self._lower_splitter.addWidget(self._hop_card)
         self._lower_splitter.setStretchFactor(0, 1)
         self._lower_splitter.setStretchFactor(1, 0)
         self._lower_splitter.handle(1).setAccessibleName("Resize step card")
@@ -878,8 +887,24 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         return self._inspected[0]
 
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._cap_card_width()
+
+    def _cap_card_width(self) -> None:
+        """Keep the viewer at least _VIEWER_KEPT_WIDTH wide while the card is dragged wider.
+
+        Where the splitter is too narrow for that, the card keeps its own minimum and
+        the viewer gives way down to its minimum instead.
+        """
+
+        splitter = self._lower_splitter
+        room = splitter.width() - splitter.handleWidth() - _VIEWER_KEPT_WIDTH
+        self._hop_card.setMaximumWidth(max(self._hop_card.minimumWidth(), room))
+
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
+        self._cap_card_width()
         if not self._card_width_restored:
             self._card_width_restored = True
             self._restore_card_width()
@@ -1001,7 +1026,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         column_layout.setContentsMargins(0, 0, 0, 0)
         column_layout.setSpacing(SPACING.xs)
 
-        self._preview_viewer_placeholder = QLabel(_SELECT_A_HOP_HINT, column)
+        # Empty until there are hops: the card alone says how to add them.
+        self._preview_viewer_placeholder = QLabel("", column)
         self._preview_viewer_placeholder.setWordWrap(True)
         self._preview_viewer_placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         style_hint_text(self._preview_viewer_placeholder)
@@ -1039,14 +1065,19 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._profile_plot = _BandProfilePlot(panel)
         self._profile_plot.point_selected.connect(self._apply_preview_index)
         panel_layout.addWidget(self._profile_plot, 1)
+        # The selected image's readout and the export share a row under the plot.
+        readout_row = QHBoxLayout()
+        readout_row.setContentsMargins(0, 0, 0, 0)
+        readout_row.setSpacing(form_spacing())
         self._preview_summary = ElidingLabel("", panel)
         self._preview_summary.setAccessibleName("Selected image")
         style_hint_text(self._preview_summary)
-        panel_layout.addWidget(self._preview_summary)
+        readout_row.addWidget(self._preview_summary, 1)
         self._export_profile_button = QPushButton(_EXPORT_PROFILE_TEXT, panel)
         self._export_profile_button.setAccessibleName("Export reaction profile")
         self._export_profile_button.clicked.connect(self._export_profile)
-        panel_layout.addWidget(self._export_profile_button, 0, Qt.AlignmentFlag.AlignLeft)
+        readout_row.addWidget(self._export_profile_button)
+        panel_layout.addLayout(readout_row)
         panel.setVisible(False)
         return panel
 
@@ -1064,13 +1095,22 @@ class EnergyBarriersWidget(SourceTableWidget):
 
     def _on_lower_splitter_moved(self, _position: int, _index: int) -> None:
         # Only a drag lands here; setSizes() does not.
-        self._settings.setValue(CARD_WIDTH_SETTINGS_KEY, self._card_scroll.width())
+        self._settings.setValue(CARD_WIDTH_SETTINGS_KEY, self._hop_card.width())
+
+    def _viewer_hint(self) -> str:
+        """What the empty viewer says with no hop current: nothing while there are no hops."""
+
+        return _SELECT_A_HOP_HINT if self._source_rows else ""
 
     def _refresh_card_empty_state(self) -> None:
-        """Show the card's empty state when no hop is current."""
+        """Show the card's empty state, and the empty viewer's hint, when no hop is current."""
 
         if self._inspected[0]:
             return
+        if self._preview_viewer is None:
+            self._preview_viewer_placeholder.setText(self._viewer_hint())
+        elif not self.shows_band():
+            self._preview_viewer.set_empty_message(self._viewer_hint())
         if self._source_rows:
             self._hop_card.set_model(HopCardModel.empty(NO_HOP_SELECTED_TEXT))
         else:
@@ -1154,7 +1194,8 @@ class EnergyBarriersWidget(SourceTableWidget):
             row.barrier_forward,
             row.barrier_forward_zpe,
             row.barrier_reverse,
-            row.method,
+            # No method yet: the same dash as the other empty cells.
+            row.method or NO_VALUE_TEXT,
         )
 
     def source_row_label(self, row: EnergyBarrierSourceRow) -> str:
@@ -1376,58 +1417,19 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._popout_viewer_button.setEnabled(True)
         start = tuple(float(value) for value in start_cartesian)
         end = tuple(float(value) for value in end_cartesian)
-        overlays = structure_overlay_colours()
-        points: list[dict[str, Any]] = [
-            {
-                "positions": [start],
-                "colors": [overlays.path_start],
-                "radii": [0.28],
-                "shape": "sphere",
-            },
-            {"positions": [end], "colors": [overlays.path_end], "radii": [0.28], "shape": "sphere"},
-        ]
-        lines: list[dict[str, Any]] = []
-        framed = [start, end]
-        if saddle_cartesian is not None:
-            saddle = tuple(float(value) for value in saddle_cartesian)
-            framed.append(saddle)
-            points.append(
-                {
-                    "positions": [saddle],
-                    "colors": [overlays.transition_state_marker],
-                    "radii": [0.32],
-                    "shape": "diamond",
-                }
-            )
-            for leg_start, leg_end in ((start, saddle), (saddle, end)):
-                lines.append(
-                    {
-                        "start": leg_start,
-                        "end": leg_end,
-                        "color": overlays.path_arrow,
-                        "width": 6.5,
-                        "alpha": 0.92,
-                        "arrow": True,
-                    }
-                )
-        else:
-            lines.append(
-                {
-                    "start": start,
-                    "end": end,
-                    "color": overlays.path_arrow,
-                    "width": 7.0,
-                    "alpha": 0.92,
-                    "arrow": True,
-                }
-            )
+        saddle = (
+            tuple(float(value) for value in saddle_cartesian)
+            if saddle_cartesian is not None
+            else None
+        )
+        points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
             viewer.set_structure(structure)
             viewer.select_atoms([])
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
-            viewer.frame_points(framed)
+            _frame_hop(viewer, start, end, [] if saddle is None else [saddle])
 
     def set_neb_preview(
         self,
@@ -1464,7 +1466,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         self._clear_band()
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
-        empty_message = _SELECT_A_HOP_HINT if message is None else message
+        empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
             self._preview_viewer_placeholder.setText(empty_message)
         else:
@@ -1481,6 +1483,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
     def _clear_band(self) -> None:
         self._preview_rows = []
+        self._preview_trail = []
         self._preview_structures = []
         self._preview_index = 0
         self._preview_reset_pending = True
@@ -1664,17 +1667,36 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_next_button.setEnabled(clamped < len(self._preview_rows) - 1)
         self._popout_viewer_button.setEnabled(True)
         preview_viewer = self._ensure_preview_viewer()
+        trail = self._preview_trail
         if self._preview_reset_pending:
-            # A new NEB result: load fresh so the viewer fits the new cell.
+            # A new NEB result: load fresh, framed on the band's hop like a hop before
+            # its band, with its endpoints, trail and muon drawn over the atoms.
+            trail = self._preview_trail = _muon_trail(self._preview_structures)
             with preview_viewer.batch_update():
-                preview_viewer.set_point_overlays(None)
-                preview_viewer.set_line_overlays(None)
                 preview_viewer.set_structure(structure)
                 preview_viewer.select_atoms(_muon_atom_indexes(structure))
+                points, lines = _hop_overlays(
+                    trail[0] if trail else None,
+                    trail[-1] if trail else None,
+                    trail=trail,
+                    current=trail[clamped] if clamped < len(trail) else None,
+                )
+                preview_viewer.set_point_overlays(points)
+                preview_viewer.set_line_overlays(lines)
+                if trail:
+                    _frame_hop(preview_viewer, trail[0], trail[-1], trail)
             self._preview_reset_pending = False
         else:
-            # Scrubbing along one band: move the atoms, keep camera and zoom.
-            preview_viewer.update_structure_geometry_preserving_view(structure)
+            # Scrubbing along one band: move the atoms and the muon, keep camera and zoom.
+            with preview_viewer.batch_update():
+                preview_viewer.update_structure_geometry_preserving_view(structure)
+                points, _lines = _hop_overlays(
+                    trail[0] if trail else None,
+                    trail[-1] if trail else None,
+                    trail=trail,
+                    current=trail[clamped] if clamped < len(trail) else None,
+                )
+                preview_viewer.set_point_overlays(points)
 
     def shutdown(self) -> None:
         """Tear down the 3D viewers, the dialogs and the explorer's background timers."""
@@ -1803,6 +1825,126 @@ def _path_row_tooltip(row: EnergyBarrierSourceRow) -> str:
         if row.transition_state_file:
             lines.append(f"Trajectory file: {row.transition_state_file}")
     return "\n".join(lines)
+
+
+_Point = tuple[float, float, float]
+
+#: The hop's endpoint markers, the band's muon and the linked saddle's diamond (Å).
+_HOP_ENDPOINT_RADIUS = 0.3
+_HOP_MUON_RADIUS = 0.34
+_HOP_SADDLE_RADIUS = 0.34
+#: The hop arrow's width, in pixels: wide enough to read over atoms in both themes.
+_HOP_ARROW_WIDTH = 9.0
+#: The least margin of host round a framed hop, in Å; a longer hop gets its length.
+_HOP_FRAME_MARGIN_ANG = 2.0
+
+
+def _hop_overlays(
+    start: _Point | None,
+    end: _Point | None,
+    *,
+    saddle: _Point | None = None,
+    trail: Sequence[_Point] = (),
+    current: _Point | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The viewer's point and line overlays for a hop, all drawn over the atoms.
+
+    The endpoints are marked and an arrow runs between them, through ``saddle``'s
+    diamond when there is one; with a band, ``trail`` (the muon's position in each
+    image) replaces the straight arrow and ``current`` marks the muon shown.
+    """
+
+    colours = structure_overlay_colours()
+    points: list[dict[str, Any]] = []
+    lines: list[dict[str, Any]] = []
+    for position, colour in ((start, colours.path_start), (end, colours.path_end)):
+        if position is not None:
+            points.append(
+                {
+                    "positions": [position],
+                    "colors": [colour],
+                    "radii": [_HOP_ENDPOINT_RADIUS],
+                    "shape": "sphere",
+                    "on_top": True,
+                }
+            )
+    if saddle is not None:
+        points.append(
+            {
+                "positions": [saddle],
+                "colors": [colours.transition_state_marker],
+                "radii": [_HOP_SADDLE_RADIUS],
+                "shape": "diamond",
+                "on_top": True,
+            }
+        )
+    if current is not None:
+        points.append(
+            {
+                "positions": [current],
+                "colors": [colours.muon],
+                "radii": [_HOP_MUON_RADIUS],
+                "shape": "sphere",
+                "on_top": True,
+            }
+        )
+    if len(trail) >= 2:
+        legs = list(zip(trail[:-1], trail[1:]))
+    elif start is not None and end is not None:
+        legs = [(start, saddle), (saddle, end)] if saddle is not None else [(start, end)]
+    else:
+        legs = []
+    for index, (leg_start, leg_end) in enumerate(legs):
+        lines.append(
+            {
+                "start": leg_start,
+                "end": leg_end,
+                "color": colours.path_arrow,
+                "width": _HOP_ARROW_WIDTH,
+                "alpha": 0.95,
+                # A band's trail has one arrowhead, at its end.
+                "arrow": not trail or index == len(legs) - 1,
+                "on_top": True,
+            }
+        )
+    return points, lines
+
+
+def _frame_hop(
+    viewer: AtomicStructureViewer, start: _Point, end: _Point, extra: Sequence[_Point]
+) -> None:
+    """Look across the hop and frame it with a margin of host round it."""
+
+    vector = np.subtract(end, start)
+    length = float(np.linalg.norm(vector))
+    viewer.frame_points(
+        [start, end, *extra],
+        padding_ang=max(_HOP_FRAME_MARGIN_ANG, length),
+        look_across=vector if length > 1e-6 else None,
+    )
+
+
+def _muon_trail(structures: Sequence[Structure]) -> list[_Point]:
+    """The muon's Cartesian position in each image, unwrapped so the trail is unbroken.
+
+    Empty when an image has no single muon or no cell.
+    """
+
+    trail: list[_Point] = []
+    previous: np.ndarray | None = None
+    for structure in structures:
+        muons = _muon_atom_indexes(structure)
+        lattice = np.asarray(structure.lattice_vectors, dtype=float)
+        if len(muons) != 1 or lattice.shape != (3, 3):
+            return []
+        fractional = np.asarray(structure.fractional_positions[muons[0]], dtype=float)
+        if previous is not None:
+            step = fractional - previous
+            fractional = previous + step - np.round(step)
+        previous = fractional
+        cartesian = fractional @ lattice
+        trail.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
+    return trail
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:

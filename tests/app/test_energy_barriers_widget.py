@@ -8,12 +8,19 @@ from matplotlib.colors import to_hex
 import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPoint, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QHeaderView, QTabWidget
 
 from mufinder.app import energy_barriers_widget as energy_barriers_widget_module
 from mufinder.app import export_dialogs, workflow_table_utils
-from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
+from mufinder.app.energy_barriers_hop_card import (
+    ROUTES_TOOLTIP,
+    HopCardAction,
+    HopCardLine,
+    HopCardModel,
+    HopStepCard,
+)
 from mufinder.app.plot_canvas import hover_annotations
 from mufinder.app.theme import (
     THEME_DARK,
@@ -21,6 +28,7 @@ from mufinder.app.theme import (
     apply_theme,
     current_palette,
     status_brush,
+    structure_overlay_colours,
 )
 from mufinder.app.energy_barriers_widget import (
     _BandProfilePlot,
@@ -107,7 +115,7 @@ def test_energy_barriers_page_is_one_page_with_the_hops_table(qapp) -> None:
     )
 
     assert widget._sources_group.title() == "Hops (2)"
-    assert _path_table_cells(widget, 0) == ["A → B · 1.2 Å", "ready", "–", "–", "–", ""]
+    assert _path_table_cells(widget, 0) == ["A → B · 1.2 Å", "ready", "–", "–", "–", "–"]
     assert _path_table_cells(widget, 1) == [
         "A → B · 1.2 Å",
         "completed",
@@ -234,9 +242,9 @@ def test_add_hops_dialog_shows_the_path_symmetry_note_only_when_set(qapp) -> Non
     dialog = widget.add_hops_dialog()
 
     assert dialog._symmetry_note.isHidden()
-    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
+    widget.set_path_symmetry_note("Hops use the crystal symmetry.")
     assert not dialog._symmetry_note.isHidden()
-    assert dialog._symmetry_note.text() == "Paths use the crystal symmetry."
+    assert dialog._symmetry_note.text() == "Hops use the crystal symmetry."
     widget.set_path_symmetry_note("")
     assert dialog._symmetry_note.isHidden()
     dialog.reject()
@@ -465,6 +473,7 @@ def test_energy_barriers_refresh_keeps_the_selection_and_reloads_only_a_new_band
 
 def test_energy_barriers_viewer_switches_between_hop_and_band(qapp) -> None:
     widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
     assert widget._preview_viewer_placeholder.text().startswith("Select a hop")
     assert not widget.shows_band()
     assert not widget._popout_viewer_button.isEnabled()
@@ -482,6 +491,9 @@ def test_energy_barriers_viewer_switches_between_hop_and_band(qapp) -> None:
     assert widget._popout_viewer_button.isEnabled()
     assert len(viewer._point_overlay_specs) == 2
     assert len(viewer._line_overlay_specs) == 1
+    # The hop's markers and arrow are drawn over the atoms.
+    assert all(spec.on_top for spec in viewer._point_overlay_specs)
+    assert all(spec.on_top for spec in viewer._line_overlay_specs)
 
     widget.set_neb_preview(
         image_rows=_sample_preview_rows(),
@@ -495,8 +507,19 @@ def test_energy_barriers_viewer_switches_between_hop_and_band(qapp) -> None:
     assert widget.hop_card.isAncestorOf(widget._band_profile_panel)
     assert not widget._band_profile_panel.isHidden()
     assert widget._profile_plot.point_count() == 3
-    assert list(viewer._point_overlay_specs) == []
-    assert list(viewer._line_overlay_specs) == []
+    # The band keeps its endpoints and trail, with the muon shown, all over the atoms.
+    colours = structure_overlay_colours()
+    point_colours = [
+        QColor.fromRgbF(*spec.colors[0]).name() for spec in viewer._point_overlay_specs
+    ]
+    assert point_colours == [
+        QColor(colours.path_start).name(),
+        QColor(colours.path_end).name(),
+        QColor(colours.muon).name(),
+    ]
+    assert len(viewer._line_overlay_specs) == 2
+    assert all(spec.on_top for spec in viewer._point_overlay_specs)
+    assert all(spec.on_top for spec in viewer._line_overlay_specs)
 
     widget.clear_neb_preview()
 
@@ -521,7 +544,10 @@ def test_energy_barriers_viewer_frames_the_hop_and_the_saddle(qapp) -> None:
     (x_low, x_high), (y_low, y_high), _z = viewer._limits
     assert x_low < 0.0 < 1.0 < x_high
     assert y_low < 0.0 < 0.5 < y_high
-    assert x_high - x_low == pytest.approx(1.0 + 2 * 2.5)
+    # A margin of host round the hop: its length, and at least 2 Å.
+    assert x_high - x_low == pytest.approx(1.0 + 2 * 2.0)
+    # The camera looks across the hop, not along it.
+    assert abs(float(np.dot(viewer.current_view_direction(), (1.0, 0.0, 0.0)))) < 1e-6
     # The viewer's mouse help is a tooltip, and its selected-atom line is hidden.
     assert viewer._interaction_hint.isHidden()
     assert viewer.toolTip()
@@ -529,10 +555,34 @@ def test_energy_barriers_viewer_frames_the_hop_and_the_saddle(qapp) -> None:
     widget.close()
 
 
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [((0.0, 0.0, 0.0), (0.0, 0.0, 3.5)), ((0.5, 0.5, 0.25), (3.0, 1.5, 0.25))],
+    ids=["along-c", "in-plane"],
+)
+def test_energy_barriers_viewer_frames_a_hop_across_with_both_endpoints(qapp, start, end) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(structure=_sample_structure(), start_cartesian=start, end_cartesian=end)
+    viewer = widget._preview_viewer
+    length = float(np.linalg.norm(np.subtract(end, start)))
+    limits = viewer._limits
+    for axis, (low, high) in enumerate(limits):
+        for point in (start, end):
+            # Each endpoint sits inside the frame with the hop's length of host round it.
+            assert low + length - 1e-9 <= point[axis] <= high - length + 1e-9
+    direction = np.subtract(end, start) / length
+    assert abs(float(np.dot(viewer.current_view_direction(), direction))) < 1e-6
+    widget.close()
+
+
 def test_energy_barriers_placeholder_says_why_before_any_viewer_exists(qapp) -> None:
     """A first selection that cannot be shown, before any viewer exists."""
 
     widget = EnergyBarriersWidget()
+    # With no hops the card alone speaks: the viewer says nothing.
+    assert widget._preview_viewer_placeholder.text() == ""
+    assert widget.hop_card.empty_message().startswith("No hops yet")
+    widget.set_sources([_path_row("path-a")])
     hint = widget._preview_viewer_placeholder.text()
     assert hint.startswith("Select a hop")
 
@@ -551,6 +601,7 @@ def test_energy_barriers_empty_viewer_says_something_true(qapp) -> None:
     """Deselecting never tells a project with a host to load one."""
 
     widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
     widget.set_path_preview(
         structure=_sample_structure(),
         start_cartesian=(0.0, 0.0, 0.0),
@@ -650,6 +701,8 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     window = widget._viewer_popout_window
     assert window is not None
     assert viewer.window() is window
+    # Named as the other pop-out windows are: the page, then what the window holds.
+    assert window.windowTitle() == "Energy Barriers - Structure viewer"
     # Tool windows float above the main window, so scrubbing from the main
     # window never buries the popped-out viewer.
     assert window.windowFlags() & Qt.WindowType.Tool
@@ -806,7 +859,7 @@ def test_band_profile_plots_energy_in_mev_against_distance_in_angstrom(qapp) -> 
 def test_band_profile_marks_the_transition_state_with_the_forward_barrier(qapp) -> None:
     plot = _profile_plot(qapp, _sample_preview_rows())
 
-    assert _annotations(plot) == ["Forward 200 meV"]
+    assert _annotations(plot) == ["Forward +200 meV"]
     transition_state = next(line for line in plot._axes.lines if line.get_marker() == "D")
     assert list(transition_state.get_xdata()) == [0.5]
     assert transition_state.get_ydata()[0] == pytest.approx(200.0)
@@ -915,7 +968,7 @@ def test_band_profile_barrier_label_stays_clear_of_the_real_band(qapp) -> None:
         ],
     )
 
-    assert _annotations(plot) == ["Forward 495 meV"]
+    assert _annotations(plot) == ["Forward +495 meV"]
     _assert_label_inside_axes_and_clear_of_curve(plot)
     plot.close()
 
@@ -946,7 +999,7 @@ def test_band_profile_shows_a_band_with_a_diverged_image(qapp) -> None:
     selected: list[int] = []
     plot.point_selected.connect(selected.append)
 
-    assert _annotations(plot) == ["Forward 100 meV"]
+    assert _annotations(plot) == ["Forward +100 meV"]
     QTest.mouseClick(plot._canvas, Qt.MouseButton.LeftButton, pos=_image_pixel(plot, 2))
 
     assert selected == [2]
@@ -1189,7 +1242,7 @@ def test_energy_barriers_profile_on_the_narrowest_card_keeps_its_labels(qapp) ->
     for _ in range(3):
         qapp.processEvents()
 
-    assert widget._card_scroll.width() == widget._card_scroll.minimumWidth()
+    assert widget._hop_card.width() == widget._hop_card.minimumWidth()
     assert widget._card_scroll.horizontalScrollBar().maximum() == 0
     plot = widget._profile_plot
     figure = plot._figure
@@ -1892,7 +1945,7 @@ def test_energy_barriers_page_fits_1160x776_cleanly(
     apply_theme(qapp, theme_mode)
     widget = EnergyBarriersWidget()
     _endpoints(widget)
-    widget.set_path_symmetry_note("Paths use the crystal symmetry.")
+    widget.set_path_symmetry_note("Hops use the crystal symmetry.")
     widget.set_sources(
         [
             _path_row("path-1", saddle_seed="TS 1 (relaxed)", method="direct"),
@@ -2741,6 +2794,137 @@ def test_energy_barriers_card_shows_the_hop_and_sends_its_actions(qapp) -> None:
     widget.close()
 
 
+def _shown_card(qapp, model: HopCardModel, width: int) -> HopStepCard:
+    card = HopStepCard()
+    card.set_model(model)
+    card.resize(width, 400)
+    card.show()
+    qapp.processEvents()
+    return card
+
+
+def test_energy_barriers_card_keeps_its_heading_above_the_scrolling_steps(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a"), 420)
+    scroll = card.scroll_area()
+
+    assert not scroll.isAncestorOf(card._heading)
+    assert not scroll.isAncestorOf(card._subheading)
+    assert scroll.isAncestorOf(card._lines["band"].container)
+    # Room to spare: the length and charge state share the heading's row.
+    assert card._subheading.geometry().top() < card._heading.geometry().bottom()
+    card.close()
+
+    narrow = _shown_card(qapp, _card_model("path-a"), 120)
+    # No room: they go under it.
+    assert narrow._subheading.geometry().top() >= narrow._heading.geometry().bottom()
+    narrow.close()
+
+
+def test_energy_barriers_card_puts_buttons_beside_the_status_where_they_fit(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a", configure=True), 640)
+    seed = card._lines["seed"]
+    band = card._lines["band"]
+
+    assert card.button("choose_seed").parentWidget() is seed.inline_row
+    assert card.button("configure").parentWidget() is band.inline_row
+    assert seed.buttons_row.isHidden()
+    # One row: the button sits level with the caption.
+    button = card.button("choose_seed")
+    assert button.geometry().top() <= seed.caption.geometry().center().y() - seed.inline_row.y()
+
+    card.resize(220, 400)
+    qapp.processEvents()
+    # Too narrow: the buttons go on a row of their own under the line.
+    assert card.button("choose_seed").parentWidget() is seed.buttons_row
+    assert not seed.buttons_row.isHidden()
+    assert seed.inline_row.isHidden()
+    # The button still sends its action from its new row.
+    requested: list[tuple[str, str]] = []
+    card.action_requested.connect(lambda action, key: requested.append((action, key)))
+    card.button("choose_seed").click()
+    assert requested == [("choose_seed", "path-a")]
+    card.close()
+
+
+def test_energy_barriers_card_says_the_routes_are_alternatives(qapp) -> None:
+    card = _shown_card(qapp, _card_model("path-a"), 420)
+
+    for group in (card._direct_group, card._neb_group):
+        assert group.toolTip() == ROUTES_TOOLTIP
+    assert "Either can be run on its own, or both" in ROUTES_TOOLTIP
+    card.close()
+
+
+def test_energy_barriers_card_shows_the_profile_under_the_band_status(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    band = widget.hop_card._lines["band"]
+
+    panel = widget._band_profile_panel
+    assert panel.parentWidget() is band.container
+    # Under the status row, before the band's numbers and buttons.
+    assert band.layout.indexOf(panel) == 1
+    assert band.layout.indexOf(band.details) > band.layout.indexOf(panel)
+
+    # Popped out, the profile is named as the other pop-out windows are.
+    frame = widget._profile_plot._frame
+    frame.pop_out_button.click()
+    qapp.processEvents()
+    window = frame.popped_out_window
+    assert window is not None
+    assert window.windowTitle() == "Energy Barriers - Reaction profile"
+    frame.show_here()
+    widget.close()
+
+
+def test_energy_barriers_page_minimum_height_does_not_grow_with_a_band(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1000, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_card_model("path-a"))
+    widget.set_path_preview(
+        structure=_sample_structure(),
+        start_cartesian=(0.0, 0.0, 0.0),
+        end_cartesian=(1.0, 0.0, 0.0),
+    )
+    qapp.processEvents()
+    without_band = widget.minimumSizeHint().height()
+
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_sample_structure(), _sample_structure(), _sample_structure()],
+    )
+    qapp.processEvents()
+    # The profile scrolls with the card, so showing it asks the window for no more height.
+    assert not widget._band_profile_panel.isHidden()
+    assert widget.minimumSizeHint().height() <= without_band
+    widget.close()
+
+
+def test_energy_barriers_viewer_keeps_its_width_when_the_card_is_dragged_wide(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1000, 640)
+    widget.show()
+    qapp.processEvents()
+    splitter = widget._lower_splitter
+    assert splitter.width() >= 936 - 2 * splitter.handleWidth()
+
+    # Drag the handle as far left as it goes.
+    splitter.moveSplitter(0, 1)
+    qapp.processEvents()
+    assert widget._viewer_column.width() >= 560
+    assert widget._hop_card.width() > widget._hop_card.minimumWidth()
+    widget.close()
+
+
 def test_energy_barriers_card_width_is_remembered(qapp, tmp_path: Path) -> None:
     from PySide6.QtCore import QSettings
 
@@ -2749,12 +2933,12 @@ def test_energy_barriers_card_width_is_remembered(qapp, tmp_path: Path) -> None:
     widget.resize(1100, 640)
     widget.show()
     qapp.processEvents()
-    default_width = widget._card_scroll.width()
+    default_width = widget._hop_card.width()
     handle = widget._lower_splitter.handle(1)
     # A drag on the handle (moveSplitter is what a drag calls) is remembered.
     widget._lower_splitter.moveSplitter(handle.x() - 60, 1)
     qapp.processEvents()
-    dragged = widget._card_scroll.width()
+    dragged = widget._hop_card.width()
     assert dragged > default_width
     assert int(settings.value(energy_barriers_widget_module.CARD_WIDTH_SETTINGS_KEY)) == dragged
     widget.close()
@@ -2763,8 +2947,29 @@ def test_energy_barriers_card_width_is_remembered(qapp, tmp_path: Path) -> None:
     again.resize(1100, 640)
     again.show()
     qapp.processEvents()
-    assert again._card_scroll.width() == dragged
+    assert again._hop_card.width() == dragged
     again.close()
+
+
+def test_choose_dialog_scrolls_the_explorer_sideways_rather_than_clipping_it(qapp) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.show()
+        dialog.resize(300, 400)
+        qapp.processEvents()
+        needed = explorer.minimumSizeHint().width()
+        assert dialog.width() < needed
+        assert explorer.width() >= needed
+        # The part the window cuts off is reachable: a sideways scroll bar is shown.
+        bar = dialog._scroll.horizontalScrollBar()
+        assert bar.isVisible()
+        assert bar.maximum() >= needed - dialog._scroll.viewport().width()
+    finally:
+        explorer.shutdown()
+        dialog.close()
 
 
 def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp) -> None:

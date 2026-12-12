@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
     QDialogButtonBox,
@@ -129,11 +129,11 @@ class AddHopsDialog(QDialog):
         self._max_length_input.setPlaceholderText("Auto")
         self._max_length_input.setClearButtonEnabled(True)
         for clear_button in self._max_length_input.findChildren(QToolButton):
-            clear_button.setAccessibleName("Clear maximum path length")
+            clear_button.setAccessibleName("Clear maximum hop length")
         self._max_length_input.setMaximumWidth(self.fontMetrics().horizontalAdvance("0" * 10))
-        self._max_length_input.setAccessibleName("Maximum path length in Å")
+        self._max_length_input.setAccessibleName("Maximum hop length in Å")
         self._max_length_input.setToolTip(
-            "Optional maximum path length in Å. Leave blank to use MuFinder's automatic cutoff."
+            "Optional maximum hop length in Å. Leave blank to use MuFinder's automatic cutoff."
         )
         length_row.addWidget(self._max_length_input)
         length_row.addWidget(QLabel("Å", self))
@@ -145,7 +145,7 @@ class AddHopsDialog(QDialog):
 
         self._symmetry_note = QLabel("", self)
         self._symmetry_note.setWordWrap(True)
-        self._symmetry_note.setAccessibleName("Path symmetry")
+        self._symmetry_note.setAccessibleName("Hop symmetry")
         style_hint_text(self._symmetry_note)
         layout.addWidget(self._symmetry_note)
         hint = QLabel(ADD_HOPS_HINT, self)
@@ -258,8 +258,9 @@ class ChooseTransitionStateDialog(QDialog):
         layout.setContentsMargins(page_margins())
         layout.setSpacing(form_spacing())
 
+        # The explorer keeps its minimum width; a narrower window scrolls it sideways.
         scroll = controls_scroll_area(self)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self._scroll = scroll
         self._explorer = TransitionStateExplorerWidget(scroll)
         scroll.setWidget(self._explorer)
         scroll.setWidgetResizable(True)

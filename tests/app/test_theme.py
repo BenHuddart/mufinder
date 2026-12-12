@@ -2412,13 +2412,13 @@ def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
     dark_colours = theme_module.structure_overlay_colours()
     assert dark_colours == theme_module.structure_overlay_colours(theme_module.dark_palette())
 
-    for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+    tuned = ("path_arrow", "symmetry_plane", "symmetry_axis", "transition_state_marker")
+    for role in tuned:
         assert getattr(light_colours, role) != getattr(dark_colours, role)
     for fixed_role in (
         "muon",
         "path_start",
         "path_end",
-        "path_arrow",
         "spin_up",
         "spin_down",
         "line",
@@ -2435,7 +2435,7 @@ def test_structure_overlay_colours_helper_adapts_to_light_and_dark_themes(
         (theme_module.light_palette(), light_colours),
         (theme_module.dark_palette(), dark_colours),
     ):
-        for role in ("symmetry_plane", "symmetry_axis", "transition_state_marker"):
+        for role in tuned:
             colour = getattr(colours, role)
             assert re.fullmatch(r"#[0-9A-Fa-f]{6}", colour)
             for background in (palette.bg_primary, palette.bg_surface):

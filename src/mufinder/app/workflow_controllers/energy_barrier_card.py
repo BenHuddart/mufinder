@@ -51,6 +51,8 @@ AUTO_SEED_TEXT = "Auto (IDPP)"
 DIRECT_RESULT_TEXT = "Direct energy difference; connection unverified"
 #: The heading of a finished band's energies.
 HIGHEST_IMAGE_TEXT = "Highest sampled image"
+#: The Seed line when the NEB starts from the linked transition state.
+LINKED_SEED_TEXT = "Linked saddle"
 #: The Seed line of a band whose hop is gone and that recorded no seed.
 SEED_NOT_RECORDED_TEXT = "Not recorded"
 #: The card's wording of a muon-only Hessian with one imaginary mode.
@@ -90,8 +92,10 @@ def hop_card_model(
     actions: dict[str, HopCardAction] = {}
 
     can_relink = row is not None and row_can_choose_saddle(row)
-    _direct_route(p, saddle, frozen, can_relink, lines, actions)
-    _neb_route(p, row, row_status, frozen, band_notes, lines, actions)
+    # Each caveat shows once on the card, on the first line that has it.
+    shown: set[str] = set()
+    _direct_route(p, saddle, frozen, can_relink, lines, actions, shown)
+    _neb_route(p, row, row_status, frozen, band_notes, lines, actions, shown)
 
     subheading_parts = []
     if p.length_ang is not None:
@@ -121,9 +125,13 @@ def _direct_route(
     can_relink: bool,
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
+    shown: set[str],
 ) -> None:
     link = p.link
-    if link.is_auto:
+    if p.is_result_only:
+        # No hop is left to link a transition state to.
+        pass
+    elif link.is_auto:
         lines["candidate"] = HopCardLine(status=AUTO_CANDIDATE_TEXT, tone="muted")
     elif link.stale_reason:
         lines["candidate"] = HopCardLine(
@@ -132,7 +140,7 @@ def _direct_route(
             tone="warning",
         )
     else:
-        lines["candidate"] = HopCardLine(status=link.name, tone="accent")
+        lines["candidate"] = HopCardLine(status=link.name)
     actions["choose_ts"] = HopCardAction(
         visible=not frozen,
         tooltip="Open the transition-state explorer for this hop to find, save or link a "
@@ -181,14 +189,12 @@ def _direct_route(
 
     direct = p.direct
     if direct is not None and direct.comparable and direct.forward_eV is not None:
-        lines["result"] = HopCardLine(
-            status=DIRECT_RESULT_TEXT,
-            details=_energy_details(direct),
-        )
+        status, details = _energy_lines(direct, shown)
+        lines["result"] = HopCardLine(status=status, details=(*details, DIRECT_RESULT_TEXT))
     elif direct is not None and (direct.caveats or direct.notes):
         lines["result"] = HopCardLine(
             status="No comparable energy difference",
-            details=(*direct.caveats, *direct.notes),
+            details=_once((*direct.caveats, *direct.notes), shown),
             tone="warning",
         )
     elif not link.is_auto:
@@ -251,11 +257,25 @@ def _hessian_line(readout: SavedTransitionStateReadout, notes: tuple[str, ...]) 
     return HopCardLine(status=status, details=tuple(details), tone="warning" if warning else "")
 
 
-def _energy_details(energies: HopBarrierEnergies) -> tuple[str, ...]:
-    details = [
+def _once(texts: tuple[str, ...] | list[str], shown: set[str]) -> tuple[str, ...]:
+    """``texts`` without those the card already shows, which it then counts as shown."""
+
+    kept: list[str] = []
+    for text in texts:
+        if text and text not in shown:
+            shown.add(text)
+            kept.append(text)
+    return tuple(kept)
+
+
+def _energy_lines(energies: HopBarrierEnergies, shown: set[str]) -> tuple[str, tuple[str, ...]]:
+    """The forward and reverse barriers, then the rest of ``energies``' lines."""
+
+    barriers = (
         f"Forward {format_energy_mev(energies.forward_eV, signed=True)}  ·  "
         f"Reverse {format_energy_mev(energies.reverse_eV, signed=True)}"
-    ]
+    )
+    details: list[str] = []
     if energies.forward_with_zpe_eV is not None or energies.reverse_with_zpe_eV is not None:
         details.append(
             f"Fwd + ΔZPE {format_energy_mev(energies.forward_with_zpe_eV, signed=True)}  ·  "
@@ -263,9 +283,8 @@ def _energy_details(energies: HopBarrierEnergies) -> tuple[str, ...]:
         )
     if energies.endpoint_delta_eV is not None:
         details.append(f"Endpoint ΔE {format_energy_mev(energies.endpoint_delta_eV, signed=True)}")
-    details.extend(energies.caveats)
-    details.extend(energies.notes)
-    return tuple(details)
+    details.extend(_once((*energies.caveats, *energies.notes), shown))
+    return barriers, tuple(details)
 
 
 def _seed_text(p: EnergyBarrierHopProjection) -> str:
@@ -288,17 +307,22 @@ def _neb_route(
     band_notes: tuple[str, ...],
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
+    shown: set[str],
 ) -> None:
     link = p.link
+    # The Candidate line names the linked transition state; the seed only refers to it.
     if link.is_auto:
         seed_status, seed_tone = AUTO_SEED_TEXT, "muted"
     elif link.stale_reason:
-        seed_status, seed_tone = f"{link.name or 'Linked transition state'} (stale)", "warning"
+        seed_status, seed_tone = f"{LINKED_SEED_TEXT} (stale)", "warning"
     else:
-        seed_status, seed_tone = link.name, "accent"
+        relaxed = p.saddle is not None and p.saddle.is_relaxed
+        seed_status, seed_tone = f"{LINKED_SEED_TEXT} ({'relaxed' if relaxed else 'unrelaxed'})", ""
     seed_details: list[str] = []
-    if link.stale_reason:
-        seed_details.append(link.stale_reason)
+    if link.stale_reason and "candidate" not in lines:
+        seed_details.extend(_once((link.stale_reason,), shown))
+    elif link.stale_reason:
+        shown.add(link.stale_reason)
     submitted = _seed_text(p) if p.neb_job_id is not None else ""
     if p.is_result_only:
         # No hop is left to link: the seed is what the band recorded, if it did.
@@ -306,7 +330,9 @@ def _neb_route(
         seed_details = []
     # A band keeps what it was submitted with: say so whenever that reads differently
     # from the live link (another site, a renamed one, or one since relaxed).
-    elif submitted and (p.seed_differs_from_link or submitted != seed_status):
+    elif submitted and (
+        p.seed_differs_from_link or submitted != (link.name if not link.is_auto else seed_status)
+    ):
         seed_details.append(f"Submitted with: {submitted}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
     status_word = (row.status if row is not None else p.neb_job_status).strip()
@@ -329,19 +355,33 @@ def _neb_route(
 
     stale = row is not None and (row.stale or row.saddle_stale)
     band_details: list[str] = []
-    if row is not None and row.farms:
-        band_details.append(f"Farms: {row.farms}")
+    # A band whose hop is gone shows its farms only when its settings were kept.
+    farms = (
+        f"Farms: {row.farms}"
+        if row is not None and row.farms and (not p.is_result_only or row.configured)
+        else ""
+    )
     neb = p.neb
     if neb is not None and neb.forward_eV is not None:
-        band_details.append(f"{HIGHEST_IMAGE_TEXT}:")
-        band_details.extend(_energy_details(neb))
+        barriers, details = _energy_lines(neb, shown)
+        # The barriers show once, here; the profile below plots them.
+        band_details.append(f"{HIGHEST_IMAGE_TEXT}: {barriers}")
+        # Short facts share a line: the farms with the endpoint energy difference.
+        endpoint = next((text for text in details if text.startswith("Endpoint ΔE")), "")
+        rest = [text for text in details if text != endpoint]
+        if farms or endpoint:
+            band_details.append("  ·  ".join(text for text in (farms, endpoint) if text))
+        band_details.extend(rest)
+        farms = ""
         if p.neb_geometries_differ:
             band_details.append(
                 "The band's highest image is not at the linked transition state's geometry."
             )
     elif neb is not None:
-        band_details.extend((*neb.caveats, *neb.notes))
-    band_details.extend(band_notes)
+        band_details.extend(_once((*neb.caveats, *neb.notes), shown))
+    if farms:
+        band_details.insert(0, farms)
+    band_details.extend(_once(band_notes, shown))
     tone = "warning" if stale else f"job:{status_word}"
     lines["band"] = HopCardLine(
         status=status_word or "not run", details=tuple(band_details), tone=tone

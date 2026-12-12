@@ -336,9 +336,9 @@ NO_HOPS_FOUND_TEXT = (
 )
 #: Card notes just worked out by show_path, for the Hessian the hop has now.
 _NOTES_FRESH = object()
-PATH_SYMMETRY_CRYSTAL_NOTE = "Paths use the crystal symmetry."
+PATH_SYMMETRY_CRYSTAL_NOTE = "Hops use the crystal symmetry."
 PATH_SYMMETRY_MAGNETIC_NOTE = (
-    "Paths use the magnetic order's symmetry, which is lower than the crystal symmetry."
+    "Hops use the magnetic order's symmetry, which is lower than the crystal symmetry."
 )
 _SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
 _AUTO_IDPP_LABEL = "Auto (IDPP)"
@@ -1544,7 +1544,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self.dialog_parent(),
                 "Choose saddle / seed",
                 "Link a transition state from the Site catalogue, or reset the selected "
-                f"{plural(len(str_keys), 'path')} to Auto (IDPP).",
+                f"{plural(len(str_keys), 'hop')} to Auto (IDPP).",
                 choices=(
                     ("pick", "Choose transition state…"),
                     ("auto", f"Use {_AUTO_IDPP_LABEL}"),
@@ -1700,11 +1700,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         if record is None:
             self._context.status_message(
-                f"Reset {plural(len(valid_keys), 'path')} to {_AUTO_IDPP_LABEL}"
+                f"Reset {plural(len(valid_keys), 'hop')} to {_AUTO_IDPP_LABEL}"
             )
         else:
             self._context.status_message(
-                f"Linked '{record.name}' to {plural(len(valid_keys), 'path')}"
+                f"Linked '{record.name}' to {plural(len(valid_keys), 'hop')}"
             )
         return True
 
@@ -5029,7 +5029,7 @@ def _hop_heading(
     if hop_name is None or not hop_name.strip():
         names = energy_barrier_source_site_labels(document, candidate.source)
         if names is None:
-            return f"Unnamed path{length}"
+            return f"Unnamed hop{length}"
         hop_name = f"{names[0]} → {names[1]}"
     return f"'{hop_name}{length}'"
 

@@ -44,7 +44,6 @@ from ..render import (
     select_all_sites,
     settle,
     synthetic_runs,
-    view_along_a,
     when_modal,
 )
 from ..synthetic import castep_text
@@ -445,24 +444,21 @@ def _select_path_row(page: Any, text: str) -> None:
 
 
 def show_hop(page: Any) -> None:
-    """Select the hop along c, not yet run: the pristine supercell with its arrow, down b."""
+    """Select the hop along [1 -1 0], not yet run: the pristine supercell with its arrow."""
 
-    # Selecting the hop frames the viewer on it; resetting the view would frame the
-    # whole supercell instead.
-    _select_path_row(page, "along c")
-    # Down b the arrow stands clear in front of the atom columns.
-    page._preview_viewer._set_named_view("b")
+    # Selecting the hop frames the viewer on it, looking across the hop; resetting
+    # the view would frame the whole supercell instead.
+    _select_path_row(page, "along [1 -1 0]")
 
 
 def show_transition_state(page: Any) -> None:
-    """Select the finished hop with its highest-energy image in the viewer, viewed down a."""
+    """Select the finished hop with its highest-energy image in the viewer."""
 
+    # Selecting the band frames the viewer across its hop, as for a hop before its band.
     _select_path_row(page, "completed")
     energies = [row.energy_value for row in page._preview_rows]
     page._apply_preview_index(int(np.argmax(energies)))
     settle(QApplication.instance())
-    # Down a the muon sits clear of the Gd, Ru and Si columns.
-    view_along_a(page)
     # The card scrolls to the band's reaction profile, under its Band line.
     page._card_scroll.ensureWidgetVisible(page._band_profile_panel, 0, 0)
     settle(QApplication.instance())

@@ -172,8 +172,10 @@ The Energy Barriers page
 The page has no tabs. Under its title, the ``Hops`` table runs across the top,
 with the structure viewer below it on the left and the step card for the
 current hop on the right. Drag the divider between the viewer and the card to
-widen either; the card's width is remembered. The card scrolls when its lines
-do not fit.
+widen either; the card's width is remembered, and the viewer keeps at least
+560 px of width however wide the card is dragged, wherever the page has room
+for both. The card's heading stays in place while its steps scroll when they do
+not fit.
 
 The ``Hops`` table
   One row per hop, sorted by its sites as the ``Hop`` column names them,
@@ -184,13 +186,23 @@ The ``Hops`` table
 The viewer
   Shows the current hop: before its band, the pristine supercell framed on the
   hop (see `A hop before its band`_); with a finished band, the selected image
-  of the band, with the ``◀ Image n / N ▶`` stepper beside ``Pop out viewer``.
-  Hover over the viewer for its mouse controls.
+  of the band, with the ``◀ Image n / N ▶`` stepper at the end of the viewer's
+  controls, beside ``Pop out viewer`` where the row has room and on a row of its
+  own otherwise. Either way the camera looks across the hop, with the hop
+  running across the view and at least its own length, and never less than
+  2 Å, of room on each side, and the hop's markers are drawn over the atoms so
+  no atom hides them. Hover over the viewer for its mouse controls. With no hops
+  the viewer is blank and only the card speaks.
 
 The step card
-  Names the current hop in full, its length and its charge state, then shows
-  what each route has done, one line per step, each with its own status and
-  the actions that apply to it now. There is no overall status. The current
+  Names the current hop in full, with its length and its charge state beside
+  the name (or under it when the card is narrow), then shows what each route
+  has done, one line per step. A line's caption, status and buttons share a row
+  where they fit; buttons that do not fit go on a row under the line's details.
+  There is no overall status. The two routes are alternatives that reach the
+  same barrier: either can be run on its own, or both, to compare them, as the
+  route headings' tooltips say. Each caveat or note shows once on the card,
+  under the first line it applies to. The current
   hop is the table's current row while it is selected, and otherwise the
   first selected row; with no row selected the card asks for one, and with no
   hops at all it offers ``Add hops…``.
@@ -203,26 +215,33 @@ The step card
     Muon-only Hessian (``One unstable mode with the host fixed`` for a
     first-order saddle) and its ZPE, with ``Run muon Hessian…`` and
     ``Open modes``; ``Result``, the direct ``Forward`` and ``Reverse``
-    barriers, with ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint ``ΔE``
-    when known, labelled ``Direct energy difference; connection unverified``
-    because a direct barrier does not show that the saddle connects the two
-    sites. ``Nudge off ridge…`` and ``Mark as stopping site`` sit here.
+    barriers, followed by ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint
+    ``ΔE`` when known, and last ``Direct energy difference; connection
+    unverified``, because a direct barrier does not show that the saddle
+    connects the two sites. ``Nudge off ridge…`` and ``Mark as stopping site``
+    sit here. Negative energies carry a true minus sign (``−10 meV``).
   ``NEB route``
-    ``Seed``, the transition state the band starts from, or ``Auto (IDPP)``,
-    with ``Choose saddle / seed…`` and ``Reset to Auto``; ``Band``, the NEB
-    job's status and farms, and once it has finished its highest sampled
-    image's barriers, with ``Configure…``, ``Run local``, ``Run on cluster``,
-    ``Cancel``, ``Inspect failure`` and ``Save peak as transition state``.
-    A finished band adds its reaction profile below (see
-    `Outputs and interpretation`_).
+    ``Seed``, ``Linked saddle (relaxed)`` or ``Linked saddle (unrelaxed)`` when
+    the band starts from the linked transition state, ``Linked saddle (stale)``
+    when that link is stale, or ``Auto (IDPP)``, with ``Choose saddle / seed…``
+    and ``Reset to Auto``; a band submitted with a different seed adds
+    ``Submitted with: …``. ``Band``, the NEB job's status, with
+    ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
+    failure`` and ``Save peak as transition state``. A finished band shows its
+    reaction profile under the status (see `Outputs and interpretation`_), then
+    its highest sampled image's barriers once, and its farms beside the endpoint
+    ``ΔE``.
 
   A stale hop (an endpoint or linked saddle reclassified) says why under its
   name and keeps only the actions that still apply; so does a finished band
   whose hop is no longer generated, which shows what is recorded: its
-  ``Seed`` is the one the band was submitted with, or ``Not recorded``.
+  ``Seed`` is the one the band was submitted with, or ``Not recorded``, it has
+  no ``Candidate`` line, and it shows farms only when the band's settings were
+  kept.
 
 The ``Choose transition state`` window
-  A resizable window beside the page holding the transition-state explorer:
+  A resizable window beside the page holding the transition-state explorer,
+  which scrolls sideways when the window is narrower than the explorer:
   hop selector, candidate loci (with their ``Path bend``, the angle
   initial site–transition state–final site, 180° when they are in line), 3D corridor viewer with symmetry
   planes/axes/points and optional UEP isosurface, live clearance and UEP
@@ -296,7 +315,7 @@ Without spins, or with non-collinear moments, paths use the crystal
 symmetry.
 
 Under the endpoints, the ``Add hops`` dialog states which symmetry the hops
-from the selected initial endpoint use: "Paths use the crystal symmetry." or "Paths
+from the selected initial endpoint use: "Hops use the crystal symmetry." or "Hops
 use the magnetic order's symmetry, which is lower than the crystal symmetry."
 
 Adding the hops of a pair again replaces its rows, with two exceptions that
@@ -329,7 +348,7 @@ The ``Hops`` table has these columns:
   and on the step card;
 - ``Method``, where the barriers come from: ``NEB`` for a finished band, which
   takes precedence, ``direct`` for a linked relaxed transition state, or
-  nothing;
+  ``–``;
 - ``Parameters``, per-row ``Configure…`` (or ``Configured…`` / inspect);
 - ``x``, per-row hop removal.
 
@@ -358,8 +377,11 @@ pristine supercell that matches the relaxed endpoint cell, framed on the hop.
 Markers show the initial and final muon positions and an arrow joins them, from
 the start to the nearest periodic image of the end, so the migration direction
 is clear without relaxed host distortions. When a transition state is linked, a
-diamond marker shows its symmetry-mapped position near the hop midpoint. Atoms
-can hide the arrow; ``Along:`` and dragging turn the view. A hop whose
+diamond marker shows its symmetry-mapped position near the hop midpoint. The
+markers and the arrow are drawn over the atoms, and the camera looks across the
+hop, so both ends are in view; ``Along:`` and dragging turn the view. With a
+finished band the endpoints stay marked and the muon's track through the images
+replaces the arrow, with the selected image's muon drawn over the atoms too. A hop whose
 structure cannot be shown says why in the viewer's place.
 
 What MuFinder writes
@@ -526,11 +548,11 @@ image so follow-up relaxation or Muon-only Hessian calculations start from the
 relaxed host distortion around the saddle rather than an undistorted host.
 
 Selecting a finished row shows its band: the viewer shows the selected image, and
-the step card's ``NEB route`` adds the reaction profile below the ``Band`` line: ``E − E₀``
+the step card's ``NEB route`` adds the reaction profile under the ``Band`` status: ``E − E₀``
 in meV against the distance along the band in Å. Energies are relative to the initial
 image, so the axis stays readable despite the large absolute CASTEP energies. A
 diamond marks the transition state, the highest image, with a dashed guide up from the
-initial energy and the forward barrier above it, which is the row's ``Forward``.
+initial energy and the signed forward barrier above it (``Forward +495 meV``), which is the row's ``Forward``.
 A band that never rises above its initial image has no such mark.
 
 The distance along the band is cumulative. Each step between consecutive images is the
@@ -543,11 +565,12 @@ the muon alone. In the GdRu₂Si₂ band below the band is 2.02 Å long, the muo
 
 The plot is the primary scrub surface: click or drag to select the nearest image,
 click the plot and use the Left/Right arrow keys to step, or use the
-``◀ Image n / N ▶`` stepper beside ``Pop out viewer``. A larger circle marks the selected
-image, and the line under the plot gives its distance along the band and energy. The
+``◀ Image n / N ▶`` stepper among the viewer's controls. A larger circle marks the selected
+image, and the line under the plot, beside ``Export profile…``, gives its distance along
+the band and energy. The plot grows into the room a tall card leaves. The
 plot keeps its tick labels in view however narrow the card is made, and the barrier
-label stays inside the plot. The button in the plot's corner opens it in its own window
-with zoom, pan and save tools. The
+label stays inside the plot. The button in the plot's corner opens it in its own window,
+``Energy Barriers - Reaction profile``, with zoom, pan and save tools. The
 structure viewer follows the selected image and preserves the current camera
 orientation and zoom while scrubbing along the band; the view only resets when
 another hop is selected. CASTEP writes the ``.ts`` file in atomic units (Hartree,
@@ -555,7 +578,8 @@ Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on r
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project.
 
-``Pop out viewer`` moves the structure viewer into its own resizable window while it
+``Pop out viewer`` moves the structure viewer into its own resizable window,
+``Energy Barriers - Structure viewer``, while it
 stays linked to the page, which is useful for larger supercells on small screens.
 The window floats above the main window and takes the image stepper with it, so the
 band can be scrubbed from the popped-out viewer, or from the profile on the card,
@@ -576,7 +600,7 @@ Each completed NEB job adds an ``Energy barrier calculated`` entry to the
 Exporting the profile
 ---------------------
 
-``Export profile…``, under the reaction profile on the step card, saves the reaction profile of the band shown as whitespace-separated ``.dat`` text or
+``Export profile…``, beside the line under the reaction profile on the step card, saves the reaction profile of the band shown as whitespace-separated ``.dat`` text or
 as ``.csv``. It is available only while a finished band is shown. The suggested file
 name comes from the hop (``8g_site_1_16m_site_2_profile.dat``). The file has one row
 per image, with these columns:
