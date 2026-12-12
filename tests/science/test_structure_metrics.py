@@ -290,6 +290,9 @@ def test_the_percent_change_is_the_one_the_table_shows() -> None:
     assert sm.format_percent_change(89.99999, 90.0) == "+0.00 %"
     assert sm.shown_percent_change(5.0, None) is None
     assert sm.format_percent_change(5.0, 0.0) == ""
+    # Formatted from the change itself, never from a rounded copy of it.
+    assert sm.format_with_change(np.float64(1.00705), 1.0) == "1.00705 (+0.71 %)"
+    assert sm.shown_percent_change(np.float64(1.00705), 1.0) == 0.71
 
 
 def test_a_table_number_has_six_significant_figures_and_none_is_unavailable() -> None:

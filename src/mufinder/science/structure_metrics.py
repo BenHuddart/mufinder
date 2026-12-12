@@ -154,7 +154,8 @@ def shown_percent_change(value: float, reference: float | None) -> float | None:
     # A change that rounds to zero reads "+0.00 %", never "-0.00 %".
     if abs(change) < 0.005:
         return 0.0
-    return round(change, 2)
+    # Read back from its two-decimal text, so it is exactly what the table prints.
+    return float(f"{float(change):.2f}")
 
 
 def format_percent_change(value: float, reference: float | None) -> str:
@@ -163,8 +164,13 @@ def format_percent_change(value: float, reference: float | None) -> str:
     Empty without a usable ``reference``.
     """
 
-    change = shown_percent_change(value, reference)
-    return "" if change is None else f"{change:+.2f} %"
+    change = None if reference is None else _safe_percent_change(reference, value)
+    if change is None:
+        return ""
+    # A change that rounds to zero reads "+0.00 %", never "-0.00 %".
+    if abs(change) < 0.005:
+        change = 0.0
+    return f"{change:+.2f} %"
 
 
 def format_with_change(value: float, reference: float | None, *, digits: int = 6) -> str:
@@ -204,7 +210,8 @@ def lattice_metrics(lattice_vectors: Sequence[Sequence[float]] | np.ndarray) -> 
     }
 
 
-_LATTICE_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
+#: The lattice rows of the comparison table, in its order.
+LATTICE_METRIC_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
 
 
 def experimental_metric_values(experimental: Structure) -> dict[str, MetricValue]:
@@ -214,7 +221,7 @@ def experimental_metric_values(experimental: Structure) -> dict[str, MetricValue
     space_group = detect_space_group(experimental)
     values: dict[str, MetricValue] = {
         key: MetricValue(lattice_values[key], format_metric_number(lattice_values[key]))
-        for key in _LATTICE_KEYS
+        for key in LATTICE_METRIC_KEYS
     }
     values["rmsd"] = MetricValue(0.0, "0")
     values["max_displacement"] = MetricValue(0.0, "0")
@@ -268,7 +275,7 @@ def dft_metric_values(
             format_with_change(dft_lattice[key], experimental_lattice[key]),
             warning=warning,
         )
-        for key in _LATTICE_KEYS
+        for key in LATTICE_METRIC_KEYS
     }
     values["rmsd"] = MetricValue(rmsd, format_metric_number(rmsd), warning=warning)
     values["max_displacement"] = MetricValue(

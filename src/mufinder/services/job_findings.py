@@ -26,7 +26,6 @@ from mufinder.services.project_document import (
     ProjectDocument,
     definition_row_jobs,
     definitions_for_stage,
-    pristine_host_structure,
 )
 from mufinder.services.quantum_results import (
     mode_widths_from_result_data,
@@ -99,12 +98,21 @@ def _current_rows(
 
 def _pristine_row(
     document: ProjectDocument, job: Job
-) -> tuple[str | None, Mapping[str, Any] | None]:
-    """The label of the Pristine Relaxation row that binds ``job``, and its stored settings."""
+) -> tuple[CalculationDefinition | None, str | None, Mapping[str, Any] | None]:
+    """The Pristine Relaxation definition and row that bind ``job``, and the row's settings.
 
-    rows = _current_rows(definitions_for_stage(document, WorkflowStage.PRISTINE_RELAXATION))
+    Matched by the job's id, newest definition first, so a row of the same label
+    on another host is never taken for it.
+    """
+
+    job_id = str(job.id)
     definition, key = next(
-        ((row[0], row_key) for row_key, row in rows.items() if row[1] == str(job.id)),
+        (
+            (definition, row_key)
+            for definition in definitions_for_stage(document, WorkflowStage.PRISTINE_RELAXATION)
+            for row_key, bound_id in definition_row_jobs(definition)
+            if bound_id == job_id
+        ),
         (None, None),
     )
     configuration = definition.parameters.get("configuration") if definition else None
@@ -117,7 +125,7 @@ def _pristine_row(
         ),
         None,
     )
-    return key, settings
+    return definition, key, settings
 
 
 def _pristine_relaxed_record(
@@ -127,8 +135,8 @@ def _pristine_relaxed_record(
 
     The numbers are those a comparison table of the relaxed structure against its
     start holds (:func:`~mufinder.services.structure_comparison.relaxed_cell_change`).
-    A result without a relaxed structure, or one that cannot be compared with its
-    start, records nothing. The fingerprint is the row, its stored settings, the
+    A result without a relaxed structure, without a start on record, or one that
+    cannot be compared with its start, records nothing. The fingerprint is the row, its stored settings, the
     start and what the relaxation found, so a continuation that moves the cell
     again is a new finding.
     """
@@ -140,14 +148,14 @@ def _pristine_relaxed_record(
     )
     if relaxed is None:
         return None
-    start = (
-        document.structures.get(relaxed.parent_structure_id)
-        if relaxed.parent_structure_id is not None
-        else None
-    ) or pristine_host_structure(document)
+    definition, row_label, settings = _pristine_row(document, job)
+    # The structure it started from: the one it records, else its row's input.
+    start_id = relaxed.parent_structure_id or next(
+        iter(definition.input_structure_ids if definition is not None else ()), None
+    )
+    start = document.structures.get(start_id) if start_id is not None else None
     if start is None:
         return None
-    row_label, settings = _pristine_row(document, job)
     try:
         change = relaxed_cell_change(start, relaxed, label=f"DFT ({row_label or job.label})")
     except ValueError:
@@ -178,6 +186,7 @@ def _pristine_relaxed_record(
                 # What it found, as the table shows it.
                 [format_metric_number(value) for value in change.lattice_after.values()],
                 format_metric_number(change.rmsd_A),
+                format_metric_number(change.max_displacement_A),
                 change.space_group_after,
             ),
         },

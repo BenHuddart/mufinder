@@ -32,7 +32,7 @@ from mufinder.science.structure_comparison import (
     DftComparisonInput,
     compare_structures,
 )
-from mufinder.science.structure_metrics import MetricValue
+from mufinder.science.structure_metrics import LATTICE_METRIC_KEYS, MetricValue
 from mufinder.services.job_paths import (
     job_output_directory as default_job_output_directory,
     job_seed_name as default_job_seed_name,
@@ -570,16 +570,12 @@ def build_comparison_table(
     )
 
 
-#: The lattice rows of the comparison table, in its order.
-LATTICE_METRIC_KEYS = ("a", "b", "c", "alpha", "beta", "gamma", "cell_volume")
-
-
 @dataclass(frozen=True, slots=True)
 class RelaxedCellChange:
     """What a comparison table of a relaxed structure against its start holds.
 
     ``lattice_before`` and ``lattice_after`` are the table's lattice rows
-    (:data:`LATTICE_METRIC_KEYS`) for the two columns, a supercell's read per
+    (:data:`~mufinder.science.structure_metrics.LATTICE_METRIC_KEYS`) for the two columns, a supercell's read per
     host cell; ``rmsd_A`` and ``max_displacement_A`` its displacement rows; the
     space groups are the texts the table shows (``P4₂/mnm (136)``) and
     ``same_space_group`` its ``Same space group`` row, ``None`` when spglib
@@ -628,7 +624,6 @@ def relaxed_cell_change(start: Structure, relaxed: Structure, *, label: str) -> 
 
 
 __all__ = [
-    "LATTICE_METRIC_KEYS",
     "RelaxedCellChange",
     "UNAVAILABLE_PARAMETER_TEXT",
     "UNSET_PARAMETER_TEXT",

@@ -745,30 +745,12 @@ def test_a_neb_result_with_no_energies_records_nothing(document, service) -> Non
     assert _actions(document, "barrier_calculated") == []
 
 
-def _cof2(a: float, c: float, *, b: float | None = None, u: float = 0.303, **fields) -> Structure:
-    host = cof2_host()
-    return Structure(
-        label=fields.pop("label", "CoF2"),
-        lattice_vectors=[[a, 0.0, 0.0], [0.0, a if b is None else b, 0.0], [0.0, 0.0, c]],
-        species=list(host.species),
-        fractional_positions=[
-            [0.0, 0.0, 0.0],
-            [0.5, 0.5, 0.5],
-            [u, u, 0.0],
-            [1.0 - u, 1.0 - u, 0.0],
-            [0.5 + u, 0.5 - u, 0.5],
-            [0.5 - u, 0.5 + u, 0.5],
-        ],
-        **fields,
-    )
-
-
 def _pristine_job(
     document: ProjectDocument, service: ProjectService, *, fix_all_cell: bool = False
 ) -> tuple[Job, Structure]:
     """A Pristine Relaxation row ``relax_1`` on the CoF₂ host, with its job."""
 
-    host = _cof2(4.695, 3.18)
+    host = cof2_host(a=4.695, c=3.18)
     service.add_structure(document, host)
     document.project.host_structure_id = host.id
     job = Job(
@@ -815,7 +797,7 @@ def test_a_pristine_relaxation_records_what_it_did_to_the_cell(document, service
     job, host = _pristine_job(document, service)
 
     _finish_pristine(
-        document, service, job, _cof2(4.709, 3.1736, u=0.3035, parent_structure_id=host.id)
+        document, service, job, cof2_host(a=4.709, c=3.1736, u=0.3035, parent_structure_id=host.id)
     )
 
     (record,) = [
@@ -838,7 +820,7 @@ def test_a_pristine_relaxation_entry_reads_the_numbers_of_its_comparison_table(
     document, service
 ) -> None:
     job, host = _pristine_job(document, service)
-    relaxed = _cof2(4.709, 3.1736, u=0.3035, parent_structure_id=host.id)
+    relaxed = cof2_host(a=4.709, c=3.1736, u=0.3035, parent_structure_id=host.id)
     _finish_pristine(document, service, job, relaxed)
 
     table = build_comparison_table(
@@ -892,7 +874,7 @@ def test_a_pristine_relaxation_that_lowered_the_symmetry_names_both_groups(
     job, host = _pristine_job(document, service)
 
     _finish_pristine(
-        document, service, job, _cof2(4.709, 3.18, b=4.68, parent_structure_id=host.id)
+        document, service, job, cof2_host(a=4.709, c=3.18, b=4.68, parent_structure_id=host.id)
     )
 
     (record,) = _actions(document, "pristine_relaxed")
@@ -908,7 +890,7 @@ def test_a_fixed_cell_pristine_relaxation_says_cell_fixed(document, service) -> 
     job, host = _pristine_job(document, service, fix_all_cell=True)
 
     _finish_pristine(
-        document, service, job, _cof2(4.695, 3.18, u=0.3035, parent_structure_id=host.id)
+        document, service, job, cof2_host(a=4.695, c=3.18, u=0.3035, parent_structure_id=host.id)
     )
 
     (record,) = _actions(document, "pristine_relaxed")
@@ -931,17 +913,61 @@ def test_running_a_pristine_relaxation_again_with_the_same_result_records_it_onc
     document, service
 ) -> None:
     job, host = _pristine_job(document, service)
-    relaxed = _cof2(4.709, 3.1736, parent_structure_id=host.id)
+    relaxed = cof2_host(a=4.709, c=3.1736, parent_structure_id=host.id)
 
     _finish_pristine(document, service, job, relaxed)
     _finish_pristine(document, service, job, relaxed)
     # A continuation that moves the cell again is a new finding.
-    _finish_pristine(document, service, job, _cof2(4.712, 3.1736, parent_structure_id=host.id))
+    _finish_pristine(
+        document, service, job, cof2_host(a=4.712, c=3.1736, parent_structure_id=host.id)
+    )
 
     assert [
         round(record.parameters["lattice_after"]["a"], 3)
         for record in _actions(document, "pristine_relaxed")
     ] == [4.709, 4.712]
+
+
+def test_a_pristine_relaxation_finds_its_row_by_job_when_another_host_has_the_label(
+    document, service
+) -> None:
+    job, host = _pristine_job(document, service, fix_all_cell=True)
+    # A later definition on another host has a row of the same label bound to another job.
+    other_host = cof2_host(a=4.8, c=3.2, label="Other")
+    service.add_structure(document, other_host)
+    later = CalculationDefinition(
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        calc_type=PRISTINE_RELAXATION_CALC_TYPE,
+        input_structure_ids=[other_host.id],
+        parameters={
+            "job_ids_by_label": {"relax_1": str(uuid4())},
+            "configuration": {"rows": [{"label": "relax_1", "fix_all_cell": False}]},
+        },
+    )
+    document.calculations[later.id] = later
+
+    _finish_pristine(document, service, job, cof2_host(parent_structure_id=host.id))
+
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["row_label"] == "relax_1"
+    assert record.parameters["fixed_cell"] is True
+
+
+def test_a_pristine_relaxation_starts_from_its_row_input_and_needs_one(document, service) -> None:
+    job, host = _pristine_job(document, service)
+    # Without a recorded parent, the row's input structure is the start.
+    _finish_pristine(document, service, job, cof2_host(a=4.709, c=3.1736))
+    (record,) = _actions(document, "pristine_relaxed")
+    assert record.parameters["lattice_before"]["a"] == pytest.approx(4.695)
+
+    # Another host becoming active is never taken for a start that is gone.
+    other_host = cof2_host(a=4.8, c=3.2, label="Other")
+    service.add_structure(document, other_host)
+    document.project.host_structure_id = other_host.id
+    del document.structures[host.id]
+    _finish_pristine(document, service, job, cof2_host(a=4.712, c=3.1736))
+
+    assert len(_actions(document, "pristine_relaxed")) == 1
 
 
 def test_other_results_record_no_finding(document, service) -> None:

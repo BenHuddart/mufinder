@@ -15,8 +15,8 @@ from mufinder.science.structure_comparison import DftComparisonInput
 from mufinder.science.structure_metrics import metric_definitions
 from mufinder.services.project_service import ProjectService
 from mufinder.services.source_candidates import CompletedPristineJob
+from mufinder.science.structure_metrics import LATTICE_METRIC_KEYS
 from mufinder.services.structure_comparison import (
-    LATTICE_METRIC_KEYS,
     UNAVAILABLE_PARAMETER_TEXT,
     UNSET_PARAMETER_TEXT,
     build_comparison_table,
