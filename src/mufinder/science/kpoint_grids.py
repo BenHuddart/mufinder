@@ -5,6 +5,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import math
 
+import numpy as np
+
 
 def _dot(a: Sequence[float], b: Sequence[float]) -> float:
     return (float(a[0]) * float(b[0])) + (float(a[1]) * float(b[1])) + (float(a[2]) * float(b[2]))
@@ -155,6 +157,102 @@ def generate_kpoint_grids(
 
 def kpoint_count(grid: tuple[int, int, int]) -> int:
     return int(grid[0]) * int(grid[1]) * int(grid[2])
+
+
+#: The most points a Monkhorst-Pack grid may have for
+#: :func:`irreducible_kpoint_count`, which keeps one count under a second.
+MAX_COUNTED_GRID_POINTS = 250_000
+
+#: The most rotations a crystallographic point group has.
+_MAX_POINT_GROUP_ORDER = 48
+
+
+def irreducible_kpoint_count(
+    grid: Sequence[int],
+    rotations: Sequence[Sequence[Sequence[float]]] = (),
+    *,
+    time_reversal: bool = True,
+) -> int:
+    """Return how many symmetry-distinct points a Monkhorst-Pack grid holds.
+
+    The grid ``(q_1, q_2, q_3)`` has the points ``k_i = (2r - q_i - 1) / (2 q_i)``
+    for ``r = 1 … q_i`` in fractional reciprocal coordinates, so an even ``q_i``
+    leaves Gamma out. Two points are the same when one maps onto the other,
+    modulo a reciprocal lattice vector, under an operation of the group the
+    ``rotations`` generate (the identity always included) together with time
+    reversal (``k → -k``) when ``time_reversal`` is set. The count is the number
+    of orbits that contain at least one grid point; an image that falls between
+    grid points still belongs to its orbit.
+
+    ``rotations`` are fractional real-space rotation matrices with integer
+    entries, as spglib returns them (``x' = W x``). They act on ``k`` through
+    their transpose; over a complete group this gives the same set as the
+    inverse transpose, so the count does not depend on that choice. The
+    arithmetic is exact: every point is held as an integer over the common
+    denominator ``2 · lcm(q_1, q_2, q_3)``.
+
+    Raises ``ValueError`` for a grid count below 1, a grid of more than
+    :data:`MAX_COUNTED_GRID_POINTS` points, or a rotation that is not an
+    integer matrix with determinant ±1 or generates more than 48 operations.
+    """
+
+    counts = tuple(int(value) for value in grid)
+    if len(counts) != 3 or any(value < 1 for value in counts):
+        raise ValueError("grid must hold three positive integers.")
+    if counts[0] * counts[1] * counts[2] > MAX_COUNTED_GRID_POINTS:
+        raise ValueError(f"grid has more than {MAX_COUNTED_GRID_POINTS} points.")
+
+    common = math.lcm(*counts)
+    denominator = 2 * common
+    axes = [
+        ((2 * np.arange(1, count + 1) - count - 1) * (common // count)) % denominator
+        for count in counts
+    ]
+    points = np.stack(np.meshgrid(*axes, indexing="ij"), axis=-1).reshape(-1, 3).astype(np.int64)
+
+    smallest: np.ndarray | None = None
+    for rotation in _rotation_group(rotations, time_reversal=time_reversal):
+        # Row vector times W is W^T applied to k.
+        images = (points @ rotation) % denominator
+        keys = (images[:, 0] * denominator + images[:, 1]) * denominator + images[:, 2]
+        smallest = keys if smallest is None else np.minimum(smallest, keys)
+    assert smallest is not None
+    return int(np.unique(smallest).size)
+
+
+def _rotation_group(
+    rotations: Sequence[Sequence[Sequence[float]]], *, time_reversal: bool
+) -> list[np.ndarray]:
+    """Return the group ``rotations`` generate with the identity, and ``-W`` for each with time reversal."""
+
+    generators: list[np.ndarray] = [np.eye(3, dtype=np.int64)]
+    for rotation in rotations:
+        matrix = np.asarray(rotation, dtype=float)
+        rounded = np.rint(matrix)
+        if matrix.shape != (3, 3) or not np.allclose(matrix, rounded, atol=1e-6):
+            raise ValueError("rotations must be 3 x 3 integer matrices.")
+        integer = rounded.astype(np.int64)
+        if abs(round(float(np.linalg.det(integer)))) != 1:
+            raise ValueError("rotations must have determinant 1 or -1.")
+        generators.append(integer)
+    if time_reversal:
+        generators.append(-np.eye(3, dtype=np.int64))
+
+    group = {matrix.tobytes(): matrix for matrix in generators}
+    frontier = list(group.values())
+    while frontier:
+        found: list[np.ndarray] = []
+        for left in frontier:
+            for right in generators:
+                product = left @ right
+                key = product.tobytes()
+                if key not in group:
+                    group[key] = product
+                    found.append(product)
+        if len(group) > 2 * _MAX_POINT_GROUP_ORDER:
+            raise ValueError("rotations generate more operations than a point group has.")
+        frontier = found
+    return list(group.values())
 
 
 def format_kpoint_grid(grid: tuple[int, int, int]) -> str:
