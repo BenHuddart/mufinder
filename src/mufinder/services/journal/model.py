@@ -63,11 +63,11 @@ class JournalEntry:
     summary: str = ""
     detail_lines: tuple[str, ...] = ()
     job_column: str = "Calculation"
-    relaxation_batch: bool = False
     route: str | None = None
     open_label: str | None = None
     table: JournalJobTable | None = None
     is_finding: bool = False
+    relaxation_batch: bool = False
 
     @property
     def card_summary(self) -> str:

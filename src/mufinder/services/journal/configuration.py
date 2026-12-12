@@ -178,15 +178,6 @@ def _configured_row_count(record: ProvenanceRecord) -> int:
     )
 
 
-def _configured_row_labels(record: ProvenanceRecord) -> tuple[str, ...]:
-    """The labels of the rows a row workflow's configuration record prepared."""
-
-    configuration = record.parameters.get("configuration")
-    rows = configuration.get("rows") if isinstance(configuration, dict) else None
-    rows = rows if isinstance(rows, list) else []
-    return tuple(str(row.get("label", "")).strip() for row in rows if isinstance(row, dict))
-
-
 def _configure_pristine_relaxation_entry(record: ProvenanceRecord) -> JournalEntry:
     count = _configured_row_count(record)
     return _entry(

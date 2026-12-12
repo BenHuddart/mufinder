@@ -2480,6 +2480,7 @@ def test_a_field_of_rounding_noise_reads_zero_and_a_large_one_keeps_four_figures
         applied_field_T=[5e-13, 0.0, 0.0],
         results=[
             {"site_label": "a", "magnitude_T": 5e-13, "total_T": [5e-13, -1e-13, 0.0]},
+            {"site_label": "c", "magnitude_T": 2e-10, "total_T": [5e-13, 0.0, 2e-10]},
             {"site_label": "b", "magnitude_T": 12345.6, "total_T": [0.4, -12345.6, 0.0]},
         ],
     )
@@ -2487,6 +2488,7 @@ def test_a_field_of_rounding_noise_reads_zero_and_a_large_one_keeps_four_figures
     assert entry.body == "Field at 4c: 0 to 12350 T"
     assert [row[2:] for row in entry_details(entry).job_table.rows] == [
         ("0", "(0, 0, 0)"),
+        ("0.0000000002", "(0, 0, 0.0000000002)"),
         ("12350", "(0, -12350, 0)"),
     ]
 
@@ -2935,15 +2937,34 @@ def _pristine_summaries(records: list[ProvenanceRecord]) -> list[str]:
     ]
 
 
-def test_a_pristine_relaxation_names_its_row_when_the_page_has_more_than_one() -> None:
-    second = pristine_record(_at(12))
-    second.parameters["row_label"] = "relax_2"
+def _pristine_launch(timestamp: datetime, row: str) -> tuple[ProvenanceRecord, ProvenanceRecord]:
+    """A submission of pristine relaxation ``row`` and its finding an hour later."""
+
+    job_id = uuid4()
+    submission = ProvenanceRecord(
+        timestamp=timestamp,
+        action="submit_jobs",
+        workflow_stage=WorkflowStage.PRISTINE_RELAXATION,
+        parameters={
+            "execution_target": "local",
+            "jobs": [{"job_id": str(job_id), "label": row, "row_label": row}],
+        },
+    )
+    finding = pristine_record(timestamp + timedelta(hours=1))
+    finding.parameters["row_label"] = row
+    return submission, dataclasses.replace(finding, job_id=job_id)
+
+
+def test_a_pristine_relaxation_names_its_row_when_its_page_had_more_than_one() -> None:
+    first = _pristine_launch(_at(9), "relax_1")
+    second = _pristine_launch(_at(12), "relax_2")
     records = [
         _pristine_configuration(_at(8), ["relax_1", "relax_2"]),
-        pristine_record(_at(10)),
-        # A later configuration of another host's one row is not the one these ran from.
+        *first,
+        # A later configuration of one row is not the one these were launched from.
         _pristine_configuration(_at(11), ["other_host_relax"]),
-        second,
+        _pristine_configuration(_at(11), ["relax_1", "relax_2"]),
+        *second,
     ]
 
     assert _pristine_summaries(records) == [
@@ -2952,16 +2973,23 @@ def test_a_pristine_relaxation_names_its_row_when_the_page_has_more_than_one() -
     ]
 
 
-def test_a_pristine_relaxation_of_the_only_row_does_not_name_it() -> None:
+def test_a_pristine_relaxation_launched_from_one_row_does_not_name_it() -> None:
+    launch = _pristine_launch(_at(9), "relax_1")
     records = [
         _pristine_configuration(_at(8), ["relax_1"]),
-        _pristine_configuration(_at(9), ["other_host_1", "other_host_2"]),
-        pristine_record(_at(10)),
+        launch[0],
+        # Rows added while it runs do not change the page it was launched from.
+        _pristine_configuration(_at(9) + timedelta(minutes=30), ["relax_1", "relax_2"]),
+        launch[1],
     ]
 
     assert _pristine_summaries(records) == [
         "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
     ]
+    # A finding without a launch on record does not name its row either.
+    assert _pristine_summaries(
+        [_pristine_configuration(_at(8), ["relax_1", "relax_2"]), pristine_record(_at(10))]
+    ) == ["Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"]
 
 
 def test_a_pristine_relaxation_leaves_out_what_did_not_change_at_the_shown_precision() -> None:

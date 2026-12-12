@@ -211,8 +211,8 @@ entries ``Findings only`` shows.
        symmetry changed. A lattice parameter whose change rounds to
        ``+0.00 %`` is left out (``lattice unchanged`` when none changed), and a
        fixed-cell relaxation says ``cell fixed``. When the Pristine Relaxation
-       page has more than one row, the summary names the row (``Relaxed cell
-       of relax_2: …``). The row (``Pristine relaxation relax_1``), each
+       page had more than one row when the job was launched, the summary names
+       the row (``Relaxed cell of relax_2: …``). The row (``Pristine relaxation relax_1``), each
        lattice parameter and the volume that changed, before and after
        (``Cell unchanged`` when none did), the RMSD and the largest
        displacement. The lattice numbers are those a comparison table of the

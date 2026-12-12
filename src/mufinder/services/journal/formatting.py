@@ -14,6 +14,7 @@ from mufinder.domain.charge_states import (
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.workflows import STAGE_SPECS, NavigatorSection, stage_page_name
+from mufinder.science.lattice import wrap_fractional
 from mufinder.services.journal.model import JournalEntry
 
 
@@ -176,9 +177,11 @@ def _significant_text(value: float, figures: int) -> str:
 #: are given to the decimals of its size at this many figures.
 _FIELD_FIGURES = 4
 
-#: A field no larger than this, in tesla, is rounding noise and reads ``0``, as
-#: in the results tables (their absolute display-zero tolerance).
+#: A field no larger than this, in tesla, or than ``_FIELD_NOISE_RELATIVE`` times
+#: the size of its vector, is rounding noise and reads ``0``: the display-zero
+#: tolerances of the results tables, which cannot be imported from the app layer.
 _FIELD_NOISE_T = 1e-12
+_FIELD_NOISE_RELATIVE = 1e-9
 
 
 def _tesla_text(value: float) -> str:
@@ -204,7 +207,15 @@ def _field_vector_text(value: object, size: float | None = None) -> str:
     if abs(size) <= _FIELD_NOISE_T:
         return "(0, 0, 0)"
     decimals = _significant_decimals(size, _FIELD_FIGURES)
-    return "(" + ", ".join(_decimal_text(component, decimals) for component in vector) + ")"
+    noise = max(_FIELD_NOISE_T, _FIELD_NOISE_RELATIVE * abs(size))
+    return (
+        "("
+        + ", ".join(
+            "0" if abs(component) <= noise else _decimal_text(component, decimals)
+            for component in vector
+        )
+        + ")"
+    )
 
 
 def _fractional_position_text(value: object, decimals: int = 3) -> str:
@@ -218,12 +229,13 @@ def _fractional_position_text(value: object, decimals: int = 3) -> str:
     position = _number_triplet(value)
     if position is None:
         return ""
-    texts = []
-    for coordinate in position:
-        text = f"{round(coordinate, decimals) % 1.0:.{decimals}f}"
-        # Float error can leave a wrapped coordinate just under 1, which rounds back up.
-        texts.append(f"{0.0:.{decimals}f}" if text.startswith("1") else text)
-    return "(" + ", ".join(texts) + ")"
+    # Rounded first, so a coordinate that rounds to 1 wraps to 0; the snap
+    # catches float error leaving a wrapped coordinate just under 1.
+    wrapped = wrap_fractional(
+        [round(coordinate, decimals) for coordinate in position],
+        snap_tolerance=0.5 * 10.0**-decimals,
+    )
+    return "(" + ", ".join(f"{coordinate:.{decimals}f}" for coordinate in wrapped) + ")"
 
 
 def _charge_state_text(value: object) -> str | None:
