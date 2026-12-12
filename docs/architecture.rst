@@ -3951,7 +3951,8 @@ the widget either method returns as owned by the widget asked. Deleting the
 widget asked then invalidates every Python reference to a Qt-made object under
 the other, such as the items a ``WrappingRowLayout`` holds, which raise
 "Internal C++ object already deleted" when next used. The helpers put the
-returned widget back under its own parent.
+returned widget back under its own parent, and leave a window with the owner it
+had before the read.
 
 Dialogs write no Tab-order code. ``install_screen_tab_order``, installed by
 ``mufinder.main`` once the main window is shown (and by the documentation

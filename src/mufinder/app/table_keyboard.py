@@ -13,7 +13,7 @@ makes an exclusive group's chosen option its one stop.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 import itertools
 
 import shiboken6
@@ -309,13 +309,27 @@ def next_in_focus_chain(widget: QWidget) -> QWidget:
     Qt-made object beneath the other, such as a custom layout's items.
     """
 
-    return _owned_by_its_parent(widget.nextInFocusChain())
+    return _read_chain(widget, QWidget.nextInFocusChain)
 
 
 def previous_in_focus_chain(widget: QWidget) -> QWidget:
     """The widget before ``widget`` in the focus chain; see :func:`next_in_focus_chain`."""
 
-    return _owned_by_its_parent(widget.previousInFocusChain())
+    return _read_chain(widget, QWidget.previousInFocusChain)
+
+
+def _read_chain(widget: QWidget, step: Callable[[QWidget], QWidget]) -> QWidget:
+    """``step`` from ``widget``, with the widget found left under the owner it had."""
+
+    window = widget.window()
+    python_owns_window = shiboken6.ownedByPython(window)
+    found = step(widget)
+    if found.parentWidget() is not None:
+        return _owned_by_its_parent(found)
+    if found is window and python_owns_window:
+        # Python owned the window until the step gave it to ``widget``.
+        found.setParent(None)
+    return found
 
 
 def _owned_by_its_parent(widget: QWidget) -> QWidget:
@@ -324,14 +338,11 @@ def _owned_by_its_parent(widget: QWidget) -> QWidget:
     Setting the parent a widget already has changes nothing in Qt, and PySide
     records that parent as the owner. A parent Qt made has no lasting Python
     object until it is owned in turn, so it is given its own parent first. A
-    window Qt made keeps the owner it has: taking it back would hand its
-    lifetime to Python.
+    window has no parent to go back to and is left as it is.
     """
 
     parent = widget.parentWidget()
     if parent is None:
-        if shiboken6.createdByPython(widget):
-            widget.setParent(None)
         return widget
     if not shiboken6.createdByPython(parent):
         _owned_by_its_parent(parent)

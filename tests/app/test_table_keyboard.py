@@ -13,6 +13,7 @@ import re
 from uuid import uuid4
 
 import pytest
+import shiboken6
 from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QInputMethodEvent, QWheelEvent
 from PySide6.QtTest import QTest
@@ -20,9 +21,11 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
+    QCompleter,
     QDialog,
     QDoubleSpinBox,
     QLineEdit,
+    QListView,
     QPushButton,
     QRadioButton,
     QTableWidget,
@@ -1944,3 +1947,28 @@ def test_a_step_along_the_focus_chain_leaves_each_widget_with_its_own_parent(qap
         assert row.sizeHint().isValid()
     finally:
         window.close()
+
+
+def test_reading_the_focus_chain_leaves_a_window_qt_owns_to_qt(qapp) -> None:
+    """A completer owns its popup: a walk that reaches the popup must not hand it to Python."""
+    completer = QCompleter(["a"])
+    popup = QListView()
+    completer.setPopup(popup)
+    assert not shiboken6.ownedByPython(popup)
+
+    first = next_in_focus_chain(popup)
+    assert previous_in_focus_chain(first) is popup
+
+    assert not shiboken6.ownedByPython(popup)
+    del popup
+    assert shiboken6.isValid(completer.popup())
+
+
+def test_reading_the_focus_chain_leaves_a_window_python_owns_to_python(qapp) -> None:
+    window = QWidget()
+    button = QPushButton("Only", window)
+    assert shiboken6.ownedByPython(window)
+
+    assert next_in_focus_chain(button) is window
+
+    assert shiboken6.ownedByPython(window)
