@@ -569,6 +569,20 @@ def format_mem_per_cpu(mem_per_cpu_gb: float | None) -> str:
     return f"{megabytes}M"
 
 
+def mem_per_cpu_request_gb(mem_per_cpu_gb: float | None) -> float | None:
+    """Return, in GB, the per-CPU memory SLURM is sent for ``mem_per_cpu_gb``.
+
+    :func:`format_mem_per_cpu` writes whole megabytes, so ``7.4999`` GB is sent
+    as ``7680M``, 7.5 GB; checks against node memory use this figure. ``None``
+    when nothing would be sent.
+    """
+
+    value = format_mem_per_cpu(mem_per_cpu_gb)
+    if not value:
+        return None
+    return float(value[:-1]) if value.endswith("G") else int(value[:-1]) / 1024
+
+
 def format_mem_per_cpu_directive(mem_per_cpu_gb: float | None) -> str:
     """Return the ``#SBATCH`` memory directive for a per-CPU request in GB.
 
@@ -1253,6 +1267,37 @@ def template_text_ignores_memory(text: str) -> bool:
     """Whether no directive ``sbatch`` reads requests memory or uses ``{{mem_per_cpu}}``."""
 
     return not _directives_request(text, "mem_per_cpu", _SBATCH_MEMORY_LINE_RE)
+
+
+def template_sends_memory_request(config: ClusterConfig, *, queue_name: str) -> bool:
+    """Whether the queue's job script carries the submission's per-CPU memory request.
+
+    Template text carries it where a directive ``sbatch`` reads uses
+    ``{{mem_per_cpu}}``. A file or built-in has the request's directive written
+    in unless the template has a memory line of its own, which wins. A
+    template that cannot be read is taken to carry it, as the writer would add
+    the line.
+    """
+
+    queue_config = config.for_queue(queue_name) if queue_name.strip() else config
+    text = queue_config.template_script_text
+    if text.strip():
+        return any(
+            any(use.name == "mem_per_cpu" for use in find_template_variables(line))
+            for _number, line in _active_directives(text)
+        )
+    try:
+        template = load_template_for_cluster(
+            queue_config.template_script_path,
+            cluster_name=config.name,
+            queue_system=config.queue_system,
+        )
+    except (ValueError, OSError):
+        return True
+    return not any(
+        _SBATCH_MEMORY_LINE_RE.match(line) and "mem_per_cpu" not in line
+        for line in template.template.splitlines()
+    )
 
 
 @dataclass(frozen=True, slots=True)

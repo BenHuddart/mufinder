@@ -101,6 +101,12 @@ _NODE_MEMORY_COLUMN = 2
 _NODE_HEADERS = ("Nodes", "Processes per node", "Memory per node (GB)")
 
 
+def _plain_number(value: float) -> str:
+    """``value`` as typed: ``257`` for a whole number, otherwise its shortest exact form."""
+
+    return str(int(value)) if float(value).is_integer() else repr(float(value))
+
+
 def _new_cluster_config(name: str) -> ClusterConfig:
     return ClusterConfig(
         name=name,
@@ -1273,7 +1279,8 @@ class ClusterSetupDialog(QDialog):
         values = {
             _NODE_COUNT_COLUMN: str(group.count),
             _NODE_PROCESSES_COLUMN: str(group.processes),
-            _NODE_MEMORY_COLUMN: "" if group.memory_gb is None else format(group.memory_gb, "g"),
+            # repr round-trips the stored value; "g" would cut it to six digits.
+            _NODE_MEMORY_COLUMN: "" if group.memory_gb is None else _plain_number(group.memory_gb),
         }
         for column, text in values.items():
             self._node_table.setItem(row, column, QTableWidgetItem(text))

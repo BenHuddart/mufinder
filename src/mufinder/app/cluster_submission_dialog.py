@@ -57,9 +57,12 @@ from mufinder.services.kpoint_parallelism import (
     balanced_process_counts,
     is_balanced,
 )
+from mufinder.services.cluster_runner import same_credential_target
 from mufinder.services.script_template import (
     SubmissionTemplateNotes,
+    mem_per_cpu_request_gb,
     submission_template_notes,
+    template_sends_memory_request,
 )
 from mufinder.services.ssh_client import SSHCredentials
 
@@ -277,6 +280,8 @@ class ClusterSubmissionDialog(QDialog):
         form.addRow(self._target_secret_label, self._target_secret_edit)
         # The template notes the queue and memory fields carry (``_refresh_queue_hint``).
         self._template_notes = SubmissionTemplateNotes()
+        # What the core count's accessible description says about k-points.
+        self._kpoint_description = ""
         self._password_label = self._target_secret_label
         self._password_edit = self._target_secret_edit
 
@@ -355,7 +360,7 @@ class ClusterSubmissionDialog(QDialog):
         """
 
         config = self.selected_cluster_config()
-        node_groups = config.node_groups if config is not None else ()
+        node_groups = self._node_groups()
         total = self._num_processes_spin.value()
         per_node = self.selected_processes_per_node()
         queue_name = self.selected_queue_name()
@@ -399,12 +404,37 @@ class ClusterSubmissionDialog(QDialog):
             blocks[self._memory_issue] = self._with_pointer(issue)
         return blocks
 
+    def _node_groups(self) -> tuple:
+        """The profile's nodes, where they describe the queue the request goes to.
+
+        The node list is the default queue's (see the setup dialog's Nodes
+        tab). Another queue may have other nodes, so nothing is known about
+        them and nothing is checked.
+        """
+
+        config = self.selected_cluster_config()
+        if config is None:
+            return ()
+        queue_name = self.selected_queue_name()
+        if queue_name and queue_name != config.default_queue_name.strip():
+            return ()
+        return config.node_groups
+
     def _memory_per_process_gb(self) -> float | None:
-        """The memory each process asks for, or ``None`` for the scheduler's default."""
+        """The memory each process is sent with, or ``None`` when none is sent.
+
+        On SLURM that is the request as the job script writes it, and none
+        when the template does not use the request.
+        """
 
         if self._is_addqueue_cluster():
             return float(self._memory_spin.value())
-        return self._selected_mem_per_cpu_gb()
+        config = self.selected_cluster_config()
+        if config is None or not template_sends_memory_request(
+            config, queue_name=self.selected_queue_name()
+        ):
+            return None
+        return mem_per_cpu_request_gb(self._selected_mem_per_cpu_gb())
 
     def _refresh_blocks(self) -> None:
         """Show each block under its field, and enable OK only when there is none.
@@ -452,6 +482,7 @@ class ClusterSubmissionDialog(QDialog):
         )
         for field in (self._memory_spin, self._mem_per_cpu_check, self._mem_per_cpu_edit):
             field.setAccessibleDescription(memory_text)
+        self._describe_core_count()
         ok_button = self._button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
             ok_button.setEnabled(not blocks)
@@ -460,16 +491,19 @@ class ClusterSubmissionDialog(QDialog):
     def _refresh_memory_hint(self) -> None:
         """Say how much memory per process the profile's nodes fit for this layout."""
 
-        config = self.selected_cluster_config()
         per_node = self.selected_processes_per_node()
         limit = max_memory_per_process_gb(
-            self._num_processes_spin.value(),
-            per_node,
-            config.node_groups if config is not None else (),
+            self._num_processes_spin.value(), per_node, self._node_groups()
         )
         text = ""
         if limit is not None:
-            where = f" at {per_node} per node" if per_node is not None else ""
+            # Without a placement the figure assumes the scheduler is free to
+            # spread the processes; a template fixing processes per node may not be.
+            where = (
+                f" at {per_node} per node"
+                if per_node is not None
+                else " if the scheduler spreads the processes over them"
+            )
             text = f"Up to {limit:g} GB per process fits the cluster profile's nodes{where}."
         self._memory_hint.setText(text)
         self._form.setRowVisible(self._memory_hint, bool(text))
@@ -591,12 +625,26 @@ class ClusterSubmissionDialog(QDialog):
             )
         self._balance_note.setText(note)
         self._form.setRowVisible(self._balance_note, bool(note))
+        self._kpoint_description = " ".join(
+            text for text in (self._kpoint_hint.text(), self._kpoint_reasons, note) if text
+        )
+        self._describe_core_count()
+        self._fit_hint_heights()
+
+    def _describe_core_count(self) -> None:
+        """Give the core count its block, farm warning and k-point notes for a screen reader."""
+
         self._num_processes_spin.setAccessibleDescription(
             " ".join(
-                text for text in (self._kpoint_hint.text(), self._kpoint_reasons, note) if text
+                text
+                for text in (
+                    self._cores_issue.text(),
+                    self._farm_warning.text(),
+                    self._kpoint_description,
+                )
+                if text
             )
         )
-        self._fit_hint_heights()
 
     def selected_processes_per_node(self) -> int | None:
         """The chosen processes per node, or ``None`` when the scheduler places them."""
@@ -615,8 +663,7 @@ class ClusterSubmissionDialog(QDialog):
         """
 
         total = self._num_processes_spin.value()
-        config = self.selected_cluster_config()
-        node_groups = config.node_groups if config is not None else ()
+        node_groups = self._node_groups()
         combo = self._placement_combo
         combo.blockSignals(True)
         combo.clear()
@@ -844,8 +891,9 @@ class ClusterSubmissionDialog(QDialog):
         self._memory_warning.setText(notes.memory)
         self._form.setRowVisible(self._memory_warning, bool(notes.memory))
         self._template_notes = notes
-        # The queue decides the maximum walltime, and the fields carry the notes.
-        self._refresh_blocks()
+        # The queue decides the maximum walltime and which nodes apply, and the
+        # fields carry the notes; rebuilding the placements refreshes the blocks.
+        self._rebuild_placement_options(self.selected_processes_per_node())
 
     def _fit_hint_heights(self) -> None:
         """Set the minimum width, and give each wrapped label the height its lines need there.
@@ -1155,6 +1203,7 @@ class ClusterSubmissionDialog(QDialog):
         """Show the clusters as saved, keeping what was typed for the selected one."""
 
         typed = self.config()
+        before = self.selected_cluster_config()
         automatic_directory = typed.working_directory == self._automatic_working_directory
         target_secret = self._target_secret_edit.text()
         jump_secret = self._jump_secret_edit.text()
@@ -1172,9 +1221,17 @@ class ClusterSubmissionDialog(QDialog):
             working_directory="" if automatic_directory else typed.working_directory,
         )
         self._apply_initial_config(default_cluster_name=None)
-        if self.selected_cluster_name() == typed.cluster_name:
-            self._target_secret_edit.setText(target_secret)
-            self._jump_secret_edit.setText(jump_secret)
+        after = self.selected_cluster_config()
+        if self.selected_cluster_name() == typed.cluster_name and after is not None:
+            # A queue cleared to the scheduler's default stays cleared.
+            if not typed.queue_name:
+                self._queue_combo.setEditText("")
+            # Typed secrets go only to the endpoints they were typed for.
+            if before is not None and same_credential_target(
+                replace(before, username=typed.username), replace(after, username=typed.username)
+            ):
+                self._target_secret_edit.setText(target_secret)
+                self._jump_secret_edit.setText(jump_secret)
         self._refresh_blocks()
 
     def _accept_if_valid(self) -> None:

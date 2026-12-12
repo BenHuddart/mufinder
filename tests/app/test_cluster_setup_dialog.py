@@ -21,6 +21,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
 from tests.support.qt import (
+    open_and_take_focus,
+    press_key,
     accessibility_active,
     assert_rows_laid_out_at_their_height,
     pump_until,
@@ -1772,11 +1774,33 @@ def test_cluster_setup_dialog_delete_keys_remove_the_selected_node_group(
         else QKeySequence(Qt.Key.Key_Backspace)
     )
 
-    dialog._node_table.selectRow(0)
     shortcut = next(s for s in dialog._node_table_shortcuts if s.key() == sequence)
     assert shortcut.context() == Qt.ShortcutContext.WidgetShortcut
-    shortcut.activated.emit()
+    open_and_take_focus(dialog)
+    dialog._tabs.setCurrentWidget(dialog._node_table.parentWidget())
+    dialog._node_table.selectRow(0)
+    dialog._node_table.setFocus()
+    QApplication.processEvents()
+    assert QApplication.focusWidget() is dialog._node_table
+    press_key(Qt.Key.Key_Delete if key == "delete" else Qt.Key.Key_Backspace)
 
     assert _node_rows(dialog) == [("66", "384", "1536")]
     assert [prompt["title"] for prompt in confirmed_destructive_actions] == ["Remove node group"]
+    dialog.close()
+
+
+def test_cluster_setup_dialog_keeps_node_memory_exactly(qapp) -> None:
+    from mufinder.domain.cluster import ClusterNodeGroup
+
+    settings = _FakeSettings()
+    dialog = ClusterSetupDialog(settings=settings)
+    _fill_valid_cluster(dialog)
+    _set_node_cell(dialog, 0, dialog_module._NODE_MEMORY_COLUMN, "1234.565")
+    dialog._select_cluster("Redwood")
+    dialog._select_cluster("PSI")
+
+    assert _node_rows(dialog)[0] == ("388", "64", "1234.565")
+    dialog._accept_and_save()
+    saved = next(config for config in load_cluster_configs(settings) if config.name == "PSI")
+    assert saved.node_groups[0] == ClusterNodeGroup(count=388, processes=64, memory_gb=1234.565)
     dialog.close()

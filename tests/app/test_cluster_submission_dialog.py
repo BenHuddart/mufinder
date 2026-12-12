@@ -17,7 +17,7 @@ from mufinder.app.text_editing import install_text_editing_shortcuts
 from mufinder.domain.cluster import ClusterSubmissionConfig, ClusterConfig, ClusterNodeGroup
 from mufinder.services.kpoint_parallelism import InitialKpoints
 from mufinder.services.ssh_client import SSHCredentials
-from tests.support.qt import press_key
+from tests.support.qt import open_and_take_focus, press_key
 
 
 def _configs() -> list[ClusterConfig]:
@@ -2051,7 +2051,8 @@ def test_memory_hint_gives_the_most_memory_the_placement_fits(qapp) -> None:
 
     dialog._placement_combo.setCurrentIndex(0)
     assert dialog._memory_hint.text() == (
-        "Up to 255 GB per process fits the cluster profile's nodes."
+        "Up to 255 GB per process fits the cluster profile's nodes"
+        " if the scheduler spreads the processes over them."
     )
     dialog.close()
 
@@ -2144,7 +2145,8 @@ def test_slurm_memory_is_checked_only_when_requested(qapp) -> None:
     assert dialog._memory_issue.isHidden()
     assert _ok_enabled(dialog)
     assert dialog._memory_hint.text() == (
-        "Up to 1536 GB per process fits the cluster profile's nodes."
+        "Up to 1536 GB per process fits the cluster profile's nodes"
+        " if the scheduler spreads the processes over them."
     )
 
     dialog._mem_per_cpu_check.setChecked(True)
@@ -2176,9 +2178,7 @@ def test_enter_cannot_submit_past_a_block(
         dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
     )
     dialog._num_processes_spin.setValue(64)
-    dialog.show()
-    dialog.activateWindow()
-    QTest.qWaitForWindowActive(dialog)
+    open_and_take_focus(dialog)
     if block == "farms":
         dialog._num_processes_spin.setValue(4)
     elif block == "placement":
@@ -2193,6 +2193,7 @@ def test_enter_cannot_submit_past_a_block(
     assert not _ok_enabled(dialog)
     dialog._walltime_edit.setFocus()
     qapp.processEvents()
+    assert qapp.focusWidget() is dialog._walltime_edit
 
     press_key(key, modifier)
 
@@ -2233,4 +2234,87 @@ def test_edit_cluster_is_hidden_without_a_way_to_open_the_profile(qapp) -> None:
 
     assert not dialog._edit_cluster_button.isVisibleTo(dialog)
     assert dialog._cluster_combo.accessibleName() == "Remote cluster"
+    dialog.close()
+
+
+def test_node_limits_apply_only_on_the_default_queue(qapp) -> None:
+    from mufinder.domain.cluster import ClusterQueue
+
+    groups = (ClusterNodeGroup(count=2, processes=64, memory_gb=256.0),)
+    config = replace(
+        _psi_config(),
+        node_groups=groups,
+        queues=(ClusterQueue(name="daily"), ClusterQueue(name="big")),
+    )
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+    dialog._num_processes_spin.setValue(129)
+    assert not dialog._cores_issue.isHidden()
+
+    # The node list describes the default queue; another queue's nodes are unknown.
+    dialog._queue_combo.setEditText("big")
+    assert dialog._cores_issue.isHidden()
+    assert dialog._memory_hint.isHidden()
+    assert _ok_enabled(dialog)
+    dialog._queue_combo.setEditText("daily")
+    assert not dialog._cores_issue.isHidden()
+    dialog.close()
+
+
+def test_slurm_memory_the_template_does_not_send_is_not_checked(qapp) -> None:
+    groups = (ClusterNodeGroup(count=1, processes=64, memory_gb=32.0),)
+    config = replace(
+        _psi_config(template_script_text="#!/bin/bash\n#SBATCH --mem=16G\n{{castep_command}}\n"),
+        node_groups=groups,
+        queues=(),
+        default_queue_name="",
+    )
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+    dialog._num_processes_spin.setValue(1)
+    dialog._mem_per_cpu_check.setChecked(True)
+    dialog._mem_per_cpu_edit.setValue(64.0)
+
+    assert dialog._memory_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_core_count_carries_its_block_for_a_screen_reader(qapp) -> None:
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=_configs(), farm_counts={"job_a": 6}
+    )
+    dialog._num_processes_spin.setValue(4)
+
+    assert dialog._num_processes_spin.accessibleDescription().startswith(dialog._cores_issue.text())
+    dialog._num_processes_spin.setValue(12)
+    assert dialog._num_processes_spin.accessibleDescription() == ""
+    dialog.close()
+
+
+def test_edit_cluster_keeps_typed_secrets_only_for_the_same_endpoints(qapp) -> None:
+    beta = _configs()[1]
+    moved = replace(beta, hostname="elsewhere.example")
+    responses = iter([[beta], [moved]])
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[beta], edit_cluster=lambda *_: next(responses)
+    )
+    dialog._target_secret_edit.setText("secret")
+
+    dialog._edit_cluster_button.click()
+    assert dialog._target_secret_edit.text() == "secret"
+
+    dialog._edit_cluster_button.click()
+    assert dialog._target_secret_edit.text() == ""
+    dialog.close()
+
+
+def test_edit_cluster_keeps_a_queue_cleared_to_the_scheduler_default(qapp) -> None:
+    config = _psi_config()
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[config], edit_cluster=lambda *_: [config]
+    )
+    dialog._queue_combo.setEditText("")
+
+    dialog._edit_cluster_button.click()
+
+    assert dialog.config().queue_name == ""
     dialog.close()

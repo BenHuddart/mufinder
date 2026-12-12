@@ -268,7 +268,10 @@ Node memory
 A profile's node list (see `Cluster nodes`_) may give each kind of node its
 memory. The memory each process asks for is ``Memory per core (GB)`` on an
 ``addqueue`` cluster and ``Memory per CPU (GB)`` on a SLURM cluster while it is
-ticked; unticked, the scheduler's default applies and no memory is checked.
+ticked, as the job script writes it (in whole megabytes). Unticked, or when the
+queue's job script template does not carry the request (it has no
+``{{mem_per_cpu}}``, or a memory line of its own), the scheduler or the template
+decides and no memory is checked.
 
 One node holds as many processes as both its processes per node and its memory
 allow. At 7.5 GB per process, a Redwood node of 32 processes and 190 GB holds
@@ -284,9 +287,11 @@ allow. At 7.5 GB per process, a Redwood node of 32 processes and 190 GB holds
 Nothing is rounded in the request's favour. The hint under the memory field
 gives the most memory per process the layout fits, rounded down to 0.01 GB:
 ``Up to 15.93 GB per process fits the cluster profile's nodes at 32 per node.``
-With ``Scheduler decides`` the figure allows the scheduler to spread the
-processes over as many nodes as it has, so it can be far above what a full node
-gives. No hint shows when the profile gives no node memory.
+With ``Scheduler decides``, and on SLURM, the figure allows the scheduler to
+spread the processes over as many nodes as it has, so it can be far above what
+a full node gives, and the hint says so. A SLURM template that fixes the
+processes on each node (``-N`` with ``--ntasks-per-node``) can need more memory
+per node than the hint allows. No hint shows when the profile gives no node memory.
 
 .. _balanced-core-counts:
 
@@ -1573,10 +1578,10 @@ Cluster nodes
 The ``Nodes`` tab lists the compute nodes of the profile's default queue, one
 row per kind of node, for SLURM and ``addqueue`` profiles alike: ``Nodes`` (how
 many), ``Processes per node`` and ``Memory per node (GB)``, left blank where it
-is not known. The submission dialog checks each request against them (see
-:ref:`cluster-submission-checks`); a profile without rows is not checked. The
-list belongs to the profile, not to a queue, so a request on another queue is
-checked against the same nodes.
+is not known. The submission dialog checks each request on the default queue,
+or on no named queue, against them (see :ref:`cluster-submission-checks`). A
+request on another queue, whose nodes may differ, and a profile without rows
+are not checked.
 
 1. Click ``Add node group``. The new row starts as one node of the profile's
    ``Cores per node``; edit its cells.
@@ -1617,12 +1622,11 @@ The presets record the nodes their schedulers listed on 12 December 2026:
      - 64
      - 510
 
-A profile already saved keeps the node list it was saved with: a saved SCARF
-profile has no rows and 24 ``Cores per node``, and a saved Redwood profile has
-19 nodes of 32 processes and 28 of 64 with no memory. Enter the figures above on
-the ``Nodes`` tab to have requests checked against them. A SCARF or Redwood
-profile on the preset's host saved without any node list takes the preset's
-(see :doc:`/compatibility_policy`).
+A saved profile keeps the node list and ``Cores per node`` it was saved with,
+including a list with no memory figures, which the memory check skips. A SCARF
+or Redwood profile on the preset's host saved without any node list takes the
+preset's (see :doc:`/compatibility_policy`). Enter the figures above on the
+``Nodes`` tab to have an older saved profile checked against them.
 
 Monitoring and retrieval
 ~~~~~~~~~~~~~~~~~~~~~~~~

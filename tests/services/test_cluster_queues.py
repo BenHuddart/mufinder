@@ -347,3 +347,19 @@ def test_node_group_issues_name_each_bad_cell_by_row() -> None:
         "The node group in row 3: memory per node must be a positive number of GB.",
     ]
     assert node_group_issues(groups[:1]) == []
+
+
+def test_node_group_issues_refuse_memory_that_is_not_finite() -> None:
+    groups = (ClusterNodeGroup(count=1, processes=32, memory_gb=float("inf")),)
+
+    assert node_group_issues(groups) == [
+        "The node group in row 1: memory per node must be a positive number of GB."
+    ]
+
+
+def test_max_memory_search_is_bounded_by_the_job() -> None:
+    # A typo of ten million processes per node must not make the hint hang.
+    groups = (ClusterNodeGroup(count=2, processes=10_000_000, memory_gb=100.0),)
+
+    assert max_memory_per_process_gb(1, None, groups) == 100.0
+    assert max_memory_per_process_gb(4, None, groups) == 50.0

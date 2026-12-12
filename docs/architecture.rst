@@ -1378,7 +1378,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``submission_template_notes`` gives the submission dialog's warnings,
        one about the queue (a template that sets its own partition, or text
        that does not use the chosen queue) and one about the memory request
-       (``SubmissionTemplateNotes``). The
+       (``SubmissionTemplateNotes``); ``template_sends_memory_request`` and
+       ``mem_per_cpu_request_gb`` give the per-CPU memory the script sends,
+       which the node-memory check uses. The
        setup dialog, the editor, the submission dialog's hints and keyword
        generation call these rather than reading a template themselves.
    * - ``mufinder.services.script_template_detect``

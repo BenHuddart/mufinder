@@ -231,7 +231,9 @@ def node_group_issues(node_groups: Sequence[ClusterNodeGroup]) -> list[str]:
             issues.append(f"{label}: the number of nodes must be a positive whole number.")
         if not _is_positive_whole(group.processes):
             issues.append(f"{label}: processes per node must be a positive whole number.")
-        if group.memory_gb is not None and not group.memory_gb > 0:
+        if group.memory_gb is not None and not (
+            math.isfinite(group.memory_gb) and group.memory_gb > 0
+        ):
             issues.append(f"{label}: memory per node must be a positive number of GB.")
     return issues
 
@@ -382,11 +384,12 @@ def max_memory_per_process_gb(
         if capacity_issue(total, node_groups):
             return None
         # Every memory per process at which some node's capacity steps down.
+        # No node takes more of the job's processes than the job has.
         candidates = sorted(
             {
                 _exact(group.memory_gb) / held
                 for group in node_groups
-                for held in range(1, group.processes + 1)
+                for held in range(1, min(group.processes, total) + 1)
             },
             reverse=True,
         )

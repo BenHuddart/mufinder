@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from typing import Iterable
 
 from PySide6.QtCore import QSettings
@@ -174,13 +175,15 @@ def _template_text(value) -> str:  # noqa: ANN001
 
 
 def _positive_float(value) -> float | None:  # noqa: ANN001
-    if value in {None, ""}:
+    """``value`` as a finite positive number, or ``None`` for anything else."""
+
+    if value is None or isinstance(value, (bool, list, dict)) or value == "":
         return None
     try:
         parsed = float(value)
     except (TypeError, ValueError):
         return None
-    return parsed if parsed > 0 else None
+    return parsed if math.isfinite(parsed) and parsed > 0 else None
 
 
 def _normalise_queue(queue: ClusterQueue, *, queue_system: str) -> ClusterQueue | None:

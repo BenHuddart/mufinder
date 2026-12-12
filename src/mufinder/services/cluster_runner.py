@@ -35,7 +35,7 @@ _REPORTED_FINISHED = frozenset(
 )
 
 
-def _same_credential_target(previous: ClusterConfig, current: ClusterConfig) -> bool:
+def same_credential_target(previous: ClusterConfig, current: ClusterConfig) -> bool:
     """Return whether cached credentials for ``previous`` may be offered to ``current``.
 
     Credentials are reused only when the profile still names the same account on
@@ -212,7 +212,7 @@ class ClusterJobRunner(QObject):
             resolved_credentials.target_secret is None
             and resolved_credentials.jump_secret is None
             and self._config is not None
-            and _same_credential_target(self._config, config)
+            and same_credential_target(self._config, config)
             and self._credential_cache is not None
         ):
             resolved_credentials = self._credential_cache

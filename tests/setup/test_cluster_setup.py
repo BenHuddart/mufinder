@@ -767,7 +767,7 @@ def test_node_groups_saved_before_node_memory_load_unchanged() -> None:
     assert load_cluster_config(settings, "Redwood").node_groups == config.node_groups
 
 
-@pytest.mark.parametrize("memory", ["", "lots", 0, -5, None])
+@pytest.mark.parametrize("memory", ["", "lots", 0, -5, None, [1], {"gb": 1}, "inf", True])
 def test_unusable_node_memory_reads_as_unknown(memory: object) -> None:
     settings = _FakeSettings()
     settings.setValue("clusters/names", ["custom"])
