@@ -246,7 +246,7 @@ class ChooseTransitionStateDialog(QDialog):
 
     #: The dialog was shown; the explorer's hop may now discover its loci.
     opened = Signal()
-    #: Link a saved transition state (site id) to a hop (key).
+    #: Link a saved transition state to a hop: the hop's key, the site id.
     link_requested = Signal(str, str)
 
     def __init__(self, parent: QWidget | None = None) -> None:

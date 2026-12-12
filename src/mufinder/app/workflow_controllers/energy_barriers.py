@@ -130,6 +130,7 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_job_seed_provenance,
     energy_barrier_path_charge_state,
     energy_barrier_saddle_link_fields,
+    endpoint_rerun_reasons,
     resolve_energy_barrier_saddle_link,
     saved_transition_state_readout,
 )
@@ -285,6 +286,7 @@ from mufinder.app.workflow_parameters import (
     workflow_basic_parameter_names,
 )
 from mufinder.app.workflow_submission import (
+    ACTIVE_WORKFLOW_ROW_STATUSES,
     WorkflowSubmissionPlan,
     effective_row_status,
     workflow_row_state_is_configurable,
@@ -325,6 +327,14 @@ _DEFAULT_FORCE_TOL = ValueWithUnit(0.05, _FORCE_TOL_UNIT)
 _PATH_SYMMETRY_NOTE_CACHE_SIZE = 64
 _CACHE_MAX_SIZE = 64
 _DEFAULT_RIDGE_NUDGE_STEP_ANG = 0.10
+#: What Add hops says when the two sites have no symmetry-distinct hop to add.
+NO_HOPS_FOUND_TITLE = "No hops found"
+NO_HOPS_FOUND_TEXT = (
+    "No symmetry-distinct hop between these sites could be generated. If Max length is "
+    "set, raise it or leave it blank for Auto."
+)
+#: Card notes just worked out by show_path, for the Hessian the hop has now.
+_NOTES_FRESH = object()
 PATH_SYMMETRY_CRYSTAL_NOTE = "Paths use the crystal symmetry."
 PATH_SYMMETRY_MAGNETIC_NOTE = (
     "Paths use the magnetic order's symmetry, which is lower than the crystal symmetry."
@@ -586,6 +596,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._explorer_hops_signature: object = None
         self._explorer_hop_specs: dict[str, _ExplorerHopDiscoverySpec] = {}
         self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
+        # The (hop, inputs) whose discovery last failed: a refresh does not try it again,
+        # only Retry, reopening the dialog, choosing the hop again or changed inputs.
+        self._failed_discovery: tuple[str, object] | None = None
         self._ts_discovery_generation = 0
         self._ts_discovery_in_flight = False
         self._ts_discovery_active_key: tuple[str, tuple[object, ...]] | None = None
@@ -595,7 +608,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._ts_discovery_timer: QTimer | None = None
         self._endpoint_document: ProjectDocument | None = None
         #: The step card's extra lines for the hop shown: (key, Hessian lines, band lines).
-        self._card_notes: tuple[str, tuple[str, ...], tuple[str, ...]] = ("", (), ())
+        # The current hop's Saddle Hessian and Band notes: (key, the linked saddle's
+        # Hessian result they were worked out for, notes, notes). ``_NOTES_FRESH`` marks
+        # notes show_path has just worked out, for whatever Hessian the hop has now.
+        self._card_notes: tuple[str, object, tuple[str, ...], tuple[str, ...]] = (
+            "",
+            _NOTES_FRESH,
+            (),
+            (),
+        )
         #: Whether showing a hop filled the step card during the current refresh.
         self._card_shown = False
 
@@ -778,6 +799,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             parent=self.dialog_parent(),
         )
         if choice.requested_route:
+            # The user is going elsewhere: the Add hops dialog would stay over the page.
+            view = self._view_getter()
+            if view is not None:
+                view.close_add_hops_dialog()
             self._deps.show_page(choice.requested_route)
             return
         if not choice.keys:
@@ -819,7 +844,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         charge state, and a maximum path length, when given, must be positive.
         Matching physical hops keep their key and per-path ``row_settings``
         (including ``saddle_site_id``) across regeneration. Returns whether the
-        hops were generated; a refused request says why and returns ``False``.
+        hops were generated; a refused request, or one that finds no hop, says
+        why, changes nothing and returns ``False``.
         """
 
         document = self._context.document()
@@ -860,6 +886,13 @@ class EnergyBarriersController(CompletedRowEditsController):
             product_key,
             max_distance_ang=max_distance_ang,
         )
+        if not candidates:
+            # Nothing changes, and the Add hops dialog stays open for another try.
+            self._context.show_info(
+                NO_HOPS_FOUND_TITLE,
+                NO_HOPS_FOUND_TEXT,
+            )
+            return False
         state = energy_barrier_form_state(document)
         state["selected_reactant_key"] = reactant_key
         state["selected_product_key"] = product_key
@@ -1204,8 +1237,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._context.status_message(f"Marked '{record.name}' as a stopping site")
         return True
 
-    def nudge_transition_state_off_ridge_action(self, site_id_str: str) -> StoppingSite | None:
-        """Create a child transition state nudged along a transverse imaginary mode."""
+    def nudge_transition_state_off_ridge_action(
+        self, site_id_str: str, hop_key: str = ""
+    ) -> StoppingSite | None:
+        """Create a child transition state nudged along a transverse imaginary mode.
+
+        The direction transverse to the reaction path is ``hop_key``'s; without one, the
+        hop the explorer shows.
+        """
 
         document = self._context.document()
         if document is None:
@@ -1277,7 +1316,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 except EnergyBarrierError:
                     pass
 
-        hop_tangent = self._hop_tangent_in_ts_frame(document, record)
+        hop_tangent = self._hop_tangent_in_ts_frame(document, record, hop_key=hop_key)
         if hop_tangent is None:
             self._deps.show_warning(
                 "Nudge off ridge unavailable",
@@ -1548,6 +1587,20 @@ class EnergyBarriersController(CompletedRowEditsController):
         valid_keys = [key for key in str_keys if key in neb_by_key]
         if not valid_keys:
             return False
+        states = self.build_states()
+        active = [
+            key
+            for key in valid_keys
+            if str(getattr(states.get(key), "status", "")).strip().lower()
+            in ACTIVE_WORKFLOW_ROW_STATUSES
+        ]
+        if active:
+            # The one check for every way in: the card, the row menu and Link to this hop.
+            self._deps.show_warning(
+                "NEB job running",
+                "Wait for the hop's NEB job to finish before changing its transition state or seed.",
+            )
+            return False
 
         if record is not None:
             saddle_charge = canonical_charge_state(record.charge_state) or None
@@ -1787,7 +1840,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         view = self._view_getter()
         if view is None:
             return
-        self._card_notes = (key, (), ())
+        self._card_notes = (key, _NOTES_FRESH, (), ())
         if not key:
             view.clear_neb_preview()
             view.set_hop_card(HopCardModel())
@@ -1795,7 +1848,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         band = self._completed_bands().get(key)
         if band is not None:
             band_notes = self._show_band(view, key, band)
-            self._card_notes = (key, (), band_notes)
+            self._card_notes = (key, _NOTES_FRESH, (), band_notes)
         else:
             try:
                 preview = self.path_preview(key)
@@ -1823,6 +1876,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 if preview.mode_angle_deg is not None:
                     self._card_notes = (
                         key,
+                        _NOTES_FRESH,
                         (f"Imaginary mode {preview.mode_angle_deg:.1f}° from the hop",),
                         (),
                     )
@@ -1838,7 +1892,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         the linked saddle's imaginary mode and the band, when it is known.
         """
 
-        document = self._context.document()
         hop = self._band_name(key, band)
         ts_path = _transition_state_file_path(band.result)
         if ts_path is None or not ts_path.exists():
@@ -1855,6 +1908,35 @@ class EnergyBarriersController(CompletedRowEditsController):
             return ()
 
         initial_energy = images[0].energy
+        band_notes = self._band_mode_angle_notes(key, band, images)
+        view.set_neb_preview(
+            image_rows=[
+                EnergyBarrierPreviewImageRow(
+                    label=f"Image {number}",
+                    distance=f"{distance:.3f} Å",
+                    energy=format_energy_mev(image.energy - initial_energy, signed=True),
+                    distance_value=distance,
+                    energy_value=image.energy,
+                )
+                for number, (image, distance) in enumerate(zip(images, distances), start=1)
+            ],
+            structures=[self._image_structure(band.job.label, image) for image in images],
+            path_name=lambda: self._band_name(key, band),
+            provenance=lambda job_id=band.job.id: export_provenance(
+                self._context.document(), (job_id,)
+            ),
+        )
+        return band_notes
+
+    def _band_mode_angle_notes(
+        self,
+        key: str,
+        band: EnergyBarrierCompletedNebCandidate,
+        images: Sequence[TransitionStateImage],
+    ) -> tuple[str, ...]:
+        """The band's step-card lines: its linked saddle's imaginary mode against the band."""
+
+        document = self._context.document()
         band_notes: list[str] = []
         candidate = next((item for item in self.candidates() if item.key == key), None)
         if document is not None and candidate is not None:
@@ -1885,25 +1967,22 @@ class EnergyBarriersController(CompletedRowEditsController):
                     )
                     if angle_deg is not None:
                         band_notes.append(f"Imaginary mode {angle_deg:.1f}° from the band")
-
-        view.set_neb_preview(
-            image_rows=[
-                EnergyBarrierPreviewImageRow(
-                    label=f"Image {number}",
-                    distance=f"{distance:.3f} Å",
-                    energy=format_energy_mev(image.energy - initial_energy, signed=True),
-                    distance_value=distance,
-                    energy_value=image.energy,
-                )
-                for number, (image, distance) in enumerate(zip(images, distances), start=1)
-            ],
-            structures=[self._image_structure(band.job.label, image) for image in images],
-            path_name=lambda: self._band_name(key, band),
-            provenance=lambda job_id=band.job.id: export_provenance(
-                self._context.document(), (job_id,)
-            ),
-        )
         return tuple(band_notes)
+
+    def _card_notes_for(self, key: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """Hop ``key``'s Saddle Hessian and Band notes, worked out again from the project."""
+
+        band = self._completed_bands().get(key)
+        if band is not None:
+            images = self._band_images(band.result)
+            return ((), self._band_mode_angle_notes(key, band, images) if images else ())
+        try:
+            preview = self.path_preview(key)
+        except ValueError:
+            return ((), ())
+        if preview is None or preview.mode_angle_deg is None:
+            return ((), ())
+        return ((f"Imaginary mode {preview.mode_angle_deg:.1f}° from the hop",), ())
 
     # --- the step card ---
 
@@ -1916,9 +1995,17 @@ class EnergyBarriersController(CompletedRowEditsController):
         projection = self.hop_projection(key)
         if projection is None:
             return HopCardModel()
-        notes_key, hessian_notes, band_notes = self._card_notes
+        hessian_revision = (
+            projection.saddle.phonon_result_id if projection.saddle is not None else None
+        )
+        notes_key, notes_revision, hessian_notes, band_notes = self._card_notes
         if notes_key != key:
             hessian_notes, band_notes = (), ()
+        elif notes_revision is not _NOTES_FRESH and notes_revision != hessian_revision:
+            # The linked saddle's Hessian finished, changed or went since the notes were
+            # worked out: its mode's angle is worked out again, without redrawing the viewer.
+            hessian_notes, band_notes = self._card_notes_for(key)
+        self._card_notes = (key, hessian_revision, hessian_notes, band_notes)
         return hop_card_model(
             projection,
             view.row_for_key(key),
@@ -1996,7 +2083,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         elif action == "open_modes" and site_id:
             self.open_transition_state_modes(site_id)
         elif action == "nudge" and site_id:
-            self.nudge_transition_state_off_ridge_action(site_id)
+            self.nudge_transition_state_off_ridge_action(site_id, hop_key=key)
         elif action == "mark_stopping" and site_id:
             self.mark_transition_state_as_stopping_site(site_id)
         elif action == "configure":
@@ -3128,11 +3215,13 @@ class EnergyBarriersController(CompletedRowEditsController):
             return
         hop_key = view.transition_state_explorer.selected_hop_key()
         if hop_key:
+            self._failed_discovery = None
             self._request_hop_candidates(hop_key)
 
     def _retry_hop_candidates(self, hop_key: str) -> None:
         """Try discovering ``hop_key``'s loci again after a failure."""
 
+        self._failed_discovery = None
         if (
             self._applied_explorer_hop_state is not None
             and self._applied_explorer_hop_state[0] == hop_key
@@ -3151,6 +3240,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         view = self._view_getter()
         if view is None:
             return
+        self._failed_discovery = None
         if view.choose_dialog_open():
             self._request_hop_candidates(hop_key)
 
@@ -3165,6 +3255,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         uep_cached, cached_uep = self._cached_uep_field(spec.uep_spec)
         cached = self._ts_candidates_cache.get(spec.cache_key)
         state_sig = (hop_key, spec.cache_key, spec.uep_sig)
+        if self._failed_discovery == (hop_key, spec.cache_key):
+            # The explorer still says why; asking again waits for Retry.
+            return
         if cached is not None and uep_cached:
             if self._applied_explorer_hop_state == state_sig:
                 return
@@ -3189,6 +3282,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             if failure:
                 explorer.set_hop_discovery_failed(hop_key, failure)
                 self._applied_explorer_hop_state = None
+                self._failed_discovery = (hop_key, spec.cache_key)
                 return
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
@@ -3284,6 +3378,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 if item.generation == self._ts_discovery_generation and explorer is not None:
                     explorer.set_hop_discovery_failed(item.hop_key, item.failure)
                     self._applied_explorer_hop_state = None
+                    self._failed_discovery = (item.hop_key, item.cache_key)
                 continue
             self._remember_ts_candidates(item.cache_key, item.candidates)
             if (
@@ -3510,8 +3605,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         }
         rows: list[EnergyBarrierSourceRow] = []
         lengths: dict[str, float | None] = {}
+        pairs: dict[str, str] = {}
         for candidate in self.candidates():
             lengths[candidate.key] = candidate.path.length_ang
+            labels = energy_barrier_source_site_labels(
+                document, raw_sources_by_key.get(candidate.key)
+            )
+            if labels is not None:
+                pairs[candidate.key] = f"{labels[0]} → {labels[1]}"
             band = bands.get(candidate.key)
             raw_source = raw_sources_by_key.get(candidate.key, {})
             endpoint_stale = (
@@ -3561,10 +3662,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 float_from_source(source, "path_length_ang") if source is not None else None
             )
 
-        # The hop name leads with its site pair; shorter hops of a pair come first, and
-        # bands whose hop is no longer generated follow the hops, in the same order.
+        # By site pair, then shorter hops of a pair first, then the full name (its
+        # direction); bands whose hop is no longer generated follow the hops, in the
+        # same order.
         def by_site_pair(row: EnergyBarrierSourceRow) -> tuple[object, ...]:
-            return (natural_sort_key(row.hop), lengths.get(row.key) or math.inf, row.key)
+            return (
+                natural_sort_key(pairs.get(row.key, row.hop)),
+                lengths.get(row.key) or math.inf,
+                natural_sort_key(row.hop),
+                row.key,
+            )
 
         return sorted(rows, key=by_site_pair) + sorted(result_only, key=by_site_pair)
 
@@ -3702,13 +3809,18 @@ class EnergyBarriersController(CompletedRowEditsController):
                     inspector_rev_parts.append(str(eff_record.id))
             elif band is None and summary is not None and summary.direct_saddle is not None:
                 direct = summary.direct_saddle
-                if direct.comparable and direct.classical_forward_eV is not None:
+                # The card's rule (the hop projection's): an endpoint relaxed again since
+                # the hop was generated no longer gives this hop's direct barrier.
+                rerun = endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
+                tooltip_lines.extend(rerun)
+                if not rerun and direct.comparable and direct.classical_forward_eV is not None:
                     method = METHOD_DIRECT
                     forward_text = format_energy_mev(direct.classical_forward_eV, signed=True)
                     reverse_text = format_energy_mev(direct.classical_reverse_eV, signed=True)
                     delta_text = format_energy_mev(direct.endpoint_delta_eV, signed=True)
                     forward_zpe_text = _format_quantum_barrier_cell(direct)
-                tooltip_lines.extend(_barrier_tooltip_lines(direct, prefix="Direct saddle"))
+                if not rerun:
+                    tooltip_lines.extend(_barrier_tooltip_lines(direct, prefix="Direct saddle"))
                 if eff_record is not None:
                     inspector_rev_parts.append(str(eff_record.id))
         elif band is not None:
@@ -4234,12 +4346,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         return vec.astype(float) @ r_cart
 
     def _hop_tangent_in_ts_frame(
-        self, document: ProjectDocument, record: StoppingSite
+        self, document: ProjectDocument, record: StoppingSite, *, hop_key: str = ""
     ) -> np.ndarray | None:
-        """Return the hop tangent Cartesian vector rotated into ``record``'s frame."""
+        """Return ``hop_key``'s tangent (else the explorer's hop's) rotated into ``record``'s frame."""
 
         view = self._view_getter()
-        active_hop_key = (
+        active_hop_key = hop_key or (
             view.transition_state_explorer.selected_hop_key() if view is not None else ""
         )
         candidates = self.candidates()

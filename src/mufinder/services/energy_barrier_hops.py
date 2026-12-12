@@ -786,9 +786,15 @@ def _endpoint_energy_run_id(
     return run.id if run is not None else None
 
 
-def _endpoint_rerun_reasons(
+def endpoint_rerun_reasons(
     document: ProjectDocument, reactant: QuantumSourceCandidate, product: QuantumSourceCandidate
 ) -> tuple[str, ...]:
+    """Say which of a hop's endpoints was relaxed again since the hop was generated.
+
+    Empty when both endpoints' energies still come from the hop's own runs; a direct
+    barrier is withheld otherwise.
+    """
+
     reasons: list[str] = []
     for role, endpoint in (("initial", reactant), ("final", product)):
         if _endpoint_energy_run_id(document, endpoint) != endpoint.run.id:
@@ -934,7 +940,7 @@ def energy_barrier_hop_projection(
             # A live link is the saddle evaluated, with or without a band; the
             # direct route belongs to it, never to a seed the hop no longer links.
             if summary.direct_saddle is not None and live_record is not None and not saddle_stale:
-                rerun = _endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
+                rerun = endpoint_rerun_reasons(document, candidate.reactant, candidate.product)
                 direct = (
                     HopBarrierEnergies(method="direct", comparable=False, caveats=rerun)
                     if rerun

@@ -1518,6 +1518,9 @@ class TransitionStateExplorerWidget(QWidget):
         )
         self._saved_empty_label.setVisible(not self._saved_rows)
         self._update_saved_action_states()
+        # The table's own signal was blocked while it was rebuilt; say once what is
+        # selected now, so a window acting on the selection (Link to this hop) follows.
+        self.saved_selection_changed.emit()
 
     def clear(self) -> None:
         """Reset hops, candidates, structure, overlays, and plot."""

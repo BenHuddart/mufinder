@@ -109,6 +109,9 @@ Running the workflow
    line, or on the row menu for several hops at once, links a saved transition
    state (relaxed or unrelaxed, of matching charge state) or resets to
    ``Auto (IDPP)``. A single transition state can be linked to several hops.
+   While a hop's NEB job is queued or running, its transition state and seed
+   stay as they are: ``Unlink`` and the seed actions are disabled, and
+   ``Link to this hop`` says to wait for the job.
 6. **Remove hops you do not need.** Use a row's ``x`` button,
    ``Remove selected``, the row menu's ``Remove`` entry, or the ``Delete`` /
    ``Backspace`` shortcuts in the table. Removing a hop removes its
@@ -225,7 +228,8 @@ The ``Choose transition state`` window
   the hand-off actions). ``Link to this hop`` links the selected saved
   transition state to the hop the window shows. Candidate loci are found only
   while the window is open, for the hop it shows; if finding them fails the
-  window says why and offers ``Retry``.
+  window says why and offers ``Retry``, and does not try again by itself until
+  ``Retry``, the window is opened again or the hop changes.
 
 Site names come directly from the project's ``StoppingSite`` records (including
 pinned summary labels such as ``8g · site 1`` and custom names), with relative

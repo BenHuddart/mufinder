@@ -87,7 +87,8 @@ def hop_card_model(
     lines: dict[str, HopCardLine] = {}
     actions: dict[str, HopCardAction] = {}
 
-    _direct_route(p, saddle, frozen, lines, actions)
+    can_relink = row is not None and row_can_choose_saddle(row)
+    _direct_route(p, saddle, frozen, can_relink, lines, actions)
     _neb_route(p, row, row_status, frozen, band_notes, lines, actions)
 
     subheading_parts = []
@@ -115,6 +116,7 @@ def _direct_route(
     p: EnergyBarrierHopProjection,
     saddle: HopSaddleActions,
     frozen: bool,
+    can_relink: bool,
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
 ) -> None:
@@ -136,8 +138,12 @@ def _direct_route(
     )
     actions["unlink"] = HopCardAction(
         visible=not frozen and not link.is_auto,
-        tooltip="Remove the link, so the hop has no direct barrier and its NEB starts from "
-        "Auto (IDPP).",
+        enabled=can_relink,
+        tooltip=(
+            "Remove the link, so the hop has no direct barrier and its NEB starts from Auto (IDPP)."
+            if can_relink
+            else "Wait for the NEB job to finish before changing its transition state."
+        ),
     )
 
     readout = p.saddle
@@ -262,7 +268,7 @@ def _energy_details(energies: HopBarrierEnergies) -> tuple[str, ...]:
 
 def _seed_text(p: EnergyBarrierHopProjection) -> str:
     seed = p.submitted_seed
-    if seed is None:
+    if seed is None or not seed.seeding_mode:
         return ""
     if seed.seeding_mode == "auto_idpp":
         return AUTO_SEED_TEXT
@@ -291,8 +297,11 @@ def _neb_route(
     seed_details: list[str] = []
     if link.stale_reason:
         seed_details.append(link.stale_reason)
-    if p.neb_job_id is not None and p.seed_differs_from_link:
-        seed_details.append(f"Submitted with: {_seed_text(p)}")
+    submitted = _seed_text(p) if p.neb_job_id is not None else ""
+    # A band keeps what it was submitted with: say so whenever that reads differently
+    # from the live link (another site, a renamed one, or one since relaxed).
+    if submitted and (p.seed_differs_from_link or submitted != seed_status):
+        seed_details.append(f"Submitted with: {submitted}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
     status_word = (row.status if row is not None else p.neb_job_status).strip()
     can_choose = row is not None and row_can_choose_saddle(row)

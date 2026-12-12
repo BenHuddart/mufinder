@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHeaderView,
     QLabel,
+    QMessageBox,
     QProgressDialog,
     QTabWidget,
     QToolButton,
@@ -2522,8 +2523,12 @@ def test_main_window_generates_same_site_energy_barrier_paths(qapp, tmp_path: Pa
 
 
 def test_main_window_generates_energy_barrier_paths_with_user_max_length(
-    qapp, tmp_path: Path
+    qapp, tmp_path: Path, monkeypatch
 ) -> None:
+    told: list[str] = []
+    monkeypatch.setattr(
+        QMessageBox, "information", lambda _parent, title, _text: told.append(title)
+    )
     window = MainWindow()
     service = ProjectService()
     doc = service.create_project(tmp_path / "barrier_max_length_doc.mufinder", "BarrierMaxLength")
@@ -2603,10 +2608,14 @@ def test_main_window_generates_energy_barrier_paths_with_user_max_length(
     doc.sites[site_a.id] = site_a
     doc.sites[site_b.id] = site_b
 
-    window._energy_barriers_controller.generate_paths(str(site_a.id), str(site_b.id), "1.9")
+    added = window._energy_barriers_controller.generate_paths(str(site_a.id), str(site_b.id), "1.9")
 
+    # No hop is that short: Add hops says so, stays open, and changes nothing.
+    assert added is False
+    assert told == ["No hops found"]
     assert window._energy_barriers_controller.candidates() == []
-    assert window._document.ui_state["energy_barriers_form"]["max_path_length_ang"] == 1.9
+    form = window._document.ui_state.get("energy_barriers_form", {})
+    assert "max_path_length_ang" not in form
     window.close()
 
 

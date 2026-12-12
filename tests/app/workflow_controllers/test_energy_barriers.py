@@ -6,6 +6,8 @@ materialization, ``NUM_FARMS`` rendering and ``validate_artifacts``.
 
 from __future__ import annotations
 
+import copy
+
 import dataclasses
 
 from datetime import timedelta
@@ -512,11 +514,13 @@ def test_energy_barriers_same_named_hops_give_their_direction(tmp_path: Path) ->
         "path_index": 2,
         "path_start_fractional": [0.0, 0.0, 0.0],
         "path_end_fractional": [0.0, 0.0, 0.25],
+        "path_length_ang": 1.25,
     }
     first = {
         **source,
         "path_start_fractional": [0.0, 0.0, 0.0],
         "path_end_fractional": [0.25, 0.25, 0.0],
+        "path_length_ang": 1.768,
     }
     document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = [first, second]
     view = _FakeEnergyBarriersView()
@@ -524,9 +528,10 @@ def test_energy_barriers_same_named_hops_give_their_direction(tmp_path: Path) ->
 
     controller.refresh_view()
 
-    assert sorted(row.hop for row in view.sources[-1]) == [
-        "siteA → siteB along [1 1 0]",
+    # One site pair: the shorter hop comes first, whatever its direction's name.
+    assert [row.hop for row in view.sources[-1]] == [
         "siteA → siteB along c",
+        "siteA → siteB along [1 1 0]",
     ]
 
 
@@ -1147,6 +1152,24 @@ def test_energy_barriers_controller_generate_paths_validates_its_inputs(tmp_path
     controller.generate_paths(reactant, product)
     assert infos[-1][0] == "Charge-state mismatch"
     assert document.ui_state["energy_barriers_form"]["generated_sources"] == [source]
+
+
+def test_add_hops_that_finds_no_hop_says_so_and_changes_nothing(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    infos: list[tuple[str, str]] = []
+    persisted: list[str] = []
+    controller = _neb_controller(service, document, output_root, infos=infos, persisted=persisted)
+    before = copy.deepcopy(document.ui_state["energy_barriers_form"])
+
+    # No hop between the two sites is as short as 0.01 Å.
+    added = controller.generate_paths(source["reactant_site_id"], source["product_site_id"], "0.01")
+
+    assert added is False
+    assert infos[-1][0] == "No hops found"
+    assert "raise it or leave it blank for Auto" in infos[-1][1]
+    assert document.ui_state["energy_barriers_form"] == before
+    assert persisted == []
 
 
 def test_energy_barriers_controller_generates_and_removes_paths(tmp_path: Path) -> None:
@@ -2416,38 +2439,39 @@ def test_energy_barriers_promote_neb_peak_preserves_distorted_supercell_and_reje
     assert warnings
 
 
+#: A Gamma-point Hessian whose one imaginary mode is 10° from a hop along a.
+_ALIGNED_PHONON_TEXT = "\n".join(
+    [
+        " BEGIN header",
+        " Number of ions 3",
+        " Number of branches 1",
+        " Number of wavevectors 1",
+        " Frequencies in cm-1",
+        " Unit cell vectors (A)",
+        "   5.000000 0.000000 0.000000",
+        "   0.000000 5.000000 0.000000",
+        "   0.000000 0.000000 5.000000",
+        " Fractional Co-ordinates",
+        "      1   0.000000 0.000000 0.000000   Si  28.0855",
+        "      2   0.520000 0.500000 0.500000   Si  28.0855",
+        "      3   0.500000 0.250000 0.250000   H:mu   0.113429",
+        " END header",
+        " q-pt=    1  0.000000  0.000000  0.000000   1.000000",
+        "      1   -380.000000",
+        " Phonon Eigenvectors",
+        " Mode Ion   X                          Y                          Z",
+        "    1   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+        "    1   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
+        "    1   3   0.984808 0.000000  0.173648 0.000000  0.000000 0.000000",
+    ]
+)
+
+
 def test_energy_barriers_imaginary_mode_tangent_angle_in_preview(tmp_path: Path) -> None:
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
     phonon_file = tmp_path / "aligned.phonon"
-    phonon_file.write_text(
-        "\n".join(
-            [
-                " BEGIN header",
-                " Number of ions 3",
-                " Number of branches 1",
-                " Number of wavevectors 1",
-                " Frequencies in cm-1",
-                " Unit cell vectors (A)",
-                "   5.000000 0.000000 0.000000",
-                "   0.000000 5.000000 0.000000",
-                "   0.000000 0.000000 5.000000",
-                " Fractional Co-ordinates",
-                "      1   0.000000 0.000000 0.000000   Si  28.0855",
-                "      2   0.520000 0.500000 0.500000   Si  28.0855",
-                "      3   0.500000 0.250000 0.250000   H:mu   0.113429",
-                " END header",
-                " q-pt=    1  0.000000  0.000000  0.000000   1.000000",
-                "      1   -380.000000",
-                " Phonon Eigenvectors",
-                " Mode Ion   X                          Y                          Z",
-                "    1   1   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
-                "    1   2   0.000000 0.000000  0.000000 0.000000  0.000000 0.000000",
-                "    1   3   0.984808 0.000000  0.173648 0.000000  0.000000 0.000000",
-            ]
-        ),
-        encoding="utf-8",
-    )
+    phonon_file.write_text(_ALIGNED_PHONON_TEXT, encoding="utf-8")
     ts_record, _j, _s, _p = _seed_relaxed_transition_state(
         service, document, name="Aligned TS", phonon_zpe_eV=0.40, phonon_file=phonon_file
     )
@@ -2458,6 +2482,30 @@ def test_energy_barriers_imaginary_mode_tangent_angle_in_preview(tmp_path: Path)
     assert preview is not None
     assert preview.saddle_cartesian is not None
     assert "imag mode 10.0° from hop" in preview.title
+
+
+def test_hop_card_mode_angle_follows_the_linked_saddles_hessian(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    phonon_file = tmp_path / "aligned.phonon"
+    phonon_file.write_text(_ALIGNED_PHONON_TEXT, encoding="utf-8")
+    ts_record, _j, _s, _p = _seed_relaxed_transition_state(
+        service, document, name="Aligned TS", phonon_zpe_eV=0.40, phonon_file=phonon_file
+    )
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    view.current_key = "source-key"
+    controller.show_path("source-key")
+    angle = "Imaginary mode 10.0° from the hop"
+    assert angle in view.cards[-1].lines["hessian"].details
+
+    # The Hessian goes, with nothing on the row to redraw the viewer: the card drops
+    # the angle on its next refresh rather than keeping the old mode's.
+    phonon_result_id = controller.hop_projection("source-key").saddle.phonon_result_id
+    assert phonon_result_id is not None
+    del document.results[phonon_result_id]
+    assert angle not in controller.hop_card("source-key").lines["hessian"].details
 
 
 def test_energy_barriers_stale_endpoint_and_stale_saddle_blocked_from_submission(
@@ -2966,6 +3014,10 @@ def test_completed_band_preserves_recorded_seed_label_across_renames_and_later_l
     controller.refresh_view()
     row_b = view.sources[-1][0]
     assert row_b.saddle_seed == "Original TS"
+    # The card's Seed line names the live link and keeps the band's recorded seed.
+    seed_line = _card_for(controller, view, "source-key").lines["seed"]
+    assert seed_line.status == "Renamed TS"
+    assert "Submitted with: Original TS" in seed_line.details
 
     # Case C: Linking a distinct TS afterwards keeps Original TS primary and surfaces Post-hoc TS.
     assert controller.set_path_saddle(["source-key"], ts_b.id) is True
@@ -4152,6 +4204,95 @@ def test_hop_card_unlink_and_cancel_ask_first(tmp_path: Path, monkeypatch) -> No
     controller.run_card_action("cancel", "source-key")
     assert asked[2][0][:2] == ("Cancel calculations", "Cancel 1 calculation?")
     assert cancelled == []
+
+
+def test_table_and_card_withhold_a_direct_barrier_once_an_endpoint_is_relaxed_again(
+    tmp_path: Path,
+) -> None:
+    from tests.services.test_energy_barrier_hops import _comparable_endpoints_and_saddle
+
+    service = ProjectService()
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], record.id) is True
+    controller.refresh_view()
+    row = view.row_for_key("source-key")
+    assert (row.method, row.barrier_forward) == ("direct", "+50 meV")
+
+    # A rerun of the initial site's job: a new run, and the site's energy follows it.
+    site = document.sites[UUID(source["reactant_site_id"])]
+    rerun = CalculationRun(
+        job_id=UUID(source["reactant_job_id"]),
+        status=JobStatus.COMPLETED,
+        convergence_achieved=True,
+        run_index=1,
+    )
+    rerun_result = _Result(calculation_run_id=rerun.id, data={"final_energy_eV": -101.0})
+    rerun.result_id = rerun_result.id
+    document.runs[rerun.id] = rerun
+    document.results[rerun_result.id] = rerun_result
+    site.record_relaxation(rerun.id, total_energy_eV=-101.0, fractional_position=None)
+    controller.refresh_view()
+
+    row = view.row_for_key("source-key")
+    assert (row.method, row.barrier_forward) == ("", "–")
+    assert "initial site was relaxed again" in row.tooltip
+    card = _card_for(controller, view, "source-key")
+    assert card.lines["result"].status == "No comparable energy difference"
+
+
+def test_hop_card_nudges_across_its_own_hop_not_the_explorers(tmp_path: Path, monkeypatch) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS card")
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    nudged: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        controller,
+        "nudge_transition_state_off_ridge_action",
+        lambda site_id, hop_key="": nudged.append((site_id, hop_key)),
+    )
+    view.transition_state_explorer.select_hop("another-hop")
+
+    controller.run_card_action("nudge", "source-key")
+
+    # The transverse direction is the card's hop, whatever the explorer shows.
+    assert nudged == [(str(ts_record.id), "source-key")]
+
+
+def test_a_running_neb_keeps_its_transition_state_from_every_entry_point(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS card")
+    other, _job2, _s2, _p2 = _seed_relaxed_transition_state(service, document, name="TS other")
+    warnings: list[tuple[str, str]] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(
+            show_warning=lambda title, text: warnings.append((title, text))
+        ),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    set_job_state(neb, "running")
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+
+    # Link to this hop, the seed chooser and Unlink all end in set_path_saddle.
+    assert controller.link_transition_state("source-key", str(other.id)) is False
+    assert controller.set_path_saddle(["source-key"], None) is False
+    assert warnings[-1][0] == "NEB job running"
+    assert controller.hop_projection("source-key").link.name == "TS card"
+    card = _card_for(controller, view, "source-key")
+    assert card.actions["unlink"].visible and not card.actions["unlink"].enabled
+    assert not card.actions["choose_seed"].enabled
 
 
 def test_hop_card_choose_opens_the_dialog_on_the_hop(tmp_path: Path) -> None:

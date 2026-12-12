@@ -851,6 +851,12 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._add_hops_dialog = dialog
         dialog.open()
 
+    def close_add_hops_dialog(self) -> None:
+        """Close the Add hops dialog, as Cancel does, when it is open."""
+
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.reject()
+
     def _on_add_hops_closed(self, dialog: AddHopsDialog) -> None:
         if self._add_hops_dialog is dialog:
             self._add_hops_dialog = None

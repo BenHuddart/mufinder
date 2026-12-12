@@ -2244,6 +2244,18 @@ migration; code that imported one switches to the replacement named.
   check has no keys it leaves out. It needs no migration, since the key held
   no project data.
 
+The Energy Barriers page methods below were removed without a deprecation
+period when the page became one page with no tabs, so there is no tab to show
+or read. They were not persisted; the page's form state and row settings are
+unchanged, so projects need no migration.
+
+- ``show_paths_tab``, ``show_transition_states_tab`` and ``active_tab_index``
+  (``EnergyBarriersWidget``, ``mufinder.app.energy_barriers_widget``): drop the
+  call; the ``Hops`` table, viewer and step card are always shown. The
+  transition-state explorer is in the ``Choose transition state`` window:
+  ``open_choose_dialog`` shows it and ``choose_dialog_open`` says whether it is
+  open.
+
 The public helper below was removed once its ledger expiry (through 0.7.x)
 had passed. It was deprecated with a ``DeprecationWarning`` in 0.8.0, and its
 replacement has shipped since 0.6.0. It was not persisted, so projects need no

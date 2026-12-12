@@ -33,7 +33,7 @@ from mufinder.castep_io.ts_parser import parse_transition_state_file
 from mufinder.science.energy_barriers import band_distances_ang
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
-from tests.support.qt import open_and_take_focus
+from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.row_menu import (
     ENDED_ROW_STATUSES,
     assert_offers_no_reset,
@@ -688,9 +688,10 @@ def test_restoring_the_viewer_gives_the_keyboard_back_to_the_page(qapp) -> None:
     open_and_take_focus(window)
 
     window.close()
-    qapp.processEvents()
 
-    # The pop-out button docked back with the viewer, and the keyboard with it.
+    # The pop-out button docked back with the viewer, and the keyboard with it once
+    # the window manager has given the page's window back its activation.
+    assert pump_until(widget.isActiveWindow)
     assert widget.isAncestorOf(widget._popout_viewer_button)
     assert widget._popout_viewer_button.hasFocus()
     widget.close()
@@ -1938,6 +1939,105 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         qapp.processEvents()
 
 
+def test_add_hops_closes_when_its_site_picker_goes_to_another_page(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import muon_sites_dialog
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+        _stub_energy_barriers_deps,
+    )
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    shown: list[str] = []
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: widget,
+        deps=_stub_energy_barriers_deps(show_page=lambda route: shown.append(route) or True),
+    )
+    controller.bind_view(widget)
+    monkeypatch.setattr(
+        muon_sites_dialog,
+        "choose_sites",
+        lambda *_args, **_kwargs: muon_sites_dialog.SiteChoice(requested_route="muon_sites"),
+    )
+    try:
+        controller.refresh_view()
+        widget.open_add_hops_dialog()
+        dialog = widget.add_hops_dialog()
+        assert dialog is not None
+
+        # The catalogue's empty state sends the user to Muon Sites: Add hops must not
+        # stay over that page.
+        dialog._change_reactant_button.click()
+        qapp.processEvents()
+
+        assert shown == ["muon_sites"]
+        assert widget.add_hops_dialog() is None
+    finally:
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
+def test_failed_discovery_waits_for_retry_through_refreshes(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    attempts: list[int] = []
+
+    def _flaky_enumerate(**_kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ValueError("The hop's endpoints coincide.")
+        return ()
+
+    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _flaky_enumerate)
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1]
+        assert explorer._retry_discovery_button.isVisibleTo(explorer)
+
+        # A refresh that changes nothing the hop's loci depend on does not try again.
+        controller.refresh_view()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1]
+        assert explorer._retry_discovery_button.isVisibleTo(explorer)
+
+        explorer._retry_discovery_button.click()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert attempts == [1, 1]
+        assert not explorer._retry_discovery_button.isVisibleTo(explorer)
+    finally:
+        widget.choose_dialog.close()
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()
+
+
 def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
     qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2596,3 +2696,44 @@ def test_energy_barriers_card_width_is_remembered(qapp, tmp_path: Path) -> None:
     qapp.processEvents()
     assert again._card_scroll.width() == dragged
     again.close()
+
+
+def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+    from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from tests.app.test_transition_state_explorer_widget import (
+        _all_dimension_candidates,
+        _cubic_host,
+        _sample_saved_rows,
+    )
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        explorer.set_hops(
+            [
+                ExplorerHopOption(
+                    key="hop-1",
+                    label="Site 1 → Site 2",
+                    start_fractional=(0.5, 0.5, 0.0),
+                    end_fractional=(0.5, 0.5, 0.5),
+                    structure=_cubic_host(),
+                    candidates=_all_dimension_candidates(),
+                )
+            ]
+        )
+        dialog.show_for_hop("hop-1")
+        rows = _sample_saved_rows()
+        explorer.set_saved_transition_states(rows)
+        assert not dialog._link_button.isEnabled()
+
+        # Saving selects the new record without a click; Link follows the selection.
+        explorer.set_saved_transition_states(rows, selected_site_id="ts-saddle")
+        assert dialog._link_button.isEnabled()
+        linked: list[tuple[str, str]] = []
+        dialog.link_requested.connect(lambda hop, site: linked.append((hop, site)))
+        dialog._link_button.click()
+        assert linked == [("hop-1", "ts-saddle")]
+    finally:
+        explorer.shutdown()
+        dialog.close()
