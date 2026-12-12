@@ -247,8 +247,17 @@ def test_explicit_placement_that_fits_no_node_by_memory() -> None:
     groups = (ClusterNodeGroup(count=18, processes=32, memory_gb=190.0),)
 
     assert memory_issue(32, 32, 7.5, groups) == (
-        "32 processes at 7.5 GB each need 240 GB on a node. The job needs 1 such node; "
-        "the cluster profile lists 0 (18 nodes of 32 processes with 190 GB)."
+        "32 processes at 7.5 GB each need 240 GB on a node, and no node in the cluster "
+        "profile has that much (18 nodes of 32 processes with 190 GB)."
+    )
+
+
+def test_scheduler_placed_request_whose_one_process_fits_no_node() -> None:
+    groups = (ClusterNodeGroup(count=18, processes=32, memory_gb=190.0),)
+
+    assert memory_issue(1, None, 600.0, groups) == (
+        "No node in the cluster profile has 600 GB for one process "
+        "(18 nodes of 32 processes with 190 GB)."
     )
 
 

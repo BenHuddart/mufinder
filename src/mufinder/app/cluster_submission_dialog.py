@@ -24,14 +24,16 @@ from PySide6.QtWidgets import (
     QComboBox,
 )
 
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeyEvent
+from PySide6.QtCore import Qt, QTimer
+from shiboken6 import isValid
+from PySide6.QtGui import QKeyEvent, QShowEvent
 
 from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_ui_utils import resolve_cluster_credentials
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.farm_validation import check_farm_counts
 from mufinder.app.theme import (
+    controls_scroll_area,
     scaled_to_text,
     style_error_text,
     style_hint_text,
@@ -81,6 +83,27 @@ _SCHEDULER_PLACEMENT_TEXT = "Scheduler decides"
 #: lines need (``_fit_hint_heights``).
 _MINIMUM_WIDTH = 480
 
+#: The height the dialog opens at when its form needs no more.
+_INITIAL_HEIGHT = 480
+
+
+class _MinimumSizeLayout(QVBoxLayout):
+    """A layout the scroll area sizes by its minimum, not by height for width.
+
+    The form's wrapped hints carry the heights their lines need
+    (``_fit_hint_heights``), so its minimum size is the size it is shown at;
+    a scroll area asked for height for width would add the fields' preferred
+    heights and scroll a form that fits.
+    """
+
+    def hasHeightForWidth(self) -> bool:  # noqa: N802 - Qt override
+        return False
+
+
+#: The least height the form's scroll area keeps on a short screen, so a few of
+#: its rows still show.
+_MINIMUM_SCROLL_HEIGHT = 160
+
 
 class ClusterSubmissionDialog(QDialog):
     """Collect runtime options for remote cluster execution."""
@@ -127,9 +150,11 @@ class ClusterSubmissionDialog(QDialog):
         self._edit_cluster = edit_cluster
         # The directory the profile gave, so a username typed later can follow it.
         self._automatic_working_directory = ""
+        # Whether a refit to the screen waits for the next events.
+        self._fit_pending = False
 
         self.setWindowTitle("Run calculations on a remote cluster")
-        self.resize(620, 480)
+        self.resize(620, _INITIAL_HEIGHT)
 
         layout = QVBoxLayout(self)
 
@@ -300,7 +325,16 @@ class ClusterSubmissionDialog(QDialog):
         # Add the label as a full-row widget so it isn't cramped by the form's label column
         form.addRow(self._auth_hint)
 
-        layout.addWidget(form_group)
+        # The form scrolls when the screen is too short for it, so OK and
+        # Cancel below it always stay on screen (see _fit_to_screen).
+        self._scroll = controls_scroll_area(self)
+        self._scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        content = QWidget(self._scroll)
+        content_layout = _MinimumSizeLayout(content)
+        content_layout.setContentsMargins(0, 0, 0, 0)
+        content_layout.addWidget(form_group)
+        self._scroll.setWidget(content)
+        layout.addWidget(self._scroll, 1)
 
         self._button_box = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,
@@ -447,6 +481,7 @@ class ClusterSubmissionDialog(QDialog):
         """
 
         blocks = self._blocks()
+        appeared = []
         for label in (
             self._queue_issue,
             self._cores_issue,
@@ -455,6 +490,8 @@ class ClusterSubmissionDialog(QDialog):
             self._memory_issue,
         ):
             text = blocks.get(label, "")
+            if text and label.text() != text:
+                appeared.append(label)
             label.setText(text)
             self._form.setRowVisible(label, bool(text))
         verdict = check_farm_counts(
@@ -490,6 +527,17 @@ class ClusterSubmissionDialog(QDialog):
         if ok_button is not None:
             ok_button.setEnabled(not blocks)
         self._fit_hint_heights()
+        if appeared:
+            # A new reason OK is disabled is never left scrolled out of sight.
+            QTimer.singleShot(0, lambda: self._show_block(appeared[-1]))
+
+    def _show_block(self, label: QLabel) -> None:
+        """Scroll the form so ``label`` is in view, unless the dialog has gone."""
+
+        if not isValid(label) or label.isHidden():
+            return
+        self._scroll.widget().layout().activate()
+        self._scroll.ensureWidgetVisible(label, 0, 0)
 
     def _refresh_memory_hint(self) -> None:
         """Say how much memory per process the profile's nodes fit for this layout."""
@@ -962,7 +1010,83 @@ class ClusterSubmissionDialog(QDialog):
         ):
             hint.setMinimumHeight(0)
             needed = hint.heightForWidth(hint_width) if hint.text() and not hint.isHidden() else 0
-            hint.setMinimumHeight(needed if needed > hint.fontMetrics().lineSpacing() else 0)
+            # A one-line hint holds one line too: left to its own minimum, a
+            # label wrapped while it was narrow can keep asking for two.
+            hint.setMinimumHeight(needed)
+        self._fit_to_screen()
+        # Rows shown or hidden after this call settle with the next events.
+        if not self._fit_pending:
+            self._fit_pending = True
+            QTimer.singleShot(0, self._fit_when_settled)
+
+    def _fit_when_settled(self) -> None:
+        if not isValid(self):
+            return
+        self._fit_pending = False
+        self._fit_to_screen()
+
+    def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt override
+        """Fit again once shown, when the window frame's height is known."""
+
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: isValid(self) and self._settle_on_screen())
+
+    def _settle_on_screen(self) -> None:
+        """Fit to the screen, opening no taller than the form needs."""
+
+        self._fit_to_screen()
+        self.layout().activate()
+        self.resize(
+            self.width(),
+            min(
+                max(_INITIAL_HEIGHT, self.minimumSizeHint().height()),
+                self.maximumHeight(),
+            ),
+        )
+
+    def _fit_to_screen(self) -> None:
+        """Show the whole form where the screen has room, otherwise let it scroll.
+
+        The scroll area asks for the form's full minimum height, so on a tall
+        enough screen the dialog looks as it would without one. Where the
+        summary, the form and the buttons together are taller than the
+        screen's available height, the dialog is capped at that height and the
+        form scrolls, keeping OK and Cancel on screen.
+        """
+
+        content = self._scroll.widget()
+        # The hints' new heights reach the form's cached sizes only once its
+        # layouts are asked again.
+        self._form.invalidate()
+        content.layout().invalidate()
+        content_size = content.minimumSizeHint()
+        # The form lays its wrapped rows out for the width it is given.
+        content_height = content_size.height()
+        room = None
+        screen = self.screen()
+        if screen is not None:
+            frame = max(self.frameGeometry().height() - self.height(), 0)
+            available = screen.availableGeometry().height() - frame
+            outer = self.layout().contentsMargins()
+            spacing = self.layout().spacing()
+            others = (
+                outer.top()
+                + outer.bottom()
+                + max(
+                    self._summary_label.minimumSizeHint().height(),
+                    self._summary_label.minimumHeight(),
+                )
+                + self._button_box.sizeHint().height()
+                + 2 * spacing
+            )
+            room = max(available - others, scaled_to_text(_MINIMUM_SCROLL_HEIGHT))
+            self.setMaximumHeight(available)
+            if self.height() > available:
+                self.resize(self.width(), available)
+        scrolls = room is not None and content_height > room
+        height = room if scrolls else content_height
+        bar = self._scroll.verticalScrollBar().sizeHint().width() if scrolls else 0
+        self._scroll.setMinimumSize(content_size.width() + bar, height)
 
     def _apply_initial_config(self, *, default_cluster_name: str | None) -> None:
         config = self._initial_config

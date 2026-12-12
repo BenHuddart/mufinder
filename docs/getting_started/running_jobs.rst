@@ -215,6 +215,12 @@ description too, and ``OK`` stays disabled until the field is corrected;
 ``Enter`` does not submit past it. The block clears as soon as the request
 fits.
 
+The dialog opens showing all its settings where the screen has room. On a
+screen too short for them, the dialog is no taller than the screen, the
+``Submission Settings`` scroll, and ``OK`` and ``Cancel`` stay at the bottom; a
+block that appears is scrolled into view, so the reason ``OK`` is disabled is
+never out of sight.
+
 .. list-table::
    :header-rows: 1
    :widths: 50 30 20

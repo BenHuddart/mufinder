@@ -332,6 +332,11 @@ def memory_issue(
         if nodes <= available:
             return ""
         need = _gb(_exact(memory) * per_node)
+        if not available:
+            return (
+                f"{per_node} processes at {_gb(memory)} each need {need} on a node, and no "
+                f"node in the cluster profile has that much ({groups})."
+            )
         return (
             f"{per_node} processes at {_gb(memory)} each need {need} on a node. The job "
             f"needs {plural(nodes, 'such node')}; the cluster profile lists {available} "
@@ -342,6 +347,8 @@ def memory_issue(
     held = sum(group.count * processes_a_node_holds(group, memory) for group in node_groups)
     if total <= held:
         return ""
+    if not held:
+        return f"No node in the cluster profile has {_gb(memory)} for one process ({groups})."
     return (
         f"At {_gb(memory)} per process the nodes in the cluster profile hold {held} "
         f"processes, fewer than the job's {total} ({groups})."

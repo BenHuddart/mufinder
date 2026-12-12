@@ -1658,19 +1658,32 @@ def _assert_laid_out_in_full(dialog: ClusterSubmissionDialog) -> None:
 def test_wrapped_hints_are_shown_in_full_at_minimum_size(
     text_scale,  # noqa: ANN001
     tmp_path,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
     profile: str,
     jobs: str,
 ) -> None:
+    """Where the screen has room the form is shown whole, with nothing to scroll.
+
+    On a shorter screen the form scrolls instead and the buttons stay visible
+    (``test_on_a_short_screen_the_form_scrolls_and_the_buttons_stay_on_screen``).
+    """
+
     dialog = _MINIMUM_SIZE_PROFILES[profile](tmp_path, _JOB_COUNTS[jobs])
+    monkeypatch.setattr(dialog, "screen", lambda: _ShortScreen(2000))
 
     _shown_at_minimum_size(dialog)
 
     assert dialog.size() == dialog.minimumSize()
+    assert dialog._scroll.verticalScrollBar().maximum() == 0
     _assert_laid_out_in_full(dialog)
     dialog.close()
 
 
-def test_a_hint_back_on_one_line_gives_its_height_back(qapp, tmp_path) -> None:  # noqa: ANN001
+def test_a_hint_back_on_one_line_gives_its_height_back(
+    qapp,
+    tmp_path,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from mufinder.domain.cluster import ClusterQueue
 
     plain_template = tmp_path / "plain.sh"
@@ -1681,6 +1694,8 @@ def test_a_hint_back_on_one_line_gives_its_height_back(qapp, tmp_path) -> None: 
     )
     config = replace(config, queues=(hourly, *config.queues[1:]))
     dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+    # On a screen with room, so the form is not capped and scrolled.
+    monkeypatch.setattr(dialog, "screen", lambda: _ShortScreen(2000))
     dialog.show()
 
     def pick(queue: str) -> int:
@@ -1745,7 +1760,8 @@ def test_a_hint_on_one_line_reserves_no_height(text_scale) -> None:  # noqa: ANN
     assert not without_hint._queue_hint.isVisible()
     one_line = with_hint._queue_hint.fontMetrics().lineSpacing()
     assert with_hint._queue_hint.height() <= 2 * one_line
-    assert with_hint._queue_hint.minimumHeight() == 0
+    # It holds its one line and no more.
+    assert with_hint._queue_hint.minimumHeight() <= one_line
     with_hint.close()
     without_hint.close()
 
@@ -2151,7 +2167,7 @@ def test_slurm_memory_is_checked_only_when_requested(qapp) -> None:
 
     dialog._mem_per_cpu_check.setChecked(True)
     dialog._mem_per_cpu_edit.setValue(2000.0)
-    assert "fewer than the job's 64" in dialog._memory_issue.text()
+    assert "No node in the cluster profile has 2000 GB" in dialog._memory_issue.text()
     assert dialog._mem_per_cpu_edit.accessibleDescription().startswith(dialog._memory_issue.text())
     assert not _ok_enabled(dialog)
 
@@ -2384,4 +2400,84 @@ def test_slurm_memory_hint_passes_the_check_as_sent(qapp) -> None:
     assert dialog._memory_issue.isHidden()
     dialog._mem_per_cpu_edit.setValue(1.03)
     assert not dialog._memory_issue.isHidden()
+    dialog.close()
+
+
+class _ShortScreen:
+    """A screen whose available area is ``height`` logical pixels tall."""
+
+    def __init__(self, height: int) -> None:
+        from PySide6.QtCore import QRect
+
+        self._rect = QRect(0, 0, 1366, height)
+
+    def availableGeometry(self):  # noqa: ANN201, N802 - QScreen's name
+        return self._rect
+
+
+def _worst_case_dialog(monkeypatch: pytest.MonkeyPatch, height: int) -> ClusterSubmissionDialog:
+    dialog = _memory_redwood_dialog(
+        farm_counts={"job_a": 4096}, kpoint_counts=[("job_a", InitialKpoints(count=10))]
+    )
+    monkeypatch.setattr(dialog, "screen", lambda: _ShortScreen(height))
+    dialog.show()
+    QApplication.processEvents()
+    dialog._walltime_edit.setText("abc")
+    dialog._num_processes_spin.setValue(2400)
+    dialog._memory_spin.setValue(600.0)
+    for _ in range(3):
+        QApplication.processEvents()
+    return dialog
+
+
+def _in_view(dialog: ClusterSubmissionDialog, label: QLabel) -> bool:
+    viewport = dialog._scroll.viewport()
+    top = label.mapTo(viewport, QPoint(0, 0)).y()
+    return top >= 0 and top + label.height() <= viewport.height()
+
+
+def test_on_a_short_screen_the_form_scrolls_and_the_buttons_stay_on_screen(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = _worst_case_dialog(monkeypatch, 600)
+
+    blocks = (dialog._cores_issue, dialog._walltime_issue, dialog._memory_issue)
+    assert all(not label.isHidden() for label in blocks)
+    assert dialog.height() <= 600
+    assert dialog._scroll.verticalScrollBar().maximum() > 0
+    buttons = dialog._button_box
+    assert buttons.isVisible()
+    assert dialog.rect().contains(buttons.mapTo(dialog, buttons.rect().bottomRight()))
+    # The block that just appeared is scrolled into view, so OK is never
+    # disabled for a reason out of sight.
+    assert _in_view(dialog, dialog._memory_issue)
+    dialog.close()
+
+
+def test_a_block_scrolled_out_of_sight_comes_back_into_view(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = _worst_case_dialog(monkeypatch, 600)
+    dialog._walltime_edit.setText("01:00:00")
+    dialog._scroll.verticalScrollBar().setValue(dialog._scroll.verticalScrollBar().maximum())
+    QApplication.processEvents()
+
+    dialog._walltime_edit.setText("abc")
+    QApplication.processEvents()
+
+    assert _in_view(dialog, dialog._walltime_issue)
+    dialog.close()
+
+
+def test_with_room_on_screen_the_form_is_shown_whole_without_scrolling(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dialog = _worst_case_dialog(monkeypatch, 2000)
+
+    assert dialog._scroll.verticalScrollBar().maximum() == 0
+    form = dialog._scroll.widget()
+    assert dialog._scroll.height() >= form.minimumSizeHint().height()
     dialog.close()
