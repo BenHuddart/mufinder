@@ -239,6 +239,8 @@ def test_collapsing_the_log_excerpt_lets_the_dialog_shrink_again(qapp) -> None:
     dialog = _dialog([_report(notes=_LONG_NOTES, log_excerpt="[job.err]\n2: fatal error")])
     dialog.show()
     qapp.processEvents()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
     collapsed = dialog.minimumHeight()
 
     dialog.log_toggle.click()
@@ -251,4 +253,17 @@ def test_collapsing_the_log_excerpt_lets_the_dialog_shrink_again(qapp) -> None:
     qapp.processEvents()
     assert dialog.minimumHeight() == collapsed
     _assert_text_fits(dialog)
+    dialog.close()
+
+
+def test_the_minimum_height_never_exceeds_the_screen(qapp) -> None:
+    dialog = _dialog([_report(notes=_LONG_NOTES * 40)])
+    dialog.show()
+    qapp.processEvents()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+
+    screen_height = dialog.screen().availableGeometry().height()
+    assert dialog.layout().totalHeightForWidth(dialog.width()) > screen_height
+    assert dialog.minimumHeight() == screen_height
     dialog.close()

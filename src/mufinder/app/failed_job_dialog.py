@@ -152,9 +152,17 @@ class FailedJobDialog(QDialog):
         self._fit_minimum_height()
 
     def _fit_minimum_height(self) -> None:
-        """Keep room for the wrapped text at the current width, so lines never overlap."""
+        """Keep room for the wrapped text at the current width, so lines never overlap.
 
-        self.setMinimumHeight(self.layout().totalHeightForWidth(self.width()))
+        Never more than the screen's height, so the buttons stay reachable on a
+        short screen or at a large text scale.
+        """
+
+        needed = self.layout().totalHeightForWidth(self.width())
+        screen = self.screen()
+        if screen is not None:
+            needed = min(needed, screen.availableGeometry().height())
+        self.setMinimumHeight(needed)
 
     def action(self) -> FailedJobAction | None:
         """Return the follow-up chosen, or ``None`` when the dialog was closed."""

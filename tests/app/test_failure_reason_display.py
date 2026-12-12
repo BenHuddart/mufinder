@@ -95,7 +95,7 @@ def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> No
         "Scheduler reported the job as OUT_OF_MEMORY.\n\n"
         "To run it again, change the request in the cluster submission dialog: ask for "
         "more memory per core, or for more processor cores per job so that each process "
-        "holds fewer k-points. The dialog's balanced choices list core counts that suit "
+        "holds fewer k-points. The dialog's 'Balanced choices' list core counts that suit "
         "the k-point count."
     )
     window.close()

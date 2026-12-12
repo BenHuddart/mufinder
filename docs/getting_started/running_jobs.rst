@@ -1009,9 +1009,11 @@ the k-point count. Only the last run in the output counts, and only its
 complete estimate table (the one with the baseline row); an output written
 before the job was submitted is ignored. The output is read off the main
 window's thread, with a busy dialog if that takes long. Each figure appears
-only when the output printed it: a job killed before CASTEP printed anything,
-or a continued run that printed only a partial table, gets the second note
-alone, and a run on one core prints no process count.
+only when the output printed it: a continued run that printed only a partial
+table gets no estimate (its k-point and process counts are still given), a job
+killed before CASTEP printed anything gets the second note alone, and a run on
+one core prints no process count. On a screen too short for the text, the
+dialog's minimum height stops at the screen's height.
 
 The dialog is never smaller than its wrapped text needs at its current width,
 so a narrow dialog grows taller rather than letting lines overlap.

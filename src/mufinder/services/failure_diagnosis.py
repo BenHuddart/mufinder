@@ -85,7 +85,7 @@ UNDIAGNOSED_SUMMARY = "No cause found in the logs."
 OUT_OF_MEMORY_NEXT_STEP = (
     "To run it again, change the request in the cluster submission dialog: ask for "
     "more memory per core, or for more processor cores per job so that each process "
-    "holds fewer k-points. The dialog's balanced choices list core counts that suit "
+    "holds fewer k-points. The dialog's 'Balanced choices' list core counts that suit "
     "the k-point count."
 )
 

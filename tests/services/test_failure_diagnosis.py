@@ -422,7 +422,7 @@ def test_out_of_memory_report_quotes_the_estimate_and_the_layout(tmp_path: Path)
         "CASTEP runs one process on each core. To run it again, change the request in "
         "the cluster submission dialog: ask for more memory per core, or for more "
         "processor cores per job so that each process holds fewer k-points. The "
-        "dialog's balanced choices list core counts that suit the k-point count.",
+        "dialog's 'Balanced choices' list core counts that suit the k-point count.",
     )
 
 
