@@ -28,6 +28,7 @@ from uuid import UUID
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, ParsedCell, parse_cell_file
 from mufinder.castep_io.param_parser import parse_param_assignments, run_is_spin_polarized
 from mufinder.castep_io.ts_parser import TransitionStateImage
@@ -4404,7 +4405,7 @@ def relaxation_sources_for_labels(
     wanted = {str(label) for label in labels}
     selected: list[CompletedRelaxationAnalysisSource] = []
     for source in sources:
-        key = f"{muon_charge_state_prefix(source.charge_state)}:{source.job_label}"
+        key = charge_qualified_row_key(source.charge_state, source.job_label)
         if key in wanted or source.job_label in wanted:
             selected.append(source)
     return selected

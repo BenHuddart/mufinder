@@ -18,9 +18,10 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from enum import StrEnum
 
 from mufinder.domain.constants import IMPORTED_JOB_TAG
-from mufinder.domain.enums import EndReason, JobStatus
+from mufinder.domain.enums import EndReason, JobActivity, JobStatus
 from mufinder.domain.models import Job
 from mufinder.domain.workflows import calc_type_spec, stage_spec
 
@@ -76,6 +77,59 @@ def job_status_word(job: Job) -> str:
             return "cancelled"
         return "stopped" if job.end_reason in STOPPED_END_REASONS else "failed"
     return str(job.status)
+
+
+#: The status words of a job that is queued or running (:func:`job_status_word`).
+ACTIVE_JOB_STATUS_WORDS = frozenset({str(JobStatus.ACTIVE), *(str(item) for item in JobActivity)})
+
+
+def row_status_word(job: Job | None, *, ready_status: str = "ready") -> str:
+    """Return the status a workflow table row shows for its job.
+
+    A row with no job, or whose job is ``defined`` (staged or reset, never
+    run), reads ``ready_status``; every other row reads :func:`job_status_word`.
+    """
+
+    if job is None or job.status == JobStatus.DEFINED:
+        return ready_status
+    return job_status_word(job)
+
+
+class OwnerDisposition(StrEnum):
+    """Where one calculation stands with the page that owns it, for a page that only reads it.
+
+    The owner queries (a transition state's relaxation, a site's muon Hessian, a
+    hop's NEB band) each give one of these, with the owner's job.
+    """
+
+    #: The owner has no row and no job for it.
+    MISSING = "missing"
+    #: The owner has a row for it, or a job written but not submitted.
+    STAGED = "staged"
+    #: Its job is queued, running or being retrieved.
+    ACTIVE = "active"
+    #: Its job finished and its result applies as it stands.
+    USABLE = "usable"
+    #: Its result was computed on an earlier geometry, or the records cannot confirm which.
+    STALE = "stale"
+    #: Its job failed, stopped or was cancelled.
+    ENDED = "ended"
+    #: A result exists in another scope than the one asked for.
+    DIFFERENT_SCOPE = "different_scope"
+    #: It cannot be run as things stand; the query says why.
+    INELIGIBLE = "ineligible"
+
+
+def owner_disposition_for_job(job: Job) -> OwnerDisposition:
+    """Return what ``job``'s state alone says: staged, active, ended or (completed) usable."""
+
+    if job.status == JobStatus.ACTIVE:
+        return OwnerDisposition.ACTIVE
+    if job.status == JobStatus.ENDED:
+        return OwnerDisposition.ENDED
+    if job.status == JobStatus.COMPLETED:
+        return OwnerDisposition.USABLE
+    return OwnerDisposition.STAGED
 
 
 #: The order the Job Dashboard's summary gives its counts in: active states, then ended ones.

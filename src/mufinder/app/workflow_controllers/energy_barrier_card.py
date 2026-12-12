@@ -1,26 +1,26 @@
 """What the Energy Barriers step card says about one hop, built from the hop's projection.
 
 :func:`hop_card_model` turns an
-:class:`~mufinder.services.energy_barrier_hops.EnergyBarrierHopProjection` and
-the hop's row in the ``Hops`` table into the
-:class:`~mufinder.app.energy_barriers_hop_card.HopCardModel` the card shows. It
-reads only: the wording claims no more than the records show. A direct energy
+:class:`~mufinder.services.energy_barrier_hops.EnergyBarrierHopProjection` into
+the :class:`~mufinder.app.energy_barriers_hop_card.HopCardModel` the card shows.
+It reads only: the wording claims no more than the records show. A direct energy
 difference from a linked transition state does not show that the saddle joins
-the two sites, and a band's highest sampled image is not a located saddle.
+the two sites, a muon-only Hessian says nothing about the host's own modes, an
+endpoint's Hessian reads as a minimum only in the scope it was computed in, and
+a band's highest sampled image is not a located saddle.
 
-The controller supplies what the projection does not carry: the row's NEB
-status, task farms, configuration and peak-promotion rule
-(:class:`~mufinder.app.energy_barriers_widget.EnergyBarrierSourceRow`), and
-today's rules for the linked transition state's actions
-(:class:`HopSaddleActions`).
+Every line comes from the projection, which takes each calculation from the
+page that owns it: the saddle's relaxation from ``Muon Sites > Relaxations``,
+the muon Hessians from ``Quantum Corrections`` and the band from the hop's own
+NEB job. The one thing the controller passes besides is the status the hop's
+row shows, which today's run, cancel and inspect buttons follow as the row menu
+does. :func:`relaxation_status_text` words a relaxation for the card and for the
+Choose transition state window's saved table alike.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
-from mufinder.app.energy_barriers_widget import EnergyBarrierSourceRow, row_can_choose_saddle
 from mufinder.app.workflow_table_utils import (
     format_energy_mev,
     row_status_can_cancel,
@@ -30,17 +30,16 @@ from mufinder.app.workflow_table_utils import (
 )
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
-from mufinder.domain.enums import JobStatus
-from mufinder.services.energy_barrier_hops import (
-    EnergyBarrierHopProjection,
-    HopBarrierEnergies,
-    SavedTransitionStateReadout,
-)
+from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
+from mufinder.services.job_monitoring import OwnerDisposition
+from mufinder.services.muon_hessians import HessianRole, MuonHessianLine
 from mufinder.services.quantum_results import (
+    PHONON_SCOPE_FULL_CELL,
     PHONON_SCOPE_MUON_ONLY,
     WARNING_MARK,
     HessianVerdictKind,
 )
+from mufinder.services.site_relaxations import SiteRelaxationLine
 from mufinder.services.source_candidates import PhononZpeSource
 
 #: The Candidate line of an unlinked hop.
@@ -57,42 +56,71 @@ LINKED_SEED_TEXT = "Linked saddle"
 SEED_NOT_RECORDED_TEXT = "Not recorded"
 #: The card's wording of a muon-only Hessian with one imaginary mode.
 MUON_ONLY_FIRST_ORDER_TEXT = "One unstable mode with the host fixed"
-
+#: The card's wording of a full-cell Hessian with one imaginary mode.
+FULL_CELL_FIRST_ORDER_TEXT = "One unstable mode in the full cell"
+#: The card's wording of an endpoint's muon-only Hessian with no unstable mode.
+MUON_ONLY_MINIMUM_TEXT = "Minimum with the host fixed"
+#: The card's wording of an endpoint's full-cell Hessian with no unstable mode.
+FULL_CELL_MINIMUM_TEXT = "Minimum in the full cell"
+#: A Hessian or relaxation the owner has no row or job for.
+NOT_RUN_TEXT = "not run"
+#: A relaxation with no Muon Sites row.
+NOT_STAGED_TEXT = "not staged"
+#: A row the owner holds that has not been submitted.
+STAGED_TEXT = "staged, not submitted"
+#: The Band line's note when the hop's NEB job belongs to an earlier configuration.
+EARLIER_CONFIGURATION_TEXT = "This job ran with an earlier configuration of the hop."
+#: The caption of the one endpoint Hessian line of a hop between images of one site.
+ENDPOINT_HESSIAN_CAPTION = "Endpoint Hessian"
 
 #: Why a transition state a running NEB job uses cannot be reclassified or removed.
 HELD_BY_RUNNING_NEB_TOOLTIP = (
     "Wait for the NEB job to finish before reclassifying or removing its transition state."
 )
 
+_SCOPE_TEXT = {PHONON_SCOPE_MUON_ONLY: "muon only", PHONON_SCOPE_FULL_CELL: "full cell"}
 
-@dataclass(frozen=True, slots=True)
-class HopSaddleActions:
-    """Today's rules for the linked transition state's actions, and its relaxation's wording."""
 
-    relaxation_text: str = ""
-    can_stage: bool = False
-    can_nudge: bool = False
-    can_mark: bool = False
-    #: The transition state seeds or is linked to a hop whose NEB job is active, so
-    #: nothing may reclassify or remove it until that job ends.
-    held_by_running_neb: bool = False
-    #: Extra lines under the Saddle Hessian line (an imaginary mode's angle to the hop).
-    hessian_notes: tuple[str, ...] = ()
+def farm_count_label(num_farms: int) -> str:
+    """A hop's CASTEP task-farm count as the Hops table and the card show it: ``Off`` for one."""
+
+    count = max(1, int(num_farms))
+    return "Off" if count == 1 else str(count)
+
+
+def relaxation_status_text(line: SiteRelaxationLine | None) -> str:
+    """Word where ``Muon Sites > Relaxations`` stands on relaxing a transition state.
+
+    ``not staged``, ``staged, not submitted``, the job's status, ``relaxed
+    (2×2×2)`` with the cell it relaxed in, or why it cannot be staged.
+    """
+
+    if line is None or line.disposition is OwnerDisposition.MISSING:
+        return NOT_STAGED_TEXT
+    if line.disposition is OwnerDisposition.STAGED:
+        return STAGED_TEXT
+    if line.disposition is OwnerDisposition.USABLE:
+        return f"relaxed ({line.supercell_label})" if line.supercell_label else "relaxed"
+    if line.disposition is OwnerDisposition.INELIGIBLE:
+        return line.reason
+    if line.disposition is OwnerDisposition.STALE:
+        return "earlier geometry"
+    return line.status
 
 
 def hop_card_model(
     projection: EnergyBarrierHopProjection,
-    row: EnergyBarrierSourceRow | None,
     *,
     row_status: str,
-    saddle: HopSaddleActions,
+    hessian_notes: tuple[str, ...] = (),
     band_notes: tuple[str, ...] = (),
 ) -> HopCardModel:
     """Build the step card for ``projection``.
 
-    ``row_status`` is the status the run, cancel and inspect rules read for
-    the row (``stale`` for a stale row). ``band_notes`` are extra lines for
-    the Band line.
+    ``row_status`` is the status the hop's row shows (``stale`` for a stale
+    row), which the run, cancel and inspect buttons follow as the row menu does.
+    ``hessian_notes`` are extra lines for the Saddle Hessian line (an
+    imaginary mode's angle to the hop) and ``band_notes`` for the Band line.
     """
 
     p = projection
@@ -100,11 +128,10 @@ def hop_card_model(
     lines: dict[str, HopCardLine] = {}
     actions: dict[str, HopCardAction] = {}
 
-    can_relink = row is not None and row_can_choose_saddle(row)
     # Each caveat shows once on the card, on the first line that has it.
     shown: set[str] = set()
-    _direct_route(p, saddle, frozen, can_relink, lines, actions, shown)
-    _neb_route(p, row, row_status, frozen, band_notes, lines, actions, shown)
+    _direct_route(p, frozen, hessian_notes, lines, actions, shown)
+    _neb_route(p, row_status, frozen, band_notes, lines, actions, shown)
 
     subheading_parts = []
     if p.length_ang is not None:
@@ -129,9 +156,8 @@ def hop_card_model(
 
 def _direct_route(
     p: EnergyBarrierHopProjection,
-    saddle: HopSaddleActions,
     frozen: bool,
-    can_relink: bool,
+    hessian_notes: tuple[str, ...],
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
     shown: set[str],
@@ -151,6 +177,7 @@ def _direct_route(
         )
     else:
         lines["candidate"] = HopCardLine(status=link.name)
+    can_relink = p.row_state.can_change_saddle
     actions["choose_ts"] = HopCardAction(
         visible=not frozen,
         tooltip="Open the transition-state explorer for this hop to find, save or link a "
@@ -167,14 +194,17 @@ def _direct_route(
     )
 
     readout = p.saddle
-    if readout is not None and not link.stale_reason:
-        lines["relaxation"] = _relaxation_line(readout, saddle.relaxation_text)
+    saddle_actions = p.saddle_actions
+    if readout is not None and saddle_actions is not None and not link.stale_reason:
+        lines["relaxation"] = _relaxation_line(p)
         actions["stage_relaxation"] = HopCardAction(
-            visible=not frozen and saddle.can_stage,
+            visible=not frozen and saddle_actions.can_stage,
             tooltip="Stage this transition state in Muon Sites > Relaxations.",
         )
-        lines["hessian"] = _hessian_line(readout, saddle.hessian_notes)
-        phonon_active = readout.phonon_job_state is JobStatus.ACTIVE
+        lines["hessian"] = hessian_card_line(p.saddle_hessian, role="saddle", notes=hessian_notes)
+        phonon_active = (
+            p.saddle_hessian is not None and p.saddle_hessian.disposition is OwnerDisposition.ACTIVE
+        )
         actions["run_hessian"] = HopCardAction(
             visible=not frozen and not phonon_active,
             tooltip=(
@@ -187,17 +217,18 @@ def _direct_route(
             visible=readout.phonon_result_id is not None,
             tooltip="Open the phonon mode analysis for this transition state.",
         )
+        _endpoint_hessian_lines(p, lines, actions)
         actions["nudge"] = HopCardAction(
-            visible=not frozen and saddle.can_nudge,
+            visible=not frozen and saddle_actions.can_nudge,
             tooltip="Displace this transition state along a transverse imaginary mode to step "
             "off the ridge.",
         )
         actions["mark_stopping"] = HopCardAction(
-            visible=not frozen and saddle.can_mark,
-            enabled=not saddle.held_by_running_neb,
+            visible=not frozen and saddle_actions.can_mark,
+            enabled=not saddle_actions.held_by_running_neb,
             tooltip=(
                 HELD_BY_RUNNING_NEB_TOOLTIP
-                if saddle.held_by_running_neb
+                if saddle_actions.held_by_running_neb
                 else "Reclassify this relaxed transition state as a stopping site."
             ),
         )
@@ -205,7 +236,11 @@ def _direct_route(
     direct = p.direct
     if direct is not None and direct.comparable and direct.forward_eV is not None:
         status, details = _energy_lines(direct, shown)
-        lines["result"] = HopCardLine(status=status, details=(*details, DIRECT_RESULT_TEXT))
+        missing = _missing_zpe_text(p, direct)
+        lines["result"] = HopCardLine(
+            status=status,
+            details=(*details, *((missing,) if missing else ()), DIRECT_RESULT_TEXT),
+        )
     elif direct is not None and (direct.caveats or direct.notes):
         lines["result"] = HopCardLine(
             status="No comparable energy difference",
@@ -216,9 +251,19 @@ def _direct_route(
         lines["result"] = HopCardLine(status="No energy difference yet", tone="muted")
 
 
-def _relaxation_line(readout: SavedTransitionStateReadout, relaxation_text: str) -> HopCardLine:
-    status = relaxation_text or readout.relaxation_status or "unrelaxed"
-    tone = "" if readout.is_relaxed else f"job:{readout.relaxation_status}"
+def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
+    readout = p.saddle
+    assert readout is not None
+    line = readout.relaxation
+    disposition = line.disposition if line is not None else OwnerDisposition.MISSING
+    if disposition is OwnerDisposition.USABLE:
+        tone = ""
+    elif disposition in (OwnerDisposition.ACTIVE, OwnerDisposition.ENDED) and line is not None:
+        tone = f"job:{line.status}"
+    elif disposition is OwnerDisposition.INELIGIBLE:
+        tone = "warning"
+    else:
+        tone = "muted"
     details: list[str] = []
     force = readout.muon_force_eV_per_A
     tolerance = readout.force_tolerance_eV_per_A
@@ -232,44 +277,141 @@ def _relaxation_line(readout: SavedTransitionStateReadout, relaxation_text: str)
         details.append("Pre-constraint muon force unavailable: the muon was held fixed.")
     elif readout.is_relaxed:
         details.append("Pre-constraint muon force not recorded.")
-    return HopCardLine(status=status, details=tuple(details), tone=tone)
+    return HopCardLine(status=relaxation_status_text(line), details=tuple(details), tone=tone)
 
 
-def _hessian_line(readout: SavedTransitionStateReadout, notes: tuple[str, ...]) -> HopCardLine:
-    assessment = readout.hessian
-    if assessment is None:
-        if readout.phonon_job_state in (JobStatus.ACTIVE, JobStatus.ENDED):
-            return HopCardLine(
-                status=readout.phonon_job_status,
-                details=notes,
-                tone=f"job:{readout.phonon_job_status}",
-            )
-        return HopCardLine(status="not run", details=notes, tone="muted")
-    verdict = assessment.verdict
-    zpe_state = assessment.source_state
-    zpe_mark = (
-        "earlier"
-        if zpe_state is PhononZpeSource.EARLIER
-        else ("unconfirmed" if zpe_state is PhononZpeSource.UNCONFIRMED else "")
-    )
-    if (
-        verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE
-        and verdict.phonon_scope == PHONON_SCOPE_MUON_ONLY
+def _endpoint_hessian_lines(
+    p: EnergyBarrierHopProjection,
+    lines: dict[str, HopCardLine],
+    actions: dict[str, HopCardAction],
+) -> None:
+    """The initial and final endpoints' Hessian lines, or one line for a same-site hop."""
+
+    same_site = p.same_site_endpoints
+    for line_id, action_id, hessian, which in (
+        ("initial_hessian", "open_initial_modes", p.initial_hessian, "initial"),
+        ("final_hessian", "open_final_modes", p.final_hessian, "final"),
     ):
-        status = MUON_ONLY_FIRST_ORDER_TEXT
-    elif verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
-        status = f"Pre-screen: {verdict.label}"
-    else:
-        status = verdict.label
-    if zpe_mark:
-        status = f"{status} ({zpe_mark} geometry)"
-    details = [verdict.detail] if verdict.detail else []
-    if readout.zpe_eV is not None:
-        zpe = f"ZPE {round(readout.zpe_eV * MEV_PER_EV):d} meV"
-        details.append(f"{zpe} ({zpe_mark} geometry)" if zpe_mark else zpe)
+        if hessian is None:
+            continue
+        line = hessian_card_line(hessian, role="endpoint")
+        if same_site:
+            which = "endpoint"
+            line = HopCardLine(
+                status=line.status,
+                details=line.details,
+                tone=line.tone,
+                caption=ENDPOINT_HESSIAN_CAPTION,
+            )
+        lines[line_id] = line
+        actions[action_id] = HopCardAction(
+            visible=hessian.disposition
+            in (OwnerDisposition.USABLE, OwnerDisposition.DIFFERENT_SCOPE)
+            and hessian.result_id is not None,
+            tooltip=f"Open the phonon mode analysis for the {which} site.",
+            accessible_name=f"Open {which} Hessian modes",
+        )
+
+
+def hessian_card_line(
+    line: MuonHessianLine | None, *, role: HessianRole, notes: tuple[str, ...] = ()
+) -> HopCardLine:
+    """Word where one muon Hessian stands with Quantum Corrections, for a card line.
+
+    ``role`` is what the site is to the hop: its ``saddle``, or an ``endpoint``.
+    A result is worded as far as its scope allows; one on an earlier geometry
+    says so; one in another scope than asked for names its scope.
+    """
+
+    if line is None or line.disposition is OwnerDisposition.MISSING:
+        return HopCardLine(status=NOT_RUN_TEXT, details=notes, tone="muted")
+    if line.disposition is OwnerDisposition.STAGED:
+        return HopCardLine(status=STAGED_TEXT, details=notes, tone="muted")
+    if line.disposition in (OwnerDisposition.ACTIVE, OwnerDisposition.ENDED):
+        return HopCardLine(status=line.status, details=notes, tone=f"job:{line.status}")
+    if line.disposition is OwnerDisposition.INELIGIBLE:
+        return HopCardLine(status=line.reason, details=notes, tone="warning")
+
+    verdict = line.verdict
+    status = _verdict_text(line, role)
+    mark = ""
+    if line.disposition is OwnerDisposition.STALE:
+        mark = "unconfirmed" if line.source_state is PhononZpeSource.UNCONFIRMED else "earlier"
+        status = f"{status} ({mark} geometry)"
+    # The verdict is worded for a transition state: an endpoint's minimum is what it should be.
+    endpoint_minimum = (
+        role == "endpoint"
+        and verdict is not None
+        and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM
+    )
+    details: list[str] = []
+    if verdict is not None and verdict.detail and not endpoint_minimum:
+        details.append(verdict.detail)
+    if line.disposition is OwnerDisposition.DIFFERENT_SCOPE and line.scope is not None:
+        details.append(
+            f"Computed for the {_SCOPE_TEXT.get(line.scope, line.scope)}, not a muon-only "
+            "Hessian; its ZPE still counts."
+        )
+    if line.zpe_eV is not None:
+        zpe = f"ZPE {round(line.zpe_eV * MEV_PER_EV):d} meV"
+        details.append(f"{zpe} ({mark} geometry)" if mark else zpe)
     details.extend(notes)
-    warning = bool(verdict.is_warning or zpe_mark or WARNING_MARK in status)
+    endpoint_unstable = (
+        role == "endpoint"
+        and verdict is not None
+        and verdict.kind
+        in (HessianVerdictKind.FIRST_ORDER_SADDLE, HessianVerdictKind.HIGHER_ORDER_SADDLE)
+    )
+    warning = (
+        bool(mark)
+        or endpoint_unstable
+        or (
+            not endpoint_minimum
+            and ((verdict is not None and verdict.is_warning) or WARNING_MARK in status)
+        )
+    )
     return HopCardLine(status=status, details=tuple(details), tone="warning" if warning else "")
+
+
+def _verdict_text(line: MuonHessianLine, role: HessianRole) -> str:
+    verdict = line.verdict
+    if verdict is None:
+        return "completed"
+    muon_only = line.scope == PHONON_SCOPE_MUON_ONLY
+    if role == "saddle" and verdict.kind is HessianVerdictKind.FIRST_ORDER_SADDLE:
+        return MUON_ONLY_FIRST_ORDER_TEXT if muon_only else FULL_CELL_FIRST_ORDER_TEXT
+    if role == "endpoint" and verdict.kind is HessianVerdictKind.LOCAL_MINIMUM:
+        return MUON_ONLY_MINIMUM_TEXT if muon_only else FULL_CELL_MINIMUM_TEXT
+    if verdict.kind is HessianVerdictKind.UNRELAXED_ESTIMATE:
+        return f"Pre-screen: {verdict.label}"
+    return verdict.label
+
+
+def _missing_zpe_text(p: EnergyBarrierHopProjection, direct: HopBarrierEnergies) -> str:
+    """Which Hessians the direct ΔZPE lacks, as the barrier evaluator decided, else ``""``."""
+
+    evaluation = direct.evaluation
+    if evaluation is None:
+        return ""
+    forward_missing = evaluation.quantum_forward_eV is None
+    reverse_missing = evaluation.quantum_reverse_eV is None
+    if not (forward_missing or reverse_missing):
+        return ""
+    names: list[str] = []
+    if evaluation.saddle_zpe_eV is None:
+        names.append("saddle")
+    endpoint = "endpoint" if p.same_site_endpoints else ""
+    if forward_missing and evaluation.reactant_zpe_eV is None:
+        names.append(endpoint or "initial")
+    if reverse_missing and evaluation.product_zpe_eV is None:
+        names.append(endpoint or "final")
+    names = list(dict.fromkeys(names))
+    if not names:
+        return ""
+    if len(names) == 1:
+        return f"ΔZPE needs a usable {names[0]} Hessian."
+    joined = ", ".join(names[:-1]) + f" and {names[-1]}"
+    return f"ΔZPE needs usable {joined} Hessians."
 
 
 def _once(texts: tuple[str, ...] | list[str], shown: set[str]) -> tuple[str, ...]:
@@ -324,7 +466,6 @@ def _live_seed_text(p: EnergyBarrierHopProjection) -> str:
 
 def _neb_route(
     p: EnergyBarrierHopProjection,
-    row: EnergyBarrierSourceRow | None,
     row_status: str,
     frozen: bool,
     band_notes: tuple[str, ...],
@@ -356,8 +497,9 @@ def _neb_route(
     elif submitted and (p.seed_differs_from_link or submitted != _live_seed_text(p)):
         seed_details.append(f"Submitted with: {submitted}")
     lines["seed"] = HopCardLine(status=seed_status, details=tuple(seed_details), tone=seed_tone)
-    status_word = (row.status if row is not None else p.neb_job_status).strip()
-    can_choose = row is not None and row_can_choose_saddle(row)
+    state = p.row_state
+    status_word = state.status.strip()
+    can_choose = state.can_change_saddle
     actions["choose_seed"] = HopCardAction(
         visible=not frozen,
         enabled=can_choose,
@@ -377,14 +519,18 @@ def _neb_route(
         ),
     )
 
-    stale = row is not None and (row.stale or row.saddle_stale)
+    stale = state.stale or state.saddle_stale
     band_details: list[str] = []
+    neb_line = p.neb_line
+    if (
+        neb_line is not None
+        and neb_line.job_id is not None
+        and neb_line.definition_id is not None
+        and not neb_line.in_active_definition
+    ):
+        band_details.append(EARLIER_CONFIGURATION_TEXT)
     # A band whose hop is gone shows its farms only when its settings were kept.
-    farms = (
-        f"Farms: {row.farms}"
-        if row is not None and row.farms and (not p.is_result_only or row.configured)
-        else ""
-    )
+    farms = f"Farms: {farm_count_label(p.farms)}" if not p.is_result_only or p.configured else ""
     neb = p.neb
     if neb is not None and neb.forward_eV is not None:
         barriers, details = _energy_lines(neb, shown)
@@ -408,16 +554,15 @@ def _neb_route(
     band_details.extend(_once(band_notes, shown))
     tone = "warning" if stale else f"job:{status_word}"
     lines["band"] = HopCardLine(
-        status=status_word or "not run", details=tuple(band_details), tone=tone
+        status=status_word or NOT_RUN_TEXT, details=tuple(band_details), tone=tone
     )
 
     lowered = row_status.strip().lower()
     can_run = not frozen and row_status_can_run(lowered)
-    configured = bool(row is not None and row.configured)
     locked = not stale and workflow_row_is_locked(status_word)
     actions["configure"] = HopCardAction(
-        visible=not frozen and row is not None,
-        text="Configured…" if configured or locked else "Configure…",
+        visible=not frozen,
+        text="Configured…" if p.configured or locked else "Configure…",
         tooltip=(
             "Inspect the NEB parameters for this hop."
             if locked
@@ -438,7 +583,7 @@ def _neb_route(
         tooltip="Show why this hop's NEB job did not finish.",
     )
     actions["save_peak"] = HopCardAction(
-        visible=bool(row is not None and row.can_promote_peak),
+        visible=p.can_promote_peak,
         tooltip="Save this completed NEB band's interior peak image as a transition state in "
         "the Site catalogue.",
     )

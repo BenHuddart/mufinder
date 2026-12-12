@@ -2,17 +2,36 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
+import uuid
+
+import pytest
 
 from mufinder.domain.charge_states import (
+    charge_qualified_row_key,
     MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     muon_relaxation_calc_type,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationRun, Job, MuonSite
+from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, MuonSite
+from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.project_service import ProjectDocument, ProjectService
-from mufinder.services.site_relaxations import record_site_relaxation
+from mufinder.services.site_relaxations import (
+    MUON_RELAXATION_FORM_STATE_KEY,
+    NO_SITE_RECORD_REASON,
+    record_site_relaxation,
+    site_relaxation_line,
+)
+from mufinder.services.source_candidates import phonon_source_candidate_by_key
+from mufinder.services.stopping_sites import create_transition_state_site
+
+from tests.support.energy_barriers import (
+    seed_energy_barriers_document,
+    seed_relaxed_transition_state,
+)
 
 
 def _relaxation(doc: ProjectDocument, charge_state: str) -> tuple[CalculationRun, Job]:
@@ -116,3 +135,178 @@ def test_a_reset_relaxation_keeps_its_charge_state_as_the_site_key_owner(tmp_pat
         doc, site, rerun, positive_job, total_energy_eV=-10.2, fractional_position=None
     )
     assert site.relaxation_run_id == rerun.id
+
+
+# --- where Muon Sites > Relaxations stands on relaxing a site ------------------------------
+
+
+def _ts_document(tmp_path: Path):
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record = create_transition_state_site(document, (0.5, 0.25, 0.25), name="Draft TS")
+    return service, document, record.representative_site_id
+
+
+def _relaxation_definition(
+    document: ProjectDocument, rows: list[dict], *, year: int, jobs: dict[str, Job] | None = None
+):
+
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {key: str(job.id) for key, job in (jobs or {}).items()},
+            "configuration": {"rows": rows},
+        },
+    )
+    definition.created_at = datetime(year, 1, 1, tzinfo=UTC)
+    document.calculations[definition.id] = definition
+    return definition
+
+
+def _row(site_id, label: str, charge_state: str = POSITIVE_MUON_CHARGE_STATE, **extra) -> dict:
+    return {"label": label, "site_id": str(site_id), "charge_state": charge_state, **extra}
+
+
+def test_a_site_without_a_row_is_missing_and_a_form_row_is_staged(tmp_path: Path) -> None:
+
+    _service, document, site_id = _ts_document(tmp_path)
+
+    missing = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    assert missing.disposition is OwnerDisposition.MISSING
+    assert missing.row_key == "" and missing.rows == () and missing.staged_row is None
+
+    document.ui_state[MUON_RELAXATION_FORM_STATE_KEY] = {
+        "rows": [
+            _row(
+                site_id,
+                "draft_ts",
+                supercell_matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]],
+                parameter_values={"cut_off_energy": "500 eV"},
+            )
+        ]
+    }
+    staged = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    assert staged.disposition is OwnerDisposition.STAGED
+    assert staged.row_key == charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts")
+    row = staged.staged_row
+    assert row is not None and row.definition_id is None and row.job_id is None
+    # The settings the row was staged with, as the owner keeps them.
+    assert row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+    assert row.parameter_values == {"cut_off_energy": "500 eV"}
+
+
+def test_a_staged_row_in_a_later_listed_definition_is_found(tmp_path: Path) -> None:
+
+    _service, document, site_id = _ts_document(tmp_path)
+    other_site = MuonSite(label="Other", status="staged")
+    document.sites[other_site.id] = other_site
+    _relaxation_definition(document, [_row(other_site.id, "other")], year=2024)
+    older = _relaxation_definition(document, [_row(site_id, "draft_ts")], year=2020)
+
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+
+    assert line.disposition is OwnerDisposition.STAGED
+    assert [row.definition_id for row in line.rows] == [older.id]
+
+
+@pytest.mark.parametrize(
+    ("status", "disposition"),
+    [
+        (JobStatus.DEFINED, "staged"),
+        (JobStatus.ACTIVE, "active"),
+        (JobStatus.ENDED, "ended"),
+    ],
+)
+def test_a_row_job_reads_as_its_status(tmp_path: Path, status: JobStatus, disposition: str) -> None:
+
+    service, document, site_id = _ts_document(tmp_path)
+    job = service.add_job(
+        document,
+        label="draft_ts",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(POSITIVE_MUON_CHARGE_STATE),
+    )
+    job.status = status
+    key = charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts")
+    _relaxation_definition(document, [_row(site_id, "draft_ts")], year=2024, jobs={key: job})
+
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+
+    assert str(line.disposition) == disposition
+    assert line.job_id == job.id
+    assert line.row_key == key
+    assert line.status == {"staged": "defined", "active": "active", "ended": "failed"}[disposition]
+
+
+def test_a_running_rerun_outranks_an_earlier_staged_row_in_another_definition(
+    tmp_path: Path,
+) -> None:
+
+    service, document, site_id = _ts_document(tmp_path)
+    _relaxation_definition(document, [_row(site_id, "draft_ts")], year=2024)
+    running = service.add_job(
+        document,
+        label="draft_ts_2",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(POSITIVE_MUON_CHARGE_STATE),
+    )
+    running.status = JobStatus.ACTIVE
+    key = charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts_2")
+    _relaxation_definition(document, [_row(site_id, "draft_ts_2")], year=2020, jobs={key: running})
+
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+
+    assert line.disposition is OwnerDisposition.ACTIVE
+    assert line.job_id == running.id
+    assert len(line.rows) == 2
+
+
+def test_two_charge_states_of_one_site_have_their_own_rows(tmp_path: Path) -> None:
+
+    _service, document, site_id = _ts_document(tmp_path)
+    _relaxation_definition(document, [_row(site_id, "draft_ts", MUONIUM_CHARGE_STATE)], year=2024)
+
+    assert (
+        site_relaxation_line(document, site_id, MUONIUM_CHARGE_STATE).disposition
+        is OwnerDisposition.STAGED
+    )
+    assert (
+        site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE).disposition
+        is OwnerDisposition.MISSING
+    )
+
+
+def test_a_relaxed_site_is_usable_in_the_cell_it_relaxed_in(tmp_path: Path) -> None:
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, job, structure, _phonon = seed_relaxed_transition_state(service, document)
+    candidate = phonon_source_candidate_by_key(
+        document, record.source_key, include_unrelaxed_transition_states=True
+    )
+
+    line = site_relaxation_line(
+        document, record.representative_site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=candidate
+    )
+
+    assert line.disposition is OwnerDisposition.USABLE
+    assert line.job_id == job.id
+    assert line.supercell_label == "unit cell"
+
+    structure.lattice_vectors = [[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]]
+    supercell = site_relaxation_line(
+        document, record.representative_site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=candidate
+    )
+    assert supercell.supercell_label == "2×2×2"
+
+
+def test_a_site_record_that_is_gone_is_ineligible(tmp_path: Path) -> None:
+
+    _service, document, _site_id = _ts_document(tmp_path)
+
+    for missing in (None, uuid.uuid4()):
+        line = site_relaxation_line(document, missing, POSITIVE_MUON_CHARGE_STATE)
+        assert line.disposition is OwnerDisposition.INELIGIBLE
+        assert line.reason == NO_SITE_RECORD_REASON

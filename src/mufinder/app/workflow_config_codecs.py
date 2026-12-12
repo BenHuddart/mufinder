@@ -25,9 +25,14 @@ from collections.abc import Collection, Iterable, Mapping
 import math
 from uuid import UUID
 
-from mufinder.domain.charge_states import muon_charge_state_prefix
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.models import CalculationDefinition
 from mufinder.persistence.codec import to_jsonable
+
+# The farm count's rule lives with the row-settings reader; the codec keeps its names.
+from mufinder.services.project_document import MAX_FARM_COUNT as MAX_FARM_COUNT
+from mufinder.services.project_document import num_farms_from_extras as num_farms_from_extras
+from mufinder.services.project_document import row_settings_entry
 
 from mufinder.app.adapter_common import coerce_supercell_matrix
 from mufinder.app.convergence_types import ConvergenceConfig, SweepValue
@@ -278,7 +283,7 @@ def uep_row_signature(row: UepSourceRow) -> tuple[object, ...]:
 def muon_relaxation_row_key(row: MuonRelaxationRow) -> str:
     """The key a muon-relaxation row is stored and shown under: ``"{charge prefix}:{label}"``."""
 
-    return f"{muon_charge_state_prefix(row.charge_state)}:{row.label}"
+    return charge_qualified_row_key(row.charge_state, row.label)
 
 
 def stored_row_keys(row: Mapping[str, object]) -> list[str]:
@@ -291,7 +296,7 @@ def stored_row_keys(row: Mapping[str, object]) -> list[str]:
 
     label = str(row.get("label", "")).strip()
     charge_state = str(row.get("charge_state", "")).strip()
-    return [f"{muon_charge_state_prefix(charge_state)}:{label}"] if charge_state else [label]
+    return [charge_qualified_row_key(charge_state, label)] if charge_state else [label]
 
 
 def muon_relaxation_row_signature(row: MuonRelaxationRow) -> tuple[object, ...]:
@@ -531,17 +536,7 @@ def workflow_row_configuration(
     malformed entry reads as empty.
     """
 
-    if definition is None:
-        return {}, (), {}
-    config = definition.parameters.get("configuration", {})
-    if not isinstance(config, dict):
-        return {}, (), {}
-    raw_rows = config.get("row_settings", {})
-    if not isinstance(raw_rows, dict):
-        return {}, (), {}
-    raw_entry = raw_rows.get(key, {})
-    if not isinstance(raw_entry, dict):
-        return {}, (), {}
+    raw_entry = row_settings_entry(definition, key)
     extras = {
         str(name): value
         for name, value in raw_entry.items()
@@ -590,28 +585,6 @@ def workflow_row_configuration_exists(definition: CalculationDefinition | None, 
 
     params, advanced, extras = workflow_row_configuration(definition, key)
     return bool(params) or bool(advanced) or any(str(value).strip() for value in extras.values())
-
-
-#: The most CASTEP task farms (``NUM_FARMS``) a row can ask for. CASTEP 26.11
-#: rejects a value above 999 (observed in dry runs; see the ``NUM_FARMS`` entry
-#: of ``docs/castep/keyword_catalog.yaml``). Both Farms spin boxes stop here.
-MAX_FARM_COUNT = 999
-
-
-def num_farms_from_extras(extras: Mapping[str, object]) -> int:
-    """Return a row's CASTEP task-farm count from its extras, from 1 to ``MAX_FARM_COUNT``.
-
-    A saved count outside that range is brought to the nearest end of it, so a
-    row saved with more farms than CASTEP accepts shows, seeds its dialog and
-    writes ``NUM_FARMS`` as ``MAX_FARM_COUNT``. The saved value itself is left as
-    it is until the row's farm count is next stored.
-    """
-
-    raw = extras.get("num_farms", 1)
-    try:
-        return min(MAX_FARM_COUNT, max(1, int(raw)))
-    except (TypeError, ValueError):
-        return 1
 
 
 def row_settings_payload(

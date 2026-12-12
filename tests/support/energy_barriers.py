@@ -327,6 +327,7 @@ def attach_endpoint_energies_and_zpe(
                 data={
                     "muon_zpe_total_eV": zpe,
                     "muon_frequencies_cm": [1200.0, 1400.0, 1600.0],
+                    "muon_zpe_modes": [{"frequency_cm": freq} for freq in (1200.0, 1400.0, 1600.0)],
                     "source_relaxation_run_id": str(run.id),
                     "phonon_scope": phonon_scope,
                 },
@@ -411,3 +412,62 @@ def full_hop_card(key: str, heading: str = "Site 1 → Site 2"):
             for action, _text, _name in line_actions
         },
     )
+
+
+def bind_muon_hessian(
+    service: ProjectService,
+    document,
+    source_key: str,
+    *,
+    status: JobStatus = JobStatus.COMPLETED,
+    zpe_eV: float | None = 0.5,
+    scope: str = "muon_only",
+    source_run_id: UUID | None = None,
+    frequencies_cm: tuple[float, ...] = (1200.0, 1400.0, 1600.0),
+    definition: _CalculationDefinition | None = None,
+    mapping: str = "phonon_job_ids_by_label",
+) -> tuple[Job, _Result | None, _CalculationDefinition]:
+    """Bind a muon Hessian job for ``source_key`` in Quantum Corrections.
+
+    A completed job gets a result with ``zpe_eV``, ``scope`` and
+    ``frequencies_cm`` that names ``source_run_id`` as the relaxation it was
+    computed on. ``definition`` defaults to a new phonon definition; ``mapping``
+    is the parameter the job is bound under (``job_ids_by_label`` for the older
+    alias). Returns the job, its result (``None`` unless completed) and the
+    definition.
+    """
+
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    job = service.add_job(
+        document,
+        label=f"phonon-{len(document.jobs)}",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_CALC_TYPE,
+    )
+    job.status = status
+    result = None
+    if status == JobStatus.COMPLETED:
+        run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+        data: dict[str, object] = {
+            "phonon_scope": scope,
+            "muon_frequencies_cm": list(frequencies_cm),
+            "muon_zpe_modes": [{"frequency_cm": freq} for freq in frequencies_cm],
+        }
+        if zpe_eV is not None:
+            data["muon_zpe_total_eV"] = zpe_eV
+        if source_run_id is not None:
+            data["source_relaxation_run_id"] = str(source_run_id)
+        result = _Result(calculation_run_id=run.id, result_type=QUANTUM_PHONON_CALC_TYPE, data=data)
+        run.result_id = result.id
+        document.runs[run.id] = run
+        document.results[result.id] = result
+    if definition is None:
+        definition = _CalculationDefinition(
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+            parameters={},
+        )
+        document.calculations[definition.id] = definition
+    definition.parameters.setdefault(mapping, {})[source_key] = str(job.id)
+    return job, result, definition

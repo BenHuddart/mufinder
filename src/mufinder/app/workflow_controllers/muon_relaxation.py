@@ -42,6 +42,7 @@ from uuid import UUID
 import numpy as np
 from PySide6.QtWidgets import QDialog, QMessageBox, QWidget
 
+from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.castep_io.cell_parser import CellParseError, parse_cell_file
 from mufinder.castep_io.input_diff import with_exclusive_partners
 from mufinder.castep_io.output_parser import CastepResult, force_unit_to_ev_per_a
@@ -491,8 +492,7 @@ class MuonRelaxationController(RelaxationController):
             total_energy_for_job=self._context.total_energy_for_job,
         )
         return frozenset(
-            f"{muon_charge_state_prefix(source.charge_state)}:{source.job_label}"
-            for source in sources
+            charge_qualified_row_key(source.charge_state, source.job_label) for source in sources
         )
 
     def refresh_view(self) -> None:
@@ -605,7 +605,7 @@ class MuonRelaxationController(RelaxationController):
                 continue
             label = str(raw_row.get("label", "")).strip()
             charge = str(raw_row.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
-            key = f"{muon_charge_state_prefix(charge)}:{label}"
+            key = charge_qualified_row_key(charge, label)
             resolved = resolved_by_key.get(key)
             if resolved is None:
                 updated_rows.append(raw_row)
@@ -773,7 +773,7 @@ class MuonRelaxationController(RelaxationController):
         if charge_state:
             job = self.job_for_key(
                 definition,
-                f"{muon_charge_state_prefix(charge_state)}:{label}",
+                charge_qualified_row_key(charge_state, label),
                 calc_type=muon_relaxation_calc_type(charge_state),
             )
             if job is not None:
@@ -1476,7 +1476,7 @@ class MuonRelaxationController(RelaxationController):
         staged_key = (
             new_keys[-1]
             if new_keys
-            else f"{muon_charge_state_prefix(resolved_charge)}:{target_site.label}"
+            else charge_qualified_row_key(resolved_charge, target_site.label)
         )
         focus_row = getattr(self._view, "focus_charge_state_row", None)
         if callable(focus_row):
@@ -1615,7 +1615,7 @@ class MuonRelaxationController(RelaxationController):
                 label = str(entry.get("label", "")).strip()
                 charge = str(entry.get("charge_state", POSITIVE_MUON_CHARGE_STATE))
                 if label:
-                    keys.append(f"{muon_charge_state_prefix(charge)}:{label}")
+                    keys.append(charge_qualified_row_key(charge, label))
         return keys
 
     def site_ids_for_removed_rows(

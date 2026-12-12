@@ -806,7 +806,9 @@ defined by two of these modules, and a pinned count may only fall.
        ``muon_relaxation_row_signature``, ``uep_row_signature``,
        ``normalized_parameter_values``), the
        muon row key ``"{charge prefix}:{label}"``
-       (``muon_relaxation_row_key``) and the keys a stored relaxation row
+       (``muon_relaxation_row_key``, encoded by ``charge_qualified_row_key``
+       in ``mufinder.domain.charge_states``, the one
+       encoder every reader of a muon row uses) and the keys a stored relaxation row
        answers to (``stored_row_keys``), and the per-row
        ``configuration["row_settings"]`` entries of the source-keyed workflows
        (``workflow_row_configuration``, ``workflow_row_configuration_exists``,
@@ -814,7 +816,11 @@ defined by two of these modules, and a pinned count may only fall.
        ``batch_row_payload``, ``store_workflow_row_configuration``), with the
        most farms a row can ask for (``MAX_FARM_COUNT``), which
        ``num_farms_from_extras`` holds a saved count to and both Farms spin
-       boxes take through ``label_farm_count``. It sits
+       boxes take through ``label_farm_count``. The stored entry itself is
+       read by ``row_settings_entry`` in ``mufinder.services.project_document``, and
+       ``MAX_FARM_COUNT`` and ``num_farms_from_extras`` live there too, so a
+       service reads a row's farms by the same rule; this module re-exports
+       them. It sits
        in ``app`` because the configuration dataclasses and
        ``restore_structured_value`` do.
    * - ``mufinder.app.workflow_dialogs``
@@ -1149,7 +1155,14 @@ defined by two of these modules, and a pinned count may only fall.
        elapsed time a running cluster job's runtime counts on from
        (``parse_scheduler_elapsed_seconds``); and whether a job was imported
        (``job_is_imported``) or resumes from its checkpoint when run again
-       (``job_resumes_from_checkpoint``).
+       (``job_resumes_from_checkpoint``). A workflow row's status word
+       (``row_status_word``, which ``workflow_submission.effective_row_status``
+       returns) and the words of a queued or running job
+       (``ACTIVE_JOB_STATUS_WORDS``) live here too. ``OwnerDisposition`` is the
+       shared vocabulary of the owner queries a page that only reads another
+       page's calculation asks (``missing``, ``staged``, ``active``,
+       ``usable``, ``stale``, ``ended``, ``different_scope``, ``ineligible``),
+       and ``owner_disposition_for_job`` the disposition a job's state gives.
    * - ``mufinder.services.job_paths``
      - Where a job's files live: ``definition_output_directory``,
        ``job_output_directory`` (the definition mappings that claim a job, then
@@ -1437,7 +1450,30 @@ defined by two of these modules, and a pinned count may only fall.
        (``record_site_relaxation``): the charge state a site is first relaxed in
        is recorded on the site and owns its link and its bare site-id source
        key, and only a relaxation in that charge state links the site, even
-       after that relaxation starts again.
+       after that relaxation starts again. Its owner query,
+       ``site_relaxation_line``, answers for another page where
+       ``Muon Sites > Relaxations`` stands on relaxing one site in one charge
+       state, as a frozen ``SiteRelaxationLine`` (an ``OwnerDisposition``, the
+       deciding row's charge-qualified key, its job and status word, the cell a
+       usable relaxation relaxed in, and every row the page keeps for the site
+       in its form and in every definition, ``site_relaxation_rows``, with the
+       settings each was staged with). The page has no rule for an earlier
+       geometry or another scope, so it never answers ``stale`` or
+       ``different_scope``. ``integer_supercell_matrix`` and
+       ``relaxed_supercell_label`` read the cell a relaxation ran in.
+   * - ``mufinder.services.muon_hessians``
+     - The owner query for a site's muon Hessian in ``Quantum Corrections``:
+       ``muon_hessian_line`` answers, for one source key and the role the
+       reader takes the site for (``saddle`` or ``endpoint``), a frozen
+       ``MuonHessianLine`` (an ``OwnerDisposition``, the job and its status
+       word, and a completed result's scope, verdict, whether it confirms the
+       site's current geometry, and ZPE). It binds as the page does
+       (``find_phonon_job_for_source_key``: the newest binding decides, the
+       ``job_ids_by_label`` alias included, and a running legacy singlepoint is
+       the row's active job), calls a result ``stale`` by the page's own ZPE
+       rule (``phonon_result_source_state``), and ``different_scope`` when it
+       is not in the scope asked for. ``recorded_relaxation_muon_force`` reads
+       the pre-constraint muon force a relaxation recorded.
    * - ``mufinder.services.study_findings``
      - Findings, the provenance records of results that conclude a study:
        ``input_fingerprint``, and ``record_finding``, which skips a repeat of the
@@ -1594,13 +1630,27 @@ defined by two of these modules, and a pinned count may only fall.
        transition state's readouts (``saved_transition_state_readout``:
        relaxation status and its Muon Sites row and job, pre-constraint muon
        force and tolerance, Hessian verdict, ZPE and its Quantum Corrections
-       job). ``energy_barrier_hop_projection`` gathers them for one path key
+       job, read through ``site_relaxation_line`` and ``muon_hessian_line``),
+       and what such a transition state allows
+       (``saved_transition_state_actions``). Its own owner query,
+       ``energy_barrier_neb_line``, says where the hop's NEB band stands across
+       every NEB definition (the active definition's binding, else the newest
+       other one's, else the band found under the hop's key). The Hops
+       table's rules live here so the table, its menu and the step card agree:
+       a hop's status word and whether its saddle or seed may change
+       (``energy_barrier_hop_row_state``, ``HopRowState``), its farms and
+       whether it is configured (``energy_barrier_row_farms``) and whether a
+       band's peak can be saved (``band_has_strict_interior_peak``).
+       ``energy_barrier_hop_projection`` gathers them for one path key
        into a frozen ``EnergyBarrierHopProjection``: the hop's name, length,
        charge state and endpoint runs, stale and result-only state, the live
        link (``HopSaddleLink``) apart from the submitted seed
        (``HopSubmittedSeed``), the linked saddle's readouts, the direct-saddle
        and NEB energies as two ``HopBarrierEnergies`` from
-       ``evaluate_path_barriers``, and the NEB job and band key. Its
+       ``evaluate_path_barriers``, the NEB job and band key, and each owner's
+       line: the saddle's relaxation and Hessian, the initial and final
+       endpoints' Hessians (one line for a hop between two images of one
+       site), the NEB line, the row state, farms and peak promotion. Its
        direct-saddle energies are always against the hop's own initial
        endpoint run, never the page's endpoint picker; when the runs are not
        comparable, or an endpoint was relaxed again so its energy is no longer
@@ -1858,7 +1908,9 @@ defined by two of these modules, and a pinned count may only fall.
        relaxed host to its unrelaxed parent (``pristine_host_structure``) and
        the read-only definition and job lookups (``definitions_for_stage``,
        ``active_definition``, ``job_for_mapping_key``; see Workflow
-       controllers), and the label of the workflow row that owns a job
+       controllers), the stored ``configuration["row_settings"]`` entry of a
+       source-keyed row (``row_settings_entry``) and its farm count
+       (``num_farms_from_extras``, ``MAX_FARM_COUNT``), and the label of the workflow row that owns a job
        (``job_row_label``), which job provenance records carry for the Journal.
        ``mufinder.services.project_service`` re-exports all but
        ``job_row_label``. The mappings a definition binds jobs through
@@ -3226,8 +3278,10 @@ Controller summary
        ``QuantumCorrectionsController.ensure_and_run_muon_hessian``,
        ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
        ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
-       ``saved_transition_state_actions`` is the one home of the rules for
-       which of them a saved transition state offers. It links shared
+       ``saved_transition_state_actions`` (``mufinder.services.energy_barrier_hops``)
+       is the one home of the rules for which of them a saved transition state
+       offers. An endpoint Hessian line's ``Open modes`` opens its result
+       through ``EnergyBarriersDeps.open_phonon_analysis``. It links shared
        transition states per hop in ``row_settings`` extras
        (``saddle_site_id``, ``saddle_source_key``), carries links across
        ``generate_paths`` for matching hops, populates ``Forward``,
@@ -3255,11 +3309,12 @@ Controller summary
        ``hop_projection`` returns one path key's ``EnergyBarrierHopProjection``
        (``mufinder.services.energy_barrier_hops``), or ``None`` for a key the
        page has no row for; it only reads and changes no table. The step card
-       for the current hop is built from it by ``hop_card_model``
-       (``workflow_controllers/energy_barrier_card``), with what the
-       projection does not hold taken from the page's row (NEB status word,
-       farms, configured, stale flags) and from
-       ``saved_transition_state_actions``; it carries the
+       for the current hop is built from it alone by ``hop_card_model``
+       (``workflow_controllers/energy_barrier_card``), which words each
+       owner's line (``relaxation_status_text``, which the
+       ``Choose transition state`` window's saved table also uses, and
+       ``hessian_card_line``); the page's row status only decides run, cancel
+       and inspect, as the row menu's does. It carries the
        imaginary-mode vs hop/band tangent angle
        (``imaginary_mode_tangent_angle_deg``) on its ``Saddle Hessian`` line.
        ``run_card_action`` carries out the card's actions, confirming unlink

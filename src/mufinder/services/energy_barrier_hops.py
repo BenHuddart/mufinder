@@ -5,8 +5,16 @@ its path key, or a finished NEB band whose path is no longer eligible. This
 module resolves what the project's records say about one hop: its live saddle
 link, the seed its NEB job was submitted with, the readouts of a saved
 transition state (relaxation, pre-constraint muon force, Hessian verdict, ZPE
-and the jobs that own them), and the direct-saddle and NEB energies from
-:func:`~mufinder.services.source_candidates.evaluate_path_barriers`.
+and the jobs that own them) and what it allows, the direct-saddle and NEB
+energies from :func:`~mufinder.services.source_candidates.evaluate_path_barriers`,
+and the hop's own NEB band across every NEB definition
+(:func:`energy_barrier_neb_line`). What another page owns comes from that
+page's query: a transition state's relaxation from
+:func:`~mufinder.services.site_relaxations.site_relaxation_line` and every muon
+Hessian from :func:`~mufinder.services.muon_hessians.muon_hessian_line`. The
+Hops table's rules for a hop's status, farms and peak promotion live here too
+(:func:`energy_barrier_hop_row_state`, :func:`energy_barrier_row_farms`,
+:func:`band_has_strict_interior_peak`), so the table and the step card agree.
 :func:`energy_barrier_hop_projection` gathers them into one frozen
 :class:`EnergyBarrierHopProjection`.
 
@@ -19,8 +27,7 @@ imports Qt.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-import math
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
 from uuid import UUID
@@ -30,28 +37,44 @@ from mufinder.domain.charge_states import (
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     muon_charge_state_label,
-    muon_charge_state_prefix,
 )
-from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import (
+    SITE_KIND_STOPPING_SITE,
     STOPPING_SITE_TRANSITION_STATE_ORIGIN,
     CalculationDefinition,
     Job,
-    MuonSite,
     Result,
     StoppingSite,
+    as_aware_utc,
 )
-from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
-from mufinder.services.job_monitoring import job_status_word
-from mufinder.services.job_results import parse_numeric
-from mufinder.services.project_document import ProjectDocument, job_for_mapping_key
-from mufinder.services.project_summary import latest_run_for_job, muon_relaxation_job_for_row
-from mufinder.services.quantum_results import (
-    DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
-    HessianSaddleVerdict,
+from mufinder.services.job_monitoring import (
+    ACTIVE_JOB_STATUS_WORDS,
+    OwnerDisposition,
+    job_status_word,
+    owner_disposition_for_job,
+    row_status_word,
 )
+from mufinder.services.muon_hessians import (
+    MuonHessianLine,
+    muon_hessian_line,
+    recorded_relaxation_muon_force,
+)
+from mufinder.services.project_document import (
+    ProjectDocument,
+    job_for_mapping_key,
+    num_farms_from_extras,
+    row_settings_entry,
+)
+from mufinder.services.project_summary import latest_run_for_job
+from mufinder.services.quantum_results import (
+    PHONON_SCOPE_MUON_ONLY,
+    HessianSaddleVerdict,
+    HessianVerdictKind,
+)
+from mufinder.services.site_relaxations import SiteRelaxationLine, site_relaxation_line
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     BarrierEvaluation,
@@ -63,22 +86,25 @@ from mufinder.services.source_candidates import (
     charge_state_for_job,
     completed_energy_barrier_neb_candidates,
     eligible_energy_barrier_source_candidates,
+    eligible_phonon_source_candidates,
     energy_barrier_generated_sources,
     energy_barrier_neb_path_source_for_result,
     energy_barrier_neb_result_path_label,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_stale_reason,
     evaluate_path_barriers,
-    evaluate_transition_state_hessian,
-    find_phonon_job_for_source_key,
     float_from_source,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
     newest_phonon_results,
     phonon_source_candidate_by_key,
+    strict_interior_neb_peak,
     uuid_from_source,
 )
-from mufinder.services.stopping_sites import stopping_site_by_key
+from mufinder.services.stopping_sites import (
+    preview_stopping_site_kind_change,
+    stopping_site_by_key,
+)
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
 #: The NEB definition parameter that snapshots each submitted job's seed by job id.
@@ -105,19 +131,6 @@ def _saddle_link_in(mapping: Mapping[str, object]) -> tuple[object, str, str] | 
     return None
 
 
-def _row_settings_entry(definition: CalculationDefinition, key: str) -> Mapping[str, object]:
-    """Return ``definition``'s stored row-settings entry for path ``key``, else ``{}``."""
-
-    config = definition.parameters.get("configuration", {})
-    if not isinstance(config, dict):
-        return {}
-    raw_rows = config.get("row_settings", {})
-    if not isinstance(raw_rows, dict):
-        return {}
-    entry = raw_rows.get(key, {})
-    return entry if isinstance(entry, dict) else {}
-
-
 def energy_barrier_saddle_link_fields(
     document: ProjectDocument | None,
     definition: CalculationDefinition | None,
@@ -133,7 +146,7 @@ def energy_barrier_saddle_link_fields(
     """
 
     if definition is not None:
-        found = _saddle_link_in(_row_settings_entry(definition, key))
+        found = _saddle_link_in(row_settings_entry(definition, key))
         if found is not None:
             return found
 
@@ -162,7 +175,7 @@ def energy_barrier_saddle_link_fields(
         if not isinstance(config, Mapping):
             continue
         if path_def is not definition:
-            found = _saddle_link_in(_row_settings_entry(path_def, key))
+            found = _saddle_link_in(row_settings_entry(path_def, key))
             if found is not None:
                 return found
         raw_sources = config.get("sources")
@@ -398,117 +411,23 @@ def energy_barrier_band_hop_name(
 
 
 @dataclass(frozen=True, slots=True)
-class _SaddleRelaxation:
-    status: str
-    is_active: bool
-    row_key: str
-    job_id: UUID | None
-
-
-def _relaxation_row_key(charge_state: str, label: str) -> str:
-    return f"{muon_charge_state_prefix(charge_state)}:{label}" if label else ""
-
-
-def _saved_saddle_relaxation(
-    document: ProjectDocument,
-    record: StoppingSite,
-    muon_site: MuonSite | None,
-    charge_state: str,
-    candidate: PhononSourceCandidate | None,
-    relax_rows_by_job: Mapping[UUID, Mapping[str, object]],
-) -> _SaddleRelaxation:
-    if isinstance(candidate, QuantumSourceCandidate):
-        label = str(relax_rows_by_job.get(candidate.job.id, {}).get("label") or "").strip()
-        return _SaddleRelaxation(
-            "relaxed", False, _relaxation_row_key(charge_state, label), candidate.job.id
-        )
-
-    # A staged or in-flight muon relaxation row for this site and charge state.
-    if muon_site is not None:
-        for definition in document.calculations.values():
-            if (
-                definition.workflow_stage != WorkflowStage.MUON_RELAXATION
-                or definition.calc_type != MUON_RELAXATION_DEFINITION_CALC_TYPE
-            ):
-                continue
-            config = definition.parameters.get("configuration")
-            raw_rows = config.get("rows") if isinstance(config, Mapping) else None
-            if not isinstance(raw_rows, list):
-                continue
-            for entry in raw_rows:
-                if not isinstance(entry, Mapping):
-                    continue
-                if uuid_or_none(entry.get("site_id")) != muon_site.id:
-                    continue
-                row_charge = (
-                    canonical_charge_state(str(entry.get("charge_state") or ""))
-                    or POSITIVE_MUON_CHARGE_STATE
-                )
-                if row_charge != charge_state:
-                    continue
-                row_label = str(entry.get("label") or "").strip()
-                row_key = _relaxation_row_key(row_charge, row_label)
-                job = (
-                    muon_relaxation_job_for_row(document, definition, row_label, row_charge)
-                    if row_label
-                    else None
-                )
-                if job is not None:
-                    return _SaddleRelaxation(
-                        job_status_word(job), job.status == JobStatus.ACTIVE, row_key, job.id
-                    )
-                return _SaddleRelaxation("staged", False, row_key, None)
-
-    stage = str(record.grouping.get("ts_stage") or "unrelaxed")
-    return _SaddleRelaxation(stage, False, "", None)
-
-
-def _saved_saddle_force(
-    document: ProjectDocument,
-    candidate: PhononSourceCandidate | None,
-    relax_rows_by_job: Mapping[UUID, Mapping[str, object]],
-) -> tuple[float | None, float, Literal["", "symmetry", "fixed"]]:
-    """Return ``(recorded pre-constraint |F_μ|, force tolerance, muon constraint)``."""
-
-    if not isinstance(candidate, QuantumSourceCandidate):
-        return None, DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A, ""
-    result = (
-        document.results.get(candidate.run.result_id)
-        if candidate.run.result_id is not None
-        else None
-    )
-    data = result.data if result is not None and isinstance(result.data, Mapping) else {}
-    raw_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
-    tol = (
-        float(raw_tol)
-        if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0
-        else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
-    )
-    force = parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
-    if force is not None and math.isfinite(force):
-        return float(force), float(tol), ""
-    row_entry = relax_rows_by_job.get(candidate.job.id, {})
-    mode = str(row_entry.get("muon_constraint") or "").strip().lower()
-    if mode == "symmetry":
-        return None, float(tol), "symmetry"
-    if mode == "fixed":
-        return None, float(tol), "fixed"
-    return None, float(tol), ""
-
-
-@dataclass(frozen=True, slots=True)
 class SavedTransitionStateReadout:
     """What the project's records say about one saved transition state.
 
-    ``relaxation_status`` is ``"relaxed"``, the status word of its muon
-    relaxation job, ``"staged"`` for a row without a job, or the stage the
-    record was saved at. ``relaxation_row_key`` is the charge-qualified
-    ``"{prefix}:{label}"`` key of its Muon Sites relaxation row (``""`` when no
-    row is known) and ``source_key`` the key Quantum Corrections binds its
-    Hessian under. ``recorded_muon_force_eV_per_A`` is the pre-constraint muon
-    force the relaxation recorded; ``muon_force_constraint`` names the
-    constraint that made it unavailable (``"symmetry"`` or ``"fixed"``).
-    ``candidate`` is the relaxed or unrelaxed source the record resolves to.
+    ``relaxation`` is where ``Muon Sites > Relaxations`` stands on relaxing it
+    (:func:`~mufinder.services.site_relaxations.site_relaxation_line`) and
+    ``hessian_line`` where Quantum Corrections stands on its muon Hessian
+    (:func:`~mufinder.services.muon_hessians.muon_hessian_line`, asked for a
+    muon-only Hessian). The other fields read them: ``relaxation_status`` is
+    ``"relaxed"``, the status word of its relaxation job, ``"staged"`` for a
+    row not yet run, or the stage the record was saved at;
+    ``relaxation_row_key`` is the charge-qualified ``"{prefix}:{label}"`` key
+    of its Muon Sites row (``""`` when no row is known) and ``source_key`` the
+    key Quantum Corrections binds its Hessian under.
+    ``recorded_muon_force_eV_per_A`` is the pre-constraint muon force the
+    relaxation recorded; ``muon_force_constraint`` names the constraint that
+    made it unavailable (``"symmetry"`` or ``"fixed"``). ``candidate`` is the
+    relaxed or unrelaxed source the record resolves to.
     """
 
     site_id: UUID
@@ -531,6 +450,8 @@ class SavedTransitionStateReadout:
     phonon_result_id: UUID | None
     phonon_file_recorded: bool
     candidate: PhononSourceCandidate | None = field(default=None, repr=False)
+    relaxation: SiteRelaxationLine | None = field(default=None, repr=False)
+    hessian_line: MuonHessianLine | None = field(default=None, repr=False)
 
     @property
     def muon_force_eV_per_A(self) -> float | None:
@@ -553,19 +474,30 @@ class SavedTransitionStateReadout:
         return self.hessian.source_state if self.hessian is not None else None
 
 
+def _relaxation_status_word(record: StoppingSite, line: SiteRelaxationLine) -> str:
+    if line.disposition is OwnerDisposition.USABLE:
+        return "relaxed"
+    if line.disposition in (OwnerDisposition.ACTIVE, OwnerDisposition.ENDED):
+        return line.status
+    if line.disposition is OwnerDisposition.STAGED:
+        return "staged"
+    return str(record.grouping.get("ts_stage") or "unrelaxed")
+
+
 def saved_transition_state_readout(
     document: ProjectDocument,
     record: StoppingSite,
     *,
     relax_rows_by_job: Mapping[UUID, Mapping[str, object]] | None = None,
     newest_phonons: Mapping[UUID, Result] | None = None,
+    candidates: Mapping[str, PhononSourceCandidate] | None = None,
 ) -> SavedTransitionStateReadout:
     """Read ``record``'s relaxation, pre-constraint force, Hessian verdict and ZPE.
 
-    ``relax_rows_by_job`` and ``newest_phonons`` default to
-    :func:`~mufinder.services.source_candidates.muon_relaxation_rows_by_job` and
-    :func:`~mufinder.services.source_candidates.newest_phonon_results`; a caller
-    reading many records passes them once.
+    ``relax_rows_by_job``, ``newest_phonons`` and ``candidates`` default to
+    :func:`~mufinder.services.source_candidates.muon_relaxation_rows_by_job`,
+    :func:`~mufinder.services.source_candidates.newest_phonon_results` and every
+    phonon source by key; a caller reading many records passes them once.
     """
 
     if relax_rows_by_job is None:
@@ -573,38 +505,30 @@ def saved_transition_state_readout(
     if newest_phonons is None:
         newest_phonons = newest_phonon_results(document)
     charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
-    muon_site = (
-        document.sites.get(record.representative_site_id)
-        if record.representative_site_id is not None
-        else None
-    )
-    candidate = phonon_source_candidate_by_key(
-        document, record.source_key, include_unrelaxed_transition_states=True
-    )
-    relaxation = _saved_saddle_relaxation(
-        document, record, muon_site, charge_state, candidate, relax_rows_by_job
-    )
-    force, tol, constraint = _saved_saddle_force(document, candidate, relax_rows_by_job)
-
-    phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
-        document, record.source_key, completed_results=newest_phonons
-    )
-    assessment: TransitionStateHessianAssessment | None = None
-    zpe: float | None = None
-    phonon_file = False
-    if phonon_result is not None and isinstance(phonon_result.data, Mapping):
-        assessment = evaluate_transition_state_hessian(
-            candidate,
-            phonon_def,
-            phonon_job,
-            phonon_result,
-            relaxation_force_eV_per_A=force,
-            relaxation_force_tol_eV_per_A=tol,
+    candidate = (
+        candidates.get(record.source_key or "")
+        if candidates is not None
+        else phonon_source_candidate_by_key(
+            document, record.source_key, include_unrelaxed_transition_states=True
         )
-        zpe_ev = parse_numeric(phonon_result.data.get("muon_zpe_total_eV"))
-        if zpe_ev is not None and math.isfinite(zpe_ev):
-            zpe = float(zpe_ev)
-        phonon_file = bool(phonon_result.data.get("phonon_file"))
+    )
+    relaxation = site_relaxation_line(
+        document,
+        record.representative_site_id,
+        charge_state,
+        relaxed=candidate if isinstance(candidate, QuantumSourceCandidate) else None,
+        relax_rows_by_job=relax_rows_by_job,
+    )
+    force, tol, constraint = recorded_relaxation_muon_force(document, candidate, relax_rows_by_job)
+    hessian = muon_hessian_line(
+        document,
+        record.source_key or "",
+        role="saddle",
+        requested_scope=PHONON_SCOPE_MUON_ONLY,
+        newest_phonons=newest_phonons,
+        relax_rows_by_job=relax_rows_by_job,
+        candidates=candidates,
+    )
 
     return SavedTransitionStateReadout(
         site_id=record.id,
@@ -612,26 +536,244 @@ def saved_transition_state_readout(
         charge_state=charge_state,
         source_key=record.source_key or "",
         is_relaxed=isinstance(candidate, QuantumSourceCandidate),
-        relaxation_status=relaxation.status,
-        relaxation_active=relaxation.is_active,
+        relaxation_status=_relaxation_status_word(record, relaxation),
+        relaxation_active=relaxation.disposition is OwnerDisposition.ACTIVE,
         relaxation_row_key=relaxation.row_key,
         relaxation_job_id=relaxation.job_id,
         recorded_muon_force_eV_per_A=force,
         muon_force_constraint=constraint,
         force_tolerance_eV_per_A=tol,
-        hessian=assessment,
-        zpe_eV=zpe,
-        phonon_job_id=phonon_job.id if phonon_job is not None else None,
-        phonon_job_state=phonon_job.status if phonon_job is not None else None,
-        phonon_job_status=job_status_word(phonon_job) if phonon_job is not None else "",
-        phonon_result_id=(
-            phonon_result.id
-            if phonon_result is not None and isinstance(phonon_result.data, Mapping)
-            else None
-        ),
-        phonon_file_recorded=phonon_file,
+        hessian=hessian.assessment,
+        zpe_eV=hessian.zpe_eV,
+        phonon_job_id=hessian.job_id,
+        phonon_job_state=hessian.job_state,
+        phonon_job_status=hessian.status,
+        phonon_result_id=hessian.result_id,
+        phonon_file_recorded=hessian.phonon_file_recorded,
         candidate=candidate,
+        relaxation=relaxation,
+        hessian_line=hessian,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class SavedTransitionStateActions:
+    """What a saved transition state allows now: stage its relaxation, nudge it, mark it.
+
+    ``held_by_running_neb``: a hop whose NEB job is active links it or was
+    seeded from it, so nothing may reclassify or remove it until that job ends.
+    """
+
+    can_stage: bool = False
+    can_nudge: bool = False
+    can_mark: bool = False
+    held_by_running_neb: bool = False
+
+
+def saved_transition_state_actions(
+    document: ProjectDocument,
+    readout: SavedTransitionStateReadout,
+    *,
+    held_by_running_neb: bool = False,
+) -> SavedTransitionStateActions:
+    """The one home of the rules for a saved transition state's actions.
+
+    The Energy Barriers step card and the Choose transition state window's
+    saved table both read them. Staging needs a transition state that is
+    neither relaxed nor relaxing; nudging needs a current Hessian with more
+    than one unstable mode and its phonon file; marking as a stopping site
+    needs a relaxed one that is not a saddle by its Hessian and that the Site
+    catalogue would reclassify.
+    """
+
+    verdict = readout.hessian_verdict
+    verdict_kind = verdict.kind if verdict is not None else None
+    can_nudge = (
+        readout.zpe_source is PhononZpeSource.CURRENT
+        and verdict_kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
+        and readout.phonon_file_recorded
+    )
+    can_mark = (
+        readout.is_relaxed
+        and verdict_kind
+        not in (HessianVerdictKind.FIRST_ORDER_SADDLE, HessianVerdictKind.HIGHER_ORDER_SADDLE)
+        and preview_stopping_site_kind_change(
+            document, readout.site_id, SITE_KIND_STOPPING_SITE
+        ).can_change
+    )
+    return SavedTransitionStateActions(
+        can_stage=not readout.is_relaxed and not readout.relaxation_active,
+        can_nudge=can_nudge,
+        can_mark=can_mark,
+        held_by_running_neb=held_by_running_neb,
+    )
+
+
+# --- the hop's NEB band and its row rules ------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class EnergyBarrierNebLine:
+    """Where one hop's NEB band stands with the Energy Barriers table.
+
+    ``disposition`` is one of :class:`~mufinder.services.job_monitoring.OwnerDisposition`:
+    ``missing`` without a job, ``staged`` for a job written but not submitted,
+    ``active``, ``ended``, or ``usable`` for a finished band (``band_key``).
+    ``definition_id`` is the NEB definition binding ``job_id``, and
+    ``in_active_definition`` whether that is the table's active one (a job an
+    earlier configuration ran is still the hop's). A hop whose endpoints are
+    stale and that has no job is ``ineligible`` with ``reason``.
+    """
+
+    key: str
+    disposition: OwnerDisposition
+    job_id: UUID | None = None
+    job_state: JobStatus | None = None
+    status: str = ""
+    definition_id: UUID | None = None
+    in_active_definition: bool = False
+    band_key: str = ""
+    reason: str = ""
+
+
+def energy_barrier_neb_line(
+    document: ProjectDocument,
+    key: str,
+    *,
+    definition: CalculationDefinition | None,
+    definitions: Sequence[CalculationDefinition],
+    band: EnergyBarrierCompletedNebCandidate | None = None,
+    stale_reason: str = "",
+) -> EnergyBarrierNebLine:
+    """Return where hop ``key``'s NEB band stands, across every NEB definition.
+
+    The active ``definition``'s binding decides, as it does for the hop's row;
+    without one, the newest other definition of ``definitions`` that binds a
+    job for ``key``; without any, the finished ``band`` the hop has under its
+    key (a band whose binding is gone). ``stale_reason`` is why the hop's
+    endpoints cannot run. Only reads.
+    """
+
+    others = sorted(
+        (item for item in definitions if item is not definition),
+        key=lambda item: (as_aware_utc(item.created_at), str(item.id)),
+        reverse=True,
+    )
+    for candidate_definition in (definition, *others):
+        job = job_for_mapping_key(
+            document, candidate_definition, key, calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE
+        )
+        if job is None or candidate_definition is None:
+            continue
+        disposition = owner_disposition_for_job(job)
+        band_key = ""
+        if disposition is OwnerDisposition.USABLE:
+            if band is not None and band.job.id == job.id:
+                band_key = band.key
+            else:
+                # Completed without a band to read: as good as a run that did not finish.
+                disposition = OwnerDisposition.ENDED
+        return EnergyBarrierNebLine(
+            key=key,
+            disposition=disposition,
+            job_id=job.id,
+            job_state=job.status,
+            status=job_status_word(job),
+            definition_id=candidate_definition.id,
+            in_active_definition=candidate_definition is definition,
+            band_key=band_key,
+        )
+    if band is not None:
+        return EnergyBarrierNebLine(
+            key=key,
+            disposition=OwnerDisposition.USABLE,
+            job_id=band.job.id,
+            job_state=band.job.status,
+            status=job_status_word(band.job),
+            band_key=band.key,
+        )
+    if stale_reason:
+        return EnergyBarrierNebLine(key, OwnerDisposition.INELIGIBLE, reason=stale_reason)
+    return EnergyBarrierNebLine(key, OwnerDisposition.MISSING)
+
+
+@dataclass(frozen=True, slots=True)
+class HopRowState:
+    """A hop's status word in the Hops table and on the step card, and what it allows.
+
+    ``status`` is the NEB job's status word, or ``stale endpoint`` / ``stale
+    saddle`` when the hop cannot run as it stands (never while its job is
+    active, so the job keeps its status and its Cancel). ``stale`` and
+    ``saddle_stale`` say which.
+    """
+
+    status: str
+    stale: bool = False
+    saddle_stale: bool = False
+
+    @property
+    def can_change_saddle(self) -> bool:
+        """Whether the hop's saddle link or NEB seed can change: not stale, NEB not active."""
+
+        return not self.stale and self.status.strip().lower() not in ACTIVE_JOB_STATUS_WORDS
+
+
+def energy_barrier_hop_row_state(
+    base_status: str,
+    *,
+    endpoint_stale_reason: str = "",
+    saddle_stale_reason: str = "",
+    has_band: bool = False,
+) -> HopRowState:
+    """The one rule for a hop's status: its job's ``base_status`` unless the hop went stale.
+
+    An endpoint gone stale reads ``stale endpoint``; a linked saddle gone stale
+    reads ``stale saddle`` while the hop has no band. A queued or running job
+    keeps its own status whatever went stale under it.
+    """
+
+    status = base_status or "ready"
+    job_active = status.strip().lower() in ACTIVE_JOB_STATUS_WORDS
+    if job_active:
+        return HopRowState(status)
+    if endpoint_stale_reason:
+        return HopRowState("stale endpoint", stale=True)
+    if saddle_stale_reason and not has_band:
+        return HopRowState("stale saddle", saddle_stale=True)
+    return HopRowState(status)
+
+
+def energy_barrier_row_farms(
+    definition: CalculationDefinition | None, key: str
+) -> tuple[int, bool]:
+    """Return hop ``key``'s CASTEP task-farm count and whether its row is configured.
+
+    A row is configured once it stores a parameter, an advanced name or more
+    than one farm.
+    """
+
+    entry = row_settings_entry(definition, key)
+    params = entry.get("parameter_values", entry.get("params", {}))
+    advanced = entry.get("added_advanced", [])
+    farms = num_farms_from_extras(entry)
+    configured = (
+        (isinstance(params, Mapping) and bool(params))
+        or (isinstance(advanced, list) and any(isinstance(name, str) for name in advanced))
+        or farms > 1
+    )
+    return farms, configured
+
+
+def band_has_strict_interior_peak(images: Sequence[TransitionStateImage] | None) -> bool:
+    """Whether a finished band's highest image is strictly inside it, so it can be saved."""
+
+    if images is None:
+        return False
+    try:
+        strict_interior_neb_peak(images)
+    except ValueError:
+        return False
+    return True
 
 
 # --- the hop projection -------------------------------------------------------
@@ -715,6 +857,20 @@ class EnergyBarrierHopProjection:
     state, endpoint runs and saddle link from the path its job was submitted
     for. ``band_key`` is the finished band's key, the band
     revision the page tracks.
+
+    What each owner says, by its own query: the linked saddle's relaxation
+    (``saddle_relaxation``, from Muon Sites) and muon Hessian
+    (``saddle_hessian``), the initial and final endpoints' muon Hessians
+    (``initial_hessian``, ``final_hessian``; ``final_hessian`` is ``None`` for
+    a hop between two images of one site, whose one line is
+    ``initial_hessian``), all from Quantum Corrections, and the hop's NEB band
+    (``neb_line``, across every NEB definition). ``neb_job_id``,
+    ``neb_job_state`` and ``neb_job_status`` are ``neb_line``'s job.
+    ``row_state`` is the hop's status word and what it allows, by the rule the
+    Hops table uses; ``farms`` and ``configured`` its row's task farms and
+    whether it stores settings; ``can_promote_peak`` whether its band's
+    highest image is strictly inside it; ``saddle_actions`` what the linked
+    transition state allows (``None`` without one).
     """
 
     key: str
@@ -735,10 +891,36 @@ class EnergyBarrierHopProjection:
     neb_job_state: JobStatus | None
     neb_job_status: str
     band_key: str
+    neb_line: EnergyBarrierNebLine | None = None
+    initial_hessian: MuonHessianLine | None = None
+    final_hessian: MuonHessianLine | None = None
+    row_state: HopRowState = HopRowState("ready")
+    farms: int = 1
+    configured: bool = False
+    can_promote_peak: bool = False
+    saddle_actions: SavedTransitionStateActions | None = None
 
     @property
     def is_stale(self) -> bool:
         return bool(self.stale_reason)
+
+    @property
+    def saddle_relaxation(self) -> SiteRelaxationLine | None:
+        """Where Muon Sites stands on relaxing the linked transition state."""
+
+        return self.saddle.relaxation if self.saddle is not None else None
+
+    @property
+    def saddle_hessian(self) -> MuonHessianLine | None:
+        """Where Quantum Corrections stands on the linked transition state's muon Hessian."""
+
+        return self.saddle.hessian_line if self.saddle is not None else None
+
+    @property
+    def same_site_endpoints(self) -> bool:
+        """Whether both endpoints are images of one site, so they share one Hessian line."""
+
+        return self.initial_hessian is not None and self.final_hessian is None
 
     @property
     def seed_differs_from_link(self) -> bool:
@@ -887,7 +1069,6 @@ def energy_barrier_hop_projection(
         None,
     )
 
-    job = job_for_mapping_key(document, definition, key, calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE)
     band_data: Mapping[str, object] = (
         band.result.data if band is not None and isinstance(band.result.data, Mapping) else {}
     )
@@ -898,12 +1079,18 @@ def energy_barrier_hop_projection(
         charge_state = charge_state_for_job(candidate.reactant.job)
         initial_run_id: UUID | None = candidate.reactant.run.id
         final_run_id: UUID | None = candidate.product.run.id
+        neb_line = energy_barrier_neb_line(
+            document, key, definition=definition, definitions=definitions, band=band
+        )
         stale_reason = (
             ""
-            if band is not None or job is not None
+            if band is not None or neb_line.job_id is not None
             else energy_barrier_source_stale_reason(document, raw_source or {})
         )
-        neb_job = job if job is not None else (band.job if band is not None else None)
+        if stale_reason:
+            neb_line = replace(
+                neb_line, disposition=OwnerDisposition.INELIGIBLE, reason=stale_reason
+            )
         path_key = key
     elif band is not None:
         # Named as its row is; everything else from the path the band's job was
@@ -916,7 +1103,9 @@ def energy_barrier_hop_projection(
         initial_run_id = uuid_from_source(snapshot, "reactant_run_id") if snapshot else None
         final_run_id = uuid_from_source(snapshot, "product_run_id") if snapshot else None
         stale_reason = ""
-        neb_job = band.job
+        neb_line = energy_barrier_neb_line(
+            document, key, definition=definition, definitions=definitions, band=band
+        )
         path_key = (str(snapshot.get("key", "")).strip() if snapshot else "") or key
     else:
         return None
@@ -942,6 +1131,8 @@ def energy_barrier_hop_projection(
             stale_reason=saddle_stale,
         )
 
+    neb_job = document.jobs.get(neb_line.job_id) if neb_line.job_id is not None else None
+    images = band_images(band.result) if band is not None else None
     seed: HopSubmittedSeed | None = None
     seed_prov: dict[str, object] = {}
     if band is not None:
@@ -953,12 +1144,53 @@ def energy_barrier_hop_projection(
             submitted = energy_barrier_job_seed_provenance(path_definitions, neb_job.id)
         seed = _submitted_seed(document, neb_job.id, submitted)
 
+    relax_rows_by_job = muon_relaxation_rows_by_job(document)
+    newest_phonons = newest_phonon_results(document)
+    phonon_sources = {
+        source.key: source
+        for source in eligible_phonon_source_candidates(
+            document, include_unrelaxed_transition_states=True
+        )
+    }
     saddle = (
-        saved_transition_state_readout(document, live_record)
+        saved_transition_state_readout(
+            document,
+            live_record,
+            relax_rows_by_job=relax_rows_by_job,
+            newest_phonons=newest_phonons,
+            candidates=phonon_sources,
+        )
         if live_record is not None
         and live_record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
         else None
     )
+    saddle_actions = (
+        saved_transition_state_actions(
+            document,
+            saddle,
+            held_by_running_neb=saddle.site_id
+            in transition_states_held_by_active_nebs(document, definitions, path_definitions),
+        )
+        if saddle is not None
+        else None
+    )
+    initial_hessian: MuonHessianLine | None = None
+    final_hessian: MuonHessianLine | None = None
+    if candidate is not None:
+        endpoint_keys = dict.fromkeys((candidate.reactant.key, candidate.product.key))
+        endpoint_lines = [
+            muon_hessian_line(
+                document,
+                endpoint_key,
+                role="endpoint",
+                newest_phonons=newest_phonons,
+                relax_rows_by_job=relax_rows_by_job,
+                candidates=phonon_sources,
+            )
+            for endpoint_key in endpoint_keys
+        ]
+        initial_hessian = endpoint_lines[0]
+        final_hessian = endpoint_lines[1] if len(endpoint_lines) > 1 else None
 
     direct: HopBarrierEnergies | None = None
     neb: HopBarrierEnergies | None = None
@@ -978,7 +1210,7 @@ def energy_barrier_hop_projection(
                 product=candidate.product,
                 saddle=effective_saddle,
                 neb_result=band.result if band is not None else None,
-                neb_images=band_images(band.result) if band is not None else None,
+                neb_images=images,
                 output_directory=output_directory,
             )
             # A live link is the saddle evaluated, with or without a band; the
@@ -1000,6 +1232,18 @@ def energy_barrier_hop_projection(
     elif band is not None:
         neb = _band_record_energies(band_data)
 
+    farms, configured = energy_barrier_row_farms(definition, key)
+    base_status = (
+        job_status_word(neb_job)
+        if candidate is None and neb_job is not None
+        else row_status_word(neb_job)
+    )
+    row_state = energy_barrier_hop_row_state(
+        base_status,
+        endpoint_stale_reason=stale_reason,
+        saddle_stale_reason=saddle_stale if candidate is not None else "",
+        has_band=band is not None,
+    )
     return EnergyBarrierHopProjection(
         key=key,
         name=name,
@@ -1019,6 +1263,14 @@ def energy_barrier_hop_projection(
         neb_job_state=neb_job.status if neb_job is not None else None,
         neb_job_status=job_status_word(neb_job) if neb_job is not None else "",
         band_key=band.key if band is not None else "",
+        neb_line=neb_line,
+        initial_hessian=initial_hessian,
+        final_hessian=final_hessian,
+        row_state=row_state,
+        farms=farms,
+        configured=configured,
+        can_promote_peak=band_has_strict_interior_peak(images),
+        saddle_actions=saddle_actions,
     )
 
 
@@ -1028,18 +1280,28 @@ __all__ = [
     "SADDLE_LINK_FIELDS",
     "TRANSITION_STATE_SEEDING_MODES",
     "EnergyBarrierHopProjection",
+    "EnergyBarrierNebLine",
     "HopBarrierEnergies",
+    "HopRowState",
     "HopSaddleLink",
     "HopSubmittedSeed",
+    "SavedTransitionStateActions",
     "SavedTransitionStateReadout",
+    "band_has_strict_interior_peak",
     "completed_energy_barrier_bands_by_key",
+    "endpoint_rerun_reasons",
     "energy_barrier_band_hop_name",
     "energy_barrier_band_saddle",
     "energy_barrier_band_seed_provenance",
     "energy_barrier_hop_projection",
+    "energy_barrier_hop_row_state",
     "energy_barrier_job_seed_provenance",
+    "energy_barrier_neb_line",
     "energy_barrier_path_charge_state",
+    "energy_barrier_row_farms",
     "energy_barrier_saddle_link_fields",
     "resolve_energy_barrier_saddle_link",
+    "saved_transition_state_actions",
     "saved_transition_state_readout",
+    "transition_states_held_by_active_nebs",
 ]

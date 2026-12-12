@@ -4565,3 +4565,39 @@ def test_hop_card_without_a_project_or_hop_is_empty(tmp_path: Path) -> None:
 
     assert view.cards[-1].key == ""
     assert view.cards[-1].lines == {}
+
+
+def test_hop_card_opens_an_endpoints_hessian_modes(tmp_path: Path) -> None:
+    """``Open modes`` on an endpoint line opens that endpoint's own Hessian result."""
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    _attach_endpoint_energies_and_zpe(
+        service, document, source, reactant_zpe_eV=0.6, product_zpe_eV=0.58
+    )
+    ts_record, _ts_job, _s, _p = _seed_relaxed_transition_state(service, document)
+    opened: list[str] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(open_phonon_analysis=opened.append),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+
+    card = _card_for(controller, view)
+    projection = controller.hop_projection("source-key")
+
+    assert projection is not None
+    assert projection.initial_hessian is not None and projection.final_hessian is not None
+    assert card.lines["initial_hessian"].status == "Minimum with the host fixed"
+    assert card.lines["final_hessian"].status == "Minimum with the host fixed"
+    assert {"open_initial_modes", "open_final_modes"} <= _visible_actions(card)
+    controller.run_card_action("open_final_modes", "source-key")
+    controller.run_card_action("open_initial_modes", "source-key")
+    assert opened == [
+        str(projection.final_hessian.result_id),
+        str(projection.initial_hessian.result_id),
+    ]

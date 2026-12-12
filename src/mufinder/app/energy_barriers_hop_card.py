@@ -3,13 +3,15 @@
 The card shows the page's current hop as two titled sections, ``Direct saddle
 route`` and ``NEB route``. Each line names a step (``Candidate``,
 ``Relaxation``, ``Saddle Hessian``, ``Result``; ``Seed``, ``Band``) with its own
-status, the details behind it, and the actions that apply to it now. There is
-no overall status.
+status, the details behind it, and the actions that apply to it now; the
+direct route's ``Initial Hessian`` and ``Final Hessian`` lines (one
+``Endpoint Hessian`` line for a hop between two images of one site) show the
+endpoints' muon Hessians beside the saddle's. There is no overall status.
 
 The card only shows a :class:`HopCardModel`; the Energy Barriers controller
 builds the model from the hop's projection
 (:func:`~mufinder.services.energy_barrier_hops.energy_barrier_hop_projection`)
-and the page's rows, and carries out the actions the card asks for through
+and carries out the actions the card asks for through
 :attr:`HopStepCard.action_requested`. Every button exists from the start and
 is shown or hidden by the model, so the keyboard order and the focus hold while
 the card refreshes.
@@ -58,8 +60,12 @@ DIRECT_LINES: tuple[tuple[str, str], ...] = (
     ("candidate", "Candidate"),
     ("relaxation", "Relaxation"),
     ("hessian", "Saddle Hessian"),
+    ("initial_hessian", "Initial Hessian"),
+    ("final_hessian", "Final Hessian"),
     ("result", "Result"),
 )
+#: Other captions a line can take (:attr:`HopCardLine.caption`), which the caption column fits.
+ALTERNATIVE_CAPTIONS: tuple[str, ...] = ("Endpoint Hessian",)
 NEB_LINES: tuple[tuple[str, str], ...] = (
     ("seed", "Seed"),
     ("band", "Band"),
@@ -76,6 +82,8 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
     ),
+    "initial_hessian": (("open_initial_modes", "Open modes", "Open initial Hessian modes"),),
+    "final_hessian": (("open_final_modes", "Open modes", "Open final Hessian modes"),),
     "result": (
         ("nudge", "Nudge off ridge…", "Nudge transition state off ridge"),
         ("mark_stopping", "Mark as stopping site", "Mark transition state as stopping site"),
@@ -115,23 +123,29 @@ class HopCardLine:
 
     ``tone`` colours the status: ``""`` (plain, as for a name), ``"warning"``,
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
-    tables colour it.
+    tables colour it. ``caption`` replaces the line's own caption (one of
+    :data:`ALTERNATIVE_CAPTIONS`).
     """
 
     status: str = ""
     details: tuple[str, ...] = ()
     tone: str = ""
     visible: bool = True
+    caption: str = ""
 
 
 @dataclass(frozen=True, slots=True)
 class HopCardAction:
-    """Whether one of the card's buttons shows, and how; ``text`` overrides its label."""
+    """Whether one of the card's buttons shows, and how.
+
+    ``text`` and ``accessible_name`` override its label and its accessible name.
+    """
 
     visible: bool = False
     enabled: bool = True
     tooltip: str = ""
     text: str = ""
+    accessible_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -173,6 +187,7 @@ class _CardLine:
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(form_spacing())
+        self.default_caption = caption
         self.caption = QLabel(caption, self.container)
         top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status = QLabel("", self.container)
@@ -351,6 +366,12 @@ class HopStepCard(QWidget):
         # Both sections' statuses start in one column.
         captions = [line.caption for line in self._lines.values()]
         caption_width = max(label.sizeHint().width() for label in captions)
+        metrics = captions[0].fontMetrics()
+        margins = captions[0].sizeHint().width() - metrics.horizontalAdvance(captions[0].text())
+        caption_width = max(
+            caption_width,
+            *(metrics.horizontalAdvance(text) + margins for text in ALTERNATIVE_CAPTIONS),
+        )
         for label in captions:
             label.setMinimumWidth(caption_width)
         # The finished band's reaction profile, which the page hands over (set_band_profile).
@@ -551,19 +572,25 @@ class HopStepCard(QWidget):
             line.container.setVisible(shown)
             if spec is None:
                 continue
+            caption = spec.caption or line.default_caption
+            if line.caption.text() != caption:
+                line.caption.setText(caption)
+                line.status.setAccessibleName(f"{caption} status")
+                line.details.setAccessibleName(f"{caption} details")
             line.status.setText(spec.status)
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
             line.tone = spec.tone
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())
-            default_text = next(
-                text
+            default_text, default_name = next(
+                (text, name)
                 for actions in LINE_ACTIONS.values()
-                for candidate_id, text, _name in actions
+                for candidate_id, text, name in actions
                 if candidate_id == action_id
             )
             button.setText(action.text or default_text)
+            button.setAccessibleName(action.accessible_name or default_name)
             button.setToolTip(action.tooltip)
             button.setEnabled(action.enabled)
             button.setVisible(action.visible and not empty)

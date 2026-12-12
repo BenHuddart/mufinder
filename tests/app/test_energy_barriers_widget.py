@@ -2907,6 +2907,56 @@ def test_energy_barriers_card_statuses_start_in_one_column(qapp) -> None:
     card.close()
 
 
+def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) -> None:
+    model = _card_model("path-a")
+    two_sites = replace(
+        model,
+        lines={
+            **model.lines,
+            "initial_hessian": HopCardLine("Minimum with the host fixed"),
+            "final_hessian": HopCardLine("not run"),
+        },
+        actions={**model.actions, "open_initial_modes": HopCardAction(visible=True)},
+    )
+    card = _shown_card(qapp, two_sites, 640)
+    initial = card._lines["initial_hessian"]
+
+    assert initial.caption.text() == "Initial Hessian"
+    assert not card._lines["final_hessian"].container.isHidden()
+    assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
+    widths = {line.caption.width() for line in card._lines.values()}
+
+    one_site = replace(
+        model,
+        lines={
+            **model.lines,
+            "initial_hessian": HopCardLine(
+                "Minimum with the host fixed", caption="Endpoint Hessian"
+            ),
+        },
+        actions={
+            **model.actions,
+            "open_initial_modes": HopCardAction(
+                visible=True, accessible_name="Open endpoint Hessian modes"
+            ),
+        },
+    )
+    card.set_model(one_site)
+    qapp.processEvents()
+
+    assert initial.caption.text() == "Endpoint Hessian"
+    assert initial.status.accessibleName() == "Endpoint Hessian status"
+    assert card._lines["final_hessian"].container.isHidden()
+    assert card.button("open_initial_modes").accessibleName() == "Open endpoint Hessian modes"
+    # The caption column was sized for the longer caption already: it does not jump.
+    assert {line.caption.width() for line in card._lines.values()} == widths
+
+    card.set_model(two_sites)
+    assert initial.caption.text() == "Initial Hessian"
+    assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
+    card.close()
+
+
 def test_energy_barriers_card_says_the_routes_are_alternatives(qapp) -> None:
     card = _shown_card(qapp, _card_model("path-a"), 420)
 

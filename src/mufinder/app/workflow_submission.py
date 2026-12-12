@@ -10,7 +10,7 @@ from mufinder.castep_io.input_diff import JobInputTexts
 from mufinder.domain.enums import JobStatus
 from mufinder.domain.models import Job
 from uuid import UUID
-from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.job_monitoring import ACTIVE_JOB_STATUS_WORDS, row_status_word
 
 _WorkflowKey = TypeVar("_WorkflowKey")
 
@@ -25,9 +25,7 @@ _WorkflowKey = TypeVar("_WorkflowKey")
 UNSUBMITTED_WORKFLOW_ROW_STATUSES = frozenset({"ready", "defined", "not generated"})
 
 #: Statuses of a row whose job is queued or running: removing the row cancels it.
-ACTIVE_WORKFLOW_ROW_STATUSES = frozenset(
-    {"active", "submitting", "queued", "running", "retrieving"}
-)
+ACTIVE_WORKFLOW_ROW_STATUSES = ACTIVE_JOB_STATUS_WORDS
 
 #: The status of a row whose job completed and whose parameters have changed
 #: since: it keeps showing its result until it runs again, and running it again
@@ -156,11 +154,10 @@ def effective_row_status(job: Job | None, *, ready_status: str = "ready") -> str
     row reads its job's status word
     (:func:`~mufinder.services.job_monitoring.job_status_word`), from the job's
     state alone. Dismissing a job from the Job Dashboard does not change it.
+    The rule is :func:`~mufinder.services.job_monitoring.row_status_word`.
     """
 
-    if job is None or job.status == JobStatus.DEFINED:
-        return ready_status
-    return job_status_word(job)
+    return row_status_word(job, ready_status=ready_status)
 
 
 @dataclass(frozen=True, slots=True)
