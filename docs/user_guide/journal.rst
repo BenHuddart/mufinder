@@ -19,36 +19,45 @@ Reading and exporting the Journal
 
 1. **Open it.** Select ``Journal`` near the top of the project navigator, or
    click ``Open Journal`` on the :doc:`/user_guide/project_home`.
-2. **Read the entries.** Entries are grouped by local calendar day under
-   date headers, one compact card each (see `The Journal page`_).
-3. **Expand an entry.** Click a card's top line, or press ``Enter`` or ``Space``
+2. **Read the entries.** The newest entry is first. Entries are grouped by
+   local calendar day under date headers, one compact card each (see
+   `The Journal page`_).
+3. **Show only the findings.** Tick ``Findings only`` to see only the results
+   that conclude a step of a study (see `Findings`_). Untick it to see every
+   entry again. Ticking or unticking it goes to the top of the page. The switch
+   is not saved in the project, and opening another project unticks it.
+4. **Expand an entry.** Click a card's top line, or press ``Enter`` or ``Space``
    while it has focus, to show what was logged (see `Expanded cards`_). Do the
    same again to close it.
-4. **Go to the work.** On an expanded card, click ``Open in <workflow>`` to open
+5. **Go to the work.** On an expanded card, click ``Open in <workflow>`` to open
    that workflow's page.
-5. **Choose a format.** Pick ``Plain text (.txt)`` or ``Markdown (.md)`` in the
-   ``Export format`` selector.
-6. **Export.** Click ``Export…`` and choose where to save the file. The
-   suggested filename is ``<project-name>-journal`` with the extension for the
-   selected format; characters other than letters, digits, ``-`` and ``_`` in
-   the project name are replaced by underscores. The save dialog offers the
-   selected format's file type only, and a name typed without its extension
-   gets it. Both formats give each
-   entry's curated summary, not the details of an expanded card or the raw
-   provenance records.
+6. **Export.** Click ``Export…``, choose where to save the file and pick its
+   type in the save dialog: ``Text files (*.txt)`` or ``Markdown files (*.md)``.
+   A name typed with ``.txt`` or ``.md`` decides the type, and a name typed
+   without either gets the extension of the type picked. The suggested filename
+   is ``<project-name>-journal.txt``; characters other than letters, digits,
+   ``-`` and ``_`` in the project name are replaced by underscores. The file
+   holds what the page shows, so with ``Findings only`` ticked it holds only the
+   findings. It lists the entries oldest first, each by its curated summary,
+   not the details of an expanded card or the raw provenance records.
+   ``Export…`` is unavailable while the page shows no entries.
 
 The Journal page
 ----------------
 
 .. figure:: ../_generated/screenshots/journal_page.webp
-   :alt: The Journal with milestone entries for the convergence setup and the
-         generated muon sites.
+   :alt: The Journal, newest first: magnetic field and zero-point energy findings,
+         a Quantum Corrections launch and configuration, and grouped muon sites
+         under today's date.
 
-   The Journal of the CoF₂ project (:doc:`/user_guide/examples/cof2`) with configured
-   sweeps and generated sites.
+   The newest entries of the CoF₂ project (:doc:`/user_guide/examples/cof2`): its
+   findings, the Quantum Corrections run and the grouping of its relaxed sites.
 
 Entries are grouped by local calendar day under human-readable date headers
-such as ``Tuesday 21 April 2026``.
+such as ``Tuesday 21 April 2026``. The newest day is at the top, and within a
+day the newest entry comes first. An entry recorded while the page is open
+appears at the top of its day; if you have scrolled down, the cards you are
+reading stay where they are.
 
 Each entry is a card of two lines. The first has a stamp dot, the title, the
 workflow if the entry is tied to one (for example ``Cutoff Convergence`` or
@@ -144,7 +153,8 @@ Findings
 ~~~~~~~~
 
 Each result that concludes a step of a study gives one entry, with the measured
-numbers in its summary line and in full on the expanded card.
+numbers in its summary line and in full on the expanded card. These are the
+entries ``Findings only`` shows.
 
 .. list-table::
    :header-rows: 1
@@ -184,36 +194,24 @@ numbers in its summary line and in full on the expanded card.
      - ``Barrier 8g · site 1 → 16m · site 2: 495 meV``. The charge state, reverse barrier, endpoint
        ``ΔE``, images and path length.
 
-``ordering unchanged`` compares the sites of the same charge state and cell that
-are ranked in the Quantum Corrections table so far: it says whether adding the
-zero-point energy reorders them. With one such site, or about a site that is not
-ranked, the phrase is left out, so the first site of a batch never has it.
-
-The table follows the same ranking as Quantum Corrections, as it stood when the job
-completed. A zero-point energy that cannot be tied to the site's current relaxation
-is left out: on its own entry it reads ``(earlier)`` or ``(unconfirmed)`` with a line
-saying why, and other entries list it under ``Not ranked``. A site with a non-positive
-muon mode cannot set the zero, so it can read below it, and a ``⚠`` marks any site
-stored with a warning. ``ΔE`` is relative to the lowest of the sites in the table.
-An entry keeps what it was written with: when a relaxation runs again later, the
-Quantum Corrections table shows the ranking as it now stands.
+``ordering unchanged`` says that adding the zero-point energy does not reorder
+the sites of the same charge state and cell ranked in Quantum Corrections so far;
+it is left out while there is only one such site. The table follows that ranking
+as it stood when the job completed: a zero-point energy that cannot be tied to the
+site's current relaxation is marked ``(earlier)`` or ``(unconfirmed)`` or listed
+under ``Not ranked``, and a ``⚠`` marks a site stored with a warning.
 
 A field or simulation calculated at an unrelaxed UEP site says it is an estimate.
 
-Recalculating with identical inputs does not add an entry when it repeats the
-latest finding about the same thing (the same UEP job, workspace, Magnetic Fields
-page, simulation or row) on the same day; on a later day it does. Each record keeps
-a fingerprint of its inputs for this. A UEP
-grouping, a site grouping and a magnetic field also fingerprint what they found, so
-regrouping after a relaxation was run again is a new entry. A UEP search's entry
-is added when the search ends and it is grouped, if it found minima. Its zero-point energies and a
-grouping tolerance that gives the same groups add none; a tolerance that gives
-other groups adds one once the edit settles. A Magnetic Fields calculation that gives the values already stored
-adds no entry on any day.
-
-Going back to an earlier result adds an entry: calculating ``A``, ``B`` and ``A``
-again on one day gives three, so the last entry about anything is always current. A
-new polarisation simulation has its own entry even with the same settings as another.
+An entry keeps what it was written with: a later calculation adds a new entry
+rather than changing an old one. Each finding keeps a fingerprint of its inputs,
+and a UEP grouping, a site grouping and a magnetic field also of what they found.
+A finding whose fingerprint matches the latest entry about the same thing (the
+same UEP job, workspace, Magnetic Fields page, simulation or row) on the same
+day adds no entry; on a later day it does. Some repeats add no entry on any
+day: a Magnetic Fields calculation that gives the values already stored, and a
+UEP grouping tolerance that gives the same groups. Going back to an earlier
+result adds an entry, and every polarisation simulation has its own.
 
 Site names
 ~~~~~~~~~~

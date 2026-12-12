@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -13,7 +14,7 @@ from mufinder.domain.models import Project, ProvenanceRecord
 from mufinder.services import site_generation_service
 from mufinder.services.project_document import ProjectDocument
 from tests.support.symmetry_hosts import cof2_host
-from tests.support.journal import generation_record
+from tests.support.journal import barrier_record, generation_record
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.journal import (
     build_journal,
@@ -22,6 +23,7 @@ from mufinder.services.journal import (
     entry_details,
     entry_meta_text,
     export_journal,
+    findings_only,
     render_journal_markdown,
     recent_entries,
     render_journal_text,
@@ -2460,6 +2462,77 @@ def test_findings_export_as_their_summary_line() -> None:
 
     assert "Barrier 4c → T_A: 310 meV" in text
     assert "reverse barrier" not in text
+
+
+_FINDING_ACTIONS = (
+    ("uep_minima_found", WorkflowStage.UEP),
+    ("sites_grouped", WorkflowStage.SITE_ANALYSIS),
+    ("group_relaxed_sites", WorkflowStage.SITE_ANALYSIS),
+    ("field_calculated", WorkflowStage.MAGNETIC_FIELD),
+    ("polarisation_simulated", WorkflowStage.MAGNETIC_FIELD),
+    ("quantum_corrected", WorkflowStage.QUANTUM_CORRECTIONS),
+    ("barrier_calculated", WorkflowStage.ENERGY_BARRIERS),
+)
+
+
+@pytest.mark.parametrize(("action", "stage"), _FINDING_ACTIONS, ids=lambda value: str(value))
+def test_every_finding_entry_is_marked_as_a_finding(action: str, stage: WorkflowStage) -> None:
+    entries = build_journal("Study", [ProvenanceRecord(action=action, workflow_stage=stage)])
+
+    assert [entry.is_finding for day in entries.days for entry in day.entries] == [True]
+
+
+def test_routine_entries_are_not_findings() -> None:
+    job_id = uuid4()
+    records = [
+        generation_record(9),
+        _submission([job_id], hour=10),
+        _outcome("job_failed", job_id, hour=11),
+        ProvenanceRecord(
+            timestamp=_at(12),
+            action="set_recommended_xc_functional",
+            parameters={"recommended_xc_functional": "PBE"},
+        ),
+    ]
+
+    entries = [entry for day in build_journal("Study", records).days for entry in day.entries]
+
+    assert len(entries) >= 4
+    assert not any(entry.is_finding for entry in entries)
+
+
+def test_findings_only_keeps_the_findings_in_order_and_drops_days_without_one() -> None:
+    def local(hour: int, day: int) -> datetime:
+        return datetime(2026, 4, day, hour).astimezone()
+
+    def generation(hour: int, day: int) -> ProvenanceRecord:
+        return dataclasses.replace(generation_record(hour, day=day), timestamp=local(hour, day))
+
+    def barrier(hour: int, day: int) -> ProvenanceRecord:
+        return barrier_record(local(hour, day), end=f"T_{hour}", forward_barrier_eV=0.3)
+
+    records = [
+        generation(9, 20),
+        barrier(9, 21),
+        generation(10, 21),
+        barrier(11, 21),
+        generation(9, 22),
+    ]
+    journal = build_journal("Study", records)
+
+    findings = findings_only(journal)
+
+    assert findings.project_name == "Study"
+    assert [day.date_label for day in findings.days] == ["Tuesday 21 April 2026"]
+    assert [entry.card_summary for entry in findings.days[0].entries] == [
+        "Barrier 4c → T_9: 300 meV",
+        "Barrier 4c → T_11: 300 meV",
+    ]
+    # An export of the findings stays oldest first.
+    text = render_journal_text(findings)
+    assert text.index("T_9") < text.index("T_11")
+    assert "Muon sites generated" not in text
+    assert findings_only(build_journal("Study", [generation_record(9)])).days == ()
 
 
 def test_a_saved_record_of_zero_muon_relaxations_shows_no_entry() -> None:

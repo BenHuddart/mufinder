@@ -46,7 +46,9 @@ class JournalEntry:
     ``detail_lines``, ``job_rows`` and ``table`` feed :func:`entry_details`:
     ``job_column`` heads the first column of the job table, and a finding's own
     numbers come as ``table``. ``route`` is the navigator route of the page
-    ``open_label`` opens.
+    ``open_label`` opens. ``is_finding`` marks a finding, a result that concludes
+    a step of a study; :func:`~mufinder.services.journal.findings_only` keeps
+    only those.
     """
 
     timestamp: datetime
@@ -63,6 +65,7 @@ class JournalEntry:
     route: str | None = None
     open_label: str | None = None
     table: JournalJobTable | None = None
+    is_finding: bool = False
 
     @property
     def card_summary(self) -> str:

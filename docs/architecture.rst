@@ -1437,7 +1437,9 @@ defined by two of these modules, and a pinned count may only fall.
        barriers, which ``JobExecutionController`` records as a job completes.
    * - ``mufinder.services.journal``
      - The Journal: the day-grouped cards built from provenance records
-       (``build_journal``, ``recent_entries``, ``entry_details``) and their
+       (``build_journal``, ``recent_entries``, ``entry_details``), the findings
+       among them (``JournalEntry.is_finding``, set in ``findings``, and
+       ``findings_only``) and their
        plain-text and Markdown export (``render_journal_text``,
        ``render_journal_markdown``, ``export_journal``). Callers import from the
        package. Its modules: ``model`` (``JournalEntry``, ``JournalDocument`` and

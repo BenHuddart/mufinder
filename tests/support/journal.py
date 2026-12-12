@@ -17,3 +17,24 @@ def generation_record(hour: int, *, day: int = 21, count: int = 2) -> Provenance
         workflow_stage=WorkflowStage.MUON_GENERATION,
         parameters={"method": "random", "count": count},
     )
+
+
+def barrier_record(
+    timestamp: datetime,
+    *,
+    start: str = "4c",
+    end: str = "T_A",
+    forward_barrier_eV: float = 0.31,  # noqa: N803 - the record's parameter name.
+) -> ProvenanceRecord:
+    """An energy-barrier finding from ``start`` to ``end`` at ``timestamp``."""
+
+    return ProvenanceRecord(
+        timestamp=timestamp,
+        action="barrier_calculated",
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        parameters={
+            "start_label": start,
+            "end_label": end,
+            "forward_barrier_eV": forward_barrier_eV,
+        },
+    )

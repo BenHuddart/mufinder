@@ -22,6 +22,12 @@ from mufinder.services.journal.formatting import (
 )
 
 
+def _finding(record: ProvenanceRecord, *, stamp_kind: str, title: str, body: str) -> JournalEntry:
+    """An entry marked as a finding (:attr:`JournalEntry.is_finding`); every builder here uses it."""
+
+    return replace(_entry(record, stamp_kind=stamp_kind, title=title, body=body), is_finding=True)
+
+
 def _group_relaxed_sites_entry(record: ProvenanceRecord) -> JournalEntry:
     name = _text_param(record, "workspace_name") or "analysis workspace"
     site_count = _int_param(record, "site_count") or 0
@@ -32,7 +38,7 @@ def _group_relaxed_sites_entry(record: ProvenanceRecord) -> JournalEntry:
         f"{plural(distinct, 'distinct site')}"
     )
     body += f": {summary}." if summary else "."
-    return _entry(record, stamp_kind="success", title="Relaxed sites grouped", body=body)
+    return _finding(record, stamp_kind="success", title="Relaxed sites grouped", body=body)
 
 
 def _mapping_rows(record: ProvenanceRecord, key: str) -> list[Mapping[str, Any]]:
@@ -133,7 +139,7 @@ def _uep_minima_entry(record: ProvenanceRecord) -> JournalEntry:
         lines.append(f"{plural(excluded, 'result')} left out as failed or not a minimum")
     if record.parameters.get("includes_zpe"):
         lines.append("Energies include the zero-point energy")
-    entry = _entry(record, stamp_kind="success", title="UEP minima found", body=body)
+    entry = _finding(record, stamp_kind="success", title="UEP minima found", body=body)
     return replace(
         entry,
         detail_lines=tuple(lines),
@@ -178,7 +184,7 @@ def _sites_grouped_entry(record: ProvenanceRecord) -> JournalEntry:
         )
         for site in sites
     )
-    entry = _entry(record, stamp_kind="success", title="Relaxed sites grouped", body=body)
+    entry = _finding(record, stamp_kind="success", title="Relaxed sites grouped", body=body)
     return replace(
         entry,
         detail_lines=tuple(lines),
@@ -297,7 +303,7 @@ def _field_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
         )
         for row in rows
     )
-    entry = _entry(record, stamp_kind="success", title="Magnetic field calculated", body=body)
+    entry = _finding(record, stamp_kind="success", title="Magnetic field calculated", body=body)
     return replace(
         entry,
         detail_lines=tuple(lines),
@@ -373,7 +379,7 @@ def _polarisation_simulated_entry(record: ProvenanceRecord) -> JournalEntry:
         lines.append(" · ".join(parts))
     warnings = record.parameters.get("warnings")
     lines.extend(str(item) for item in warnings if item) if isinstance(warnings, list) else None
-    entry = _entry(record, stamp_kind="success", title="Polarisation simulated", body=body)
+    entry = _finding(record, stamp_kind="success", title="Polarisation simulated", body=body)
     return replace(
         entry,
         workflow_label="Magnetic Fields",
@@ -448,7 +454,7 @@ def _quantum_corrected_entry(record: ProvenanceRecord) -> JournalEntry:
         )
         for row in _mapping_rows(record, "comparison")
     )
-    entry = _entry(
+    entry = _finding(
         record,
         stamp_kind="warning" if (warnings or is_unrelaxed) else "success",
         title="Zero-point energy calculated",
@@ -506,5 +512,5 @@ def _barrier_calculated_entry(record: ProvenanceRecord) -> JournalEntry:
     raw_notes = record.parameters.get("provenance_notes")
     if isinstance(raw_notes, list):
         detail_lines.extend(str(note).strip() for note in raw_notes if str(note).strip())
-    entry = _entry(record, stamp_kind="success", title="Energy barrier calculated", body=body)
+    entry = _finding(record, stamp_kind="success", title="Energy barrier calculated", body=body)
     return replace(entry, detail_lines=tuple(detail_lines))

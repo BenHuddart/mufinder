@@ -111,6 +111,16 @@ def build_journal(project_name: str, records: Iterable[ProvenanceRecord]) -> Jou
     return JournalDocument(project_name=project_name, days=_group_days(_entries(records)))
 
 
+def findings_only(journal: JournalDocument) -> JournalDocument:
+    """``journal`` with only its findings, in the same order; a day without one is left out."""
+
+    days = (
+        replace(day, entries=tuple(entry for entry in day.entries if entry.is_finding))
+        for day in journal.days
+    )
+    return replace(journal, days=tuple(day for day in days if day.entries))
+
+
 def recent_entries(document: ProjectDocument, limit: int = 5) -> tuple[JournalEntry, ...]:
     """The ``limit`` newest entries of ``document``'s Journal, newest first."""
 
