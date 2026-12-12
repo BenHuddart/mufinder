@@ -23,6 +23,7 @@ from mufinder.services.journal.builder import (
     findings_only,
     recent_entries,
 )
+from mufinder.services.journal.configuration import SHOWN_SOURCE_NAMES_KEY
 from mufinder.services.journal.export import (
     export_journal,
     render_journal_markdown,
@@ -50,6 +51,7 @@ __all__ = [
     "JournalEntry",
     "JournalJobRow",
     "JournalJobTable",
+    "SHOWN_SOURCE_NAMES_KEY",
     "build_journal",
     "day_label",
     "entry_details",

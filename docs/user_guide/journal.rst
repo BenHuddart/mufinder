@@ -159,7 +159,9 @@ One submission gives one card, titled by its workflow:
      - ``Calculations launched``
 
 The noun is singular for a batch of one job (``Pristine relaxation launched``)
-and plural for more (``Pristine relaxations launched``). The card stays on the
+and plural for more (``Pristine relaxations launched``). A Quantum Corrections
+or Energy Barriers batch recorded before job types were kept, which may have
+run single-point or LST/QST jobs, keeps ``Calculations launched``. The card stays on the
 day the batch was launched and says how the batch stands: ``3 of 10 completed`` while jobs are still running,
 ``10 of 10 completed`` or ``8 completed, 2 failed`` once they have all finished.
 

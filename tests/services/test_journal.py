@@ -975,8 +975,16 @@ def test_the_project_defaults_and_comparison_tables_name_their_page() -> None:
 def test_a_batch_is_titled_by_its_workflow(
     stage: WorkflowStage | None, one: str, several: str | None
 ) -> None:
+    calc_type = {
+        WorkflowStage.QUANTUM_CORRECTIONS: "castep_quantum_phonon",
+        WorkflowStage.ENERGY_BARRIERS: "castep_nudged_elastic_band",
+    }.get(stage, "castep_job")
+
     def title(count: int) -> str:
-        jobs = [{"job_id": str(uuid4()), "label": f"job_{n}"} for n in range(count)]
+        jobs = [
+            {"job_id": str(uuid4()), "label": f"job_{n}", "calc_type": calc_type}
+            for n in range(count)
+        ]
         record = ProvenanceRecord(
             timestamp=_at(9),
             action="submit_jobs",
@@ -991,6 +999,31 @@ def test_a_batch_is_titled_by_its_workflow(
 
     assert title(1) == one
     assert title(6) == (several or one)
+
+
+@pytest.mark.parametrize(
+    ("stage", "calc_type"),
+    [
+        (WorkflowStage.ENERGY_BARRIERS, "castep_transition_state_search"),
+        (WorkflowStage.QUANTUM_CORRECTIONS, "castep_quantum_singlepoint"),
+        (WorkflowStage.ENERGY_BARRIERS, None),
+        (WorkflowStage.QUANTUM_CORRECTIONS, None),
+    ],
+)
+def test_a_batch_whose_jobs_are_not_known_to_be_phonon_or_neb_keeps_the_general_title(
+    stage: WorkflowStage, calc_type: str | None
+) -> None:
+    job: dict[str, object] = {"job_id": str(uuid4()), "label": "older_job"}
+    if calc_type is not None:
+        job["calc_type"] = calc_type
+    record = ProvenanceRecord(
+        timestamp=_at(9),
+        action="submit_jobs",
+        workflow_stage=stage,
+        parameters={"execution_target": "local", "job_labels": ["older_job"], "jobs": [job]},
+    )
+
+    assert build_journal("Legacy", [record]).days[0].entries[0].title == "Calculations launched"
 
 
 def test_a_uep_search_is_named_by_its_row_and_an_older_one_by_its_job() -> None:

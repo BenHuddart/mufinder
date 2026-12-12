@@ -97,7 +97,7 @@ from mufinder.services.project_document import (
 )
 from mufinder.services.magnetic_field_results import record_host_moment_method_versions
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
-from mufinder.services.journal.configuration import SHOWN_SOURCE_NAMES_KEY
+from mufinder.services.journal import SHOWN_SOURCE_NAMES_KEY
 from mufinder.services.muon_sites_summary import relaxed_site_row_name
 from mufinder.services.source_candidates import eligible_quantum_source_candidates
 from mufinder.services.supercell_assets import (
@@ -117,17 +117,22 @@ from mufinder.services.convergence_sweeps import settle_convergence_sweeps
 _LOG = logging.getLogger(__name__)
 
 
-def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
+def _job_row_parameters(
+    document: ProjectDocument, job: Job, hop_names: Mapping[UUID, str] | None = None
+) -> dict[str, str]:
     """Return the ``row_label`` and ``charge_state`` a job record carries, where they apply.
 
     ``row_label`` names the workflow row that owns the job (see
     :func:`~mufinder.services.project_document.job_row_label`); a Quantum
     Corrections or Hyperfine Coupling row is named by
     :func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`, and an
-    Energy Barriers job by its path's hop name (:func:`_energy_barrier_job_hop_name`).
+    Energy Barriers job by its path's hop name
+    (:func:`_energy_barrier_hop_names_by_job`).
     ``charge_state`` is the muon charge state of a muon-relaxation job, set from
     its row's charge state when the job was built. The Journal uses both to
-    tell runs apart.
+    tell runs apart. ``hop_names``,
+    from :func:`_energy_barrier_hop_names_by_job`, saves a batch looking the
+    hops up once per job.
     """
 
     parameters: dict[str, str] = {}
@@ -139,7 +144,9 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
         key = job_row_key(document, job)
         row_label = (relaxed_site_row_name(document, key) if key else None) or row_label
     elif job.workflow_stage == WorkflowStage.ENERGY_BARRIERS:
-        row_label = _energy_barrier_job_hop_name(document, job)
+        if hop_names is None:
+            hop_names = _energy_barrier_hop_names_by_job(document)
+        row_label = hop_names.get(job.id)
     if row_label:
         parameters["row_label"] = row_label
     charge_state = muon_relaxation_charge_state(job.calc_type)
@@ -330,25 +337,23 @@ class HostWork:
         return bool(self.sites or self.supercells or self.jobs)
 
 
-def _energy_barrier_job_hop_name(document: ProjectDocument, job: Job) -> str | None:
-    """Return the name Energy Barriers gives the path ``job`` runs, or ``None``.
+def _energy_barrier_hop_names_by_job(document: ProjectDocument) -> dict[UUID, str]:
+    """Name each NEB job by the path it runs, as Energy Barriers names it, by job id.
 
     ``"8g · site 1 → 16m · site 2"``, from
-    :func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`;
-    ``None`` when no definition binds the job to a path that is still eligible.
+    :func:`~mufinder.services.energy_barrier_names.energy_barrier_hop_names`.
+    A job no definition binds to a path that is still eligible has no entry;
+    the first binding names a job.
     """
 
-    job_key = str(job.id)
-    key = next(
-        (
-            row_key
-            for definition in definitions_for_stage(document, WorkflowStage.ENERGY_BARRIERS)
-            for row_key, raw_job_id in definition_row_jobs(definition)
-            if raw_job_id == job_key
-        ),
-        None,
-    )
-    return energy_barrier_hop_names(document).get(key) if key is not None else None
+    names = energy_barrier_hop_names(document)
+    by_job: dict[UUID, str] = {}
+    for definition in definitions_for_stage(document, WorkflowStage.ENERGY_BARRIERS):
+        for row_key, raw_job_id in definition_row_jobs(definition):
+            job_id = uuid_or_none(raw_job_id)
+            if job_id is not None and row_key in names:
+                by_job.setdefault(job_id, names[row_key])
+    return by_job
 
 
 def _shown_source_names(
@@ -1318,7 +1323,12 @@ class ProjectService:
             if len({job.workflow_stage for job in submitted_jobs}) == 1
             else None
         )
-        job_rows = {job.id: _job_row_parameters(document, job) for job in submitted_jobs}
+        hop_names = (
+            _energy_barrier_hop_names_by_job(document)
+            if any(job.workflow_stage == WorkflowStage.ENERGY_BARRIERS for job in submitted_jobs)
+            else {}
+        )
+        job_rows = {job.id: _job_row_parameters(document, job, hop_names) for job in submitted_jobs}
         charge_states = {job_rows[job.id].get("charge_state") for job in submitted_jobs}
         batch_parameters: dict[str, Any] = {}
         if len(charge_states) == 1 and None not in charge_states:
@@ -1339,6 +1349,7 @@ class ProjectService:
                         {
                             "job_id": str(job.id),
                             "label": job.label,
+                            "calc_type": job.calc_type,
                             **job_rows[job.id],
                             "status": job_status_word(job),
                             "execution_target": job.execution_target,

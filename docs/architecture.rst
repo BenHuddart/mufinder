@@ -1461,8 +1461,9 @@ defined by two of these modules, and a pinned count may only fall.
        page shows them when it is written: job records carry ``row_label``
        (a site's catalogue name for Quantum Corrections and Hyperfine Coupling,
        a path's hop name for Energy Barriers), a ``configure_*`` record of those
-       three workflows carries ``shown_source_names`` by source key, and a
-       ``uep_minima_found`` record its UEP row. An older record without them is
+       three workflows carries ``shown_source_names`` by source key, a
+       ``uep_minima_found`` record its UEP row, and each job of a
+       ``submit_jobs`` record its ``calc_type``, which titles the batch. An older record without them is
        read with the labels it holds.
    * - ``mufinder.services.muon_sites_summary``
      - The pinned Muon Sites summary stored in ``Project.muon_sites_summary``

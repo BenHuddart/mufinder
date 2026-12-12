@@ -982,6 +982,7 @@ def test_record_job_submission_appends_one_provenance_milestone(tmp_path: Path) 
         {
             "job_id": str(job.id),
             "label": "Conv300",
+            "calc_type": "castep_convergence_cutoff",
             "status": "submitting",
             "execution_target": "local",
             "remote_job_id": "12345",
@@ -1020,7 +1021,9 @@ def test_a_neb_job_and_its_configuration_name_the_path_as_energy_barriers_shows_
     assert hop == "siteA → siteB"
     assert configure.parameters["shown_source_names"] == {source["key"]: hop}
     assert submission.parameters["jobs"][0]["row_label"] == hop
-    configured_card, launched_card = build_journal("Hop", document.provenance).days[0].entries
+    configured_card, launched_card = [
+        entry for day in build_journal("Hop", document.provenance).days for entry in day.entries
+    ]
     assert configured_card.detail_lines == (f"1 source: {hop}",)
     assert launched_card.title == "NEB calculation launched"
     assert [row.label for row in launched_card.job_rows] == [hop]

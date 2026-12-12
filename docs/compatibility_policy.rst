@@ -638,12 +638,17 @@ Compatibility ledger
      - Read-side filter. Keep while such projects may be opened.
    * - Provenance records without the names their page shows: ``configure_*``
        records without ``shown_source_names``, Energy Barriers job records and
-       ``uep_minima_found`` records without ``row_label``
+       ``uep_minima_found`` records without ``row_label``, and ``submit_jobs``
+       jobs without ``calc_type``
      - ``provenance.jsonl``, read by ``mufinder.services.journal``
      - Additive keys. The Journal names a configured source by
        ``shown_source_names`` (by source key), an NEB job by its path's hop name
        and a UEP batch search by its row; a record written before these keys
        gives the source's stored label or the job's label, as it always did.
+       A Quantum Corrections or Energy Barriers batch is titled as phonon or NEB
+       calculations only when every job's ``calc_type`` says so; an older
+       record, which may hold a single-point or LST/QST job, keeps
+       ``Calculations launched``.
      - Read-side fallback. Keep while such projects may be opened.
    * - ``import_legacy_relaxations`` provenance action
      - ``provenance.jsonl``, read through ``IMPORT_ACTIONS`` in

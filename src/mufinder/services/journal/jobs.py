@@ -11,7 +11,11 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import EndReason, WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
 from mufinder.domain.text import execution_target_text, plural
-from mufinder.domain.workflows import STAGE_SPECS
+from mufinder.domain.workflows import (
+    NUDGED_ELASTIC_BAND_CALC_TYPE,
+    QUANTUM_PHONON_CALC_TYPE,
+    STAGE_SPECS,
+)
 from mufinder.services.failure_diagnosis import FAILURE_REASON_SUMMARIES
 from mufinder.services.journal.model import JournalEntry, JournalJobRow, JournalJobTable
 from mufinder.services.journal.formatting import (
@@ -184,15 +188,32 @@ _LAUNCH_NOUNS: dict[WorkflowStage, tuple[str, str]] = {
 }
 
 
+#: Workflows that ran other kinds of job in older projects (a single-point before
+#: the phonon job, an LST/QST search before NEB), with the one kind their title names.
+_LAUNCH_CALC_TYPES: dict[WorkflowStage, str] = {
+    WorkflowStage.QUANTUM_CORRECTIONS: QUANTUM_PHONON_CALC_TYPE,
+    WorkflowStage.ENERGY_BARRIERS: NUDGED_ELASTIC_BAND_CALC_TYPE,
+}
+
+
 def _launch_title(record: ProvenanceRecord, count: int) -> str:
     """A batch card's title: ``Pristine relaxation launched``, ``NEB calculations launched``.
 
     A muon-relaxation batch names its charge states
     (``Muon relaxations launched: positive muon``); a batch from several
     workflows, or from one with no name of its own, is ``Calculations launched``.
+    So is a Quantum Corrections or Energy Barriers batch whose record does not
+    show every job is a phonon or NEB job, as a record written before job types
+    were recorded does not.
     """
 
     nouns = _LAUNCH_NOUNS.get(record.workflow_stage) if record.workflow_stage else None
+    calc_type = _LAUNCH_CALC_TYPES.get(record.workflow_stage) if record.workflow_stage else None
+    jobs = _submitted_jobs(record)
+    if calc_type is not None and (
+        not jobs or any(job.get("calc_type") != calc_type for job in jobs)
+    ):
+        nouns = None
     if nouns is None:
         return "Calculations launched"
     title = f"{nouns[0] if count == 1 else nouns[1]} launched"
