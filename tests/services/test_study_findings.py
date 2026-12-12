@@ -1010,6 +1010,27 @@ def test_a_hyperfine_result_names_a_pinned_site_by_its_catalogue_name(document, 
     assert record.parameters["site_label"] == "24d · site 1"
 
 
+def test_a_hyperfine_result_whose_source_restarted_keeps_its_charge_state(
+    document, service
+) -> None:
+    host = host_structure()
+    service.add_structure(document, host)
+    document.project.host_structure_id = host.id
+    site = add_relaxed_muon_site(document, label="Manual Site 1")
+    muonium_job, muonium_key = add_second_charge_state_relaxation(
+        document, site, charge_state=MUONIUM_CHARGE_STATE
+    )
+    jobs = _hyperfine_rows(document)
+    muonium_job.status = JobStatus.ACTIVE
+    data = _coupling()
+    del data["charge_state"]
+
+    _finish_hyperfine(document, service, jobs[muonium_key], data)
+
+    (record,) = _actions(document, "hyperfine_calculated")
+    assert record.parameters["charge_state_label"] == "muonium"
+
+
 def test_a_hyperfine_result_whose_source_restarted_keeps_its_catalogue_name(
     document, service
 ) -> None:

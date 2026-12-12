@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -2485,9 +2486,16 @@ def test_an_older_hyperfine_job_has_no_finding_to_backfill() -> None:
         job_id=job_id,
     )
 
-    journal = build_journal("Older", [_submission([job_id], hour=10), completed])
+    submission = replace(
+        _submission([job_id], hour=10), workflow_stage=WorkflowStage.HYPERFINE_COUPLING
+    )
 
-    assert [entry.title for day in journal.days for entry in day.entries]
+    journal = build_journal("Older", [submission, completed])
+
+    (entry,) = [entry for day in journal.days for entry in day.entries]
+    assert entry.workflow_label == "Hyperfine Coupling"
+    assert entry.body.endswith("1 of 1 completed.")
+    assert not entry.is_finding
     assert findings_only(journal).days == ()
 
 

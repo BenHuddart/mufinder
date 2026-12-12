@@ -37,6 +37,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_site_labels,
     neb_barrier_energies,
+    orphan_result_charge_label,
     orphan_result_site_label,
     quantum_source_energy_group,
     quantum_source_relative_energies,
@@ -191,13 +192,14 @@ def _hyperfine_calculated_record(
     )
     candidates = eligible_quantum_source_candidates(document)
     candidate = next((item for item in candidates if item.key == key), None)
-    # A source that is no longer eligible keeps the name its read-only row shows.
+    # A source that is no longer eligible keeps the name and charge state its row shows.
+    records = stopping_sites_by_key(document)
     site_label = relaxed_site_row_name(document, key, candidates) or orphan_result_site_label(
         document,
         result,
         job,
         {},
-        records=stopping_sites_by_key(document),
+        records=records,
         bound_def=definition,
         bound_key=key,
         fallback=job.label,
@@ -215,7 +217,14 @@ def _hyperfine_calculated_record(
             "job_label": job.label,
             "site_label": site_label,
             "charge_state": charge_state,
-            "charge_state_label": muon_charge_state_label(charge_state) if charge_state else None,
+            "charge_state_label": (
+                muon_charge_state_label(charge_state)
+                if charge_state
+                else orphan_result_charge_label(
+                    document, result, records=records, bound_def=definition, bound_key=key
+                )
+                or None
+            ),
             "isotropic_mhz": isotropic,
             "contact_field_T": parse_numeric(data.get("contact_field_T")),
             "dipolar_principal_mhz": (
