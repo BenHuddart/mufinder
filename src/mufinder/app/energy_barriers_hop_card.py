@@ -203,15 +203,32 @@ class _CardLine:
             button = QPushButton(text, self.buttons_row)
             button.setAccessibleName(accessible_name)
             button.setVisible(False)
-            self._below_layout.addWidget(button)
             self.buttons[action_id] = button
+        # What moves between the rows: a button, or a pair kept together in one holder
+        # (Run local and Run on cluster), which also wraps as one.
+        self._units: list[QWidget] = []
+        paired = {first: second for first, second in _KEPT_TOGETHER}
+        skip: set[str] = set()
+        for action_id, button in self.buttons.items():
+            if action_id in skip:
+                continue
+            second = paired.get(action_id)
+            if second in self.buttons:
+                holder = QWidget(self.buttons_row)
+                style_inline_group(holder)
+                pair = QHBoxLayout(holder)
+                pair.setContentsMargins(0, 0, 0, 0)
+                pair.setSpacing(form_spacing())
+                for member in (button, self.buttons[second]):
+                    member.setParent(holder)
+                    pair.addWidget(member)
+                skip.add(second)
+                self._units.append(holder)
+            else:
+                self._units.append(button)
+        for unit in self._units:
+            self._below_layout.addWidget(unit)
         self._inline_count = 0
-        # A button that stays on the same row as the one after it.
-        self._kept_with_next = {
-            self.buttons[first]: self.buttons[second]
-            for first, second in _KEPT_TOGETHER
-            if first in self.buttons and second in self.buttons
-        }
         self.tone = ""
 
     def place_buttons(self, width: int) -> bool:
@@ -220,45 +237,46 @@ class _CardLine:
         Return whether any button moved between the rows.
         """
 
-        shown = [button for button in self.buttons.values() if not button.isHidden()]
+        for unit in self._units:
+            if not isinstance(unit, QPushButton):
+                members = unit.findChildren(QPushButton)
+                unit.setVisible(any(not member.isHidden() for member in members))
+        shown = [unit for unit in self._units if not unit.isHidden()]
         status = self.status.fontMetrics().horizontalAdvance(self.status.text())
         caption = self.caption.minimumWidth() or self.caption.sizeHint().width()
         used = caption + form_spacing() + status
         count = 0
-        for button in shown:
-            used += form_spacing() + button.sizeHint().width()
+        for unit in shown:
+            used += form_spacing() + unit.sizeHint().width()
             if used > width:
                 break
             count += 1
-        # Buttons that belong together (Run local, Run on cluster) move as one.
-        while 0 < count < len(shown) and self._kept_with_next.get(shown[count - 1]) is shown[count]:
-            count -= 1
         # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
         self.status.setMinimumWidth(status if count else 0)
         moved = count != self._inline_count or self._misplaced(shown, count)
         if moved:
             self._inline_count = count
-            for button in self.buttons.values():
-                self._inline_layout.removeWidget(button)
-                self._below_layout.removeWidget(button)
+            for unit in self._units:
+                self._inline_layout.removeWidget(unit)
+                self._below_layout.removeWidget(unit)
             inline = set(map(id, shown[:count]))
-            for button in self.buttons.values():
-                hidden = button.isHidden()
-                if id(button) in inline:
-                    button.setParent(self.inline_row)
-                    self._inline_layout.addWidget(button)
+            for unit in self._units:
+                hidden = unit.isHidden()
+                if id(unit) in inline:
+                    unit.setParent(self.inline_row)
+                    self._inline_layout.addWidget(unit)
                 else:
-                    button.setParent(self.buttons_row)
-                    self._below_layout.addWidget(button)
-                button.setVisible(not hidden)
+                    unit.setParent(self.buttons_row)
+                    self._below_layout.addWidget(unit)
+                unit.setVisible(not hidden)
         self.inline_row.setVisible(count > 0)
         self.buttons_row.setVisible(len(shown) > count)
         return moved
 
-    def _misplaced(self, shown: list[QPushButton], count: int) -> bool:
-        inline = {id(button) for button in shown[:count]}
+    def _misplaced(self, shown: list[QWidget], count: int) -> bool:
+        inline = {id(unit) for unit in shown[:count]}
         return any(
-            (button.parentWidget() is self.inline_row) != (id(button) in inline) for button in shown
+            (unit.parentWidget() is self.inline_row) != (id(unit) in inline) for unit in shown
         )
 
 
@@ -527,7 +545,6 @@ class HopStepCard(QWidget):
             not self._heading.isHidden() or not self._subheading.isHidden()
         )
         self._place_subheading()
-        self._routes_caption.setVisible(not empty)
         for line_id, line in self._lines.items():
             spec = model.lines.get(line_id)
             shown = spec is not None and spec.visible and not empty
@@ -556,6 +573,10 @@ class HopStepCard(QWidget):
                 not empty
                 and any(not self._lines[line_id].container.isHidden() for line_id, _ in section)
             )
+        # Only a hop with both routes to run has the choice the caption speaks of.
+        self._routes_caption.setVisible(
+            not self._direct_group.isHidden() and not self._neb_group.isHidden()
+        )
         self._place_line_buttons()
         self._apply_tones()
 

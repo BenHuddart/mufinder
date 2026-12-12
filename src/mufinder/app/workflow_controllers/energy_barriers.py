@@ -119,6 +119,7 @@ from mufinder.services.definition_mappings import (
 )
 from mufinder.services.energy_barrier_hops import (
     NEB_SEED_PROVENANCE_MAPPING,
+    transition_states_held_by_active_nebs,
     SADDLE_LINK_FIELDS,
     EnergyBarrierHopProjection,
     SavedTransitionStateReadout,
@@ -3934,42 +3935,15 @@ class EnergyBarriersController(CompletedRowEditsController):
     # --- internal helpers for TS, saddles, phonons, and UEP ---
 
     def _transition_states_held_by_running_nebs(self, document: ProjectDocument) -> set[UUID]:
-        """The transition states a hop with an active NEB job links to or was seeded from.
+        """The transition states an active NEB job of any definition depends on.
 
         Nothing may reclassify or remove one of these until the job ends: the one rule for
         the card, the explorer and the mutation points alike.
         """
 
-        definition = self.active_definition()
-        states = self.build_states()
-        held: set[UUID] = set()
-        source_keys: set[str] = set()
-        for key, state in states.items():
-            if str(getattr(state, "status", "")).strip().lower() not in (
-                ACTIVE_WORKFLOW_ROW_STATUSES
-            ):
-                continue
-            raw_id, raw_source_key, _stale = self._persisted_saddle_fields(
-                document, definition, key
-            )
-            if (site_id := uuid_or_none(raw_id)) is not None:
-                held.add(site_id)
-            if str(raw_source_key or "").strip():
-                source_keys.add(str(raw_source_key).strip())
-            job_id = getattr(state, "job_id", None)
-            if job_id is not None:
-                seeded = uuid_or_none(
-                    self._job_seed_provenance(job_id).get("seeded_saddle_site_id")
-                )
-                if seeded is not None:
-                    held.add(seeded)
-        if source_keys:
-            held.update(
-                record.id
-                for record in document.stopping_sites.values()
-                if record.source_key and record.source_key in source_keys
-            )
-        return held
+        return transition_states_held_by_active_nebs(
+            document, self.definitions(), self.path_definitions()
+        )
 
     def _refuse_if_held_by_running_neb(
         self, document: ProjectDocument, record: StoppingSite

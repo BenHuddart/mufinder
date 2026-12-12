@@ -4476,6 +4476,39 @@ def test_a_running_neb_keeps_its_transition_state_from_every_entry_point(tmp_pat
     assert controller.hop_projection("source-key").link.name == "TS card"
 
 
+def test_a_running_neb_of_an_older_definition_still_holds_its_transition_state(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS old")
+    warnings: list[tuple[str, str]] = []
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        deps=_stub_energy_barriers_deps(
+            show_warning=lambda title, text: warnings.append((title, text))
+        ),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    neb = _neb_job(service, document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    set_job_state(neb, "running")
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+    # A newer NEB definition becomes the active one; the running job stays with the old.
+    newer = copy.deepcopy(definition)
+    newer.id = UUID(int=definition.id.int ^ 1)
+    newer.created_at = definition.created_at + timedelta(hours=1)
+    newer.parameters["job_ids_by_label"] = {}
+    document.calculations[newer.id] = newer
+    assert controller.active_definition() is newer
+
+    assert controller.mark_transition_state_as_stopping_site(str(ts_record.id)) is False
+    assert controller.remove_transition_state(str(ts_record.id)) is False
+    assert [title for title, _text in warnings] == ["NEB job running", "NEB job running"]
+    assert document.stopping_sites[ts_record.id].origin_kind == "transition_state"
+
+
 def test_an_active_neb_keeps_its_status_and_cancel_when_its_link_goes_stale(
     tmp_path: Path,
 ) -> None:

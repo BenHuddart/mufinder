@@ -21,6 +21,7 @@ import numpy as np
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
+from PySide6.QtTest import QTest
 
 from mufinder.app import theme as theme_module
 from mufinder.app.atomic_structure_viewer import (
@@ -2725,3 +2726,43 @@ def test_point_overlays_broadcast_numpy_scalar_radii_for_multiple_points(viewer)
     for index, centre in enumerate(positions):
         block = np.asarray(actor.mesh.points, dtype=float)[index * 6 : (index + 1) * 6]
         assert np.allclose(np.linalg.norm(block - centre, axis=1), float(radius))
+
+
+def test_a_visible_width_fit_matches_the_rendered_camera_and_follows_the_canvas(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.resize(600, 400)
+    viewer.show()
+    viewer.set_structure(_magnetic_host(lattice=12.0))
+    qapp.processEvents()
+
+    def shown_width() -> float:
+        camera = viewer._canvas.plotter.camera
+        canvas = viewer._canvas
+        return 2.0 * float(camera.parallel_scale) * canvas.width() / canvas.height()
+
+    # A hop from x = 0 to 2 Å, with a saddle off to the side at x = 4 Å.
+    viewer.frame_points(
+        [(0.0, 0.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0)],
+        padding_ang=0.5,
+        look_across=(1.0, 0.0, 0.0),
+        visible_width_ang=6.0,
+        centre=(1.0, 0.0, 0.0),
+    )
+    qapp.processEvents()
+    # The rendered view keeps the hop in the middle, widening only for the saddle:
+    # 3 Å from the middle to the saddle and 0.5 Å beyond it, each side.
+    assert viewer._canvas.plotter.camera.focal_point[0] == pytest.approx(1.0)
+    assert shown_width() == pytest.approx(7.0)
+    assert viewer.visible_extent_ang()[0] == pytest.approx(7.0)
+
+    # The canvas changes shape: the fit follows it.
+    viewer.resize(900, 400)
+    QTest.qWait(20)
+    assert shown_width() == pytest.approx(7.0)
+
+    # Once the view is zoomed by hand, a resize leaves it alone.
+    viewer._canvas.plotter.camera.parallel_scale = 1.0
+    viewer.resize(500, 400)
+    QTest.qWait(20)
+    assert viewer._canvas.plotter.camera.parallel_scale == pytest.approx(1.0)
+    viewer.close()

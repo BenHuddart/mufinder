@@ -1973,6 +1973,8 @@ def _frame_hop(
         padding_ang=_HOP_FRAME_EDGE_ANG,
         look_across=vector,
         visible_width_ang=length + 2.0 * max(length, _HOP_FRAME_MARGIN_ANG),
+        # The hop stays in the middle; an off-line saddle or track only widens the view.
+        centre=0.5 * (np.asarray(start, dtype=float) + np.asarray(end, dtype=float)),
     )
 
 

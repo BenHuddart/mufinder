@@ -2861,18 +2861,26 @@ def test_energy_barriers_card_puts_buttons_beside_the_status_where_they_fit(qapp
 
 
 def test_energy_barriers_card_keeps_run_local_and_run_on_cluster_together(qapp) -> None:
-    card = _shown_card(qapp, _card_model("path-a", run_local=True, run_cluster=True), 900)
+    card = _shown_card(
+        qapp, _card_model("path-a", configure=True, run_local=True, run_cluster=True), 900
+    )
     band = card._lines["band"]
     local, cluster = card.button("run_local"), card.button("run_cluster")
-    assert local.parentWidget() is band.inline_row
-    assert cluster.parentWidget() is band.inline_row
 
-    # Room for Run local beside the status but not Run on cluster: both go below.
+    def top(button) -> int:
+        return button.mapTo(card, QPoint(0, 0)).y()
+
+    assert band.inline_row.isAncestorOf(local) and band.inline_row.isAncestorOf(cluster)
+    rows = set()
+    # Whatever the width, the two share a row: beside the status or below, together.
     for width in range(900, 150, -4):
         card.resize(width, 400)
         qapp.processEvents()
-        assert local.parentWidget() is cluster.parentWidget(), width
-    assert local.parentWidget() is band.buttons_row
+        assert top(local) == top(cluster), width
+        assert local.mapTo(card, QPoint(0, 0)).x() < cluster.mapTo(card, QPoint(0, 0)).x()
+        rows.add(band.inline_row.isAncestorOf(local))
+    assert rows == {True, False}
+    assert band.buttons_row.isAncestorOf(local)
     card.close()
 
 
@@ -2910,6 +2918,11 @@ def test_energy_barriers_card_says_the_routes_are_alternatives(qapp) -> None:
     assert card._routes_caption.text() == ROUTES_CAPTION
     assert card._routes_caption.y() > card._heading_row.y()
     card.set_model(HopCardModel.empty("No hops yet."))
+    assert card._routes_caption.isHidden()
+    # A result-only band has no direct route to run, so no choice to describe.
+    result_only = replace(_card_model("path-a"), lines={"band": HopCardLine("completed")})
+    card.set_model(result_only)
+    assert card._direct_group.isHidden()
     assert card._routes_caption.isHidden()
     card.close()
 

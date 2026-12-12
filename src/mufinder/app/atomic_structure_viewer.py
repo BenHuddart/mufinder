@@ -931,12 +931,11 @@ def _camera_state_from_vectors(
 
 #: The camera stands this many times the framed box's largest span from its centre.
 _FIT_DISTANCE_PER_SPAN = 2.6
-#: The PyVista camera's vertical view angle, in degrees (its default).
-_PYVISTA_VIEW_ANGLE_DEG = 30.0
-#: The height the view shows at the framed box's centre, per unit of its largest span.
-_VISIBLE_HEIGHT_PER_SPAN = (
-    2.0 * _FIT_DISTANCE_PER_SPAN * math.tan(math.radians(_PYVISTA_VIEW_ANGLE_DEG / 2.0))
-)
+#: The camera's view angle in degrees (VTK's default). Enabling the parallel projection
+#: sets its scale (half the visible height) to the camera's distance × sin(angle / 2).
+_VIEW_ANGLE_DEG = 30.0
+#: The parallel scale per unit of the framed box's largest span, as rendered.
+_PARALLEL_SCALE_PER_SPAN = _FIT_DISTANCE_PER_SPAN * math.sin(math.radians(_VIEW_ANGLE_DEG / 2.0))
 
 
 def _camera_vectors_from_state(state: _CameraState) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -2247,6 +2246,9 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_spin_rows = np.empty(0, dtype=int)
         self._pyvista_drawn_spins: np.ndarray | None = None
         self._pyvista_last_camera_signature: tuple[float, ...] | None = None
+        # A frame_points fit by visible width, held to refit when the canvas changes shape.
+        self._auto_fit: tuple[np.ndarray, np.ndarray, float, float] | None = None
+        self._auto_fit_aspect = 1.0
         self._pyvista_camera_snapshot: tuple[np.ndarray, np.ndarray, np.ndarray, float] | None = (
             None
         )
@@ -2366,6 +2368,7 @@ class AtomicStructureViewer(QWidget):
         padding_ang: float = 2.5,
         look_across: Sequence[float] | None = None,
         visible_width_ang: float | None = None,
+        centre: Sequence[float] | None = None,
     ) -> None:
         """Point the camera at ``points`` (Cartesian, Å), padded by ``padding_ang`` on every side.
 
@@ -2376,22 +2379,32 @@ class AtomicStructureViewer(QWidget):
         ``look_across`` (a Cartesian direction) turns the camera to look
         perpendicular to it, from the side nearest the current view, with the
         direction running left to right across the canvas. With it,
-        ``visible_width_ang`` sets how wide the view is at the points' centre;
-        the view widens past that only to keep every point ``padding_ang`` inside
-        its edges.
+        ``visible_width_ang`` sets how wide the view is, centred on ``centre``
+        (the points' middle by default); the view widens past that only to keep
+        every point ``padding_ang`` inside its edges. That fit follows the
+        canvas's shape as it is laid out or resized, until the camera is moved.
         """
 
         array = np.asarray(points, dtype=float).reshape(-1, 3)
         if not len(array) or not np.all(np.isfinite(array)):
             return
+        self._auto_fit = None
         if look_across is not None:
             self._look_across(np.asarray(look_across, dtype=float).reshape(3))
+        if look_across is not None and visible_width_ang is not None:
+            middle = (
+                0.5 * (np.min(array, axis=0) + np.max(array, axis=0))
+                if centre is None
+                else np.asarray(centre, dtype=float).reshape(3)
+            )
+            self._auto_fit = (array, middle, float(visible_width_ang), float(padding_ang))
+            self._apply_auto_fit()
+            return
         mins = np.min(array, axis=0) - float(padding_ang)
         maxs = np.max(array, axis=0) + float(padding_ang)
-        if look_across is not None and visible_width_ang is not None:
-            span = self._span_for_visible_width(array, float(visible_width_ang), float(padding_ang))
-            centre = 0.5 * (np.min(array, axis=0) + np.max(array, axis=0))
-            mins, maxs = centre - 0.5 * span, centre + 0.5 * span
+        self._set_limits(mins, maxs)
+
+    def _set_limits(self, mins: np.ndarray, maxs: np.ndarray) -> None:
         self._limits = (
             (float(mins[0]), float(maxs[0])),
             (float(mins[1]), float(maxs[1])),
@@ -2399,6 +2412,31 @@ class AtomicStructureViewer(QWidget):
         )
         self._pyvista_camera_snapshot = None
         self._render()
+
+    def _apply_auto_fit(self) -> None:
+        """Frame the held visible-width fit at the canvas's current shape."""
+
+        if self._auto_fit is None:
+            return
+        points, middle, width_ang, margin_ang = self._auto_fit
+        span = self._span_for_visible_width(points, middle, width_ang, margin_ang)
+        self._set_limits(middle - 0.5 * span, middle + 0.5 * span)
+        self._auto_fit_aspect = self._canvas_aspect()
+
+    def _refit_after_resize(self) -> None:
+        """Fit again for the canvas's new shape, unless the camera was moved since."""
+
+        if self._auto_fit is None or self._shutting_down:
+            return
+        if abs(self._canvas_aspect() - self._auto_fit_aspect) < 1e-3:
+            return
+        signature = self._pyvista_camera_signature()
+        last = self._pyvista_last_camera_signature
+        if signature is not None and last is not None and signature != last:
+            # Rotated, zoomed or panned by hand since the fit: that view is the user's now.
+            self._auto_fit = None
+            return
+        self._apply_auto_fit()
 
     def _canvas_aspect(self) -> float:
         width, height = self._canvas.width(), self._canvas.height()
@@ -2425,17 +2463,18 @@ class AtomicStructureViewer(QWidget):
         return np.cross(up, towards_camera), up
 
     def _span_for_visible_width(
-        self, points: np.ndarray, width_ang: float, margin_ang: float
+        self, points: np.ndarray, middle: np.ndarray, width_ang: float, margin_ang: float
     ) -> float:
-        """The framed box's span that shows ``width_ang`` across, with every point inside."""
+        """The framed box's span that shows ``width_ang`` across ``middle``, every point inside."""
 
         right, up = self._screen_axes()
-        centred = points - 0.5 * (np.min(points, axis=0) + np.max(points, axis=0))
+        centred = points - middle
         across = 2.0 * float(np.max(np.abs(centred @ right))) + 2.0 * margin_ang
         tall = 2.0 * float(np.max(np.abs(centred @ up))) + 2.0 * margin_ang
         aspect = self._canvas_aspect()
         height = max(max(width_ang, across) / aspect, tall)
-        return height / _VISIBLE_HEIGHT_PER_SPAN
+        # The camera never stands nearer than 1 Å (_apply_pyvista_camera).
+        return max(height / (2.0 * _PARALLEL_SCALE_PER_SPAN), 1.0 / _FIT_DISTANCE_PER_SPAN)
 
     def visible_extent_ang(self) -> tuple[float, float] | None:
         """How wide and tall the view is at the framed centre, in Å; ``None`` before framing."""
@@ -2443,8 +2482,8 @@ class AtomicStructureViewer(QWidget):
         if self._limits is None:
             return None
         span = max(high - low for low, high in self._limits)
-        # As the camera stands: never nearer than 1 Å, whatever the span.
-        height = _VISIBLE_HEIGHT_PER_SPAN * max(span, 1.0 / _FIT_DISTANCE_PER_SPAN)
+        # As _apply_pyvista_camera sets the parallel scale.
+        height = 2.0 * _PARALLEL_SCALE_PER_SPAN * max(span, 1.0 / _FIT_DISTANCE_PER_SPAN)
         return height * self._canvas_aspect(), height
 
     def _look_across(self, direction: np.ndarray) -> None:
@@ -2574,6 +2613,9 @@ class AtomicStructureViewer(QWidget):
     def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().resizeEvent(event)
         self._refresh_interaction_hint_layout()
+        if self._auto_fit is not None:
+            # After the layout has given the canvas its new size.
+            QTimer.singleShot(0, self, self._refit_after_resize)
 
     def changeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().changeEvent(event)
@@ -2835,6 +2877,7 @@ class AtomicStructureViewer(QWidget):
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
+        self._auto_fit = None
         self._pyvista_camera_snapshot = None
         self._pyvista_selection_actor = None
         self._pyvista_pick_actor = None
@@ -3463,6 +3506,7 @@ class AtomicStructureViewer(QWidget):
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
         self._limits = None
+        self._auto_fit = None
         self._pyvista_camera_snapshot = None
         self._render()
         self.view_state_changed.emit()
@@ -4069,9 +4113,12 @@ class AtomicStructureViewer(QWidget):
         plotter.camera.position = tuple(float(value) for value in position)
         plotter.camera.focal_point = tuple(float(value) for value in center)
         plotter.camera.up = tuple(float(value) for value in up)
-        plotter.camera.parallel_scale = float(0.58 * max(np.max(spans), 1.0))
-        plotter.reset_camera_clipping_range()
         self._configure_pyvista_lighting(plotter, _pyvista_modules()[0], focal_point=center)
+        # After the lighting, whose parallel projection resets the scale from the distance.
+        plotter.camera.parallel_scale = float(
+            distance * math.sin(math.radians(_VIEW_ANGLE_DEG / 2.0))
+        )
+        plotter.reset_camera_clipping_range()
         self._capture_pyvista_camera_snapshot()
         self._pyvista_last_camera_signature = self._pyvista_camera_signature()
         self._axis.set_from_state(self._camera_state)
@@ -4119,6 +4166,8 @@ class AtomicStructureViewer(QWidget):
         )
         self._capture_pyvista_camera_snapshot()
         self._pyvista_last_camera_signature = signature
+        # Moved by hand: a held fit no longer follows the canvas.
+        self._auto_fit = None
         self._view = (self._camera_state.elev, self._camera_state.azim)
         self._view_roll = self._camera_state.roll
         self._axis.set_from_state(self._camera_state)

@@ -1575,7 +1575,10 @@ defined by two of these modules, and a pinned count may only fall.
        A path's live saddle link across the stores that hold it
        (``resolve_energy_barrier_saddle_link``), the seed a NEB job was
        submitted with (``energy_barrier_job_seed_provenance``,
-       ``energy_barrier_band_seed_provenance``), each finished band under its
+       ``energy_barrier_band_seed_provenance``), the transition states an
+       active NEB job of any definition links to or was seeded from, which
+       nothing may reclassify or remove until it ends
+       (``transition_states_held_by_active_nebs``), each finished band under its
        path's key (``completed_energy_barrier_bands_by_key``), and a saved
        transition state's readouts (``saved_transition_state_readout``:
        relaxation status and its Muon Sites row and job, pre-constraint muon

@@ -119,7 +119,9 @@ Running the workflow
    ridge…`` stays, as it saves a new transition state and leaves the link
    alone. The row keeps the job's status and ``Cancel`` while the job is
    queued or running, even if the link goes stale meanwhile (the reason shows
-   in the row's tooltip); the row reads ``stale saddle`` once the job ends.
+   in the row's tooltip). Once the job ends, a row whose job left no band
+   reads ``stale saddle``, and a finished band reads ``completed`` and keeps
+   its result.
 6. **Remove hops you do not need.** Use a row's ``x`` button,
    ``Remove selected``, the row menu's ``Remove`` entry, or the ``Delete`` /
    ``Backspace`` shortcuts in the table. Removing a hop removes its
