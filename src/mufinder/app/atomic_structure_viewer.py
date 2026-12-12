@@ -1738,13 +1738,21 @@ def _show_after_interactor_construction(viewer: QWidget) -> None:
         _viewers_waiting_to_show.append(viewer)
 
 
-def _release_waiting_viewers() -> None:
+def _release_waiting_viewers(built_in: QWidget) -> None:
+    """Finish the shows that waited for the interactor built in ``built_in``.
+
+    The viewer holding ``built_in`` is left out: its own show, which started the
+    construction, carries on when the construction returns, whether it succeeded
+    or raised, so finishing it again would retry a failed construction forever.
+    """
+
     waiting = list(_viewers_waiting_to_show)
     _viewers_waiting_to_show.clear()
     for viewer in waiting:
-        if shiboken6.isValid(viewer):
-            # Bound to the viewer, so the call is dropped if it is deleted first.
-            QTimer.singleShot(0, viewer, viewer._finish_deferred_show)
+        if not shiboken6.isValid(viewer) or viewer.isAncestorOf(built_in):
+            continue
+        # Bound to the viewer, so the call is dropped if it is deleted first.
+        QTimer.singleShot(0, viewer, viewer._finish_deferred_show)
 
 
 def _create_qt_interactor(parent: QWidget):
@@ -1765,7 +1773,7 @@ def _create_qt_interactor(parent: QWidget):
         plotter = qt_interactor(parent, auto_update=False)
     finally:
         _interactor_under_construction = False
-        _release_waiting_viewers()
+        _release_waiting_viewers(parent)
     plotter.enable_parallel_projection()
     try:
         plotter.enable_anti_aliasing("ssaa")

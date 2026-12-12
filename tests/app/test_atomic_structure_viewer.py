@@ -1272,6 +1272,41 @@ def test_a_viewer_shown_while_another_builds_its_interactor_is_ready_once_that_r
     second.close()
 
 
+def test_a_failed_interactor_construction_is_not_retried_by_its_own_viewer(
+    qapp, monkeypatch
+) -> None:
+    """A construction that shows its own viewer and then raises is not tried again.
+
+    The viewer's own show handles the failure; finishing the deferred show as well
+    would start the construction again, and fail again, without end.
+    """
+
+    from PySide6.QtGui import QShowEvent
+
+    viewers: list[AtomicStructureViewer] = []
+    attempts: list[object] = []
+
+    def show_the_viewer_then_fail(parent) -> None:
+        attempts.append(parent)
+        for viewer in viewers:
+            QCoreApplication.sendEvent(viewer, QShowEvent())
+        raise RuntimeError("no OpenGL context")
+
+    count_created_interactors(monkeypatch, while_constructing=show_the_viewer_then_fail)
+    viewer = AtomicStructureViewer()
+    viewers.append(viewer)
+    viewer.set_structure(_magnetic_host())
+    viewer.resize(600, 500)
+    with pytest.raises(RuntimeError, match="no OpenGL context"):
+        viewer.show()
+    for _ in range(5):
+        qapp.processEvents()
+
+    assert len(attempts) == 1
+    assert not viewer.backend_ready()
+    viewer.close()
+
+
 def test_atomic_structure_viewer_pauses_camera_poll_while_hidden(qapp) -> None:
     """The camera poll timer must stop while hidden and resume when shown again.
 
