@@ -1,8 +1,9 @@
-"""An Energy Barriers project with generated paths and a finished band, for the controller and window tests."""
+"""Energy Barriers projects with paths, bands and transition states, for the controller tests."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from uuid import UUID
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition as _CalculationDefinition
@@ -148,3 +149,237 @@ def add_band(
     document.runs[run.id] = run
     document.results[result.id] = result
     return job, result
+
+
+def seed_relaxed_transition_state(
+    service: ProjectService,
+    document,
+    *,
+    name: str = "TS 1",
+    host_fractional: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    total_energy_eV: float | None = -99.95,
+    charge_state: str = "positive_muon",
+    phonon_zpe_eV: float | None = None,
+    phonon_scope: str = "muon_only",
+    phonon_file: Path | None = None,
+):
+    """Save a transition state in the Site catalogue and relax it in ``charge_state``.
+
+    With ``phonon_zpe_eV`` or ``phonon_file``, also bind a completed muon
+    Hessian to it in Quantum Corrections. Returns the record, its relaxation
+    job, its relaxed structure and the Hessian result (or ``None``).
+    """
+
+    from mufinder.services.stopping_sites import (
+        create_transition_state_site,
+        reconcile_stopping_sites,
+    )
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    host = document.structures[document.project.host_structure_id]
+    record = create_transition_state_site(
+        document,
+        host_fractional,
+        name=name,
+        charge_state=charge_state,
+        origin="manual",
+    )
+    muon_site = document.sites[record.representative_site_id]
+    relaxed = _Structure(
+        label=f"{name} relaxed",
+        origin="muon_relaxation",
+        lattice_vectors=[list(row) for row in host.lattice_vectors],
+        species=["Si", "Si", "H:mu"],
+        fractional_positions=[
+            [0.0, 0.0, 0.0],
+            [0.52, 0.5, 0.5],
+            [float(host_fractional[0]), float(host_fractional[1]), float(host_fractional[2])],
+        ],
+        parent_structure_id=host.id,
+        properties={
+            "atomic_spins": [1.0, -1.0, 0.0],
+            "source_workflow_stage": "muon_relaxation",
+        },
+    )
+    document.structures[relaxed.id] = relaxed
+    calc_type = (
+        "castep_muonium_relaxation"
+        if charge_state == "muonium"
+        else "castep_positivemuon_relaxation"
+    )
+    job = service.add_job(
+        document,
+        label=f"mu-{name.replace(' ', '_').lower()}",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=calc_type,
+    )
+    job.status = JobStatus.COMPLETED
+    run = CalculationRun(job_id=job.id, status=JobStatus.COMPLETED, convergence_achieved=True)
+    result_data: dict[str, object] = {}
+    if total_energy_eV is not None:
+        result_data["final_energy_eV"] = total_energy_eV
+    result = _Result(
+        calculation_run_id=run.id,
+        derived_structure_ids=[relaxed.id],
+        data=result_data,
+    )
+    run.result_id = result.id
+    document.runs[run.id] = run
+    document.results[result.id] = result
+    muon_site.status = "relaxed"
+    muon_site.relaxation_run_id = run.id
+    if total_energy_eV is not None:
+        muon_site.total_energy_eV = total_energy_eV
+    record.representative_job_id = job.id
+    reconcile_stopping_sites(document)
+
+    phonon_result = None
+    if phonon_zpe_eV is not None or phonon_file is not None:
+        phonon_job = service.add_job(
+            document,
+            label=f"phonon-{name.replace(' ', '_').lower()}",
+            workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+            calc_type=QUANTUM_PHONON_CALC_TYPE,
+        )
+        phonon_job.status = JobStatus.COMPLETED
+        phonon_run = CalculationRun(
+            job_id=phonon_job.id, status=JobStatus.COMPLETED, convergence_achieved=True
+        )
+        pdata: dict[str, object] = {
+            "phonon_scope": phonon_scope,
+            "source_relaxation_run_id": str(run.id),
+            "muon_frequencies_cm": [-350.0, 1100.0, 1300.0],
+        }
+        if phonon_zpe_eV is not None:
+            pdata["muon_zpe_total_eV"] = phonon_zpe_eV
+        if phonon_file is not None:
+            pdata["phonon_file"] = str(phonon_file)
+        phonon_result = _Result(
+            calculation_run_id=phonon_run.id,
+            result_type=QUANTUM_PHONON_CALC_TYPE,
+            data=pdata,
+        )
+        phonon_run.result_id = phonon_result.id
+        document.runs[phonon_run.id] = phonon_run
+        document.results[phonon_result.id] = phonon_result
+        qdef = next(
+            (
+                defn
+                for defn in document.calculations.values()
+                if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+                and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+            ),
+            None,
+        )
+        if qdef is None:
+            qdef = _CalculationDefinition(
+                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+                parameters={"phonon_job_ids_by_label": {}},
+            )
+            document.calculations[qdef.id] = qdef
+        qdef.parameters.setdefault("phonon_job_ids_by_label", {})[record.source_key] = str(
+            phonon_job.id
+        )
+
+    return record, job, relaxed, phonon_result
+
+
+def attach_endpoint_energies_and_zpe(
+    service: ProjectService,
+    document,
+    source: dict,
+    *,
+    reactant_energy_eV: float = -100.0,
+    product_energy_eV: float = -100.0,
+    reactant_zpe_eV: float | None = None,
+    product_zpe_eV: float | None = None,
+    phonon_scope: str = "muon_only",
+) -> None:
+    """Give a path's two endpoint runs total energies and, optionally, muon Hessians."""
+
+    from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE, QUANTUM_PHONON_SET_CALC_TYPE
+
+    for side, energy, zpe in (
+        ("reactant", reactant_energy_eV, reactant_zpe_eV),
+        ("product", product_energy_eV, product_zpe_eV),
+    ):
+        site_obj = document.sites[UUID(source[f"{side}_site_id"])]
+        site_obj.total_energy_eV = energy
+        run = document.runs[UUID(source[f"{side}_run_id"])]
+        result = document.results[run.result_id]
+        result.data["final_energy_eV"] = energy
+        if zpe is not None:
+            site_key = str(source[f"{side}_site_id"])
+            pjob = service.add_job(
+                document,
+                label=f"phonon-{side}",
+                workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                calc_type=QUANTUM_PHONON_CALC_TYPE,
+            )
+            pjob.status = JobStatus.COMPLETED
+            prun = CalculationRun(
+                job_id=pjob.id, status=JobStatus.COMPLETED, convergence_achieved=True
+            )
+            presult = _Result(
+                calculation_run_id=prun.id,
+                result_type=QUANTUM_PHONON_CALC_TYPE,
+                data={
+                    "muon_zpe_total_eV": zpe,
+                    "muon_frequencies_cm": [1200.0, 1400.0, 1600.0],
+                    "source_relaxation_run_id": str(run.id),
+                    "phonon_scope": phonon_scope,
+                },
+            )
+            prun.result_id = presult.id
+            document.runs[prun.id] = prun
+            document.results[presult.id] = presult
+            qdef = next(
+                (
+                    defn
+                    for defn in document.calculations.values()
+                    if defn.workflow_stage == WorkflowStage.QUANTUM_CORRECTIONS
+                    and defn.calc_type == QUANTUM_PHONON_SET_CALC_TYPE
+                ),
+                None,
+            )
+            if qdef is None:
+                qdef = _CalculationDefinition(
+                    workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+                    calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+                    parameters={"phonon_job_ids_by_label": {}},
+                )
+                document.calculations[qdef.id] = qdef
+            qdef.parameters.setdefault("phonon_job_ids_by_label", {})[site_key] = str(pjob.id)
+
+
+def attach_comparable_relaxation_rows(document, jobs: list) -> None:
+    """Record ``jobs`` as Muon Sites relaxation rows with the same calculation settings."""
+
+    from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
+
+    rows = []
+    job_ids_by_label: dict[str, str] = {}
+    for job in jobs:
+        rows.append(
+            {
+                "label": job.label,
+                "charge_state": "positive_muon",
+                "supercell_matrix": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+                "params": {
+                    "cut_off_energy": "400 eV",
+                    "kpoint_mp_grid": [2, 2, 2],
+                    "xc_functional": "PBE",
+                },
+            }
+        )
+        job_ids_by_label[job.label] = str(job.id)
+    definition = _CalculationDefinition(
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=MUON_RELAXATION_DEFINITION_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": job_ids_by_label,
+            "configuration": {"rows": rows},
+        },
+    )
+    document.calculations[definition.id] = definition

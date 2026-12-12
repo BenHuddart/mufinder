@@ -1570,6 +1570,28 @@ defined by two of these modules, and a pinned count may only fall.
        direction where it tells same-named paths apart. The Energy Barriers
        controller titles its rows with it and the Site catalogue names its links
        to those rows with it (``site_browser_rows``).
+   * - ``mufinder.services.energy_barrier_hops``
+     - What the project's records say about one Energy Barriers hop, read-only.
+       A path's live saddle link across the stores that hold it
+       (``resolve_energy_barrier_saddle_link``), the seed a NEB job was
+       submitted with (``energy_barrier_job_seed_provenance``,
+       ``energy_barrier_band_seed_provenance``), each finished band under its
+       path's key (``completed_energy_barrier_bands_by_key``), and a saved
+       transition state's readouts (``saved_transition_state_readout``:
+       relaxation status and its Muon Sites row and job, pre-constraint muon
+       force and tolerance, Hessian verdict, ZPE and its Quantum Corrections
+       job). ``energy_barrier_hop_projection`` gathers them for one path key
+       into a frozen ``EnergyBarrierHopProjection``: the hop's name, length,
+       charge state and endpoint runs, stale and result-only state, the live
+       link (``HopSaddleLink``) apart from the submitted seed
+       (``HopSubmittedSeed``), the linked saddle's readouts, the direct-saddle
+       and NEB energies as two ``HopBarrierEnergies`` from
+       ``evaluate_path_barriers``, and the NEB job and band key. Its
+       direct-saddle energies are always against the hop's own initial
+       endpoint run, never the page's endpoint picker; when that run is not
+       comparable the values are empty and the caveats say why. The Energy
+       Barriers controller's saddle-link, seed and saved-transition-state
+       lookups and its ``hop_projection`` method use it.
    * - ``mufinder.services.analysis_workspaces``
      - The relaxation analysis workspaces stored as durable
        ``RelaxationAnalysisWorkspace`` entities in
@@ -3195,6 +3217,9 @@ Controller summary
        ``show_path`` and ``path_preview`` surface linked saddle markers and the
        imaginary-mode vs hop/band tangent angle (``imaginary_mode_tangent_angle_deg``).
        A finished band without an eligible path keeps a row of its own.
+       ``hop_projection`` returns one path key's ``EnergyBarrierHopProjection``
+       (``mufinder.services.energy_barrier_hops``), or ``None`` for a key the
+       page has no row for; it only reads and changes no table.
        Subclasses ``CompletedRowEditsController``, whose ``configure_sources``
        route ``configure_paths`` takes; a completed path's dialog opens
        read-only and its row never reads ``edited``.

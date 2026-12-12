@@ -70,7 +70,6 @@ from mufinder.domain.models import (
     CalculationDefinition,
     CalculationRun,
     Job,
-    MuonSite,
     Result,
     StoppingSite,
     Structure,
@@ -78,7 +77,6 @@ from mufinder.domain.models import (
 )
 from mufinder.domain.text import plural
 from mufinder.domain.workflows import (
-    MUON_RELAXATION_DEFINITION_CALC_TYPE,
     UEP_SOURCE_CALC_TYPE,
 )
 from mufinder.persistence.codec import uuid_or_none
@@ -115,6 +113,22 @@ from mufinder.services.definition_mappings import (
     remove_generated_sources,
     remove_source_keys_from_definition,
 )
+from mufinder.services.energy_barrier_hops import (
+    NEB_SEED_PROVENANCE_MAPPING,
+    SADDLE_LINK_FIELDS,
+    EnergyBarrierHopProjection,
+    SavedTransitionStateReadout,
+    completed_energy_barrier_bands_by_key,
+    energy_barrier_band_hop_name,
+    energy_barrier_band_saddle,
+    energy_barrier_band_seed_provenance,
+    energy_barrier_hop_projection,
+    energy_barrier_job_seed_provenance,
+    energy_barrier_path_charge_state,
+    energy_barrier_saddle_link_fields,
+    resolve_energy_barrier_saddle_link,
+    saved_transition_state_readout,
+)
 from mufinder.services.energy_barrier_names import (
     charged_label,
     energy_barrier_hop_names,
@@ -124,11 +138,8 @@ from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
-from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
-from mufinder.services.project_summary import muon_relaxation_job_for_row
 from mufinder.services.quantum_results import (
-    DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A,
     NEAR_ZERO_FREQUENCY_CM,
     PHONON_SCOPE_MUON_ONLY,
     WARNING_MARK,
@@ -148,13 +159,11 @@ from mufinder.services.source_candidates import (
     charge_state_for_job,
     charge_state_label_for_job,
     compare_relaxation_comparability,
-    completed_energy_barrier_neb_candidates,
     eligible_energy_barrier_endpoint_candidates,
     eligible_energy_barrier_source_candidates,
     energy_barrier_form_state,
     energy_barrier_generated_sources,
     energy_barrier_max_path_length_text,
-    energy_barrier_neb_result_path_label,
     energy_barrier_neb_source_candidates,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_path_preview_structure,
@@ -309,8 +318,7 @@ PATH_SYMMETRY_CRYSTAL_NOTE = "Paths use the crystal symmetry."
 PATH_SYMMETRY_MAGNETIC_NOTE = (
     "Paths use the magnetic order's symmetry, which is lower than the crystal symmetry."
 )
-NEB_SEED_PROVENANCE_MAPPING = "job_seed_provenance_by_job_id"
-_SADDLE_EXTRA_KEYS = ("saddle_site_id", "saddle_source_key", "saddle_stale_reason")
+_SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
 _AUTO_IDPP_LABEL = "Auto (IDPP)"
 _LINKED_SADDLE_STATUS = "linked saddle"
 
@@ -1472,7 +1480,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             mismatched = [
                 key
                 for key in valid_keys
-                if (path_charge := _path_charge_state(document, neb_by_key[key].source)) is not None
+                if (
+                    path_charge := energy_barrier_path_charge_state(
+                        document, neb_by_key[key].source
+                    )
+                )
+                is not None
                 and saddle_charge is not None
                 and path_charge != saddle_charge
             ]
@@ -1570,6 +1583,26 @@ class EnergyBarriersController(CompletedRowEditsController):
         return record
 
     # --- Path / band inspector ---
+
+    def hop_projection(self, key: str) -> EnergyBarrierHopProjection | None:
+        """Return what the project's records give for hop ``key``, or ``None`` without a row.
+
+        See :func:`~mufinder.services.energy_barrier_hops.energy_barrier_hop_projection`.
+        Only reads; the page's tables are unaffected.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return None
+        return energy_barrier_hop_projection(
+            document,
+            key,
+            definition=self.active_definition(),
+            definitions=self.definitions(),
+            path_definitions=self.path_definitions(),
+            band_images=self._band_images,
+            output_directory=self._context.job_output_directory,
+        )
 
     def path_preview(self, key: str) -> PathPreview | None:
         """Return what the inspector shows for path ``key`` while it has no band."""
@@ -1834,23 +1867,12 @@ class EnergyBarriersController(CompletedRowEditsController):
 
         document = self._context.document()
         source = energy_barrier_neb_sources_by_job_id(document, self.definitions()).get(band.job.id)
-        return self._hop_names().get(key) or _band_hop_name(document, band, source)
+        return self._hop_names().get(key) or energy_barrier_band_hop_name(document, band, source)
 
     def _completed_bands(self) -> dict[str, EnergyBarrierCompletedNebCandidate]:
         """Return each finished band under its path's key, or its result's without a path."""
 
-        document = self._context.document()
-        sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
-        bands: dict[str, EnergyBarrierCompletedNebCandidate] = {}
-        for candidate in completed_energy_barrier_neb_candidates(document):
-            source = sources.get(candidate.job.id)
-            key = (
-                str(source.get("key", "")).strip() if source is not None else ""
-            ) or candidate.key
-            current = bands.get(key)
-            if current is None or candidate.result.created_at >= current.result.created_at:
-                bands[key] = candidate
-        return bands
+        return completed_energy_barrier_bands_by_key(self._context.document(), self.definitions())
 
     def _hop_names(self) -> dict[str, str]:
         """Return each eligible path's name, as the page's rows and inspector give it."""
@@ -2242,7 +2264,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             sources = energy_barrier_neb_sources_by_job_id(document, self.definitions())
             for key, band in self._completed_bands().items():
                 if key in unnamed:
-                    hop_names[key] = _band_hop_name(document, band, sources.get(band.job.id))
+                    hop_names[key] = energy_barrier_band_hop_name(
+                        document, band, sources.get(band.job.id)
+                    )
         paths = [
             _hop_heading(document, candidate, hop_names.get(candidate.key))
             for candidate in candidates
@@ -2540,7 +2564,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             if saddle_stale:
                 continue
 
-            charge_state = _path_charge_state(document, candidate.source)
+            charge_state = energy_barrier_path_charge_state(document, candidate.source)
             preserve_muon_spin = charge_state == MUONIUM_CHARGE_STATE
             start_frac = fractional_triplet_from_source(candidate.source, "path_start_fractional")
             end_frac = fractional_triplet_from_source(candidate.source, "path_end_fractional")
@@ -3170,7 +3194,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         rows: list[SavedTransitionStateRow] = []
 
         for record in records:
-            charge_state = canonical_charge_state(record.charge_state) or POSITIVE_MUON_CHARGE_STATE
+            readout = saved_transition_state_readout(
+                document,
+                record,
+                relax_rows_by_job=relax_rows_by_job,
+                newest_phonons=newest_phonons,
+            )
+            charge_state = readout.charge_state
             muon_site = (
                 document.sites.get(record.representative_site_id)
                 if record.representative_site_id is not None
@@ -3186,13 +3216,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                 label = f"{label} · {muon_charge_state_label(charge_state)}"
             locus_text = _saved_ts_locus_text(ts_meta, record)
 
-            candidate = phonon_source_candidate_by_key(
-                document, record.source_key, include_unrelaxed_transition_states=True
-            )
-            is_relaxed = isinstance(candidate, QuantumSourceCandidate)
-            relax_text, relax_active = self._saved_ts_relaxation_status(
-                document, record, muon_site, charge_state, candidate, host
-            )
+            candidate = readout.candidate
+            is_relaxed = readout.is_relaxed
+            relax_text = readout.relaxation_status
+            if isinstance(candidate, QuantumSourceCandidate):
+                sc_text = _supercell_label(host, candidate.structure)
+                relax_text = f"relaxed ({sc_text})" if sc_text else "relaxed"
+            relax_active = readout.relaxation_active
 
             # ΔE (meV) against comparable reference endpoint in the same charge state.
             delta_e_text = NO_VALUE_TEXT
@@ -3225,9 +3255,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         delta_e_note = f"ΔE incomparable: {'; '.join(comp.reasons)}"
 
             # Pre-constraint |F_μ| readout.
-            force_text, force_val, force_tol = self._saved_ts_force_readout(
-                document, candidate, relax_rows_by_job
-            )
+            force_text = _saved_ts_force_text(readout)
 
             # Hessian verdict and ZPE (meV).
             hessian_text = NO_VALUE_TEXT
@@ -3238,24 +3266,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             hessian_detail = ""
             can_nudge = False
 
-            phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
-                document, record.source_key, completed_results=newest_phonons
-            )
-            if phonon_result is not None and isinstance(phonon_result.data, Mapping):
+            assessment = readout.hessian
+            if assessment is not None:
                 has_completed_hessian = True
-                data = phonon_result.data
-                assessment = evaluate_transition_state_hessian(
-                    candidate,
-                    phonon_def,
-                    phonon_job,
-                    phonon_result,
-                    relaxation_force_eV_per_A=force_val,
-                    relaxation_force_tol_eV_per_A=force_tol,
-                )
                 zpe_state = assessment.source_state
                 verdict = assessment.verdict
-                if assessment.effective_force_eV_per_A is not None and force_text == NO_VALUE_TEXT:
-                    force_text = f"{assessment.effective_force_eV_per_A:.3f}"
                 zpe_mark = (
                     "earlier"
                     if zpe_state is PhononZpeSource.EARLIER
@@ -3266,20 +3281,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 )
                 hessian_verdict_kind = verdict.kind.value
                 hessian_detail = verdict.detail
-                zpe_ev = parse_numeric(data.get("muon_zpe_total_eV"))
-                if zpe_ev is not None and math.isfinite(zpe_ev):
-                    zpe_val = f"{round(zpe_ev * MEV_PER_EV):d}"
+                if readout.zpe_eV is not None:
+                    zpe_val = f"{round(readout.zpe_eV * MEV_PER_EV):d}"
                     zpe_text = f"{zpe_val} ({zpe_mark})" if zpe_mark else zpe_val
                 can_nudge = (
                     zpe_state is PhononZpeSource.CURRENT
                     and verdict.kind is HessianVerdictKind.HIGHER_ORDER_SADDLE
-                    and bool(data.get("phonon_file"))
+                    and readout.phonon_file_recorded
                 )
-            elif phonon_job is not None and phonon_job.status in (
-                JobStatus.ACTIVE,
-                JobStatus.ENDED,
-            ):
-                hessian_text = job_status_word(phonon_job)
+            elif readout.phonon_job_state in (JobStatus.ACTIVE, JobStatus.ENDED):
+                hessian_text = readout.phonon_job_status
 
             can_mark = (
                 is_relaxed
@@ -3379,7 +3390,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._build_path_row(
                     document=document,
                     key=key,
-                    hop=_band_hop_name(document, band, source),
+                    hop=energy_barrier_band_hop_name(document, band, source),
                     length_ang=(
                         float_from_source(source, "path_length_ang") if source is not None else None
                     ),
@@ -3659,91 +3670,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             return min(finite, key=lambda item: float(item.total_energy_eV))  # type: ignore[arg-type]
         return pool[0]
 
-    def _saved_ts_relaxation_status(
-        self,
-        document: ProjectDocument,
-        record: StoppingSite,
-        muon_site: MuonSite | None,
-        charge_state: str,
-        candidate: PhononSourceCandidate | None,
-        host: Structure | None,
-    ) -> tuple[str, bool]:
-        """Return ``(status_label, is_active_job)`` for a saved TS row."""
-
-        if isinstance(candidate, QuantumSourceCandidate):
-            sc_text = _supercell_label(host, candidate.structure)
-            return (f"relaxed ({sc_text})" if sc_text else "relaxed", False)
-
-        # Look for a staged or in-flight muon relaxation row for this site and charge state.
-        if muon_site is not None:
-            for definition in document.calculations.values():
-                if (
-                    definition.workflow_stage != WorkflowStage.MUON_RELAXATION
-                    or definition.calc_type != MUON_RELAXATION_DEFINITION_CALC_TYPE
-                ):
-                    continue
-                config = definition.parameters.get("configuration")
-                raw_rows = config.get("rows") if isinstance(config, Mapping) else None
-                if not isinstance(raw_rows, list):
-                    continue
-                for entry in raw_rows:
-                    if not isinstance(entry, Mapping):
-                        continue
-                    if uuid_or_none(entry.get("site_id")) != muon_site.id:
-                        continue
-                    row_charge = (
-                        canonical_charge_state(str(entry.get("charge_state") or ""))
-                        or POSITIVE_MUON_CHARGE_STATE
-                    )
-                    if row_charge != charge_state:
-                        continue
-                    row_label = str(entry.get("label") or "").strip()
-                    job = (
-                        muon_relaxation_job_for_row(document, definition, row_label, row_charge)
-                        if row_label
-                        else None
-                    )
-                    if job is not None:
-                        word = job_status_word(job)
-                        return word, job.status == JobStatus.ACTIVE
-                    return "staged", False
-
-        stage = str(record.grouping.get("ts_stage") or "unrelaxed")
-        return stage, False
-
-    def _saved_ts_force_readout(
-        self,
-        document: ProjectDocument,
-        candidate: PhononSourceCandidate | None,
-        relax_rows_by_job: Mapping[UUID, Mapping[str, object]],
-    ) -> tuple[str, float | None, float]:
-        """Return ``(display_text, numeric_force_or_none, force_tol)`` for ``|F_μ|``."""
-
-        if not isinstance(candidate, QuantumSourceCandidate):
-            return NO_VALUE_TEXT, None, DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
-        result = (
-            document.results.get(candidate.run.result_id)
-            if candidate.run.result_id is not None
-            else None
-        )
-        data = result.data if result is not None and isinstance(result.data, Mapping) else {}
-        raw_tol = parse_numeric(data.get("geom_force_tol_eV_per_A"))
-        tol = (
-            float(raw_tol)
-            if raw_tol is not None and math.isfinite(raw_tol) and raw_tol > 0.0
-            else DEFAULT_STATIONARY_FORCE_TOL_EV_PER_A
-        )
-        force = parse_numeric(data.get("unconstrained_muon_force_eV_per_A"))
-        if force is not None and math.isfinite(force):
-            return f"{force:.3f}", float(force), float(tol)
-        row_entry = relax_rows_by_job.get(candidate.job.id, {})
-        mode = str(row_entry.get("muon_constraint") or "").strip().lower()
-        if mode == "symmetry":
-            return "n/a (sym)", None, float(tol)
-        if mode == "fixed":
-            return "n/a (fixed)", None, float(tol)
-        return NO_VALUE_TEXT, None, float(tol)
-
     def _phonon_job_for_source_key(self, document: ProjectDocument, source_key: str) -> Job | None:
         """Return any active or historical Quantum Corrections phonon job for ``source_key``."""
 
@@ -3846,66 +3772,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         definition: CalculationDefinition | None,
         key: str,
     ) -> tuple[object, str, str]:
-        """Read ``(saddle_site_id, saddle_source_key, saddle_stale_reason)`` across all stores.
+        """Read ``(saddle_site_id, saddle_source_key, saddle_stale_reason)`` across all stores."""
 
-        Checks the active NEB definition's ``row_settings`` first, then
-        ``ui_state["energy_barriers_form"]["row_settings"]``, then matching
-        entries in ``generated_sources`` and definition ``sources``.
-        """
-
-        def _extract(mapping: Mapping[str, object]) -> tuple[object, str, str] | None:
-            raw_site_id = mapping.get("saddle_site_id")
-            if isinstance(raw_site_id, str) and not raw_site_id.strip():
-                raw_site_id = None
-            raw_source_key = str(mapping.get("saddle_source_key") or "").strip()
-            explicit_stale = str(mapping.get("saddle_stale_reason") or "").strip()
-            if raw_site_id is not None or raw_source_key or explicit_stale:
-                return raw_site_id, raw_source_key, explicit_stale
-            return None
-
-        if definition is not None:
-            _params, _advanced, extras = workflow_row_configuration(definition, key)
-            found = _extract(extras)
-            if found is not None:
-                return found
-
-        if document is None:
-            return None, "", ""
-
-        form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
-        if isinstance(form_state, Mapping):
-            form_rows = form_state.get("row_settings")
-            if isinstance(form_rows, Mapping):
-                entry = form_rows.get(key)
-                if isinstance(entry, Mapping):
-                    found = _extract(entry)
-                    if found is not None:
-                        return found
-            form_sources = form_state.get("generated_sources")
-            if isinstance(form_sources, list):
-                for source in form_sources:
-                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
-                        found = _extract(source)
-                        if found is not None:
-                            return found
-
-        for path_def in self.path_definitions():
-            config = path_def.parameters.get("configuration")
-            if not isinstance(config, Mapping):
-                continue
-            if path_def is not definition:
-                _params, _advanced, extras = workflow_row_configuration(path_def, key)
-                found = _extract(extras)
-                if found is not None:
-                    return found
-            raw_sources = config.get("sources")
-            if isinstance(raw_sources, list):
-                for source in raw_sources:
-                    if isinstance(source, Mapping) and str(source.get("key", "")).strip() == key:
-                        found = _extract(source)
-                        if found is not None:
-                            return found
-        return None, "", ""
+        return energy_barrier_saddle_link_fields(document, definition, self.path_definitions(), key)
 
     def _clear_external_saddle_links(self, document: ProjectDocument, key: str) -> None:
         """Remove saddle-link keys for ``key`` from form ``row_settings`` and serialized sources."""
@@ -3946,31 +3815,9 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
         """Return ``(record, candidate, stale_reason)`` for path ``key``'s live saddle link."""
 
-        if document is None:
-            return None, None, ""
-        raw_site_id, raw_source_key, explicit_stale = self._persisted_saddle_fields(
-            document, definition, key
+        return resolve_energy_barrier_saddle_link(
+            document, definition, self.path_definitions(), key
         )
-        if raw_site_id is None and not raw_source_key and not explicit_stale:
-            return None, None, ""
-
-        site_uuid = uuid_or_none(raw_site_id)
-        record = document.stopping_sites.get(site_uuid) if site_uuid is not None else None
-        if record is None and raw_source_key:
-            record = stopping_site_by_key(document, raw_source_key)
-
-        if explicit_stale:
-            return record, None, explicit_stale
-        if record is None:
-            return None, None, "Linked transition state is no longer in the Site catalogue."
-        if record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
-            return record, None, "Reclassified as a stopping site."
-        if record.stale_reason:
-            return record, None, record.stale_reason
-        candidate = phonon_source_candidate_by_key(
-            document, record.source_key, include_unrelaxed_transition_states=True
-        )
-        return record, candidate, ""
 
     def _is_only_saddle_stale(
         self,
@@ -3988,13 +3835,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         return bool(saddle_stale)
 
     def _job_seed_provenance(self, job_id: UUID) -> dict[str, object]:
-        for definition in self.path_definitions():
-            mapping = definition.parameters.get(NEB_SEED_PROVENANCE_MAPPING)
-            if isinstance(mapping, Mapping):
-                entry = mapping.get(str(job_id))
-                if isinstance(entry, Mapping):
-                    return dict(entry)
-        return {}
+        return energy_barrier_job_seed_provenance(self.path_definitions(), job_id)
 
     def _band_seed_provenance(
         self,
@@ -4003,19 +3844,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> dict[str, object]:
         """Return the snapshotted seed provenance of a completed NEB band."""
 
-        if isinstance(band.result.data, Mapping) and "seeding_mode" in band.result.data:
-            return {
-                key: band.result.data.get(key)
-                for key in (
-                    "seeding_mode",
-                    "seeded_saddle_site_id",
-                    "seeded_saddle_site_name",
-                    "seeded_saddle_run_id",
-                )
-            }
-        if document is not None:
-            return self._job_seed_provenance(band.job.id)
-        return {}
+        return energy_barrier_band_seed_provenance(document, band, self.path_definitions())
 
     def _effective_saddle_for_band(
         self,
@@ -4026,21 +3855,9 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> tuple[StoppingSite | None, PhononSourceCandidate | None, str]:
         """Return the saddle to evaluate ZPE/geometry against for a completed NEB band."""
 
-        live_record, live_candidate, live_stale = self._resolve_live_saddle(
-            document, definition, key
+        return energy_barrier_band_saddle(
+            document, definition, self.path_definitions(), key, seed_prov
         )
-        if live_record is not None or live_stale:
-            return live_record, live_candidate, live_stale
-        snap_id = uuid_or_none(seed_prov.get("seeded_saddle_site_id"))
-        if snap_id is None:
-            return None, None, ""
-        record = document.stopping_sites.get(snap_id)
-        if record is None or record.origin_kind != STOPPING_SITE_TRANSITION_STATE_ORIGIN:
-            return None, None, ""
-        candidate = phonon_source_candidate_by_key(
-            document, record.source_key, include_unrelaxed_transition_states=True
-        )
-        return record, candidate, ""
 
     def _target_saddle_supercell_fractional(
         self,
@@ -4495,34 +4312,6 @@ def _row_settings_entry_has_content(entry: Mapping[str, object]) -> bool:
     )
 
 
-def _path_charge_state(
-    document: ProjectDocument | None, source: Mapping[str, object]
-) -> str | None:
-    """Return a path source's canonical charge state, deriving legacy rows from their endpoint job."""
-
-    raw = canonical_charge_state(str(source.get("charge_state") or ""))
-    if raw:
-        return raw
-    if document is None:
-        return None
-    for job_field, run_field in (
-        ("reactant_job_id", "reactant_run_id"),
-        ("product_job_id", "product_run_id"),
-    ):
-        job_id = uuid_from_source(source, job_field)
-        job = document.jobs.get(job_id) if job_id is not None else None
-        if job is None:
-            run_id = uuid_from_source(source, run_field)
-            run = document.runs.get(run_id) if run_id is not None else None
-            if run is not None and run.job_id is not None:
-                job = document.jobs.get(run.job_id)
-        if job is not None:
-            derived = charge_state_for_job(job)
-            if derived:
-                return derived
-    return None
-
-
 def _seed_provenance_snapshot(provenance: Mapping[str, object]) -> dict[str, object]:
     return {
         "seeding_mode": str(provenance.get("seeding_mode") or "auto_idpp"),
@@ -4607,6 +4396,19 @@ def _barrier_tooltip_lines(evaluation: BarrierEvaluation, *, prefix: str) -> lis
     lines.extend(evaluation.incomparability_reasons)
     lines.extend(evaluation.provenance_notes)
     return lines
+
+
+def _saved_ts_force_text(readout: SavedTransitionStateReadout) -> str:
+    """Return the ``|F_μ|`` cell for a saved transition state, in eV/Å."""
+
+    force = readout.muon_force_eV_per_A
+    if force is not None:
+        return f"{force:.3f}"
+    if readout.muon_force_constraint == "symmetry":
+        return "n/a (sym)"
+    if readout.muon_force_constraint == "fixed":
+        return "n/a (fixed)"
+    return NO_VALUE_TEXT
 
 
 def _format_hessian_verdict(
@@ -4896,18 +4698,6 @@ def _ts_image_muon_index(image: TransitionStateImage) -> int | None:
         if text == "h:mu" or text.endswith(":mu"):
             return idx
     return None
-
-
-def _band_hop_name(
-    document: ProjectDocument | None,
-    band: EnergyBarrierCompletedNebCandidate,
-    source: Mapping[str, object] | None,
-) -> str:
-    """Name a finished band without an eligible path by its stored sites and charge state."""
-
-    name = energy_barrier_neb_result_path_label(document, band, source)
-    charge_state = str(source.get("charge_state", "")).strip() if source is not None else ""
-    return f"{name} · {muon_charge_state_label(charge_state)}" if charge_state else name
 
 
 def _hop_heading(
