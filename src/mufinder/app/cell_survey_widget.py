@@ -23,7 +23,12 @@ import sys
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QFrame, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
-from mufinder.app.atomic_structure_viewer import AtomicStructureViewer, MUON_VIEWER_RADIUS_ANG
+from mufinder.app.atomic_structure_viewer import (
+    AtomicStructureViewer,
+    MUON_VIEWER_RADIUS_ANG,
+    call_after_interactor_construction,
+    interactor_construction_in_progress,
+)
 from mufinder.app.structure_render_guard import (
     ViewerStructureCheck,
     structure_geometry_fingerprint,
@@ -193,6 +198,8 @@ class CellSurveyWidget(QFrame):
         hidden, so a viewer is only ever created to be shown. Creating and first
         showing the viewer imports PyVista and makes its render windows; if that
         fails the card says the 3D view is unavailable and no viewer is kept.
+        While another viewer's render window is being built, none can start, so
+        the viewer is created once that one is complete and this returns ``None``.
         """
 
         if (
@@ -202,6 +209,9 @@ class CellSurveyWidget(QFrame):
             or not self.isVisible()
         ):
             return self._viewer
+        if interactor_construction_in_progress():
+            call_after_interactor_construction(self, self.create_viewer)
+            return None
         try:
             # Parentless until it is built, so a failed build leaves no half-made child.
             viewer = AtomicStructureViewer()

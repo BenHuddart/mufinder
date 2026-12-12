@@ -1721,38 +1721,38 @@ def _configure_pyvista_vesta_style(
 #: builds the widget with ``BasePlotter.__init__`` patched to a no-op for the
 #: whole process, so an interactor started from one of those events is left
 #: without its renderers and later crashes Qt. ``_create_qt_interactor``
-#: refuses to nest, and a viewer shown meanwhile waits in
-#: ``_viewers_waiting_to_show`` until the construction returns.
+#: refuses to nest; a viewer shown meanwhile, or anything else that would
+#: create one, waits in ``_waiting_for_interactor`` until the construction returns.
 _interactor_under_construction = False
-_viewers_waiting_to_show: list[QWidget] = []
+_waiting_for_interactor: list[tuple[QWidget, Callable[[], object]]] = []
 
 
-def _interactor_being_created() -> bool:
+def interactor_construction_in_progress() -> bool:
+    """Whether a viewer's VTK interactor is being built, so no other may start now."""
+
     return _interactor_under_construction
 
 
-def _show_after_interactor_construction(viewer: QWidget) -> None:
-    """Finish ``viewer``'s show once the interactor being built is complete."""
+def call_after_interactor_construction(owner: QWidget, callback: Callable[[], object]) -> None:
+    """Call ``callback`` once the interactor being built is complete.
 
-    if not any(waiting is viewer for waiting in _viewers_waiting_to_show):
-        _viewers_waiting_to_show.append(viewer)
-
-
-def _release_waiting_viewers(built_in: QWidget) -> None:
-    """Finish the shows that waited for the interactor built in ``built_in``.
-
-    The viewer holding ``built_in`` is left out: its own show, which started the
-    construction, carries on when the construction returns, whether it succeeded
-    or raised, so finishing it again would retry a failed construction forever.
+    The call is bound to ``owner`` and dropped if ``owner`` is deleted first. An
+    owner waits once however often it asks; the owner holding the interactor
+    being built is not called, since the call that started the construction
+    carries on when it returns, whether it succeeded or raised.
     """
 
-    waiting = list(_viewers_waiting_to_show)
-    _viewers_waiting_to_show.clear()
-    for viewer in waiting:
-        if not shiboken6.isValid(viewer) or viewer.isAncestorOf(built_in):
+    if not any(waiting is owner for waiting, _callback in _waiting_for_interactor):
+        _waiting_for_interactor.append((owner, callback))
+
+
+def _release_waiting_for_interactor(built_in: QWidget) -> None:
+    waiting = list(_waiting_for_interactor)
+    _waiting_for_interactor.clear()
+    for owner, callback in waiting:
+        if not shiboken6.isValid(owner) or owner.isAncestorOf(built_in):
             continue
-        # Bound to the viewer, so the call is dropped if it is deleted first.
-        QTimer.singleShot(0, viewer, viewer._finish_deferred_show)
+        QTimer.singleShot(0, owner, callback)
 
 
 def _create_qt_interactor(parent: QWidget):
@@ -1773,7 +1773,7 @@ def _create_qt_interactor(parent: QWidget):
         plotter = qt_interactor(parent, auto_update=False)
     finally:
         _interactor_under_construction = False
-        _release_waiting_viewers(parent)
+        _release_waiting_for_interactor(parent)
     plotter.enable_parallel_projection()
     try:
         plotter.enable_anti_aliasing("ssaa")
@@ -2378,17 +2378,17 @@ class AtomicStructureViewer(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
         super().showEvent(event)
-        if _interactor_being_created():
+        if interactor_construction_in_progress():
             # Sent from inside an interactor's construction (_create_qt_interactor);
             # the viewer finishes showing once that construction returns.
-            _show_after_interactor_construction(self)
+            call_after_interactor_construction(self, self._finish_deferred_show)
             return
         self._finish_show()
 
     def _finish_deferred_show(self) -> None:
-        if _interactor_being_created():
+        if interactor_construction_in_progress():
             # Another construction started before this call ran: wait for it too.
-            _show_after_interactor_construction(self)
+            call_after_interactor_construction(self, self._finish_deferred_show)
         elif self.isVisible():
             self._finish_show()
 
