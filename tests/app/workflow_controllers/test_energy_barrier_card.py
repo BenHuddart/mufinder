@@ -28,7 +28,7 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     relaxation_status_text,
 )
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition
+from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.services.energy_barrier_hops import energy_barrier_hop_projection
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import MuonHessianLine
@@ -362,3 +362,50 @@ def test_a_running_band_holds_its_saddle_link(tmp_path: Path) -> None:
     assert card.actions["unlink"].enabled is False
     assert card.actions["choose_seed"].enabled is False
     assert card.lines["band"].status == "active"
+
+
+def test_a_stale_endpoint_result_can_still_be_opened(tmp_path: Path) -> None:
+    service, document, _definition, source = _linked_hop(tmp_path, endpoint_zpe=False)
+    projection, _before = _card(document)
+    assert projection.initial_hessian is not None
+    earlier = CalculationRun(job_id=UUID(source["reactant_job_id"]), status=JobStatus.COMPLETED)
+    document.runs[earlier.id] = earlier
+    bind_muon_hessian(
+        service, document, projection.initial_hessian.source_key, source_run_id=earlier.id
+    )
+
+    _projection, card = _card(document)
+
+    assert card.lines["initial_hessian"].status.endswith("(earlier geometry)")
+    assert card.actions["open_initial_modes"].visible is True
+
+
+def test_a_job_an_earlier_configuration_holds_is_named_beside_the_rows_status(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    definition.created_at = datetime(2020, 1, 1, tzinfo=UTC)
+    running = neb_job(service, document, "neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    running.status = JobStatus.ACTIVE
+    definition.parameters["job_ids_by_label"]["source-key"] = str(running.id)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+        parameters={
+            "job_ids_by_label": {},
+            "configuration": dict(definition.parameters["configuration"]),
+        },
+    )
+    newer.created_at = datetime(2024, 1, 1, tzinfo=UTC)
+    document.calculations[newer.id] = newer
+
+    projection, card = _card(document)
+
+    # The row, its menu and the card follow the active configuration's (absent) job.
+    assert projection.neb_job_id is None
+    assert card.lines["band"].status == "ready"
+    assert card.actions["run_local"].visible is True
+    assert "An earlier configuration of the hop has a NEB job: active." in (
+        card.lines["band"].details
+    )

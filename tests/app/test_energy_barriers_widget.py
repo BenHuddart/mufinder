@@ -2924,7 +2924,7 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
     assert initial.caption.text() == "Initial Hessian"
     assert not card._lines["final_hessian"].container.isHidden()
     assert card.button("open_initial_modes").accessibleName() == "Open initial Hessian modes"
-    widths = {line.caption.width() for line in card._lines.values()}
+    status_left = initial.status.mapTo(card, QPoint(0, 0)).x()
 
     one_site = replace(
         model,
@@ -2948,8 +2948,8 @@ def test_energy_barriers_card_names_one_endpoint_line_for_a_same_site_hop(qapp) 
     assert initial.status.accessibleName() == "Endpoint Hessian status"
     assert card._lines["final_hessian"].container.isHidden()
     assert card.button("open_initial_modes").accessibleName() == "Open endpoint Hessian modes"
-    # The caption column was sized for the longer caption already: it does not jump.
-    assert {line.caption.width() for line in card._lines.values()} == widths
+    # The caption column was sized for the longer caption already: the status does not jump.
+    assert initial.status.mapTo(card, QPoint(0, 0)).x() == status_left
 
     card.set_model(two_sites)
     assert initial.caption.text() == "Initial Hessian"

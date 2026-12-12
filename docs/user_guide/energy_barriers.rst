@@ -229,7 +229,8 @@ The step card
     one) and its ZPE, with ``Run muon Hessian…`` and ``Open modes``;
     ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
     ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
-    two images of one site), each with ``Open modes`` once it has a result;
+    two images of one site), each with ``Open modes`` once it has a result,
+    current or not;
     ``Result``, the direct ``Forward`` and ``Reverse`` barriers, followed by
     ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint ``ΔE`` when known,
     and last ``Direct energy difference; connection unverified``, because a
@@ -246,7 +247,7 @@ The step card
     of the site, or one that does not record which relaxation, adds
     ``(earlier geometry)`` or ``(unconfirmed geometry)`` to its status and its
     ZPE. A full-cell result on the saddle line says it is not a Muon-only
-    Hessian; its ZPE still counts. While the direct barriers lack a ZPE
+    Hessian. While the direct barriers lack a ZPE
     correction, ``Result`` names the Hessians it needs, for example
     ``ΔZPE needs a usable final Hessian.``
   ``NEB route``
@@ -256,8 +257,10 @@ The step card
     and ``Reset to Auto``; a band submitted with a seed that reads differently,
     another saddle or the same one in another relaxation state, adds
     ``Submitted with: <name> (relaxed)`` or ``(unrelaxed)``. ``Band``, the NEB
-    job's status (a job an earlier configuration of the hop ran adds
-    ``This job ran with an earlier configuration of the hop.``), with
+    job's status, the active configuration's job or else the hop's finished
+    band (a band an earlier configuration of the hop ran adds
+    ``This band ran with an earlier configuration of the hop.``, and a job
+    an earlier configuration still holds is named with its status), with
     ``Configure…``, ``Run local``, ``Run on cluster``, ``Cancel``, ``Inspect
     failure`` and ``Save peak as transition state``. A finished band shows its
     reaction profile under the status (see `Outputs and interpretation`_), then

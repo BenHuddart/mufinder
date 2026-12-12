@@ -65,7 +65,8 @@ from mufinder.services.source_candidates import (
     newest_phonon_results,
     phonon_source_candidate_by_key,
     phonon_source_is_transition_state,
-    selected_source_keys,
+    phonon_job_for_row,
+    relaxed_site_row_keys,
 )
 from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
 
@@ -174,7 +175,7 @@ def _listed_in_quantum_corrections(document: ProjectDocument, source_key: str) -
     definition = active_definition(
         document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
     )
-    return source_key in selected_source_keys(definition)
+    return source_key in relaxed_site_row_keys(document, definition)
 
 
 def muon_hessian_line(
@@ -192,8 +193,8 @@ def muon_hessian_line(
     ``role`` says what the reader takes the site for: a ``saddle`` (a saved
     transition state, relaxed or not) or an ``endpoint`` (a relaxed stopping
     site). A site no longer of that kind is ``ineligible``. A source with no
-    phonon job is ``staged`` while Quantum Corrections lists it and ``missing``
-    otherwise. A completed result is ``stale`` unless it confirms the site's
+    phonon job is ``staged`` while Quantum Corrections lists it as a row
+    (``relaxed_site_row_keys``) and ``missing`` otherwise. A completed result is ``stale`` unless it confirms the site's
     current geometry, then ``different_scope`` when ``requested_scope`` is
     given and the result's scope differs, else ``usable``. A site with no
     geometry left is ``ineligible`` unless the owner still binds a job for it,
@@ -223,6 +224,22 @@ def muon_hessian_line(
                 key, OwnerDisposition.INELIGIBLE, reason=RECLASSIFIED_AS_STOPPING_SITE_REASON
             )
 
+    # The page's active row shows a running legacy singlepoint when it binds no
+    # phonon job, ahead of any earlier definition's result.
+    active = active_definition(
+        document, WorkflowStage.QUANTUM_CORRECTIONS, calc_type=QUANTUM_PHONON_SET_CALC_TYPE
+    )
+    if key and phonon_job_for_row(document, active, key) is None:
+        legacy = _active_legacy_singlepoint(document, key)
+        if legacy is not None:
+            return MuonHessianLine(
+                key,
+                OwnerDisposition.ACTIVE,
+                job_id=legacy.id,
+                job_state=legacy.status,
+                status=job_status_word(legacy),
+            )
+
     if newest_phonons is None:
         newest_phonons = newest_phonon_results(document)
     definition, job, result = (
@@ -233,15 +250,6 @@ def muon_hessian_line(
     if job is None and candidate is None:
         return MuonHessianLine(key, OwnerDisposition.INELIGIBLE, reason=NO_GEOMETRY_REASON)
     if job is None:
-        legacy = _active_legacy_singlepoint(document, key)
-        if legacy is not None:
-            return MuonHessianLine(
-                key,
-                OwnerDisposition.ACTIVE,
-                job_id=legacy.id,
-                job_state=legacy.status,
-                status=job_status_word(legacy),
-            )
         listed = _listed_in_quantum_corrections(document, key)
         return MuonHessianLine(key, OwnerDisposition.STAGED if listed else OwnerDisposition.MISSING)
 

@@ -527,7 +527,12 @@ def saved_transition_state_readout(
         requested_scope=PHONON_SCOPE_MUON_ONLY,
         newest_phonons=newest_phonons,
         relax_rows_by_job=relax_rows_by_job,
-        candidates=candidates,
+        # The source was resolved above: the Hessian query need not search for it again.
+        candidates=(
+            candidates
+            if candidates is not None
+            else ({record.source_key: candidate} if candidate is not None else {})
+        ),
     )
 
     return SavedTransitionStateReadout(
@@ -650,8 +655,8 @@ def energy_barrier_neb_line(
     The active ``definition``'s binding decides, as it does for the hop's row;
     without one, the newest other definition of ``definitions`` that binds a
     job for ``key``; without any, the finished ``band`` the hop has under its
-    key (a band whose binding is gone). ``stale_reason`` is why the hop's
-    endpoints cannot run. Only reads.
+    key (a band whose binding is gone). A completed job reads the band of its
+    own result. Only reads.
     """
 
     others = sorted(
@@ -668,8 +673,20 @@ def energy_barrier_neb_line(
         disposition = owner_disposition_for_job(job)
         band_key = ""
         if disposition is OwnerDisposition.USABLE:
-            if band is not None and band.job.id == job.id:
-                band_key = band.key
+            own_band = (
+                band
+                if band is not None and band.job.id == job.id
+                else next(
+                    (
+                        item
+                        for item in completed_energy_barrier_neb_candidates(document)
+                        if item.job.id == job.id
+                    ),
+                    None,
+                )
+            )
+            if own_band is not None:
+                band_key = own_band.key
             else:
                 # Completed without a band to read: as good as a run that did not finish.
                 disposition = OwnerDisposition.ENDED
@@ -1079,15 +1096,21 @@ def energy_barrier_hop_projection(
         charge_state = charge_state_for_job(candidate.reactant.job)
         initial_run_id: UUID | None = candidate.reactant.run.id
         final_run_id: UUID | None = candidate.product.run.id
+        # The hop's row reads the active definition's job, else its finished band's:
+        # its status, and the run, cancel and seed rules, follow that job.
+        job = job_for_mapping_key(
+            document, definition, key, calc_type=NUDGED_ELASTIC_BAND_CALC_TYPE
+        )
+        neb_job = job if job is not None else (band.job if band is not None else None)
         neb_line = energy_barrier_neb_line(
             document, key, definition=definition, definitions=definitions, band=band
         )
         stale_reason = (
             ""
-            if band is not None or neb_line.job_id is not None
+            if band is not None or job is not None
             else energy_barrier_source_stale_reason(document, raw_source or {})
         )
-        if stale_reason:
+        if stale_reason and neb_line.job_id is None:
             neb_line = replace(
                 neb_line, disposition=OwnerDisposition.INELIGIBLE, reason=stale_reason
             )
@@ -1103,6 +1126,7 @@ def energy_barrier_hop_projection(
         initial_run_id = uuid_from_source(snapshot, "reactant_run_id") if snapshot else None
         final_run_id = uuid_from_source(snapshot, "product_run_id") if snapshot else None
         stale_reason = ""
+        neb_job = band.job
         neb_line = energy_barrier_neb_line(
             document, key, definition=definition, definitions=definitions, band=band
         )
@@ -1131,7 +1155,6 @@ def energy_barrier_hop_projection(
             stale_reason=saddle_stale,
         )
 
-    neb_job = document.jobs.get(neb_line.job_id) if neb_line.job_id is not None else None
     images = band_images(band.result) if band is not None else None
     seed: HopSubmittedSeed | None = None
     seed_prov: dict[str, object] = {}

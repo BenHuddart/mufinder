@@ -136,6 +136,10 @@ class SiteRelaxationLine:
     def staged_row(self) -> OwnerRelaxationRow | None:
         """The row that decides the line, with the settings it was staged with, if any."""
 
+        if self.job_id is not None:
+            bound = next((row for row in self.rows if row.job_id == self.job_id), None)
+            if bound is not None:
+                return bound
         return next((row for row in self.rows if row.row_key == self.row_key), None)
 
 
@@ -252,13 +256,14 @@ def site_relaxation_line(
     site_id: UUID | None,
     charge_state: str,
     *,
-    relaxed: QuantumSourceCandidate | None = None,
+    relaxed: QuantumSourceCandidate | None,
     relax_rows_by_job: Mapping[UUID, Mapping[str, object]] | None = None,
 ) -> SiteRelaxationLine:
     """Return where ``Muon Sites > Relaxations`` stands on relaxing ``site_id`` in ``charge_state``.
 
-    ``relaxed`` is the site's completed relaxation in that charge state, when
-    it has one (a :class:`~mufinder.services.source_candidates.QuantumSourceCandidate`).
+    ``relaxed`` is the site's completed relaxation in that charge state, or
+    ``None`` when it has none; the caller resolves it, as every reader of a
+    relaxed source does (a :class:`~mufinder.services.source_candidates.QuantumSourceCandidate`).
     In order: a queued or running job of any of the site's rows is ``active``;
     a completed relaxation is ``usable``, in the cell it relaxed in; a failed,
     stopped or cancelled job (the newest) is ``ended``, as is a job that

@@ -182,6 +182,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_path_symmetry_uses_magnetic_order,
     energy_barrier_source_site_labels,
     energy_barrier_source_stale_reason,
+    eligible_phonon_source_candidates,
     enumerate_energy_barrier_source_candidates,
     evaluate_path_barriers,
     evaluate_transition_state_hessian,
@@ -3480,6 +3481,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         held = self._transition_states_held_by_running_nebs(document)
         relax_rows_by_job = muon_relaxation_rows_by_job(document)
         newest_phonons = newest_phonon_results(document)
+        # Every phonon source, found once for the table rather than once per row.
+        phonon_sources = {
+            source.key: source
+            for source in eligible_phonon_source_candidates(
+                document, include_unrelaxed_transition_states=True
+            )
+        }
         rows: list[SavedTransitionStateRow] = []
 
         for record in records:
@@ -3488,6 +3496,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 record,
                 relax_rows_by_job=relax_rows_by_job,
                 newest_phonons=newest_phonons,
+                candidates=phonon_sources,
             )
             charge_state = readout.charge_state
             muon_site = (

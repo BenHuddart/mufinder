@@ -366,12 +366,13 @@ class HopStepCard(QWidget):
         # Both sections' statuses start in one column.
         captions = [line.caption for line in self._lines.values()]
         caption_width = max(label.sizeHint().width() for label in captions)
-        metrics = captions[0].fontMetrics()
-        margins = captions[0].sizeHint().width() - metrics.horizontalAdvance(captions[0].text())
-        caption_width = max(
-            caption_width,
-            *(metrics.horizontalAdvance(text) + margins for text in ALTERNATIVE_CAPTIONS),
-        )
+        # A line can take another caption later: the column fits those too.
+        probe = captions[0]
+        own_text = probe.text()
+        for text in ALTERNATIVE_CAPTIONS:
+            probe.setText(text)
+            caption_width = max(caption_width, probe.sizeHint().width())
+        probe.setText(own_text)
         for label in captions:
             label.setMinimumWidth(caption_width)
         # The finished band's reaction profile, which the page hands over (set_band_profile).

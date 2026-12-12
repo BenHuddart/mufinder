@@ -173,7 +173,7 @@ def test_a_site_without_a_row_is_missing_and_a_form_row_is_staged(tmp_path: Path
 
     _service, document, site_id = _ts_document(tmp_path)
 
-    missing = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    missing = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
     assert missing.disposition is OwnerDisposition.MISSING
     assert missing.row_key == "" and missing.rows == () and missing.staged_row is None
 
@@ -187,7 +187,7 @@ def test_a_site_without_a_row_is_missing_and_a_form_row_is_staged(tmp_path: Path
             )
         ]
     }
-    staged = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    staged = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
     assert staged.disposition is OwnerDisposition.STAGED
     assert staged.row_key == charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts")
     row = staged.staged_row
@@ -205,7 +205,7 @@ def test_a_staged_row_in_a_later_listed_definition_is_found(tmp_path: Path) -> N
     _relaxation_definition(document, [_row(other_site.id, "other")], year=2024)
     older = _relaxation_definition(document, [_row(site_id, "draft_ts")], year=2020)
 
-    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
 
     assert line.disposition is OwnerDisposition.STAGED
     assert [row.definition_id for row in line.rows] == [older.id]
@@ -232,7 +232,7 @@ def test_a_row_job_reads_as_its_status(tmp_path: Path, status: JobStatus, dispos
     key = charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts")
     _relaxation_definition(document, [_row(site_id, "draft_ts")], year=2024, jobs={key: job})
 
-    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
 
     assert str(line.disposition) == disposition
     assert line.job_id == job.id
@@ -256,7 +256,7 @@ def test_a_running_rerun_outranks_an_earlier_staged_row_in_another_definition(
     key = charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts_2")
     _relaxation_definition(document, [_row(site_id, "draft_ts_2")], year=2020, jobs={key: running})
 
-    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE)
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
 
     assert line.disposition is OwnerDisposition.ACTIVE
     assert line.job_id == running.id
@@ -269,11 +269,13 @@ def test_two_charge_states_of_one_site_have_their_own_rows(tmp_path: Path) -> No
     _relaxation_definition(document, [_row(site_id, "draft_ts", MUONIUM_CHARGE_STATE)], year=2024)
 
     assert (
-        site_relaxation_line(document, site_id, MUONIUM_CHARGE_STATE).disposition
+        site_relaxation_line(document, site_id, MUONIUM_CHARGE_STATE, relaxed=None).disposition
         is OwnerDisposition.STAGED
     )
     assert (
-        site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE).disposition
+        site_relaxation_line(
+            document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None
+        ).disposition
         is OwnerDisposition.MISSING
     )
 
@@ -307,6 +309,35 @@ def test_a_site_record_that_is_gone_is_ineligible(tmp_path: Path) -> None:
     _service, document, _site_id = _ts_document(tmp_path)
 
     for missing in (None, uuid.uuid4()):
-        line = site_relaxation_line(document, missing, POSITIVE_MUON_CHARGE_STATE)
+        line = site_relaxation_line(document, missing, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
         assert line.disposition is OwnerDisposition.INELIGIBLE
         assert line.reason == NO_SITE_RECORD_REASON
+
+
+def test_the_staged_row_is_the_one_whose_job_decides(tmp_path: Path) -> None:
+    service, document, site_id = _ts_document(tmp_path)
+    key = charge_qualified_row_key(POSITIVE_MUON_CHARGE_STATE, "draft_ts")
+    document.ui_state[MUON_RELAXATION_FORM_STATE_KEY] = {
+        "rows": [_row(site_id, "draft_ts", supercell_matrix=[[1, 0, 0], [0, 1, 0], [0, 0, 1]])]
+    }
+    running = service.add_job(
+        document,
+        label="draft_ts",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type(POSITIVE_MUON_CHARGE_STATE),
+    )
+    running.status = JobStatus.ACTIVE
+    stored = _relaxation_definition(
+        document,
+        [_row(site_id, "draft_ts", supercell_matrix=[[2, 0, 0], [0, 2, 0], [0, 0, 2]])],
+        year=2024,
+        jobs={key: running},
+    )
+
+    line = site_relaxation_line(document, site_id, POSITIVE_MUON_CHARGE_STATE, relaxed=None)
+
+    assert line.disposition is OwnerDisposition.ACTIVE
+    row = line.staged_row
+    assert row is not None
+    assert row.definition_id == stored.id and row.job_id == running.id
+    assert row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))

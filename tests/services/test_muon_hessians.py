@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
@@ -9,7 +10,7 @@ from uuid import UUID
 import pytest
 
 from mufinder.domain.enums import JobStatus, WorkflowStage
-from mufinder.domain.models import CalculationDefinition, CalculationRun, Result
+from mufinder.domain.models import CalculationDefinition, CalculationRun
 from mufinder.domain.workflows import (
     QUANTUM_SINGLEPOINT_CALC_TYPE,
     QUANTUM_SINGLEPOINT_JOB_MAPPING,
@@ -312,9 +313,34 @@ def test_a_completed_job_without_a_result_reads_as_ended(tmp_path: Path) -> None
 def test_the_query_only_reads(tmp_path: Path) -> None:
     service, document, key, run_id = _endpoint(tmp_path)
     bind_muon_hessian(service, document, key, source_run_id=run_id)
-    before = (dict(document.jobs), dict(document.results), dict(document.calculations))
+    before = deepcopy((document.jobs, document.results, document.calculations, document.runs))
 
     muon_hessian_line(document, key, role="endpoint")
 
-    assert (dict(document.jobs), dict(document.results), dict(document.calculations)) == before
-    assert isinstance(next(iter(document.results.values())), Result)
+    assert (document.jobs, document.results, document.calculations, document.runs) == before
+
+
+def test_a_running_legacy_singlepoint_outranks_an_earlier_definitions_result(
+    tmp_path: Path,
+) -> None:
+    service, document, key, run_id = _endpoint(tmp_path)
+    _done, _result, older = bind_muon_hessian(service, document, key, source_run_id=run_id)
+    _dated(older, 2020)
+    legacy = service.add_job(
+        document,
+        label="legacy-sp",
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_SINGLEPOINT_CALC_TYPE,
+    )
+    legacy.status = JobStatus.ACTIVE
+    active = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={QUANTUM_SINGLEPOINT_JOB_MAPPING: {key: str(legacy.id)}},
+    )
+    document.calculations[active.id] = _dated(active, 2024)
+
+    line = muon_hessian_line(document, key, role="endpoint")
+
+    assert line.disposition is OwnerDisposition.ACTIVE
+    assert line.job_id == legacy.id

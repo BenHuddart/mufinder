@@ -68,8 +68,8 @@ NOT_RUN_TEXT = "not run"
 NOT_STAGED_TEXT = "not staged"
 #: A row the owner holds that has not been submitted.
 STAGED_TEXT = "staged, not submitted"
-#: The Band line's note when the hop's NEB job belongs to an earlier configuration.
-EARLIER_CONFIGURATION_TEXT = "This job ran with an earlier configuration of the hop."
+#: The Band line's note when the hop's band ran with an earlier configuration of the hop.
+EARLIER_CONFIGURATION_TEXT = "This band ran with an earlier configuration of the hop."
 #: The caption of the one endpoint Hessian line of a hop between images of one site.
 ENDPOINT_HESSIAN_CAPTION = "Endpoint Hessian"
 
@@ -305,9 +305,7 @@ def _endpoint_hessian_lines(
             )
         lines[line_id] = line
         actions[action_id] = HopCardAction(
-            visible=hessian.disposition
-            in (OwnerDisposition.USABLE, OwnerDisposition.DIFFERENT_SCOPE)
-            and hessian.result_id is not None,
+            visible=hessian.result_id is not None,
             tooltip=f"Open the phonon mode analysis for the {which} site.",
             accessible_name=f"Open {which} Hessian modes",
         )
@@ -349,8 +347,7 @@ def hessian_card_line(
         details.append(verdict.detail)
     if line.disposition is OwnerDisposition.DIFFERENT_SCOPE and line.scope is not None:
         details.append(
-            f"Computed for the {_SCOPE_TEXT.get(line.scope, line.scope)}, not a muon-only "
-            "Hessian; its ZPE still counts."
+            f"Computed for the {_SCOPE_TEXT.get(line.scope, line.scope)}, not a muon-only Hessian."
         )
     if line.zpe_eV is not None:
         zpe = f"ZPE {round(line.zpe_eV * MEV_PER_EV):d} meV"
@@ -528,7 +525,12 @@ def _neb_route(
         and neb_line.definition_id is not None
         and not neb_line.in_active_definition
     ):
-        band_details.append(EARLIER_CONFIGURATION_TEXT)
+        # The row's status follows the active configuration's job, or the hop's band.
+        band_details.append(
+            EARLIER_CONFIGURATION_TEXT
+            if neb_line.job_id == p.neb_job_id
+            else f"An earlier configuration of the hop has a NEB job: {neb_line.status}."
+        )
     # A band whose hop is gone shows its farms only when its settings were kept.
     farms = f"Farms: {farm_count_label(p.farms)}" if not p.is_result_only or p.configured else ""
     neb = p.neb
