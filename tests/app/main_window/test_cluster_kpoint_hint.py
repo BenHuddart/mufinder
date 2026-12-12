@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 import mufinder.app.jobs_controller as jobs_controller_module
-from mufinder.services.kpoint_parallelism import InitialKpoints
+from mufinder.services.kpoint_parallelism import InitialKpoints, initial_scf_kpoints
 from tests.app.main_window.test_remaining_planned_jobs import _jobs, _project, _run, _staged
 from tests.support.submission_snapshot import cancel_submission, reopen_saved
 
@@ -109,3 +109,34 @@ def test_a_job_whose_inputs_cannot_be_read_has_no_count(
     assert kwargs["kpoint_counts"] == {
         job.label: InitialKpoints(None, "the inputs could not be read")
     }
+
+
+@pytest.mark.parametrize("workflow", ["muon", "quantum"])
+def test_muon_and_quantum_jobs_run_again_are_described_by_their_new_inputs(
+    main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workflow: str
+) -> None:
+    from tests.app.main_window import test_muon_quantum_planned_jobs as planned
+
+    window = main_window
+    planned._project(window, tmp_path, workflow, ended_target="alpha")
+    (job,) = planned._jobs(window, workflow)
+    folder = window._job_output_directory(job)
+    cell = folder / f"{folder.name}.cell"
+    written = initial_scf_kpoints(
+        cell.read_text(encoding="utf-8"),
+        (folder / f"{folder.name}.param").read_text(encoding="utf-8"),
+    )
+    # The previous attempt's cell holds an entry the count does not model.
+    cell.write_text(
+        cell.read_text(encoding="utf-8") + "\nKPOINT_MP_OFFSET 0.25 0.25 0.25\n", encoding="utf-8"
+    )
+    assert initial_scf_kpoints(
+        cell.read_text(encoding="utf-8"),
+        (folder / f"{folder.name}.param").read_text(encoding="utf-8"),
+    ) == InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET")
+    shown = _record_cluster_dialog(window, monkeypatch)
+
+    window._jobs._on_resubmit_from_dashboard([job.id])
+
+    ((kwargs,),) = [shown]
+    assert kwargs["kpoint_counts"] == {job.label: written}

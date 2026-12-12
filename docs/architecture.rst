@@ -1314,6 +1314,17 @@ defined by two of these modules, and a pinned count may only fall.
        checked against the profile's ``node_groups``; the setup dialog only
        translates its table cells to and from ``ClusterQueue`` records. Resolving a queue's overrides onto its profile is
        ``ClusterConfig.for_queue`` in ``mufinder.domain.cluster``.
+   * - ``mufinder.services.kpoint_parallelism``
+     - The k-points of a job's initial SCF, worked out from the ``.cell`` and
+       ``.param`` text it will be written with (``initial_scf_kpoints``, cached
+       on the two texts, with the reason when there is no count), and the
+       process counts that share every job's k-points and task farms evenly
+       (``is_balanced``, ``balanced_process_counts``). The irreducible count of
+       a Monkhorst-Pack grid under a set of rotations and time reversal is
+       ``irreducible_kpoint_count`` in ``mufinder.science.kpoint_grids``. The
+       cluster submission dialog shows them, from the inputs the window passes
+       for each job: a planned or rewritten row job's spec
+       (``planned_job_spec``), otherwise the inputs in the job's folder.
    * - ``mufinder.services.cluster_retrieval``
      - Retrieving a finished cluster job's output over SSH: which remote files
        to download (task-farm names, per-rank error files, scheduler logs),
