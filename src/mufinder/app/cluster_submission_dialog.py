@@ -13,8 +13,10 @@ from PySide6.QtWidgets import (
     QFormLayout,
     QGroupBox,
     QLabel,
+    QHBoxLayout,
     QLineEdit,
     QMessageBox,
+    QPushButton,
     QSpinBox,
     QSizePolicy,
     QVBoxLayout,
@@ -29,13 +31,22 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.cluster_ui_utils import resolve_cluster_credentials
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.farm_validation import check_farm_counts
-from mufinder.app.theme import scaled_to_text, style_hint_text, style_warning_text
+from mufinder.app.theme import (
+    scaled_to_text,
+    style_error_text,
+    style_hint_text,
+    style_inline_group,
+    style_warning_text,
+)
 from mufinder.domain.cluster import PLACEHOLDER_USERNAME, ClusterConfig, ClusterSubmissionConfig
 from mufinder.domain.text import plural
 from mufinder.services.cluster_queues import (
     ProcessPlacement,
+    capacity_issue,
     equal_placements,
     is_valid_queue_name,
+    max_memory_per_process_gb,
+    memory_issue,
     placement_issue,
     walltime_issue,
 )
@@ -127,10 +138,23 @@ class ClusterSubmissionDialog(QDialog):
         form = QFormLayout(form_group)
         self._form = form
 
-        self._cluster_combo = QComboBox(form_group)
+        cluster_row = QWidget(form_group)
+        style_inline_group(cluster_row)
+        cluster_layout = QHBoxLayout(cluster_row)
+        cluster_layout.setContentsMargins(0, 0, 0, 0)
+        self._cluster_combo = QComboBox(cluster_row)
+        self._cluster_combo.setAccessibleName("Remote cluster")
         for config in cluster_configs:
             self._cluster_combo.addItem(config.name)
-        form.addRow("Remote cluster", self._cluster_combo)
+        cluster_layout.addWidget(self._cluster_combo, 1)
+        # Opens the chosen cluster's profile, where the limits a block names
+        # (node list, node memory, queue maximum walltime) are kept.
+        self._edit_cluster_button = QPushButton("Edit cluster…", cluster_row)
+        self._edit_cluster_button.setToolTip("Open this cluster's profile in Setup > HPC clusters.")
+        self._edit_cluster_button.setAutoDefault(False)
+        self._edit_cluster_button.setVisible(edit_cluster is not None)
+        cluster_layout.addWidget(self._edit_cluster_button)
+        form.addRow("Remote cluster", cluster_row)
 
         # Editable, so a queue the profile does not list can still be typed.
         # Picking a listed queue applies its defaults; typing does not.
@@ -140,7 +164,10 @@ class ClusterSubmissionDialog(QDialog):
         self._queue_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self._queue_combo.lineEdit().setPlaceholderText("Scheduler default")
         form.addRow(self._queue_name_label, self._queue_combo)
-        # Warnings sit on their own line under the field they are about.
+        # Blocks and warnings sit on their own line under the field they are
+        # about; a block also disables OK (``_refresh_blocks``).
+        self._queue_issue = self._issue_label("Queue problem", form_group)
+        form.addRow("", self._queue_issue)
         self._queue_warning = self._warning_label("Queue warning", form_group)
         form.addRow("", self._queue_warning)
         self._queue_hint = QLabel(form_group)
@@ -159,6 +186,10 @@ class ClusterSubmissionDialog(QDialog):
         self._num_processes_spin.setRange(1, 4096)
         self._num_processes_spin.setValue(1)
         form.addRow("Processor cores per job", self._num_processes_spin)
+        self._cores_issue = self._issue_label("Processor cores problem", form_group)
+        form.addRow("", self._cores_issue)
+        self._farm_warning = self._warning_label("Task farm warning", form_group)
+        form.addRow("", self._farm_warning)
 
         # The k-points of the jobs' initial SCF and the core counts that share
         # them evenly; a hint only, never a block.
@@ -170,7 +201,7 @@ class ClusterSubmissionDialog(QDialog):
         form.addRow("", self._kpoint_hint)
         self._balanced_label = QLabel("Balanced choices", form_group)
         self._balanced_combo = QComboBox(form_group)
-        self._balanced_combo.setAccessibleName("Balanced processor core counts")
+        self._balanced_combo.setAccessibleName("Balanced choices")
         self._balanced_combo.setPlaceholderText("Choose a balanced count")
         form.addRow(self._balanced_label, self._balanced_combo)
         self._balance_note = QLabel(form_group)
@@ -187,19 +218,19 @@ class ClusterSubmissionDialog(QDialog):
         self._placement_combo = QComboBox(form_group)
         self._placement_combo.setAccessibleName("Node placement")
         form.addRow(self._placement_label, self._placement_combo)
+        self._placement_issue_label = self._issue_label("Node placement problem", form_group)
+        form.addRow("", self._placement_issue_label)
         self._placement_hint = QLabel(form_group)
         self._placement_hint.setWordWrap(True)
         self._placement_hint.setAccessibleName("Node placement request")
         style_hint_text(self._placement_hint)
         form.addRow("", self._placement_hint)
-        # Why OK is disabled: the placement cannot be sent, or the rank count
-        # cannot serve the task-farm counts.
-        self._placement_issue = ""
-        self._farm_blocked = False
 
         self._walltime_edit = QLineEdit(form_group)
         self._walltime_edit.setPlaceholderText("HH:MM:SS")
         form.addRow("Maximum runtime", self._walltime_edit)
+        self._walltime_issue = self._issue_label("Maximum runtime problem", form_group)
+        form.addRow("", self._walltime_issue)
 
         self._memory_label = QLabel("Memory per core (GB)", form_group)
         self._memory_spin = DecimalLineEdit(form_group)
@@ -225,6 +256,15 @@ class ClusterSubmissionDialog(QDialog):
         form.addRow(self._mem_per_cpu_check, self._mem_per_cpu_edit)
         self._memory_warning = self._warning_label("Memory per CPU warning", form_group)
         form.addRow("", self._memory_warning)
+        self._memory_issue = self._issue_label("Memory problem", form_group)
+        form.addRow("", self._memory_issue)
+        # The most memory per process the layout fits, from the profile's node memory.
+        self._memory_hint = QLabel(form_group)
+        self._memory_hint.setWordWrap(True)
+        self._memory_hint.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._memory_hint.setAccessibleName("Memory limit")
+        style_hint_text(self._memory_hint)
+        form.addRow("", self._memory_hint)
 
         self._comment_label = QLabel("Submission note", form_group)
         self._comment_edit = QLineEdit(form_group)
@@ -235,6 +275,8 @@ class ClusterSubmissionDialog(QDialog):
         self._target_secret_edit = QLineEdit(form_group)
         self._target_secret_edit.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow(self._target_secret_label, self._target_secret_edit)
+        # The template notes the queue and memory fields carry (``_refresh_queue_hint``).
+        self._template_notes = SubmissionTemplateNotes()
         self._password_label = self._target_secret_label
         self._password_edit = self._target_secret_edit
 
@@ -242,10 +284,6 @@ class ClusterSubmissionDialog(QDialog):
         self._jump_secret_edit = QLineEdit(form_group)
         self._jump_secret_edit.setEchoMode(QLineEdit.EchoMode.Password)
         form.addRow(self._jump_secret_label, self._jump_secret_edit)
-
-        self._farm_warning = QLabel(form_group)
-        self._farm_warning.setWordWrap(True)
-        form.addRow(self._farm_warning)
 
         self._auth_hint = QLabel(form_group)
         self._auth_hint.setWordWrap(True)
@@ -270,9 +308,14 @@ class ClusterSubmissionDialog(QDialog):
         self._cluster_combo.currentTextChanged.connect(lambda *_: self._apply_cluster_defaults())
         self._queue_combo.activated.connect(lambda *_: self._on_queue_activated())
         self._queue_combo.editTextChanged.connect(lambda *_: self._refresh_queue_hint())
+        self._walltime_edit.textChanged.connect(lambda *_: self._refresh_blocks())
+        self._memory_spin.valueChanged.connect(lambda *_: self._refresh_blocks())
+        self._mem_per_cpu_edit.valueChanged.connect(lambda *_: self._refresh_blocks())
+        self._edit_cluster_button.clicked.connect(self._open_cluster_profile)
         self._username_edit.textChanged.connect(lambda *_: self._on_username_changed())
         self._mem_per_cpu_check.toggled.connect(self._mem_per_cpu_edit.setEnabled)
         self._mem_per_cpu_check.toggled.connect(lambda *_: self._refresh_queue_hint())
+        self._mem_per_cpu_check.toggled.connect(lambda *_: self._refresh_blocks())
         self._mem_per_cpu_edit.setEnabled(self._mem_per_cpu_check.isChecked())
         self._num_processes_spin.valueChanged.connect(lambda *_: self._on_total_changed())
         self._placement_combo.currentIndexChanged.connect(lambda *_: self._refresh_placement())
@@ -289,32 +332,171 @@ class ClusterSubmissionDialog(QDialog):
 
         self._apply_cluster_defaults()
         self._apply_initial_config(default_cluster_name=default_cluster_name)
-        self._refresh_farm_validation()
+        self._refresh_blocks()
         self._refresh_kpoint_balance()
 
-    def _refresh_farm_validation(self) -> None:
-        """Block or warn when the requested ranks cannot serve the farm counts."""
+    def _profile_pointer(self) -> str:
+        """Where to correct a profile value that a block relies on."""
 
+        if self._edit_cluster is not None:
+            return "Use Edit cluster… if the cluster profile is out of date."
+        return "Correct the cluster profile in Setup > HPC clusters if it is out of date."
+
+    def _with_pointer(self, issue: str) -> str:
+        return f"{issue} {self._profile_pointer()}"
+
+    def _blocks(self) -> dict[QLabel, str]:
+        """Each field's block: why the request is certain to fail or be refused.
+
+        A block that relies on the cluster profile's figures (its node list,
+        node memory or queue maximum walltime) says so and where to correct
+        them. The checks themselves are in ``mufinder.services.cluster_queues``
+        and ``mufinder.app.farm_validation``.
+        """
+
+        config = self.selected_cluster_config()
+        node_groups = config.node_groups if config is not None else ()
+        total = self._num_processes_spin.value()
+        per_node = self.selected_processes_per_node()
+        queue_name = self.selected_queue_name()
+        blocks: dict[QLabel, str] = {}
+
+        if queue_name and not is_valid_queue_name(queue_name):
+            blocks[self._queue_issue] = (
+                f"'{queue_name}' is not a queue name. Use letters, digits, '.', '_' and '-', "
+                "with commas between several partitions."
+            )
+
+        farms = check_farm_counts(self._farm_counts, ranks=total, rank_label="processor cores")
+        cores = [farms.blocking_message]
+        if per_node is None and capacity_issue(total, node_groups):
+            cores.append(self._with_pointer(capacity_issue(total, node_groups)))
+        if any(cores):
+            blocks[self._cores_issue] = " ".join(text for text in cores if text)
+
+        if per_node is not None:
+            issue = placement_issue(total, per_node, node_groups)
+            if issue:
+                # The arithmetic alone is the user's; a hardware limit is the profile's.
+                blocks[self._placement_issue_label] = (
+                    issue if placement_issue(total, per_node) else self._with_pointer(issue)
+                )
+
+        walltime = self._walltime_edit.text().strip()
+        issue = walltime_issue(walltime)
+        if not issue and config is not None:
+            issue = walltime_issue(
+                walltime,
+                max_walltime=config.max_walltime_for_queue(queue_name),
+                queue_name=queue_name,
+            )
+            issue = self._with_pointer(issue) if issue else ""
+        if issue:
+            blocks[self._walltime_issue] = issue
+
+        issue = memory_issue(total, per_node, self._memory_per_process_gb(), node_groups)
+        if issue:
+            blocks[self._memory_issue] = self._with_pointer(issue)
+        return blocks
+
+    def _memory_per_process_gb(self) -> float | None:
+        """The memory each process asks for, or ``None`` for the scheduler's default."""
+
+        if self._is_addqueue_cluster():
+            return float(self._memory_spin.value())
+        return self._selected_mem_per_cpu_gb()
+
+    def _refresh_blocks(self) -> None:
+        """Show each block under its field, and enable OK only when there is none.
+
+        The uneven-farm warning and the memory limit hint are refreshed here
+        too, since they follow the same fields.
+        """
+
+        blocks = self._blocks()
+        for label in (
+            self._queue_issue,
+            self._cores_issue,
+            self._placement_issue_label,
+            self._walltime_issue,
+            self._memory_issue,
+        ):
+            text = blocks.get(label, "")
+            label.setText(text)
+            self._form.setRowVisible(label, bool(text))
         verdict = check_farm_counts(
             self._farm_counts,
             ranks=self._num_processes_spin.value(),
             rank_label="processor cores",
         )
-        self._farm_blocked = verdict.blocked
-        self._farm_warning.setText(verdict.blocking_message or verdict.warning_message)
-        self._fit_hint_heights()
-        self._refresh_ok_button()
-
-    def _refresh_ok_button(self) -> None:
-        """Enable OK only while the farm counts and the placement both allow it."""
-
+        self._farm_warning.setText(verdict.warning_message)
+        self._form.setRowVisible(self._farm_warning, bool(verdict.warning_message))
+        self._refresh_memory_hint()
+        self._placement_hint.setText(self._placement_request_text())
+        self._form.setRowVisible(
+            self._placement_hint,
+            self._is_addqueue_cluster() and self._placement_issue_label not in blocks,
+        )
+        # A field carries its own block and warning for a screen reader.
+        notes = self._template_notes
+        queue_text = " ".join(t for t in (blocks.get(self._queue_issue, ""), notes.queue) if t)
+        self._queue_combo.setAccessibleDescription(queue_text)
+        # The editable combo's text field is what takes focus.
+        self._queue_combo.lineEdit().setAccessibleDescription(queue_text)
+        self._walltime_edit.setAccessibleDescription(blocks.get(self._walltime_issue, ""))
+        self._placement_combo.setAccessibleDescription(blocks.get(self._placement_issue_label, ""))
+        memory_text = " ".join(
+            t
+            for t in (blocks.get(self._memory_issue, ""), notes.memory, self._memory_hint.text())
+            if t
+        )
+        for field in (self._memory_spin, self._mem_per_cpu_check, self._mem_per_cpu_edit):
+            field.setAccessibleDescription(memory_text)
         ok_button = self._button_box.button(QDialogButtonBox.StandardButton.Ok)
         if ok_button is not None:
-            ok_button.setEnabled(not self._farm_blocked and not self._placement_issue)
+            ok_button.setEnabled(not blocks)
+        self._fit_hint_heights()
+
+    def _refresh_memory_hint(self) -> None:
+        """Say how much memory per process the profile's nodes fit for this layout."""
+
+        config = self.selected_cluster_config()
+        per_node = self.selected_processes_per_node()
+        limit = max_memory_per_process_gb(
+            self._num_processes_spin.value(),
+            per_node,
+            config.node_groups if config is not None else (),
+        )
+        text = ""
+        if limit is not None:
+            where = f" at {per_node} per node" if per_node is not None else ""
+            text = f"Up to {limit:g} GB per process fits the cluster profile's nodes{where}."
+        self._memory_hint.setText(text)
+        self._form.setRowVisible(self._memory_hint, bool(text))
+
+    def _placement_request_text(self) -> str:
+        """The ``-n`` value the placement sends, or ``""`` when it cannot be sent."""
+
+        total = self._num_processes_spin.value()
+        per_node = self.selected_processes_per_node()
+        if per_node is None:
+            return f"Requests -n {total}"
+        try:
+            return f"Requests -n {ProcessPlacement.split(total, per_node).addqueue_argument()}"
+        except ValueError:
+            return ""
+
+    def _open_cluster_profile(self) -> None:
+        """Open the chosen cluster's profile and show it as saved afterwards."""
+
+        name = self.selected_cluster_name()
+        if self._edit_cluster is None or not name:
+            return
+        self._reload_clusters(self._edit_cluster(self, name))
 
     def _on_total_changed(self) -> None:
         self._rebuild_placement_options(self.selected_processes_per_node())
-        self._refresh_farm_validation()
+        self._refresh_blocks()
         self._refresh_kpoint_balance()
 
     def _known_kpoint_jobs(self) -> list[JobKpoints]:
@@ -336,6 +518,10 @@ class ClusterSubmissionDialog(QDialog):
             if kpoints.count is None
         ]
         self._kpoint_hint.setToolTip("\n".join(unknown))
+        # The tooltip cannot be reached from the keyboard, so the same reasons
+        # are the hint's accessible description and go with the core count's.
+        self._kpoint_reasons = " ".join(f"{reason}." for reason in unknown)
+        self._kpoint_hint.setAccessibleDescription(self._kpoint_reasons)
         self._form.setRowVisible(self._kpoint_hint, bool(self._kpoint_counts))
         choices = balanced_process_counts(
             self._known_kpoint_jobs(),
@@ -406,7 +592,9 @@ class ClusterSubmissionDialog(QDialog):
         self._balance_note.setText(note)
         self._form.setRowVisible(self._balance_note, bool(note))
         self._num_processes_spin.setAccessibleDescription(
-            " ".join(text for text in (self._kpoint_hint.text(), note) if text)
+            " ".join(
+                text for text in (self._kpoint_hint.text(), self._kpoint_reasons, note) if text
+            )
         )
         self._fit_hint_heights()
 
@@ -450,22 +638,7 @@ class ClusterSubmissionDialog(QDialog):
     def _refresh_placement(self) -> None:
         """Show the request the placement sends, or why it cannot be sent."""
 
-        total = self._num_processes_spin.value()
-        per_node = self.selected_processes_per_node()
-        self._placement_issue = ""
-        if per_node is None:
-            text = f"Requests -n {total}"
-        else:
-            config = self.selected_cluster_config()
-            self._placement_issue = placement_issue(
-                total, per_node, config.node_groups if config is not None else ()
-            )
-            text = self._placement_issue or (
-                f"Requests -n {ProcessPlacement.split(total, per_node).addqueue_argument()}"
-            )
-        self._placement_hint.setText(text)
-        self._fit_hint_heights()
-        self._refresh_ok_button()
+        self._refresh_blocks()
 
     def selected_cluster_name(self) -> str:
         return self._cluster_combo.currentText().strip()
@@ -623,6 +796,17 @@ class ClusterSubmissionDialog(QDialog):
         self._refresh_queue_hint()
 
     @staticmethod
+    def _issue_label(name: str, parent: QWidget) -> QLabel:
+        """A field's block: shown under it, and OK stays disabled while it shows."""
+
+        label = QLabel(parent)
+        label.setWordWrap(True)
+        label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        label.setAccessibleName(name)
+        style_error_text(label)
+        return label
+
+    @staticmethod
     def _warning_label(name: str, parent: QWidget) -> QLabel:
         label = QLabel(parent)
         label.setWordWrap(True)
@@ -637,7 +821,7 @@ class ClusterSubmissionDialog(QDialog):
 
         The walltime limit is a hint under the queue's warning; the queue and
         memory warnings sit under their own fields, which carry them as their
-        accessible description too.
+        accessible description too (``_refresh_blocks``).
         """
 
         config = self.selected_cluster_config()
@@ -657,14 +841,11 @@ class ClusterSubmissionDialog(QDialog):
         self._form.setRowVisible(self._queue_hint, bool(hint))
         self._queue_warning.setText(notes.queue)
         self._form.setRowVisible(self._queue_warning, bool(notes.queue))
-        self._queue_combo.setAccessibleDescription(notes.queue)
-        # The editable combo's text field is what takes focus.
-        self._queue_combo.lineEdit().setAccessibleDescription(notes.queue)
         self._memory_warning.setText(notes.memory)
         self._form.setRowVisible(self._memory_warning, bool(notes.memory))
-        self._mem_per_cpu_check.setAccessibleDescription(notes.memory)
-        self._mem_per_cpu_edit.setAccessibleDescription(notes.memory)
-        self._fit_hint_heights()
+        self._template_notes = notes
+        # The queue decides the maximum walltime, and the fields carry the notes.
+        self._refresh_blocks()
 
     def _fit_hint_heights(self) -> None:
         """Set the minimum width, and give each wrapped label the height its lines need there.
@@ -707,13 +888,19 @@ class ClusterSubmissionDialog(QDialog):
         field_width = row_width - label_column - self._form.horizontalSpacing()
         for hint, hint_width in (
             (self._summary_label, width - outer.left() - outer.right()),
+            (self._queue_issue, field_width),
             (self._queue_hint, field_width),
             (self._queue_warning, field_width),
+            (self._cores_issue, field_width),
+            (self._farm_warning, field_width),
+            (self._walltime_issue, field_width),
             (self._memory_warning, field_width),
+            (self._memory_issue, field_width),
+            (self._memory_hint, field_width),
+            (self._placement_issue_label, field_width),
             (self._placement_hint, field_width),
             (self._kpoint_hint, field_width),
             (self._balance_note, field_width),
-            (self._farm_warning, row_width),
         ):
             hint.setMinimumHeight(0)
             needed = hint.heightForWidth(hint_width) if hint.text() and not hint.isHidden() else 0
@@ -892,13 +1079,14 @@ class ClusterSubmissionDialog(QDialog):
         self._mem_per_cpu_check.setVisible(not addqueue)
         self._mem_per_cpu_edit.setVisible(not addqueue)
         # Equal placement is an addqueue argument (-n NxP); SLURM jobs never send it.
+        # Its request line shows from ``_refresh_blocks``, while it can be sent.
         self._form.setRowVisible(self._placement_combo, addqueue)
-        self._form.setRowVisible(self._placement_hint, addqueue)
-        self._fit_hint_heights()
         if addqueue:
             self._walltime_edit.setPlaceholderText("Optional for addqueue (HH:MM:SS)")
         else:
             self._walltime_edit.setPlaceholderText("HH:MM:SS")
+        # The memory field the checks read follows the queue system.
+        self._refresh_blocks()
 
     def _on_username_changed(self) -> None:
         """Follow the username in a directory built from it, unless it was edited."""
@@ -987,9 +1175,14 @@ class ClusterSubmissionDialog(QDialog):
         if self.selected_cluster_name() == typed.cluster_name:
             self._target_secret_edit.setText(target_secret)
             self._jump_secret_edit.setText(jump_secret)
-        self._refresh_farm_validation()
+        self._refresh_blocks()
 
     def _accept_if_valid(self) -> None:
+        # Each block is already shown under its field with OK disabled; this
+        # guard keeps any other route to accept from going round them.
+        if self._blocks():
+            self._refresh_blocks()
+            return
         config = self.config()
         if not config.cluster_name:
             QMessageBox.warning(self, "Missing cluster", "Choose which configured cluster to use.")
@@ -1009,28 +1202,6 @@ class ClusterSubmissionDialog(QDialog):
                 "Missing walltime",
                 "Enter a maximum runtime in HH:MM:SS format.",
             )
-            return
-        if config.queue_name and not is_valid_queue_name(config.queue_name):
-            QMessageBox.warning(
-                self,
-                "Invalid queue",
-                f"'{config.queue_name}' is not a queue name. Use letters, digits, '.', '_' and '-', "
-                "with commas between several partitions.",
-            )
-            return
-        if self._placement_issue:
-            QMessageBox.warning(self, "Invalid node placement", self._placement_issue)
-            return
-        cluster = self.selected_cluster_config()
-        issue = walltime_issue(
-            config.walltime,
-            max_walltime=cluster.max_walltime_for_queue(config.queue_name)
-            if cluster is not None
-            else "",
-            queue_name=config.queue_name,
-        )
-        if issue:
-            QMessageBox.warning(self, "Invalid walltime", issue)
             return
 
         selected = self.selected_cluster_config()

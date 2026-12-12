@@ -3,8 +3,8 @@
 A cluster profile lists named queues (``ClusterQueue``), and a submission picks
 one. The setup dialog and the submission dialog both validate queue names and
 walltimes the same way, through the helpers here. The equal process placement
-an addqueue submission may request is checked here too, against the profile's
-node groups.
+an addqueue submission may request, and whether a request's processes and
+memory fit the profile's node groups at all, are checked here too.
 
 Layering: this lives in ``mufinder.services`` and imports only ``domain``; it
 holds no widgets.
@@ -14,9 +14,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from fractions import Fraction
+import math
 import re
 
 from mufinder.domain.cluster import ClusterNodeGroup, ClusterQueue
+from mufinder.domain.text import plural
 
 #: A queue (SLURM partition or addqueue queue) name. SLURM accepts a
 #: comma-separated list of partitions, so commas are allowed; anything that
@@ -189,13 +192,13 @@ def placement_issue(total: int, per_node: int, node_groups: Sequence[ClusterNode
         return ""
     largest = max(group.processes for group in node_groups)
     if per_node > largest:
-        return f"No node on this cluster runs more than {largest} processes."
+        return f"No node in the cluster profile runs more than {largest} processes."
     nodes = total // per_node
     available = _nodes_holding(per_node, node_groups)
     if nodes > available:
         return (
             f"{nodes} nodes × {per_node} per node needs more nodes than the {available} "
-            f"on this cluster that run {per_node} processes."
+            f"the cluster profile lists that run {per_node} processes."
         )
     return ""
 
@@ -212,3 +215,194 @@ def equal_placements(
         for per_node in range(total, 0, -1)
         if not placement_issue(total, per_node, node_groups)
     ]
+
+
+def node_group_issues(node_groups: Sequence[ClusterNodeGroup]) -> list[str]:
+    """Return every reason the listed node groups cannot be saved, in table order.
+
+    A group needs a positive whole number of nodes and of processes per node,
+    and a positive memory per node where it gives one.
+    """
+
+    issues: list[str] = []
+    for position, group in enumerate(node_groups, start=1):
+        label = f"The node group in row {position}"
+        if not _is_positive_whole(group.count):
+            issues.append(f"{label}: the number of nodes must be a positive whole number.")
+        if not _is_positive_whole(group.processes):
+            issues.append(f"{label}: processes per node must be a positive whole number.")
+        if group.memory_gb is not None and not group.memory_gb > 0:
+            issues.append(f"{label}: memory per node must be a positive number of GB.")
+    return issues
+
+
+def _is_positive_whole(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _exact(value: float) -> Fraction:
+    """``value`` as the decimal it is written as, so ``7.5 × 32`` is exactly ``240``."""
+
+    return Fraction(repr(float(value)))
+
+
+def _gb(value: Fraction | float) -> str:
+    return f"{float(value):g} GB"
+
+
+def processes_a_node_holds(group: ClusterNodeGroup, memory_per_process_gb: float | None) -> int:
+    """Return how many processes asking ``memory_per_process_gb`` each one node of ``group`` holds.
+
+    That is the group's processes per node, or fewer when its memory runs out
+    first. A group without a memory figure, or a request without one, is
+    limited by processes alone. Nothing is rounded up.
+    """
+
+    if memory_per_process_gb is None or group.memory_gb is None:
+        return group.processes
+    by_memory = math.floor(_exact(group.memory_gb) / _exact(memory_per_process_gb))
+    return min(group.processes, by_memory)
+
+
+def describe_node_groups(node_groups: Sequence[ClusterNodeGroup]) -> str:
+    """Name a profile's node groups, as in ``28 nodes of 64 processes with 510 GB``."""
+
+    parts = []
+    for group in node_groups:
+        text = f"{plural(group.count, 'node')} of {group.processes} processes"
+        if group.memory_gb is not None:
+            text += f" with {_gb(group.memory_gb)}"
+        parts.append(text)
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
+
+
+def capacity_issue(total: int, node_groups: Sequence[ClusterNodeGroup] = ()) -> str:
+    """Return why ``total`` processes cannot run on the profile's nodes at all, or ``""``.
+
+    It counts every process every node runs, so it holds wherever the
+    scheduler places them. Without node groups nothing is checked.
+    """
+
+    if not node_groups or total < 1:
+        return ""
+    capacity = sum(group.count * group.processes for group in node_groups)
+    if total <= capacity:
+        return ""
+    return (
+        f"{plural(total, 'core is', 'cores are')} more than the {capacity} that the nodes "
+        f"in the cluster profile run ({describe_node_groups(node_groups)})."
+    )
+
+
+def memory_issue(
+    total: int,
+    per_node: int | None,
+    memory_per_process_gb: float | None,
+    node_groups: Sequence[ClusterNodeGroup] = (),
+) -> str:
+    """Return why the request's memory fits no node of the profile, or ``""`` when it may.
+
+    ``per_node`` is an explicit equal placement, or ``None`` when the scheduler
+    places the processes. With a placement, enough nodes must each hold
+    ``per_node`` processes at ``memory_per_process_gb`` each; without one, all
+    the nodes together must hold ``total`` such processes. No request
+    (``memory_per_process_gb`` is ``None``), no node groups, or a request that
+    already fails :func:`placement_issue` or :func:`capacity_issue` gives
+    ``""``, so each problem is reported once. Nothing is rounded in the
+    request's favour: a refusal means the request cannot run.
+    """
+
+    if memory_per_process_gb is None or not node_groups or total < 1:
+        return ""
+    memory = memory_per_process_gb
+    groups = describe_node_groups(node_groups)
+    if per_node is not None:
+        if placement_issue(total, per_node, node_groups):
+            return ""
+        nodes = total // per_node
+        available = sum(
+            group.count
+            for group in node_groups
+            if processes_a_node_holds(group, memory) >= per_node
+        )
+        if nodes <= available:
+            return ""
+        need = _gb(_exact(memory) * per_node)
+        return (
+            f"{per_node} processes at {_gb(memory)} each need {need} on a node. The job "
+            f"needs {plural(nodes, 'such node')}; the cluster profile lists {available} "
+            f"({groups})."
+        )
+    if capacity_issue(total, node_groups):
+        return ""
+    held = sum(group.count * processes_a_node_holds(group, memory) for group in node_groups)
+    if total <= held:
+        return ""
+    return (
+        f"At {_gb(memory)} per process the nodes in the cluster profile hold {held} "
+        f"processes, fewer than the job's {total} ({groups})."
+    )
+
+
+def max_memory_per_process_gb(
+    total: int,
+    per_node: int | None,
+    node_groups: Sequence[ClusterNodeGroup] = (),
+) -> float | None:
+    """Return the most memory per process the layout fits, rounded down to 0.01 GB.
+
+    ``per_node`` is an explicit equal placement, or ``None`` when the scheduler
+    places the processes. ``None`` is returned when the profile gives no node
+    memory (no groups, or a group without a figure) or when the layout fits
+    no nodes whatever the memory. Rounding down keeps the figure one that
+    :func:`memory_issue` accepts.
+    """
+
+    if total < 1 or not node_groups or any(group.memory_gb is None for group in node_groups):
+        return None
+    if per_node is not None:
+        if placement_issue(total, per_node, node_groups):
+            return None
+        nodes = total // per_node
+        best: Fraction | None = None
+        counted = 0
+        # The nodes with the most memory first, until there are enough of them.
+        for group in sorted(
+            (group for group in node_groups if group.processes >= per_node),
+            key=lambda group: _exact(group.memory_gb),
+            reverse=True,
+        ):
+            counted += group.count
+            if counted >= nodes:
+                best = _exact(group.memory_gb) / per_node
+                break
+    else:
+        if capacity_issue(total, node_groups):
+            return None
+        # Every memory per process at which some node's capacity steps down.
+        candidates = sorted(
+            {
+                _exact(group.memory_gb) / held
+                for group in node_groups
+                for held in range(1, group.processes + 1)
+            },
+            reverse=True,
+        )
+        best = next(
+            (
+                candidate
+                for candidate in candidates
+                if sum(
+                    group.count
+                    * min(group.processes, math.floor(_exact(group.memory_gb) / candidate))
+                    for group in node_groups
+                )
+                >= total
+            ),
+            None,
+        )
+    if best is None:
+        return None
+    return math.floor(best * 100) / 100

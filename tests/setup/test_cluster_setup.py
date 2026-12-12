@@ -142,7 +142,7 @@ def test_cluster_setup_returns_scarf_default_when_empty() -> None:
     assert loaded[0].working_directory_for() == ""
     assert loaded[0].working_directory_for("alice") == "/work4/isis/alice"
     assert loaded[0].queue_system == "SLURM"
-    assert loaded[0].cores_per_node == 24
+    assert loaded[0].cores_per_node == 64
     assert loaded[0].default_walltime == "12:00:00"
     assert loaded[0].template_script_path == "builtin:scarf-slurm"
     assert loaded[0].default_memory_gb is None
@@ -688,9 +688,15 @@ def test_accounting_path_defaults_only_when_absent(name, stored_path) -> None:
     assert load_cluster_config(settings, name).accounting_command_path == expected
 
 
+#: The presets' node groups, as the clusters' schedulers listed them on 2026-12-12.
 _REDWOOD_NODE_GROUPS = (
-    ClusterNodeGroup(count=19, processes=32),
-    ClusterNodeGroup(count=28, processes=64),
+    ClusterNodeGroup(count=1, processes=32, memory_gb=155.0),
+    ClusterNodeGroup(count=18, processes=32, memory_gb=190.0),
+    ClusterNodeGroup(count=28, processes=64, memory_gb=510.0),
+)
+_SCARF_NODE_GROUPS = (
+    ClusterNodeGroup(count=388, processes=64, memory_gb=257.0),
+    ClusterNodeGroup(count=66, processes=384, memory_gb=1536.0),
 )
 
 
@@ -704,25 +710,90 @@ def test_redwood_preset_lists_its_node_groups() -> None:
     assert redwood.cores_per_node == 32
 
 
+def test_scarf_preset_lists_the_default_partitions_nodes() -> None:
+    scarf = next(
+        config for config in load_cluster_configs(_FakeSettings()) if config.name == "SCARF"
+    )
+
+    assert scarf.node_groups == _SCARF_NODE_GROUPS
+    assert scarf.cores_per_node == 64
+
+
 def test_cluster_setup_roundtrips_node_groups() -> None:
     settings = _FakeSettings()
-    groups = (ClusterNodeGroup(count=4, processes=128),)
+    groups = (
+        ClusterNodeGroup(count=4, processes=128),
+        ClusterNodeGroup(count=2, processes=64, memory_gb=257.5),
+    )
     save_cluster_configs(settings, [_psi_profile(node_groups=groups)])
 
     assert load_cluster_config(settings, "PSI").node_groups == groups
+    # A memory that is not known is left out of the stored entry.
+    assert json.loads(settings.value("clusters/PSI/node_groups")) == [
+        {"count": 4, "processes": 128},
+        {"count": 2, "processes": 64, "memory_gb": 257.5},
+    ]
+
+
+def test_slurm_profile_keeps_its_node_groups() -> None:
+    settings = _FakeSettings()
+    groups = (ClusterNodeGroup(count=388, processes=64, memory_gb=257.0),)
+    save_cluster_configs(settings, [_psi_profile(queue_system="SLURM", node_groups=groups)])
+
+    loaded = load_cluster_config(settings, "PSI")
+    assert loaded.queue_system == "SLURM"
+    assert loaded.node_groups == groups
+
+
+def test_node_groups_saved_before_node_memory_load_unchanged() -> None:
+    # A Redwood profile saved by a build whose node groups had no memory.
+    settings = _FakeSettings()
+    settings.setValue("clusters/names", ["Redwood"])
+    settings.setValue("clusters/Redwood/hostname", "glamdring.physics.ox.ac.uk")
+    settings.setValue("clusters/Redwood/queue_system", "ADDQUEUE")
+    settings.setValue(
+        "clusters/Redwood/node_groups",
+        '[{"count": 19, "processes": 32}, {"count": 28, "processes": 64}]',
+    )
+
+    config = load_cluster_config(settings, "Redwood")
+
+    # Kept as saved, not replaced by the preset's newer figures.
+    assert config.node_groups == (
+        ClusterNodeGroup(count=19, processes=32),
+        ClusterNodeGroup(count=28, processes=64),
+    )
+    save_cluster_configs(settings, [config])
+    assert load_cluster_config(settings, "Redwood").node_groups == config.node_groups
+
+
+@pytest.mark.parametrize("memory", ["", "lots", 0, -5, None])
+def test_unusable_node_memory_reads_as_unknown(memory: object) -> None:
+    settings = _FakeSettings()
+    settings.setValue("clusters/names", ["custom"])
+    settings.setValue("clusters/custom/hostname", "cluster.example")
+    settings.setValue(
+        "clusters/custom/node_groups",
+        json.dumps([{"count": 2, "processes": 32, "memory_gb": memory}]),
+    )
+
+    assert load_cluster_config(settings, "custom").node_groups == (
+        ClusterNodeGroup(count=2, processes=32),
+    )
 
 
 @pytest.mark.parametrize(
-    ("name", "hostname", "takes_preset"),
+    ("name", "hostname", "expected"),
     [
-        ("Redwood", "glamdring.physics.ox.ac.uk", True),
-        ("redwood", "GLAMDRING.physics.ox.ac.uk", True),
-        ("Redwood", "other-site.example", False),
-        ("custom", "glamdring.physics.ox.ac.uk", False),
+        ("Redwood", "glamdring.physics.ox.ac.uk", _REDWOOD_NODE_GROUPS),
+        ("redwood", "GLAMDRING.physics.ox.ac.uk", _REDWOOD_NODE_GROUPS),
+        ("SCARF", "ui1.scarf.rl.ac.uk", _SCARF_NODE_GROUPS),
+        ("Redwood", "other-site.example", ()),
+        ("custom", "glamdring.physics.ox.ac.uk", ()),
     ],
 )
 def test_node_groups_default_to_the_preset_only_when_absent(
-    name: str, hostname: str, takes_preset: bool
+    name: str, hostname: str, expected: tuple[ClusterNodeGroup, ...]
 ) -> None:
     settings = _FakeSettings()
     settings.setValue("clusters/names", [name])
@@ -730,7 +801,6 @@ def test_node_groups_default_to_the_preset_only_when_absent(
 
     config = load_cluster_config(settings, name)
 
-    expected = _REDWOOD_NODE_GROUPS if takes_preset else ()
     assert config.node_groups == expected
     save_cluster_configs(settings, [replace(config, node_groups=())])
     # Once saved, an empty list stays empty rather than taking the preset again.

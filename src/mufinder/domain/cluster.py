@@ -33,12 +33,15 @@ PLACEHOLDER_JUMP_USERNAME = "physics_username"
 class ClusterNodeGroup:
     """``count`` compute nodes that each run up to ``processes`` MPI processes.
 
-    A profile's node groups describe the hardware an equal-placement request
-    must fit; they are a capacity, not a default.
+    A profile's node groups describe the hardware a submission must fit, on
+    SLURM and ``addqueue`` profiles alike; they are a capacity, not a default.
+    ``memory_gb`` is each node's memory; ``None`` means it is not known, and
+    such a group limits nothing by memory.
     """
 
     count: int
     processes: int
+    memory_gb: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +104,8 @@ class ClusterConfig:
     keyword_shell_init: str = ""
     queues: tuple[ClusterQueue, ...] = ()
     accounting_command_path: str = ""
-    #: The compute nodes an addqueue equal-placement request can use. Empty
-    #: means MuFinder knows no limit beyond the request's own arithmetic.
+    #: The compute nodes a submission can use, with their memory where known.
+    #: Empty means MuFinder knows no limit beyond the request's own arithmetic.
     node_groups: tuple[ClusterNodeGroup, ...] = ()
     #: Job script template text with ``{{name}}`` variables. Not blank, it
     #: wins over ``template_script_path``. Last, so positional construction

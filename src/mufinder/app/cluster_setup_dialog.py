@@ -42,6 +42,7 @@ from mufinder.app.cluster_ui_utils import (
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
 from mufinder.app.theme import (
+    page_margins,
     style_help_button,
     style_hint_text,
     style_inline_group,
@@ -50,8 +51,8 @@ from mufinder.app.theme import (
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.cluster_setup import load_cluster_configs, save_cluster_configs
-from mufinder.domain.cluster import ClusterConfig, ClusterQueue
-from mufinder.services.cluster_queues import queue_issues, walltime_issue
+from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
+from mufinder.services.cluster_queues import node_group_issues, queue_issues, walltime_issue
 from mufinder.services.script_template import (
     CUSTOM_TEMPLATE_LABEL,
     builtin_template_text,
@@ -92,6 +93,12 @@ _QUEUE_HEADERS = (
 )
 _SLURM_MEMORY_HEADER = "Memory per CPU (GB)"
 _ADDQUEUE_MEMORY_HEADER = "Memory per core (GB)"
+
+# Columns of the node table: one row per kind of compute node.
+_NODE_COUNT_COLUMN = 0
+_NODE_PROCESSES_COLUMN = 1
+_NODE_MEMORY_COLUMN = 2
+_NODE_HEADERS = ("Nodes", "Processes per node", "Memory per node (GB)")
 
 
 def _new_cluster_config(name: str) -> ClusterConfig:
@@ -147,6 +154,7 @@ class ClusterSetupDialog(QDialog):
         self._tabs.addTab(self._build_connection_tab(), "Connection")
         self._tabs.addTab(self._build_scheduler_tab(), "Scheduler")
         self._tabs.addTab(self._build_queues_tab(), "Queues")
+        self._tabs.addTab(self._build_nodes_tab(), "Nodes")
         body.addWidget(self._tabs, 1)
 
         bottom_row = QHBoxLayout()
@@ -236,7 +244,7 @@ class ClusterSetupDialog(QDialog):
     def _build_connection_tab(self) -> QWidget:
         tab = QWidget(self)
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(14, 14, 14, 14)
+        tab_layout.setContentsMargins(page_margins())
 
         self._ssh_form = self._new_form()
         self._name_edit = QLineEdit(tab)
@@ -310,7 +318,7 @@ class ClusterSetupDialog(QDialog):
     def _build_scheduler_tab(self) -> QWidget:
         tab = QWidget(self)
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(14, 14, 14, 14)
+        tab_layout.setContentsMargins(page_margins())
 
         self._cluster_form = self._new_form()
         self._queue_system_combo = QComboBox(tab)
@@ -432,7 +440,7 @@ class ClusterSetupDialog(QDialog):
     def _build_queues_tab(self) -> QWidget:
         tab = QWidget(self)
         tab_layout = QVBoxLayout(tab)
-        tab_layout.setContentsMargins(14, 14, 14, 14)
+        tab_layout.setContentsMargins(page_margins())
 
         intro = QLabel(
             "List the queues (partitions) you submit to. The submission dialog offers them and "
@@ -497,6 +505,53 @@ class ClusterSetupDialog(QDialog):
         tab_layout.addLayout(queue_buttons)
         return tab
 
+    def _build_nodes_tab(self) -> QWidget:
+        tab = QWidget(self)
+        tab_layout = QVBoxLayout(tab)
+        tab_layout.setContentsMargins(page_margins())
+
+        intro = QLabel(
+            "List the compute nodes of the default queue, one row per kind of node. The "
+            "submission dialog refuses a request they cannot hold: too many cores, a node "
+            "placement or a memory request that fits no node. Leave the memory blank where it "
+            "is not known. With no rows nothing is checked.",
+            tab,
+        )
+        intro.setWordWrap(True)
+        style_hint_text(intro)
+        tab_layout.addWidget(intro)
+
+        self._node_table = TabStopTable(0, len(_NODE_HEADERS), tab)
+        self._node_table.setAccessibleName("Node groups")
+        track_item_view_corners(self._node_table)
+        self._node_table.setHorizontalHeaderLabels(list(_NODE_HEADERS))
+        self._node_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._node_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._node_table.verticalHeader().setVisible(False)
+        header = self._node_table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        header.setStretchLastSection(True)
+        tooltips = {
+            _NODE_COUNT_COLUMN: "How many nodes of this kind the cluster has",
+            _NODE_PROCESSES_COLUMN: "The most MPI processes one of these nodes runs",
+            _NODE_MEMORY_COLUMN: "Memory of one of these nodes; blank when not known",
+        }
+        for column, tooltip in tooltips.items():
+            item = self._node_table.horizontalHeaderItem(column)
+            if item is not None:
+                item.setToolTip(tooltip)
+        tab_layout.addWidget(self._node_table, 1)
+
+        node_buttons = QHBoxLayout()
+        self._add_node_group_button = QPushButton("Add node group", tab)
+        self._remove_node_group_button = QPushButton("Remove node group", tab)
+        self._remove_node_group_button.setToolTip("Remove the selected node group (Delete).")
+        node_buttons.addWidget(self._add_node_group_button)
+        node_buttons.addWidget(self._remove_node_group_button)
+        node_buttons.addStretch(1)
+        tab_layout.addLayout(node_buttons)
+        return tab
+
     def _connect_signals(self) -> None:
         self._cluster_list.currentRowChanged.connect(
             lambda *_: self._on_cluster_selection_changed()
@@ -546,6 +601,14 @@ class ClusterSetupDialog(QDialog):
         self._queue_table.itemChanged.connect(self._on_queue_item_changed)
         self._queue_table.itemSelectionChanged.connect(self._refresh_queue_buttons)
         self._queue_table.cellDoubleClicked.connect(self._on_queue_cell_double_clicked)
+        self._add_node_group_button.clicked.connect(self._add_node_group)
+        self._remove_node_group_button.clicked.connect(self._remove_node_group)
+        self._node_table_shortcuts = bind_delete_shortcuts(
+            self._node_table,
+            self._remove_node_group,
+            context=Qt.ShortcutContext.WidgetShortcut,
+        )
+        self._node_table.itemSelectionChanged.connect(self._refresh_node_buttons)
         self._edit_queue_template_button.clicked.connect(lambda: self._edit_queue_template())
         self._clear_queue_template_button.clicked.connect(self._clear_queue_template)
         self._test_button.clicked.connect(self._test_connection)
@@ -589,24 +652,33 @@ class ClusterSetupDialog(QDialog):
         return True
 
     def _can_leave_loaded_cluster(self) -> bool:
-        """Refuse to leave a cluster whose queue table has problems.
+        """Refuse to leave a cluster whose queue or node table has problems.
 
-        Storing the table drops cells it cannot read, so the user fixes them
+        Storing a table drops cells it cannot read, so the user fixes them
         first rather than losing them silently.
         """
 
         if not 0 <= self._loaded_index < len(self._configs):
             return True
         _queues, issues = self._queues_from_table()
-        if not issues:
-            return True
-        self._tabs.setCurrentWidget(self._queue_table.parentWidget())
-        QMessageBox.warning(
-            self,
-            "Invalid queue settings",
-            "Fix these queue settings first:\n" + "\n".join(f"- {issue}" for issue in issues),
-        )
-        return False
+        if issues:
+            self._tabs.setCurrentWidget(self._queue_table.parentWidget())
+            QMessageBox.warning(
+                self,
+                "Invalid queue settings",
+                "Fix these queue settings first:\n" + "\n".join(f"- {issue}" for issue in issues),
+            )
+            return False
+        _groups, issues = self._node_groups_from_table()
+        if issues:
+            self._tabs.setCurrentWidget(self._node_table.parentWidget())
+            QMessageBox.warning(
+                self,
+                "Invalid node settings",
+                "Fix these node settings first:\n" + "\n".join(f"- {issue}" for issue in issues),
+            )
+            return False
+        return True
 
     def _on_cluster_selection_changed(self) -> None:
         if not self._can_leave_loaded_cluster():
@@ -736,6 +808,7 @@ class ClusterSetupDialog(QDialog):
         self._set_keyword_mode(config.keyword_execution_mode)
         self._keyword_shell_init_edit.setText(config.keyword_shell_init)
         self._load_queues(config)
+        self._load_node_groups(config)
         self._last_username = config.username
         self._refresh_auth_controls()
         self._refresh_jump_host_controls()
@@ -1186,6 +1259,88 @@ class ClusterSetupDialog(QDialog):
         issues = queue_issues(queues, profile_walltime=self._walltime_edit.text().strip())
         return tuple(queues), issues
 
+    # ------------------------------------------------------------------- nodes
+
+    def _load_node_groups(self, config: ClusterConfig) -> None:
+        self._node_table.setRowCount(0)
+        for group in config.node_groups:
+            self._append_node_row(group)
+        self._refresh_node_buttons()
+
+    def _append_node_row(self, group: ClusterNodeGroup) -> int:
+        row = self._node_table.rowCount()
+        self._node_table.insertRow(row)
+        values = {
+            _NODE_COUNT_COLUMN: str(group.count),
+            _NODE_PROCESSES_COLUMN: str(group.processes),
+            _NODE_MEMORY_COLUMN: "" if group.memory_gb is None else format(group.memory_gb, "g"),
+        }
+        for column, text in values.items():
+            self._node_table.setItem(row, column, QTableWidgetItem(text))
+        return row
+
+    def _node_cell(self, row: int, column: int) -> str:
+        item = self._node_table.item(row, column)
+        return item.text().strip() if item is not None else ""
+
+    def _selected_node_row(self) -> int:
+        rows = sorted({index.row() for index in self._node_table.selectionModel().selectedRows()})
+        return rows[0] if rows else -1
+
+    def _refresh_node_buttons(self) -> None:
+        self._remove_node_group_button.setEnabled(self._selected_node_row() >= 0)
+
+    def _add_node_group(self) -> None:
+        """Add a row for one node of the profile's cores per node, ready to edit."""
+
+        row = self._append_node_row(
+            ClusterNodeGroup(count=1, processes=self._cores_per_node_spin.value())
+        )
+        self._node_table.selectRow(row)
+        self._node_table.setCurrentCell(row, _NODE_COUNT_COLUMN)
+        self._node_table.editItem(self._node_table.item(row, _NODE_COUNT_COLUMN))
+
+    def _remove_node_group(self) -> None:
+        row = self._selected_node_row()
+        if row < 0:
+            return
+        count = self._node_cell(row, _NODE_COUNT_COLUMN) or "?"
+        processes = self._node_cell(row, _NODE_PROCESSES_COLUMN) or "?"
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Remove node group",
+            f"Remove the group of {count} × {processes}-process nodes from this cluster?",
+        ):
+            return
+        self._node_table.removeRow(row)
+        self._refresh_node_buttons()
+
+    def _node_groups_from_table(self) -> tuple[tuple[ClusterNodeGroup, ...], list[str]]:
+        """Read the node table into records, with the problems that block saving.
+
+        The table only translates cells; ``node_group_issues`` holds the rules.
+        A number cell that does not parse, or a blank count, is read as ``0``
+        so the rules report it; a blank memory is not known.
+        """
+
+        groups: list[ClusterNodeGroup] = []
+        for row in range(self._node_table.rowCount()):
+            numbers: list[int] = []
+            for column in (_NODE_COUNT_COLUMN, _NODE_PROCESSES_COLUMN):
+                try:
+                    numbers.append(int(self._node_cell(row, column)))
+                except ValueError:
+                    numbers.append(0)
+            memory_text = self._node_cell(row, _NODE_MEMORY_COLUMN)
+            try:
+                memory = float(memory_text) if memory_text else None
+            except ValueError:
+                memory = 0.0
+            groups.append(
+                ClusterNodeGroup(count=numbers[0], processes=numbers[1], memory_gb=memory)
+            )
+        return tuple(groups), node_group_issues(groups)
+
     # ------------------------------------------------------------- utilities
 
     def _browse_key_path(self) -> None:
@@ -1242,6 +1397,7 @@ class ClusterSetupDialog(QDialog):
             default_mem_per_cpu_gb = None
         queues, _issues = self._queues_from_table()
         default_queue_name = self._default_queue_combo.currentText().strip() if queues else ""
+        node_groups, _node_issues = self._node_groups_from_table()
 
         return replace(
             existing,
@@ -1276,6 +1432,7 @@ class ClusterSetupDialog(QDialog):
             keyword_execution_mode=str(self._keyword_mode_combo.currentData() or "scheduler"),
             keyword_shell_init=self._keyword_shell_init_edit.text().strip(),
             queues=queues,
+            node_groups=node_groups,
         )
 
     def _updated_selected_config(self) -> ClusterConfig | None:
@@ -1378,13 +1535,14 @@ class ClusterSetupDialog(QDialog):
 
     def _accept_and_save(self) -> None:
         self._sync_selected_config_from_form()
-        # Only the cluster on screen can have queue problems: leaving a
-        # cluster is refused until its queue table is valid.
+        # Only the cluster on screen can have queue or node problems: leaving
+        # a cluster is refused until its tables are valid.
         _queues, queue_issues = self._queues_from_table()
+        _groups, node_issues = self._node_groups_from_table()
         name = self._name_edit.text().strip() or "this cluster"
         issues = [
             *self._validate_configs(),
-            *(f"Cluster '{name}': {issue}" for issue in queue_issues),
+            *(f"Cluster '{name}': {issue}" for issue in (*queue_issues, *node_issues)),
         ]
         if issues:
             QMessageBox.warning(

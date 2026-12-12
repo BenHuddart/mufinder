@@ -39,11 +39,18 @@ _REDWOOD_SCANCEL = "/usr/local/shared/slurm/bin//scancel"
 _REDWOOD_PRESET_NAME = "Redwood"
 _REDWOOD_HOSTNAME = "glamdring.physics.ox.ac.uk"
 _REDWOOD_JUMP_HOSTNAME = "bastion.physics.ox.ac.uk"
-#: Redwood's compute nodes: 19 that run up to 32 MPI processes and 28 that
-#: run up to 64.
+#: Redwood's compute nodes and their memory, as the scheduler listed them on
+#: 2026-12-12.
 _REDWOOD_NODE_GROUPS = (
-    ClusterNodeGroup(count=19, processes=32),
-    ClusterNodeGroup(count=28, processes=64),
+    ClusterNodeGroup(count=1, processes=32, memory_gb=155.0),
+    ClusterNodeGroup(count=18, processes=32, memory_gb=190.0),
+    ClusterNodeGroup(count=28, processes=64, memory_gb=510.0),
+)
+#: The compute nodes of SCARF's default ``scarf`` partition and their memory,
+#: as the scheduler listed them on 2026-12-12.
+_SCARF_NODE_GROUPS = (
+    ClusterNodeGroup(count=388, processes=64, memory_gb=257.0),
+    ClusterNodeGroup(count=66, processes=384, memory_gb=1536.0),
 )
 _SCARF_KEYWORD_SHELL_INIT = "module load CASTEP"
 
@@ -59,7 +66,7 @@ def _default_clusters() -> list[ClusterConfig]:
             key_path="",
             default_working_directory=f"/work4/isis/{USERNAME_TOKEN}",
             queue_system="SLURM",
-            cores_per_node=24,
+            cores_per_node=64,
             default_walltime="12:00:00",
             template_script_path=_SCARF_TEMPLATE_TOKEN,
             castep_executable=_DEFAULT_CASTEP_EXECUTABLE,
@@ -70,6 +77,7 @@ def _default_clusters() -> list[ClusterConfig]:
             cancel_command_path="",
             keyword_execution_mode="scheduler",
             keyword_shell_init=_SCARF_KEYWORD_SHELL_INIT,
+            node_groups=_SCARF_NODE_GROUPS,
         ),
         ClusterConfig(
             name=_REDWOOD_PRESET_NAME,
@@ -294,7 +302,10 @@ def _queues_to_settings(queues: tuple[ClusterQueue, ...]) -> str:
 
 
 def _normalise_node_groups(groups: Iterable[ClusterNodeGroup]) -> tuple[ClusterNodeGroup, ...]:
-    """Drop groups without a positive node count and process count."""
+    """Drop groups without a positive node count and process count.
+
+    A memory per node that is not a positive number reads as unknown.
+    """
 
     cleaned: list[ClusterNodeGroup] = []
     for group in groups:
@@ -304,7 +315,11 @@ def _normalise_node_groups(groups: Iterable[ClusterNodeGroup]) -> tuple[ClusterN
         except (TypeError, ValueError):
             continue
         if count > 0 and processes > 0:
-            cleaned.append(ClusterNodeGroup(count=count, processes=processes))
+            cleaned.append(
+                ClusterNodeGroup(
+                    count=count, processes=processes, memory_gb=_positive_float(group.memory_gb)
+                )
+            )
     return tuple(cleaned)
 
 
@@ -331,15 +346,25 @@ def _node_groups_from_settings(
     for entry in entries:
         if isinstance(entry, dict):
             groups.append(
-                ClusterNodeGroup(count=entry.get("count", 0), processes=entry.get("processes", 0))
+                ClusterNodeGroup(
+                    count=entry.get("count", 0),
+                    processes=entry.get("processes", 0),
+                    memory_gb=entry.get("memory_gb"),
+                )
             )
     return _normalise_node_groups(groups)
 
 
 def _node_groups_to_settings(groups: tuple[ClusterNodeGroup, ...]) -> str:
-    return json.dumps(
-        [{"count": int(group.count), "processes": int(group.processes)} for group in groups]
-    )
+    """Encode node groups as a JSON list, leaving out a memory that is not known."""
+
+    entries: list[dict[str, object]] = []
+    for group in groups:
+        entry: dict[str, object] = {"count": int(group.count), "processes": int(group.processes)}
+        if group.memory_gb is not None:
+            entry["memory_gb"] = float(group.memory_gb)
+        entries.append(entry)
+    return json.dumps(entries)
 
 
 def _settings_value(settings: QSettings, key: str, default=None):  # noqa: ANN001

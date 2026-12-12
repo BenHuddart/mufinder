@@ -745,7 +745,7 @@ TABLES = {
     ),
     "hubbard u": (_hubbard_u_dialog, ("",)),
     "block parameter": (_block_dialog, ("",)),
-    "cluster setup": (_cluster_setup_dialog, ("Queues",)),
+    "cluster setup": (_cluster_setup_dialog, ("Queues", "Node groups")),
     "geometry progress": (_geometry_progress_dialog, ("",)),
     "nuclear relaxation": (_nuclear_relaxation_dialog, ("Element Contributions", "Results")),
     "dipolar tensor": (_dipolar_tensor_dialog, ("",)),

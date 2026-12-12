@@ -584,11 +584,16 @@ def test_cluster_dialog_blocks_when_farms_exceed_processes(qapp) -> None:
 
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     assert ok_button.isEnabled() is False
-    assert "at least 6" in dialog._farm_warning.text()
+    assert "at least 6" in dialog._cores_issue.text()
+    assert dialog._cores_issue.objectName() == "errorText"
+    assert (
+        _form_row(dialog, dialog._cores_issue) == _form_row(dialog, dialog._num_processes_spin) + 1
+    )
 
     dialog._num_processes_spin.setValue(12)
     assert ok_button.isEnabled() is True
-    assert dialog._farm_warning.text() == ""
+    assert dialog._cores_issue.text() == ""
+    assert dialog._cores_issue.isHidden()
     dialog.close()
 
 
@@ -603,6 +608,9 @@ def test_cluster_dialog_warns_on_uneven_farm_division(qapp) -> None:
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     assert ok_button.isEnabled() is True
     assert "idle" in dialog._farm_warning.text().lower()
+    # Uneven farms waste cores but run, so this stays a warning.
+    assert dialog._farm_warning.objectName() == "warningText"
+    assert dialog._cores_issue.isHidden()
     dialog.close()
 
 
@@ -701,54 +709,109 @@ def test_slurm_submission_restores_the_last_used_queue(qapp) -> None:
     dialog.close()
 
 
-def test_submission_refuses_a_walltime_beyond_the_queue_maximum(
+def test_submission_blocks_a_walltime_beyond_the_queue_maximum_inline(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[_psi_config()])
-    warnings: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        dialog_module.QMessageBox, "warning", lambda _p, title, text: warnings.append((title, text))
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"], cluster_configs=[_psi_config()], edit_cluster=lambda *_: []
     )
-    accepted: list[bool] = []
-    monkeypatch.setattr(dialog, "accept", lambda: accepted.append(True))
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
+    )
+    monkeypatch.setattr(dialog, "accept", lambda: pytest.fail("accepted"))
 
     dialog._walltime_edit.setText("2-00:00:00")
+
+    # The maximum is a profile value, so the block names it and where to correct it.
+    assert dialog._walltime_issue.text() == (
+        "The walltime 2-00:00:00 is longer than the 1-00:00:00 maximum for queue 'daily'. "
+        "Use Edit cluster… if the cluster profile is out of date."
+    )
+    assert dialog._walltime_issue.objectName() == "errorText"
+    assert _form_row(dialog, dialog._walltime_issue) == _form_row(dialog, dialog._walltime_edit) + 1
+    assert dialog._walltime_edit.accessibleDescription() == dialog._walltime_issue.text()
+    assert not _ok_enabled(dialog)
     dialog._accept_if_valid()
 
-    assert accepted == []
-    assert warnings == [
-        (
-            "Invalid walltime",
-            "The walltime 2-00:00:00 is longer than the 1-00:00:00 maximum for queue 'daily'.",
-        )
-    ]
+    dialog._walltime_edit.setText("1-00:00:00")
+    assert dialog._walltime_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_walltime_block_follows_the_queue(qapp) -> None:
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[_psi_config()])
+    dialog._walltime_edit.setText("12:00:00")
+
+    dialog._queue_combo.setEditText("hourly")
+    assert "01:00:00 maximum for queue 'hourly'" in dialog._walltime_issue.text()
+    # Without Edit cluster the block points to the setup menu instead.
+    assert dialog._walltime_issue.text().endswith(
+        "Correct the cluster profile in Setup > HPC clusters if it is out of date."
+    )
+    assert not _ok_enabled(dialog)
+
+    dialog._queue_combo.setEditText("general")
+    assert dialog._walltime_issue.isHidden()
+    assert _ok_enabled(dialog)
     dialog.close()
 
 
 @pytest.mark.parametrize(
-    ("walltime", "queue", "title"),
-    [("soon", "daily", "Invalid walltime"), ("01:00:00", "a b", "Invalid queue")],
+    ("walltime", "queue", "field", "text"),
+    [
+        (
+            "soon",
+            "daily",
+            "_walltime_issue",
+            "'soon' is not a walltime. Use HH:MM:SS, or D-HH:MM:SS for days.",
+        ),
+        (
+            "01:00:00",
+            "a b",
+            "_queue_issue",
+            "'a b' is not a queue name. Use letters, digits, '.', '_' and '-', "
+            "with commas between several partitions.",
+        ),
+    ],
 )
-def test_submission_refuses_unreadable_walltime_or_queue(
+def test_submission_blocks_unreadable_walltime_or_queue_inline(
     qapp,
     monkeypatch: pytest.MonkeyPatch,
     walltime: str,
     queue: str,
-    title: str,
+    field: str,
+    text: str,
 ) -> None:
     dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[_psi_config()])
-    warnings: list[str] = []
     monkeypatch.setattr(
-        dialog_module.QMessageBox, "warning", lambda _p, t, _text: warnings.append(t)
+        dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
     )
     monkeypatch.setattr(dialog, "accept", lambda: pytest.fail("accepted"))
 
     dialog._queue_combo.setEditText(queue)
     dialog._walltime_edit.setText(walltime)
-    dialog._accept_if_valid()
 
-    assert warnings == [title]
+    # The user's own typing, not a profile value: no pointer to the profile.
+    assert getattr(dialog, field).text() == text
+    assert not getattr(dialog, field).isHidden()
+    assert not _ok_enabled(dialog)
+    dialog._accept_if_valid()
+    dialog.close()
+
+
+def test_queue_block_sits_under_the_queue_and_travels_with_it(qapp) -> None:
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[_psi_config()])
+
+    dialog._queue_combo.setEditText("a b")
+
+    assert _form_row(dialog, dialog._queue_issue) == _form_row(dialog, dialog._queue_combo) + 1
+    assert dialog._queue_issue.objectName() == "errorText"
+    assert dialog._queue_combo.lineEdit().accessibleDescription() == dialog._queue_issue.text()
+    dialog._queue_combo.setEditText("daily")
+    assert dialog._queue_issue.isHidden()
+    assert _ok_enabled(dialog)
     dialog.close()
 
 
@@ -805,7 +868,9 @@ def test_template_warnings_sit_under_their_own_fields(qapp) -> None:
         "The job script template does not use the memory request."
     )
     assert "does not use" not in dialog._queue_hint.text()
-    assert _form_row(dialog, dialog._queue_warning) == _form_row(dialog, dialog._queue_combo) + 1
+    # Under the queue's block row, which is hidden while there is no block.
+    assert _form_row(dialog, dialog._queue_warning) == _form_row(dialog, dialog._queue_combo) + 2
+    assert dialog._queue_issue.isHidden()
     assert (
         _form_row(dialog, dialog._memory_warning) == _form_row(dialog, dialog._mem_per_cpu_edit) + 1
     )
@@ -1006,6 +1071,8 @@ def test_enter_on_the_ok_button_still_accepts_the_dialog(
     modifier: Qt.KeyboardModifier,
 ) -> None:
     dialog = _psi_dialog_typing_in_the_queue_box(qapp, "hourly")
+    # The typed queue's maximum walltime blocks the default queue's 12 hours.
+    dialog._walltime_edit.setText("00:30:00")
     ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
     ok_button.setFocus()
     qapp.processEvents()
@@ -1350,17 +1417,19 @@ def test_changing_the_total_marks_a_placement_that_no_longer_fits(
 
     # The choice is kept, never rounded to a neighbour; OK waits for a fix.
     assert dialog._placement_combo.currentText() == "64 per node (not possible)"
-    assert dialog._placement_hint.text() == (
+    # The arithmetic is the user's own, so nothing points to the profile.
+    assert dialog._placement_issue_label.text() == (
         "64 processes per node does not divide 96 cores into whole nodes."
     )
+    assert dialog._placement_hint.isHidden()
     assert dialog.config().processes_per_node == 64
     assert not _ok_enabled(dialog)
-    warnings: list[str] = []
     monkeypatch.setattr(
-        dialog_module.QMessageBox, "warning", lambda *args: warnings.append(args[2])
+        dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
     )
+    monkeypatch.setattr(dialog, "accept", lambda: pytest.fail("accepted"))
     dialog._accept_if_valid()
-    assert warnings == [dialog._placement_hint.text()]
+    monkeypatch.undo()
 
     dialog._num_processes_spin.setValue(192)
     assert dialog._placement_combo.currentText() == "3 nodes × 64 per node"
@@ -1458,7 +1527,10 @@ def test_restored_placement_that_no_longer_fits_is_shown_not_dropped(qapp) -> No
     dialog = _redwood_dialog(initial_config=initial)
 
     assert dialog._placement_combo.currentText() == "96 per node (not possible)"
-    assert dialog._placement_hint.text() == "No node on this cluster runs more than 64 processes."
+    assert dialog._placement_issue_label.text() == (
+        "No node in the cluster profile runs more than 64 processes. "
+        "Correct the cluster profile in Setup > HPC clusters if it is out of date."
+    )
     assert not _ok_enabled(dialog)
     dialog.close()
 
@@ -1468,6 +1540,7 @@ def test_placement_controls_have_accessible_names(qapp) -> None:
 
     assert dialog._placement_combo.accessibleName() == "Node placement"
     assert dialog._placement_hint.accessibleName() == "Node placement request"
+    assert dialog._placement_issue_label.accessibleName() == "Node placement problem"
     dialog.close()
 
 
@@ -1886,7 +1959,8 @@ def test_the_kpoint_rows_are_named_for_assistive_technology(qapp) -> None:
     qapp.processEvents()
 
     assert not is_unnamed(dialog._balanced_combo, buddy_addresses(dialog))
-    assert dialog._balanced_combo.accessibleName() == "Balanced processor core counts"
+    # The name holds the visible label, so speech input can call it by what it shows.
+    assert dialog._balanced_label.text() in dialog._balanced_combo.accessibleName()
     assert dialog._kpoint_hint.accessibleName() == "Initial SCF k-points"
     assert "unevenly" in dialog._num_processes_spin.accessibleDescription()
     dialog.close()
@@ -1910,4 +1984,253 @@ def test_two_jobs_sharing_a_label_each_count(qapp) -> None:
 
     assert dialog._kpoint_hint.text() == "The jobs' initial SCFs use 2 to 3 k-points."
     assert _choices(dialog) == [1, 6, 12]
+    dialog.close()
+
+
+def test_per_job_kpoint_reasons_reach_assistive_technology(qapp) -> None:
+    dialog = _kpoint_dialog(
+        {
+            "a": InitialKpoints(4),
+            "b": InitialKpoints(None, "spin-orbit coupling is on"),
+            "c": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET"),
+        }
+    )
+
+    # The tooltip cannot be reached from the keyboard; the descriptions can.
+    reasons = "b: spin-orbit coupling is on. c: the cell sets KPOINT_MP_OFFSET."
+    assert dialog._kpoint_hint.accessibleDescription() == reasons
+    assert reasons in dialog._num_processes_spin.accessibleDescription()
+    # Nothing more is drawn: the hint keeps its one line.
+    assert "KPOINT_MP_OFFSET" not in dialog._kpoint_hint.text()
+    dialog.close()
+
+
+# Node memory: the most memory per process the layout fits, and the block when
+# a request fits no node.
+
+_REDWOOD_WITH_MEMORY = (
+    ClusterNodeGroup(count=1, processes=32, memory_gb=155.0),
+    ClusterNodeGroup(count=18, processes=32, memory_gb=190.0),
+    ClusterNodeGroup(count=28, processes=64, memory_gb=510.0),
+)
+_SCARF_NODES = (
+    ClusterNodeGroup(count=388, processes=64, memory_gb=257.0),
+    ClusterNodeGroup(count=66, processes=384, memory_gb=1536.0),
+)
+
+
+def _memory_redwood_dialog(**kwargs) -> ClusterSubmissionDialog:  # noqa: ANN003
+    configs = [
+        replace(config, node_groups=_REDWOOD_WITH_MEMORY) if config.name == "redwood" else config
+        for config in _configs()
+    ]
+    kwargs.setdefault("job_labels", ["job_a"])
+    return ClusterSubmissionDialog(
+        cluster_configs=configs, default_cluster_name="redwood", **kwargs
+    )
+
+
+def _scarf_dialog(**kwargs) -> ClusterSubmissionDialog:  # noqa: ANN003
+    config = replace(_configs()[0], name="SCARF", node_groups=_SCARF_NODES)
+    kwargs.setdefault("job_labels", ["job_a"])
+    return ClusterSubmissionDialog(cluster_configs=[config], **kwargs)
+
+
+def test_memory_hint_gives_the_most_memory_the_placement_fits(qapp) -> None:
+    dialog = _memory_redwood_dialog()
+    dialog._num_processes_spin.setValue(32)
+    dialog._placement_combo.setCurrentIndex(dialog._placement_combo.findData(32))
+
+    # 510 GB / 32, rounded down so the figure itself fits.
+    assert dialog._memory_hint.text() == (
+        "Up to 15.93 GB per process fits the cluster profile's nodes at 32 per node."
+    )
+    assert dialog._memory_hint.objectName() == "hintText"
+    assert dialog._memory_hint.accessibleName() == "Memory limit"
+    assert _form_row(dialog, dialog._memory_hint) > _form_row(dialog, dialog._memory_spin)
+
+    dialog._placement_combo.setCurrentIndex(0)
+    assert dialog._memory_hint.text() == (
+        "Up to 255 GB per process fits the cluster profile's nodes."
+    )
+    dialog.close()
+
+
+def test_no_memory_hint_without_node_memory(qapp) -> None:
+    dialog = _redwood_dialog()
+
+    assert dialog._memory_hint.isHidden()
+    assert dialog._memory_hint.text() == ""
+    dialog.close()
+
+
+def test_memory_that_fits_no_node_blocks_inline_and_clears_when_fixed(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dialog = _memory_redwood_dialog(edit_cluster=lambda *_: [])
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
+    )
+    monkeypatch.setattr(dialog, "accept", lambda: pytest.fail("accepted"))
+    dialog._memory_spin.setValue(4.0)
+    dialog._num_processes_spin.setValue(32 * 29)
+    dialog._placement_combo.setCurrentIndex(dialog._placement_combo.findData(32))
+    assert _ok_enabled(dialog)
+
+    dialog._memory_spin.setValue(7.5)
+
+    assert dialog._memory_issue.text() == (
+        "32 processes at 7.5 GB each need 240 GB on a node. The job needs 29 such nodes; "
+        "the cluster profile lists 28 (1 node of 32 processes with 155 GB, 18 nodes of 32 "
+        "processes with 190 GB and 28 nodes of 64 processes with 510 GB). "
+        "Use Edit cluster… if the cluster profile is out of date."
+    )
+    assert dialog._memory_issue.objectName() == "errorText"
+    assert not dialog._memory_issue.isHidden()
+    assert dialog._memory_spin.accessibleDescription().startswith(dialog._memory_issue.text())
+    assert not _ok_enabled(dialog)
+    dialog._accept_if_valid()
+
+    # 29 nodes of 32 fit at 5.93 GB, the hint's figure.
+    assert "Up to 5.93 GB per process" in dialog._memory_hint.text()
+    dialog._memory_spin.setValue(5.93)
+    assert dialog._memory_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_scheduler_placed_request_is_checked_against_all_the_nodes(qapp) -> None:
+    dialog = _memory_redwood_dialog()
+    dialog._memory_spin.setValue(7.5)
+
+    dialog._num_processes_spin.setValue(2263)
+    assert "hold 2262 processes, fewer than the job's 2263" in dialog._memory_issue.text()
+    assert not _ok_enabled(dialog)
+
+    dialog._num_processes_spin.setValue(2262)
+    assert dialog._memory_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_more_cores_than_the_profile_lists_blocks_under_the_core_count(qapp) -> None:
+    config = replace(
+        _configs()[0], node_groups=(ClusterNodeGroup(count=2, processes=64, memory_gb=257.0),)
+    )
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=[config])
+
+    dialog._num_processes_spin.setValue(129)
+
+    assert dialog._cores_issue.text() == (
+        "129 cores are more than the 128 that the nodes in the cluster profile run "
+        "(2 nodes of 64 processes with 257 GB). "
+        "Correct the cluster profile in Setup > HPC clusters if it is out of date."
+    )
+    assert not _ok_enabled(dialog)
+    # Reported once, under the core count, not again under the memory.
+    assert dialog._memory_issue.isHidden()
+    dialog._num_processes_spin.setValue(128)
+    assert dialog._cores_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_slurm_memory_is_checked_only_when_requested(qapp) -> None:
+    dialog = _scarf_dialog()
+    dialog._num_processes_spin.setValue(64)
+
+    # Unticked: the scheduler's default memory applies, so nothing is checked.
+    dialog._mem_per_cpu_check.setChecked(False)
+    assert dialog._memory_issue.isHidden()
+    assert _ok_enabled(dialog)
+    assert dialog._memory_hint.text() == (
+        "Up to 1536 GB per process fits the cluster profile's nodes."
+    )
+
+    dialog._mem_per_cpu_check.setChecked(True)
+    dialog._mem_per_cpu_edit.setValue(2000.0)
+    assert "fewer than the job's 64" in dialog._memory_issue.text()
+    assert dialog._mem_per_cpu_edit.accessibleDescription().startswith(dialog._memory_issue.text())
+    assert not _ok_enabled(dialog)
+
+    dialog._mem_per_cpu_check.setChecked(False)
+    assert dialog._memory_issue.isHidden()
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+@pytest.mark.parametrize(("key", "modifier"), _ENTER_KEYS)
+@pytest.mark.parametrize(
+    "block",
+    ["farms", "placement", "walltime", "queue", "memory"],
+)
+def test_enter_cannot_submit_past_a_block(
+    qapp,
+    monkeypatch: pytest.MonkeyPatch,
+    block: str,
+    key: Qt.Key,
+    modifier: Qt.KeyboardModifier,
+) -> None:
+    dialog = _memory_redwood_dialog(farm_counts={"job_a": 6})
+    monkeypatch.setattr(
+        dialog_module.QMessageBox, "warning", lambda *_args: pytest.fail("message box")
+    )
+    dialog._num_processes_spin.setValue(64)
+    dialog.show()
+    dialog.activateWindow()
+    QTest.qWaitForWindowActive(dialog)
+    if block == "farms":
+        dialog._num_processes_spin.setValue(4)
+    elif block == "placement":
+        dialog._placement_combo.setCurrentIndex(dialog._placement_combo.findData(64))
+        dialog._num_processes_spin.setValue(96)
+    elif block == "walltime":
+        dialog._walltime_edit.setText("soon")
+    elif block == "queue":
+        dialog._queue_combo.setEditText("a b")
+    else:
+        dialog._num_processes_spin.setValue(2400)
+    assert not _ok_enabled(dialog)
+    dialog._walltime_edit.setFocus()
+    qapp.processEvents()
+
+    press_key(key, modifier)
+
+    assert dialog.result() != dialog_module.QDialog.DialogCode.Accepted
+    assert dialog.isVisible()
+    dialog.close()
+
+
+def test_edit_cluster_opens_the_profile_and_rechecks_against_the_saved_values(qapp) -> None:
+    opened: list[str] = []
+    fixed = [
+        replace(config, node_groups=()) if config.name == "redwood" else config
+        for config in _configs()
+    ]
+
+    def edit(_parent, name: str) -> list[ClusterConfig]:  # noqa: ANN001
+        opened.append(name)
+        return fixed
+
+    dialog = _memory_redwood_dialog(edit_cluster=edit)
+    dialog._num_processes_spin.setValue(2263)
+    assert not dialog._memory_issue.isHidden()
+    assert dialog._edit_cluster_button.isVisibleTo(dialog)
+    assert dialog._edit_cluster_button.text() == "Edit cluster…"
+
+    dialog._edit_cluster_button.click()
+
+    assert opened == ["redwood"]
+    # The profile now lists no nodes, so nothing is checked against them.
+    assert dialog._memory_issue.isHidden()
+    assert dialog._num_processes_spin.value() == 2263
+    assert _ok_enabled(dialog)
+    dialog.close()
+
+
+def test_edit_cluster_is_hidden_without_a_way_to_open_the_profile(qapp) -> None:
+    dialog = _memory_redwood_dialog()
+
+    assert not dialog._edit_cluster_button.isVisibleTo(dialog)
+    assert dialog._cluster_combo.accessibleName() == "Remote cluster"
     dialog.close()

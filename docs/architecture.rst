@@ -1324,8 +1324,17 @@ defined by two of these modules, and a pinned count may only fall.
        before it is saved (``queue_issues``), and the equal process
        placement an ``addqueue`` submission may request
        (``ProcessPlacement``, ``equal_placements``, ``placement_issue``),
-       checked against the profile's ``node_groups``; the setup dialog only
-       translates its table cells to and from ``ClusterQueue`` records. Resolving a queue's overrides onto its profile is
+       checked against the profile's ``node_groups``. Whether a request fits
+       those nodes at all, on SLURM and ``addqueue`` alike, is here too: the
+       cores every node runs (``capacity_issue``), the processes a node holds
+       at a memory per process (``processes_a_node_holds``), the memory check
+       with or without a placement (``memory_issue``), the most memory per
+       process a layout fits (``max_memory_per_process_gb``) and the rules a
+       node list must meet before it is saved (``node_group_issues``). The
+       setup dialog only translates its table cells to and from
+       ``ClusterQueue`` and ``ClusterNodeGroup`` records, and the submission
+       dialog only shows each check's block under its field and disables OK
+       while there is one. Resolving a queue's overrides onto its profile is
        ``ClusterConfig.for_queue`` in ``mufinder.domain.cluster``.
    * - ``mufinder.services.kpoint_parallelism``
      - The k-points of a job's initial SCF, worked out from the ``.cell`` and

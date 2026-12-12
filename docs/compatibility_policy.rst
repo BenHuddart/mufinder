@@ -335,10 +335,20 @@ Compatibility ledger
      - Settings read default. Keep while profiles without the key may be loaded.
    * - ``node_groups`` absent from cluster settings
      - ``mufinder.cluster_setup``
-     - Redwood profiles on the preset's host without the key take the preset's
-       node groups (19 nodes of 32 processes, 28 of 64). Other profiles, and a
-       Redwood profile pointed at another host, have none; a saved empty list
-       stays empty.
+     - SCARF and Redwood profiles on their preset's host without the key take
+       the preset's node groups, with memory (SCARF: 388 nodes of 64 processes
+       and 257 GB, 66 of 384 and 1536 GB; Redwood: 1 node of 32 and 155 GB,
+       18 of 32 and 190 GB, 28 of 64 and 510 GB). Other profiles, and a preset
+       profile pointed at another host, have none; a saved list, empty or not,
+       is kept as saved.
+     - Settings read default. Keep while profiles without the key may be loaded.
+   * - ``memory_gb`` absent from a ``node_groups`` entry
+     - ``mufinder.cluster_setup``
+     - A node group saved without the key, as every group was before node
+       memory was recorded, or with a value that is not a positive number, has
+       no memory figure (``ClusterNodeGroup.memory_gb`` is ``None``) and limits
+       nothing by memory. Such an entry is saved again without the key. Node
+       groups are read for SLURM profiles as well as ``addqueue`` ones.
      - Settings read default. Keep while profiles without the key may be loaded.
    * - ``template_script_text`` absent from cluster settings and from a
        ``queues`` entry
