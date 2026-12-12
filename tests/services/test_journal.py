@@ -2514,6 +2514,7 @@ def test_a_pristine_relaxation_entry_gives_what_the_relaxation_did_to_the_cell()
     assert entry.open_label == "Open in Pristine Relaxation"
     assert entry.body == "Relaxed cell: a +0.30 %, b +0.30 %, c -0.20 %; space group unchanged"
     assert entry_details(entry).lines == (
+        "Pristine relaxation relax_1",
         "a (Å): 4.695 → 4.709 (+0.30 %)",
         "b (Å): 4.695 → 4.709 (+0.30 %)",
         "c (Å): 3.18 → 3.1736 (-0.20 %)",

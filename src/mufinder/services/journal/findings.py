@@ -587,6 +587,8 @@ def _pristine_relaxed_entry(record: ProvenanceRecord) -> JournalEntry:
     body = "Relaxed cell: " + "; ".join(parts) if parts else "Relaxed cell"
 
     lines = []
+    if row := _text_param(record, "row_label") or _text_param(record, "job_label"):
+        lines.append(f"Pristine relaxation {row}")
     for key in (*_CELL_PARAMETER_KEYS, "cell_volume"):
         if (values := pair(key)) is not None:
             definition = definitions[key]

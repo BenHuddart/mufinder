@@ -18,7 +18,7 @@ from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import CalculationDefinition, Job, ProvenanceRecord, Result
 from mufinder.domain.workflows import PRISTINE_RELAXATION_CALC_TYPE
-from mufinder.science.structure_metrics import format_metric_number
+from mufinder.science.structure_metrics import format_metric_number, format_with_change
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.hyperfine_results import hyperfine_value_texts
 from mufinder.services.muon_sites_summary import relaxed_site_names, relaxed_site_row_name
@@ -26,6 +26,7 @@ from mufinder.services.project_document import (
     ProjectDocument,
     definition_row_jobs,
     definitions_for_stage,
+    job_row_binding,
 )
 from mufinder.services.quantum_results import (
     mode_widths_from_result_data,
@@ -105,16 +106,7 @@ def _pristine_row(
     on another host is never taken for it.
     """
 
-    job_id = str(job.id)
-    definition, key = next(
-        (
-            (definition, row_key)
-            for definition in definitions_for_stage(document, WorkflowStage.PRISTINE_RELAXATION)
-            for row_key, bound_id in definition_row_jobs(definition)
-            if bound_id == job_id
-        ),
-        (None, None),
-    )
+    definition, key = job_row_binding(document, job) or (None, None)
     configuration = definition.parameters.get("configuration") if definition else None
     stored = configuration.get("rows") if isinstance(configuration, Mapping) else None
     settings = next(
@@ -184,7 +176,10 @@ def _pristine_relaxed_record(
                 settings,
                 str(start.id),
                 # What it found, as the table shows it.
-                [format_metric_number(value) for value in change.lattice_after.values()],
+                [
+                    format_with_change(change.lattice_after[key], change.lattice_before[key])
+                    for key in change.lattice_after
+                ],
                 format_metric_number(change.rmsd_A),
                 format_metric_number(change.max_displacement_A),
                 change.space_group_after,

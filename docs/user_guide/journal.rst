@@ -169,8 +169,9 @@ entries ``Findings only`` shows.
        unchanged``, or ``space group P4₂/mnm (136) → Pnnm (58)`` when the
        symmetry changed. A lattice parameter whose change rounds to
        ``+0.00 %`` is left out (``lattice unchanged`` when none changed), and a
-       fixed-cell relaxation says ``cell fixed``. The lattice before and after,
-       the RMSD and the largest displacement. The numbers are those a
+       fixed-cell relaxation says ``cell fixed``. The row
+       (``Pristine relaxation relax_1``), the lattice before and after, the
+       RMSD and the largest displacement. The numbers are those a
        comparison table of the relaxed structure against the structure it
        started from shows, rounded as the table rounds them.
    * - ``UEP minima found``

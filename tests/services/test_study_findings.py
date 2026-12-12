@@ -55,7 +55,7 @@ from tests.support.muon_sites import (
     pin_workspace,
     relaxation_job_id,
 )
-from tests.support.structures import host_structure
+from tests.support.structures import attach_pristine_relaxation_result, host_structure
 from tests.support.symmetry_hosts import cof2_host
 
 
@@ -781,13 +781,14 @@ def _finish_pristine(
 
     job.status = JobStatus.ACTIVE
     job.activity = JobActivity.RUNNING
-    run = CalculationRun(job_id=job.id, status=JobStatus.ACTIVE)
-    document.runs[run.id] = run
-    result = Result(calculation_run_id=run.id, result_type=PRISTINE_RELAXATION_CALC_TYPE)
-    if relaxed is not None:
+    structure = relaxed if relaxed is not None else cof2_host()
+    _run, result = attach_pristine_relaxation_result(
+        document, structure, job=job, status=JobStatus.ACTIVE, convergence_achieved=None
+    )
+    if relaxed is None:
+        result.derived_structure_ids = []
+    else:
         document.structures[relaxed.id] = relaxed
-        result.derived_structure_ids = [relaxed.id]
-    document.results[result.id] = result
     _controller(document, service).complete_job_with_result(
         job, result=result, warnings=[], convergence_achieved=None
     )
