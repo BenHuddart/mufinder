@@ -11,6 +11,8 @@ from mufinder.castep_io.magres import hyperfine_tensor_for_species, parse_magres
 from mufinder.domain.models import CalculationRun, Job, Result, StoppingSite, Structure
 from mufinder.science.hyperfine import HyperfineError, per_bohr3_to_per_angstrom3
 from mufinder.services.hyperfine_results import (
+    HyperfineValueTexts,
+    hyperfine_value_texts,
     HANDOFF_COUPLING_UNIT,
     HandoffTarget,
     NO_MULLIKEN_SPINS_WARNING,
@@ -590,3 +592,14 @@ def test_handoff_overwrites_uses_exact_float_equality_and_skips_noop_writes(
     apply_magnetic_field_handoff(doc, [changed_target])
     assert row.contact_coupling == tiny_delta
     assert magnetic_field_row_status(doc, row) is MagneticFieldRowStatus.EDITED
+
+
+def test_value_texts_round_as_the_hyperfine_jobs_table_and_leave_missing_values_empty() -> None:
+    assert hyperfine_value_texts(
+        {
+            "isotropic_mhz": -324.2122,
+            "contact_field_T": -1.19461,
+            "dipolar_principal_mhz": [-137.614, 68.8, "bad", 68.812],
+        }
+    ) == HyperfineValueTexts("-324.21", "-1.1946", "-137.61, 68.80, 68.81")
+    assert hyperfine_value_texts({"isotropic_mhz": True}) == HyperfineValueTexts("", "", "")

@@ -65,7 +65,9 @@ Running the workflow
    parses, its ``A_iso (MHz)``, ``B_c (T)`` and ``Dipolar (MHz)`` columns fill
    in on the same row (see `Outputs and interpretation`_). Warnings — such as a
    source relaxation without Mulliken spins — mark the row with ``⚠`` and appear
-   in the row's tooltip and on the Job Dashboard.
+   in the row's tooltip and on the Job Dashboard. The :doc:`/user_guide/journal`
+   records the result as a ``Hyperfine coupling calculated`` finding, with the
+   numbers the row shows.
 5. **Optionally hand the coupling to Magnetic Fields.** Select one completed row
    and click ``Use in Magnetic Fields`` (see `Using the coupling in Magnetic
    Fields`_).

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 from mufinder.app.journal_widget import JournalWidget
 from mufinder.domain.enums import WorkflowStage
 from mufinder.domain.models import ProvenanceRecord
-from tests.support.journal import barrier_record, generation_record
+from tests.support.journal import barrier_record, generation_record, hyperfine_record
 from tests.support.qt import assert_tab_leaves_table, open_and_take_focus, press_key
 
 
@@ -715,6 +715,18 @@ def test_findings_only_shows_the_findings_and_hides_days_without_one(qapp) -> No
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     assert len(_cards(widget)) == 4
     assert _day_headers(widget) == ["Tuesday 21 April 2026", "Monday 20 April 2026"]
+    widget.close()
+
+
+def test_findings_only_shows_a_hyperfine_coupling(qapp) -> None:
+    widget = JournalWidget()
+    widget.show()
+    widget.set_records("Hyperfine", [_record(9), hyperfine_record(_local(10))])
+
+    widget._findings_only.setChecked(True)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    assert [card.entry.title for card in _cards(widget)] == ["Hyperfine coupling calculated"]
     widget.close()
 
 

@@ -14,7 +14,7 @@ from mufinder.domain.models import Project, ProvenanceRecord
 from mufinder.services import site_generation_service
 from mufinder.services.project_document import ProjectDocument
 from tests.support.symmetry_hosts import cof2_host
-from tests.support.journal import barrier_record, generation_record
+from tests.support.journal import barrier_record, generation_record, hyperfine_record
 from mufinder.services.magnetic_field_settings import phase_sampling_label
 from mufinder.services.journal import (
     build_journal,
@@ -2445,6 +2445,52 @@ def test_a_barrier_entry_formats_zero_and_negative_endpoint_delta_in_mev() -> No
     assert entry_details(negative_entry).lines == ("endpoint ΔE -50 meV",)
 
 
+def test_a_hyperfine_entry_gives_the_site_and_its_coupling() -> None:
+    entry = build_journal("Study", [hyperfine_record(_at(10))]).days[0].entries[0]
+
+    assert entry.title == "Hyperfine coupling calculated"
+    assert entry.stamp_kind == "success"
+    assert entry.is_finding
+    assert entry.workflow_label == "Hyperfine Coupling"
+    assert entry.open_label == "Open in Hyperfine Coupling"
+    assert entry.body == (
+        "Hyperfine coupling at 24d · site 1: A_iso 512.34 MHz, contact field 0.4712 T"
+    )
+    assert entry_details(entry).lines == (
+        "Positive muon",
+        "Dipolar principal values -1.23, 0.50, 0.73 MHz",
+    )
+
+
+def test_a_hyperfine_entry_without_a_contact_field_or_dipolar_values_leaves_them_out() -> None:
+    entry = _finding_entry(
+        "hyperfine_calculated",
+        WorkflowStage.HYPERFINE_COUPLING,
+        job_label="hyperfine_siteA",
+        site_label="siteA",
+        isotropic_mhz=-324.2122,
+    )
+
+    assert entry.body == "Hyperfine coupling at siteA: A_iso -324.21 MHz"
+    assert entry_details(entry).lines == ()
+
+
+def test_an_older_hyperfine_job_has_no_finding_to_backfill() -> None:
+    job_id = uuid4()
+    completed = ProvenanceRecord(
+        timestamp=_at(11),
+        action="job_completed",
+        workflow_stage=WorkflowStage.HYPERFINE_COUPLING,
+        parameters={"job_label": "hyperfine_siteA", "row_label": "24d · site 1"},
+        job_id=job_id,
+    )
+
+    journal = build_journal("Older", [_submission([job_id], hour=10), completed])
+
+    assert [entry.title for day in journal.days for entry in day.entries]
+    assert findings_only(journal).days == ()
+
+
 def test_findings_export_as_their_summary_line() -> None:
     record = ProvenanceRecord(
         action="barrier_calculated",
@@ -2472,6 +2518,7 @@ _FINDING_ACTIONS = (
     ("polarisation_simulated", WorkflowStage.MAGNETIC_FIELD),
     ("quantum_corrected", WorkflowStage.QUANTUM_CORRECTIONS),
     ("barrier_calculated", WorkflowStage.ENERGY_BARRIERS),
+    ("hyperfine_calculated", WorkflowStage.HYPERFINE_COUPLING),
 )
 
 

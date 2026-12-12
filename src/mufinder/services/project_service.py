@@ -14,7 +14,7 @@ import shutil
 from typing import Any
 from uuid import UUID
 
-from mufinder.domain.charge_states import muon_charge_state_label, muon_relaxation_charge_state
+from mufinder.domain.charge_states import muon_relaxation_charge_state
 from mufinder.domain.enums import EndReason, JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.magnetic_properties import (
     SPIN_TOLERANCE,
@@ -95,11 +95,7 @@ from mufinder.services.project_document import (
     stage_row_labels,
 )
 from mufinder.services.magnetic_field_results import record_host_moment_method_versions
-from mufinder.services.muon_sites_summary import relaxed_site_names
-from mufinder.services.source_candidates import (
-    charge_state_for_job,
-    eligible_quantum_source_candidates,
-)
+from mufinder.services.muon_sites_summary import relaxed_site_row_name
 from mufinder.services.supercell_assets import (
     WORKFLOW_SUPERCELL_UNIT_CELL,
     WorkflowStructureResolution,
@@ -122,7 +118,8 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
 
     ``row_label`` names the workflow row that owns the job (see
     :func:`~mufinder.services.project_document.job_row_label`); a Quantum
-    Corrections or Hyperfine Coupling row is named by :func:`_quantum_row_site_name`.
+    Corrections or Hyperfine Coupling row is named by
+    :func:`~mufinder.services.muon_sites_summary.relaxed_site_row_name`.
     ``charge_state`` is the muon charge state of a muon-relaxation job, set from
     its row's charge state when the job was built. The Journal uses both to
     tell runs apart.
@@ -135,7 +132,7 @@ def _job_row_parameters(document: ProjectDocument, job: Job) -> dict[str, str]:
         WorkflowStage.HYPERFINE_COUPLING,
     }:
         key = job_row_key(document, job)
-        row_label = (_quantum_row_site_name(document, key) if key else None) or row_label
+        row_label = (relaxed_site_row_name(document, key) if key else None) or row_label
     if row_label:
         parameters["row_label"] = row_label
     charge_state = muon_relaxation_charge_state(job.calc_type)
@@ -324,26 +321,6 @@ class HostWork:
 
     def __bool__(self) -> bool:
         return bool(self.sites or self.supercells or self.jobs)
-
-
-def _quantum_row_site_name(document: ProjectDocument, key: str) -> str | None:
-    """Return the name the Quantum Corrections page gives row ``key``'s site, or ``None``.
-
-    The site's name from :func:`~mufinder.services.muon_sites_summary.relaxed_site_names`,
-    its stopping-site record's name; a source relaxed in the site's second
-    charge state adds that charge state (``"Site 1 (muonium)"``), so one site's
-    two rows read apart. ``None`` when the row's source is no longer eligible.
-    """
-
-    candidates = eligible_quantum_source_candidates(document)
-    candidate = next((item for item in candidates if item.key == key), None)
-    if candidate is None:
-        return None
-    name = relaxed_site_names(document, candidates)[key]
-    charge_state = charge_state_for_job(candidate.job)
-    if key != str(candidate.site.id) and charge_state is not None:
-        name = f"{name} ({muon_charge_state_label(charge_state)})"
-    return name
 
 
 def _project_relative_path(path: Path, project_root: Path) -> str:
