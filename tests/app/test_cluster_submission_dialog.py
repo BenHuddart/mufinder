@@ -15,6 +15,7 @@ import mufinder.services.keychain as keychain_module
 from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
 from mufinder.app.text_editing import install_text_editing_shortcuts
 from mufinder.domain.cluster import ClusterSubmissionConfig, ClusterConfig, ClusterNodeGroup
+from mufinder.services.kpoint_parallelism import InitialKpoints
 from mufinder.services.ssh_client import SSHCredentials
 from tests.support.qt import press_key
 
@@ -1674,3 +1675,198 @@ def test_a_hint_on_one_line_reserves_no_height(text_scale) -> None:  # noqa: ANN
     assert with_hint._queue_hint.minimumHeight() == 0
     with_hint.close()
     without_hint.close()
+
+
+# Initial-SCF k-points and balanced core counts
+
+
+def _kpoint_dialog(counts: dict, **kwargs) -> ClusterSubmissionDialog:  # noqa: ANN003
+    return ClusterSubmissionDialog(
+        job_labels=list(counts), cluster_configs=_configs(), kpoint_counts=counts, **kwargs
+    )
+
+
+def _choices(dialog: ClusterSubmissionDialog) -> list[int]:
+    combo = dialog._balanced_combo
+    return [int(combo.itemData(index)) for index in range(combo.count())]
+
+
+def _row_shown(dialog: ClusterSubmissionDialog, widget) -> bool:  # noqa: ANN001
+    return dialog._form.isRowVisible(widget)
+
+
+def test_without_kpoint_counts_no_kpoint_rows_show(qapp) -> None:
+    dialog = ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=_configs())
+
+    assert not _row_shown(dialog, dialog._kpoint_hint)
+    assert not _row_shown(dialog, dialog._balanced_combo)
+    assert not _row_shown(dialog, dialog._balance_note)
+    dialog.close()
+
+
+def test_one_job_shows_its_count_and_balanced_choices(qapp) -> None:
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+
+    assert dialog._kpoint_hint.text() == "The initial SCF uses 12 k-points."
+    assert _choices(dialog) == [1, 2, 3, 4, 6, 12, 24, 36, 48]
+    assert _row_shown(dialog, dialog._balanced_combo)
+    dialog.close()
+
+
+def test_jobs_with_one_count_say_each_job_uses_it(qapp) -> None:
+    dialog = _kpoint_dialog({"a": InitialKpoints(8), "b": InitialKpoints(8)})
+
+    assert dialog._kpoint_hint.text() == "Each job's initial SCF uses 8 k-points."
+    dialog.close()
+
+
+def test_a_mixed_batch_gives_the_range_and_choices_balanced_for_every_job(qapp) -> None:
+    dialog = _kpoint_dialog({"a": InitialKpoints(4), "b": InitialKpoints(6)})
+
+    assert dialog._kpoint_hint.text() == "The jobs' initial SCFs use 4 to 6 k-points."
+    assert _choices(dialog) == [1, 2, 12, 24]
+    dialog.close()
+
+
+def test_choices_divide_evenly_into_each_jobs_farms(qapp) -> None:
+    dialog = _kpoint_dialog({"neb": InitialKpoints(4)}, farm_counts={"neb": 3})
+
+    assert _choices(dialog) == [3, 6, 12, 24, 36, 48]
+    dialog.close()
+
+
+def test_picking_a_balanced_choice_sets_the_core_count(qapp) -> None:
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+    combo = dialog._balanced_combo
+
+    combo.setCurrentIndex(combo.findData(24))
+
+    assert dialog._num_processes_spin.value() == 24
+    assert dialog.config().num_processes == 24
+    assert dialog._balance_note.text() == ""
+    assert not _row_shown(dialog, dialog._balance_note)
+    dialog.close()
+
+
+def test_picking_a_balanced_choice_from_the_keyboard_sets_the_core_count(qapp) -> None:
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+    dialog.show()
+    dialog._num_processes_spin.setValue(12)
+    dialog._balanced_combo.setFocus()
+    qapp.processEvents()
+
+    press_key(Qt.Key.Key_Down)
+
+    assert dialog._num_processes_spin.value() == 24
+    dialog.close()
+
+
+def test_an_unbalanced_core_count_is_noted_and_selects_no_choice(qapp) -> None:
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+
+    dialog._num_processes_spin.setValue(8)
+
+    assert dialog._balanced_combo.currentIndex() == -1
+    assert dialog._balance_note.text().startswith("8 cores share these k-points unevenly")
+    assert _row_shown(dialog, dialog._balance_note)
+    ok_button = dialog._button_box.button(dialog_module.QDialogButtonBox.StandardButton.Ok)
+    assert ok_button.isEnabled() is True
+
+    dialog._num_processes_spin.setValue(6)
+
+    assert dialog._balanced_combo.currentData() == 6
+    assert not _row_shown(dialog, dialog._balance_note)
+    dialog.close()
+
+
+def test_a_balanced_count_beyond_the_listed_choices_is_not_noted(qapp) -> None:
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+
+    dialog._num_processes_spin.setValue(120)
+
+    assert dialog._balanced_combo.currentIndex() == -1
+    assert dialog._balance_note.text() == ""
+    dialog.close()
+
+
+def test_jobs_without_a_count_are_counted_with_their_shared_reason(qapp) -> None:
+    dialog = _kpoint_dialog(
+        {
+            "a": InitialKpoints(4),
+            "b": InitialKpoints(None, "spin-orbit coupling is on"),
+            "c": InitialKpoints(None, "spin-orbit coupling is on"),
+        }
+    )
+
+    assert dialog._kpoint_hint.text() == (
+        "Each job's initial SCF uses 4 k-points. "
+        "2 jobs have no k-point count: spin-orbit coupling is on."
+    )
+    # Only the job with a count decides the choices.
+    assert _choices(dialog) == [1, 2, 4, 8, 12, 16]
+    assert "b: spin-orbit coupling is on" in dialog._kpoint_hint.toolTip()
+    dialog.close()
+
+
+def test_jobs_without_a_count_for_different_reasons_are_only_counted(qapp) -> None:
+    dialog = _kpoint_dialog(
+        {
+            "a": InitialKpoints(4),
+            "b": InitialKpoints(None, "spin-orbit coupling is on"),
+            "c": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET"),
+        }
+    )
+
+    assert dialog._kpoint_hint.text() == (
+        "Each job's initial SCF uses 4 k-points. 2 jobs have no k-point count."
+    )
+    dialog.close()
+
+
+@pytest.mark.parametrize(
+    ("counts", "text"),
+    [
+        (
+            {"a": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET")},
+            "No k-point count: the cell sets KPOINT_MP_OFFSET.",
+        ),
+        (
+            {
+                "a": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET"),
+                "b": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET"),
+            },
+            "No k-point count for these 2 jobs: the cell sets KPOINT_MP_OFFSET.",
+        ),
+        (
+            {
+                "a": InitialKpoints(None, "the cell sets KPOINT_MP_OFFSET"),
+                "b": InitialKpoints(None, "spin-orbit coupling is on"),
+            },
+            "No k-point count for these 2 jobs.",
+        ),
+    ],
+)
+def test_with_no_count_there_are_no_choices_and_no_note(qapp, counts, text) -> None:
+    dialog = _kpoint_dialog(counts)
+    dialog._num_processes_spin.setValue(7)
+
+    assert dialog._kpoint_hint.text() == text
+    assert _row_shown(dialog, dialog._kpoint_hint)
+    assert not _row_shown(dialog, dialog._balanced_combo)
+    assert not _row_shown(dialog, dialog._balance_note)
+    dialog.close()
+
+
+def test_the_kpoint_rows_are_named_for_assistive_technology(qapp) -> None:
+    from tests.support.accessible_names import buddy_addresses, is_unnamed
+
+    dialog = _kpoint_dialog({"relax_a": InitialKpoints(12)})
+    dialog.show()
+    dialog._num_processes_spin.setValue(8)
+    qapp.processEvents()
+
+    assert not is_unnamed(dialog._balanced_combo, buddy_addresses(dialog))
+    assert dialog._balanced_combo.accessibleName() == "Balanced processor core counts"
+    assert dialog._kpoint_hint.accessibleName() == "Initial SCF k-points"
+    assert "unevenly" in dialog._num_processes_spin.accessibleDescription()
+    dialog.close()

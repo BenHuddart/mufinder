@@ -107,6 +107,7 @@ from mufinder.app.workflow_controllers import (
     controller_for_stage,
     dedupe_jobs,
     owning_controller,
+    planned_job_spec,
 )
 from mufinder.castep_io.geometry_progress import GeometryProgress
 from mufinder.app.cluster_controller import ClusterController
@@ -159,6 +160,8 @@ from mufinder.services.ssh_client import (
     SSHCredentials,
 )
 from mufinder.workflow.naming import cluster_workflow_directory_fragment
+from mufinder.workflow.renderer import render_job
+from mufinder.services.kpoint_parallelism import InitialKpoints, initial_scf_kpoints
 
 
 _LOG = logging.getLogger(__name__)
@@ -800,6 +803,44 @@ class JobsController(QObject):
                 counts[job.label] = int(num_farms)
         return counts
 
+    def _initial_kpoints_for_jobs(self, jobs: Sequence[Job]) -> dict[str, InitialKpoints]:
+        """Map job label to its initial-SCF k-points, for the cluster submission dialog's hint.
+
+        Each count comes from the inputs the submission sends: those a planned or
+        rewritten row job will be written with once the dialog is accepted, so a
+        job run again from an edited row is described by its new inputs, and
+        otherwise the inputs already in the job's folder. Keyed by label, as
+        the farm counts are.
+        """
+
+        controllers = self._deps.workflow_controllers()
+        counts: dict[str, InitialKpoints] = {}
+        for job in jobs:
+            inputs = self._submitted_inputs(controllers, job)
+            counts[job.label] = (
+                initial_scf_kpoints(inputs.cell, inputs.param)
+                if inputs is not None
+                else InitialKpoints(count=None, reason="the inputs could not be read")
+            )
+        return counts
+
+    def _submitted_inputs(
+        self, controllers: Sequence[WorkflowJobController], job: Job
+    ) -> JobInputTexts | None:
+        """Return the ``.cell`` and ``.param`` text a submission sends for ``job``, if readable."""
+
+        spec = planned_job_spec(controllers, job)
+        if spec is not None:
+            try:
+                cell, param = render_job(spec)
+            except (TypeError, ValueError):
+                return None
+            return JobInputTexts(cell=cell, param=param)
+        directory = self._deps.job_output_directory(job)
+        if directory is None:
+            return None
+        return read_job_inputs(directory, self._deps.job_seed_name(job))
+
     def without_jobs_in_another_jobs_folder(self, jobs: list[Job]) -> list[Job]:
         """Return ``jobs`` less those that would write into a folder another job uses.
 
@@ -1255,6 +1296,7 @@ class JobsController(QObject):
             connected_cluster_name=self._cluster_runner.connected_cluster_name,
             connected_username=self._cluster_runner.connected_username,
             farm_counts=self._farm_counts_for_jobs(eligible_jobs),
+            kpoint_counts=self._initial_kpoints_for_jobs(eligible_jobs),
             edit_cluster=self._deps.edit_cluster_during_submission,
             parent=self._parent(),
         )

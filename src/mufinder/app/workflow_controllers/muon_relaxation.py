@@ -1927,6 +1927,7 @@ class MuonRelaxationController(RelaxationController):
         jobs: list[Job] = []
         for key, row, spec, existing in rows:
             if existing is not None:
+                self.plan_rewrite(existing, spec)
                 jobs.append(existing)
             elif spec is not None:
                 jobs.append(

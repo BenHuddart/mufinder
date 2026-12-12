@@ -2028,6 +2028,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                     if existing.id not in self._pre_move_input_paths:
                         self._pre_move_input_paths[existing.id] = super()._job_input_paths(existing)
                     self.plan_move(existing, output_root / fresh_seed)
+                self.plan_rewrite(existing, spec)
                 jobs.append(existing)
                 continue
             jobs.append(

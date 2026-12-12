@@ -59,10 +59,13 @@ from tests.support.keyboard import (
 # "group" (Tab takes an exclusive group at its chosen option), "enter", "escape" and,
 # for a main-window page, "exit": where Tab goes after the page.
 KNOWN_EXCEPTIONS: dict[tuple[str, str], tuple[str | None, str]] = {
-    ("ClusterSubmissionDialog", "enter"): (
-        "_queue_combo",
-        "Enter in the editable queue box keeps the typed queue name instead of pressing OK.",
-    ),
+    **{
+        (target, "enter"): (
+            "_queue_combo",
+            "Enter in the editable queue box keeps the typed queue name instead of pressing OK.",
+        )
+        for target in ("ClusterSubmissionDialog", "ClusterSubmissionDialog (k-points)")
+    },
     ("MuonSitesDialog", "enter"): (
         "notes_edit",
         "Enter in the site's notes starts a new line, as in any multi-line text box.",
@@ -602,6 +605,20 @@ def _cluster_submission(ctx):
     return ClusterSubmissionDialog(job_labels=["job_a"], cluster_configs=_configs())
 
 
+def _cluster_submission_kpoints(ctx):
+    from mufinder.app.cluster_submission_dialog import ClusterSubmissionDialog
+    from mufinder.services.kpoint_parallelism import InitialKpoints
+    from tests.app.test_cluster_submission_dialog import _configs
+
+    dialog = ClusterSubmissionDialog(
+        job_labels=["job_a"],
+        cluster_configs=_configs(),
+        kpoint_counts={"job_a": InitialKpoints(12)},
+    )
+    dialog._num_processes_spin.setValue(8)
+    return dialog
+
+
 def _magnetic_component(ctx):
     from mufinder.app.magnetic_component_dialogs import MagneticComponentDialog
     from tests.support.magnetic_fields import coo_structure
@@ -850,6 +867,7 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "ChooseTransitionStateDialog": _choose_transition_state,
     "ClusterSetupDialog": _cluster_setup,
     "ClusterSubmissionDialog": _cluster_submission,
+    "ClusterSubmissionDialog (k-points)": _cluster_submission_kpoints,
     "ComparisonJobDialog": _comparison_job,
     "ContactShellDialog": _contact_shell,
     "ContinueRelaxationDialog": _continue_relaxation,
