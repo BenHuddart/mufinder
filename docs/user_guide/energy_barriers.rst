@@ -296,8 +296,8 @@ The step card
     Corrections``' own pre-screen question, asked once: with other Hessians to
     run, ``Skip pre-screen`` leaves the saddle out and runs the rest. A
     Hessian with a result or a job is never run again by it, and one that got
-    a job or stopped being the hop's site while the dialogs were open is
-    left out. The status bar says what became of each in one sentence
+    a job, stopped being the hop's site or was relaxed again while the dialogs
+    were open is left out. The status bar says what became of each in one sentence
     (``Submitted 2 muon Hessians; skipped the saddle: not relaxed``). The
     button stays in its place, greyed out, when nothing is missing or the hop
     is stale. Each Hessian line then offers what ``Quantum Corrections``
@@ -321,7 +321,8 @@ The step card
     ``Nudge off ridge…`` shows for a current Hessian that finds a
     higher-order saddle, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
-    to this hop in place of its parent, which keeps its links to other hops.
+    to this hop in place of its parent, which keeps its links to other hops;
+    its question names the hop whose link it replaces.
     If the hop refuses the new link, the new transition state stays saved,
     the parent stays linked and the status bar says both. Negative
     energies carry a true minus sign (``−10 meV``).

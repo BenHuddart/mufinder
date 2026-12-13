@@ -19,7 +19,6 @@ from mufinder.app import workflow_table_utils
 from mufinder.app.workflow_dialogs import QuantumCorrectionsConfigDialog
 from mufinder.app.workflow_table_utils import confirm_choice as _real_confirm_choice
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
-from mufinder.domain.enums import JobActivity, JobStatus
 from mufinder.services.project_service import ProjectService
 from mufinder.workflow.quantum import QUANTUM_PHONON_CALC_TYPE
 
@@ -112,17 +111,7 @@ def hessian_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def _submitting(window, monkeypatch: pytest.MonkeyPatch, *, accept: bool = True):
     """Answer the local submission dialog; the jobs it accepts start, as a runner starts them."""
 
-    submitted = fake_local_submission(window, monkeypatch, accept=accept)
-    record = window._job_execution.submit_local_jobs
-
-    def _start(jobs, **kwargs):
-        for job in jobs:
-            job.status = JobStatus.ACTIVE
-            job.activity = JobActivity.SUBMITTING
-        return record(jobs, **kwargs)
-
-    monkeypatch.setattr(window._job_execution, "submit_local_jobs", _start)
-    return submitted
+    return fake_local_submission(window, monkeypatch, accept=accept, start=True)
 
 
 def _hessian_buttons(card, line_id: str) -> list[str]:

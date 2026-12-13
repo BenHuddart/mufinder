@@ -61,6 +61,7 @@ from tests.support.phonon_fixtures import (
     uncoupled_muon_dynamical_matrix,
 )
 from tests.support.controllers import (
+    accept_submission,
     start_again_by_reset,
     configure_result,
     RecordingBackend,
@@ -5646,14 +5647,14 @@ def test_a_source_that_changed_while_the_dialog_was_open_is_left_out_at_acceptan
     backend = RecordingBackend()
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
     _record_choices(monkeypatch, "cancel")
-    asked: list[str] = []
+    asked: list[list[str]] = []
 
-    def _recheck(key: str) -> str:
-        # The first time each is asked it applies; at acceptance the saddle was reclassified.
-        asked.append(key)
-        return (
-            "no longer part of this hop" if asked.count(key) > 1 and key == relaxed_ts_key else ""
-        )
+    def _recheck(keys) -> dict[str, str]:
+        # The first time the batch is asked it applies; at acceptance the saddle was reclassified.
+        asked.append(list(keys))
+        if len(asked) > 1 and relaxed_ts_key in keys:
+            return {relaxed_ts_key: "no longer part of this hop"}
+        return {}
 
     outcomes = controller.run_missing_muon_hessians(
         [relaxed_ts_key, eq_key], target="local", recheck=_recheck
@@ -5678,11 +5679,11 @@ def test_everything_left_out_at_acceptance_starts_nothing(
     backend = RecordingBackend()
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
     _record_choices(monkeypatch, "cancel")
-    asked: list[str] = []
+    asked: list[list[str]] = []
 
-    def _recheck(key: str) -> str:
-        asked.append(key)
-        return "no longer missing" if len(asked) > 1 else ""
+    def _recheck(keys) -> dict[str, str]:
+        asked.append(list(keys))
+        return {key: "no longer missing" for key in keys} if len(asked) > 1 else {}
 
     (outcome,) = controller.run_missing_muon_hessians([eq_key], target="local", recheck=_recheck)
 
@@ -5774,3 +5775,103 @@ def test_cancel_by_key_acts_only_on_the_job_the_row_shows_while_it_runs(tmp_path
         == controller.site_names([controller.candidate_by_key(eq_key)])[0]
     )
     assert controller.site_name("no-such-key") == "no-such-key"
+
+
+def test_a_source_whose_geometry_moved_while_the_dialog_was_open_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    _record_choices(monkeypatch, "cancel")
+    controller = _quantum_document_controller(service, document, output_root)
+    real_describe = controller.describe_rows
+
+    def _relaxed_meanwhile(keys, **kwargs):
+        described = real_describe(keys, **kwargs)
+        if described is None or controller.planned_for_key(relaxed_ts_key) is None:
+            return described
+        # At acceptance the saddle reads as relaxed again by another run.
+        active, root, rows = described
+        rows = [
+            (
+                key,
+                replace(spec, provenance={**spec.provenance, "source_relaxation_run_id": "newer"})
+                if key == relaxed_ts_key
+                else spec,
+                job,
+            )
+            for key, spec, job in rows
+        ]
+        return active, root, rows
+
+    monkeypatch.setattr(controller, "describe_rows", _relaxed_meanwhile)
+
+    outcomes = controller.run_missing_muon_hessians([relaxed_ts_key, eq_key], target="local")
+
+    assert [(item.outcome, item.reason) for item in outcomes] == [
+        ("skipped", "its geometry changed"),
+        ("submitted", ""),
+    ]
+    assert relaxed_ts_key not in {row.key for row in controller.listed_rows()}
+
+
+def test_a_hessian_the_runner_did_not_take_is_not_reported_submitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    _record_choices(monkeypatch, "cancel")
+    holder: dict[str, object] = {}
+
+    def _runner(jobs, **kwargs):
+        accept_submission(jobs, kwargs)
+        # The runner takes the stopping site's job and fails the saddle's.
+        controller = holder["controller"]
+        for job in jobs:
+            failed = controller.key_for_job(job.id) == relaxed_ts_key
+            set_job_state(job, JobStatus.ENDED if failed else JobStatus.ACTIVE)
+
+    controller = _quantum_document_controller(service, document, output_root, local_backend=_runner)
+    holder["controller"] = controller
+
+    outcomes = controller.run_missing_muon_hessians([eq_key, relaxed_ts_key], target="local")
+
+    assert [(item.outcome, item.reason) for item in outcomes] == [
+        ("submitted", ""),
+        ("refused", "did not start"),
+    ]
+
+
+def test_a_running_legacy_singlepoint_of_an_earlier_definition_is_not_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    backend = RecordingBackend()
+    _record_choices(monkeypatch, "cancel")
+    controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
+    earlier = controller.active_definition()
+    assert earlier is not None
+    _bind_legacy_singlepoint(service, document, earlier, eq_key, status=JobStatus.ACTIVE)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={"configuration": {"selected_sources": [relaxed_ts_key]}},
+    )
+    newer.created_at = earlier.created_at + timedelta(days=1)
+    document.calculations[newer.id] = newer
+    assert controller.active_definition() is newer
+
+    assert controller.missing_hessian_reason(eq_key) == "already has a Hessian job"
+    (outcome,) = controller.run_missing_muon_hessians([eq_key], target="local")
+    assert outcome.outcome == "skipped"
+    assert backend.calls == []

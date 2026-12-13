@@ -227,19 +227,9 @@ def test_stage_relaxation_stays_on_the_card_and_stages_one_row(card_page) -> Non
 
 
 def _submitting(window, monkeypatch: pytest.MonkeyPatch, *, accept: bool = True):
-    """Answer the local submission dialog; the jobs it accepts start running, as a runner starts them."""
+    """Answer the local submission dialog; the jobs it accepts start, as a runner starts them."""
 
-    submitted = fake_local_submission(window, monkeypatch, accept=accept)
-    record = window._job_execution.submit_local_jobs
-
-    def _start(jobs, **kwargs):
-        for job in jobs:
-            job.status = JobStatus.ACTIVE
-            job.activity = JobActivity.SUBMITTING
-        return record(jobs, **kwargs)
-
-    monkeypatch.setattr(window._job_execution, "submit_local_jobs", _start)
-    return submitted
+    return fake_local_submission(window, monkeypatch, accept=accept, start=True)
 
 
 def _staged(card_page):

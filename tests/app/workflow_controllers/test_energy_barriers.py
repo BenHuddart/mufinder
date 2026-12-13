@@ -4791,9 +4791,10 @@ def test_a_hessian_that_got_a_job_meanwhile_is_skipped_not_submitted_twice(
             "hessian",
             status=JobStatus.ACTIVE,
         )
+        reasons = recheck(keys)
         return tuple(
-            MuonHessianSubmission(key, "skipped", reason)
-            if (reason := recheck(key))
+            MuonHessianSubmission(key, "skipped", reasons[key])
+            if key in reasons
             else MuonHessianSubmission(key, "submitted")
             for key in keys
         )
@@ -4851,7 +4852,7 @@ def test_a_staged_hessians_buttons_act_on_its_quantum_corrections_row(tmp_path: 
         ("configure_row", (final_key,), {}),
         ("run_row", (final_key,), {"target": "local"}),
         ("run_row", (final_key,), {"target": "cluster"}),
-        ("show_row", (final_key,), {}),
+        ("show_row", (final_key, None), {}),
     ]
 
 
@@ -5096,11 +5097,19 @@ def test_nudging_from_the_card_links_the_child_to_this_hop_only(
     projection = controller.hop_projection("source-key")
     assert projection.saddle_actions.can_nudge, projection.saddle_hessian
     assert hop_card_model(projection, row_status="ready").actions["nudge"].visible
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "plus")
+    details: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda *_a, **kwargs: details.append(kwargs.get("detail", "")) or "plus",
+    )
 
     child = controller.nudge_transition_state_off_ridge_action(str(record.id), hop_key="source-key")
 
     assert child is not None, warnings
+    # The question says the hop's link is replaced, and that the parent keeps its other links.
+    assert details[0].startswith(f"The new transition state replaces '{record.name}' as 'siteA")
+    assert "with its links to other hops" in details[0]
     from mufinder.services.stopping_sites import transition_state_metadata_for_charge
 
     child_meta = transition_state_metadata_for_charge(

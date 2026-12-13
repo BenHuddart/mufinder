@@ -452,7 +452,7 @@ class MuonHessianOwner(Protocol):
         source_keys: Sequence[str],
         *,
         target: Literal["local", "cluster"],
-        recheck: Callable[[str], str] | None = None,
+        recheck: Callable[[Sequence[str]], Mapping[str, str]] | None = None,
     ) -> tuple[MuonHessianSubmission, ...]: ...
 
     def configure_row(self, key: str) -> bool: ...
@@ -463,7 +463,7 @@ class MuonHessianOwner(Protocol):
 
     def inspect_row_failure(self, key: str, job_id: UUID) -> bool: ...
 
-    def show_row(self, key: str) -> bool: ...
+    def show_row(self, key: str, job_id: UUID | None = None) -> bool: ...
 
     def site_name(self, key: str) -> str: ...
 
@@ -1619,7 +1619,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             "Nudge off ridge",
             f"Create a new transition state displaced {_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å off "
             f"'{record.name}' along its transverse imaginary mode?",
-            detail="The original ridge transition state is kept for comparison.",
+            detail=self._nudge_detail(record, hop_key),
             choices=(
                 ("plus", f"Nudge +{_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å"),
                 ("minus", f"Nudge −{_DEFAULT_RIDGE_NUDGE_STEP_ANG:.2f} Å"),
@@ -1669,6 +1669,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         # The status bar's last word: linking writes its own sentence.
         self._context.status_message(message)
         return child
+
+    def _nudge_detail(self, record: StoppingSite, hop_key: str) -> str:
+        """What a nudge keeps and, from a hop's card, which link it replaces."""
+
+        if not hop_key:
+            return "The original ridge transition state is kept for comparison."
+        projection = self.hop_projection(hop_key)
+        hop = f"'{projection.name}'" if projection is not None else "this hop"
+        return (
+            f"The new transition state replaces '{record.name}' as {hop}'s link, which changes "
+            f"the hop's direct barrier and NEB seed. '{record.name}' is kept, with its links to "
+            "other hops."
+        )
 
     def _card_nudge_refusal(self, hop_key: str, record: StoppingSite) -> str:
         """Why hop ``hop_key``'s card cannot nudge ``record`` off the ridge now, ``""`` when it can."""
@@ -2683,25 +2696,24 @@ class EnergyBarriersController(CompletedRowEditsController):
                 return False
             target = choice  # type: ignore[assignment]
 
-        def _recheck(source_key: str) -> str:
+        def _recheck(source_keys: Sequence[str]) -> dict[str, str]:
+            # One look at the hop as it stands now for the whole batch.
             now = self.hop_projection(key)
             if now is None or now.is_stale or now.is_result_only:
-                return "the hop can no longer be run"
-            line = next(
-                (
-                    line
-                    for _line_id, line in hessian_card_lines(now)
-                    if line.source_key == source_key
-                ),
-                None,
-            )
-            if line is None:
-                return "no longer part of this hop"
-            if line.disposition is OwnerDisposition.INELIGIBLE:
-                return line.reason.rstrip(".").lower() if line.reason else "no longer eligible"
-            if line.disposition is not OwnerDisposition.MISSING:
-                return "no longer missing"
-            return ""
+                return {source_key: "the hop can no longer be run" for source_key in source_keys}
+            lines = {line.source_key: line for _line_id, line in hessian_card_lines(now)}
+            reasons: dict[str, str] = {}
+            for source_key in source_keys:
+                line = lines.get(source_key)
+                if line is None:
+                    reasons[source_key] = "no longer part of this hop"
+                elif line.disposition is OwnerDisposition.INELIGIBLE:
+                    reasons[source_key] = (
+                        line.reason.rstrip(".").lower() if line.reason else "no longer eligible"
+                    )
+                elif line.disposition is not OwnerDisposition.MISSING:
+                    reasons[source_key] = "no longer missing"
+            return reasons
 
         outcomes = owner.run_missing_muon_hessians(list(roles), target=target, recheck=_recheck)
         self._context.status_message(hessian_batch_status(outcomes, roles))
@@ -2726,7 +2738,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             return False
         source_key = line.source_key
         if verb == "show":
-            if owner.show_row(source_key):
+            if owner.show_row(source_key, line.job_id):
                 return True
             self._context.status_message("Quantum Corrections does not list this Hessian's row")
             return False

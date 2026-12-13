@@ -553,7 +553,7 @@ class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
 
     As :class:`FakeSaddleRelaxationOwner`: ``answers[name]`` answers each
     method. ``run_missing_muon_hessians`` submits every source by default,
-    after asking ``recheck`` about each as the real page does at acceptance;
+    after asking ``recheck`` about them as the real page does at acceptance;
     ``site_name`` answers the key.
     """
 
@@ -561,9 +561,10 @@ class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
         from mufinder.services.muon_hessians import MuonHessianSubmission
 
         def _default(keys, *, target, recheck=None):
+            reasons = recheck(keys) if recheck is not None else {}
             outcomes = []
             for key in keys:
-                reason = recheck(key) if recheck is not None else ""
+                reason = reasons.get(key, "")
                 outcomes.append(
                     MuonHessianSubmission(key, "skipped", reason)
                     if reason
@@ -578,6 +579,9 @@ class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
             target=target,
             recheck=recheck,
         )
+
+    def show_row(self, key, job_id=None):
+        return self._answer("show_row", True, key, job_id)
 
     def site_name(self, key):
         return self._answer("site_name", key, key)

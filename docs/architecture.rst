@@ -3278,17 +3278,21 @@ Controller summary
        target, a muon-only Hessian for each source the page neither lists nor
        binds a job for (``missing_hessian_reason``), never replacing a result;
        it asks the page's unrelaxed pre-screen question once (whose safe
-       answer leaves the unrelaxed saddle out when others go on), checks each
-       source again at acceptance (``accept_submission``) against the page's
-       own rule and the caller's recheck, and returns a
+       answer leaves the unrelaxed saddle out when others go on), checks the
+       sources again at acceptance (``accept_submission``) against the page's
+       own rule, the caller's recheck (one call for the whole batch) and the
+       geometry each was planned on, and returns a
        ``MuonHessianSubmission`` (``mufinder.services.muon_hessians``) for each
-       source: ``submitted``, ``skipped`` or ``refused`` with a reason. The
+       source: ``submitted`` (its job went to the runner and did not end
+       there), ``skipped`` or ``refused`` with a reason. The
        muon-only scope a batch asks for holds only while it is planned, and is
        recorded with the job once it is accepted. ``configure_row`` and
        ``run_row`` act on a listed row as its ``Configure…`` and run buttons
        do; ``cancel_row_job`` and ``inspect_row_failure`` act only while the
        row still shows that job (inspection through ``inspect_failed_requested``);
-       ``show_row`` shows the page with the row selected; ``site_name`` names
+       ``show_row`` shows the page with the row of a given job selected (an
+       earlier definition's result under its own row), else the source's row;
+       ``site_name`` names
        a source as the page's questions do; ``ensure_and_run_muon_hessian``
        adds one source and runs it, asking before it replaces a result.
    * - ``HyperfineCouplingController``

@@ -1801,9 +1801,9 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         if key in {row.key for row in self.listed_rows()}:
             return "already in Quantum Corrections"
         _definition, job, _result = find_phonon_job_for_source_key(document, key)
-        definition = self.active_definition()
-        if job is not None or (
-            definition is not None and self.legacy_singlepoint_job_for_key(definition, key)
+        if job is not None or any(
+            self.legacy_singlepoint_job_for_key(definition, key) is not None
+            for definition in self.definitions()
         ):
             return "already has a Hessian job"
         return ""
@@ -1813,7 +1813,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         source_keys: Sequence[str],
         *,
         target: Literal["local", "cluster"],
-        recheck: Callable[[str], str] | None = None,
+        recheck: Callable[[Sequence[str]], Mapping[str, str]] | None = None,
     ) -> tuple[MuonHessianSubmission, ...]:
         """Submit a muon-only Hessian for each of ``source_keys`` this page is missing, as one Run.
 
@@ -1821,28 +1821,34 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         (its checks, its submission dialog, ``plan_jobs`` and ``on_accepted``),
         so jobs and folders are made only once it is accepted. A source that is
         not missing (:meth:`missing_hessian_reason`) or that ``recheck`` (the
-        caller's own check, returning why it no longer applies) refuses is left
-        out; nothing is ever replaced. An unrelaxed transition state is asked
-        about once, with this page's own pre-screen question; when other
-        sources go on without it, its safe answer leaves it out. Both checks
-        run again at acceptance, so a source reclassified or given a job while
-        the dialogs were open is left out then. Returns each source's outcome,
-        in the order given.
+        caller's own check of a list of sources, returning why each it refuses
+        no longer applies) refuses is left out; nothing is ever replaced. An
+        unrelaxed transition state is asked about once, with this page's own
+        pre-screen question; when other sources go on without it, its safe
+        answer leaves it out. Both checks run again at acceptance, with the
+        geometry each was planned on, so a source reclassified, given a job or
+        relaxed again while the dialogs were open is left out then. Returns
+        each source's outcome, in the order given: ``submitted`` once its job
+        went to the runner without ending there.
         """
 
         keys = list(dict.fromkeys(str(key).strip() for key in source_keys if str(key).strip()))
         left_out: dict[str, MuonHessianSubmission] = {}
 
-        def _why_not(key: str) -> str:
-            return self.missing_hessian_reason(key) or (recheck(key) if recheck else "")
+        def _why_not(batch: Sequence[str]) -> dict[str, str]:
+            reasons = {key: reason for key in batch if (reason := self.missing_hessian_reason(key))}
+            rest = [key for key in batch if key not in reasons]
+            if recheck is not None and rest:
+                reasons.update(
+                    {key: reason for key, reason in recheck(rest).items() if key in rest and reason}
+                )
+            return reasons
 
-        going: list[str] = []
-        for key in keys:
-            reason = _why_not(key)
-            if reason:
-                left_out[key] = MuonHessianSubmission(key, "skipped", reason)
-            else:
-                going.append(key)
+        refused = _why_not(keys)
+        going = [key for key in keys if key not in refused]
+        left_out.update(
+            {key: MuonHessianSubmission(key, "skipped", reason) for key, reason in refused.items()}
+        )
         unrelaxed = [
             candidate
             for key in going
@@ -1883,10 +1889,13 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 )
                 if key in at_acceptance:
                     dispatched[key] = MuonHessianSubmission(key, "skipped", at_acceptance[key])
-                elif job is not None and job.id not in jobs_before:
-                    dispatched[key] = MuonHessianSubmission(key, "submitted")
-                else:
+                elif job is None or job.id in jobs_before:
                     dispatched[key] = MuonHessianSubmission(key, "refused", "not submitted")
+                elif job.status == JobStatus.ENDED:
+                    # Created on acceptance, but the runner did not take it.
+                    dispatched[key] = MuonHessianSubmission(key, "refused", "did not start")
+                else:
+                    dispatched[key] = MuonHessianSubmission(key, "submitted")
         return tuple(left_out.get(key) or dispatched[key] for key in keys)
 
     def accept_submission(
@@ -1901,17 +1910,28 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
         See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.accept_submission`.
         In a batch (:meth:`run_missing_muon_hessians`), a source that is no
-        longer missing, or that the caller's recheck now refuses, does not go
-        ahead and nothing is written for it.
+        longer missing, that the caller's recheck now refuses, or whose
+        geometry changed since its job was planned, does not go ahead and
+        nothing is written for it.
         """
 
         recheck = self._batch_recheck
         if recheck is not None:
+            planned_by_job = {job.id: self.planned_job(job.id) for job in jobs}
+            job_keys = {
+                job.id: planned.key
+                if (planned := planned_by_job[job.id]) is not None
+                else str(self.key_for_job(job.id) or "")
+                for job in jobs
+            }
+            reasons = recheck([key for key in job_keys.values() if key])
             kept: list[Job] = []
             for job in jobs:
-                planned = self.planned_job(job.id)
-                key = planned.key if planned is not None else str(self.key_for_job(job.id) or "")
-                reason = recheck(key) if key else "no longer missing"
+                key = job_keys[job.id]
+                planned = planned_by_job[job.id]
+                reason = reasons.get(key, "") if key else "no longer missing"
+                if not reason and planned is not None and self._planned_geometry_moved(planned):
+                    reason = "its geometry changed"
                 if reason:
                     self._batch_left_out[key] = reason
                 else:
@@ -1920,6 +1940,20 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 return AcceptedJobs(jobs=[])
             jobs = kept
         return super().accept_submission(keys, run_again, jobs, start_again_ids, clear_outputs)
+
+    def _planned_geometry_moved(self, planned: PlannedJob) -> bool:
+        """Whether row ``planned.key`` now describes another source run or geometry than its plan."""
+
+        described = self.describe_rows([planned.key])
+        if described is None:
+            return True
+        spec = next((spec for key, spec, _job in described[2] if key == planned.key), None)
+        if spec is None:
+            return True
+        stamps = ("source_relaxation_run_id", "source_geometry_fingerprint")
+        return any(
+            spec.provenance.get(name) != planned.spec.provenance.get(name) for name in stamps
+        )
 
     def site_name(self, key: str) -> str:
         """How this page names the site of source ``key`` in its questions, ``key`` without one."""
@@ -1988,9 +2022,16 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         self._view.inspect_failed_requested.emit([key])
         return True
 
-    def show_row(self, key: str) -> bool:
-        """Show this page with row ``key`` selected. Returns whether the page lists the row."""
+    def show_row(self, key: str, job_id: UUID | None = None) -> bool:
+        """Show this page with the row of job ``job_id`` selected, else row ``key``.
 
+        A job an earlier definition binds shows under its own row (a
+        completed result's ``result:<id>``), so it is found by the job. Returns
+        whether the page lists the row.
+        """
+
+        if job_id is not None:
+            key = str(self.key_for_job(job_id) or key)
         route = self.route
         if route is not None:
             self._deps.show_page(route)
