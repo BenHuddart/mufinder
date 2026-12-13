@@ -2939,7 +2939,23 @@ A point or line overlay entry with ``"on_top": True`` is drawn over the atoms:
 its actors go to a second renderer on the next render-window layer, which shares
 the scene's camera and takes no interaction, so the depth test never hides them.
 Energy Barriers draws its hop markers, arrow, saddle diamond, band track and
-current muon this way. ``frame_points(points, look_across=direction)`` frames a set
+current muon this way. ``set_atom_focus(images)`` draws only the given atom
+images, each an atom index and a lattice translation, at full strength: bonds join
+them (across cell boundaries too), spin arrows, picking and the selection
+highlight follow them, and every other atom is one faint, unpickable ghost actor
+(no image ghosts every atom). A geometry update moves the focused images and the
+ghosts in place; loading a structure, view-preserving or not, clears the focus,
+and no other page sets one. A rebuild of the scene and an in-place move of the
+atoms keep the camera's zoom and pan; ``frame_structure()`` fits the whole
+structure again from the current side, and ``keep_in_view(points)`` does so only
+when one of ``points`` is off the canvas. A view that moves to another subject
+calls one of them: the transition state chooser fits the structure again when its
+hop changes, and Muon Sites generation keeps its marked sites in view. Energy Barriers'
+``Clip`` sets it to the images
+``science.energy_barriers.periodic_images_near_path`` finds within 4 Å of the hop,
+or ``periodic_images_near_band`` over all the images of a band, whose atoms the
+page first unwraps along the band (``unwrapped_frames``) so one translation names
+one image throughout. ``frame_points(points, look_across=direction)`` frames a set
 of points with the camera looking across ``direction``, which then runs left to
 right across the view.
 

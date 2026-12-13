@@ -114,6 +114,7 @@ class FakePlotter(QWidget):
             focal_point=(0.0, 0.0, 0.0),
             up=(0.0, 0.0, 1.0),
             parallel_scale=1.0,
+            parallel_projection=False,
         )
         self.iren = FakeInteractor()
         self.render_timer = FakeRenderTimer()
@@ -143,6 +144,7 @@ class FakePlotter(QWidget):
 
     def enable_parallel_projection(self) -> None:
         # As PyVista does: the scale is reset from the camera's distance and 30° view angle.
+        self.camera.parallel_projection = True
         offset = np.subtract(self.camera.position, self.camera.focal_point)
         self.camera.parallel_scale = float(np.linalg.norm(offset)) * math.sin(math.radians(15.0))
 

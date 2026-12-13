@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QLabel, QSizePolicy, QWidget
@@ -11,6 +13,7 @@ from mufinder.app import muon_generation_widget as widget_module
 from mufinder.app.muon_generation_widget import MuonGenerationWidget, _ClusterPositionsDialog
 from mufinder.domain.models import Structure
 from tests.support.row_menu import install_fake_menu
+from tests.support.structures import host_structure
 
 
 def test_widget_state_roundtrip_and_table_render(qapp) -> None:
@@ -1774,4 +1777,100 @@ def test_widget_bulk_staging_disabled_without_active_host(qapp) -> None:
     assert widget._active_host is None
     assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
     assert not widget._create_jobs_btn.isEnabled()
+    widget.close()
+
+
+def test_selecting_a_site_off_the_zoomed_view_fits_the_host_again(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.show()
+    widget.set_host_structure(host_structure(lattice=10.0))
+    widget.set_sites(
+        [
+            {
+                "id": "a",
+                "label": "Site A",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.5, 0.5, 0.5],
+            },
+            {
+                "id": "b",
+                "label": "Site B",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.52, 0.5, 0.5],
+            },
+            {
+                "id": "c",
+                "label": "Site C",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.95, 0.95, 0.95],
+            },
+        ]
+    )
+    qapp.processEvents()
+    viewer = widget._viewer
+    widget._site_table.selectRow(0)
+    qapp.processEvents()
+    camera = viewer._canvas.plotter.camera
+    fitted = camera.parallel_scale
+    # Zoom right in on site A, at the cell's centre.
+    camera.parallel_scale = 0.2 * fitted
+    viewer._poll_pyvista_camera()
+
+    widget._site_table.selectRow(1)  # next to A: the zoom stays
+    qapp.processEvents()
+    assert camera.parallel_scale == pytest.approx(0.2 * fitted)
+
+    widget._site_table.selectRow(2)  # in the far corner: the host is fitted again
+    qapp.processEvents()
+    assert camera.parallel_scale > 0.9 * fitted
+    assert viewer._points_on_canvas([[9.5, 9.5, 9.5]])
+    widget.close()
+
+
+def test_retyping_a_manual_coordinate_refits_only_once_it_is_entered(qapp) -> None:
+    from PySide6.QtTest import QTest
+
+    widget = MuonGenerationWidget()
+    widget.show()
+    widget.set_host_structure(host_structure(lattice=10.0))
+    widget._set_current_method("manual")
+    widget._manual_coord_system.setCurrentText("fractional")
+    for edit, value in ((widget._manual_x, 0.3), (widget._manual_y, 0.5), (widget._manual_z, 0.5)):
+        edit.setValue(value)
+        edit.editingFinished.emit()
+    qapp.processEvents()
+    viewer = widget._viewer
+    camera = viewer._canvas.plotter.camera
+    fitted = camera.parallel_scale
+    # Zoom right in on the marker at x = 3 Å.
+    offset = np.asarray(camera.position, dtype=float) - np.asarray(camera.focal_point, dtype=float)
+    camera.focal_point = (3.0, 5.0, 5.0)
+    camera.position = tuple(np.array([3.0, 5.0, 5.0]) + offset)
+    camera.parallel_scale = 0.2 * fitted
+    viewer._poll_pyvista_camera()
+    zoomed = camera.parallel_scale
+
+    # Retype x as 0.29: the marker follows each keystroke, through x = 0 Å off the
+    # zoomed view, and the camera stays.
+    widget._manual_x.setFocus()
+    widget._manual_x.selectAll()
+    QTest.keyClicks(widget._manual_x, "0")
+    qapp.processEvents()
+    assert viewer._point_overlay_specs[0].positions[0][0] == pytest.approx(0.0)
+    assert camera.parallel_scale == pytest.approx(zoomed)
+    QTest.keyClicks(widget._manual_x, ".29")
+    QTest.keyClick(widget._manual_x, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert viewer._point_overlay_specs[0].positions[0][0] == pytest.approx(2.9)
+    assert camera.parallel_scale == pytest.approx(zoomed)
+
+    # A coordinate entered off the view refits the host.
+    widget._manual_x.selectAll()
+    QTest.keyClicks(widget._manual_x, "0.95")
+    QTest.keyClick(widget._manual_x, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert camera.parallel_scale > 0.9 * fitted
     widget.close()

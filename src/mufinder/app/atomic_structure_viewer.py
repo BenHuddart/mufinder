@@ -58,6 +58,9 @@ _DEFAULT_PYVISTA_LIGHT_DIRECTION = np.array([0.28, 0.36, 1.0], dtype=float) / ma
     0.28**2 + 0.36**2 + 1.0**2
 )
 MUON_VIEWER_RADIUS_ANG = 0.2
+#: The opacity of the atoms a focus leaves out (``set_atom_focus``): faint, so the
+#: focused atoms stand out while the rest of the cell keeps the eye's bearings.
+_GHOST_ATOM_ALPHA = 0.12
 
 
 @dataclass(slots=True)
@@ -2202,6 +2205,9 @@ class AtomicStructureViewer(QWidget):
         self._point_overlay_specs: list[_ViewerPointOverlaySpec] = []
         self._line_overlay_specs: list[_ViewerLineOverlaySpec] = []
         self._hide_atoms_in_front_of_planes = False
+        # The atom images drawn at full strength, as atom indexes and lattice
+        # translations; None draws every atom (set_atom_focus).
+        self._atom_focus: tuple[np.ndarray, np.ndarray] | None = None
         self._camera_state = _CameraState(*_DEFAULT_VIEW, _DEFAULT_VIEW_ROLL)
         self._view = _DEFAULT_VIEW
         self._view_roll = _DEFAULT_VIEW_ROLL
@@ -2223,6 +2229,9 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_all_atom_colors = np.empty((0, 3), dtype=float)
         self._pyvista_atom_lookup_indices = np.empty((0,), dtype=int)
         self._pyvista_atom_actor = None
+        # The faint atoms a focus leaves out, one actor, and the atoms it draws.
+        self._pyvista_ghost_actor = None
+        self._pyvista_ghost_indices = np.empty((0,), dtype=int)
         self._pyvista_isosurface_actor = None
         self._pyvista_isosurface_actors: list[object] = []
         self._pyvista_slice_actors: list[object] = []
@@ -2475,6 +2484,58 @@ class AtomicStructureViewer(QWidget):
         height = max(max(width_ang, across) / aspect, tall)
         # The camera never stands nearer than 1 Å (_apply_pyvista_camera).
         return max(height / (2.0 * _PARALLEL_SCALE_PER_SPAN), 1.0 / _FIT_DISTANCE_PER_SPAN)
+
+    def frame_structure(self) -> None:
+        """Fit the whole structure again, looking from the side the camera looks from now.
+
+        A zoom or pan the user made is dropped. Call it when the viewer moves to
+        another subject (another hop, another site) whose markers the kept view
+        could leave off the canvas.
+        """
+
+        # The side the camera looks from now, even if turned since the last poll.
+        self._poll_pyvista_camera()
+        self._store_view()
+        self._limits = None
+        self._auto_fit = None
+        self._pyvista_camera_snapshot = None
+        self._render()
+        self.view_state_changed.emit()
+
+    def keep_in_view(self, points: Sequence[Sequence[float]]) -> None:
+        """Keep the user's view while ``points`` (Cartesian, Å) are all on the canvas; else refit.
+
+        The refit is :meth:`frame_structure`'s.
+        """
+
+        array = np.asarray(points, dtype=float).reshape(-1, 3)
+        if not len(array) or not np.all(np.isfinite(array)):
+            return
+        if not self._points_on_canvas(array):
+            self.frame_structure()
+
+    def _points_on_canvas(self, points: np.ndarray) -> bool:
+        """Whether the camera, as it stands, shows every one of ``points``.
+
+        True while no camera is placed yet: the next fit frames the whole scene.
+        """
+
+        snapshot = self._current_pyvista_camera_snapshot()
+        if snapshot is None or self._limits is None:
+            return True
+        position, focal_point, up, parallel_scale = snapshot
+        forward = _normalized_vector(focal_point - position, np.array([0.0, 0.0, -1.0]))
+        up = _normalized_vector(
+            up - float(np.dot(up, forward)) * forward, np.array([0.0, 1.0, 0.0])
+        )
+        right = np.cross(forward, up)
+        offsets = np.asarray(points, dtype=float) - focal_point
+        half_height = float(parallel_scale)
+        half_width = half_height * self._canvas_aspect()
+        return bool(
+            np.all(np.abs(offsets @ right) <= half_width)
+            and np.all(np.abs(offsets @ up) <= half_height)
+        )
 
     def visible_extent_ang(self) -> tuple[float, float] | None:
         """How wide and tall the view is at the framed centre, in Å; ``None`` before framing."""
@@ -2849,6 +2910,7 @@ class AtomicStructureViewer(QWidget):
         self._point_overlay_specs = []
         self._line_overlay_specs = []
         self._hide_atoms_in_front_of_planes = False
+        self._atom_focus = None
         self._set_spin_visibility_default_from_data()
         self._selected_index = None
         self._selected_indexes = []
@@ -2868,6 +2930,8 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_all_atom_colors = np.empty((0, 3), dtype=float)
         self._pyvista_atom_lookup_indices = np.empty((0,), dtype=int)
         self._pyvista_atom_actor = None
+        self._pyvista_ghost_actor = None
+        self._pyvista_ghost_indices = np.empty((0,), dtype=int)
         self._pyvista_isosurface_actor = None
         self._pyvista_isosurface_actors = []
         self._pyvista_slice_actors = []
@@ -2903,7 +2967,8 @@ class AtomicStructureViewer(QWidget):
     def _can_move_atoms_to(self, structure: Structure) -> bool:
         """Whether loading ``structure`` would only move the shown atoms.
 
-        Loading a structure clears the overlays, so a shown overlay needs a reload.
+        Loading a structure clears the overlays and the atom focus, so a shown
+        overlay or a focus needs a reload.
         """
 
         return self._can_update_structure_geometry_in_place(structure) and not (
@@ -2912,6 +2977,7 @@ class AtomicStructureViewer(QWidget):
             or self._point_overlay_specs
             or self._line_overlay_specs
             or self._hide_atoms_in_front_of_planes
+            or self._atom_focus is not None
         )
 
     def _load_structure_preserving_view(self, structure: Structure | None) -> None:
@@ -2991,6 +3057,11 @@ class AtomicStructureViewer(QWidget):
         if self._render_deferred():
             return
         if self._try_move_pyvista_atoms() or self._try_update_pyvista_atom_geometry():
+            return
+        if self._atom_focus is not None:
+            # Same atoms and cell: a rebuild keeps the focus and the overlays.
+            self._store_view()
+            self._render()
             return
         self._load_structure_preserving_view(structure)
 
@@ -3362,6 +3433,52 @@ class AtomicStructureViewer(QWidget):
         self._render()
 
     @_renders_once
+    def set_atom_focus(self, images: Iterable[tuple[int, Sequence[int]]] | None) -> None:
+        """Draw only ``images`` at full strength and ghost every other atom.
+
+        Each image is ``(atom index, lattice translation)``: the atom drawn at its
+        position moved by that whole number of cells, so a focused image may lie
+        outside the cell and one atom may be focused at several images. Bonds join
+        focused images only (across cells too), spin arrows and atom picking cover
+        them only, and every atom whose own position is not focused is drawn faint,
+        with no bond or arrow, and cannot be picked; a selected atom is highlighted
+        at its focused images. No image ghosts every atom; ``None`` draws every atom
+        as usual. The camera stays; loading a structure clears the focus.
+        A geometry update of the same structure keeps it, moving every image with
+        its atom.
+        """
+
+        focus: tuple[np.ndarray, np.ndarray] | None = None
+        if images is not None:
+            rows = [(int(index), tuple(int(value) for value in shift)) for index, shift in images]
+            focus = (
+                np.asarray([index for index, _shift in rows], dtype=int).reshape(-1),
+                np.asarray([shift for _index, shift in rows], dtype=int).reshape(-1, 3),
+            )
+        current = self._atom_focus
+        if (focus is None and current is None) or (
+            focus is not None
+            and current is not None
+            and np.array_equal(focus[0], current[0])
+            and np.array_equal(focus[1], current[1])
+        ):
+            return
+        self._atom_focus = focus
+        self._store_view()
+        self._render()
+
+    def atom_focus(self) -> list[tuple[int, tuple[int, int, int]]] | None:
+        """The images ``set_atom_focus`` draws at full strength, or ``None`` with no focus."""
+
+        if self._atom_focus is None:
+            return None
+        indexes, shifts = self._atom_focus
+        return [
+            (int(index), (int(shift[0]), int(shift[1]), int(shift[2])))
+            for index, shift in zip(indexes, shifts, strict=True)
+        ]
+
+    @_renders_once
     def set_pyvista_light_direction(
         self,
         direction: np.ndarray | tuple[float, float, float] | list[float],
@@ -3721,15 +3838,54 @@ class AtomicStructureViewer(QWidget):
             return np.zeros((0,), dtype=bool)
         return ~self._hidden_atom_indexes_for_slices(positions)
 
-    def _filtered_spin_values(
-        self, spins: np.ndarray | None, visible_mask: np.ndarray
-    ) -> np.ndarray | None:
-        if spins is None:
+    def _focus_rows(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The focused images whose atoms exist and show: atom indexes and translations."""
+
+        assert self._atom_focus is not None and self._atoms is not None
+        indexes, shifts = self._atom_focus
+        in_range = (indexes >= 0) & (indexes < len(positions))
+        indexes, shifts = indexes[in_range], shifts[in_range]
+        if not len(indexes):
+            return indexes, shifts
+        # Slice planes judge each image where it is drawn.
+        drawn = positions[indexes] + shifts @ np.asarray(self._atoms.cell, dtype=float)
+        shown = ~self._hidden_atom_indexes_for_slices(drawn)
+        return indexes[shown], shifts[shown]
+
+    def _drawn_atom_rows(self, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The atom index of each atom drawn at full strength, and where it is drawn.
+
+        Without a focus these are the atoms slice planes leave showing, where they
+        are; with one, the focused images, each moved by its lattice translation.
+        """
+
+        if self._atom_focus is None:
+            indices = self._visible_atom_indices(positions)
+            return indices, positions[indices]
+        indexes, shifts = self._focus_rows(positions)
+        assert self._atoms is not None
+        cell = np.asarray(self._atoms.cell, dtype=float)
+        return indexes, positions[indexes] + shifts @ cell
+
+    def _ghost_atom_indices(self, positions: np.ndarray) -> np.ndarray:
+        """The atoms a focus draws faint: those showing whose own position is not focused."""
+
+        if self._atom_focus is None or len(positions) == 0:
+            return np.empty((0,), dtype=int)
+        ghosts = self._visible_atom_mask(positions).copy()
+        indexes, shifts = self._focus_rows(positions)
+        ghosts[indexes[np.all(shifts == 0, axis=1)]] = False
+        return np.flatnonzero(ghosts)
+
+    def _drawn_spin_values(self, drawn_indices: np.ndarray) -> np.ndarray | None:
+        """The spins of the atoms drawn at full strength, one row per drawn atom."""
+
+        if self._spins is None or self._atoms is None:
             return None
-        spin_values = np.asarray(spins, dtype=float)
-        if len(spin_values) != len(visible_mask):
+        spin_values = np.asarray(self._spins, dtype=float)
+        if len(spin_values) != len(self._atoms):
             return None
-        return spin_values[visible_mask]
+        return spin_values[drawn_indices]
 
     def _selection_modifier_active(self, event=None) -> bool:
         key = ""
@@ -3896,6 +4052,8 @@ class AtomicStructureViewer(QWidget):
         pv, _qt_interactor = _pyvista_modules()
         assert pv is not None
         self._pyvista_atom_actor = None
+        self._pyvista_ghost_actor = None
+        self._pyvista_ghost_indices = np.empty((0,), dtype=int)
         self._pyvista_isosurface_actor = None
         self._pyvista_isosurface_actors = []
         self._pyvista_slice_actors = []
@@ -3936,20 +4094,32 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_all_atom_radii = radii.copy()
         self._pyvista_all_atom_colors = colors.copy()
         visible_mask = self._visible_atom_mask(positions)
-        visible_indices = np.flatnonzero(visible_mask)
-        visible_spins = self._filtered_spin_values(self._spins, visible_mask)
+        visible_indices, draw_positions = self._drawn_atom_rows(positions)
+        visible_spins = self._drawn_spin_values(visible_indices)
         self._pyvista_atom_lookup_indices = visible_indices.copy()
-        draw_positions = positions[visible_indices]
         draw_radii = radii[visible_indices]
         draw_colors = colors[visible_indices]
         self._pyvista_atom_positions = draw_positions.copy()
         self._pyvista_atom_radii = draw_radii.copy()
         self._pyvista_atom_colors = draw_colors.copy()
+        self._pyvista_ghost_actor = self._draw_pyvista_ghost_atoms(
+            plotter, pv, positions, colors, radii
+        )
         if len(draw_positions) == 0:
+            # No atom at full strength (slice planes hide them all, or a focus keeps
+            # none): the cell and the overlays still show.
             if self._show_cell.isChecked():
                 self._draw_pyvista_unit_cell(plotter, pv)
+            if self._isosurface_specs:
+                self._draw_pyvista_isosurfaces(plotter, pv)
             if self._slice_specs:
                 self._draw_pyvista_slices(plotter, pv)
+            if self._point_overlay_specs:
+                self._draw_pyvista_point_overlays(plotter, pv)
+            if self._line_overlay_specs:
+                self._draw_pyvista_line_overlays(plotter, pv)
+            if self._selected_indexes:
+                self._draw_pyvista_selection(plotter, pv, positions, radii)
             if self._limits is None:
                 self._limits = _compute_limits(
                     positions, atom_radii=radii, extra_points=extra_points, margin=0.1
@@ -4068,11 +4238,13 @@ class AtomicStructureViewer(QWidget):
             plotter.camera.position = tuple(float(value) for value in position)
             plotter.camera.focal_point = tuple(float(value) for value in focal_point)
             plotter.camera.up = tuple(float(value) for value in up)
-            plotter.camera.parallel_scale = float(parallel_scale)
-            plotter.reset_camera_clipping_range()
             self._configure_pyvista_lighting(
                 plotter, _pyvista_modules()[0], focal_point=focal_point
             )
+            # After the lighting, whose parallel projection resets the scale: a zoom
+            # the user made survives the rebuild.
+            plotter.camera.parallel_scale = float(parallel_scale)
+            plotter.reset_camera_clipping_range()
             self._pyvista_last_camera_signature = self._pyvista_camera_signature()
             self._axis.set_from_state(self._camera_state)
             return
@@ -4130,12 +4302,26 @@ class AtomicStructureViewer(QWidget):
         *,
         focal_point: np.ndarray | tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
+        """Light the scene, keeping the zoom of a camera already in parallel projection.
+
+        Turning parallel projection on sets the scale from the camera distance,
+        which would drop a zoom the user made.
+        """
+
+        camera = getattr(plotter, "camera", None)
+        kept_scale = (
+            float(camera.parallel_scale)
+            if camera is not None and bool(getattr(camera, "parallel_projection", False))
+            else None
+        )
         _configure_pyvista_vesta_style(
             plotter,
             pv,
             light_direction=self._pyvista_light_direction,
             focal_point=focal_point,
         )
+        if kept_scale is not None:
+            camera.parallel_scale = kept_scale
 
     def _pyvista_camera_signature(self) -> tuple[float, ...] | None:
         if self._backend_name != "pyvista":
@@ -4826,10 +5012,19 @@ class AtomicStructureViewer(QWidget):
         ):
             return False
         visible_mask = self._visible_atom_mask(positions)
-        visible_indices = np.flatnonzero(visible_mask)
+        visible_indices, draw_positions = self._drawn_atom_rows(positions)
         if len(visible_indices) == 0 or not np.array_equal(
             visible_indices, self._pyvista_atom_lookup_indices
         ):
+            return False
+        if not np.allclose(
+            self._pyvista_atom_positions - previous[visible_indices],
+            draw_positions - positions[visible_indices],
+        ):
+            # A slice plane now shows another image of a focused atom.
+            return False
+        ghost_indices = self._ghost_atom_indices(positions)
+        if not np.array_equal(ghost_indices, self._pyvista_ghost_indices):
             return False
         pick_mesh = _pyvista_actor_dataset(self._pyvista_pick_actor)
         if pick_mesh is None or pick_mesh.n_points != len(visible_indices):
@@ -4839,18 +5034,28 @@ class AtomicStructureViewer(QWidget):
         atom_points = _translated_glyph_points(atom_mesh, offsets[visible_indices])
         if atom_points is None:
             return False
+        ghost_mesh = _pyvista_actor_dataset(self._pyvista_ghost_actor)
+        ghost_points = (
+            _translated_glyph_points(ghost_mesh, offsets[ghost_indices])
+            if len(ghost_indices)
+            else None
+        )
+        if len(ghost_indices) and ghost_points is None:
+            return False
         selection_mesh = _pyvista_actor_dataset(self._pyvista_selection_actor)
         selection_points = (
             _translated_glyph_points(selection_mesh, offsets[list(self._pyvista_selection_atoms)])
             if self._pyvista_selection_atoms
-            and list(self._pyvista_selection_atoms) == list(self._selected_indexes)
+            and self._pyvista_selection_atoms == self._selection_spheres(positions)[0]
             else None
         )
 
         atom_mesh.points = atom_points
-        pick_mesh.points = positions[visible_indices]
+        if ghost_points is not None:
+            ghost_mesh.points = ghost_points
+        pick_mesh.points = draw_positions
         self._pyvista_all_atom_positions = positions.copy()
-        self._pyvista_atom_positions = positions[visible_indices].copy()
+        self._pyvista_atom_positions = draw_positions.copy()
         self._configure_pyvista_lighting(plotter, pv, focal_point=np.mean(positions, axis=0))
         spins_shown = self._show_spins.isChecked() and self._spins is not None
         atom_alpha = 0.5 if spins_shown else 1.0
@@ -4869,14 +5074,14 @@ class AtomicStructureViewer(QWidget):
                 visible_mask=visible_mask,
                 alpha=_bond_alpha(atom_alpha),
             )
-        visible_spins = self._filtered_spin_values(self._spins, visible_mask)
+        visible_spins = self._drawn_spin_values(visible_indices)
         if not (spins_shown and self._move_pyvista_spins(offsets[visible_indices], visible_spins)):
             self._remove_pyvista_actor_group(self._pyvista_spin_actors)
             self._pyvista_spin_actors = []
             self._pyvista_drawn_spins = None
             if spins_shown and visible_spins is not None:
                 self._pyvista_spin_actors = self._draw_pyvista_spins(
-                    plotter, pv, positions[visible_indices], radii[visible_indices], visible_spins
+                    plotter, pv, draw_positions, radii[visible_indices], visible_spins
                 )
         self._pyvista_last_camera_signature = self._pyvista_camera_signature()
         self._draw_canvas()
@@ -4903,11 +5108,9 @@ class AtomicStructureViewer(QWidget):
         self._pyvista_all_atom_positions = positions.copy()
         self._pyvista_all_atom_radii = radii.copy()
         self._pyvista_all_atom_colors = colors.copy()
-        visible_mask = self._visible_atom_mask(positions)
-        visible_indices = np.flatnonzero(visible_mask)
-        visible_spins = self._filtered_spin_values(self._spins, visible_mask)
+        visible_indices, draw_positions = self._drawn_atom_rows(positions)
+        visible_spins = self._drawn_spin_values(visible_indices)
         self._pyvista_atom_lookup_indices = visible_indices.copy()
-        draw_positions = positions[visible_indices]
         draw_radii = radii[visible_indices]
         draw_colors = colors[visible_indices]
         self._pyvista_atom_positions = draw_positions.copy()
@@ -4916,6 +5119,12 @@ class AtomicStructureViewer(QWidget):
         if len(draw_positions) == 0:
             return False
 
+        self._remove_pyvista_actor_group(
+            [] if self._pyvista_ghost_actor is None else [self._pyvista_ghost_actor]
+        )
+        self._pyvista_ghost_actor = self._draw_pyvista_ghost_atoms(
+            plotter, pv, positions, colors, radii
+        )
         self._remove_pyvista_selection_overlay()
         self._remove_pyvista_pick_actor()
         if self._pyvista_atom_actor is not None:
@@ -5154,13 +5363,11 @@ class AtomicStructureViewer(QWidget):
         )
         if len(positions) == 0 or len(radii) != len(positions):
             return False
-        visible_mask = self._visible_atom_mask(positions)
-        if not np.array_equal(np.flatnonzero(visible_mask), self._pyvista_atom_lookup_indices):
+        visible_indices, draw_positions = self._drawn_atom_rows(positions)
+        if not np.array_equal(visible_indices, self._pyvista_atom_lookup_indices):
             return False
         spins_shown = self._show_spins.isChecked() and self._spins is not None
-        visible_spins = (
-            self._filtered_spin_values(self._spins, visible_mask) if spins_shown else None
-        )
+        visible_spins = self._drawn_spin_values(visible_indices) if spins_shown else None
         pv = None
         if visible_spins is not None:
             pv, _qt_interactor = _pyvista_modules()
@@ -5179,8 +5386,8 @@ class AtomicStructureViewer(QWidget):
             self._pyvista_spin_actors = self._draw_pyvista_spins(
                 plotter,
                 pv,
-                positions[visible_mask],
-                radii[visible_mask],
+                draw_positions,
+                radii[visible_indices],
                 visible_spins,
             )
             if self._pyvista_spin_actors:
@@ -5249,17 +5456,13 @@ class AtomicStructureViewer(QWidget):
     def _draw_pyvista_selection(
         self, plotter, pv, positions: np.ndarray, radii: np.ndarray
     ) -> None:
-        atoms = tuple(
-            int(atom_index)
-            for atom_index in self._selected_indexes
-            if 0 <= atom_index < len(positions)
-        )
+        atoms, centres = self._selection_spheres(positions)
         if not atoms:
             return
         style = _viewer_style()
         highlight = _build_pyvista_sphere_glyphs(
             pv,
-            positions=positions[list(atoms)],
+            positions=centres,
             radii=1.18 * np.asarray(radii, dtype=float)[list(atoms)],
             # As fine as the atoms it wraps, or coarser when more atoms are selected than
             # drawn (slice planes hide atoms but not their highlight).
@@ -5278,6 +5481,29 @@ class AtomicStructureViewer(QWidget):
             pbr=False,
             render=False,
         )
+
+    def _selection_spheres(self, positions: np.ndarray) -> tuple[tuple[int, ...], np.ndarray]:
+        """The atom and centre of each selection highlight sphere.
+
+        A selected atom is highlighted where it is drawn: with a focus, at each of
+        its focused images, or at its own position when none is focused.
+        """
+
+        atoms = [
+            int(atom_index)
+            for atom_index in self._selected_indexes
+            if 0 <= atom_index < len(positions)
+        ]
+        if self._atom_focus is None or not atoms:
+            return tuple(atoms), positions[atoms]
+        indexes, drawn = self._drawn_atom_rows(positions)
+        sphere_atoms: list[int] = []
+        centres: list[np.ndarray] = []
+        for atom in atoms:
+            rows = np.flatnonzero(indexes == atom)
+            sphere_atoms.extend([atom] * max(len(rows), 1))
+            centres.extend(drawn[rows] if len(rows) else [positions[atom]])
+        return tuple(sphere_atoms), np.asarray(centres, dtype=float).reshape(-1, 3)
 
     def _pyvista_bonds(
         self,
@@ -5298,6 +5524,8 @@ class AtomicStructureViewer(QWidget):
         neighbour_list = NeighborList(cutoffs, self_interaction=False, bothways=True, skin=0.0)
         neighbour_list.update(self._atoms)
         cell = np.asarray(self._atoms.cell, dtype=float)
+        if self._atom_focus is not None and len(positions) == len(self._atoms):
+            return self._pyvista_focus_bonds(positions, colors, radii, neighbour_list, cell)
         bonds: list[_PyVistaBond] = []
         for atom_index in range(len(self._atoms)):
             if atom_index >= len(positions) or not visible_mask[atom_index]:
@@ -5326,6 +5554,80 @@ class AtomicStructureViewer(QWidget):
                     )
                 )
         return bonds
+
+    def _pyvista_focus_bonds(
+        self,
+        positions: np.ndarray,
+        colors: np.ndarray,
+        radii: np.ndarray,
+        neighbour_list: NeighborList,
+        cell: np.ndarray,
+    ) -> list[_PyVistaBond]:
+        """The bonds between focused images, across cell boundaries too (``set_atom_focus``)."""
+
+        indexes, shifts = self._focus_rows(positions)
+        rows = {
+            (int(index), (int(shift[0]), int(shift[1]), int(shift[2]))): row
+            for row, (index, shift) in enumerate(zip(indexes, shifts, strict=True))
+        }
+        bonds: list[_PyVistaBond] = []
+        for row, (atom_index, shift) in enumerate(zip(indexes, shifts, strict=True)):
+            neighbours, offsets = neighbour_list.get_neighbors(int(atom_index))
+            start = positions[atom_index] + shift @ cell
+            for neighbour_index, offset in zip(neighbours, offsets):
+                image = shift + np.asarray(offset, dtype=int)
+                other = rows.get(
+                    (int(neighbour_index), (int(image[0]), int(image[1]), int(image[2])))
+                )
+                if other is None or other <= row:
+                    continue
+                bond_radius = float(
+                    np.clip(0.18 * min(radii[atom_index], radii[neighbour_index]), 0.06, 0.16)
+                )
+                bonds.append(
+                    _PyVistaBond(
+                        atoms=(int(atom_index), int(neighbour_index)),
+                        start=start,
+                        end=positions[neighbour_index] + image @ cell,
+                        start_color=colors[atom_index],
+                        end_color=colors[neighbour_index],
+                        radius=bond_radius,
+                        start_radius=float(radii[atom_index]),
+                        end_radius=float(radii[neighbour_index]),
+                    )
+                )
+        return bonds
+
+    def _draw_pyvista_ghost_atoms(
+        self, plotter, pv, positions: np.ndarray, colors: np.ndarray, radii: np.ndarray
+    ):
+        """Draw the atoms a focus leaves out, faint and unpickable; ``None`` when there are none."""
+
+        ghosts = self._ghost_atom_indices(positions)
+        self._pyvista_ghost_indices = ghosts
+        if len(ghosts) == 0:
+            return None
+        glyphs = _build_pyvista_atom_glyph_mesh(
+            pv,
+            positions=positions[ghosts],
+            radii=radii[ghosts],
+            colors=colors[ghosts],
+            resolution=_sphere_resolution(len(positions)),
+        )
+        return plotter.add_mesh(
+            glyphs,
+            scalars="atom_rgb",
+            rgb=True,
+            opacity=_GHOST_ATOM_ALPHA,
+            smooth_shading=True,
+            ambient=0.74,
+            diffuse=0.22,
+            specular=0.0,
+            specular_power=1.0,
+            pbr=False,
+            pickable=False,
+            render=False,
+        )
 
     def _pyvista_bond_mesh(self, pv, bonds: list[_PyVistaBond]):
         """One tube mesh drawing every bond, or ``None`` when there is no bond to draw.

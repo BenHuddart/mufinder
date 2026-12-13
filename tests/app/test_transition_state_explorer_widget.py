@@ -1620,3 +1620,53 @@ def test_saved_transition_state_held_by_a_running_neb_cannot_be_marked_or_remove
     explorer.set_saved_transition_states(rows, selected_site_id="ts-unrelaxed")
     qapp.processEvents()
     assert explorer._remove_ts_button.isEnabled()
+
+
+def test_choosing_another_hop_fits_the_whole_structure_again(explorer, qapp) -> None:
+    host = _cubic_host(8.0)
+    hops = [
+        ExplorerHopOption(
+            key="hop-near",
+            label="Near hop",
+            start_fractional=(0.1, 0.1, 0.1),
+            end_fractional=(0.2, 0.1, 0.1),
+            structure=host,
+            candidates=(),
+        ),
+        ExplorerHopOption(
+            key="hop-far",
+            label="Far hop",
+            start_fractional=(0.8, 0.9, 0.9),
+            end_fractional=(0.9, 0.9, 0.9),
+            structure=host,
+            candidates=(),
+        ),
+    ]
+    explorer.set_hops(hops, selected_key="hop-near")
+    qapp.processEvents()
+    viewer = explorer.viewer
+    camera = viewer._canvas.plotter.camera
+    fitted_scale = camera.parallel_scale
+    # Pan onto the near hop and zoom right in on it.
+    near = np.array([0.15, 0.1, 0.1]) * 8.0
+    offset = np.asarray(camera.position, dtype=float) - np.asarray(camera.focal_point, dtype=float)
+    camera.focal_point = tuple(near)
+    camera.position = tuple(near + offset)
+    camera.parallel_scale = 0.15 * fitted_scale
+    viewer._poll_pyvista_camera()
+
+    assert explorer.select_hop("hop-far")
+    qapp.processEvents()
+
+    assert camera.parallel_scale == pytest.approx(fitted_scale)
+    assert viewer._points_on_canvas(np.array([[6.4, 7.2, 7.2], [7.2, 7.2, 7.2]]))
+
+    # A refresh that drops the shown hop moves to another and fits again too.
+    camera.parallel_scale = 0.15 * fitted_scale
+    viewer._poll_pyvista_camera()
+    explorer.set_hops(hops[:1])
+    qapp.processEvents()
+
+    assert explorer.selected_hop_key() == "hop-near"
+    assert camera.parallel_scale == pytest.approx(fitted_scale)
+    assert viewer._points_on_canvas(np.array([[6.4, 7.2, 7.2], [7.2, 7.2, 7.2]]))

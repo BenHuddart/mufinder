@@ -653,9 +653,11 @@ class MuonGenerationWidget(QWidget):
         self._manual_y.valueChanged.connect(self._emit_state)
         self._manual_z.valueChanged.connect(self._emit_state)
         self._manual_coord_system.currentIndexChanged.connect(self._sync_viewer_overlays)
-        self._manual_x.valueChanged.connect(self._sync_viewer_overlays)
-        self._manual_y.valueChanged.connect(self._sync_viewer_overlays)
-        self._manual_z.valueChanged.connect(self._sync_viewer_overlays)
+        # The marker follows each keystroke; the view refits, if it must, only once
+        # the coordinate is entered, so a half-typed value never moves the camera.
+        for manual_edit in (self._manual_x, self._manual_y, self._manual_z):
+            manual_edit.valueChanged.connect(self._redraw_manual_marker)
+            manual_edit.editingFinished.connect(self._sync_viewer_overlays)
         self._site_table.itemSelectionChanged.connect(self._sync_viewer_overlays)
         self._site_table.itemSelectionChanged.connect(self._update_cluster_button_state)
         self._site_table.itemSelectionChanged.connect(self._update_delete_button_state)
@@ -1525,7 +1527,10 @@ class MuonGenerationWidget(QWidget):
             return {"cartesian": values}
         return {"fractional": values}
 
-    def _sync_viewer_overlays(self) -> None:
+    def _redraw_manual_marker(self) -> None:
+        self._sync_viewer_overlays(keep_in_view=False)
+
+    def _sync_viewer_overlays(self, *, keep_in_view: bool = True) -> None:
         if self._host_structure is None:
             return
         method = self._current_method()
@@ -1550,3 +1555,6 @@ class MuonGenerationWidget(QWidget):
                 }
             ]
         )
+        if keep_in_view:
+            # A zoom or pan the user made stays while it shows every marked site.
+            self._viewer.keep_in_view(positions)

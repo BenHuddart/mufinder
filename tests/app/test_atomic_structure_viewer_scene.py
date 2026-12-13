@@ -6,6 +6,8 @@ point, selection, bond and spin overlays that update without a full re-render.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -19,6 +21,7 @@ from mufinder.app.atomic_structure_viewer import (
     _build_pyvista_sphere_mesh,
     _build_pyvista_spin_arrow_mesh,
     _CameraState,
+    _GHOST_ATOM_ALPHA,
     _draw_atom_spheres,
     _draw_spin_arrows,
     _draw_split_bond_cylinder,
@@ -1413,3 +1416,359 @@ def test_atomic_structure_viewer_normalizes_pyvista_light_direction(qapp) -> Non
 
     assert np.allclose(widget._viewer._pyvista_light_direction, [1.0, 0.0, 0.0])
     widget.close()
+
+
+def _focus_structure() -> Structure:
+    """Si 1.25 Å from O across the a boundary of a 5 Å cube, and a far Si."""
+
+    return host_structure(
+        species=("Si", "O", "Si"),
+        positions=((0.05, 0.5, 0.5), (0.8, 0.5, 0.5), (0.5, 0.1, 0.5)),
+    )
+
+
+#: The first Si at its image in the next cell along a, and the O in the cell.
+_FOCUS = [(0, (1, 0, 0)), (1, (0, 0, 0))]
+
+
+def test_atom_focus_draws_the_focused_images_and_ghosts_the_other_atoms(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer._show_bonds.setChecked(True)
+        viewer.set_structure(_focus_structure())
+        assert viewer._pyvista_ghost_actor is None
+        # In the cell the Si and the O are 3.75 Å apart: no bond is drawn.
+        assert viewer._pyvista_bond_actors == []
+
+        viewer.set_atom_focus(_FOCUS)
+
+        assert viewer.atom_focus() == _FOCUS
+        assert viewer._pyvista_atom_lookup_indices.tolist() == [0, 1]
+        np.testing.assert_allclose(
+            viewer._pyvista_atom_positions, [[5.25, 2.5, 2.5], [4.0, 2.5, 2.5]]
+        )
+        # The first Si's own position is not focused, so it is ghosted with the far Si.
+        assert viewer._pyvista_ghost_indices.tolist() == [0, 2]
+        ghost = viewer._pyvista_ghost_actor
+        assert ghost is not None
+        assert ghost.kwargs["pickable"] is False
+        assert ghost.GetProperty().opacity == pytest.approx(_GHOST_ATOM_ALPHA)
+        # The bond joins the focused images across the cell boundary.
+        bonds = viewer._pyvista_bonds(
+            viewer._pyvista_all_atom_positions,
+            viewer._pyvista_all_atom_colors,
+            viewer._pyvista_all_atom_radii,
+        )
+        assert [bond.atoms for bond in bonds] == [(0, 1)]
+        np.testing.assert_allclose(bonds[0].start, [5.25, 2.5, 2.5])
+        np.testing.assert_allclose(bonds[0].end, [4.0, 2.5, 2.5])
+        assert len(viewer._pyvista_bond_actors) == 1
+
+        # The image outside the cell picks its atom; a ghost picks nothing.
+        assert viewer._on_pyvista_point_picked((2.5, 0.5, 2.5)) is False
+        assert viewer._on_pyvista_point_picked((5.25, 2.5, 2.5)) is True
+        assert viewer.selected_atom_indices() == (0,)
+
+        viewer.set_atom_focus(None)
+
+        assert viewer.atom_focus() is None
+        assert viewer._pyvista_ghost_actor is None
+        assert viewer._pyvista_atom_lookup_indices.tolist() == [0, 1, 2]
+        assert viewer._pyvista_bond_actors == []
+    finally:
+        viewer.close()
+
+
+def test_atom_focus_keeps_the_camera_and_redraws_only_when_it_changes(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        viewer.frame_points(
+            [[4.0, 2.5, 2.5], [5.25, 2.5, 2.5]],
+            look_across=[1.0, 0.0, 0.0],
+            visible_width_ang=6.0,
+        )
+        limits, auto_fit, state = viewer._limits, viewer._auto_fit, viewer._camera_state
+        renders = count_scene_renders(monkeypatch)
+
+        viewer.set_atom_focus(_FOCUS)
+        viewer.set_atom_focus(list(_FOCUS))
+        viewer.set_atom_focus(None)
+        viewer.set_atom_focus(None)
+
+        # Set, then cleared: two rebuilds; the same focus again, and no focus twice, none.
+        assert renders[viewer] == 2
+        assert viewer._limits == limits
+        assert viewer._auto_fit is auto_fit
+        assert viewer._camera_state == state
+    finally:
+        viewer.close()
+
+
+def test_a_geometry_update_moves_the_focused_and_ghosted_atoms_in_place(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        viewer.set_atom_focus(_FOCUS)
+        atom_actor, ghost_actor = viewer._pyvista_atom_actor, viewer._pyvista_ghost_actor
+        ghost_points = np.asarray(ghost_actor.mesh.points).copy()
+        renders = count_scene_renders(monkeypatch)
+        moved = dataclasses.replace(
+            structure,
+            fractional_positions=[[0.05, 0.5, 0.5], [0.82, 0.5, 0.5], [0.5, 0.12, 0.5]],
+        )
+
+        viewer.update_structure_geometry_preserving_view(moved)
+
+        assert renders[viewer] == 0
+        assert viewer._pyvista_atom_actor is atom_actor
+        assert viewer._pyvista_ghost_actor is ghost_actor
+        assert viewer.atom_focus() == _FOCUS
+        np.testing.assert_allclose(
+            viewer._pyvista_atom_positions, [[5.25, 2.5, 2.5], [4.1, 2.5, 2.5]]
+        )
+        # The far Si moved 0.1 Å along b; the ghosted first Si stayed.
+        shift = np.asarray(ghost_actor.mesh.points) - ghost_points
+        assert np.allclose(shift[:, 0], 0.0) and np.allclose(shift[:, 2], 0.0)
+        assert shift[:, 1].max() == pytest.approx(0.1)
+        assert shift[:, 1].min() == pytest.approx(0.0)
+
+        # Loading a structure clears the focus.
+        viewer.set_structure(structure)
+        assert viewer.atom_focus() is None
+    finally:
+        viewer.close()
+
+
+def test_atom_focus_draws_spin_arrows_on_the_focused_images_only(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        viewer.set_atom_focus(_FOCUS)
+
+        viewer.set_spins([1.5, -2.0, 3.0])
+
+        assert viewer._show_spins.isChecked()
+        assert np.array_equal(viewer._pyvista_drawn_spins, [1.5, -2.0])
+        assert len(viewer._pyvista_spin_actors) == 1
+    finally:
+        viewer.close()
+
+
+def test_an_empty_atom_focus_ghosts_every_atom(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+
+        viewer.set_atom_focus([])
+
+        assert viewer.atom_focus() == []
+        assert viewer._pyvista_atom_lookup_indices.tolist() == []
+        assert viewer._pyvista_ghost_indices.tolist() == [0, 1, 2]
+    finally:
+        viewer.close()
+
+
+def test_a_selected_atom_is_highlighted_at_its_focused_image(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        viewer.set_atom_focus(_FOCUS)
+
+        assert viewer._on_pyvista_point_picked((5.25, 2.5, 2.5)) is True
+
+        highlight = viewer._pyvista_selection_actor.mesh
+        np.testing.assert_allclose(np.mean(highlight.points, axis=0), [5.25, 2.5, 2.5], atol=1e-4)
+        # A far Si, ghosted, is highlighted where it is.
+        viewer.select_atoms([2])
+        highlight = viewer._pyvista_selection_actor.mesh
+        np.testing.assert_allclose(np.mean(highlight.points, axis=0), [2.5, 0.5, 2.5], atol=1e-4)
+    finally:
+        viewer.close()
+
+
+def test_a_view_preserving_load_clears_the_atom_focus(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        viewer.set_atom_focus(_FOCUS)
+
+        viewer.set_structure_preserving_view(dataclasses.replace(structure, label="other"))
+
+        assert viewer.atom_focus() is None
+        assert viewer._pyvista_ghost_actor is None
+    finally:
+        viewer.close()
+
+
+def test_slice_planes_judge_each_focused_image_where_it_is_drawn(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        # A plane across the middle of the cell, at x = 2.5 Å; the default camera looks
+        # from +x, so the atoms beyond it are in front and hidden.
+        viewer.set_slice_planes(
+            [
+                {
+                    "x_coordinates": np.array([[2.5, 2.5], [2.5, 2.5]], dtype=float),
+                    "y_coordinates": np.array([[0.0, 5.0], [0.0, 5.0]], dtype=float),
+                    "z_coordinates": np.array([[0.0, 0.0], [5.0, 5.0]], dtype=float),
+                    "values": np.zeros((2, 2), dtype=float),
+                    "anchor": np.array([2.5, 0.0, 0.0], dtype=float),
+                    "normal": np.array([1.0, 0.0, 0.0], dtype=float),
+                    "minimum": 0.0,
+                    "maximum": 1.0,
+                }
+            ]
+        )
+        viewer.set_hide_atoms_in_front_of_planes(True)
+
+        # The first Si at its own position, x = 0.25 Å, and one cell on, x = 5.25 Å.
+        viewer.set_atom_focus([(0, (0, 0, 0)), (0, (1, 0, 0))])
+
+        assert viewer._pyvista_atom_lookup_indices.tolist() == [0]
+        np.testing.assert_allclose(viewer._pyvista_atom_positions, [[0.25, 2.5, 2.5]])
+    finally:
+        viewer.close()
+
+
+def test_an_empty_focus_keeps_the_overlays_and_survives_a_geometry_update(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        with viewer.batch_update():
+            viewer.set_atom_focus([])
+            viewer.set_point_overlays([{"positions": [[1.0, 1.0, 1.0]], "colors": "red"}])
+            viewer.set_line_overlays([{"start": (1.0, 1.0, 1.0), "end": (2.0, 1.0, 1.0)}])
+        assert viewer._pyvista_point_overlay_actors
+        assert viewer._pyvista_line_overlay_actors
+
+        viewer.update_structure_geometry_preserving_view(
+            dataclasses.replace(
+                structure,
+                fractional_positions=[[0.05, 0.5, 0.5], [0.82, 0.5, 0.5], [0.5, 0.1, 0.5]],
+            )
+        )
+
+        assert viewer.atom_focus() == []
+        assert viewer._pyvista_ghost_indices.tolist() == [0, 1, 2]
+        assert viewer.has_line_overlays()
+        assert viewer._pyvista_point_overlay_actors
+    finally:
+        viewer.close()
+
+
+def test_a_scene_rebuild_keeps_the_zoom_the_user_set(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        camera.parallel_scale = 0.5 * camera.parallel_scale
+        viewer._poll_pyvista_camera()
+        zoomed = camera.parallel_scale
+
+        viewer.set_atom_focus(_FOCUS)
+        viewer._show_cell.setChecked(False)
+
+        assert camera.parallel_scale == pytest.approx(zoomed)
+    finally:
+        viewer.close()
+
+
+def _zoom_and_pan(viewer: AtomicStructureViewer, *, zoom: float, pan: Sequence[float]) -> None:
+    """Zoom and pan the live camera as a mouse would, then let the viewer notice."""
+
+    camera = viewer._canvas.plotter.camera
+    shift = np.asarray(pan, dtype=float)
+    camera.focal_point = tuple(np.asarray(camera.focal_point, dtype=float) + shift)
+    camera.position = tuple(np.asarray(camera.position, dtype=float) + shift)
+    camera.parallel_scale = zoom * camera.parallel_scale
+    viewer._poll_pyvista_camera()
+
+
+@pytest.mark.parametrize("with_focus", [False, True])
+def test_moving_the_atoms_in_place_keeps_the_zoom_the_user_set(qapp, with_focus) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        if with_focus:
+            viewer.set_atom_focus(_FOCUS)
+        _zoom_and_pan(viewer, zoom=0.4, pan=(0.0, 0.5, 0.0))
+        camera = viewer._canvas.plotter.camera
+        zoomed = camera.parallel_scale
+        focal = tuple(camera.focal_point)
+        actor = viewer._pyvista_atom_actor
+
+        viewer.update_structure_geometry_preserving_view(
+            dataclasses.replace(
+                structure,
+                fractional_positions=[[0.06, 0.5, 0.5], [0.81, 0.5, 0.5], [0.5, 0.12, 0.5]],
+            )
+        )
+
+        assert viewer._pyvista_atom_actor is actor  # moved in place, not rebuilt
+        assert camera.parallel_scale == pytest.approx(zoomed)
+        assert tuple(camera.focal_point) == pytest.approx(focal)
+    finally:
+        viewer.close()
+
+
+def test_frame_structure_fits_everything_again_from_the_same_side(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        fitted_scale = camera.parallel_scale
+        fitted_focal = tuple(camera.focal_point)
+        viewer._axis.view_init(elev=20.0, azim=40.0)
+        viewer._store_view()
+        direction = viewer.current_view_direction()
+        _zoom_and_pan(viewer, zoom=0.3, pan=(1.5, -1.0, 0.0))
+
+        viewer.frame_structure()
+
+        assert camera.parallel_scale == pytest.approx(fitted_scale)
+        assert tuple(camera.focal_point) == pytest.approx(fitted_focal)
+        assert viewer.current_view_direction() == pytest.approx(direction, abs=1e-6)
+    finally:
+        viewer.close()
+
+
+def test_keep_in_view_refits_only_when_a_point_is_off_the_canvas(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        fitted_scale = camera.parallel_scale
+        _zoom_and_pan(viewer, zoom=0.25, pan=(0.0, 0.0, 0.0))
+        zoomed = camera.parallel_scale
+        focal = np.asarray(camera.focal_point, dtype=float)
+
+        viewer.keep_in_view([focal])
+        assert camera.parallel_scale == pytest.approx(zoomed)
+
+        viewer.keep_in_view([focal, focal + 4.0 * np.asarray(camera.up, dtype=float)])
+        assert camera.parallel_scale == pytest.approx(fitted_scale)
+    finally:
+        viewer.close()

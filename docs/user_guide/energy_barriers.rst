@@ -176,8 +176,9 @@ Running the workflow
          to site 1 hops, along c and along [1 -1 0], ready, and the site 1 to
          site 2 hop, completed, with Forward +495 meV, Reverse +213 meV and
          Method NEB. The hop along [1 -1 0] is selected: the viewer below shows
-         its arrow over the atoms of the pristine supercell, and the step card
-         beside it shows its direct saddle route and NEB route.
+         its arrow over the atoms within 4 A of it, the rest of the pristine
+         supercell ghosted, and the step card beside it shows its direct saddle
+         route and NEB route.
 
    The hops of the GdRu₂Si₂ worked example (:doc:`/user_guide/examples/gdru2si2`),
    with one hop that has not run selected.
@@ -203,7 +204,7 @@ The viewer
   Shows the current hop: before its band, the pristine supercell framed on the
   hop (see `A hop before its band`_); with a finished band, the selected image
   of the band, with the ``◀ Image n / N ▶`` stepper at the end of the viewer's
-  controls, beside ``Pop out viewer`` where the row has room and on a row of its
+  controls, beside ``Pop out`` where the row has room and on a row of its
   own otherwise. Either way the camera looks across the hop, with the hop
   running left to right across the middle of the view with its own length,
   and never less than 1.5 Å, of host on each side, so a hop of 1.5 Å or more spans
@@ -211,6 +212,20 @@ The viewer
   view widens only to keep the saddle and the band's track inside it. The hop's
   markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
   the viewer is blank and only the card speaks.
+
+  ``Clip`` (Clip to hop), ticked when the page opens, shows at full strength only the
+  atoms within 4 Å of the hop: of the straight hop, of the hop through its linked
+  saddle, or of the band's muon track. Periodic images count, so an atom of the
+  next cell near a hop that crosses the cell's boundary is drawn there, outside
+  the cell outline. The rest of the supercell is ghosted: drawn faint, with no
+  bonds or spin arrows, and not selectable. Bonds and spin arrows show for the
+  kept atoms only. A band keeps every atom that comes within 4 Å of the track in
+  any of its images, so no atom appears or vanishes as you step it, and the host
+  atoms still move; each atom of a band is drawn on the side of the cell
+  boundary where the band starts it. A hop with no atom within 4 Å shows every
+  atom ghosted. Clipping leaves the camera and its zoom where they are. The choice holds
+  until MuFinder closes, in the popped-out viewer too; with no hop shown the box
+  is unavailable.
 
 The step card
   Names the current hop in full, with its length and its charge state beside
@@ -730,7 +745,7 @@ Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on r
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project.
 
-``Pop out viewer`` moves the structure viewer into its own resizable window,
+``Pop out`` moves the structure viewer into its own resizable window,
 ``Energy Barriers - Structure viewer``, while it
 stays linked to the page, which is useful for larger supercells on small screens.
 The window floats above the main window and takes the image stepper with it, so the

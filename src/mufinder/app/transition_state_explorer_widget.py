@@ -1629,6 +1629,9 @@ class TransitionStateExplorerWidget(QWidget):
         changed = hop.key != self._active_hop_key
         self._active_hop_key = hop.key
         self._hop_combo.setToolTip(hop.label)
+        if changed:
+            # Another hop: fit the whole structure again, as opening the window does.
+            self._viewer.frame_structure()
 
         self._structure = self._resolve_hop_structure(hop)
         self._uep_field = self._resolve_hop_uep_field(hop)

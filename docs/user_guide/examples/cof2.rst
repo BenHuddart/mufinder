@@ -321,7 +321,8 @@ CASTEP outputs in :doc:`/user_guide/examples/gdru2si2`.
 
 .. figure:: ../../_generated/screenshots/energy_barriers_page.webp
    :alt: The Energy Barriers page with the 4c to 4c hop of 1.59 A in the
-         Hops table, its arrow in the pristine supercell, and its step card.
+         Hops table, its arrow among the atoms within 4 A of it in the
+         pristine supercell, and its step card.
 
    The 4c to 4c hop along c.
 
