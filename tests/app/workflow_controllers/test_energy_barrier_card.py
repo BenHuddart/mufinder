@@ -1219,6 +1219,11 @@ def test_a_catalogued_site_note_words_its_records() -> None:
         "catalogued transition state, positive muon; relaxation 'mu-ts_1', muon fixed; "
         "muon Hessian: not run; ΔE +50 meV from the initial site."
     )
+    # A Hessian under way is not asked for again; one staged but not run still is.
+    running = MuonHessianLine("ts", OwnerDisposition.ACTIVE, status="running")
+    assert catalogue_site_note(replace(readout, hessian=running)).hessian_tested
+    staged = MuonHessianLine("ts", OwnerDisposition.STAGED)
+    assert not catalogue_site_note(replace(readout, hessian=staged)).hessian_tested
     # No energy is given when the relaxations are not comparable.
     assert "ΔE" not in catalogue_site_note(replace(readout, relative_energy_eV=None)).detail
 

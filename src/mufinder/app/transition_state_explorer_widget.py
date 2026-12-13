@@ -297,7 +297,7 @@ class CatalogueSiteNote:
     ``"initial"``, ``"final"`` or ``"both"`` for the hop's own site, else ``""``.
     ``detail`` is one sentence for the tooltip (kind, charge state, relaxation,
     muon Hessian and any comparable energy). ``hessian_tested`` is whether the site
-    has a muon Hessian result.
+    has a muon Hessian result or one under way.
     """
 
     name: str

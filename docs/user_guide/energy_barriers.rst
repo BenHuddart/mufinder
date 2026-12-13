@@ -859,7 +859,7 @@ the hop's own sites ``A symmetry copy of the final site is within 0.01 Å of
 here, 0.78 Å from the straight hop.``, with distances rounded up to the next
 0.01 Å. Further matches add ``N more catalogued sites are within 0.1 Å of here
 too.``. On a candidate judged ``Zero force at midpoint``, ``Exchange axis`` or
-``Exchange plane`` whose matched site has no muon Hessian result, the note ends
+``Exchange plane`` whose matched site has no muon Hessian result and none under way, the note ends
 ``It may be a saddle: run a muon Hessian.``.
 
 The tooltips then list every matched site by its full name with how close it is

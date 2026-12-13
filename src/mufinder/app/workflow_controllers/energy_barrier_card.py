@@ -1201,5 +1201,8 @@ def catalogue_site_note(readout: CatalogueSiteReadout) -> CatalogueSiteNote:
         is_transition_state=readout.is_transition_state,
         endpoint=readout.endpoint,
         detail="; ".join(parts) + ".",
-        hessian_tested=readout.hessian.has_result,
+        # A Hessian under way is not asked for again.
+        hessian_tested=(
+            readout.hessian.has_result or readout.hessian.disposition is OwnerDisposition.ACTIVE
+        ),
     )

@@ -4233,6 +4233,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             # other is matched when it is shown, and keeps meanwhile what it last had.
             shown_hop = explorer.selected_hop_key() if view.choose_dialog_open() else ""
             annotated_hop = ""
+            annotated_signature: object = None
             for cand in candidates:
                 try:
                     preview_structure = energy_barrier_path_preview_structure(document, cand)
@@ -4266,10 +4267,11 @@ class EnergyBarriersController(CompletedRowEditsController):
                 cached_candidates: tuple[TransitionStateCandidate, ...] = ()
                 cached_sites: dict[str, CatalogueSiteNote] = {}
                 if cached_discovery is not None and cand.key == shown_hop:
-                    cached_candidates, cached_sites, _matches = self._catalogue_annotated(
+                    cached_candidates, cached_sites, shown_matches = self._catalogue_annotated(
                         cand, cache_key, cached_discovery
                     )
                     annotated_hop = cand.key
+                    annotated_signature = (shown_matches, _notes_signature(cached_sites))
                 elif cached_discovery is not None:
                     held = self._annotated_ts_candidates.get(cache_key)
                     cached_candidates = held[1] if held is not None else cached_discovery.candidates
@@ -4311,7 +4313,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         selected_after_hops,
                         sel_spec.cache_key,
                         sel_spec.uep_sig,
-                        self._catalogue_signature(selected_after_hops, sel_spec.cache_key),
+                        annotated_signature,
                     )
 
         if view.choose_dialog_open():
@@ -4563,6 +4565,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                 item.generation == self._ts_discovery_generation
                 and explorer is not None
                 and hasattr(explorer, "set_hop_candidates")
+                # A hop no longer shown is matched and shown from the cache when it is.
+                and explorer.selected_hop_key() == item.hop_key
             ):
                 candidates, sites, matches = self._catalogue_annotated(
                     self._explorer_hop_sources.get(item.hop_key), item.cache_key, item.discovery
@@ -5754,17 +5758,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._annotated_ts_candidates[cache_key] = (matches, candidates)
         notes = {key: catalogue_site_note(readout) for key, readout in matched.sites.items()}
         return candidates, notes, matches
-
-    def _catalogue_signature(self, hop_key: str, cache_key: tuple[object, ...]) -> object:
-        """The catalogue matches the explorer was last given for ``hop_key``'s discovery."""
-
-        discovery = self._ts_candidates_cache.get(cache_key)
-        if discovery is None:
-            return None
-        _candidates, sites, matches = self._catalogue_annotated(
-            self._explorer_hop_sources.get(hop_key), cache_key, discovery
-        )
-        return (matches, _notes_signature(sites))
 
     def _discover_hop_candidates_sync(
         self, spec: _ExplorerHopDiscoverySpec

@@ -4009,6 +4009,10 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
         eb = window._energy_barriers_view
         assert eb is not None
         eb.open_choose_dialog()
+        # The chooser is a window of its own: it is the one sized.
+        eb.choose_dialog.resize(*size)
+        qapp.processEvents()
+        assert (eb.choose_dialog.width(), eb.choose_dialog.height()) == size
         explorer = eb.transition_state_explorer
         card = explorer._verdict_card
         table = explorer._candidates_table
@@ -4048,4 +4052,80 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
     finally:
         window.close()
         window.deleteLater()
+        qapp.processEvents()
+
+
+def test_a_search_finishing_for_a_hop_no_longer_shown_leaves_the_shown_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    release = threading.Event()
+    started = threading.Event()
+    real_enumerate = eb_mod.discover_transition_state_candidates
+    real_match = eb_mod.transition_state_catalogue_matches
+    matched_hops: list[str] = []
+
+    def _enumerate(**kwargs):
+        # The second hop's search waits; the first answers at once.
+        if tuple(round(float(v), 6) for v in kwargs["end_fractional"]) == (0.25, 0.75, 0.25):
+            started.set()
+            release.wait(timeout=30)
+        return real_enumerate(**kwargs)
+
+    def _match(document, hop, discovery, **kwargs):
+        matched_hops.append(hop.key)
+        return real_match(document, hop, discovery, **kwargs)
+
+    monkeypatch.setattr(eb_mod, "discover_transition_state_candidates", _enumerate)
+    monkeypatch.setattr(eb_mod, "transition_state_catalogue_matches", _match)
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=2
+    )
+    # The second hop goes to another image of the final site.
+    for sources in (
+        document.ui_state["energy_barriers_form"]["generated_sources"],
+        definition.parameters["configuration"]["sources"],
+    ):
+        sources[1]["path_end_fractional"] = [0.25, 0.75, 0.25]
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    combo = explorer._hop_combo
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        first = explorer.selected_hop_key()
+        shown = [explorer._candidates_table.item(r, 0).text() for r in range(3)]
+
+        # Show the other hop, whose search waits, then go back to the first.
+        combo.setCurrentIndex(1 - combo.currentIndex())
+        assert started.wait(timeout=30)
+        combo.setCurrentIndex(combo.findData(first))
+        qapp.processEvents()
+        matched_hops.clear()
+        release.set()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+
+        # The hidden hop's answer is kept for later, not matched or shown now.
+        assert explorer.selected_hop_key() == first
+        assert all(key == first for key in matched_hops)
+        assert [explorer._candidates_table.item(r, 0).text() for r in range(3)] == shown
+    finally:
+        release.set()
+        widget.choose_dialog.close()
+        widget.close()
+        widget.deleteLater()
         qapp.processEvents()
