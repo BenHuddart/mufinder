@@ -339,6 +339,22 @@ def test_no_magnetic_counterpart_when_the_spin_operations_are_not_a_group(
     )
 
 
+def test_a_stored_end_within_tolerance_of_any_image_is_reachable() -> None:
+    host = host_structure()
+    # Inversion takes x = 0.00004 to -0.00004, closer than the tolerance: an end
+    # within the tolerance of that image only is still an image, as NEB alignment finds.
+    relaxed = relaxed_muon_supercell(host, (1, 1, 1), (0.00004, 0.5, 0.5))
+
+    (reachable,) = eb.hop_endpoints_reachable(
+        pristine_structure=host,
+        reactant_structure=relaxed,
+        product_structure=relaxed,
+        hops=[((-0.00012, 0.5, 0.5), (0.00004, 0.5, 0.5))],
+    )
+
+    assert reachable == (True, True)
+
+
 # --- One set for every consumer ---------------------------------------------------------
 
 #: Energy Barriers modules: none of them chooses a spin filter itself.

@@ -72,8 +72,10 @@ Compatibility ledger
        a linked saddle; the reason starts ``Not listed by Add hops:`` and says
        which end, and NEB submission is refused for the row. Every stored copy
        is judged against the relaxed structures it was stored with, even when
-       no hop is listed; a saved ``Not regenerated:`` reason is replaced or
-       cleared the same way. A stored hop that
+       no hop is listed, including copies held only in NEB or
+       transition-state-search set definitions; a saved ``Not regenerated:``
+       reason is replaced or cleared the same way. An invalid stored hop with
+       none of a job, settings or saddle is removed from every copy. A stored hop that
        is still a hop but is not listed (longer than the maximum length, or
        equivalent to another row's hop) is left unflagged, and a later Add
        hops that finds a flagged hop valid clears its flag. A reason already

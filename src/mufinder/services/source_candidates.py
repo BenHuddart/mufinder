@@ -2243,6 +2243,50 @@ def energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[
     return lists
 
 
+def energy_barrier_stored_hops(document: ProjectDocument | None) -> list[dict[str, object]]:
+    """Return every stored hop once, from every list that holds hops.
+
+    The lists of :func:`energy_barrier_mutable_source_lists` (the form, and NEB and
+    transition-state-search set definitions), merged by ``key``: the first copy
+    seen is the hop. A hop held only in a definition is included, so Add hops can
+    judge it and never gives its key to another hop.
+    """
+
+    if document is None:
+        return []
+    merged: dict[str, dict[str, object]] = {}
+    for sources in energy_barrier_mutable_source_lists(document):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            key = str(source.get("key", "")).strip()
+            if key and key not in merged:
+                merged[key] = dict(source)
+    return list(merged.values())
+
+
+def remove_stored_hops(document: ProjectDocument, keys: Collection[str]) -> bool:
+    """Remove the stored hops with ``keys`` from every list that holds hops.
+
+    Returns whether any copy was removed.
+    """
+
+    wanted = {str(key) for key in keys if str(key)}
+    if not wanted:
+        return False
+    removed = False
+    for sources in energy_barrier_mutable_source_lists(document):
+        kept = [
+            source
+            for source in sources
+            if not (isinstance(source, dict) and str(source.get("key", "")).strip() in wanted)
+        ]
+        if len(kept) != len(sources):
+            sources[:] = kept
+            removed = True
+    return removed
+
+
 def energy_barrier_form_state(document: ProjectDocument | None) -> dict[str, object]:
     """Return a copy of the Energy Barriers form state, or ``{}``."""
 
@@ -2503,6 +2547,9 @@ class RegeneratedHops:
     #: The keys of the stored hops of the pair that are hops under the operations
     #: used, listed or not (a hop longer than the maximum length is still one).
     valid_keys: frozenset[str] = frozenset()
+    #: The keys of the stored hops that are not hops and keep nothing; see
+    #: :attr:`StoredHopJudgement.removable_keys`.
+    removable_keys: frozenset[str] = frozenset()
 
 
 def keep_stored_path_keys(
@@ -2511,6 +2558,7 @@ def keep_stored_path_keys(
     stored_sources: object,
     *,
     durable_keys: Collection[str] = (),
+    judgement: StoredHopJudgement | None = None,
 ) -> RegeneratedHops:
     """Give regenerated hops the keys of the stored hops they repeat.
 
@@ -2534,7 +2582,8 @@ def keep_stored_path_keys(
     stored hop that is not one gets a reason in
     :attr:`RegeneratedHops.invalid_reasons`, and it is not matched, so it keeps its
     own key and a listed hop takes another. With nothing stored the candidates are
-    returned unchanged.
+    returned unchanged. ``judgement`` is the caller's :func:`judge_stored_hops` of
+    every stored copy, when it judged more hops than ``stored_sources`` holds.
     """
 
     if not candidates:
@@ -2549,8 +2598,15 @@ def keep_stored_path_keys(
         charge_state=charge_state,
     )
     if not pair:
-        return RegeneratedHops(list(candidates))
-    judged = judge_stored_hops(
+        if judgement is None:
+            return RegeneratedHops(list(candidates))
+        return RegeneratedHops(
+            list(candidates),
+            judgement.invalid_reasons,
+            judgement.valid_keys,
+            judgement.removable_keys,
+        )
+    judged = judgement or judge_stored_hops(
         document,
         stored_sources,
         reactant_site_id=str(first.reactant.site.id),
@@ -2558,6 +2614,7 @@ def keep_stored_path_keys(
         charge_state=charge_state,
         durable_keys=durable_keys,
     )
+    unreachable_keys = set(judged.invalid_reasons) | judged.removable_keys
 
     def stored_key(source: Mapping[str, object]) -> str:
         return str(source.get("key", "")).strip()
@@ -2578,7 +2635,7 @@ def keep_stored_path_keys(
         ):
             continue
         ends = _stored_hop_ends(source)
-        if ends is None or id(source) in judged.unreachable_ids:
+        if ends is None or id(source) in judged.unreachable_ids or key in unreachable_keys:
             continue
         hops.append(ends)
         readable.append(source)
@@ -2612,7 +2669,9 @@ def keep_stored_path_keys(
         for source in pair
         if any(source is match for match in matched.values()) or stored_key(source) in durable_keys
     ]
-    taken_keys = {stored_key(source) for source in kept_sources}
+    # A hop that is not a hop is removed, and its key is not given to a listed hop,
+    # so no copy left elsewhere can stand in for that hop.
+    taken_keys = {stored_key(source) for source in kept_sources} | judged.removable_keys
     next_index = max((_stored_path_index(source) for source in kept_sources), default=0) + 1
     kept: list[EnergyBarrierSourceCandidate] = []
     for position, candidate in enumerate(candidates):
@@ -2645,7 +2704,7 @@ def keep_stored_path_keys(
         kept.append(replace(candidate, key=key, path_index=next_index))
         taken_keys.add(key)
         next_index += 1
-    return RegeneratedHops(kept, judged.invalid_reasons, judged.valid_keys)
+    return RegeneratedHops(kept, judged.invalid_reasons, judged.valid_keys, judged.removable_keys)
 
 
 @dataclass(frozen=True, slots=True)
@@ -2658,6 +2717,9 @@ class StoredHopJudgement:
     valid_keys: frozenset[str] = frozenset()
     #: ``id()`` of each stored hop that is not a hop, durable or not.
     unreachable_ids: frozenset[int] = frozenset()
+    #: The keys of the stored hops that are not hops and keep nothing (no job,
+    #: settings or saddle): Add hops removes them from every store.
+    removable_keys: frozenset[str] = frozenset()
 
 
 def judge_stored_hops(
@@ -2678,7 +2740,8 @@ def judge_stored_hops(
     was listed this time. Each hop is judged against the structures it was stored
     with, so a hop from an earlier relaxation of the sites is judged too. A hop
     whose structures, host or positions cannot be read, or whose symmetry cannot be
-    found, is not judged.
+    found, is not judged. ``stored_sources`` is every stored copy, such as
+    :func:`energy_barrier_stored_hops` gives.
     """
 
     pair = _pair_stored_hops(
@@ -2705,6 +2768,7 @@ def judge_stored_hops(
     reasons: dict[str, str] = {}
     valid: set[str] = set()
     unreachable: set[int] = set()
+    removable: set[str] = set()
     for (reactant_id, product_id), members in groups.items():
         reactant = document.structures.get(uuid_or_none(reactant_id))
         product = document.structures.get(uuid_or_none(product_id))
@@ -2723,7 +2787,9 @@ def judge_stored_hops(
             )
         except ValueError:
             continue
-        label = symmetry.label if symmetry is not None else ""
+        if symmetry is None:
+            # No operations were found, which says nothing either way.
+            continue
         for (source, _ends), ends_reached in zip(members, reachable, strict=True):
             key = str(source.get("key", "")).strip()
             if all(ends_reached):
@@ -2732,8 +2798,12 @@ def judge_stored_hops(
                 continue
             unreachable.add(id(source))
             if key and key in durable_keys:
-                reasons[key] = invalid_hop_reason(ends_reached, label)
-    return StoredHopJudgement(reasons, frozenset(valid), frozenset(unreachable))
+                reasons[key] = invalid_hop_reason(ends_reached, symmetry.label)
+            elif key:
+                removable.add(key)
+    return StoredHopJudgement(
+        reasons, frozenset(valid), frozenset(unreachable), frozenset(removable - set(reasons))
+    )
 
 
 def _pair_stored_hops(
@@ -4930,7 +5000,9 @@ __all__ = [
     "invalid_hop_explanation",
     "invalid_hop_reason",
     "is_add_hops_reason",
+    "energy_barrier_stored_hops",
     "judge_stored_hops",
+    "remove_stored_hops",
     "mark_invalid_hops",
     "LEGACY_ADD_HOPS_REASON_PREFIXES",
     "StoredHopJudgement",

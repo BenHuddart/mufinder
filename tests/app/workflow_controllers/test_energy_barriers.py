@@ -1545,7 +1545,7 @@ def test_regenerating_muonium_hops_splits_a_family_without_copying_its_band(
 
 @pytest.mark.parametrize("with_band", [True, False])
 def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpart(
-    tmp_path: Path, with_band: bool
+    tmp_path: Path, with_band: bool, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Muonium at (0.2, 0.2, 0.2): the 0.87 Å hop ends where only an operation that
     # reverses every spin takes the relaxed site, its magnetic counterpart.
@@ -1591,8 +1591,16 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     # Choose… explains the hop itself rather than asking for Add hops again.
     explorer = view.transition_state_explorer
     explorer.active_hop_key = to_counterpart["key"]
+    discovered: list[object] = []
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "discover_transition_state_candidates",
+        lambda **kwargs: discovered.append(kwargs),
+    )
     view.choose_open = True
     controller.refresh_view()
+    # No transition state is looked for: the hop is not valid.
+    assert discovered == []
     assert explorer.failures[to_counterpart["key"]] == explanation[:1].upper() + explanation[1:]
     view.choose_open = False
     # The flag survives saving, and adding the hops again gives the same rows.
@@ -1735,6 +1743,54 @@ def test_add_hops_judges_every_stored_copy_of_a_hop(tmp_path: Path, where: str) 
     # No listed hop takes the flagged hop's key.
     keys = [row["key"] for row in _rows(document)]
     assert len(set(keys)) == len(keys)
+
+
+def test_add_hops_keeps_a_band_key_held_only_in_its_neb_definition(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (invalid,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    _bind_band(service, document, definition, invalid["key"])
+    # The band's hop survives only in its NEB definition.
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [
+        row for row in stored if row["key"] != invalid["key"]
+    ]
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    # No listed hop takes the band's key, and the band's hop says why it is not valid.
+    assert invalid["key"] not in [row["key"] for row in _rows(document)]
+    (copy_in_definition,) = [
+        row
+        for row in definition.parameters["configuration"]["sources"]
+        if row["key"] == invalid["key"]
+    ]
+    assert copy_in_definition["stale_reason"].startswith("Not listed by Add hops:")
+
+
+def test_add_hops_removes_an_invalid_hop_with_nothing_made_for_it_everywhere(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (invalid,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    search = _CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [dict(invalid)]}},
+    )
+    document.calculations[search.id] = search
+    controller = _neb_controller(service, document, output_root)
+
+    # Max length leaves no hop to list; the stored hops are still judged.
+    assert controller.generate_paths(site, site, "0.01") is False
+
+    assert invalid["key"] not in [row["key"] for row in _rows(document)]
+    assert search.parameters["configuration"]["sources"] == []
 
 
 def test_adding_hops_keeps_a_legacy_row_of_the_pairs_other_charge_state(tmp_path: Path) -> None:

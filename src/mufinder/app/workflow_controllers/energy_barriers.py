@@ -205,8 +205,10 @@ from mufinder.services.source_candidates import (
     keep_stored_path_keys,
     invalid_hop_explanation,
     is_add_hops_reason,
+    energy_barrier_stored_hops,
     judge_stored_hops,
     mark_invalid_hops,
+    remove_stored_hops,
     stored_hop_charge_state,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
@@ -1168,19 +1170,20 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         # Every stored hop of the pair, in the form and in path definitions, is judged
         # by itself, whether or not any hop is listed this time.
-        all_stored = energy_barrier_generated_sources(document)
+        all_stored = energy_barrier_stored_hops(document)
         durable_keys = self._durable_hop_keys(document, all_stored)
         charge_state = charge_state_for_job(reactant.job)
+        judged = judge_stored_hops(
+            document,
+            all_stored,
+            reactant_site_id=str(reactant.site.id),
+            product_site_id=str(product.site.id),
+            charge_state=charge_state,
+            durable_keys=durable_keys,
+        )
         if not candidates:
-            judged = judge_stored_hops(
-                document,
-                all_stored,
-                reactant_site_id=str(reactant.site.id),
-                product_site_id=str(product.site.id),
-                charge_state=charge_state,
-                durable_keys=durable_keys,
-            )
-            if mark_invalid_hops(document, judged.invalid_reasons, judged.valid_keys):
+            changed = mark_invalid_hops(document, judged.invalid_reasons, judged.valid_keys)
+            if remove_stored_hops(document, judged.removable_keys) or changed:
                 self.refresh_view()
                 self._context.persist_ui_state(
                     failure_message="Energy Barriers hops were checked, but autosave failed."
@@ -1213,8 +1216,20 @@ class EnergyBarriersController(CompletedRowEditsController):
             and not source.get("charge_state")
             and stored_hop_charge_state(document, source) not in (None, charge_state)
         }
+        # A hop kept only in a path definition is matched and keeps its key when it has
+        # a job, settings or a saddle; other copies there are leftovers of form rows.
+        form_keys = {
+            str(source.get("key", "")).strip()
+            for source in (stored if isinstance(stored, list) else ())
+            if isinstance(source, dict)
+        }
+        matchable = [
+            source
+            for source in all_stored
+            if str(source.get("key", "")).strip() in form_keys | durable_keys
+        ]
         regenerated = keep_stored_path_keys(
-            document, candidates, all_stored, durable_keys=durable_keys
+            document, candidates, matchable, durable_keys=durable_keys, judgement=judged
         )
         new_sources = serialize_energy_barrier_source_candidates(regenerated.candidates)
         for entry in new_sources:
@@ -1234,10 +1249,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             keep_keys=durable_keys | other_charge_keys,
         )
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
+        listed_keys = {candidate.key for candidate in regenerated.candidates}
+        remove_stored_hops(document, regenerated.removable_keys)
         mark_invalid_hops(
             document,
             regenerated.invalid_reasons,
-            {candidate.key for candidate in regenerated.candidates} | regenerated.valid_keys,
+            listed_keys | regenerated.valid_keys,
         )
         self.refresh_view()
         self._context.persist_ui_state(
@@ -4321,6 +4338,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         state_sig = (hop_key, spec.cache_key, spec.uep_sig)
         if self._failed_discovery == (hop_key, spec.cache_key):
             # The explorer still says why; asking again waits for Retry.
+            return
+        flagged = self._hop_failure_text(hop_key, "")
+        if flagged:
+            # Add hops found this hop invalid: no transition state is offered for it.
+            explorer.set_hop_discovery_failed(hop_key, flagged)
+            self._applied_explorer_hop_state = None
             return
         if cached is not None and uep_cached:
             if self._applied_explorer_hop_state == state_sig:

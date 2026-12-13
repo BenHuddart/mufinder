@@ -8,7 +8,7 @@ from enum import StrEnum
 from itertools import combinations
 import logging
 import math
-from typing import Literal, Mapping, Sequence
+from typing import Literal, Sequence
 
 from ase import Atoms
 from ase.build import make_supercell
@@ -21,9 +21,11 @@ from scipy.spatial import Delaunay, cKDTree
 from mufinder.castep_io.ts_parser import TransitionStateImage
 from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.magnetic_properties import (
+    MISMATCHED_SPIN_DATA,
+    NON_COLLINEAR_SPIN_DATA,
     collinear_spins_from_structure,
     has_nonzero_spins,
-    magnetic_moments_are_collinear,
+    unusable_spin_data,
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import Structure
@@ -657,15 +659,13 @@ def hop_endpoints_reachable(
         if symmetry is not None
         else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
     )
+    rotations, translations = (np.asarray(array, dtype=float) for array in operations)
+    # Every operation's image, none merged, and the tolerance inclusive: the test NEB
+    # endpoint alignment (:func:`_operation_onto`) makes.
     lookups = tuple(
         _PeriodicLookup(
-            np.asarray(
-                _symmetry_equivalent_muon_positions(
-                    operations, _single_muon_position(atoms), tol=tol
-                ),
-                dtype=float,
-            ),
-            tol=tol,
+            rotations @ _single_muon_position(atoms) + translations,
+            tol=float(np.nextafter(tol, np.inf)),
             per_coordinate=True,
         )
         for atoms in (reactant, product)
@@ -1678,20 +1678,10 @@ def _collinear_host_spins(structure: Structure) -> list[float] | None:
 def _unusable_host_spins(structure: Structure) -> str:
     """Why the host has spins that cannot be used, or ``""`` when it has none to use."""
 
-    magnetic = structure.properties.get("magnetic_structure")
-    if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
-        return NON_COLLINEAR_SPINS
-    for name in ("atomic_spins", "initial_magnetic_moments"):
-        raw = structure.properties.get(name)
-        if not isinstance(raw, (list, tuple)) or len(raw) == len(structure.species):
-            continue
-        try:
-            values = [float(value) for value in raw]
-        except (TypeError, ValueError):
-            continue
-        if has_nonzero_spins(values):
-            return MISMATCHED_SPINS
-    return ""
+    return {
+        NON_COLLINEAR_SPIN_DATA: NON_COLLINEAR_SPINS,
+        MISMATCHED_SPIN_DATA: MISMATCHED_SPINS,
+    }.get(unusable_spin_data(structure), "")
 
 
 def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:

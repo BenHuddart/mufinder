@@ -571,8 +571,11 @@ ordered start and end positions under the operations of the rule:
   under spin-preserving symmetry. Its final position is not a symmetry image of
   the relaxed final site. Relax a muon at that position separately and add the
   hop to it." A row with an NEB job keeps the job's status and gives the
-  reason in its tooltip, and ``Choose…`` gives the same explanation. Without a
-  job, settings or saddle the row goes.
+  reason in its tooltip, and ``Choose…`` gives the same explanation without
+  looking for transition states. Without a job, settings or saddle the hop goes
+  from every place it is stored, and its key is not given to another hop. A
+  hop is judged against the stored copies in path definitions too, and an NEB
+  band's hop held only there keeps its key.
 
 A stored muonium hop whose start or end only a spin-reversing operation
 reaches from the relaxed site, and that has not been checked by adding the

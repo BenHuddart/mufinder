@@ -827,6 +827,34 @@ def test_judging_stored_hops_checks_each_hop_by_itself(document: ProjectDocument
     )
 
 
+def test_stored_hops_are_not_judged_when_no_symmetry_is_found(
+    document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import mufinder.services.source_candidates as module
+    from mufinder.services.source_candidates import judge_stored_hops
+
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id), max_distance_ang=4.0
+    )
+    first = serialize_energy_barrier_source_candidates(candidates[:1])[0]
+    invalid = dict(first, key="invalid", path_end_fractional=[0.5, 0.5, 0.9])
+    monkeypatch.setattr(module, "hop_symmetry_operations", lambda *_args, **_kwargs: None)
+
+    judged = judge_stored_hops(
+        document,
+        [dict(first, key="valid"), invalid],
+        reactant_site_id=first["reactant_site_id"],
+        product_site_id=first["product_site_id"],
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
+        durable_keys={"valid", "invalid"},
+    )
+
+    assert judged.invalid_reasons == {}
+    assert judged.valid_keys == frozenset()
+
+
 def test_an_invalid_stored_hop_does_not_take_a_listed_hops_key(
     document: ProjectDocument, monkeypatch: pytest.MonkeyPatch
 ) -> None:
