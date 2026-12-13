@@ -1845,8 +1845,38 @@ def test_a_hop_with_only_extras_shows_them_without_details(explorer, qapp) -> No
     qapp.processEvents()
 
     table = explorer._candidates_table
-    assert explorer._details_toggle.isChecked()
+    # No Details toggle: collapsing it would hide every candidate, the selected one too.
+    assert explorer._details_toggle.isHidden()
     assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+    assert explorer.active_candidate_state().candidate_index == 0
+
+
+def test_clear_seeds_are_listed_ahead_of_an_occupied_idpp_seed(explorer, qapp) -> None:
+    # Every main candidate is on a host atom: the clear extras are not hidden behind it,
+    # and the first of them, ranked first by the science, is selected.
+    _exchange, _line, idpp, voronoi, wyckoff = _evidence_candidates()
+    occupied = replace(idpp, clear_of_host=False, clearance_ang=0.0)
+    ranked = (voronoi, wyckoff, occupied)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-occupied",
+                label="site 1 → site 2 (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=ranked,
+                hop_symmetry=HopSymmetry.IDENTITY_ONLY,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    table = explorer._candidates_table
+    assert explorer._details_toggle.isHidden()
+    assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+    assert _column(table, 1)[0] == "Geometric seed: Voronoi aperture"
+    assert explorer.active_candidate_state().candidate_index == 0
 
 
 @pytest.mark.parametrize(
@@ -1941,14 +1971,17 @@ def test_reapplying_a_hop_s_candidates_keeps_the_edited_candidate(explorer, qapp
     qapp.processEvents()
     explorer._candidates_table.selectRow(1)
     qapp.processEvents()
-    rebuilt: list[int] = []
-    monkey = explorer._populate_candidates_table
-    explorer._populate_candidates_table = lambda: (rebuilt.append(1), monkey())[1]
+    # Move the line candidate along its free coordinate.
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None and edited.candidate_index == 1
+    assert edited.cartesian_position_ang != pytest.approx(science_order[1].cartesian_position_ang)
 
     explorer.set_hop_candidates(
         "hop-evidence", science_order, selected_index=1, hop_symmetry=HopSymmetry.CONSTRAINED
     )
     qapp.processEvents()
 
-    assert rebuilt == []
-    assert explorer.active_candidate_state().candidate_index == 1
+    assert explorer.active_candidate_state() == edited

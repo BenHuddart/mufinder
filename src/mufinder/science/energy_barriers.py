@@ -226,6 +226,8 @@ class TransitionStateCandidate:
     hop_distance_ang: float | None = None
     #: Whether the IDPP seed fell back to the linear midpoint (``idpp_midpoint`` only).
     idpp_linear_fallback: bool = False
+    #: Whether the position is clear of every host atom (only the IDPP seed can be on one).
+    clear_of_host: bool = True
 
     @property
     def evidence(self) -> CandidateEvidence:
@@ -2620,6 +2622,17 @@ def _method_rank(method: str) -> int:
         return len(CANDIDATE_METHODS)
 
 
+def _same_hop_position(
+    kept: TransitionStateCandidate, duplicate: TransitionStateCandidate, tolerance_ang: float
+) -> bool:
+    """Whether two candidates sit at the same unwrapped position, not merely the same image."""
+
+    offset = np.asarray(kept.cartesian_position_ang, dtype=float) - np.asarray(
+        duplicate.cartesian_position_ang, dtype=float
+    )
+    return float(np.linalg.norm(offset)) <= tolerance_ang
+
+
 def _merge_duplicate(
     kept: TransitionStateCandidate,
     duplicate: TransitionStateCandidate,
@@ -2656,9 +2669,13 @@ def enumerate_transition_state_candidates(
     preserve_muon_spin: bool = False,
     uep_field: UepField | None = None,
 ) -> tuple[TransitionStateCandidate, ...]:
-    """The candidates of :func:`discover_transition_state_candidates`, without its hop line."""
+    """The candidates of :func:`discover_transition_state_candidates`, without its hop line.
 
-    return discover_transition_state_candidates(
+    Raises :class:`EnergyBarrierError` when the host's symmetry cannot be detected: a
+    bare tuple cannot say that its candidates are geometric seeds for that reason.
+    """
+
+    discovery = discover_transition_state_candidates(
         pristine_structure=pristine_structure,
         reactant_structure=reactant_structure,
         product_structure=product_structure,
@@ -2671,7 +2688,12 @@ def enumerate_transition_state_candidates(
         corridor_radius_ang=corridor_radius_ang,
         preserve_muon_spin=preserve_muon_spin,
         uep_field=uep_field,
-    ).candidates
+    )
+    if discovery.hop_symmetry is HopSymmetry.UNDETERMINED:
+        raise EnergyBarrierError(
+            "Could not determine host symmetry for transition-state candidate discovery."
+        )
+    return discovery.candidates
 
 
 def discover_transition_state_candidates(
@@ -3076,8 +3098,10 @@ def discover_transition_state_candidates(
         )
         if match is None:
             deduplicated.append(cand)
-        else:
+        elif _same_hop_position(deduplicated[match], cand, float(dedup_tolerance_ang)):
             deduplicated[match] = _merge_duplicate(deduplicated[match], cand)
+        # Otherwise the duplicate is a periodic image of the kept point, a cell away
+        # along the hop: it is dropped, and its methods do not describe the kept point.
 
     # Order: clear of the host first; then the evidence class; then the distance to
     # the finite unwrapped hop segment; then the fractional position.
@@ -3107,6 +3131,7 @@ def discover_transition_state_candidates(
                 cand,
                 wyckoff_label=match.label if match.matched else "",
                 site_symmetry_symbol=match.site_symmetry_symbol if match.matched else None,
+                clear_of_host=cand.clearance_ang > occupancy_tolerance_ang,
             )
         )
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)

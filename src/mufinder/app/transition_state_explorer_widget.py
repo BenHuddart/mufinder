@@ -391,10 +391,30 @@ def candidate_evidence_text(candidate: TransitionStateCandidate) -> str:
 def _display_order(
     candidates: Sequence[TransitionStateCandidate],
 ) -> list[TransitionStateCandidate]:
-    """The main list in its ranked order, then the geometric extras under Details."""
+    """The main list in its ranked order, then the geometric extras under Details.
+
+    When every main candidate is on a host atom and an extra is clear, nothing waits
+    under Details: the ranked order, clear candidates first, is the list.
+    """
 
     main = [cand for cand in candidates if not cand.is_geometric_extra]
-    return [*main, *(cand for cand in candidates if cand.is_geometric_extra)]
+    extras = [cand for cand in candidates if cand.is_geometric_extra]
+    if not any(cand.clear_of_host for cand in main) and any(cand.clear_of_host for cand in extras):
+        return list(candidates)
+    return [*main, *extras]
+
+
+def _details_start(displayed: Sequence[TransitionStateCandidate]) -> int:
+    """The first row under Details: the end of the list when nothing waits there.
+
+    Nothing does when the extras are all there is, or when they rank among the main
+    candidates because every main candidate is on a host atom.
+    """
+
+    main = sum(1 for cand in displayed if not cand.is_geometric_extra)
+    if main and all(cand.is_geometric_extra for cand in displayed[main:]):
+        return main
+    return len(displayed)
 
 
 def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
@@ -1613,15 +1633,14 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._active_candidate_index = -1
         self._candidates = _display_order(candidates)
-        self._details_start = sum(1 for cand in self._candidates if not cand.is_geometric_extra)
-        main = self._candidates[: self._details_start]
+        self._details_start = _details_start(self._candidates)
         self._hop_symmetry = hop_symmetry
         self._candidates_heading.setText(
             f"Candidate loci ({len(self._candidates)})" if self._candidates else "Candidate loci"
         )
         with QSignalBlocker(self._details_toggle):
-            # The extras start collapsed, unless they are all there is.
-            self._details_toggle.setChecked(not main)
+            # The extras start collapsed; when they are all there is, there is no Details.
+            self._details_toggle.setChecked(False)
         self._populate_candidates_table()
         self._refresh_empty_states()
 

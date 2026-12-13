@@ -121,6 +121,39 @@ def test_merging_duplicates_keeps_only_operations_verified_at_the_kept_position(
     _assert_operations_hold(discovery)
 
 
+def test_a_method_is_credited_only_to_the_point_it_found_not_a_periodic_image() -> None:
+    # A hop along c over three 2×2×1 cells: points a whole cell apart are one wrapped
+    # position, but only the one near the middle of the hop is IDPP's midpoint.
+    host = cof2_host()
+    discovery = discover_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=relaxed_muon_supercell(host, (2, 2, 1), (0.0, 0.5, 0.2)),
+        product_structure=relaxed_muon_supercell(host, (2, 2, 1), (0.0, 0.5, 0.32)),
+        start_fractional=(0.0, 0.25, 0.2),
+        end_fractional=(0.0, 0.25, 3.32),
+    )
+
+    midpoint_z = 0.5 * (0.2 + 3.32)
+    for cand in discovery.candidates:
+        if "idpp_midpoint" in cand.generating_methods:
+            assert cand.unwrapped_fractional_position[2] == pytest.approx(midpoint_z, abs=0.5)
+
+
+def test_the_tuple_api_still_fails_when_symmetry_cannot_be_determined(monkeypatch) -> None:
+    monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+    start, end, host_start, host_end = COF2_HOPS["along c"]
+    host = cof2_host()
+
+    with pytest.raises(eb.EnergyBarrierError, match="Could not determine host symmetry"):
+        enumerate_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, host_start),
+            product_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, host_end),
+            start_fractional=start,
+            end_fractional=end,
+        )
+
+
 def test_the_probe_counts_and_positions_are_those_the_generators_give(cof2_discoveries) -> None:
     # The totals and positions are the generators'; merging only names more methods.
     totals = {name: len(d.candidates) for name, d in cof2_discoveries.items()}

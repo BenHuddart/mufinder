@@ -507,7 +507,7 @@ def _relaxation_line(
     else:
         tone = "muted"
     details: list[str] = []
-    # Only a force a relaxation of this record measured: a Hessian's force is its own line's.
+    # Only a force a relaxation of this record measured; a Hessian's force is in the |F_μ| column.
     force = readout.recorded_muon_force_eV_per_A
     tolerance = readout.force_tolerance_eV_per_A
     if force is not None:

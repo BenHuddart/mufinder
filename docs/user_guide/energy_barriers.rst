@@ -251,8 +251,8 @@ The step card
     (``not staged``, ``staged, not submitted``, the job's status, ``failed``
     or ``cancelled``, or ``relaxed (2×2×2)`` with the cell it relaxed in) and
     its pre-constraint muon force, shown only when a relaxation of the
-    transition state measured it (a muon Hessian's force stays on its own
-    line). Its buttons drive the relaxation's row in
+    transition state measured it (a force a muon Hessian measured shows only in
+    the ``|F_μ|`` column of ``Saved transition states``). Its buttons drive the relaxation's row in
     ``Muon Sites > Relaxations`` without leaving the page, through that page's
     own dialogs and questions, and the row shows there as the card left it:
     ``Stage relaxation`` when it has no row (a row the transition state already
@@ -563,8 +563,10 @@ positions in a corridor around the straight hop. Four methods find them:
   the linear midpoint when IDPP fails or brings the muon closer to the host
   (``linear midpoint (IDPP fell back)``).
 
-Positions found by more than one method within 0.001 Å are one candidate,
-which lists every method that found it in its ``Evidence`` tooltip.
+Positions found by more than one method within 0.001 Å, at the same point of
+the hop, are one candidate, which lists every method that found it in its
+``Evidence`` tooltip. A periodic image of a kept point, a cell away along the
+hop, is dropped without adding its method.
 
 Each candidate is then tested against the hop's operations, as an affine map
 of the hop's own unwrapped endpoints and the unwrapped candidate, so a point
@@ -599,7 +601,9 @@ endpoints (to the nearer endpoint beyond either end), then by position.
 not energy, and the order is not an energy ranking. Voronoi apertures and
 Wyckoff positions that no operation of the hop leaves in place wait under a
 collapsed ``Details (N geometric candidates)`` toggle below the list; one that
-lies on a symmetry element stays in the list with its evidence. The
+lies on a symmetry element stays in the list with its evidence. When they are
+all there is, or every other candidate lies on a host atom, they are listed
+in order with no ``Details`` toggle. The
 candidate's locus (``0D point``, ``1D line``, ``2D plane`` or ``3D general``,
 with its site symmetry) is in the ``Candidate`` tooltip.
 
