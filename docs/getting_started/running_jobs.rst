@@ -1291,24 +1291,36 @@ A built-in profile's settings fall into two kinds:
 
 When a built-in profile's cluster properties differ from the current preset,
 the dialog shows *This profile differs from MuFinder's current defaults for
-SCARF:* above the tabs, with one line per difference, such as ``Cores per node:
-24 (default 64)``. A long value is cut short with ``…``, and the list scrolls
-past three lines. It is worked out again as you edit: setting a value back to
-the default removes its line. The template scripts, the profile's and its
-queues', are compared only when the profile or the preset uses SLURM, since
-``addqueue`` submits without one, and the jump host's name and port only when
-one of them uses a jump host. The warning does not stop you saving a profile
-that differs.
+SCARF in 2 settings:* above the tabs, with one line per difference, such as
+``Cores per node: 24 (default 64)``. A long value is cut short with ``…``, and
+the list scrolls past three lines. It is worked out again as you edit: setting a
+value back to the default removes its line. The template scripts, the profile's
+and its queues', are compared only when the profile or the preset uses SLURM,
+since ``addqueue`` submits without one, and the jump host's name and port only
+when one of them uses a jump host. The warning does not stop you saving a
+profile that differs.
 
 ``Update to defaults`` asks first, then gives every compared cluster property
 its default value in the dialog and leaves your own settings, and anything not
-compared, as they are. When the queue system changes, the default memory request
-keeps its amount in the new scheduler's form (per core for ``addqueue``, per CPU
-for SLURM), a SLURM profile without a default walltime gets ``01:00:00``, and
-the question says so. Like any other edit, the change is
-saved when you press ``OK`` and dropped by ``Cancel``. When it changes the host
-or jump host, passwords typed in a submission dialog are asked for again, as
-after any other host edit.
+compared, as they are. The question names what the update discards that you
+made yourself: a custom template script or template file, queues the default
+does not list (with their settings) and a CASTEP executable of your own.
+
+When the saved profile's queue system differs from the default, the update
+changes it, and the question says so:
+
+- A memory request moves, with its amount, to the field the new scheduler
+  reads: ``Default memory per core (GB)`` for ``addqueue``, ``Request default
+  memory per CPU (GB)`` for SLURM. A SLURM profile with no request gets none.
+  A queue system you have only switched in the dialog, not saved, counts as
+  the saved one, so the starting value the switch fills in never becomes a
+  request.
+- The default walltime is kept. Only a SLURM profile with none gets
+  ``01:00:00``, the rule for saving any SLURM profile.
+
+Like any other edit, the change is saved when you press ``OK`` and dropped by
+``Cancel``. When it changes the host or jump host, passwords typed in a
+submission dialog are asked for again, as after any other host edit.
 
 Job script templates
 ^^^^^^^^^^^^^^^^^^^^

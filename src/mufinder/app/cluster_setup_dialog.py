@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QRect, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -57,12 +57,15 @@ from mufinder.app.workflow_table_utils import bind_delete_shortcuts
 from mufinder.cluster_setup import (
     builtin_cluster,
     builtin_profile_differences,
+    content_lost_by_update,
     load_cluster_configs,
+    moved_memory_request,
     queue_system_change,
     save_cluster_configs,
     with_builtin_cluster_properties,
 )
 from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
+from mufinder.domain.text import plural
 from mufinder.services.cluster_queues import node_group_issues, queue_issues, walltime_issue
 from mufinder.services.script_template import (
     CUSTOM_TEMPLATE_LABEL,
@@ -266,6 +269,9 @@ class ClusterSetupDialog(QDialog):
         self._defaults_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         style_transparent_surface(self._defaults_scroll.viewport())
         self._defaults_scroll.setWidget(self._defaults_list)
+        # The list is sized here from its text, not by the scroll area, whose
+        # measure of a wrapped label can lag a change of text.
+        self._defaults_scroll.setWidgetResizable(False)
         text_column.addWidget(self._defaults_scroll)
         notice_layout.addLayout(text_column, 1)
         self._update_defaults_button = QPushButton("Update to defaults", notice)
@@ -1026,7 +1032,10 @@ class ClusterSetupDialog(QDialog):
         if not differences or preset is None:
             self._defaults_notice.setVisible(False)
             return
-        heading = f"This profile differs from MuFinder's current defaults for {preset.name}:"
+        heading = (
+            f"This profile differs from MuFinder's current defaults for {preset.name} "
+            f"in {plural(len(differences), 'setting')}:"
+        )
         lines = [difference.text() for difference in differences]
         self._defaults_heading.setText(heading)
         self._defaults_list.setText("\n".join(lines))
@@ -1042,15 +1051,28 @@ class ClusterSetupDialog(QDialog):
         # Until the dialog is shown its layout has not run, so the viewport's
         # width means nothing yet; the tabs below it ask for their width.
         if self.isVisible():
-            width = self._defaults_scroll.viewport().width()
+            width = self._defaults_scroll.width()
         else:
             width = self._tabs.sizeHint().width()
-        content = self._defaults_list.heightForWidth(width)
-        if content <= 0:
-            content = self._defaults_list.sizeHint().height()
-        cap = self._defaults_list.fontMetrics().lineSpacing() * _DEFAULTS_LIST_LINES
         margins = self._defaults_scroll.viewportMargins()
         frame = 2 * self._defaults_scroll.frameWidth()
+        width = max(1, width - margins.left() - margins.right() - frame)
+        metrics = self._defaults_list.fontMetrics()
+        content = metrics.boundingRect(
+            QRect(0, 0, width, 1 << 20),
+            int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+            self._defaults_list.text(),
+        ).height()
+        cap = metrics.lineSpacing() * _DEFAULTS_LIST_LINES
+        if content > cap:
+            # The scroll bar takes its width from the text, which may wrap more.
+            width = max(1, width - self._defaults_scroll.verticalScrollBar().sizeHint().width())
+            content = metrics.boundingRect(
+                QRect(0, 0, width, 1 << 20),
+                int(Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap),
+                self._defaults_list.text(),
+            ).height()
+        self._defaults_list.setFixedSize(width, content)
         self._defaults_scroll.setFixedHeight(
             min(content, cap) + margins.top() + margins.bottom() + frame
         )
@@ -1076,36 +1098,71 @@ class ClusterSetupDialog(QDialog):
         index = self._selected_index()
         if not 0 <= index < len(self._configs):
             return
-        config = self._config_from_form(self._configs[index])
+        config = self._config_for_update(self._configs[index])
         preset = builtin_cluster(config.name)
         if preset is None or not builtin_profile_differences(config):
             return
-        change = queue_system_change(config)
-        if change is None:
-            kept = (
-                "Usernames, sign-in methods, key paths, the working directory, walltime, memory "
-                "and keyword generation are kept."
-            )
-        else:
-            # The memory amount moves to the field the new scheduler reads.
-            kept = (
-                f"The queue system changes from {change[0]} to {change[1]}: the default "
-                f"memory request keeps its amount in {change[1]}'s form, and a SLURM profile "
-                "needs a default walltime (01:00:00 if none is set). Usernames, sign-in "
-                "methods, key paths, the working directory and keyword generation are kept."
-            )
         if not workflow_table_utils.confirm_destructive(
             self,
             "Update to defaults",
             f"Update this profile to MuFinder's current defaults for {preset.name}?",
-            f"The settings listed take the default values, which are saved when you press OK. "
-            f"{kept}",
+            self._update_detail(config),
             accept_label="Update to defaults",
         ):
             return
         self._configs[index] = with_builtin_cluster_properties(config)
         self._load_selected_config()
         self._tabs.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _config_for_update(self, stored: ClusterConfig) -> ClusterConfig:
+        """The profile as the form shows it, with the user's own requests as made.
+
+        The walltime is read as typed, without the fill a SLURM profile gets on
+        saving. A queue system switched in the form but not yet saved fills the
+        memory field of the new scheduler with a starting value, not a request:
+        the memory comes from the profile as it was stored instead.
+        """
+
+        config = replace(
+            self._config_from_form(stored), default_walltime=self._walltime_edit.text().strip()
+        )
+        if config.queue_system.strip().upper() != stored.queue_system.strip().upper():
+            config = replace(
+                config,
+                queue_system=stored.queue_system,
+                default_memory_gb=stored.default_memory_gb,
+                default_mem_per_cpu_gb=stored.default_mem_per_cpu_gb,
+            )
+        return config
+
+    def _update_detail(self, config: ClusterConfig) -> str:
+        """What updating ``config`` changes beyond the lines listed, in a few sentences."""
+
+        sentences = ["The settings listed take the default values, saved when you press OK."]
+        lost = content_lost_by_update(config)
+        if lost:
+            sentences.append(lost)
+        change = queue_system_change(config)
+        if change is not None:
+            sentences.append(f"The queue system changes from {change[0]} to {change[1]}.")
+            moved = moved_memory_request(config)
+            if moved is not None:
+                amount, system = moved
+                field = (
+                    self._default_mem_per_cpu_check.text()
+                    if system == "SLURM"
+                    else self._default_memory_label.text()
+                )
+                sentences.append(
+                    f"The default memory request of {format(amount, 'g')} GB moves to '{field}'."
+                )
+            if change[1] == "SLURM" and not config.default_walltime.strip():
+                sentences.append("A SLURM profile needs a default walltime: 01:00:00 is used.")
+        sentences.append(
+            "Usernames, sign-in methods, key paths, the working directory, walltime, memory "
+            "and keyword generation are otherwise kept."
+        )
+        return " ".join(sentences)
 
     def _set_keyword_mode(self, mode: str) -> None:
         index = self._keyword_mode_combo.findData(mode.strip().lower())

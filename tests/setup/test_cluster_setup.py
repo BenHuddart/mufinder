@@ -13,8 +13,10 @@ from mufinder.cluster_setup import (
     USER_SETTING_FIELDS,
     builtin_cluster,
     builtin_profile_differences,
+    content_lost_by_update,
     load_cluster_config,
     load_cluster_configs,
+    moved_memory_request,
     save_cluster_configs,
     with_builtin_cluster_properties,
 )
@@ -1123,3 +1125,48 @@ def test_a_long_queue_list_is_cut_short() -> None:
     [line] = [line for line in _differences(old) if line.startswith("Queues: ")]
     assert line.startswith("Queues: partition-with-a-long-name-0")
     assert "…" in line and len(line) < 100
+
+
+def test_the_content_an_update_discards_is_named_only_when_present() -> None:
+    scarf = _preset("SCARF")
+    redwood = _preset("Redwood")
+
+    assert content_lost_by_update(replace(scarf, cores_per_node=24)) == ""
+    assert content_lost_by_update(replace(scarf, name="Mine", template_script_text="x\n")) == ""
+    assert (
+        content_lost_by_update(replace(scarf, template_script_path="/home/alice/jobs/slurm.sh"))
+        == "This removes the template file /home/alice/jobs/slurm.sh."
+    )
+    assert (
+        content_lost_by_update(
+            replace(redwood, queues=(ClusterQueue(name="redwood"), ClusterQueue(name="extra")))
+        )
+        == "This removes the queue 'extra'."
+    )
+    assert (
+        content_lost_by_update(replace(redwood, castep_executable="castep.mpi"))
+        == "This replaces the CASTEP executable castep.mpi."
+    )
+    # addqueue uses no template, so an unused one is neither listed nor removed.
+    assert content_lost_by_update(replace(redwood, template_script_text="x\n")) == ""
+
+
+def test_a_memory_request_moves_only_with_the_queue_system() -> None:
+    redwood = _preset("Redwood")
+    scarf = _preset("SCARF")
+
+    assert moved_memory_request(replace(redwood, cores_per_node=16)) is None
+    assert moved_memory_request(
+        replace(redwood, queue_system="SLURM", default_mem_per_cpu_gb=5.25)
+    ) == (5.25, "ADDQUEUE")
+    assert moved_memory_request(replace(redwood, queue_system="SLURM")) is None
+    assert moved_memory_request(replace(scarf, queue_system="ADDQUEUE", default_memory_gb=9.0)) == (
+        9.0,
+        "SLURM",
+    )
+    # No request: the SLURM profile the update makes requests none either.
+    updated = with_builtin_cluster_properties(
+        replace(scarf, queue_system="ADDQUEUE", default_memory_gb=None, default_mem_per_cpu_gb=3.0)
+    )
+    assert updated.default_mem_per_cpu_gb is None
+    assert updated.default_walltime == scarf.default_walltime

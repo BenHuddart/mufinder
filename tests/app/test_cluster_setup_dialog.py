@@ -1814,7 +1814,7 @@ def test_an_old_built_in_profile_shows_how_it_differs_from_the_defaults(qapp) ->
     assert dialog._defaults_notice.isVisible()
     assert (
         dialog._defaults_heading.text()
-        == "This profile differs from MuFinder's current defaults for SCARF:"
+        == "This profile differs from MuFinder's current defaults for SCARF in 2 settings:"
     )
     assert _notice_lines(dialog) == [
         "Cores per node: 24 (default 64)",
@@ -1950,17 +1950,129 @@ def test_update_to_defaults_is_reached_and_pressed_from_the_keyboard(qapp) -> No
     dialog.close()
 
 
-def test_update_to_defaults_says_when_the_queue_system_changes(
+def _saved_profiles(*configs) -> MemorySettings:  # noqa: ANN002
+    settings = MemorySettings()
+    save_cluster_configs(settings, list(configs))
+    return settings
+
+
+def _preset(name: str):  # noqa: ANN202
+    return next(c for c in load_cluster_configs(MemorySettings()) if c.name == name)
+
+
+def test_a_queue_system_switched_in_the_form_creates_no_memory_request(
     qapp, confirmed_destructive_actions: list[dict[str, str]]
 ) -> None:
+    # The SCARF profile requests no memory; ADDQUEUE's field fills with 7.5 GB.
     dialog = ClusterSetupDialog(settings=old_scarf_settings())
     dialog._queue_system_combo.setCurrentText("ADDQUEUE")
     assert "Queue system: ADDQUEUE (default SLURM)" in _notice_lines(dialog)
 
     dialog._update_defaults_button.click()
 
-    assert "changes from ADDQUEUE to SLURM" in confirmed_destructive_actions[-1]["detail"]
+    assert "moves to" not in confirmed_destructive_actions[-1]["detail"]
     assert dialog._queue_system_combo.currentText() == "SLURM"
+    assert not dialog._default_mem_per_cpu_check.isChecked()
+    assert dialog._walltime_edit.text() == "2-00:00:00"
+    dialog.close()
+
+
+def test_a_saved_slurm_redwood_moves_its_memory_and_keeps_a_blank_walltime(
+    qapp, confirmed_destructive_actions: list[dict[str, str]]
+) -> None:
+    redwood = replace(
+        _preset("Redwood"), queue_system="SLURM", default_mem_per_cpu_gb=5.25, default_walltime=""
+    )
+    dialog = ClusterSetupDialog(settings=_saved_profiles(_preset("SCARF"), redwood))
+    dialog._select_cluster("Redwood")
+    dialog._walltime_edit.setText("")
+
+    dialog._update_defaults_button.click()
+
+    detail = confirmed_destructive_actions[-1]["detail"]
+    assert "The queue system changes from SLURM to ADDQUEUE." in detail
+    assert (
+        "The default memory request of 5.25 GB moves to 'Default memory per core (GB)'." in detail
+    )
+    assert "walltime:" not in detail
+    assert dialog._queue_system_combo.currentText() == "ADDQUEUE"
+    assert dialog._default_memory_spin.value() == 5.25
+    assert dialog._walltime_edit.text() == ""
+    dialog.close()
+
+
+def test_a_saved_addqueue_scarf_moves_its_memory_to_a_slurm_request(
+    qapp, confirmed_destructive_actions: list[dict[str, str]]
+) -> None:
+    scarf = replace(
+        _preset("SCARF"), queue_system="ADDQUEUE", default_memory_gb=9.0, default_walltime=""
+    )
+    dialog = ClusterSetupDialog(settings=_saved_profiles(scarf, _preset("Redwood")))
+
+    dialog._update_defaults_button.click()
+
+    detail = confirmed_destructive_actions[-1]["detail"]
+    assert "The queue system changes from ADDQUEUE to SLURM." in detail
+    assert (
+        "The default memory request of 9 GB moves to 'Request default memory per CPU (GB)'."
+        in detail
+    )
+    assert "A SLURM profile needs a default walltime: 01:00:00 is used." in detail
+    assert dialog._default_mem_per_cpu_check.isChecked()
+    assert dialog._default_mem_per_cpu_edit.value() == 9.0
+    dialog.close()
+
+
+def test_the_confirmation_names_the_content_an_update_discards(
+    qapp, confirmed_destructive_actions: list[dict[str, str]]
+) -> None:
+    from mufinder.domain.cluster import ClusterQueue
+
+    scarf = replace(
+        _preset("SCARF"),
+        cores_per_node=24,
+        template_script_text="#!/bin/bash\n{{castep_command}}\n",
+        default_queue_name="scarf",
+        queues=(ClusterQueue(name="scarf"), ClusterQueue(name="extra", max_walltime="2:00:00")),
+        castep_executable="/opt/castep/castep.mpi",
+    )
+    dialog = ClusterSetupDialog(settings=_saved_profiles(scarf, _preset("Redwood")))
+
+    dialog._update_defaults_button.click()
+
+    assert (
+        "This removes the custom template script and the queues 'scarf' and 'extra', and "
+        "replaces the CASTEP executable /opt/castep/castep.mpi."
+    ) in confirmed_destructive_actions[-1]["detail"]
+    dialog.close()
+
+
+def test_the_difference_list_fits_its_text_after_a_shorter_list(qapp) -> None:
+    many = replace(
+        _preset("SCARF"),
+        hostname="old.example.org",
+        port=2222,
+        cores_per_node=24,
+        node_groups=(),
+        castep_executable="/opt/castep",
+        submit_command_path="/bin/sbatch",
+    )
+    dialog = ClusterSetupDialog(
+        settings=_saved_profiles(many, replace(_preset("Redwood"), cores_per_node=16))
+    )
+    dialog.show()
+    qapp.processEvents()
+    assert dialog._defaults_heading.text().endswith("for SCARF in 6 settings:")
+    assert dialog._defaults_scroll.verticalScrollBar().maximum() > 0
+
+    dialog._select_cluster("Redwood")
+    qapp.processEvents()
+
+    assert dialog._defaults_heading.text().endswith("for Redwood in 1 setting:")
+    line = dialog._defaults_list.fontMetrics().lineSpacing()
+    assert dialog._defaults_list.height() <= line + 1
+    assert dialog._defaults_scroll.viewport().height() >= dialog._defaults_list.height()
+    assert dialog._defaults_scroll.verticalScrollBar().maximum() == 0
     dialog.close()
 
 

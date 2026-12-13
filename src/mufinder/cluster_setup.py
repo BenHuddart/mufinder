@@ -32,6 +32,8 @@ __all__ = [
     "ClusterQueue",
     "builtin_cluster",
     "builtin_profile_differences",
+    "content_lost_by_update",
+    "moved_memory_request",
     "queue_system_change",
     "with_builtin_cluster_properties",
     "load_cluster_config",
@@ -1087,13 +1089,14 @@ def with_builtin_cluster_properties(config: ClusterConfig) -> ClusterConfig:
     updated = replace(config, **{name: getattr(preset, name) for name in sorted(names)})
     if not uses_template:
         updated = _keep_queue_template_text(config, updated)
-    change = queue_system_change(config)
-    if change is not None:
-        memory = config.default_mem_per_cpu_gb if change[0] == "SLURM" else config.default_memory_gb
-        if change[1] == "SLURM":
-            updated = replace(updated, default_mem_per_cpu_gb=memory)
-        elif memory is not None:
-            updated = replace(updated, default_memory_gb=memory)
+    moved = moved_memory_request(config)
+    if moved is not None:
+        amount, system = moved
+        field = "default_mem_per_cpu_gb" if system == "SLURM" else "default_memory_gb"
+        updated = replace(updated, **{field: amount})
+    elif queue_system_change(config) is not None:
+        # No request to move: SLURM requests none, addqueue keeps the profile's.
+        updated = replace(updated, default_mem_per_cpu_gb=None)
     return updated
 
 
@@ -1122,3 +1125,56 @@ def queue_system_change(config: ClusterConfig) -> tuple[str, str] | None:
     saved = config.queue_system.strip().upper() or "SLURM"
     default = preset.queue_system.strip().upper() or "SLURM"
     return None if saved == default else (saved, default)
+
+
+def _join_words(items: list[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + f" and {items[-1]}"
+
+
+def content_lost_by_update(config: ClusterConfig) -> str:
+    """Say in a sentence what user-made content updating ``config`` would discard.
+
+    Names a custom template (text or file), queues the preset does not list
+    and a CASTEP executable of the user's own, only those present. ``""`` when
+    the update discards none, or the profile is not a built-in one.
+    """
+
+    preset = builtin_cluster(config.name)
+    if preset is None:
+        return ""
+    removed: list[str] = []
+    if _uses_template(config, preset) and _template_key(config) != _template_key(preset):
+        kind = _template_key(config)[0]
+        if kind == "text":
+            removed.append("the custom template script")
+        elif kind == "file":
+            removed.append("the template file " + _text_or(config.template_script_path, ""))
+    default_names = {queue.name for queue in _effective_queues(preset)}
+    extra = [queue.name for queue in _effective_queues(config) if queue.name not in default_names]
+    if extra:
+        quoted = [f"'{_text_or(name, '')}'" for name in extra]
+        removed.append(("the queue " if len(extra) == 1 else "the queues ") + _join_words(quoted))
+    executable = config.castep_executable.strip() or _DEFAULT_CASTEP_EXECUTABLE
+    replaced = executable != preset.castep_executable.strip()
+    parts: list[str] = []
+    if removed:
+        parts.append(f"removes {_join_words(removed)}")
+    if replaced:
+        parts.append(f"replaces the CASTEP executable {_text_or(executable, '')}")
+    if not parts:
+        return ""
+    return f"This {', and '.join(parts)}."
+
+
+def moved_memory_request(config: ClusterConfig) -> tuple[float, str] | None:
+    """The memory request updating ``config`` moves to another scheduler's field.
+
+    Returns the amount in GB and the queue system it moves to, or ``None``
+    when the queue system stays or there is no request to move.
+    """
+
+    change = queue_system_change(config)
+    if change is None:
+        return None
+    memory = config.default_mem_per_cpu_gb if change[0] == "SLURM" else config.default_memory_gb
+    return None if memory is None else (float(memory), change[1])
