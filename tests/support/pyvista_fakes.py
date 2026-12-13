@@ -283,7 +283,8 @@ def count_created_interactors(
     ``while_constructing`` runs with the interactor's parent in the middle of
     its construction, as the events a real ``QOpenGLWidget`` constructor sends do.
     With ``native_windows`` each interactor makes its native window and gets a
-    ``FakeRenderWindow`` bound to it, as ``QtInteractor`` does.
+    ``FakeRenderWindow`` bound to it, as ``QtInteractor`` does; ``paint_requests``
+    counts its ``Render()`` calls.
     """
 
     import pyvista as pv
@@ -295,9 +296,14 @@ def count_created_interactors(
             super().__init__(parent, **kwargs)
             if native_windows:
                 self.render_window = FakeRenderWindow(int(self.winId()))
+                self.paint_requests = 0
             if while_constructing is not None:
                 while_constructing(parent)
             created.append(self)
+
+        def Render(self) -> None:
+            # QtInteractor's: render at the next paint event, and schedule one.
+            self.paint_requests = getattr(self, "paint_requests", 0) + 1
 
     canvas, triad_canvas = _PRODUCTION_CANVASES
     monkeypatch.setattr(_viewer_module, "_PyVistaCanvas", canvas)

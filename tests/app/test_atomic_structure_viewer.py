@@ -1269,6 +1269,7 @@ def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebin
     assert [plotter.render_window.finalize_calls for plotter in interactors] == [1, 1]
     # With no native window to draw in, a render would build a context on the destroyed one.
     assert all(plotter.suppress_rendering for plotter in interactors)
+    assert all(plotter.paint_requests == 0 for plotter in interactors)
 
     dialog.show()
     qapp.processEvents()
@@ -1278,6 +1279,8 @@ def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebin
         assert plotter.render_window.window_info == str(int(plotter.internalWinId()))
         assert plotter.render_window.finalize_calls == 1
         assert not plotter.suppress_rendering
+        # The new native window is drawn even though the scene has not changed.
+        assert plotter.paint_requests == 1
     assert len(interactors) == 2
     viewer.shutdown()
     dialog.close()

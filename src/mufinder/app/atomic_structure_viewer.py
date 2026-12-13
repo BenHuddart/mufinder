@@ -1814,8 +1814,9 @@ class _NativeWindowFollower(QObject):
         if self._suppressed_before is not None:
             plotter.suppress_rendering = self._suppressed_before
             self._suppressed_before = None
-        # The scene may be unchanged, so nothing else would draw the new window.
-        plotter.update()
+        # The scene may be unchanged, so nothing else would draw the new window:
+        # QtInteractor.Render() arms its next paint event to render and schedules it.
+        plotter.Render()
 
 
 def _create_qt_interactor(parent: QWidget):
