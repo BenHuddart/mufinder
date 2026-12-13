@@ -1559,6 +1559,25 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     assert _rows(document) == before
 
 
+def test_a_shorter_max_length_leaves_a_positive_muon_hop_with_a_band_submittable(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "positive_muon", max_length=3.0
+    )
+    long_hop = max(stored, key=lambda row: row["path_length_ang"])
+    assert long_hop["path_length_ang"] > 2.0
+    _bind_band(service, document, definition, long_hop["key"])
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    (kept,) = [row for row in _rows(document) if row["key"] == long_hop["key"]]
+    assert kept == long_hop
+    assert controller.pre_submit_check([long_hop["key"]]) is True
+
+
 def test_adding_hops_keeps_a_legacy_row_of_the_pairs_other_charge_state(tmp_path: Path) -> None:
     from mufinder.domain.charge_states import muon_relaxation_calc_type
     from mufinder.domain.enums import WorkflowStage
