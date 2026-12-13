@@ -616,3 +616,64 @@ def test_an_idpp_seed_that_fell_back_says_so(monkeypatch) -> None:
 
     idpp = next(cand for cand in candidates if "idpp_midpoint" in cand.generating_methods)
     assert idpp.idpp_linear_fallback is True
+
+
+def _cof2_catalogue(**sites: tuple[float, float, float]) -> list[tuple[str, Structure]]:
+    host = cof2_host()
+    return [
+        (key, relaxed_muon_supercell(host, COF2_SUPERCELL, position))
+        for key, position in sites.items()
+    ]
+
+
+def _matches(discovery: eb.TransitionStateDiscovery, catalogue) -> list[tuple[str, ...]]:
+    host = cof2_host()
+    return eb.catalogue_site_matches(
+        pristine_structure=host,
+        cell_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.0)),
+        positions=[cand.fractional_position for cand in discovery.candidates],
+        catalogue=catalogue,
+        operations=discovery.operations,
+    )
+
+
+def test_a_catalogued_site_at_a_candidate_is_matched_with_its_distance(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along c"]
+    matches = _matches(discovery, _cof2_catalogue(four_d=(0.0, 0.5, 0.25), two_b=(0.5, 0.5, 0.0)))
+
+    # The 4d midpoint of the hop along c is the catalogued 4d site, at its own position.
+    (midpoint_matches,) = [row for row in matches if row]
+    index = matches.index(midpoint_matches)
+    assert discovery.candidates[index].wyckoff_label == "4d"
+    assert discovery.candidates[index].verdict is SiteVerdict.ZERO_FORCE_AT_MIDPOINT
+    (match,) = midpoint_matches
+    assert match.key == "four_d"
+    assert match.distance_ang == pytest.approx(0.0, abs=1e-6)
+    assert not match.symmetry_copy
+
+
+def test_a_symmetry_copy_of_a_catalogued_site_is_matched_as_a_copy(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["generic to 4c"]
+    # Another 4d site of the cell: the candidate at the hop's 4d point is its image.
+    matches = _matches(discovery, _cof2_catalogue(four_d=(0.5, 0.0, 0.25)))
+
+    matched = [(discovery.candidates[i], row) for i, row in enumerate(matches) if row]
+    assert [cand.wyckoff_label for cand, _row in matched] == ["4d"]
+    ((cand, (match,)),) = matched
+    assert match.symmetry_copy
+    assert match.distance_ang <= eb.SITE_IMAGE_MATCH_TOLERANCE_ANG
+    # A match keeps a Voronoi or Wyckoff seed in the main list.
+    extra = next(c for c in discovery.candidates if c.is_geometric_extra)
+    assert not replace(extra, catalogue_matches=(match,)).is_geometric_extra
+
+
+def test_a_site_beyond_the_tolerance_or_in_another_cell_is_not_matched(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along c"]
+    host = cof2_host()
+    # 0.2 Å off the 4d point along c: further than the 0.1 Å tolerance.
+    shift = 0.2 / host.lattice_vectors[2][2]
+    beyond = _cof2_catalogue(off=(0.0, 0.5, 0.25 + shift))
+    other_cell = [("other", relaxed_muon_supercell(host, (2, 2, 1), (0.0, 0.5, 0.25)))]
+
+    assert not any(_matches(discovery, beyond))
+    assert not any(_matches(discovery, other_cell))

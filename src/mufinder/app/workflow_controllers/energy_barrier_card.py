@@ -41,8 +41,13 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
-from mufinder.domain.text import listed, plural
-from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
+from mufinder.app.transition_state_explorer_widget import CatalogueSiteNote
+from mufinder.domain.text import format_whole_mev, listed, plural
+from mufinder.services.energy_barrier_hops import (
+    CatalogueSiteReadout,
+    EnergyBarrierHopProjection,
+    HopBarrierEnergies,
+)
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import HessianRole, MuonHessianLine, MuonHessianSubmission
 from mufinder.services.quantum_results import (
@@ -196,12 +201,14 @@ def hop_card_model(
         subheading += (
             "\nResult only: this band's hop is no longer generated, so only what is recorded shows."
         )
-    elif p.is_stale:
+    elif p.is_stale and not p.invalid_reason:
         subheading += f"\nStale: {p.stale_reason}"
     return HopCardModel(
         key=p.key,
         heading=p.name or p.key,
         subheading=subheading.strip(),
+        # Add hops found the hop is not a hop: said once, with a job or without.
+        warning=p.invalid_reason,
         lines=lines,
         actions=actions,
     )
@@ -1157,4 +1164,42 @@ def _neb_route(
         visible=p.can_promote_peak,
         tooltip="Save this completed NEB band's interior peak image as a transition state in "
         "the Site catalogue.",
+    )
+
+
+#: How a relaxation held the muon, for a catalogued site's note.
+_MUON_CONSTRAINT_WORDS = {"symmetry": "muon held by symmetry", "fixed": "muon fixed"}
+
+
+def catalogue_site_note(readout: CatalogueSiteReadout) -> CatalogueSiteNote:
+    """Word what the records say of a catalogued site a transition-state candidate matches.
+
+    The note's ``detail`` names the kind of site, its charge state, the relaxation
+    and how it held the muon, where Quantum Corrections stands on its muon Hessian
+    (as the card's Hessian lines word it) and, when the two relaxations are
+    comparable, its energy against the hop's initial site.
+    """
+
+    role: HessianRole = "saddle" if readout.is_transition_state else "endpoint"
+    hessian = hessian_card_line(readout.hessian, role=role)
+    hessian_text = hessian.tooltip.split("\n")[0] if hessian.tooltip else hessian.status
+    kind = "transition state" if readout.is_transition_state else "stopping site"
+    facts = [f"catalogued {kind}"]
+    if readout.charge_state:
+        facts.append(muon_charge_state_label(readout.charge_state))
+    relaxation = f"relaxation '{readout.run_label}'" if readout.run_label else "relaxed"
+    constraint = _MUON_CONSTRAINT_WORDS.get(readout.muon_constraint, "")
+    parts = [", ".join(facts), f"{relaxation}, {constraint}" if constraint else relaxation]
+    hessian_text = hessian_text or NOT_RUN_TEXT
+    parts.append(f"muon Hessian: {hessian_text[:1].lower()}{hessian_text[1:]}")
+    if readout.relative_energy_eV is not None:
+        parts.append(
+            f"ΔE {format_whole_mev(readout.relative_energy_eV, signed=True)} from the initial site"
+        )
+    return CatalogueSiteNote(
+        name=readout.name,
+        is_transition_state=readout.is_transition_state,
+        endpoint=readout.endpoint,
+        detail="; ".join(parts) + ".",
+        hessian_tested=readout.hessian.has_result,
     )

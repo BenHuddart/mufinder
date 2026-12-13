@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -876,3 +877,153 @@ def test_hops_through_a_site_are_those_starting_or_ending_there_in_its_charge_st
     assert hops_through_site(document, muonium_key) == ()
     assert hops_through_site(document, "") == ()
     assert hops_through_site(None, source["reactant_site_id"]) == ()
+
+
+def _hop_discovery(document):
+    from mufinder.science.energy_barriers import discover_transition_state_candidates
+    from mufinder.services.source_candidates import eligible_energy_barrier_source_candidates
+
+    (hop,) = eligible_energy_barrier_source_candidates(document)
+    discovery = discover_transition_state_candidates(
+        pristine_structure=document.structures[document.project.host_structure_id],
+        reactant_structure=hop.reactant.structure,
+        product_structure=hop.product.structure,
+        start_fractional=hop.path.start_fractional,
+        end_fractional=hop.path.end_fractional,
+    )
+    return hop, discovery
+
+
+def _matched(result):
+    return [
+        (candidate.fractional_position, candidate.catalogue_matches)
+        for candidate in result.candidates
+        if candidate.catalogue_matches
+    ]
+
+
+def test_a_relaxed_transition_state_at_a_candidate_is_matched_with_its_records(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = _comparable_endpoints_and_saddle(service, document, source)
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    matched = _matched(result)
+    # The hop's midpoint, and the exchange-axis point 0.02 Å from it.
+    assert [position for position, _matches in matched][0] == pytest.approx((0.5, 0.25, 0.25))
+    assert len(matched) == 2
+    (key,) = {match.key for _position, matches in matched for match in matches}
+    assert all(not match.symmetry_copy for _p, matches in matched for match in matches)
+    readout = result.sites[key]
+    assert readout.name == record.name == "TS 1"
+    assert readout.is_transition_state
+    assert readout.charge_state == "positive_muon"
+    assert readout.endpoint == ""
+    assert readout.run_label
+    assert not readout.hessian.has_result
+    # The relaxations are comparable, so its energy against the initial site is given.
+    assert readout.relative_energy_eV == pytest.approx(0.050)
+    # Nothing is changed: the candidates still carry their own verdicts.
+    assert [c.verdict for c in result.candidates] == [c.verdict for c in discovery.candidates]
+
+
+def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    seed_relaxed_transition_state(service, document, total_energy_eV=-99.95)
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    (readout,) = result.sites.values()
+    assert readout.relative_energy_eV is None
+
+
+def test_a_site_relaxed_in_another_charge_state_is_not_matched(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    seed_relaxed_transition_state(service, document, name="TS Mu", charge_state="muonium")
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    assert _matched(result) == []
+    assert result.sites == {}
+    assert result.candidates == discovery.candidates
+
+
+def test_a_candidate_on_a_copy_of_the_final_site_is_a_symmetry_copy(tmp_path: Path) -> None:
+    import numpy as np
+
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    hop, discovery = _hop_discovery(document)
+    end = np.asarray(hop.path.end_fractional, dtype=float)
+    lattice = np.asarray(hop.reactant.structure.lattice_vectors, dtype=float)
+    rotations, translations = discovery.operations
+    images = [
+        rotation @ end + translation for rotation, translation in zip(rotations, translations)
+    ]
+    copy = next(
+        image
+        for image in images
+        if np.linalg.norm(((image - end + 0.5) % 1.0 - 0.5) @ lattice) > 1.0
+    )
+    first, second, *rest = discovery.candidates
+    moved = replace(
+        discovery,
+        candidates=(
+            replace(first, fractional_position=tuple(float(v) for v in end)),
+            replace(second, fractional_position=tuple(float(v) for v in copy)),
+            *rest,
+        ),
+    )
+
+    result = transition_state_catalogue_matches(document, hop, moved)
+
+    at_end, at_copy = result.candidates[0], result.candidates[1]
+    # The final site is at its own end; the initial site, an image of the same
+    # site class here, reaches it only as a copy.
+    assert {m.key: m.symmetry_copy for m in at_end.catalogue_matches} == {
+        hop.product.key: False,
+        hop.reactant.key: True,
+    }
+    assert {m.key: m.symmetry_copy for m in at_copy.catalogue_matches}[hop.product.key] is True
+    assert result.sites[hop.product.key].endpoint == "final"
+    assert not result.sites[hop.product.key].is_transition_state
+
+
+def test_a_hop_add_hops_found_invalid_says_so_with_a_job_or_without(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import INVALID_HOP_STATUS
+
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    document.ui_state["energy_barriers_form"]["generated_sources"][0]["stale_reason"] = reason
+
+    bare = _projection(document, "source-key")
+    assert bare is not None
+    assert bare.invalid_reason.startswith("This hop is not valid under spin-preserving symmetry.")
+    assert bare.row_state == HopRowState(INVALID_HOP_STATUS, stale=True)
+    assert INVALID_HOP_STATUS == "not valid"
+
+    job = neb_job(service, document, "source-key", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    _bind(definition, "source-key", job.id)
+    bound = _projection(document, "source-key")
+    assert bound is not None
+    assert bound.invalid_reason == bare.invalid_reason

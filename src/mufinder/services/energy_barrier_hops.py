@@ -26,6 +26,7 @@ imports Qt.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -49,6 +50,13 @@ from mufinder.domain.models import (
     as_aware_utc,
 )
 from mufinder.persistence.codec import uuid_or_none
+from mufinder.science.energy_barriers import (
+    SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    TransitionStateCandidate,
+    TransitionStateDiscovery,
+    catalogue_site_matches,
+)
+from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import (
     ACTIVE_JOB_STATUS_WORDS,
@@ -80,6 +88,7 @@ from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
     BarrierEvaluation,
     EnergyBarrierCompletedNebCandidate,
+    EnergyBarrierSourceCandidate,
     PhononSourceCandidate,
     PhononZpeSource,
     QuantumSourceCandidate,
@@ -93,21 +102,29 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_result_path_label,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_source_stale_reason,
+    compare_relaxation_comparability,
+    eligible_quantum_source_candidates,
     evaluate_path_barriers,
+    invalid_hop_explanation,
+    is_add_hops_reason,
     float_from_source,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
     newest_phonon_results,
     phonon_source_candidate_by_key,
+    phonon_source_is_transition_state,
     strict_interior_neb_peak,
     uuid_from_source,
 )
 from mufinder.services.stopping_sites import (
     preview_stopping_site_kind_change,
+    site_record_names,
     stopping_site_by_key,
 )
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
+#: The status of a hop without a job that Add hops found is not a hop under the symmetry.
+INVALID_HOP_STATUS = "not valid"
 #: The NEB definition parameter that snapshots each submitted job's seed by job id.
 NEB_SEED_PROVENANCE_MAPPING = "job_seed_provenance_by_job_id"
 #: The row-settings and source fields that hold a path's live saddle link.
@@ -759,8 +776,8 @@ def energy_barrier_neb_line(
 class HopRowState:
     """A hop's status word in the Hops table and on the step card, and what it allows.
 
-    ``status`` is the NEB job's status word, or ``stale endpoint`` / ``stale
-    saddle`` when the hop cannot run as it stands (never while its job is
+    ``status`` is the NEB job's status word, or :data:`INVALID_HOP_STATUS`,
+    ``stale endpoint`` or ``stale saddle`` when the hop cannot run as it stands (never while its job is
     active, so the job keeps its status and its Cancel). ``stale`` and
     ``saddle_stale`` say which.
     """
@@ -785,7 +802,9 @@ def energy_barrier_hop_row_state(
 ) -> HopRowState:
     """The one rule for a hop's status: its job's ``base_status`` unless the hop went stale.
 
-    An endpoint gone stale reads ``stale endpoint``; a linked saddle gone stale
+    A hop Add hops found is not a hop under the symmetry reads
+    :data:`INVALID_HOP_STATUS`; an endpoint gone stale reads ``stale endpoint``; a
+    linked saddle gone stale
     reads ``stale saddle`` while the hop has no band. A queued or running job
     keeps its own status whatever went stale under it.
     """
@@ -795,6 +814,9 @@ def energy_barrier_hop_row_state(
     if job_active:
         return HopRowState(status)
     if endpoint_stale_reason:
+        # Add hops flagged the hop itself: its endpoints are as they were.
+        if is_add_hops_reason(endpoint_stale_reason):
+            return HopRowState(INVALID_HOP_STATUS, stale=True)
         return HopRowState("stale endpoint", stale=True)
     if saddle_stale_reason and not has_band:
         return HopRowState("stale saddle", saddle_stale=True)
@@ -960,6 +982,10 @@ class EnergyBarrierHopProjection:
     configured: bool = False
     can_promote_peak: bool = False
     saddle_actions: SavedTransitionStateActions | None = None
+    #: Why Add hops found the hop is not a hop under the symmetry, as a sentence on
+    #: the hop alone (:func:`invalid_hop_explanation`), whether or not it has a job or
+    #: a band; ``""`` for a hop Add hops did not flag.
+    invalid_reason: str = ""
 
     @property
     def is_stale(self) -> bool:
@@ -1299,6 +1325,7 @@ def energy_barrier_hop_projection(
     elif band is not None:
         neb = _band_record_energies(band_data)
 
+    invalid_reason = invalid_hop_explanation(str((raw_source or {}).get("stale_reason") or ""))
     farms, configured = energy_barrier_row_farms(definition, key)
     base_status = (
         job_status_word(neb_job)
@@ -1339,11 +1366,194 @@ def energy_barrier_hop_projection(
         configured=configured,
         can_promote_peak=band_has_strict_interior_peak(images),
         saddle_actions=saddle_actions,
+        invalid_reason=invalid_reason,
     )
+
+
+# --- catalogue matches of transition-state candidates -------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueSiteReadout:
+    """What the project records of a catalogued site a transition-state candidate matches.
+
+    ``name`` is the site's name in the Site catalogue and ``charge_state`` the
+    charge state of the relaxation matched. ``is_transition_state`` is whether the
+    catalogue holds it as a transition state. ``endpoint`` is ``"initial"``,
+    ``"final"`` or ``"both"`` when the site is the hop's own initial or final site
+    (both for a hop between images of one site), else ``""``. ``run_label`` names
+    the relaxation's job and ``muon_constraint`` the constraint it held the muon
+    by (``""``, ``"symmetry"`` or ``"fixed"``). ``hessian`` is where Quantum
+    Corrections stands on the site's muon Hessian. ``relative_energy_eV`` is its
+    total energy less the hop's initial site's, only when the two relaxations are
+    comparable (:func:`~mufinder.services.source_candidates.compare_relaxation_comparability`).
+    """
+
+    key: str
+    name: str
+    charge_state: str | None
+    is_transition_state: bool
+    endpoint: Literal["", "initial", "final", "both"]
+    run_label: str
+    muon_constraint: Literal["", "symmetry", "fixed"]
+    hessian: MuonHessianLine
+    relative_energy_eV: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogueMatchedCandidates:
+    """A hop's transition-state candidates with their catalogue matches.
+
+    ``candidates`` are the discovery's, in its order, each with its
+    ``catalogue_matches``; ``sites`` reads every site matched, by key.
+    """
+
+    candidates: tuple[TransitionStateCandidate, ...]
+    sites: Mapping[str, CatalogueSiteReadout]
+
+
+def transition_state_catalogue_matches(
+    document: ProjectDocument,
+    hop: EnergyBarrierSourceCandidate,
+    discovery: TransitionStateDiscovery,
+    *,
+    output_directory: Callable[[Job], Path | None] | None = None,
+) -> CatalogueMatchedCandidates:
+    """Match ``hop``'s transition-state candidates against the Site catalogue.
+
+    The catalogue is every relaxed site of the project (stopping sites and relaxed
+    transition states) relaxed from the host in the hop's charge state; a candidate
+    matches one when the site's muon or an image of it under the hop's operations
+    lies within
+    :data:`~mufinder.science.energy_barriers.SITE_IMAGE_MATCH_TOLERANCE_ANG`
+    (:func:`~mufinder.science.energy_barriers.catalogue_site_matches`). A match with
+    the hop's own initial or final site is a ``symmetry_copy`` unless the candidate
+    is at the hop's own end, whichever image of the site that is. A match records a
+    position only: nothing about a barrier follows from it, and nothing is changed.
+    Only reads.
+    """
+
+    host_id = document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+    if host is None or not discovery.candidates:
+        return CatalogueMatchedCandidates(discovery.candidates, {})
+    charge_state = charge_state_for_job(hop.reactant.job)
+    catalogue = [
+        candidate
+        for candidate in eligible_quantum_source_candidates(document)
+        if candidate.structure.parent_structure_id == host.id
+        and charge_state_for_job(candidate.job) == charge_state
+    ]
+    try:
+        matches = catalogue_site_matches(
+            pristine_structure=host,
+            cell_structure=hop.reactant.structure,
+            positions=[candidate.fractional_position for candidate in discovery.candidates],
+            catalogue=[(candidate.key, candidate.structure) for candidate in catalogue],
+            operations=discovery.operations,
+        )
+    except ValueError:  # EnergyBarrierError, or a malformed cell
+        return CatalogueMatchedCandidates(discovery.candidates, {})
+    lattice = hop.reactant.structure.lattice_vectors
+    ends = {hop.reactant.key: [hop.path.start_fractional], hop.product.key: []}
+    ends[hop.product.key].append(hop.path.end_fractional)
+    annotated: list[TransitionStateCandidate] = []
+    matched_keys: set[str] = set()
+    for candidate, found in zip(discovery.candidates, matches, strict=True):
+        if not found:
+            annotated.append(candidate)
+            continue
+        relabelled = []
+        for match in found:
+            if match.key in ends:
+                at_end = any(
+                    nearest_image_distance(candidate.fractional_position, end, lattice)
+                    <= SITE_IMAGE_MATCH_TOLERANCE_ANG
+                    for end in ends[match.key]
+                )
+                match = replace(match, symmetry_copy=not at_end)
+            relabelled.append(match)
+            matched_keys.add(match.key)
+        annotated.append(replace(candidate, catalogue_matches=tuple(relabelled)))
+    return CatalogueMatchedCandidates(
+        tuple(annotated),
+        _catalogue_site_readouts(
+            document,
+            hop,
+            [candidate for candidate in catalogue if candidate.key in matched_keys],
+            output_directory=output_directory,
+        ),
+    )
+
+
+def _catalogue_site_readouts(
+    document: ProjectDocument,
+    hop: EnergyBarrierSourceCandidate,
+    sites: Sequence[QuantumSourceCandidate],
+    *,
+    output_directory: Callable[[Job], Path | None] | None,
+) -> dict[str, CatalogueSiteReadout]:
+    if not sites:
+        return {}
+    names = site_record_names(document, sites)
+    relax_rows_by_job = muon_relaxation_rows_by_job(document)
+    newest_phonons = newest_phonon_results(document)
+    phonon_sources = {
+        source.key: source
+        for source in eligible_phonon_source_candidates(
+            document, include_unrelaxed_transition_states=True
+        )
+    }
+    initial = hop.reactant
+    readouts: dict[str, CatalogueSiteReadout] = {}
+    for site in sites:
+        is_transition_state = phonon_source_is_transition_state(site)
+        endpoint: Literal["", "initial", "final", "both"] = ""
+        if site.key == initial.key and site.key == hop.product.key:
+            endpoint = "both"
+        elif site.key == initial.key:
+            endpoint = "initial"
+        elif site.key == hop.product.key:
+            endpoint = "final"
+        _force, _tol, constraint = recorded_relaxation_muon_force(document, site, relax_rows_by_job)
+        relative: float | None = None
+        if (
+            site.key != initial.key
+            and site.total_energy_eV is not None
+            and initial.total_energy_eV is not None
+            and math.isfinite(float(site.total_energy_eV))
+            and math.isfinite(float(initial.total_energy_eV))
+            and compare_relaxation_comparability(
+                document, (initial, site), output_directory=output_directory
+            ).comparable
+        ):
+            relative = float(site.total_energy_eV) - float(initial.total_energy_eV)
+        readouts[site.key] = CatalogueSiteReadout(
+            key=site.key,
+            name=names.get(site.key, site.site.label),
+            charge_state=charge_state_for_job(site.job),
+            is_transition_state=is_transition_state,
+            endpoint=endpoint,
+            run_label=site.job.label,
+            muon_constraint=constraint,
+            hessian=muon_hessian_line(
+                document,
+                site.key,
+                role="saddle" if is_transition_state else "endpoint",
+                newest_phonons=newest_phonons,
+                relax_rows_by_job=relax_rows_by_job,
+                candidates=phonon_sources,
+            ),
+            relative_energy_eV=relative,
+        )
+    return readouts
 
 
 __all__ = [
     "AUTO_IDPP_SEEDING_MODE",
+    "CatalogueMatchedCandidates",
+    "CatalogueSiteReadout",
+    "INVALID_HOP_STATUS",
     "NEB_SEED_PROVENANCE_MAPPING",
     "SADDLE_LINK_FIELDS",
     "TRANSITION_STATE_SEEDING_MODES",
@@ -1373,5 +1583,6 @@ __all__ = [
     "resolve_energy_barrier_saddle_link",
     "saved_transition_state_actions",
     "saved_transition_state_readout",
+    "transition_state_catalogue_matches",
     "transition_states_held_by_active_nebs",
 ]

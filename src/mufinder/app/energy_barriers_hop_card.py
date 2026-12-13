@@ -264,11 +264,14 @@ class HopCardModel:
     ``lines`` and ``actions`` are keyed by the ids in :data:`DIRECT_LINES`,
     :data:`NEB_LINES` and :data:`LINE_ACTIONS`; a missing line is hidden and a
     missing action is hidden. ``empty_message`` replaces both sections.
+    ``warning`` is said once under the heading, in the warning colour: what holds
+    for the whole hop, such as why it is not a hop under the symmetry.
     """
 
     key: str = ""
     heading: str = ""
     subheading: str = ""
+    warning: str = ""
     lines: Mapping[str, HopCardLine] = field(default_factory=dict)
     actions: Mapping[str, HopCardAction] = field(default_factory=dict)
     empty_message: str = ""
@@ -544,6 +547,13 @@ class HopStepCard(QWidget):
         self._subheading_inline: bool | None = None
         self._place_subheading()
         outer.addWidget(self._heading_row)
+        self._warning = QLabel("", self)
+        self._warning.setWordWrap(True)
+        self._warning.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._warning.setAccessibleName("Hop warning")
+        style_warning_text(self._warning)
+        self._warning.setVisible(False)
+        outer.addWidget(self._warning)
         self._routes_caption = ElidingLabel(ROUTES_CAPTION, self)
         self._routes_caption.setAccessibleName("Routes")
         self._routes_caption.setToolTip(ROUTES_TOOLTIP)
@@ -754,6 +764,11 @@ class HopStepCard(QWidget):
     def subheading_text(self) -> str:
         return self._subheading.text()
 
+    def warning_text(self) -> str:
+        """What the card says once for the whole hop in the warning colour, ``""`` for none."""
+
+        return self._warning.text() if not self._warning.isHidden() else ""
+
     def empty_message(self) -> str:
         """The empty state's text, ``""`` while a hop is shown."""
 
@@ -787,6 +802,8 @@ class HopStepCard(QWidget):
         self._heading_row.setVisible(
             not self._heading.isHidden() or not self._subheading.isHidden()
         )
+        self._warning.setText(model.warning)
+        self._warning.setVisible(not empty and bool(model.warning))
         self._place_subheading()
         for line_id, line in self._lines.items():
             spec = model.lines.get(line_id)

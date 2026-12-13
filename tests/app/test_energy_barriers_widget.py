@@ -2894,6 +2894,27 @@ def test_energy_barriers_empty_card_points_to_the_add_hops_button(qapp) -> None:
     widget.close()
 
 
+def test_energy_barriers_card_says_a_hop_warning_once_in_the_warning_colour(qapp) -> None:
+    from dataclasses import replace
+
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    card = widget.hop_card
+    widget.set_hop_card(_card_model("path-a"))
+    assert card.warning_text() == ""
+
+    reason = "This hop is not valid under spin-preserving symmetry."
+    widget.set_hop_card(replace(_card_model("path-a"), warning=reason))
+
+    assert card.warning_text() == reason
+    assert reason not in card.subheading_text()
+    warnings = [w for w in card.findChildren(QLabel) if w.accessibleName() == "Hop warning"]
+    assert len(warnings) == 1
+    assert warnings[0].objectName() == "warningText"
+    widget.close()
+
+
 def test_energy_barriers_card_shows_the_hop_and_sends_its_actions(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a")])

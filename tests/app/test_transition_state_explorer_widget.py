@@ -31,6 +31,7 @@ from mufinder.app.transition_state_explorer_widget import (
     RANKED_LAST_TEXT,
     TOO_CLOSE_TEXT,
     VERDICT_SENTENCE,
+    CatalogueSiteNote,
     hop_symmetry_text,
     ExplorerCandidateState,
     ExplorerHopOption,
@@ -40,6 +41,7 @@ from mufinder.app.transition_state_explorer_widget import (
 )
 from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import (
+    CatalogueMatch,
     HopOperation,
     HopSymmetry,
     PositionSymmetry,
@@ -2200,6 +2202,188 @@ def test_the_hop_line_follows_discovery_and_gives_way_to_a_failure(explorer, qap
     qapp.processEvents()
     assert explorer._hop_symmetry_label.isHidden()
     assert explorer._retry_discovery_button.isVisible()
+
+
+def test_a_hop_not_valid_under_the_symmetry_says_so_with_nothing_to_retry_or_save(
+    explorer, qapp
+) -> None:
+    _show_evidence_hop(explorer, qapp)
+    reason = (
+        "This hop is not valid under spin-preserving symmetry. Its final position is not a "
+        "symmetry image of the relaxed final site."
+    )
+
+    explorer.set_hop_unavailable("hop-evidence", reason)
+    qapp.processEvents()
+
+    # A plain state of the hop: no failure prefix, no Retry, nothing to save.
+    assert explorer._candidates_empty_label.isVisible()
+    assert explorer._candidates_empty_label.text() == reason
+    assert explorer._retry_discovery_button.isHidden()
+    assert not explorer._save_ts_button.isEnabled()
+    assert explorer._save_ts_button.toolTip() == reason
+    assert explorer._candidates_table.rowCount() == 0
+    assert explorer.unavailable_reason_for("hop-evidence") == reason
+    assert not explorer.discovery_failed_for("hop-evidence")
+
+    # Candidates for the hop end the state.
+    explorer.set_hop_candidates(
+        "hop-evidence", _evidence_candidates(), hop_symmetry=HopSymmetry.CONSTRAINED
+    )
+    qapp.processEvents()
+    assert explorer.unavailable_reason_for("hop-evidence") == ""
+    assert explorer._save_ts_button.isEnabled()
+
+
+_SITE_DETAIL = (
+    "catalogued stopping site, positive muon; relaxation 'Site B'; muon Hessian: not run."
+)
+
+
+def _catalogue_sites(**overrides: CatalogueSiteNote) -> dict[str, CatalogueSiteNote]:
+    sites = {
+        "site-b": CatalogueSiteNote(name="Site B", detail=_SITE_DETAIL),
+        "site-c": CatalogueSiteNote(
+            name="Site C",
+            detail="catalogued stopping site, positive muon; relaxed; muon Hessian: minimum.",
+            hessian_tested=True,
+        ),
+        "final": CatalogueSiteNote(
+            name="Site 1", endpoint="final", detail=_SITE_DETAIL, hessian_tested=True
+        ),
+    }
+    sites.update(overrides)
+    return sites
+
+
+def test_a_catalogue_match_is_a_note_under_the_verdict(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    matched = replace(
+        exchange,
+        catalogue_matches=(
+            CatalogueMatch("site-b", 0.012, False),
+            CatalogueMatch("site-c", 0.08, True),
+        ),
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=(matched, line, idpp, voronoi, wyckoff),
+                hop_symmetry=HopSymmetry.CONSTRAINED,
+                catalogue_sites=_catalogue_sites(),
+            )
+        ]
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    card = explorer._verdict_card
+    table.selectRow(0)
+    qapp.processEvents()
+
+    # The verdict still governs the title, the tone and the cell; the match is a note.
+    assert card.title_label.text() == "Exchange axis"
+    assert card.property("tone") == "constraint"
+    assert table.item(0, 1).text() == "Exchange axis"
+    assert table.columnCount() == 5
+    note = (
+        "Catalogued stopping site 'Site B' is within 0.02 Å of here. "
+        "1 more catalogued site is within 0.1 Å of here too. "
+        "It may be a saddle: run a muon Hessian."
+    )
+    assert note in card.sentence_label.text()
+    assert card.sentence_label.text().startswith(VERDICT_SENTENCE[SiteVerdict.EXCHANGE_AXIS])
+    # The tooltip names every matched site with what the records say of it.
+    tip = table.item(0, 1).toolTip()
+    assert note in tip
+    assert f"'Site B' (its own position, 0.02 Å away): {_SITE_DETAIL}" in tip
+    assert "'Site C' (a symmetry copy, 0.08 Å away): catalogued stopping site" in tip
+    # A row without a match says nothing of the catalogue.
+    assert "catalogued" not in table.item(1, 1).toolTip()
+
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    assert "catalogued" not in card.sentence_label.text()
+
+
+def test_moving_a_matched_candidate_drops_its_catalogue_note(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    matched = replace(line, catalogue_matches=(CatalogueMatch("site-c", 0.03, False),))
+    candidates = (exchange, matched, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    card = explorer._verdict_card
+    assert "Catalogued stopping site 'Site C' is within 0.03 Å of here." in (
+        card.sentence_label.text()
+    )
+    # A tested site on a line through both sites raises no Hessian prompt.
+    assert "muon Hessian" not in card.sentence_label.text()
+
+    # The match is of the position discovery found, not of where the user moved it.
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert "catalogued" not in card.sentence_label.text()
+    tip = explorer._candidates_table.item(1, 1).toolTip()
+    assert "catalogued" not in tip and "Started from" in tip
+
+
+def test_a_symmetry_copy_of_an_endpoint_gives_its_distance_from_the_hop(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    copy = replace(wyckoff, catalogue_matches=(CatalogueMatch("final", 0.004, True),))
+    _show_candidates(explorer, qapp, (exchange, line, idpp, voronoi, copy))
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, line, idpp, voronoi, copy),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+
+    # The matched Wyckoff seed stays in the main list rather than under Details.
+    shown = [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+    assert shown == [0, 1, 2, 3]
+    assert explorer._details_toggle.text() == "Details (1 geometric candidate)"
+    table.selectRow(3)
+    qapp.processEvents()
+    assert explorer._verdict_card.title_label.text() == "Geometric seed"
+    assert explorer._verdict_card.sentence_label.text().endswith(
+        "A symmetry copy of the final site is within 0.01 Å of here, 0.60 Å from the straight hop."
+    )
+
+
+def test_new_catalogue_matches_keep_the_selection_and_the_edit(explorer, qapp) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+
+    # Only a site's note changes (its Hessian ran): the list is not rebuilt.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    assert explorer.active_candidate_state() == edited
 
 
 def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:

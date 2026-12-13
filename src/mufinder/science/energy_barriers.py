@@ -156,6 +156,24 @@ class MagneticCounterpart:
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogueMatch:
+    """A catalogued muon site within the match tolerance of a transition-state candidate.
+
+    The site's muon, or an image of it under the hop operations, lies within
+    :data:`SITE_IMAGE_MATCH_TOLERANCE_ANG` (minimum image) of the candidate. A match
+    records only that: it says nothing about the energy at the candidate or about a
+    route between the hop's sites.
+    """
+
+    #: The catalogued site's key, as the caller gave it.
+    key: str
+    #: Distance in Å from the candidate to the nearest matching image (minimum image).
+    distance_ang: float
+    #: Whether only a symmetry image other than the site's own position matches.
+    symmetry_copy: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedTransitionState:
     """Reactant/product structures aligned to one selected transition path."""
 
@@ -289,6 +307,9 @@ class TransitionStateCandidate:
     #: The position is within :data:`ENDPOINT_COINCIDENCE_TOLERANCE_ANG` of an endpoint,
     #: measured whether or not its symmetry is known.
     coincides_with_endpoint: bool = False
+    #: The catalogued sites at this position (:func:`catalogue_site_matches`), nearest
+    #: first; empty until the caller matches the catalogue.
+    catalogue_matches: tuple[CatalogueMatch, ...] = ()
 
     @property
     def below_clearance_floor(self) -> bool:
@@ -315,14 +336,14 @@ class TransitionStateCandidate:
     def is_geometric_extra(self) -> bool:
         """A Voronoi or Wyckoff seed with no site-symmetry constraint: a ``Details`` row.
 
-        This is the seam for catalogue matches, which will also keep a candidate
-        in the main list once they exist.
+        A catalogue match keeps the seed in the main list.
         """
 
         methods = set(self.generating_methods or (self.source,))
         return (
             self.verdict in (SiteVerdict.GEOMETRIC_SEED, SiteVerdict.SYMMETRY_UNDETERMINED)
             and methods <= GEOMETRIC_EXTRA_METHODS
+            and not self.catalogue_matches
         )
 
 
@@ -337,6 +358,10 @@ class TransitionStateDiscovery:
     #: Which operations the search used (:attr:`SpinSymmetry.label`); empty when the
     #: host's symmetry could not be detected.
     symmetry_label: str = ""
+    #: The operations the search used, in the endpoints' cell, for
+    #: :func:`catalogue_site_matches`; ``None`` when the host's symmetry could not be
+    #: detected.
+    operations: SymmetryOperations | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3549,6 +3574,69 @@ def discover_transition_state_candidates(
         hop_symmetry=hop_symmetry,
         hop_operation_count=hop_operation_count,
         symmetry_label=symmetry.label if symmetry is not None else "",
+        operations=symmetry.operations if symmetry is not None else None,
+    )
+
+
+def catalogue_site_matches(
+    *,
+    pristine_structure: Structure,
+    cell_structure: Structure,
+    positions: Sequence[Sequence[float]],
+    catalogue: Sequence[tuple[str, Structure]],
+    operations: SymmetryOperations | None,
+    match_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+) -> tuple[tuple[CatalogueMatch, ...], ...]:
+    """Return, for each position, the catalogued sites within ``match_tolerance_ang`` of it.
+
+    ``positions`` are fractional coordinates of ``cell_structure``'s cell, such as a
+    hop's transition-state candidates. ``catalogue`` holds ``(key, relaxed
+    structure)`` pairs; a structure in another cell is not compared, as
+    :func:`magnetic_counterparts` does not compare one. Each catalogued muon is taken
+    with its cell's rigid host drift removed, with every image of it under
+    ``operations`` (the hop operations of :class:`TransitionStateDiscovery`, or the
+    identity alone when they are ``None``). A site matches a position when one of
+    those images lies within ``match_tolerance_ang`` of it (minimum image); it is a
+    ``symmetry_copy`` match when its own position does not. Each position's matches
+    are nearest first.
+    """
+
+    points = np.asarray(positions, dtype=float).reshape(-1, 3)
+    if not len(points):
+        return ()
+    cell = np.asarray(_structure_to_atoms(cell_structure, require_muon=False).cell.array)
+    rotations, translations = (
+        (np.asarray(operations[0], dtype=float), np.asarray(operations[1], dtype=float))
+        if operations is not None
+        else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
+    )
+    found: list[list[CatalogueMatch]] = [[] for _ in range(len(points))]
+    tolerance = float(match_tolerance_ang)
+    for key, structure in catalogue:
+        try:
+            atoms = _structure_to_atoms(structure, require_muon=True)
+        except EnergyBarrierError:
+            continue
+        if not np.allclose(atoms.cell.array, cell, atol=1e-3):
+            continue
+        muon = _drift_corrected_muon(pristine_structure, structure, atoms)
+        images = _wrap_unit(rotations @ muon + translations)
+        to_images = np.linalg.norm(nearest_image_delta_matrix(points, images, cell) @ cell, axis=-1)
+        nearest = to_images.min(axis=1)
+        own = np.linalg.norm(
+            nearest_image_delta_matrix(points, muon.reshape(1, 3), cell)[:, 0] @ cell, axis=-1
+        )
+        for index in np.nonzero(nearest <= tolerance)[0]:
+            found[int(index)].append(
+                CatalogueMatch(
+                    key=key,
+                    distance_ang=float(nearest[index]),
+                    symmetry_copy=bool(own[index] > tolerance),
+                )
+            )
+    return tuple(
+        tuple(sorted(matches, key=lambda match: (match.distance_ang, match.key)))
+        for matches in found
     )
 
 
