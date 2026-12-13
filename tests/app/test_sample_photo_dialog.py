@@ -96,6 +96,13 @@ def test_photo_dialog_names_the_controls_without_a_form_label(qapp) -> None:
     dialog.close()
 
 
+def test_photo_dialog_threshold_uses_the_themed_slider(qapp) -> None:
+    dialog = SamplePhotoDialog()
+
+    assert dialog._threshold_slider.objectName() == "mufinderSlider"
+    dialog.close()
+
+
 def test_photo_dialog_offers_no_resolution_settings(qapp) -> None:
     dialog = SamplePhotoDialog()
 

@@ -1113,7 +1113,9 @@ defined by two of these modules, and a pinned count may only fall.
        drawn over a 3D structure are ``STRUCTURE_OVERLAY_COLOURS``. Labels,
        checkboxes and radio buttons are transparent through one rule of the
        application stylesheet and need no stylesheet of their own; a container
-       drawn over another surface uses ``style_transparent_surface``.
+       drawn over another surface uses ``style_transparent_surface``. A
+       horizontal ``QSlider`` takes the themed accent groove and round handle
+       through ``style_slider``.
    * - ``mufinder.app.plot_canvas``
      - Embedded matplotlib plots (``create_plot_canvas``, ``PlotFrame``,
        ``add_hover_annotation``, ``nearest_point_on_screen``; see Plot canvas policy).
@@ -4323,7 +4325,7 @@ each platform's native look:
   checkboxes.
 - Keyboard focus shows as a 2 px ring in the accent colour (red in light, amber
   in dark) on push buttons, tool buttons, combo boxes, line edits, text edits,
-  spin boxes, scroll areas, tab bars (around the current tab), item views and
+  spin boxes, sliders, scroll areas, tab bars (around the current tab), item views and
   checkbox and radio indicators, in ``mufinder.app.theme``. A 1 px surface-coloured
   keyline keeps the ring visible on an accent fill: along its inner edge everywhere,
   and along its outer edge too for a control in an item view, whose row may be

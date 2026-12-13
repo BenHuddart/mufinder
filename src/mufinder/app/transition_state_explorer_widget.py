@@ -52,6 +52,7 @@ from mufinder.app.theme import (
     style_inline_group,
     style_plot_axes,
     style_plot_legend,
+    style_slider,
 )
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
@@ -969,6 +970,7 @@ class TransitionStateExplorerWidget(QWidget):
         u_layout.setSpacing(SPACING.xs)
         self._u_label = QLabel("u (Å)", self._u_group)
         self._u_slider = QSlider(Qt.Orientation.Horizontal, self._u_group)
+        style_slider(self._u_slider)
         self._u_slider.setAccessibleName("Locus position u")
         self._u_slider.setToolTip("Slide along the first symmetry-locus tangent direction in Å.")
         self._u_slider.setRange(-_SLIDER_RESOLUTION, _SLIDER_RESOLUTION)
@@ -1000,6 +1002,7 @@ class TransitionStateExplorerWidget(QWidget):
         v_layout.setSpacing(SPACING.xs)
         self._v_label = QLabel("v (Å)", self._v_group)
         self._v_slider = QSlider(Qt.Orientation.Horizontal, self._v_group)
+        style_slider(self._v_slider)
         self._v_slider.setAccessibleName("Locus position v")
         self._v_slider.setToolTip("Slide along the second symmetry-locus tangent direction in Å.")
         self._v_slider.setRange(-_SLIDER_RESOLUTION, _SLIDER_RESOLUTION)
