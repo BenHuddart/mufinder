@@ -110,9 +110,10 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
 }
 
-#: Each line's link, directly under its status: id, text and accessible name. It
-#: says in words where the step's job lives and opens it there; it is not one of
-#: the line's buttons, so it never moves them.
+#: Each line's link: id, text and accessible name. It sits at the right end of the
+#: status's row where it fits there, else on its own row under the status. It says
+#: in words where the step's job lives and opens it there; it is not one of the
+#: line's buttons, so it never moves them.
 LINE_LINKS: dict[str, tuple[str, str, str]] = {
     "relaxation": (
         "show_relaxation",
@@ -227,10 +228,12 @@ class _CardLine:
         self._inline_layout = WrappingRowLayout(self.inline_row, spacing=form_spacing())
         self._inline_layout.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.inline_row, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._top = top
         layout.addLayout(top)
-        # The line's link sits directly under the status, where it always is.
-        # It is styled as the Site catalogue's ``Used in`` links, which also open a row
-        # on its page, and starts in the status's column, under the caption's.
+        # The line's link: at the right end of the status's row where it fits, else on
+        # this row of its own, in the status's column (place_buttons decides). It is
+        # styled as the Site catalogue's ``Used in`` links, which also open a row on
+        # its page.
         self.link: QPushButton | None = None
         self.link_row: QWidget | None = None
         self.link_indent: QWidget | None = None
@@ -249,8 +252,10 @@ class _CardLine:
             self.link.setAccessibleName(accessible_name)
             link_layout.addWidget(self.link)
             link_layout.addStretch(1)
+            self._link_layout = link_layout
             self.link_row.setVisible(False)
             layout.addWidget(self.link_row)
+        self._link_inline = False
         self.details = QLabel("", self.container)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -305,7 +310,9 @@ class _CardLine:
     def place_buttons(self, width: int) -> bool:
         """Put the first buttons beside the status while they fit ``width``; the rest below.
 
-        Return whether any button moved between the rows.
+        The line's link then goes at the right end of the status's row if it fits
+        there too, else on its own row under the status. Return whether any button
+        or the link moved between rows.
         """
 
         for unit in self._units:
@@ -324,8 +331,15 @@ class _CardLine:
             count += 1
         if self.buttons_as_one and count < len(shown):
             count = 0
-        # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
-        self.status.setMinimumWidth(status if count else 0)
+        inline_used = (
+            caption
+            + form_spacing()
+            + status
+            + sum(form_spacing() + unit.sizeHint().width() for unit in shown[:count])
+        )
+        link_moved = self._place_link(width, inline_used)
+        # Beside buttons or the link, the status keeps its one line; alone, it wraps.
+        self.status.setMinimumWidth(status if count or self._link_inline else 0)
         moved = count != self._inline_count or self._misplaced(shown, count)
         if moved:
             self._inline_count = count
@@ -344,6 +358,31 @@ class _CardLine:
                 unit.setVisible(not hidden)
         self.inline_row.setVisible(count > 0)
         self.buttons_row.setVisible(len(shown) > count)
+        return moved or link_moved
+
+    def _place_link(self, width: int, inline_used: int) -> bool:
+        """Put the link at the right end of the status's row where it fits, else under it.
+
+        Return whether it moved between the two.
+        """
+
+        if self.link is None or self.link_row is None:
+            return False
+        shown = not self.link.isHidden()
+        inline = shown and inline_used + form_spacing() + self.link.sizeHint().width() <= width
+        moved = inline != self._link_inline
+        if moved:
+            self._link_inline = inline
+            if inline:
+                self._link_layout.removeWidget(self.link)
+                self.link.setParent(self.container)
+                self._top.addWidget(self.link, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                self._top.removeWidget(self.link)
+                self.link.setParent(self.link_row)
+                self._link_layout.insertWidget(1, self.link)
+            self.link.setVisible(shown)
+        self.link_row.setVisible(shown and not inline)
         return moved
 
     def _misplaced(self, shown: list[QWidget], count: int) -> bool:
@@ -685,9 +724,6 @@ class HopStepCard(QWidget):
             button.setToolTip(action.tooltip)
             button.setEnabled(action.enabled)
             button.setVisible(action.visible and not empty)
-        for line in self._lines.values():
-            if line.link is not None and line.link_row is not None:
-                line.link_row.setVisible(not line.link.isHidden())
         # A route with no line to show (a result-only band's direct route) is not shown.
         for group, section in ((self._direct_group, DIRECT_LINES), (self._neb_group, NEB_LINES)):
             group.setVisible(

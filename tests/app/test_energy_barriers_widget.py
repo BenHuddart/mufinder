@@ -2929,6 +2929,7 @@ def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
     ]
     link = card.button("show_relaxation")
     rows = set()
+    links = set()
     # Whatever the width, the buttons sit all beside the status or all below it.
     for width in range(1400, 200, -20):
         card.resize(width, 400)
@@ -2936,15 +2937,74 @@ def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
         inline = {line.inline_row.isAncestorOf(button) for button in buttons}
         assert len(inline) == 1, width
         rows |= inline
-        # The link stays where it is, directly under the status, at every width.
-        assert line.container.isAncestorOf(link), width
+        # The link is never among the buttons: at the right end of the status's row
+        # where it fits there, else on its own row under the status, in its column.
         assert not line.inline_row.isAncestorOf(link), width
         assert not line.buttons_row.isAncestorOf(link), width
         at = link.mapTo(line.container, QPoint(0, 0))
-        assert at.y() > line.status.geometry().bottom(), width
-        assert at.x() == line.status.geometry().left(), width
+        status = line.status.geometry()
+        if line.link_row.isAncestorOf(link):
+            links.add("under")
+            assert at.y() > status.bottom(), width
+            assert at.x() == status.left(), width
+        else:
+            links.add("beside")
+            assert at.y() <= status.bottom() and at.x() >= status.right(), width
+            for button in buttons:
+                if line.inline_row.isAncestorOf(button):
+                    assert button.mapTo(line.container, QPoint(0, 0)).x() < at.x(), width
     assert rows == {True, False}
+    assert links == {"beside", "under"}
     card.close()
+
+
+def test_energy_barriers_tab_follows_the_relaxation_link_as_it_moves(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1400, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_staged_relaxation_card("path-a"))
+    qapp.processEvents()
+    card = widget.hop_card
+    controls = [
+        card.button(action)
+        for action in (
+            "configure_relaxation",
+            "run_relaxation_local",
+            "remove_relaxation",
+            "show_relaxation",
+        )
+    ]
+
+    def place(button):
+        point = button.mapTo(card, QPoint(0, 0))
+        return (point.y(), point.x())
+
+    def on_screen() -> list[str]:
+        return [button.text() for button in sorted(controls, key=place)]
+
+    def in_tab_order() -> list[str]:
+        # Walked from the control first on screen, so the chain need not wrap.
+        first = min(controls, key=place)
+        order, current = [], first
+        for _ in range(300):
+            if current in controls and current.text() not in order:
+                order.append(current.text())
+            current = current.nextInFocusChain()
+            if current is first:
+                break
+        return order
+
+    placements = set()
+    for width in (card.minimumWidth(), 1100):
+        widget._lower_splitter.setSizes([max(1, widget._lower_splitter.width() - width), width])
+        qapp.processEvents()
+        placements.add(tuple(on_screen()))
+        assert in_tab_order() == on_screen()
+    # The link is under the status at one width and beside it at the other.
+    assert len(placements) == 2
+    widget.close()
 
 
 def test_energy_barriers_card_focuses_a_lines_next_button(qapp) -> None:
