@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import threading
 from typing import Any
 
@@ -24,6 +25,9 @@ from mufinder.app.theme import (
     structure_overlay_colours,
 )
 from mufinder.app.transition_state_explorer_widget import (
+    EXCHANGE_EVIDENCE_TEXT,
+    HOP_SYMMETRY_TEXT,
+    LINE_OR_PLANE_EVIDENCE_TEXT,
     ExplorerCandidateState,
     ExplorerHopOption,
     SavedTransitionStateRow,
@@ -32,6 +36,8 @@ from mufinder.app.transition_state_explorer_widget import (
 )
 from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import (
+    HopOperation,
+    HopSymmetry,
     TransitionStateCandidate,
     enumerate_transition_state_candidates,
     hop_clearance_profile,
@@ -1687,3 +1693,196 @@ def test_choosing_another_hop_fits_the_whole_structure_again(explorer, qapp) -> 
     assert explorer.selected_hop_key() == "hop-near"
     assert camera.parallel_scale == pytest.approx(fitted_scale)
     assert viewer._points_on_canvas(np.array([[6.4, 7.2, 7.2], [7.2, 7.2, 7.2]]))
+
+
+_FIXING_OPERATION = HopOperation(
+    rotation=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0)),
+    translation=(0.0, 0.0, 0.5),
+    lattice_shift=(0, 0, 0),
+    exchanges_endpoints=False,
+)
+
+
+def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
+    """In science order: exchange, line or plane, an IDPP seed, and two unconstrained seeds."""
+
+    exchange = replace(
+        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
+        generating_methods=("symmetry_locus", "idpp_midpoint"),
+        hop_distance_ang=0.0,
+    )
+    line = replace(
+        _make_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
+        exchanges_endpoints=False,
+        endpoint_fixing_operations=(_FIXING_OPERATION,),
+        generating_methods=("wyckoff",),
+        hop_distance_ang=0.0,
+    )
+    voronoi = replace(
+        _make_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
+        exchanges_endpoints=False,
+        source="voronoi_aperture",
+        generating_methods=("voronoi_aperture",),
+        hop_distance_ang=0.35,
+    )
+    idpp = replace(
+        _make_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
+        exchanges_endpoints=False,
+        source="idpp_midpoint",
+        generating_methods=("idpp_midpoint",),
+        idpp_linear_fallback=True,
+        hop_distance_ang=0.1,
+    )
+    wyckoff = replace(
+        _make_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
+        exchanges_endpoints=False,
+        source="wyckoff",
+        generating_methods=("wyckoff", "voronoi_aperture"),
+        hop_distance_ang=0.6,
+    )
+    return (exchange, line, idpp, voronoi, wyckoff)
+
+
+def _show_evidence_hop(explorer, qapp, hop_symmetry=HopSymmetry.CONSTRAINED) -> None:
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=_evidence_candidates(),
+                hop_symmetry=hop_symmetry,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+
+def _column(table, column: int) -> list[str]:
+    return [table.item(row, column).text() for row in range(table.rowCount())]
+
+
+def test_candidates_show_their_evidence_distance_and_every_method(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert headers == ["Candidate", "Evidence", "To hop (Å)", "Clearance (Å)", "Path bend"]
+    assert _column(table, 1) == [
+        EXCHANGE_EVIDENCE_TEXT,
+        LINE_OR_PLANE_EVIDENCE_TEXT,
+        "Geometric seed: linear midpoint (IDPP fell back)",
+        "Geometric seed: Voronoi aperture",
+        "Geometric seed: Wyckoff position and Voronoi aperture",
+    ]
+    assert _column(table, 2)[1:] == ["0.00", "0.10", "0.35", "0.60"]
+    exchange_tip = table.item(0, 1).toolTip()
+    assert "pristine host" in exchange_tip
+    assert "does not show that the saddle is here" in exchange_tip
+    assert exchange_tip.endswith("Found by symmetry locus and IDPP midpoint.")
+    assert table.item(0, 0).toolTip() == "Locus: 0D point (2/m)."
+    # A symmetry-backed hop shows no line above its list.
+    assert explorer._hop_symmetry_label.isHidden()
+
+
+def test_unconstrained_voronoi_and_wyckoff_seeds_wait_under_details(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+    toggle = explorer._details_toggle
+
+    assert toggle.isVisible() and not toggle.isChecked()
+    assert toggle.text() == "Details (2 geometric candidates)"
+    assert toggle.accessibleName()
+    shown = [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+    assert shown == [0, 1, 2]
+    assert explorer.active_candidate_state() is not None
+    assert explorer.active_candidate_state().candidate_index == 0
+
+    toggle.click()
+    qapp.processEvents()
+    assert [row for row in range(table.rowCount()) if table.isRowHidden(row)] == []
+    table.selectRow(4)
+    qapp.processEvents()
+    assert explorer.active_candidate_state().candidate_index == 4
+
+    # Collapsing hides the selected extra and returns to the top of the main list.
+    toggle.click()
+    qapp.processEvents()
+    assert table.isRowHidden(4)
+    assert explorer.active_candidate_state().candidate_index == 0
+
+
+def test_the_details_toggle_is_on_the_tab_walk_and_space_opens_it(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    stops = screen_tab_order(explorer)
+    toggle = explorer._details_toggle
+    assert stops.index(explorer._candidates_table) < stops.index(toggle)
+
+    toggle.setFocus()
+    QTest.keyClick(toggle, Qt.Key.Key_Space)
+    qapp.processEvents()
+    assert toggle.isChecked()
+    assert not explorer._candidates_table.isRowHidden(4)
+
+
+def test_a_hop_with_only_extras_shows_them_without_details(explorer, qapp) -> None:
+    extras = tuple(cand for cand in _evidence_candidates() if cand.is_geometric_extra)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-extras",
+                label="site 1 → site 2 (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=extras,
+                hop_symmetry=HopSymmetry.IDENTITY_ONLY,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+    table = explorer._candidates_table
+    assert explorer._details_toggle.isChecked()
+    assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+
+
+@pytest.mark.parametrize(
+    "hop_symmetry", [HopSymmetry.IDENTITY_ONLY, HopSymmetry.UNDETERMINED, HopSymmetry.NONE_CLEAR]
+)
+def test_the_hop_line_says_what_the_symmetry_search_found(explorer, qapp, hop_symmetry) -> None:
+    _show_evidence_hop(explorer, qapp, hop_symmetry)
+
+    assert explorer._hop_symmetry_label.isVisible()
+    assert explorer._hop_symmetry_label.text() == HOP_SYMMETRY_TEXT[hop_symmetry]
+    assert explorer._hop_symmetry_label.toolTip()
+
+
+def test_the_hop_line_follows_discovery_and_gives_way_to_a_failure(explorer, qapp) -> None:
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-late",
+                label="site 1 → site 2 (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+            )
+        ]
+    )
+    explorer.set_hop_discovering("hop-late", True)
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.isHidden()
+
+    # Symmetry that could not be determined is an answer: the line, not Retry.
+    explorer.set_hop_candidates("hop-late", (), hop_symmetry=HopSymmetry.UNDETERMINED)
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.text() == HOP_SYMMETRY_TEXT[HopSymmetry.UNDETERMINED]
+    assert explorer._retry_discovery_button.isHidden()
+
+    explorer.set_hop_discovery_failed("hop-late", "The hop's endpoints coincide.")
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.isHidden()
+    assert explorer._retry_discovery_button.isVisible()

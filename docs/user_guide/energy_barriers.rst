@@ -17,8 +17,10 @@ them. From there, MuFinder supports two complementary routes for each hop, one
 page built around the hop:
 
 1. **The direct saddle route.** For
-   high-symmetry hops, crystal (or collinear magnetic) symmetry often restricts
-   the saddle to a 0D point, 1D line, or 2D plane. Exploring those loci in 3D,
+   high-symmetry hops, crystal (or collinear magnetic) symmetry often fixes a
+   0D point, 1D line, or 2D plane that a symmetric route between the two sites
+   must cross, a natural place to look for the saddle (it does not have to be
+   there: see `Transition-state candidates`_). Exploring those loci in 3D,
    relaxing a saved transition state under symmetry or muon-fixed constraints,
    and checking its Muon-only Hessian in :doc:`/user_guide/quantum_corrections`
    verifies whether the stationary point is a true first-order saddle (one
@@ -89,7 +91,8 @@ Running the workflow
 3. **Find a transition state (optional).** Click ``Choose…`` on the card's
    ``Candidate`` line. The ``Choose transition state`` window opens beside the
    page with the hop selected: inspect its 0D/1D/2D symmetry loci and
-   geometric corridor candidates in 3D alongside live host-clearance and
+   geometric corridor candidates in 3D, each labelled with the evidence for
+   its position (see `Transition-state candidates`_), alongside live host-clearance and
    optional UEP profiles, slide free coordinates or snap to maximum clearance /
    UEP saddle, and click ``Save transition state``. Saving does not link it: in
    ``Saved transition states``, select it and click ``Link to this hop``.
@@ -247,7 +250,9 @@ The step card
     ``Relaxation``, where ``Muon Sites > Relaxations`` stands on relaxing it
     (``not staged``, ``staged, not submitted``, the job's status, ``failed``
     or ``cancelled``, or ``relaxed (2×2×2)`` with the cell it relaxed in) and
-    its pre-constraint muon force. Its buttons drive the relaxation's row in
+    its pre-constraint muon force, shown only when a relaxation of the
+    transition state measured it (a muon Hessian's force stays on its own
+    line). Its buttons drive the relaxation's row in
     ``Muon Sites > Relaxations`` without leaving the page, through that page's
     own dialogs and questions, and the row shows there as the card left it:
     ``Stage relaxation`` when it has no row (a row the transition state already
@@ -408,8 +413,10 @@ The step card
 The ``Choose transition state`` window
   A resizable window beside the page holding the transition-state explorer,
   which scrolls sideways when the window is narrower than the explorer:
-  hop selector, candidate loci (with their ``Path bend``, the angle
-  initial site–transition state–final site, 180° when they are in line), 3D corridor viewer with symmetry
+  hop selector, candidate loci (with their ``Evidence``, distance ``To hop``,
+  ``Clearance`` and ``Path bend``, the angle initial site–transition
+  state–final site, 180° when they are in line; see
+  `Transition-state candidates`_), 3D corridor viewer with symmetry
   planes/axes/points and optional UEP isosurface, live clearance and UEP
   profile plot, dimension-adaptive locus sliders and fractional edits,
   ``Snap to max clearance``, ``Snap to UEP`` and ``Save transition state``,
@@ -535,6 +542,78 @@ earlier stay available for inspection and submission while the user prepares
 another pair. Stale endpoints (reclassified to a transition state) or stale
 linked saddles (reclassified to an equilibrium stopping site) are flagged on
 the row and on the card and blocked from NEB submission until resolved.
+
+Transition-state candidates
+---------------------------
+
+The ``Choose transition state`` window looks for candidate transition-state
+positions in a corridor around the straight hop. Four methods find them:
+
+- **Symmetry locus.** The pristine host's operations (respecting its collinear
+  spin pattern, as for the hops) that leave both endpoint muon positions in
+  place, or swap them, are taken onto this hop's own endpoints rather than a
+  periodic image of them. MuFinder takes the points, lines and planes they
+  leave in place and, on a line or plane, the point of largest clearance from
+  the host atoms inside the corridor.
+- **Wyckoff position.** Unoccupied special positions of the host in the
+  corridor.
+- **Voronoi aperture.** Shared faces, edges and cavities of the host atoms'
+  Voronoi/Delaunay construction in the corridor.
+- **IDPP midpoint.** The central image of an IDPP interpolation of the hop, or
+  the linear midpoint when IDPP fails or brings the muon closer to the host
+  (``linear midpoint (IDPP fell back)``).
+
+Positions found by more than one method within 0.001 Å are one candidate,
+which lists every method that found it in its ``Evidence`` tooltip.
+
+Each candidate is then tested against the hop's operations, as an affine map
+of the hop's own unwrapped endpoints and the unwrapped candidate, so a point
+that an operation leaves in place only up to a lattice vector, on another
+branch of its fixed set, is not credited with it. The ``Evidence`` column says
+what is known about the position, and no more:
+
+``On an endpoint-exchange symmetry element``
+  A pristine-host operation that swaps the two endpoints leaves the candidate
+  in place. A route that the operation maps onto itself, end for end, crosses
+  here. It does not show that the saddle is here: two off-axis routes can be
+  swapped as wholes, each with its own saddle, and a symmetric route can have
+  a minimum at its midpoint.
+``On a line or plane through both endpoints``
+  An operation other than the identity that leaves both endpoints in place
+  leaves the candidate in place too, so the candidate lies on a line or plane
+  through both endpoints. It does not show that the route stays on it, and the
+  host atoms move in their own ways.
+``Geometric seed: …``
+  Neither: a starting geometry, named by the methods that found it. It says
+  nothing about energy.
+
+The operations are those of the undistorted host; a relaxed saddle, with its
+host atoms displaced, can keep fewer of them.
+
+Candidates are listed clear of the host first (only the IDPP seed can sit on
+a host atom), then by evidence in the order above, then by ``To hop (Å)``, the
+distance from the candidate to the straight hop between the unwrapped
+endpoints (to the nearer endpoint beyond either end), then by position.
+``Clearance (Å)``, the distance to the nearest host atom, measures collisions,
+not energy, and the order is not an energy ranking. Voronoi apertures and
+Wyckoff positions that no operation of the hop leaves in place wait under a
+collapsed ``Details (N geometric candidates)`` toggle below the list; one that
+lies on a symmetry element stays in the list with its evidence. The
+candidate's locus (``0D point``, ``1D line``, ``2D plane`` or ``3D general``,
+with its site symmetry) is in the ``Candidate`` tooltip.
+
+A line above the list explains a hop whose list has no symmetry evidence:
+
+- ``No symmetry constraint found for this hop.``: only the identity leaves the
+  hop's endpoints in place or swaps them, so every candidate is a geometric
+  seed;
+- ``Symmetry could not be determined.``: the host's symmetry could not be
+  detected, and the candidates are geometric seeds;
+- ``Symmetry elements found, but no candidate on them is clear of the host.``:
+  the hop has operations, but every point on their fixed sets lies on a host
+  atom or outside the corridor.
+
+A hop with a candidate on one of its symmetry elements shows no line.
 
 A hop before its band
 ---------------------

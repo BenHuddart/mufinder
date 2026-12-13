@@ -831,12 +831,14 @@ def _add_hops(ctx):
     return AddHopsDialog(endpoints, lambda _reactant, _product, _length: True)
 
 
-def _choose_transition_state(ctx):
+def _choose_transition_state(ctx, *, details: bool = False):
     from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
     from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
+    from mufinder.science.energy_barriers import HopSymmetry
     from tests.app.test_transition_state_explorer_widget import (
         _all_dimension_candidates,
         _cubic_host,
+        _evidence_candidates,
         _sample_saved_rows,
     )
 
@@ -850,7 +852,9 @@ def _choose_transition_state(ctx):
                 start_fractional=(0.5, 0.5, 0.0),
                 end_fractional=(0.5, 0.5, 0.5),
                 structure=_cubic_host(),
-                candidates=_all_dimension_candidates(),
+                # With geometric extras the Details toggle and the hop's line are shown.
+                candidates=_evidence_candidates() if details else _all_dimension_candidates(),
+                hop_symmetry=HopSymmetry.NONE_CLEAR if details else None,
             )
         ]
     )
@@ -866,6 +870,9 @@ DIALOGS: dict[str, Callable[[_Context], QDialog]] = {
     "BlockParameterDialog": _block_parameter,
     "CastepSetupDialog": _castep_setup,
     "ChooseTransitionStateDialog": _choose_transition_state,
+    "ChooseTransitionStateDialog (details)": lambda ctx: _choose_transition_state(
+        ctx, details=True
+    ),
     "ClusterSetupDialog": _cluster_setup,
     "ClusterSubmissionDialog": _cluster_submission,
     "ClusterSubmissionDialog (k-points)": _cluster_submission_kpoints,

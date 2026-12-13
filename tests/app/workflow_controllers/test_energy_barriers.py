@@ -34,7 +34,11 @@ from mufinder.domain.models import CalculationRun
 from mufinder.services.job_artifacts import ParsedJobArtifacts, collect_job_artifacts
 from mufinder.services.project_service import ProjectService
 from mufinder.domain.models import Result as _Result
-from mufinder.science.energy_barriers import hop_cartesian_vector
+from mufinder.science.energy_barriers import (
+    HopSymmetry,
+    TransitionStateDiscovery,
+    hop_cartesian_vector,
+)
 from mufinder.services.source_candidates import ENERGY_BARRIERS_FORM_STATE_KEY
 from mufinder.domain.models import Structure as _Structure
 from mufinder.workflow.energy_barriers import (
@@ -98,6 +102,7 @@ class _FakeExplorerView:
         self.active_hop_key: str = ""
         self.clear_calls: int = 0
         self.failures: dict[str, str] = {}
+        self.hop_symmetries: dict[str, object] = {}
 
     def clear(self) -> None:
         self.clear_calls += 1
@@ -113,8 +118,9 @@ class _FakeExplorerView:
         if self.active_hop_key not in keys:
             self.active_hop_key = keys[0] if keys else ""
 
-    def set_hop_candidates(self, hop_key: str, candidates, **_kwargs) -> None:
+    def set_hop_candidates(self, hop_key: str, candidates, **kwargs) -> None:
         self.hop_candidates_calls.append((hop_key, tuple(candidates)))
+        self.hop_symmetries[hop_key] = kwargs.get("hop_symmetry")
         self.failures.pop(hop_key, None)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
@@ -2925,11 +2931,11 @@ def test_explorer_defers_candidate_discovery_until_tab_and_hop_are_inspected(
 
     def _counting_enumerate(**kwargs):
         calls.append((tuple(kwargs["start_fractional"]), tuple(kwargs["end_fractional"])))
-        return ()
+        return TransitionStateDiscovery(candidates=(), hop_symmetry=HopSymmetry.IDENTITY_ONLY)
 
     monkeypatch.setattr(
         energy_barriers_controller_module,
-        "enumerate_transition_state_candidates",
+        "discover_transition_state_candidates",
         _counting_enumerate,
     )
 
@@ -2957,10 +2963,13 @@ def test_explorer_defers_candidate_discovery_until_tab_and_hop_are_inspected(
     controller._on_explorer_hop_changed("source-key-2")
     assert len(calls) == 2
 
-    # Back to hop 1: from the cache, with no further discovery.
+    # Back to hop 1: from the cache, with no further discovery, and its hop line kept.
     view.transition_state_explorer.active_hop_key = "source-key"
     controller._on_explorer_hop_changed("source-key")
     assert len(calls) == 2
+    assert view.transition_state_explorer.hop_symmetries["source-key"] is (
+        HopSymmetry.IDENTITY_ONLY
+    )
 
 
 def test_explorer_discovery_failure_is_not_cached_and_retry_runs_it_again(
@@ -2974,11 +2983,11 @@ def test_explorer_discovery_failure_is_not_cached_and_retry_runs_it_again(
         attempts.append(1)
         if len(attempts) == 1:
             raise ValueError("The hop's endpoints coincide.")
-        return ()
+        return TransitionStateDiscovery(candidates=(), hop_symmetry=HopSymmetry.UNDETERMINED)
 
     monkeypatch.setattr(
         energy_barriers_controller_module,
-        "enumerate_transition_state_candidates",
+        "discover_transition_state_candidates",
         _flaky_enumerate,
     )
     view = _FakeEnergyBarriersView(choose_open=False)
@@ -2992,11 +3001,13 @@ def test_explorer_discovery_failure_is_not_cached_and_retry_runs_it_again(
     assert explorer.failures == {"source-key": "The hop's endpoints coincide."}
     assert explorer.hop_candidates_calls == []
 
-    # Retry discovers again: the failure was not cached.
+    # Retry discovers again: the failure was not cached. Symmetry that could not be
+    # determined is an answer, not a failure: the explorer shows its hop line.
     controller._retry_hop_candidates("source-key")
     assert attempts == [1, 1]
     assert explorer.failures == {}
     assert explorer.hop_candidates_calls[-1] == ("source-key", ())
+    assert explorer.hop_symmetries["source-key"] is HopSymmetry.UNDETERMINED
 
 
 def test_path_rows_skips_evaluate_path_barriers_for_unlinked_ready_paths(

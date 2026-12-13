@@ -88,9 +88,11 @@ from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
+    HopSymmetry,
     TransitionStateCandidate,
+    TransitionStateDiscovery,
     band_distances_ang,
-    enumerate_transition_state_candidates,
+    discover_transition_state_candidates,
     hop_cartesian_vector,
     imaginary_mode_tangent_angle_deg,
     nearest_symmetry_image,
@@ -592,6 +594,8 @@ class _TsDiscoveryResult:
     cache_key: tuple[object, ...]
     candidates: tuple[TransitionStateCandidate, ...]
     uep_sig: object = None
+    #: What the hop's symmetry search found; ``None`` when discovery failed.
+    hop_symmetry: HopSymmetry | None = None
     uep_field: UepField | None = None
     uep_loaded: bool = False
     #: Why discovery failed; ``""`` when ``candidates`` is its answer.
@@ -638,14 +642,17 @@ def _ts_discovery_worker_entry(
     uep_field = spec.uep_field
     uep_loaded = False
     discovered: tuple[TransitionStateCandidate, ...] = ()
+    hop_symmetry: HopSymmetry | None = None
     failure = ""
     try:
         if spec.needs_uep_load and spec.uep_spec is not None:
             uep_field = _load_uep_field_from_spec(spec.uep_spec)
             uep_loaded = True
-        discovered = _enumerate_hop_candidates(spec, uep_field)
+        discovery = _enumerate_hop_candidates(spec, uep_field)
+        discovered, hop_symmetry = discovery.candidates, discovery.hop_symmetry
     except Exception as exc:  # noqa: BLE001 - guarantee mailbox delivery clears in-flight state
         discovered = ()
+        hop_symmetry = None
         failure = _discovery_failure_text(exc)
     finally:
         mailbox.put(
@@ -654,6 +661,7 @@ def _ts_discovery_worker_entry(
                 hop_key=spec.hop_key,
                 cache_key=spec.cache_key,
                 candidates=discovered,
+                hop_symmetry=hop_symmetry,
                 uep_sig=spec.uep_sig,
                 uep_field=uep_field,
                 uep_loaded=uep_loaded,
@@ -664,17 +672,15 @@ def _ts_discovery_worker_entry(
 
 def _enumerate_hop_candidates(
     spec: _ExplorerHopDiscoverySpec, uep_field: UepField | None
-) -> tuple[TransitionStateCandidate, ...]:
-    return tuple(
-        enumerate_transition_state_candidates(
-            pristine_structure=spec.host,
-            reactant_structure=spec.reactant,
-            product_structure=spec.product,
-            start_fractional=spec.start_fractional,
-            end_fractional=spec.end_fractional,
-            preserve_muon_spin=spec.preserve_muon_spin,
-            uep_field=uep_field,
-        )
+) -> TransitionStateDiscovery:
+    return discover_transition_state_candidates(
+        pristine_structure=spec.host,
+        reactant_structure=spec.reactant,
+        product_structure=spec.product,
+        start_fractional=spec.start_fractional,
+        end_fractional=spec.end_fractional,
+        preserve_muon_spin=spec.preserve_muon_spin,
+        uep_field=uep_field,
     )
 
 
@@ -736,9 +742,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._path_symmetry_notes: dict[str, str] = {}
         self._ts_file_cache: dict[tuple[str, int, int], list[TransitionStateImage]] = {}
         self._phonon_cache: dict[tuple[str, int, int], PhononCalculation] = {}
-        self._ts_candidates_cache: dict[
-            tuple[object, ...], tuple[TransitionStateCandidate, ...]
-        ] = {}
+        self._ts_candidates_cache: dict[tuple[object, ...], TransitionStateDiscovery] = {}
         self._uep_cache_lock = threading.Lock()
         self._uep_field_cache: tuple[object, UepField | None] | None = None
         self._explorer_hops_signature: object = None
@@ -3968,7 +3972,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 except ValueError:
                     preview_structure = None
                 preserve_muon_spin = charge_state_for_job(cand.reactant.job) == MUONIUM_CHARGE_STATE
-                cached_candidates: tuple[TransitionStateCandidate, ...] = ()
+                cached_discovery: TransitionStateDiscovery | None = None
                 if host is not None and preview_structure is not None:
                     cache_key = self._ts_candidates_cache_key(
                         host=host,
@@ -3991,7 +3995,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         uep_spec=uep_spec,
                         uep_field=cached_uep if uep_cached else None,
                     )
-                    cached_candidates = self._ts_candidates_cache.get(cache_key, ())
+                    cached_discovery = self._ts_candidates_cache.get(cache_key)
                 label = f"{hop_names.get(cand.key, cand.key)} ({cand.path.length_ang:.2f} Å)"
                 hops.append(
                     ExplorerHopOption(
@@ -4001,7 +4005,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                         end_fractional=cand.path.end_fractional,
                         length_ang=cand.path.length_ang,
                         structure=preview_structure,
-                        candidates=cached_candidates,
+                        candidates=(
+                            cached_discovery.candidates if cached_discovery is not None else ()
+                        ),
+                        hop_symmetry=(
+                            cached_discovery.hop_symmetry if cached_discovery is not None else None
+                        ),
                         uep_field=cached_uep if uep_cached else None,
                     )
                 )
@@ -4100,7 +4109,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
                     hop_key,
-                    cached,
+                    cached.candidates,
+                    hop_symmetry=cached.hop_symmetry,
                     uep_field=cached_uep,
                     update_uep_field=True,
                 )
@@ -4115,7 +4125,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._remember_uep_field(spec.uep_spec.sig, loaded_uep)
             run_spec = replace(spec, uep_field=loaded_uep, needs_uep_load=False)
             discovered, failure = self._discover_hop_candidates_sync(run_spec)
-            if failure:
+            if failure or discovered is None:
                 explorer.set_hop_discovery_failed(hop_key, failure)
                 self._applied_explorer_hop_state = None
                 self._failed_discovery = (hop_key, spec.cache_key)
@@ -4123,7 +4133,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
                     hop_key,
-                    discovered,
+                    discovered.candidates,
+                    hop_symmetry=discovered.hop_symmetry,
                     uep_field=loaded_uep,
                     update_uep_field=True,
                 )
@@ -4216,7 +4227,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                     self._applied_explorer_hop_state = None
                     self._failed_discovery = (item.hop_key, item.cache_key)
                 continue
-            self._remember_ts_candidates(item.cache_key, item.candidates)
+            if item.hop_symmetry is not None:
+                self._remember_ts_candidates(
+                    item.cache_key,
+                    TransitionStateDiscovery(
+                        candidates=item.candidates, hop_symmetry=item.hop_symmetry
+                    ),
+                )
             if (
                 item.generation == self._ts_discovery_generation
                 and explorer is not None
@@ -4225,6 +4242,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 explorer.set_hop_candidates(
                     item.hop_key,
                     item.candidates,
+                    hop_symmetry=item.hop_symmetry,
                     uep_field=item.uep_field,
                     update_uep_field=True,
                 )
@@ -5338,7 +5356,7 @@ class EnergyBarriersController(CompletedRowEditsController):
     def _remember_ts_candidates(
         self,
         cache_key: tuple[object, ...],
-        discovered: tuple[TransitionStateCandidate, ...],
+        discovered: TransitionStateDiscovery,
     ) -> None:
         if len(self._ts_candidates_cache) >= _CACHE_MAX_SIZE:
             self._ts_candidates_cache.clear()
@@ -5346,8 +5364,8 @@ class EnergyBarriersController(CompletedRowEditsController):
 
     def _discover_hop_candidates_sync(
         self, spec: _ExplorerHopDiscoverySpec
-    ) -> tuple[tuple[TransitionStateCandidate, ...], str]:
-        """Return the hop's loci and ``""``, or no loci and why discovery failed (not cached)."""
+    ) -> tuple[TransitionStateDiscovery | None, str]:
+        """Return the hop's discovery and ``""``, or ``None`` and why discovery failed (not cached)."""
 
         cached = self._ts_candidates_cache.get(spec.cache_key)
         if cached is not None:
@@ -5355,7 +5373,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         try:
             discovered = _enumerate_hop_candidates(spec, spec.uep_field)
         except Exception as exc:  # noqa: BLE001 - shown in the explorer with Retry
-            return (), _discovery_failure_text(exc)
+            return None, _discovery_failure_text(exc)
         self._remember_ts_candidates(spec.cache_key, discovered)
         return discovered, ""
 

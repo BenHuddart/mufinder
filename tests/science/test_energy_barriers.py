@@ -14,6 +14,7 @@ from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_
 from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.energy_barriers import (
+    CandidateEvidence,
     EnergyBarrierError,
     HopProfile,
     LocusEvaluation,
@@ -847,7 +848,9 @@ def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4
     assert top.path_length_ang == pytest.approx(0.2 * host.lattice_vectors[0][0] * 2.0, abs=1e-6)
     assert top.wyckoff_label == "4c"
 
-    # Candidates are deduplicated (> 1e-3 A apart) and ranked by (constraint_count, clearance, path_length).
+    # Candidates are deduplicated (> 1e-3 A apart) and ordered: clear of the host, then
+    # endpoint exchange, a line or plane through both endpoints, geometric; then the
+    # distance to the finite unwrapped hop segment; then the fractional position.
     lattice = np.asarray(r_struct.lattice_vectors, dtype=float)
     for i, left in enumerate(candidates):
         for right in candidates[i + 1 :]:
@@ -855,8 +858,14 @@ def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4
                 nearest_image_distance(left.fractional_position, right.fractional_position, lattice)
                 > 1e-3 - 1e-9
             )
+    evidence_order = list(CandidateEvidence)
     ranking_keys = [
-        (-c.symmetry_constraint_count, -round(c.clearance_ang, 4), round(c.path_length_ang, 4))
+        (
+            c.clearance_ang <= 0.05,
+            evidence_order.index(c.evidence),
+            round(float(c.hop_distance_ang), 4),
+            c.fractional_position,
+        )
         for c in candidates
     ]
     assert ranking_keys == sorted(ranking_keys)

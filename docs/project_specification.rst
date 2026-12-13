@@ -612,7 +612,15 @@ Energy barriers
   as an equilibrium stopping site, and the Site catalogue. ``Link to this hop``
   links a saved transition state to the hop the window shows. Candidate loci
   are discovered only while the window is open, for its hop; a failed discovery
-  is not remembered and offers ``Retry``.
+  is not remembered and offers ``Retry``. Each candidate keeps every method
+  that found it and the hop operations, tested on the hop's unwrapped endpoints
+  and the unwrapped candidate, that leave it in place; it is labelled by that
+  evidence (endpoint-exchange element, line or plane through both endpoints, or
+  geometric seed) and ordered clear of the host first, then by evidence, then
+  by distance to the finite hop segment. Unconstrained Voronoi and Wyckoff
+  seeds sit under a collapsed ``Details`` toggle, and a line above the list
+  says when the hop has no symmetry constraint, its symmetry could not be
+  determined, or no candidate on its symmetry elements is clear of the host.
 - Each ``Hops`` row shows ``Hop`` (name and length), ``Status``, signed
   ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, ``Method`` (``NEB`` or
   ``direct``), per-row ``Configure…`` and per-row ``x`` removal (plus
