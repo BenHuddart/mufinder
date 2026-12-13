@@ -323,6 +323,25 @@ def test_discovery_puts_the_product_in_the_reactants_frame_by_default() -> None:
     assert [c.verdict for c in drifted.candidates] == [c.verdict for c in undrifted.candidates]
 
 
+def test_a_product_moved_across_a_cell_face_keeps_the_shortest_hop() -> None:
+    host = host_structure(label="host")
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    # In the pristine frame the hop is x = 0.05 → -0.01. Only the reactant's cell
+    # drifted (+0.06 in x), so the product's muon moves from 0.99 to 0.05 in its frame.
+    reactant = rigidly_drifted(
+        relaxed_muon_supercell(host, (1, 1, 1), (0.05, 0.25, 0.25)),
+        np.array([0.06, 0, 0]) @ lattice,
+    )
+    product = relaxed_muon_supercell(host, (1, 1, 1), (0.99, 0.25, 0.25))
+
+    discovery = eb.discover_transition_state_candidates(
+        pristine_structure=host, reactant_structure=reactant, product_structure=product
+    )
+
+    assert discovery.candidates
+    assert discovery.candidates[0].path_length_ang == pytest.approx(0.06 * 5.0, abs=1e-6)
+
+
 def test_a_relaxed_saddle_seed_across_a_cell_face_lands_between_the_endpoints() -> None:
     host = host_structure(label="host")
     lattice = np.asarray(host.lattice_vectors, dtype=float)

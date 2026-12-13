@@ -1843,10 +1843,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         host_id = record.host_structure_id or document.project.host_structure_id
         host = document.structures.get(host_id) if host_id is not None else None
         if host is not None and candidate is not None:
-            target_muon = _structure_muon_supercell_fractional(host, candidate.structure)
+            # The muon in the structure's own frame, the one nearest_symmetry_image compares in.
+            target_muon = _structure_muon_own_fractional(candidate.structure)
             if target_muon is not None:
-                # Back in the structure's own frame, the one nearest_symmetry_image compares in.
-                target_muon = target_muon + cell_host_drift(host, candidate.structure)
                 try:
                     imag_vectors = [
                         self._rotate_mode_to_target(
@@ -6024,6 +6023,18 @@ def _saved_ts_locus_text(ts_meta: Mapping[str, object], record: StoppingSite) ->
     if record.wyckoff_label:
         return f"Wyckoff {record.wyckoff_label}"
     return "3D general"
+
+
+def _structure_muon_own_fractional(structure: Structure) -> np.ndarray | None:
+    """Return ``structure``'s single muon position, wrapped, in its own frame."""
+
+    muon_indices = [idx for idx, sp in enumerate(structure.species) if is_muon_label(sp)]
+    if len(muon_indices) != 1:
+        return None
+    muon_frac = np.asarray(structure.fractional_positions[muon_indices[0]], dtype=float)
+    if muon_frac.shape != (3,) or not np.all(np.isfinite(muon_frac)):
+        return None
+    return np.asarray(wrap_fractional(muon_frac, snap_tolerance=1e-9), dtype=float)
 
 
 def _structure_muon_supercell_fractional(

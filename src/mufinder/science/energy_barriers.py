@@ -2110,6 +2110,21 @@ def _clamp_unit_face_roundoff(position: np.ndarray) -> np.ndarray:
     return np.where((clamped > 1.0) & (clamped <= 1.0 + _FACE_IMAGE_TOL), 1.0, clamped)
 
 
+def _product_muon_in_frame(raw_muon: np.ndarray, shift: np.ndarray) -> np.ndarray:
+    """Return the product's own muon moved by ``shift`` into the reactant's frame.
+
+    A coordinate inside the unit cell stays inside it, so moving it cannot make it
+    read as an explicit periodic image; a coordinate already outside (an explicit
+    image) keeps its image.
+    """
+
+    raw = np.asarray(raw_muon, dtype=float).reshape(3)
+    moved = raw + np.asarray(shift, dtype=float).reshape(3)
+    inside = (raw >= 0.0) & (raw < 1.0)
+    moved[inside] = _wrap_unit(moved)[inside]
+    return moved
+
+
 def _unwrapped_hop_endpoints(
     start_fractional: Sequence[float],
     end_fractional: Sequence[float],
@@ -3269,8 +3284,9 @@ def discover_transition_state_candidates(
         else start_fractional
     )
     raw_end = (
-        # The product's own muon, moved into the reactant's frame.
-        _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)] + product_shift
+        _product_muon_in_frame(
+            _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)], product_shift
+        )
         if end_fractional is None
         else end_fractional
     )
