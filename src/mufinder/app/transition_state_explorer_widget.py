@@ -488,6 +488,21 @@ def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
     return f"{wyckoff} · {coords}" if wyckoff else f"General · {coords}"
 
 
+def _state_display_name(state: ExplorerCandidateState) -> str:
+    """The Candidate cell for the selected position: once moved, named by where it is.
+
+    A moved 3D seed is named by the Wyckoff position it is now on, not by the method that
+    found it, which its tooltip keeps (``Started from …``).
+    """
+
+    displayed = state.displayed_candidate
+    if state.position_symmetry is None or int(displayed.locus_dimension) != 3:
+        return _candidate_display_name(displayed)
+    coords = _format_frac_tuple(displayed.fractional_position)
+    label = displayed.wyckoff_label.strip()
+    return f"{label} · {coords}" if label else coords
+
+
 def _candidate_locus_label(candidate: TransitionStateCandidate) -> str:
     dim = int(candidate.locus_dimension)
     sym = (candidate.site_symmetry_symbol or "").strip()
@@ -2958,6 +2973,10 @@ class TransitionStateExplorerWidget(QWidget):
         if moved is not None:
             exchanges_endpoints = moved.exchanges_endpoints
             stabilizer_order = moved.stabilizer_order
+        elif cand.verdict is SiteVerdict.SYMMETRY_UNDETERMINED:
+            # Never judged at a known symmetry: nothing is established to save.
+            exchanges_endpoints = None
+            stabilizer_order = None
         else:
             exchanges_endpoints = bool(cand.exchanges_endpoints)
             stabilizer_order = int(cand.stabilizer_order)
@@ -3149,9 +3168,7 @@ class TransitionStateExplorerWidget(QWidget):
                     clearance_floor_note(candidate, _state_below_floor(state))
                 )
             set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
-            set_workflow_table_item(
-                self._candidates_table, row, 0, _candidate_display_name(state.displayed_candidate)
-            )
+            set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
             set_workflow_table_item(
                 self._candidates_table, row, 1, candidate_verdict_text(candidate, site=state.site)
             )

@@ -2284,6 +2284,38 @@ def test_a_moved_candidate_whose_symmetry_is_unknown_is_saved_as_unknown(explore
     assert payload.wyckoff_label == "" and payload.site_symmetry_symbol is None
 
 
+def test_an_unmoved_candidate_of_unknown_symmetry_is_saved_as_unknown(explorer, qapp) -> None:
+    exchange, *_rest = _evidence_candidates()
+    unknown = replace(exchange, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
+    _show_candidates(explorer, qapp, (unknown,), HopSymmetry.UNDETERMINED)
+
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+    (payload,) = payloads
+    assert payload.stabilizer_order is None and payload.exchanges_endpoints is None
+
+
+def test_a_moved_seed_is_named_by_the_position_it_is_on(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    movable = replace(idpp, site_judge=_StubJudge())
+    _show_candidates(explorer, qapp, (exchange, line, movable, voronoi, wyckoff))
+    table = explorer._candidates_table
+    table.selectRow(2)
+    qapp.processEvents()
+    assert table.item(2, 0).text() == "IDPP midpoint"
+
+    explorer._frac_edits[0].setValue(0.55)
+    explorer._frac_edits[0].editingFinished.emit()
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert table.item(2, 0).text().startswith("8j · ")
+    assert "IDPP" not in table.item(2, 0).text()
+    assert state.displayed_candidate.fractional_position == state.fractional_position
+    assert table.item(2, 1).toolTip().endswith("Started from linear midpoint (IDPP fell back).")
+
+
 def test_the_verdict_card_grows_for_a_longer_than_usual_sentence(explorer, qapp) -> None:
     many_notes = SiteJudgement(
         verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
@@ -2312,8 +2344,11 @@ def test_the_verdict_card_grows_for_a_longer_than_usual_sentence(explorer, qapp)
     assert label.height() >= label.heightForWidth(label.width())
 
 
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
 @pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
-def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(qapp, size) -> None:
+def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(
+    qapp, light_theme_at_text_scale, size
+) -> None:
     from PySide6.QtWidgets import QStyle
 
     from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog

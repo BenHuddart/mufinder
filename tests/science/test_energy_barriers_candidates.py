@@ -22,7 +22,7 @@ from mufinder.science.energy_barriers import (
     distance_to_hop_segment_ang,
     enumerate_transition_state_candidates,
 )
-from mufinder.science.site_symmetry import Exclusion, OperationKind, SiteVerdict
+from mufinder.science.site_symmetry import Exclusion, OperationKind, SiteJudgement, SiteVerdict
 from tests.support.structures import host_structure, relaxed_muon_supercell
 from tests.support.symmetry_hosts import cof2_host, gdru2si2_host
 
@@ -273,6 +273,22 @@ def test_a_candidate_closer_than_the_clearance_floor_ranks_last(cof2_discoveries
     ]
 
 
+def test_a_seed_on_an_endpoint_ranks_last_even_when_its_symmetry_is_unknown(
+    cof2_discoveries,
+) -> None:
+    candidates = list(cof2_discoveries["along c"].candidates)
+    unknown = SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED)
+    clear = [replace(cand, site=unknown) for cand in candidates[1:]]
+    on_site = replace(
+        candidates[0], site=unknown, hop_distance_ang=0.0, coincides_with_endpoint=True
+    )
+
+    ranked = sorted([on_site, *clear], key=eb.transition_state_candidate_rank_key)
+
+    assert on_site.on_endpoint
+    assert ranked[-1] is on_site
+
+
 def test_a_candidate_on_an_endpoint_ranks_last_among_the_clear_ones(cof2_discoveries) -> None:
     candidates = cof2_discoveries["along [110]"].candidates
     seed = next(c for c in candidates if c.verdict is SiteVerdict.GEOMETRIC_SEED)
@@ -423,11 +439,54 @@ def test_distinct_special_points_with_the_same_operations_keep_their_own_labels(
     assert first.site.operation_count == second.site.operation_count == 48
     assert first.wyckoff_label == fresh((0.0, 0.0, 0.0)).wyckoff_label
     assert second.wyckoff_label == fresh((0.5, 0.5, 0.5)).wyckoff_label == "1b"
-    # Along a line its operations leave in place, the label is reused, not looked up again.
-    on_axis = judge.judge((0.3, 0.5, 0.5))
-    calls = len(judge._wyckoff_cache)
-    assert judge.judge((0.35, 0.5, 0.5)).wyckoff_label == on_axis.wyckoff_label
-    assert len(judge._wyckoff_cache) == calls
+
+
+def test_a_label_is_the_host_s_whatever_the_supercell_operations_are() -> None:
+    # In a 2x1x1 supercell two positions can both be fixed by the identity alone while
+    # the host gives them different Wyckoff positions; each keeps its own label.
+    from ase import Atoms
+
+    host = host_structure(lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    supercell = Atoms(
+        "Si2",
+        scaled_positions=[(0.0, 0.0, 0.0), (0.5, 0.0, 0.0)],
+        cell=np.diag([8.0, 4.0, 4.0]),
+        pbc=True,
+    )
+    rotations, translations = eb._path_symmetry_operations(supercell, symprec=1e-3)
+    judge = eb.CandidateSiteJudge(
+        rotations=np.asarray(rotations, dtype=float),
+        translations=np.asarray(translations, dtype=float),
+        lattice=np.diag([8.0, 4.0, 4.0]),
+        start_fractional=np.array([0.05, 0.5, 0.5]),
+        end_fractional=np.array([0.45, 0.5, 0.5]),
+        determined=True,
+        tolerance_ang=0.01,
+        coincidence_tolerance_ang=0.05,
+        pristine_structure=host,
+        supercell_matrix=np.diag([2.0, 1.0, 1.0]),
+        symprec=1e-3,
+        occupancy_tolerance_ang=0.05,
+    )
+    first = judge.judge((0.1, 0.31, 0.41))
+    second = judge.judge((0.1, 0.2, 0.41))
+
+    assert first.site.operation_count == second.site.operation_count == 1
+    for position, judged in (((0.1, 0.31, 0.41), first), ((0.1, 0.2, 0.41), second)):
+        assert (
+            judged.wyckoff_label == replace(judge, _wyckoff_cache={}).judge(position).wyckoff_label
+        )
+    assert first.wyckoff_label != second.wyckoff_label
+
+
+def test_endpoint_coincidence_does_not_follow_the_occupancy_setting() -> None:
+    # A looser host-occupancy tolerance must not turn the along-c midpoint, 0.8 Å from
+    # each site, into a candidate on a site.
+    discovery = _discover("along c", occupancy_tolerance_ang=0.85)
+
+    midpoint = next(cand for cand in discovery.candidates if cand.wyckoff_label == "4d")
+    assert midpoint.verdict is SiteVerdict.ZERO_FORCE_AT_MIDPOINT
+    assert not midpoint.on_endpoint
 
 
 def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypatch) -> None:

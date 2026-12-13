@@ -661,15 +661,19 @@ Moving a candidate, by dragging, a snap or a coordinate edit, judges the new
 position again: the verdict, the card, the Wyckoff label and the site
 symmetry saved with the transition state follow the position, while the
 constraint used to relax it and the methods that found it stay the
-candidate's. Where the site symmetry of the new position cannot be
-established, no Wyckoff label is shown and the saved transition state records
-its stabiliser order and endpoint exchange as unknown.
+candidate's. A moved IDPP or Voronoi seed is named by the Wyckoff position it
+is now on, and its tooltip keeps the method it started from. Where the site
+symmetry cannot be established, at a moved position or for any candidate of a
+hop whose symmetry could not be detected, no Wyckoff label is shown and the
+saved transition state records its stabiliser order and endpoint exchange as
+unknown.
 
 Order and the clearance floor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Candidates are listed clear of the host first, then, within each tier, the
-ones that coincide with a site last. Then come the verdicts in the order
+ones that coincide with a site (within 0.05 Å, whether or not their symmetry
+is known) last. Then come the verdicts in the order
 ``Zero force at midpoint``, ``Exchange axis``, ``Exchange plane``, ``Line
 through both sites``, ``Plane through both sites``, ``Geometric seed``,
 ``Symmetry undetermined`` and ``Not a direct saddle``, then ``Distance to

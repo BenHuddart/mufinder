@@ -2042,7 +2042,7 @@ def test_energy_barriers_choose_endpoint_uses_stopping_sites_and_rejects_ts_in_g
 
 @pytest.mark.parametrize(("exchanges", "order"), [(True, 2), (None, None)])
 def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host_fractional(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exchanges, order
+    tmp_path: Path, exchanges, order
 ) -> None:
     from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
     from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
@@ -2085,23 +2085,19 @@ def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host
         stabilizer_order=order,
         locus_coordinates_ang=(0.15,),
     )
-    import mufinder.app.workflow_controllers.energy_barriers as controller_module
-
-    saved_metadata: list[dict] = []
-    real_create = controller_module.create_transition_state_site
-
-    def _capture(*args, **kwargs):
-        saved_metadata.append(dict(kwargs["metadata"]))
-        return real_create(*args, **kwargs)
-
-    monkeypatch.setattr(controller_module, "create_transition_state_site", _capture)
     record = controller.save_transition_state(payload)
 
     assert record is not None
     assert record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
     assert record.fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-6)
-    # Symmetry not established at a moved position is saved as unknown, not as identity.
-    (metadata,) = saved_metadata
+    # Symmetry not established at a moved position is saved as unknown, not as identity:
+    # read back from the project's site record.
+    from mufinder.services.stopping_sites import transition_state_metadata_for_charge
+
+    metadata = transition_state_metadata_for_charge(
+        document.sites[record.representative_site_id], record.charge_state
+    )
+    assert "exchanges_endpoints" in metadata and "stabilizer_order" in metadata
     assert metadata["exchanges_endpoints"] is exchanges
     assert metadata["stabilizer_order"] == order
     assert view.transition_state_explorer.selected_site_id == str(record.id)

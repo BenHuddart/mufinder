@@ -42,8 +42,6 @@ from mufinder.science.lattice import (
 )
 from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
 from mufinder.science.site_symmetry import (
-    SitePairAction,
-    invariant_vector_projector,
     Exclusion,
     SiteJudgement,
     SiteVerdict,
@@ -170,6 +168,10 @@ class HopSymmetry(StrEnum):
     MIXED = "mixed"
 
 
+#: How close (Å) a candidate must be to an endpoint muon to coincide with it. Fixed, so a
+#: host-clearance setting never changes a verdict.
+ENDPOINT_COINCIDENCE_TOLERANCE_ANG = 0.05
+
 #: Verdicts that make the force along the straight hop zero by symmetry.
 ZERO_ALONG_HOP_VERDICTS = frozenset(
     {SiteVerdict.ZERO_FORCE_AT_MIDPOINT, SiteVerdict.EXCHANGE_AXIS, SiteVerdict.EXCHANGE_PLANE}
@@ -248,6 +250,9 @@ class TransitionStateCandidate:
     site: SiteJudgement | None = None
     #: Judges any other position of the same hop, for a candidate the user moves.
     site_judge: CandidateSiteJudge | None = field(default=None, compare=False, repr=False)
+    #: The position is within :data:`ENDPOINT_COINCIDENCE_TOLERANCE_ANG` of an endpoint,
+    #: measured whether or not its symmetry is known.
+    coincides_with_endpoint: bool = False
 
     @property
     def below_clearance_floor(self) -> bool:
@@ -265,9 +270,9 @@ class TransitionStateCandidate:
     def on_endpoint(self) -> bool:
         """The position coincides with one of the hop's endpoints."""
 
-        return self.site is not None and self.site.exclusion in (
-            Exclusion.ON_INITIAL_SITE,
-            Exclusion.ON_FINAL_SITE,
+        return self.coincides_with_endpoint or (
+            self.site is not None
+            and self.site.exclusion in (Exclusion.ON_INITIAL_SITE, Exclusion.ON_FINAL_SITE)
         )
 
     @property
@@ -2752,13 +2757,12 @@ class CandidateSiteJudge:
         if action is None or not action.determined:
             # No established site symmetry, so no Wyckoff position to name.
             return PositionSymmetry(site=site, wyckoff_label="", site_symmetry_symbol=None)
-        # Positions fixed by the same operations, on the same branch of their fixed set
-        # (the same component normal to it), share a Wyckoff position: moving along a
-        # line or plane keeps the key, while two distinct special points never share it.
-        key = (action.operation_indices, *self._branch_key(action, point))
+        # The label is the host's, so it is remembered by the host position labelled: the
+        # supercell's (spin-filtered) operations can be fewer than the host's.
+        f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
+        key = tuple(int(value) for value in np.rint(np.asarray(f_host, dtype=float) * 1e6))
         cached = self._wyckoff_cache.get(key)
         if cached is None:
-            f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
             match = wyckoff_label_for_position(
                 self.pristine_structure,
                 f_host,
@@ -2771,14 +2775,6 @@ class CandidateSiteJudge:
             )
             self._wyckoff_cache[key] = cached
         return PositionSymmetry(site=site, wyckoff_label=cached[0], site_symmetry_symbol=cached[1])
-
-    def _branch_key(self, action: SitePairAction, point: np.ndarray) -> tuple[int, int, int]:
-        """The position's component normal to its fixed set, rounded to 1e-3 Å."""
-
-        rotations = [operation.rotation_cartesian for operation in action.operations]
-        normal = np.eye(3) - invariant_vector_projector(rotations)
-        component = normal @ (point @ self.lattice)
-        return tuple(int(value) for value in np.rint(component * 1000.0))
 
 
 def _method_rank(method: str) -> int:
@@ -3280,7 +3276,7 @@ def discover_transition_state_candidates(
         end_fractional=np.asarray(f_end, dtype=float),
         determined=symmetry_determined,
         tolerance_ang=hop_tol_ang,
-        coincidence_tolerance_ang=float(occupancy_tolerance_ang),
+        coincidence_tolerance_ang=ENDPOINT_COINCIDENCE_TOLERANCE_ANG,
         pristine_structure=pristine_structure,
         supercell_matrix=np.asarray(supercell_matrix, dtype=float),
         symprec=float(symprec),
@@ -3296,6 +3292,18 @@ def discover_transition_state_candidates(
                 site_symmetry_symbol=position.site_symmetry_symbol,
                 site=position.site,
                 site_judge=judge,
+                coincides_with_endpoint=min(
+                    float(
+                        np.linalg.norm(
+                            np.asarray(cand.unwrapped_fractional_position) @ lattice - endpoint
+                        )
+                    )
+                    for endpoint in (
+                        np.asarray(f_start, dtype=float) @ lattice,
+                        np.asarray(f_end, dtype=float) @ lattice,
+                    )
+                )
+                <= ENDPOINT_COINCIDENCE_TOLERANCE_ANG,
             )
         )
     labelled.sort(key=transition_state_candidate_rank_key)
