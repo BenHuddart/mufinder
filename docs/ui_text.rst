@@ -127,7 +127,7 @@ Qt's file, input and colour dialogs, and the app's helpers that pass a
 (menus, actions, push and tool buttons, confirmation buttons and tabs,
 including module-level and class-body constants passed to them) and fails on a
 word after the first that starts with a capital and a small letter, apart from
-proper nouns, page and panel names and menu paths. ``PINNED_TITLE_CASE_DIALOG_TITLES``
+proper nouns (and their plurals), page and panel names and menu paths. ``PINNED_TITLE_CASE_DIALOG_TITLES``
 is empty.
 ``tests/app/test_parameter_dialog_baseline.py`` checks the parameter dialogs'
 titles, which are put together from parts, with no page-name exception. The

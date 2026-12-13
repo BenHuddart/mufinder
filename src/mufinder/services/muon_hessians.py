@@ -295,12 +295,34 @@ def muon_hessian_line(
     )
 
 
+HessianSubmissionOutcome = Literal["submitted", "refused", "skipped"]
+
+
+@dataclass(frozen=True, slots=True)
+class MuonHessianSubmission:
+    """What became of one source's muon Hessian in a batch submitted to Quantum Corrections.
+
+    ``outcome`` is ``submitted`` (a job was created and went ahead),
+    ``skipped`` (the source was left out before or at acceptance, because it
+    was no longer missing, was reclassified, or its pre-screen was not
+    confirmed) or ``refused`` (the submission was cancelled or Quantum
+    Corrections did not let it go ahead). ``reason`` says why in a few words
+    for the last two.
+    """
+
+    source_key: str
+    outcome: HessianSubmissionOutcome
+    reason: str = ""
+
+
 __all__ = [
     "NO_GEOMETRY_REASON",
     "RECLASSIFIED_AS_STOPPING_SITE_REASON",
     "RECLASSIFIED_AS_TRANSITION_STATE_REASON",
     "HessianRole",
+    "HessianSubmissionOutcome",
     "MuonHessianLine",
+    "MuonHessianSubmission",
     "muon_hessian_line",
     "recorded_relaxation_muon_force",
 ]

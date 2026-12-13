@@ -20,9 +20,17 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
-from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
+from mufinder.app.energy_barriers_hop_card import (
+    HESSIAN_LINE_ROLES,
+    HopCardAction,
+    HopCardLine,
+    HopCardModel,
+    hessian_action_id,
+    hessian_action_name,
+)
 from mufinder.app.workflow_table_utils import (
     format_energy_mev,
     row_status_can_cancel,
@@ -33,10 +41,10 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
-from mufinder.domain.text import listed
+from mufinder.domain.text import listed, plural
 from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
 from mufinder.services.job_monitoring import OwnerDisposition
-from mufinder.services.muon_hessians import HessianRole, MuonHessianLine
+from mufinder.services.muon_hessians import HessianRole, MuonHessianLine, MuonHessianSubmission
 from mufinder.services.quantum_results import (
     PHONON_SCOPE_FULL_CELL,
     PHONON_SCOPE_MUON_ONLY,
@@ -241,26 +249,21 @@ def _direct_route(
         lines["relaxation"] = _relaxation_line(p, *relaxation_comparison)
         actions.update(relaxation_card_actions(p))
         lines["hessian"] = hessian_card_line(p.saddle_hessian, role="saddle", notes=hessian_notes)
-        phonon_active = (
-            p.saddle_hessian is not None and p.saddle_hessian.disposition is OwnerDisposition.ACTIVE
-        )
-        actions["run_hessian"] = HopCardAction(
-            visible=not frozen and not phonon_active,
-            tooltip=(
-                "Run a muon-only Hessian on this relaxed transition state to classify its modes."
-                if readout.is_relaxed
-                else "Run a muon-only Hessian pre-screen on this unrelaxed transition state."
-            ),
-        )
         actions["open_modes"] = _open_modes_action(
             p.saddle_hessian,
             tooltip="Open the phonon mode analysis for this transition state.",
         )
         _endpoint_hessian_lines(p, lines, actions)
+        actions.update(hessian_card_actions(p))
         actions["nudge"] = HopCardAction(
             visible=not frozen and saddle_actions.can_nudge,
-            tooltip="Displace this transition state along a transverse imaginary mode to step "
-            "off the ridge.",
+            enabled=can_relink,
+            tooltip=(
+                "Save a new transition state displaced along a transverse imaginary mode, "
+                "off the ridge, and link it to this hop in place of this one."
+                if can_relink
+                else "Wait for the NEB job to finish before changing its transition state."
+            ),
         )
         actions["mark_stopping"] = HopCardAction(
             visible=not frozen and saddle_actions.can_mark,
@@ -556,6 +559,177 @@ def _endpoint_hessian_lines(
             tooltip=f"Open the phonon mode analysis for the {which} site.",
             accessible_name=f"Open {which} Hessian modes",
         )
+
+
+def hessian_card_lines(p: EnergyBarrierHopProjection) -> tuple[tuple[str, MuonHessianLine], ...]:
+    """The card's Hessian lines, by line id, as the card shows them: the saddle's, then the endpoints'.
+
+    None for a hop with no linked saved transition state, a stale link or a
+    band whose hop is gone, as the card then shows no Hessian line.
+    """
+
+    if p.is_result_only or p.saddle is None or p.saddle_actions is None or p.link.stale_reason:
+        return ()
+    found = (
+        ("hessian", p.saddle_hessian),
+        ("initial_hessian", p.initial_hessian),
+        ("final_hessian", p.final_hessian),
+    )
+    return tuple((line_id, line) for line_id, line in found if line is not None)
+
+
+def missing_hessian_lines(
+    p: EnergyBarrierHopProjection,
+) -> tuple[tuple[str, MuonHessianLine], ...]:
+    """The Hessian lines Quantum Corrections has neither a row nor a job for, one per source."""
+
+    if p.is_stale or p.is_result_only:
+        return ()
+    seen: set[str] = set()
+    missing: list[tuple[str, MuonHessianLine]] = []
+    for line_id, line in hessian_card_lines(p):
+        if line.disposition is not OwnerDisposition.MISSING or not line.source_key:
+            continue
+        if line.source_key in seen:
+            continue
+        seen.add(line.source_key)
+        missing.append((line_id, line))
+    return tuple(missing)
+
+
+def hessian_role_word(p: EnergyBarrierHopProjection, line_id: str) -> str:
+    """What a Hessian line's site is to the hop: ``saddle``, ``initial site``, ``final site``,
+    or ``endpoint`` for the one line of a hop between images of one site."""
+
+    if line_id == "hessian":
+        return "saddle"
+    if p.same_site_endpoints:
+        return "endpoint"
+    return "initial site" if line_id == "initial_hessian" else "final site"
+
+
+#: Each Hessian line's actions on its Quantum Corrections row: action id → (line id, verb).
+HESSIAN_ROW_ACTIONS: dict[str, tuple[str, str]] = {
+    hessian_action_id(verb, role): (line_id, verb)
+    for line_id, role in HESSIAN_LINE_ROLES.items()
+    for verb in ("configure", "run_local", "run_cluster", "cancel", "inspect", "show")
+}
+
+_HESSIAN_TOOLTIPS = {
+    "configure": "Set this Hessian's CASTEP parameters, as its row's Configure… in Quantum "
+    "Corrections does.",
+    "run_local": "Run this Hessian's Quantum Corrections row on this computer.",
+    "run_cluster": "Run this Hessian's Quantum Corrections row on a cluster.",
+    "cancel": "Cancel this Hessian's job.",
+    "inspect": "Show why this Hessian's job did not finish.",
+    "show": "Show this Hessian's row in Quantum Corrections, where it is run again.",
+}
+
+
+def hessian_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardAction]:
+    """The Hessian lines' buttons, by where Quantum Corrections stands on each.
+
+    ``Run missing Hessians…`` on the saddle's line submits a muon-only
+    Hessian for every line Quantum Corrections has neither a row nor a job for
+    (shown with its count, and disabled with the reason when there is none
+    or the hop is stale). Each line then offers, through its Quantum
+    Corrections row: ``Configure…``, ``Run local`` and ``Run on cluster``
+    for a staged row; ``Cancel`` for a queued or running job;
+    ``Inspect failure`` for a job that ended without a result; and the
+    ``Quantum Corrections →`` link for any row or job. A result is never run
+    again from here, except the saddle's own ``Run muon Hessian…`` for a
+    result from an earlier geometry or in another scope, or a job that
+    ended, which goes through Quantum Corrections' own questions before it
+    replaces anything. The Energy Barriers controller checks an action
+    against these again when it is invoked.
+    """
+
+    actions: dict[str, HopCardAction] = {}
+    lines = hessian_card_lines(p)
+    if not lines:
+        return actions
+    frozen = p.is_stale or p.is_result_only
+    missing = missing_hessian_lines(p)
+    roles = [hessian_role_word(p, line_id) for line_id, _line in missing]
+    if frozen:
+        run_tooltip = "This hop is stale, so nothing runs from it until it is generated again."
+    elif missing:
+        run_tooltip = (
+            f"Run a muon-only Hessian in Quantum Corrections for the "
+            f"{listed(roles)}, which {'has' if len(roles) == 1 else 'have'} none yet. "
+            "Nothing that has a result or a job is run again."
+        )
+    else:
+        run_tooltip = "Every Hessian of this hop has a row or a job in Quantum Corrections."
+    actions["run_missing_hessians"] = HopCardAction(
+        visible=True,
+        enabled=bool(missing) and not frozen,
+        text=f"Run {plural(len(missing), 'missing Hessian')}…" if missing and not frozen else "",
+        tooltip=run_tooltip,
+    )
+    if frozen:
+        return actions
+    for line_id, line in lines:
+        role = HESSIAN_LINE_ROLES[line_id]
+        word = "endpoint" if p.same_site_endpoints and line_id == "initial_hessian" else role
+        disposition = line.disposition
+        shown = {
+            "configure": disposition is OwnerDisposition.STAGED,
+            "run_local": disposition is OwnerDisposition.STAGED,
+            "run_cluster": disposition is OwnerDisposition.STAGED,
+            "cancel": disposition is OwnerDisposition.ACTIVE,
+            # As the row menu's: a failed or stopped job, not a cancelled one.
+            "inspect": disposition is OwnerDisposition.ENDED
+            and row_status_can_inspect(line.status),
+            # A usable result's line offers Open modes instead, which keeps the card short.
+            "show": disposition is not OwnerDisposition.USABLE
+            and (line.job_id is not None or disposition is OwnerDisposition.STAGED),
+        }
+        for verb, visible in shown.items():
+            actions[hessian_action_id(verb, role)] = HopCardAction(
+                visible=visible,
+                tooltip=_HESSIAN_TOOLTIPS[verb],
+                accessible_name=hessian_action_name(verb, word) if word != role else "",
+            )
+    saddle = p.saddle_hessian
+    rerun = saddle is not None and saddle.disposition in (
+        OwnerDisposition.STALE,
+        OwnerDisposition.DIFFERENT_SCOPE,
+        OwnerDisposition.ENDED,
+    )
+    actions["run_hessian"] = HopCardAction(
+        visible=rerun,
+        tooltip="Run this transition state's muon-only Hessian again through Quantum "
+        "Corrections, which asks before it replaces a result.",
+    )
+    return actions
+
+
+def hessian_batch_status(
+    outcomes: tuple[MuonHessianSubmission, ...],
+    roles: Mapping[str, str],
+) -> str:
+    """The status bar's one sentence on a batch of missing Hessians, by role.
+
+    ``Submitted 2 muon Hessians; skipped the saddle: not relaxed``. ``roles``
+    names each source key's role (:func:`hessian_role_word`).
+    """
+
+    submitted = [item for item in outcomes if item.outcome == "submitted"]
+    parts = [
+        f"Submitted {plural(len(submitted), 'muon Hessian')}"
+        if submitted
+        else "No muon Hessians submitted"
+    ]
+    skipped = [item for item in outcomes if item.outcome == "skipped"]
+    refused = [item for item in outcomes if item.outcome == "refused"]
+    parts.extend(
+        f"skipped the {roles.get(item.source_key, 'site')}: {item.reason}" for item in skipped
+    )
+    if refused and (submitted or skipped):
+        names = listed([f"the {roles.get(item.source_key, 'site')}" for item in refused])
+        parts.append(f"{names} {'was' if len(refused) == 1 else 'were'} not submitted")
+    return "; ".join(parts)
 
 
 def _open_modes_action(

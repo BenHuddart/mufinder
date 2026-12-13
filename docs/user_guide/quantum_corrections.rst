@@ -101,6 +101,11 @@ The page holds one ``Phonon Jobs`` table above a ``Run Jobs`` bar.
      point and that CASTEP may refuse the run if residual forces are too large.
      The row's ``Status`` then follows the job through the queue. Any execution
      target will do: the job needs no files from an earlier run.
+   - The ``Energy Barriers`` step card's ``Run missing Hessians…`` adds and
+     submits rows here for a hop's saddle and endpoints that have none, as one
+     Run with this page's own checks and questions. Those rows are
+     ``Muon only``, stopping sites included; a site the page lists already, or
+     that has a phonon job, is left as it is.
 
 3. **Inspect results.** When the phonon job completes and its ``.phonon`` file
    parses, the site's row fills in with ``ZPE``, ``Δ(E + ZPE)`` (once at least

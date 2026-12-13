@@ -2619,6 +2619,16 @@ own code and tests used it.
   entry points (``stage_transition_state_row`` and its peers) the step card
   and the ``Choose transition state`` window call.
 
+The name below was removed in the same way when the step card came to drive a
+hop's muon Hessians.
+
+- ``EnergyBarriersDeps.ensure_and_run_muon_hessian``
+  (``mufinder.app.workflow_controllers.energy_barriers``): pass
+  ``muon_hessians``, the ``QuantumCorrectionsController`` whose source-keyed
+  entry points (``ensure_and_run_muon_hessian``,
+  ``run_missing_muon_hessians`` and their peers) the step card and the
+  ``Choose transition state`` window call.
+
 The keywords below were removed without a deprecation period. They belonged to
 an unpersisted record that is not in the API reference and that only MuFinder
 constructs, so no project data or packaged build depends on them. Code that

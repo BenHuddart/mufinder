@@ -55,6 +55,11 @@ UNSAFE_UNDER_POINTER = {
     "unlink",
     "choose_ts",
     "run_hessian",
+    *(
+        f"{verb}_{role}_hessian"
+        for verb in ("cancel", "show")
+        for role in ("saddle", "initial", "final")
+    ),
 }
 
 

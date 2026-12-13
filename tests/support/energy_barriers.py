@@ -546,3 +546,41 @@ class FakeSaddleRelaxationOwner:
         """The methods asked, in order."""
 
         return [name for name, _args, _kwargs in self.calls]
+
+
+class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
+    """A stand-in for ``Quantum Corrections`` that records what Energy Barriers asks of it.
+
+    As :class:`FakeSaddleRelaxationOwner`: ``answers[name]`` answers each
+    method. ``run_missing_muon_hessians`` submits every source by default,
+    after asking ``recheck`` about each as the real page does at acceptance;
+    ``site_name`` answers the key.
+    """
+
+    def run_missing_muon_hessians(self, source_keys, *, target, recheck=None):
+        from mufinder.services.muon_hessians import MuonHessianSubmission
+
+        def _default(keys, *, target, recheck=None):
+            outcomes = []
+            for key in keys:
+                reason = recheck(key) if recheck is not None else ""
+                outcomes.append(
+                    MuonHessianSubmission(key, "skipped", reason)
+                    if reason
+                    else MuonHessianSubmission(key, "submitted")
+                )
+            return tuple(outcomes)
+
+        return self._answer(
+            "run_missing_muon_hessians",
+            _default,
+            list(source_keys),
+            target=target,
+            recheck=recheck,
+        )
+
+    def site_name(self, key):
+        return self._answer("site_name", key, key)
+
+    def ensure_and_run_muon_hessian(self, site_key, *, target):
+        return self._answer("ensure_and_run_muon_hessian", True, site_key, target=target)

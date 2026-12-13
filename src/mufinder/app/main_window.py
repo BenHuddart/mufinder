@@ -2223,9 +2223,7 @@ class MainWindow(QMainWindow):
             dialog_parent=lambda: self,
             show_page=lambda route: self.show_page(route),
             saddle_relaxations=self._muon_relaxation_controller,
-            ensure_and_run_muon_hessian=(
-                self._quantum_corrections_controller.ensure_and_run_muon_hessian
-            ),
+            muon_hessians=self._quantum_corrections_controller,
             open_phonon_analysis=self._quantum_corrections_controller.open_analysis,
             open_site_catalogue=lambda site_id=None: self._site_catalogue.open(site_id),
             refresh_site_consumers=lambda reclassified: self._refresh_pinned_site_consumers(

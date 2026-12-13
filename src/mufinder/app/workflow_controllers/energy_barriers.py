@@ -80,7 +80,7 @@ from mufinder.domain.models import (
     Structure,
     site_transition_state_charges,
 )
-from mufinder.domain.text import natural_sort_key, plural
+from mufinder.domain.text import listed, natural_sort_key, plural
 from mufinder.domain.workflows import (
     UEP_SOURCE_CALC_TYPE,
 )
@@ -134,6 +134,7 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_saddle_link_fields,
     endpoint_rerun_reasons,
     hops_linking_transition_state,
+    hops_through_site,
     resolve_energy_barrier_saddle_link,
     saved_transition_state_actions,
     saved_transition_state_readout,
@@ -150,7 +151,8 @@ from mufinder.services.energy_barrier_names import (
 from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
-from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
+from mufinder.services.muon_hessians import MuonHessianLine, MuonHessianSubmission
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
     integer_supercell_matrix,
@@ -282,10 +284,18 @@ from mufinder.app.workflow_controllers.base import (
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.energy_barrier_card import (
     HELD_BY_RUNNING_NEB_TOOLTIP,
+    HESSIAN_LINE_ROLES,
+    HESSIAN_ROW_ACTIONS,
+    hessian_action_id,
     farm_count_label,
     RELAXATION_ROW_ACTIONS,
     StagedDefaults,
+    hessian_batch_status,
+    hessian_card_actions,
+    hessian_card_lines,
+    hessian_role_word,
     hop_card_model,
+    missing_hessian_lines,
     relaxation_card_actions,
     relaxation_status_text,
 )
@@ -429,6 +439,48 @@ class SaddleRelaxationOwner(Protocol):
     def row_run_settings(self, key: str) -> dict[str, object] | None: ...
 
 
+class MuonHessianOwner(Protocol):
+    """What Energy Barriers asks of ``Quantum Corrections`` for a hop's muon Hessians.
+
+    :class:`~mufinder.app.workflow_controllers.quantum_corrections.QuantumCorrectionsController`
+    provides it. Each method acts on its sources by key, through the page's own
+    submission, dialogs, checks and confirmations.
+    """
+
+    def run_missing_muon_hessians(
+        self,
+        source_keys: Sequence[str],
+        *,
+        target: Literal["local", "cluster"],
+        recheck: Callable[[str], str] | None = None,
+    ) -> tuple[MuonHessianSubmission, ...]: ...
+
+    def configure_row(self, key: str) -> bool: ...
+
+    def run_row(self, key: str, *, target: Literal["local", "cluster"]) -> bool: ...
+
+    def cancel_row_job(self, key: str, job_id: UUID) -> bool: ...
+
+    def inspect_row_failure(self, key: str, job_id: UUID) -> bool: ...
+
+    def show_row(self, key: str) -> bool: ...
+
+    def site_name(self, key: str) -> str: ...
+
+    def ensure_and_run_muon_hessian(
+        self, site_key: str, *, target: Literal["local", "cluster"]
+    ) -> bool: ...
+
+
+#: Where the keyboard focus goes on a Hessian line after each of its actions, by verb.
+_HESSIAN_NEXT_FOCUS: dict[str, tuple[str, ...]] = {
+    "configure": ("run_local", "configure"),
+    "run_local": ("cancel", "run_local"),
+    "run_cluster": ("cancel", "run_cluster"),
+    "cancel": ("inspect", "cancel"),
+    "inspect": ("inspect",),
+}
+
 #: The step card's Relaxation-line actions, carried out through Muon Sites.
 _RELAXATION_CARD_ACTIONS = frozenset(
     {"stage_relaxation", "show_relaxation", *RELAXATION_ROW_ACTIONS}
@@ -465,7 +517,9 @@ class EnergyBarriersDeps:
     :class:`MuonRelaxationController`, :class:`QuantumCorrectionsController`, and
     :class:`SiteCatalogueController` without adding handlers to ``MainWindow``;
     ``saddle_relaxations`` is the Muon Sites relaxation page that owns a
-    transition state's relaxation (:class:`SaddleRelaxationOwner`).
+    transition state's relaxation (:class:`SaddleRelaxationOwner`), and
+    ``muon_hessians`` the Quantum Corrections page that owns every site's muon
+    Hessian (:class:`MuonHessianOwner`).
     """
 
     handle_structure_host_mismatch: Callable[[object], bool]
@@ -474,7 +528,7 @@ class EnergyBarriersDeps:
     dialog_parent: Callable[[], QWidget | None]
     show_page: Callable[[str], bool] = lambda _route: False
     saddle_relaxations: SaddleRelaxationOwner | None = None
-    ensure_and_run_muon_hessian: Callable[..., bool] | None = None
+    muon_hessians: MuonHessianOwner | None = None
     open_phonon_analysis: Callable[[str], None] | None = None
     open_site_catalogue: Callable[[object], None] | None = None
     refresh_site_consumers: Callable[[bool], None] = lambda _reclassified: None
@@ -705,8 +759,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._card_shown = False
         #: The relaxation row and job the card last showed, by hop: what its buttons act on.
         self._card_relaxation_binding: dict[str, tuple[str, UUID | None]] = {}
-        #: Whether a Relaxation-line action is under way (a second click waits it out).
-        self._relaxation_action_busy = False
+        #: The source and job each Hessian line last showed, by hop and line: what they act on.
+        self._card_hessian_binding: dict[str, dict[str, tuple[str, UUID | None]]] = {}
+        #: Whether an action on another page's row is under way (a second click waits it out).
+        self._owner_action_busy = False
 
     def bind_view(self, view: EnergyBarriersWidget) -> None:
         """Connect all Energy Barriers and Transition State Explorer view signals."""
@@ -1351,7 +1407,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         """Add the transition state to Quantum Corrections in Muon-only mode and submit."""
 
         document = self._context.document()
-        if document is None or self._deps.ensure_and_run_muon_hessian is None:
+        owner = self._deps.muon_hessians
+        if document is None or owner is None:
             return False
         record = self._transition_state_record(document, site_id_str)
         if record is None or not record.source_key:
@@ -1375,7 +1432,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 return False
             target = choice  # type: ignore[assignment]
 
-        dispatched = bool(self._deps.ensure_and_run_muon_hessian(record.source_key, target=target))
+        dispatched = bool(owner.ensure_and_run_muon_hessian(record.source_key, target=target))
         self.refresh_view()
         return dispatched
 
@@ -1456,7 +1513,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         """Create a child transition state nudged along a transverse imaginary mode.
 
         The direction transverse to the reaction path is ``hop_key``'s; without one, the
-        hop the explorer shows.
+        hop the explorer shows. From a hop (the step card's ``Nudge off ridge``) it
+        needs that hop to link ``site_id_str`` with a link it can change, and the
+        current Hessian to find a higher-order saddle; the child is then linked to
+        that hop in place of its parent, which keeps its links to other hops. When
+        the hop refuses the new link, the child stays saved and the parent stays
+        linked, and the status bar says both.
         """
 
         document = self._context.document()
@@ -1465,6 +1527,11 @@ class EnergyBarriersController(CompletedRowEditsController):
         record = self._transition_state_record(document, site_id_str)
         if record is None:
             return None
+        if hop_key:
+            refusal = self._card_nudge_refusal(hop_key, record)
+            if refusal:
+                self._deps.show_warning("Nudge off ridge unavailable", refusal)
+                return None
         newest_phonons = newest_phonon_results(document)
         phonon_def, phonon_job, phonon_result = find_phonon_job_for_source_key(
             document, record.source_key, completed_results=newest_phonons
@@ -1529,7 +1596,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 except EnergyBarrierError:
                     pass
 
-        hop_tangent = self._hop_tangent_in_ts_frame(document, record, hop_key=hop_key)
+        hop_tangent = self._hop_tangent_in_ts_frame(
+            document, record, hop_key=hop_key, strict=bool(hop_key)
+        )
+        if hop_tangent is None and hop_key:
+            self._deps.show_warning(
+                "Nudge off ridge unavailable",
+                "MuFinder could not read this hop's direction, so it cannot tell which "
+                "direction is transverse to it.",
+            )
+            return None
         if hop_tangent is None:
             self._deps.show_warning(
                 "Nudge off ridge unavailable",
@@ -1573,6 +1649,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             failure_message="Nudged transition state was created, but autosave failed."
         )
         self._deps.refresh_site_consumers(False)
+        relinked = bool(hop_key) and self.set_path_saddle([hop_key], child.id)
         self.refresh_view()
         view = self._view_getter()
         if view is not None:
@@ -1580,8 +1657,35 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._saved_transition_state_rows(document),
                 selected_site_id=str(child.id),
             )
-        self._context.status_message(f"Created nudged transition state '{child.name}'")
+        if not hop_key:
+            message = f"Created nudged transition state '{child.name}'"
+        elif relinked:
+            message = f"Created nudged transition state '{child.name}' and linked it to this hop"
+        else:
+            message = (
+                f"Created nudged transition state '{child.name}'; this hop still links "
+                f"'{record.name}'"
+            )
+        # The status bar's last word: linking writes its own sentence.
+        self._context.status_message(message)
         return child
+
+    def _card_nudge_refusal(self, hop_key: str, record: StoppingSite) -> str:
+        """Why hop ``hop_key``'s card cannot nudge ``record`` off the ridge now, ``""`` when it can."""
+
+        projection = self.hop_projection(hop_key)
+        if projection is None or projection.link.site_id != record.id:
+            return f"This hop no longer links '{record.name}'."
+        if projection.link.stale_reason or projection.saddle_actions is None:
+            return f"This hop's link to '{record.name}' is out of date."
+        if not projection.saddle_actions.can_nudge:
+            return (
+                f"'{record.name}' needs a current muon Hessian that finds a higher-order saddle "
+                "before nudging off the ridge."
+            )
+        if not projection.row_state.can_change_saddle:
+            return "Wait for the hop's NEB job to finish before changing its transition state."
+        return ""
 
     def open_site_catalogue(self) -> None:
         """Open the Site catalogue, focusing the selected transition state if any."""
@@ -2241,6 +2345,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._card_relaxation_binding[key] = (relaxation.row_key, relaxation.job_id)
         else:
             self._card_relaxation_binding.pop(key, None)
+        self._card_hessian_binding[key] = {
+            line_id: (line.source_key, line.job_id)
+            for line_id, line in hessian_card_lines(projection)
+        }
         return hop_card_model(
             projection,
             row_status=view.row_status_for_key(key),
@@ -2300,6 +2408,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             self.choose_saddle_for_paths([key])
         elif action in _RELAXATION_CARD_ACTIONS and projection is not None:
             self.run_relaxation_action(action, key)
+        elif (
+            action == "run_missing_hessians" or action in HESSIAN_ROW_ACTIONS
+        ) and projection is not None:
+            self.run_hessian_action(action, key)
         elif action == "run_hessian" and site_id:
             self.run_transition_state_hessian(site_id)
         elif action == "open_modes" and site_id:
@@ -2344,13 +2456,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         carried out.
         """
 
-        if self._relaxation_action_busy:
+        if self._owner_action_busy:
             return False
-        self._relaxation_action_busy = True
+        self._owner_action_busy = True
         try:
             done = self._run_relaxation_action(action, key)
         finally:
-            self._relaxation_action_busy = False
+            self._owner_action_busy = False
         if action == "show_relaxation" and done:
             return True
         self.refresh_view()
@@ -2472,6 +2584,214 @@ class EnergyBarriersController(CompletedRowEditsController):
             f"Cancel the relaxation of '{name}'?",
             detail,
             accept_label="Cancel relaxation",
+            reject_label=workflow_table_utils.DONT_CANCEL_TEXT,
+        )
+
+    def run_hessian_action(self, action: str, key: str) -> bool:
+        """Carry out a Hessian line's ``action`` for hop ``key`` through Quantum Corrections.
+
+        ``run_missing_hessians`` submits a muon-only Hessian for each of the
+        hop's lines Quantum Corrections has neither a row nor a job for, in one
+        submission to one target (:meth:`run_missing_hessians`). The other
+        actions act on one line's row, as the Relaxation line's do
+        (:meth:`run_relaxation_action`): checked again first, acting only on
+        the source and job the card showed, one action at a time, and leaving
+        the focus on the line's next button, or on its own button when the
+        action was dismissed. Returns whether the action was carried out.
+        """
+
+        if self._owner_action_busy:
+            return False
+        self._owner_action_busy = True
+        try:
+            if action == "run_missing_hessians":
+                done = self.run_missing_hessians(key)
+            else:
+                done = self._run_hessian_row_action(action, key)
+        finally:
+            self._owner_action_busy = False
+        if action in HESSIAN_ROW_ACTIONS and HESSIAN_ROW_ACTIONS[action][1] == "show" and done:
+            return True
+        self.refresh_view()
+        view = self._view_getter()
+        if view is None or view.current_hop_key() != key:
+            return done
+        card = view.hop_card
+        if action == "run_missing_hessians":
+            # Once submitted, the saddle's Cancel or link; dismissed, the button itself.
+            focused = card.focus_line_action(
+                "hessian",
+                (hessian_action_id("cancel", "saddle"), hessian_action_id("show", "saddle"))
+                if done
+                else ("run_missing_hessians",),
+            )
+        else:
+            line_id, verb = HESSIAN_ROW_ACTIONS[action]
+            role = HESSIAN_LINE_ROLES[line_id]
+            following = tuple(
+                hessian_action_id(item, role) for item in _HESSIAN_NEXT_FOCUS.get(verb, ())
+            )
+            focused = card.focus_line_action(line_id, following if done else (action, *following))
+        if not focused:
+            card.scroll_area().setFocus()
+        return done
+
+    def run_missing_hessians(self, key: str) -> bool:
+        """Submit a muon-only Hessian for each of hop ``key``'s missing Hessian lines, as one Run.
+
+        Where the hop has more than one place to run, one question asks
+        where; then Quantum Corrections submits them
+        (``run_missing_muon_hessians``), asking its own pre-screen question
+        for an unrelaxed saddle. Each source is checked again there and at
+        acceptance against this hop's lines as they stand then, so one that
+        is no longer missing, or is no longer this hop's (a reclassified
+        site), is left out. Nothing that has a result or a job is run again.
+        The status bar says what became of each in one sentence. Returns
+        whether any was submitted.
+        """
+
+        owner = self._deps.muon_hessians
+        projection = self.hop_projection(key)
+        if owner is None or projection is None:
+            return False
+        offered = hessian_card_actions(projection).get("run_missing_hessians")
+        missing = missing_hessian_lines(projection)
+        if offered is None or not offered.enabled or not missing:
+            self._context.status_message(
+                "This hop's Hessians changed; the card shows them as they are now"
+            )
+            return False
+        roles = {
+            line.source_key: hessian_role_word(projection, line_id) for line_id, line in missing
+        }
+        target: Literal["local", "cluster"] = "local"
+        if self._deps.has_cluster_profiles():
+            choice = workflow_table_utils.confirm_choice(
+                self.dialog_parent(),
+                "Run missing Hessians",
+                f"Choose where to run {plural(len(missing), 'muon-only Hessian')}: "
+                f"{listed([f'the {role}' for role in roles.values()])}.",
+                choices=(
+                    ("local", "Run locally"),
+                    ("cluster", "Run on cluster"),
+                    ("cancel", "Cancel"),
+                ),
+                default="cancel",
+                escape="cancel",
+            )
+            if choice not in ("local", "cluster"):
+                return False
+            target = choice  # type: ignore[assignment]
+
+        def _recheck(source_key: str) -> str:
+            now = self.hop_projection(key)
+            if now is None or now.is_stale or now.is_result_only:
+                return "the hop can no longer be run"
+            line = next(
+                (
+                    line
+                    for _line_id, line in hessian_card_lines(now)
+                    if line.source_key == source_key
+                ),
+                None,
+            )
+            if line is None:
+                return "no longer part of this hop"
+            if line.disposition is OwnerDisposition.INELIGIBLE:
+                return line.reason.rstrip(".").lower() if line.reason else "no longer eligible"
+            if line.disposition is not OwnerDisposition.MISSING:
+                return "no longer missing"
+            return ""
+
+        outcomes = owner.run_missing_muon_hessians(list(roles), target=target, recheck=_recheck)
+        self._context.status_message(hessian_batch_status(outcomes, roles))
+        return any(item.outcome == "submitted" for item in outcomes)
+
+    def _run_hessian_row_action(self, action: str, key: str) -> bool:
+        owner = self._deps.muon_hessians
+        projection = self.hop_projection(key)
+        if owner is None or projection is None:
+            return False
+        line_id, verb = HESSIAN_ROW_ACTIONS[action]
+        offered = hessian_card_actions(projection).get(action)
+        line = dict(hessian_card_lines(projection)).get(line_id)
+        current = (line.source_key, line.job_id) if line is not None else None
+        if (
+            offered is None
+            or not offered.visible
+            or line is None
+            or current != self._card_hessian_binding.get(key, {}).get(line_id)
+        ):
+            self._context.status_message("This Hessian changed; the card shows it as it is now")
+            return False
+        source_key = line.source_key
+        if verb == "show":
+            if owner.show_row(source_key):
+                return True
+            self._context.status_message("Quantum Corrections does not list this Hessian's row")
+            return False
+        if verb == "configure":
+            return owner.configure_row(source_key)
+        if verb in ("run_local", "run_cluster"):
+            target: Literal["local", "cluster"] = "local" if verb == "run_local" else "cluster"
+            return owner.run_row(source_key, target=target)
+        job_id = line.job_id
+        if job_id is None:
+            return False
+        if verb == "inspect":
+            if owner.inspect_row_failure(source_key, job_id):
+                return True
+            self._context.status_message(
+                "Quantum Corrections does not list this Hessian's job; inspect it from the "
+                "Job Dashboard"
+            )
+            return False
+        # cancel
+        if not self._confirm_hessian_cancel(projection, line_id, line):
+            return False
+        if not owner.cancel_row_job(source_key, job_id):
+            self._context.status_message("The Hessian had already finished; nothing was cancelled")
+            return False
+        return True
+
+    def _confirm_hessian_cancel(
+        self, projection: EnergyBarrierHopProjection, line_id: str, line: MuonHessianLine
+    ) -> bool:
+        """Ask before cancelling a Hessian, naming its site and the other hops that use it.
+
+        A saddle's Hessian is used by every hop that links the transition
+        state, an endpoint's by every hop that starts or ends at the site.
+        """
+
+        owner = self._deps.muon_hessians
+        name = owner.site_name(line.source_key) if owner is not None else line.source_key
+        document = self._context.document()
+        if line_id == "hessian":
+            site_id = projection.link.site_id
+            using = (
+                hops_linking_transition_state(
+                    document, self.active_definition(), self.path_definitions(), site_id
+                )
+                if site_id is not None
+                else ()
+            )
+        else:
+            using = hops_through_site(document, line.source_key)
+        others = [hop for hop in using if hop != projection.key]
+        hop_names = self._hop_names()
+        names = [hop_names.get(hop, hop) for hop in others]
+        detail = (
+            f"{plural(len(others), 'other hop uses', 'other hops use')} this Hessian and will "
+            f"lose it too: {', '.join(names)}."
+            if others
+            else "The site stays in Quantum Corrections, where its Hessian can be run again."
+        )
+        return workflow_table_utils.confirm_destructive(
+            self.dialog_parent(),
+            "Cancel muon Hessian",
+            f"Cancel the muon Hessian of '{name}'?",
+            detail,
+            accept_label="Cancel Hessian",
             reject_label=workflow_table_utils.DONT_CANCEL_TEXT,
         )
 
@@ -4776,9 +5096,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         return vec.astype(float) @ r_cart
 
     def _hop_tangent_in_ts_frame(
-        self, document: ProjectDocument, record: StoppingSite, *, hop_key: str = ""
+        self,
+        document: ProjectDocument,
+        record: StoppingSite,
+        *,
+        hop_key: str = "",
+        strict: bool = False,
     ) -> np.ndarray | None:
-        """Return ``hop_key``'s tangent (else the explorer's hop's) rotated into ``record``'s frame."""
+        """Return ``hop_key``'s tangent (else the explorer's hop's) rotated into ``record``'s frame.
+
+        Without such a hop it falls back to a hop linking ``record``, the first
+        hop, then the hop the record was made from; ``strict`` returns
+        ``None`` instead, so the direction is ``hop_key``'s or none.
+        """
 
         view = self._view_getter()
         active_hop_key = hop_key or (
@@ -4786,6 +5116,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         candidates = self.candidates()
         chosen = next((c for c in candidates if c.key == active_hop_key), None)
+        if chosen is None and strict:
+            return None
         if chosen is None:
             # Prefer a path linked to this saddle, else the first generated path.
             definition = self.active_definition()
@@ -4834,7 +5166,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                             return np.asarray(hop_vec, dtype=float) @ r_cart.T
                 return np.asarray(hop_vec, dtype=float)
             except (EnergyBarrierError, ValueError):
-                pass
+                if strict:
+                    return None
 
         # Fallback: stored hop endpoints from TS creation metadata.
         muon_site = (

@@ -96,11 +96,13 @@ Running the workflow
 4. **Validate it (optional).** The card's ``Relaxation``, ``Saddle Hessian`` and
    ``Result`` lines take the linked transition state on:
    the ``Relaxation`` line stages, configures, runs, cancels and inspects its
-   relaxation (see `The Energy Barriers page`_), ``Run muon Hessian…``
-   (``Quantum Corrections`` in Muon-only mode), ``Open modes`` (for a completed
-   Hessian), ``Nudge off ridge…`` (to step off a higher-order saddle along a
-   transverse imaginary mode) and ``Mark as stopping site`` (if a relaxed
-   candidate turns out to be a local minimum). ``Stage relaxation`` takes its
+   relaxation (see `The Energy Barriers page`_), ``Run missing Hessians…``
+   runs a Muon-only Hessian in ``Quantum Corrections`` for the saddle and each
+   endpoint that has none yet, each Hessian line runs, cancels and inspects its
+   own Hessian, ``Open modes`` opens a completed one, ``Nudge off ridge…``
+   steps off a higher-order saddle along a transverse imaginary mode and links
+   the new transition state to the hop, and ``Mark as stopping site`` takes a
+   relaxed candidate that turns out to be a local minimum. ``Stage relaxation`` takes its
    calculation settings from the hop's initial endpoint, so the relaxed saddle
    compares with that hop, while the endpoint's folder still holds its own
    inputs (otherwise the row takes the project's defaults, and the card says
@@ -121,9 +123,10 @@ Running the workflow
    stay as they are: ``Unlink`` and the seed actions are disabled, and
    ``Link to this hop`` says to wait for the job. That transition state can
    be neither marked as a stopping site nor removed, from the card or the
-   ``Choose transition state`` window, until the job ends; ``Nudge off
-   ridge…`` stays, as it saves a new transition state and leaves the link
-   alone. The row keeps the job's status and ``Cancel`` while the job is
+   ``Choose transition state`` window, until the job ends. The window's
+   ``Nudge off ridge…`` stays, as it saves a new transition state and leaves
+   the link alone; the card's, which links the new one to the hop, waits for
+   the job like ``Unlink``. The row keeps the job's status and ``Cancel`` while the job is
    queued or running, even if the link goes stale meanwhile (the reason shows
    in the row's tooltip). Once the job ends, a row whose job left no band
    reads ``stale saddle``, and a finished band reads ``completed`` and keeps
@@ -278,18 +281,49 @@ The step card
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
     Hessian, then the verdict (``One unstable mode with the host fixed`` for a
     first-order saddle, ``One unstable mode in the full cell`` for a full-cell
-    one) and its ZPE, with ``Run muon Hessian…`` and ``Open modes``;
+    one) and its ZPE, with ``Open modes``;
     ``Initial Hessian`` and ``Final Hessian``, the endpoints' Hessians in
     ``Quantum Corrections`` (one ``Endpoint Hessian`` line for a hop between
     two images of one site), each with ``Open modes`` once it has a result,
     current or not. ``Open modes`` is available once the result records its
     mode file; for a result that does not, it is greyed out and its tooltip
     says so;
+    ``Run missing Hessians…`` on the ``Saddle Hessian`` line runs, in one
+    submission to ``Quantum Corrections``, a Muon-only Hessian for every one of
+    the hop's Hessian lines that page has neither a row nor a job for, and its
+    label counts them (``Run 2 missing Hessians…``). Where a cluster is set up
+    it asks once where to run them. An unrelaxed saddle gets ``Quantum
+    Corrections``' own pre-screen question, asked once: with other Hessians to
+    run, ``Skip pre-screen`` leaves the saddle out and runs the rest. A
+    Hessian with a result or a job is never run again by it, and one that got
+    a job or stopped being the hop's site while the dialogs were open is
+    left out. The status bar says what became of each in one sentence
+    (``Submitted 2 muon Hessians; skipped the saddle: not relaxed``). The
+    button stays in its place, greyed out, when nothing is missing or the hop
+    is stale. Each Hessian line then offers what ``Quantum Corrections``
+    offers for its row: ``Configure…``, ``Run local`` and ``Run on cluster``
+    while it is staged; ``Cancel`` while its job is queued or running, which
+    asks first and names the site and the other hops that use the same
+    Hessian; ``Inspect failure`` for a job that failed or stopped; and the
+    link ``Quantum Corrections →``, after the line's buttons, which opens the
+    row on that page, for a line with a row or a job and no usable result
+    (a usable result offers ``Open modes`` instead). The saddle's line keeps
+    ``Run muon Hessian…`` for a result from an earlier geometry, a full-cell
+    result or a job that did not finish: it runs the saddle's Muon-only
+    Hessian again through ``Quantum Corrections``, which asks before it
+    replaces a result. The lines follow the jobs as they start and end, as
+    the Relaxation line does;
     ``Result``, the direct ``Forward`` and ``Reverse`` barriers, followed by
     ``Fwd + ΔZPE``, ``Reverse + ΔZPE`` and the endpoint ``ΔE`` when known,
     and last ``Direct energy difference; connection unverified``, because a
     direct barrier does not show that the saddle connects the two sites.
-    ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. Negative
+    ``Nudge off ridge…`` and ``Mark as stopping site`` sit here. The card's
+    ``Nudge off ridge…`` shows for a current Hessian that finds a
+    higher-order saddle, displaces along the mode most transverse to this
+    hop, saves the new transition state (recording its parent) and links it
+    to this hop in place of its parent, which keeps its links to other hops.
+    If the hop refuses the new link, the new transition state stays saved,
+    the parent stays linked and the status bar says both. Negative
     energies carry a true minus sign (``−10 meV``).
 
     Each Hessian line reads the job ``Quantum Corrections`` binds for the site
