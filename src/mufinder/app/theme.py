@@ -1752,7 +1752,8 @@ def style_slider(slider: QSlider) -> None:
 def style_verdict_card(card: QWidget, tone: str) -> None:
     """Draw a frame as a verdict card whose left bar has the ``tone``.
 
-    ``tone`` is ``accent``, ``muted`` or ``warning``.
+    ``tone`` is ``constraint`` (the palette's ``success`` colour, which reads as the good
+    case in both themes), ``muted`` or ``warning``.
     """
 
     card.setObjectName("mufinderVerdictCard")
@@ -3430,9 +3431,12 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
     }}
     QFrame#mufinderVerdictCard {{
         border: 1px solid {p.border};
-        border-left: 4px solid {p.accent};
+        border-left: 4px solid {p.success};
         border-radius: {RADIUS.card}px;
         background: {p.bg_surface_alt};
+    }}
+    QFrame#mufinderVerdictCard[tone="constraint"] {{
+        border-left-color: {p.success};
     }}
     QFrame#mufinderVerdictCard[tone="muted"] {{
         border-left-color: {p.text_muted};

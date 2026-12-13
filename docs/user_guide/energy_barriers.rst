@@ -571,8 +571,8 @@ hop, is dropped without adding its method.
 
 A line at the top of the window states the model every verdict rests on:
 ``Symmetry predictions use the pristine host and the selected site images.
-Host relaxation can lower this symmetry.`` Its ``How candidates are judged``
-link opens the next section.
+Host relaxation can lower this symmetry.`` The ``How candidates are judged``
+link at the end of the ``Hop`` row opens the next section.
 
 How candidates are judged
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -591,7 +591,12 @@ more fact: the force on the muon at the candidate lies along the line or
 plane the operations leave in place, and is zero at a point they leave alone.
 
 The ``Symmetry`` column shows the verdict; the card under the list shows it
-as a title with the sentence below, and the verdict cell's tooltip gives the
+as a title, with the live clearance, angle and UEP beside it and the sentence
+below. A bar down the card's left edge is green for a symmetry constraint
+(the first five verdicts below), grey for a geometric seed and amber for
+``Symmetry undetermined`` and ``Not a direct saddle``. The card keeps room for three lines of sentence, so moving between
+rows does not move the list; a longer text makes the card taller rather than
+being cut. The verdict cell's tooltip gives the
 same sentence, then the methods that found the candidate (once a candidate has
 been moved, the methods it started from):
 
@@ -645,7 +650,8 @@ still gives, when it gives one: ``Symmetry makes the muon force zero here in
 all directions.`` or ``The force along the straight hop is zero here.`` A
 verdict says nothing about a route through several steps or one that breaks
 the symmetry. Notes follow the sentence: a mirror or axis that contains only
-one of the sites is named (``This mirror contains the initial site.``), and a
+one of the sites is named (``This mirror contains the initial site.``), the
+initial site's before the final site's, and a
 candidate at a special point that also lies on a line or plane through both
 sites says so (``It also lies on a plane through both sites.``).
 
@@ -659,12 +665,15 @@ band.
 
 Moving a candidate, by dragging, a snap or a coordinate edit, judges the new
 position again: the verdict, the card, the Wyckoff label and the site
-symmetry saved with the transition state follow the position, while the
+symmetry saved with the transition state follow the position (while dragging,
+the verdict follows each step and the Wyckoff label once the drag pauses or the
+transition state is saved), while the
 constraint used to relax it and the methods that found it stay the
 candidate's. A moved IDPP or Voronoi seed is named by the Wyckoff position it
 is now on, and its tooltip keeps the method it started from. Where the site
 symmetry cannot be established, at a moved position or for any candidate of a
-hop whose symmetry could not be detected, no Wyckoff label is shown and the
+hop whose symmetry could not be detected, no Wyckoff label is shown, a general
+position is named by its coordinates alone (not ``General``), and the
 saved transition state records its stabiliser order and endpoint exchange as
 unknown.
 
@@ -698,7 +707,7 @@ not energy.
 
 Voronoi apertures and Wyckoff positions judged ``Geometric seed`` or
 ``Symmetry undetermined`` wait under a collapsed ``Details (N geometric
-candidates)`` toggle below the list; any other verdict keeps them in the list.
+candidates)`` toggle beside the list's heading; any other verdict keeps them in the list.
 When they are all there is, or every other candidate is closer than 0.8 Å to
 a host atom, judged ``Not a direct saddle`` or on a site while one of them is
 clear of the host, they are listed in order with no ``Details`` toggle. The candidate's locus (``0D point``, ``1D

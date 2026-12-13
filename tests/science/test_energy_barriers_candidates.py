@@ -381,6 +381,14 @@ def test_the_site_judge_follows_a_moved_position(cof2_discoveries) -> None:
     assert at_general.site.verdict is SiteVerdict.GEOMETRIC_SEED
     assert at_general.wyckoff_label == general.wyckoff_label
     assert at_top.site == top.site and at_top.wyckoff_label == "4g"
+    assert at_2b.labelled
+
+    # Without the label the verdict is the same and the result says the label is owed.
+    unlabelled = replace(top.site_judge, _wyckoff_cache={}).judge(
+        two_b.unwrapped_fractional_position, label=False
+    )
+    assert unlabelled.site == at_2b.site
+    assert not unlabelled.labelled and unlabelled.wyckoff_label == ""
 
 
 def test_distance_to_the_hop_is_to_the_finite_unwrapped_segment() -> None:

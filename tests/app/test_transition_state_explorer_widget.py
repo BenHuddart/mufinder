@@ -1822,9 +1822,9 @@ def test_candidates_show_their_verdict_distance_and_every_method(explorer, qapp)
     assert headers == [
         "Candidate",
         "Symmetry",
-        "Distance to\nstraight hop\n(Å)",
+        "Distance to\nstraight hop (Å)",
         "Clearance\n(Å)",
-        "Site–\ncandidate–\nsite angle",
+        "Site–candidate–\nsite angle",
     ]
     assert _column(table, 1) == [
         "Exchange axis",
@@ -1872,11 +1872,43 @@ def test_the_model_line_and_the_guide_link_sit_above_the_hop(explorer, qapp, mon
     assert CANDIDATES_JUDGED_URL.endswith("energy_barriers.html#how-candidates-are-judged")
 
 
+def test_enter_in_the_chooser_never_opens_the_guide(qapp, monkeypatch) -> None:
+    from PySide6.QtGui import QDesktopServices
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.show()
+        _show_evidence_hop(explorer, qapp)
+        explorer._candidates_table.selectRow(1)
+        qapp.processEvents()
+        link = explorer._judged_link
+        # The link is never the dialog's default, so it is not drawn as one.
+        assert not link.autoDefault() and not link.isDefault()
+        for widget in (explorer._candidates_table, explorer._u_edit, *explorer._frac_edits):
+            widget.setFocus()
+            QTest.keyClick(widget, Qt.Key.Key_Return)
+            QTest.keyClick(widget, Qt.Key.Key_Enter)
+            qapp.processEvents()
+            assert not link.isDefault()
+        assert opened == []
+        assert dialog.isVisible()
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
 @pytest.mark.parametrize(
     ("row", "title", "tone"),
     [
-        (0, "Exchange axis", "accent"),
-        (1, "Line through both sites", "accent"),
+        (0, "Exchange axis", "constraint"),
+        (1, "Line through both sites", "constraint"),
         (2, "Geometric seed", "muted"),
     ],
 )
@@ -1894,6 +1926,42 @@ def test_the_verdict_card_shows_the_selected_row(explorer, qapp, row, title, ton
     # The card says what the cell's tooltip says, before the methods.
     assert table.item(row, 1).toolTip().startswith(card.sentence_label.text())
     assert card.metrics_label.text().startswith("Clearance ")
+
+
+@pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])
+def test_the_verdict_card_bar_tones_are_distinct(restore_app_theme, mode) -> None:
+    from PySide6.QtGui import QColor
+
+    from mufinder.app.transition_state_explorer_widget import _VerdictCard
+
+    qapp = restore_app_theme
+    apply_theme(qapp, mode)
+    palette = current_palette()
+    card = _VerdictCard()
+    card.resize(320, 90)
+    bars: dict[str, QColor] = {}
+    try:
+        for tone in ("constraint", "muted", "warning"):
+            card.set_verdict("Title", "Sentence.", tone)
+            qapp.processEvents()
+            image = card.grab().toImage()
+            bars[tone] = QColor(image.pixelColor(image.width() // 160 + 1, image.height() // 2))
+    finally:
+        card.deleteLater()
+        qapp.processEvents()
+
+    # A constraint is the good case: the palette's success colour, never the accent,
+    # which is red in the light theme and amber, like the warning, in the dark one.
+    assert bars["constraint"].name().lower() == palette.success.lower()
+    assert palette.success.lower() not in {palette.accent.lower(), palette.danger.lower()}
+    for first, second in (("constraint", "muted"), ("constraint", "warning"), ("muted", "warning")):
+        a_colour, b_colour = bars[first], bars[second]
+        distance = (
+            (a_colour.red() - b_colour.red()) ** 2
+            + (a_colour.green() - b_colour.green()) ** 2
+            + (a_colour.blue() - b_colour.blue()) ** 2
+        ) ** 0.5
+        assert distance > 60, (mode, first, second, a_colour.name(), b_colour.name())
 
 
 def test_the_verdict_card_keeps_its_height_between_rows(explorer, qapp) -> None:
@@ -2031,7 +2099,8 @@ def test_the_details_toggle_is_on_the_tab_walk_and_space_opens_it(explorer, qapp
     _show_evidence_hop(explorer, qapp)
     stops = screen_tab_order(explorer)
     toggle = explorer._details_toggle
-    assert stops.index(explorer._candidates_table) < stops.index(toggle)
+    # The toggle sits on the heading's row above the list, and is reached before it.
+    assert stops.index(toggle) < stops.index(explorer._candidates_table)
 
     toggle.setFocus()
     QTest.keyClick(toggle, Qt.Key.Key_Space)
@@ -2191,7 +2260,7 @@ class _StubJudge:
     def __init__(self) -> None:
         self.positions: list[tuple[float, ...]] = []
 
-    def judge(self, unwrapped_fractional) -> PositionSymmetry:
+    def judge(self, unwrapped_fractional, *, label: bool = True) -> PositionSymmetry:
         self.positions.append(tuple(unwrapped_fractional))
         return self.answer()
 
@@ -2207,6 +2276,59 @@ class _StubJudge:
             wyckoff_label="8j",
             site_symmetry_symbol="m",
         )
+
+
+class _LabellingStubJudge(_StubJudge):
+    """A stub judge that records whether each call looked up the Wyckoff label."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.labels: list[bool] = []
+
+    def judge(self, unwrapped_fractional, *, label: bool = True) -> PositionSymmetry:
+        self.positions.append(tuple(unwrapped_fractional))
+        self.labels.append(label)
+        answer = self.answer()
+        if label:
+            return answer
+        return replace(answer, wyckoff_label="", site_symmetry_symbol=None, labelled=False)
+
+
+def _drag_the_line_candidate(explorer, qapp, judge) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    _show_candidates(explorer, qapp, (exchange, replace(line, site_judge=judge), idpp))
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    for _step in range(3):
+        explorer._u_slider.setValue(explorer._u_slider.value() + 5)
+        qapp.processEvents()
+
+
+def test_dragging_judges_each_step_and_looks_the_label_up_once_it_settles(explorer, qapp) -> None:
+    judge = _LabellingStubJudge()
+    _drag_the_line_candidate(explorer, qapp, judge)
+    table = explorer._candidates_table
+
+    # Each step judges the verdict; none waits on the host-symmetry search for a label.
+    assert judge.labels and not any(judge.labels)
+    assert table.item(1, 1).text() == "Exchange plane"
+    assert table.item(1, 0).text().startswith("8g")
+
+    assert pump_until(lambda: table.item(1, 0).text().startswith("8j"), timeout=2.0)
+    assert judge.labels[-1] is True
+    assert explorer.active_candidate_state().position_symmetry.labelled
+
+
+def test_saving_mid_drag_looks_the_label_up_first(explorer, qapp) -> None:
+    judge = _LabellingStubJudge()
+    _drag_the_line_candidate(explorer, qapp, judge)
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+
+    explorer._save_ts_button.click()
+
+    (payload,) = payloads
+    assert payload.wyckoff_label == "8j" and payload.site_symmetry_symbol == "m"
 
 
 def test_a_moved_candidate_is_judged_where_it_is_and_saved_with_that_evidence(
@@ -2316,6 +2438,38 @@ def test_a_moved_seed_is_named_by_the_position_it_is_on(explorer, qapp) -> None:
     assert table.item(2, 1).toolTip().endswith("Started from linear midpoint (IDPP fell back).")
 
 
+def test_a_general_seed_is_named_general_only_when_its_symmetry_is_known() -> None:
+    from mufinder.app.transition_state_explorer_widget import _candidate_display_name
+
+    seed = replace(_make_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED)
+    undetermined = replace(seed, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
+
+    assert _candidate_display_name(seed).startswith("General · (")
+    assert _candidate_display_name(undetermined).startswith("(")
+    assert "General" not in _candidate_display_name(undetermined)
+
+
+def test_the_card_names_the_initial_site_before_the_final_site() -> None:
+    from mufinder.app.transition_state_explorer_widget import candidate_verdict_sentence
+
+    site = SiteJudgement(
+        verdict=SiteVerdict.GEOMETRIC_SEED,
+        free_force_components=3,
+        operation_count=2,
+        endpoint_elements=(
+            EndpointElement(OperationKind.ROTATION, 2, "final"),
+            EndpointElement(OperationKind.MIRROR, 1, "initial"),
+        ),
+    )
+    sentence = candidate_verdict_sentence(
+        replace(_make_candidate(dim=3, wyckoff="", sym=None), site=site)
+    )
+
+    initial = sentence.index("This mirror contains the initial site.")
+    final = sentence.index("This twofold axis passes through the final site.")
+    assert initial < final
+
+
 def test_the_verdict_card_grows_for_a_longer_than_usual_sentence(explorer, qapp) -> None:
     many_notes = SiteJudgement(
         verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
@@ -2378,6 +2532,56 @@ def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(
         assert card.sentence_label.height() >= card.sentence_label.heightForWidth(
             card.sentence_label.width()
         )
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+@pytest.mark.parametrize(("size", "rows"), [((1180, 820), 9), ((1160, 776), 8)])
+def test_the_chooser_shows_most_candidates_above_the_card(
+    qapp, light_theme_at_text_scale, size, rows
+) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    planes = tuple(
+        replace(
+            _make_candidate(dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"),
+            hop_distance_ang=0.05 * index,
+            site=_EXCHANGE_AXIS,
+        )
+        for index in range(12)
+    )
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        # Planes, the tallest controls under the card, with seeds behind the toggle.
+        _show_candidates(explorer, qapp, (*planes, idpp, voronoi))
+        table = explorer._candidates_table
+        assert explorer._details_toggle.isVisible()
+        heights = set()
+        for row in range(4):
+            table.selectRow(row)
+            qapp.processEvents()
+            heights.add((explorer._verdict_card.height(), table.height()))
+        # Moving between ordinary rows moves nothing.
+        assert len(heights) == 1
+        table.selectRow(0)
+        table.scrollToTop()
+        qapp.processEvents()
+        viewport = table.viewport().rect()
+        full = [
+            row
+            for row in range(table.rowCount())
+            if not table.isRowHidden(row)
+            and viewport.contains(table.visualRect(table.model().index(row, 0)))
+        ]
+        assert len(full) >= rows
     finally:
         explorer.shutdown()
         dialog.close()

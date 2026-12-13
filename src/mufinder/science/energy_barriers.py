@@ -2683,6 +2683,10 @@ class PositionSymmetry:
     site: SiteJudgement
     wyckoff_label: str
     site_symmetry_symbol: str | None
+    #: False while the Wyckoff label is still to be looked up (see
+    #: :meth:`CandidateSiteJudge.judge` with ``label=False``); the label fields are then
+    #: placeholders.
+    labelled: bool = True
 
     @property
     def determined(self) -> bool:
@@ -2727,8 +2731,15 @@ class CandidateSiteJudge:
     occupancy_tolerance_ang: float
     _wyckoff_cache: dict[tuple, tuple[str, str | None]] = field(default_factory=dict)
 
-    def judge(self, unwrapped_fractional: Sequence[float] | np.ndarray) -> PositionSymmetry:
-        """The verdict and Wyckoff label at an unwrapped supercell fractional position."""
+    def judge(
+        self, unwrapped_fractional: Sequence[float] | np.ndarray, *, label: bool = True
+    ) -> PositionSymmetry:
+        """The verdict and Wyckoff label at an unwrapped supercell fractional position.
+
+        With ``label`` False the Wyckoff lookup (a host-symmetry search, a few
+        milliseconds) is left out and the result is marked ``labelled=False``, so a caller
+        judging many positions in a row can look the label up once they settle.
+        """
 
         point = np.asarray(unwrapped_fractional, dtype=float).reshape(3)
         if self.determined:
@@ -2757,6 +2768,10 @@ class CandidateSiteJudge:
         if action is None or not action.determined:
             # No established site symmetry, so no Wyckoff position to name.
             return PositionSymmetry(site=site, wyckoff_label="", site_symmetry_symbol=None)
+        if not label:
+            return PositionSymmetry(
+                site=site, wyckoff_label="", site_symmetry_symbol=None, labelled=False
+            )
         # The label is the host's, so it is remembered by the host position labelled: the
         # supercell's (spin-filtered) operations can be fewer than the host's.
         f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)

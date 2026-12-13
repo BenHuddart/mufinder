@@ -114,6 +114,8 @@ _MIN_SAVED_ROWS = 2
 _MAX_SAVED_ROWS = 4
 _CANDIDATES_PANE_MAX_MIN_WIDTH = 420
 _UEP_PROFILE_DEBOUNCE_MS = 35
+#: A moved position's Wyckoff label is looked up once a drag has paused this long (ms).
+_LABEL_DEBOUNCE_MS = 150
 _WORKER_POLL_INTERVAL_MS = 15
 _UEP_CACHE_MAX_SIZE = 64
 _SNAP_UEP_LABEL = "Snap to UEP"
@@ -130,9 +132,9 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
 _CANDIDATE_HEADERS = (
     "Candidate",
     "Symmetry",
-    "Distance to\nstraight hop\n(Å)",
+    "Distance to\nstraight hop (Å)",
     "Clearance\n(Å)",
-    "Site–\ncandidate–\nsite angle",
+    "Site–candidate–\nsite angle",
 )
 _CANDIDATE_HEADER_TOOLTIPS = {
     "Candidate": "Symmetry label or geometric source of the candidate transition state.",
@@ -140,18 +142,18 @@ _CANDIDATE_HEADER_TOOLTIPS = {
         "What the candidate's site symmetry, in the pristine host, says about it as a "
         "saddle between the two selected sites."
     ),
-    "Distance to\nstraight hop\n(Å)": (
+    "Distance to\nstraight hop (Å)": (
         "Distance in Å from the candidate to the straight hop between the two sites."
     ),
     "Clearance\n(Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
-    "Site–\ncandidate–\nsite angle": (
+    "Site–candidate–\nsite angle": (
         "Angle between the directions from the candidate to the two sites (180° is collinear)."
     ),
 }
 _DISTANCE_COLUMN = 2
 #: The Symmetry column's narrowest width, for a small window: a verdict cut short there
 #: is whole on the card under the table and in the cell's tooltip.
-_SYMMETRY_COLUMN_FLOOR_TEXT = "Exchange"
+_SYMMETRY_COLUMN_FLOOR_TEXT = "Exch…"
 _CLEARANCE_COLUMN = 3
 _BEND_COLUMN = 4
 
@@ -215,11 +217,11 @@ ZERO_ALONG_HOP_SENTENCE = "The force along the straight hop is zero here."
 THROUGH_BOTH_NOTE = "It also lies on a {kind} through both sites."
 #: The verdict card's left bar, by verdict: a constraint, a seed, or a caution.
 _VERDICT_TONE = {
-    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: "accent",
-    SiteVerdict.EXCHANGE_AXIS: "accent",
-    SiteVerdict.EXCHANGE_PLANE: "accent",
-    SiteVerdict.LINE_THROUGH_BOTH_SITES: "accent",
-    SiteVerdict.PLANE_THROUGH_BOTH_SITES: "accent",
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: "constraint",
+    SiteVerdict.EXCHANGE_AXIS: "constraint",
+    SiteVerdict.EXCHANGE_PLANE: "constraint",
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: "constraint",
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: "constraint",
     SiteVerdict.GEOMETRIC_SEED: "muted",
     SiteVerdict.NOT_A_DIRECT_SADDLE: "warning",
     SiteVerdict.SYMMETRY_UNDETERMINED: "warning",
@@ -485,7 +487,12 @@ def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
     if candidate.source == "voronoi_aperture":
         return "Voronoi aperture"
     coords = _format_frac_tuple(candidate.fractional_position)
-    return f"{wyckoff} · {coords}" if wyckoff else f"General · {coords}"
+    if wyckoff:
+        return f"{wyckoff} · {coords}"
+    # A general position is a claim about the site symmetry; without one, only the place.
+    if candidate.verdict is SiteVerdict.SYMMETRY_UNDETERMINED:
+        return coords
+    return f"General · {coords}"
 
 
 def _state_display_name(state: ExplorerCandidateState) -> str:
@@ -593,7 +600,10 @@ def candidate_verdict_sentence(
     if site is not None:
         lines.extend(
             _endpoint_element_note(element.kind, element.order, element.endpoint)
-            for element in site.endpoint_elements
+            # The initial site's note before the final site's.
+            for element in sorted(
+                site.endpoint_elements, key=lambda element: element.endpoint != "initial"
+            )
         )
         if site.through_both_dimension in (1, 2) and verdict not in (
             SiteVerdict.LINE_THROUGH_BOTH_SITES,
@@ -1135,23 +1145,17 @@ class _HopProfilePlot(QWidget):
 
 #: The longest text the verdict card shows: its height is fixed for it, so the layout
 #: never moves when the selection changes.
-_LONGEST_CARD_TEXT = " ".join(
-    (
-        PAIR_MOVED_SENTENCE.format(operation="A threefold rotoinversion"),
-        ZERO_FORCE_SENTENCE,
-        "This threefold axis passes through the initial site.",
-        "This threefold axis passes through the final site.",
-        THROUGH_BOTH_NOTE.format(kind="plane"),
-        TOO_CLOSE_TEXT,
-    )
-)
+#: Lines of sentence the verdict card always keeps room for: most verdicts need one or two,
+#: so moving between ordinary rows never changes its height. A longer text grows the card
+#: rather than being cut.
+_CARD_SENTENCE_LINES = 3
 
 
 class _VerdictCard(QFrame):
     """The selected candidate's verdict: a bold title, what it says, and its live metrics.
 
-    A bar down the left edge carries its tone: accent for a symmetry constraint, muted
-    for a geometric seed, warning for a caution.
+    A bar down the left edge carries its tone: the palette's ``success`` colour for a
+    symmetry constraint, muted for a geometric seed, warning for a caution.
     """
 
     def __init__(self, parent: QWidget | None = None) -> None:
@@ -1159,7 +1163,10 @@ class _VerdictCard(QFrame):
         style_verdict_card(self, "muted")
         self.setAccessibleName("Selected candidate's symmetry")
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(card_margins())
+        # A card's side margins, half its top and bottom: the card sits under the table
+        # and every pixel it keeps is a table row the chooser loses.
+        margins = card_margins()
+        layout.setContentsMargins(margins.left(), SPACING.xs, margins.right(), SPACING.xs)
         layout.setSpacing(SPACING.xs)
         self.title_label = QLabel("", self)
         self.title_label.setAccessibleName("Symmetry verdict")
@@ -1174,9 +1181,15 @@ class _VerdictCard(QFrame):
         self.metrics_label = ElidingLabel("", self)
         self.metrics_label.setAccessibleName("Selected candidate's clearance")
         style_hint_text(self.metrics_label)
-        layout.addWidget(self.title_label)
+        # The live metrics share the title's row, leaving the sentence the card's height.
+        self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(form_spacing())
+        title_row.addWidget(self.title_label)
+        title_row.addWidget(self.metrics_label, 1)
+        layout.addLayout(title_row)
         layout.addWidget(self.sentence_label)
-        layout.addWidget(self.metrics_label)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
 
     def set_verdict(self, title: str, sentence: str, tone: str) -> None:
@@ -1199,14 +1212,14 @@ class _VerdictCard(QFrame):
         if width <= 0:
             return
         metrics = self.sentence_label.fontMetrics()
-        # The longest usual text fixes the height, so moving between rows never shifts the
-        # layout; a rarer, longer one (several element notes) grows the card instead of
-        # being cut.
+        reserved = metrics.lineSpacing() * (_CARD_SENTENCE_LINES - 1) + metrics.height()
         needed = max(
+            reserved,
             metrics.boundingRect(
-                QRect(0, 0, width, 10_000), int(Qt.TextFlag.TextWordWrap), text
-            ).height()
-            for text in (_LONGEST_CARD_TEXT, self.sentence_label.text())
+                QRect(0, 0, width, 10_000),
+                int(Qt.TextFlag.TextWordWrap),
+                self.sentence_label.text(),
+            ).height(),
         )
         if self.sentence_label.height() != needed:
             self.sentence_label.setFixedHeight(needed)
@@ -1282,6 +1295,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._uep_debounce_timer.setSingleShot(True)
         self._uep_debounce_timer.setInterval(_UEP_PROFILE_DEBOUNCE_MS)
         self._uep_debounce_timer.timeout.connect(self._dispatch_pending_uep_profile)
+        # While a slider or edit is dragged, the moved position's verdict is judged at
+        # every step but its Wyckoff label, a host-symmetry search, once it settles.
+        self._label_debounce_timer = QTimer(self)
+        self._label_debounce_timer.setSingleShot(True)
+        self._label_debounce_timer.setInterval(_LABEL_DEBOUNCE_MS)
+        self._label_debounce_timer.timeout.connect(self._apply_pending_label)
 
         self._uep_snap_generation = 0
         self._uep_snap_busy = False
@@ -1331,6 +1350,9 @@ class TransitionStateExplorerWidget(QWidget):
         # Styled as the hop card's links; a button keeps the Tab walk whole.
         self._judged_link = QPushButton(CANDIDATES_JUDGED_TEXT, self._explorer_group)
         self._judged_link.setObjectName("overviewActionButton")
+        # A link, not the dialog's default: Enter in the table or an edit must not open it.
+        self._judged_link.setAutoDefault(False)
+        self._judged_link.setDefault(False)
         self._judged_link.setAccessibleName(CANDIDATES_JUDGED_TEXT)
         self._judged_link.setToolTip(
             "Open the user guide's description of how candidates are judged."
@@ -1339,7 +1361,6 @@ class TransitionStateExplorerWidget(QWidget):
             lambda: QDesktopServices.openUrl(QUrl(CANDIDATES_JUDGED_URL))
         )
         model_row.addWidget(self._model_label, 1)
-        model_row.addWidget(self._judged_link, 0, Qt.AlignmentFlag.AlignTop)
         layout.addLayout(model_row)
 
         # Hop selector row
@@ -1366,6 +1387,9 @@ class TransitionStateExplorerWidget(QWidget):
         hop_row.addWidget(hop_label)
         hop_row.addWidget(self._hop_combo, 1)
         hop_row.addWidget(self._hop_summary_label, 1)
+        # On the hop row rather than beside the model line, so the model line stays one
+        # line of hint text and the table keeps the height.
+        hop_row.addWidget(self._judged_link)
         layout.addLayout(hop_row)
 
         # Main horizontal splitter: Candidate Loci table (left) | 3D viewer + PlotFrame (right)
@@ -1379,7 +1403,12 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._candidates_heading = QLabel("Candidate loci", self._candidates_pane)
         style_hint_text(self._candidates_heading)
-        left_layout.addWidget(self._candidates_heading)
+        # The seeds toggle shares the heading's row, so the table keeps the height.
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(form_spacing())
+        heading_row.addWidget(self._candidates_heading, 1)
+        left_layout.addLayout(heading_row)
 
         self._hop_symmetry_label = QLabel("", self._candidates_pane)
         self._hop_symmetry_label.setWordWrap(True)
@@ -1427,7 +1456,7 @@ class TransitionStateExplorerWidget(QWidget):
         )
         self._details_toggle.toggled.connect(self._on_details_toggled)
         self._details_toggle.setVisible(False)
-        left_layout.addWidget(self._details_toggle, 0, Qt.AlignmentFlag.AlignLeft)
+        heading_row.addWidget(self._details_toggle)
 
         self._verdict_card = _VerdictCard(self._candidates_pane)
         self._metrics_label = self._verdict_card.metrics_label
@@ -2094,6 +2123,7 @@ class TransitionStateExplorerWidget(QWidget):
         """Explicitly tear down background timers and the embedded 3D viewer on disposal."""
 
         self._closed = True
+        self._label_debounce_timer.stop()
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         self._worker_poll_timer.stop()
@@ -2135,6 +2165,7 @@ class TransitionStateExplorerWidget(QWidget):
         # Do not shut down AtomicStructureViewer on close so re-showing the explorer keeps
         # the 3D scene live; callers dispose explicitly via shutdown().
         self._closed = True
+        self._label_debounce_timer.stop()
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         super().closeEvent(event)
@@ -2924,7 +2955,55 @@ class TransitionStateExplorerWidget(QWidget):
             del self._uep_value_cache[oldest]
         self._uep_value_cache[key] = float(value_ev)
 
+    def _judge_while_dragging(
+        self, candidate: TransitionStateCandidate, unwrapped: Sequence[float]
+    ) -> PositionSymmetry:
+        """The verdict now, and the label the row showed until the label lookup runs."""
+
+        judged = candidate.site_judge.judge(unwrapped, label=False)
+        if judged.labelled:
+            return judged
+        if not judged.determined:
+            # Nothing to look up: an undetermined position has no label.
+            return PositionSymmetry(site=judged.site, wyckoff_label="", site_symmetry_symbol=None)
+        previous = self._active_state
+        shown = (
+            previous.displayed_candidate
+            if previous is not None and previous.candidate is candidate
+            else candidate
+        )
+        self._label_debounce_timer.start()
+        return replace(
+            judged,
+            wyckoff_label=shown.wyckoff_label,
+            site_symmetry_symbol=shown.site_symmetry_symbol,
+        )
+
+    def _apply_pending_label(self) -> None:
+        """Look up the Wyckoff label of a moved position once it has settled."""
+
+        self._label_debounce_timer.stop()
+        state = self._active_state
+        if (
+            self._closed
+            or state is None
+            or state.position_symmetry is None
+            or state.position_symmetry.labelled
+            or state.candidate.site_judge is None
+        ):
+            return
+        labelled = state.candidate.site_judge.judge(state.unwrapped_fractional_position)
+        state = replace(state, position_symmetry=labelled)
+        self._active_state = state
+        row = self._active_candidate_index
+        if 0 <= row < self._candidates_table.rowCount():
+            with QSignalBlocker(self._candidates_table):
+                set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+        self.candidate_state_changed.emit(state)
+
     def _on_save_transition_state(self) -> None:
+        # A label still to be looked up is looked up now, so the save carries it.
+        self._apply_pending_label()
         state = self._active_state
         if state is None:
             return
@@ -3087,11 +3166,17 @@ class TransitionStateExplorerWidget(QWidget):
         )
         # The site symmetry follows the position; the locus the user moves it along and
         # the methods that found it stay the candidate's.
-        position_symmetry = (
-            candidate.site_judge.judge(evaluation.unwrapped_fractional_position)
-            if moved and candidate.site_judge is not None
-            else None
-        )
+        position_symmetry = None
+        if moved and candidate.site_judge is not None:
+            if debounce_uep:
+                position_symmetry = self._judge_while_dragging(
+                    candidate, evaluation.unwrapped_fractional_position
+                )
+            else:
+                self._label_debounce_timer.stop()
+                position_symmetry = candidate.site_judge.judge(
+                    evaluation.unwrapped_fractional_position
+                )
         state = ExplorerCandidateState(
             hop_key=self._active_hop_key,
             candidate_index=self._active_candidate_index,
