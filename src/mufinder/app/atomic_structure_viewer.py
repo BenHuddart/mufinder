@@ -17,7 +17,7 @@ from ase.data import atomic_numbers, covalent_radii
 from ase.data.colors import jmol_colors
 from ase.neighborlist import NeighborList
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QObject, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 import shiboken6
 from PySide6.QtGui import (
     QColor,
@@ -1769,6 +1769,43 @@ def _release_waiting_for_interactor(built_in: QWidget) -> None:
         QTimer.singleShot(0, owner, callback)
 
 
+class _NativeWindowFollower(QObject):
+    """Keep an interactor's VTK render window on the interactor's current native window.
+
+    Closing a window (``close()``, a dialog's ``done()``, its title-bar button)
+    destroys its native windows, and showing it again makes new ones. VTK binds
+    its OpenGL context to the native window it was given, and a context left on a
+    destroyed window crashes the next OpenGL call of any render window in the
+    process. So the render window is finalized when Qt drops the native window,
+    which still exists while its ``WinIdChange`` is sent, and is pointed at the
+    new one, where VTK builds a fresh context on its next render.
+    """
+
+    def __init__(self, plotter: QWidget) -> None:
+        super().__init__(plotter)
+        self._window_id = int(plotter.internalWinId())
+        plotter.installEventFilter(self)
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.
+        if event.type() == QEvent.Type.WinIdChange:
+            self._follow(watched)
+        return False
+
+    def _follow(self, plotter: QWidget) -> None:
+        window_id = int(plotter.internalWinId())
+        if window_id == self._window_id:
+            return
+        self._window_id = window_id
+        # None once the plotter is closed: nothing is left to release or move.
+        render_window = getattr(plotter, "render_window", None)
+        if render_window is None:
+            return
+        if window_id == 0:
+            render_window.Finalize()
+        else:
+            render_window.SetWindowInfo(str(window_id))
+
+
 def _create_qt_interactor(parent: QWidget):
     """Import PyVista and build a ``QtInteractor`` (its VTK render window) in ``parent``."""
 
@@ -1788,6 +1825,7 @@ def _create_qt_interactor(parent: QWidget):
     finally:
         _interactor_under_construction = False
         _release_waiting_for_interactor(parent)
+    _NativeWindowFollower(plotter)
     plotter.enable_parallel_projection()
     try:
         plotter.enable_anti_aliasing("ssaa")

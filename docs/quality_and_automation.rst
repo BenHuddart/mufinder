@@ -764,7 +764,8 @@ the call site or binds them once with ``functools.partial``.
   ``count_created_interactors`` gives viewers their production canvases and
   records each interactor (each VTK render window) they create, optionally
   running a callback mid-construction as a ``QOpenGLWidget`` constructor's
-  events would;
+  events would, and optionally giving each a native window and a
+  ``FakeRenderWindow`` that records being finalized and moved to a new one;
   ``install_fake_picker`` gives a viewer a canvas whose VTK picker hits a
   chosen point, or nothing, for click-selection tests.
 - ``tests/support/controllers.py``: ``RecordingBackend`` and ``make_context``

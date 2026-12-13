@@ -33,6 +33,20 @@ class FakeRenderTimer:
         self.stop_calls += 1
 
 
+class FakeRenderWindow:
+    """Records what a VTK render window is told about the native window it draws in."""
+
+    def __init__(self, window_id: int) -> None:
+        self.window_info = str(window_id)
+        self.finalize_calls = 0
+
+    def Finalize(self) -> None:
+        self.finalize_calls += 1
+
+    def SetWindowInfo(self, window_info: str) -> None:
+        self.window_info = window_info
+
+
 class FakeProperty:
     def __init__(self) -> None:
         self.opacity = 1.0
@@ -260,6 +274,7 @@ def count_created_interactors(
     monkeypatch: pytest.MonkeyPatch,
     *,
     while_constructing: Callable[[QWidget | None], None] | None = None,
+    native_windows: bool = False,
 ) -> list[FakePlotter]:
     """Give viewers their production canvases, building a ``FakePlotter`` per interactor.
 
@@ -267,6 +282,8 @@ def count_created_interactors(
     appended to, so a test can count the render windows a viewer creates.
     ``while_constructing`` runs with the interactor's parent in the middle of
     its construction, as the events a real ``QOpenGLWidget`` constructor sends do.
+    With ``native_windows`` each interactor makes its native window and gets a
+    ``FakeRenderWindow`` bound to it, as ``QtInteractor`` does.
     """
 
     import pyvista as pv
@@ -276,6 +293,8 @@ def count_created_interactors(
     class _CountedInteractor(FakePlotter):
         def __init__(self, parent: QWidget | None = None, **kwargs: object) -> None:
             super().__init__(parent, **kwargs)
+            if native_windows:
+                self.render_window = FakeRenderWindow(int(self.winId()))
             if while_constructing is not None:
                 while_constructing(parent)
             created.append(self)
