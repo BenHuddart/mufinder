@@ -14,7 +14,7 @@ from mufinder.app.failed_job_dialog import (
     FailedJobDialog,
     failure_title,
 )
-from mufinder.services.failure_diagnosis import FailedJobReport
+from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE, FailedJobReport
 
 
 def _report(
@@ -184,3 +184,86 @@ def test_title_names_the_status() -> None:
 def test_needs_a_report(qapp) -> None:
     with pytest.raises(ValueError, match="at least one report"):
         _dialog([])
+
+
+_LONG_NOTES = (
+    "From slurm-4242.out: slurmstepd: error: Detected 1 oom-kill event(s) in StepId=4242.0. "
+    "Some of your processes may have been killed by the cgroup out-of-memory handler.",
+    "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's own "
+    "estimate; real use is often higher. The run used 4 k-points on 8 MPI processes.",
+    OUT_OF_MEMORY_ADVICE,
+)
+
+
+def _assert_text_fits(dialog: FailedJobDialog) -> None:
+    labels = sorted(
+        (label for label in dialog.findChildren(QLabel) if label.isVisible()),
+        key=lambda label: label.y(),
+    )
+    for label in labels:
+        assert label.height() >= label.heightForWidth(label.width()), label.text()
+    for upper, lower in zip(labels, labels[1:], strict=False):
+        assert upper.geometry().bottom() < lower.geometry().top(), (upper.text(), lower.text())
+
+
+@pytest.mark.parametrize(
+    "reports",
+    [
+        [
+            _report(
+                headline="The job ran out of memory and the scheduler killed it.", notes=_LONG_NOTES
+            )
+        ],
+        [
+            _report(f"job{index}", headline=f"A long headline for cause {index} " * 4)
+            for index in range(4)
+        ],
+    ],
+    ids=["one job", "several jobs"],
+)
+def test_wrapped_text_never_overlaps_at_the_minimum_size(qapp, reports) -> None:
+    dialog = _dialog(reports)
+    dialog.show()
+    qapp.processEvents()
+
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+
+    assert dialog.width() == dialog.minimumWidth()
+    assert dialog.height() >= dialog.layout().totalHeightForWidth(dialog.width())
+    _assert_text_fits(dialog)
+    dialog.close()
+
+
+def test_collapsing_the_log_excerpt_lets_the_dialog_shrink_again(qapp) -> None:
+    dialog = _dialog([_report(notes=_LONG_NOTES, log_excerpt="[job.err]\n2: fatal error")])
+    dialog.show()
+    qapp.processEvents()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+    collapsed = dialog.minimumHeight()
+
+    dialog.log_toggle.click()
+    qapp.processEvents()
+    assert dialog.minimumHeight() > collapsed
+
+    dialog.log_toggle.click()
+    qapp.processEvents()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+    assert dialog.minimumHeight() == collapsed
+    _assert_text_fits(dialog)
+    dialog.close()
+
+
+def test_the_minimum_height_never_exceeds_the_screen(qapp) -> None:
+    dialog = _dialog([_report(notes=_LONG_NOTES * 40)])
+    dialog.show()
+    qapp.processEvents()
+    dialog.resize(dialog.minimumWidth(), 1)
+    qapp.processEvents()
+
+    screen_height = dialog.screen().availableGeometry().height()
+    assert dialog.layout().totalHeightForWidth(dialog.width()) > screen_height
+    assert dialog.minimumHeight() == screen_height
+    dialog.close()

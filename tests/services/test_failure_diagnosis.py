@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from mufinder.castep_io.output_parser import CastepMemoryReport
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
 from mufinder.domain.models import Job
 from mufinder.services.failure_diagnosis import (
@@ -14,6 +15,8 @@ from mufinder.services.failure_diagnosis import (
     FAILURE_REASON_LABELS,
     FAILURE_REASON_SUMMARIES,
     MISSING_SCHEDULER_ENTRY_FAILURE_MESSAGE,
+    OUT_OF_MEMORY_ADVICE,
+    OUT_OF_MEMORY_NEXT_STEP,
     RETRIEVAL_FAILURE_PREFIX,
     UNDIAGNOSED_SUMMARY,
     failure_status_reason,
@@ -25,10 +28,14 @@ from mufinder.services.failure_diagnosis import (
     failure_reason_label,
     failure_reason_summary,
     find_failure_log_files,
+    castep_memory_report,
     group_reports_by_headline,
+    out_of_memory_advice,
     read_error_contexts,
     read_log_tail,
 )
+from tests.support.castep_output import RUN_BANNER, memory_run_text
+
 
 _SLURM_TIMEOUT = (
     "slurmstepd: error: *** JOB 4242 ON node017 CANCELLED AT 2026-10-04T10:00:00 "
@@ -389,3 +396,140 @@ def test_the_result_not_recorded_prefix_still_imports_from_its_former_module() -
     from mufinder.services import failure_diagnosis, job_monitoring
 
     assert failure_diagnosis.RESULT_NOT_RECORDED_PREFIX is job_monitoring.RESULT_NOT_RECORDED_PREFIX
+
+
+# --- Out-of-memory advice -----------------------------------------------------------
+
+_OOM = FailureDiagnosis(reason=EndReason.OUT_OF_MEMORY)
+
+
+def _oom_report(job: Job, folder: Path):
+    memory = castep_memory_report(folder, job.label, not_before=job.submitted_at)
+    return failed_job_report(job, _OOM, folder, job.label, memory_report=memory)
+
+
+def test_out_of_memory_report_quotes_the_estimate_and_the_layout(tmp_path: Path) -> None:
+    job = _job()
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8, kpoints=4))
+
+    report = _oom_report(job, tmp_path)
+
+    assert report.headline == "The job ran out of memory and the scheduler killed it."
+    assert report.notes == (
+        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
+        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
+        "processes.",
+        "CASTEP runs one process on each core. To run it again, change the request in "
+        "the cluster submission dialog: ask for more memory per core, or for more "
+        "processor cores per job so that each process holds a smaller share of the "
+        "calculation. Where the dialog shows 'Balanced choices', they list core counts "
+        "that suit the k-point count.",
+    )
+
+
+def test_out_of_memory_report_with_the_estimate_only(tmp_path: Path) -> None:
+    job = _job()
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=None, kpoints=None))
+
+    note, advice = _oom_report(job, tmp_path).notes
+
+    assert note == (
+        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
+        "own estimate; real use is often higher."
+    )
+    assert advice == OUT_OF_MEMORY_ADVICE
+
+
+def test_out_of_memory_report_without_any_output_names_the_two_routes(tmp_path: Path) -> None:
+    job = _job()
+
+    assert castep_memory_report(tmp_path, job.label) is None
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
+
+
+def test_out_of_memory_report_killed_before_the_estimate_gives_the_layout(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(kpoints=None, total=None))
+
+    assert _oom_report(job, tmp_path).notes == (
+        "The run used 8 MPI processes.",
+        OUT_OF_MEMORY_ADVICE,
+    )
+
+
+def test_out_of_memory_report_without_an_output_folder_still_names_the_routes(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+
+    report = failed_job_report(job, _OOM, tmp_path / "gone", job.label)
+
+    assert report.notes == (
+        OUT_OF_MEMORY_ADVICE,
+        "The job's output folder was not found, so there are no logs to show.",
+    )
+
+
+def test_out_of_memory_report_reads_the_first_farm_of_a_farmed_job(tmp_path: Path) -> None:
+    job = _job()
+    _write(tmp_path / f"{job.label}.castep", RUN_BANNER)
+    _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=4, farms=2))
+
+    note, _advice = _oom_report(job, tmp_path).notes
+
+    assert "780.6 MB" in note
+    assert note.endswith("The run used 4 k-points on 4 MPI processes in 2 farms.")
+
+
+def test_out_of_memory_report_skips_a_farm_output_older_than_the_submission(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+    job.submitted_at = datetime.now(tz=UTC)
+    farm = _write(tmp_path / f"{job.label}_farm001.castep", memory_run_text(processes=64))
+    an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
+    os.utime(farm, (an_hour_ago, an_hour_ago))
+    _write(tmp_path / f"{job.label}.castep", memory_run_text(processes=8))
+
+    note, _advice = _oom_report(job, tmp_path).notes
+
+    assert "on 8 MPI processes" in note
+
+
+def test_out_of_memory_report_ignores_an_output_older_than_the_submission(
+    tmp_path: Path,
+) -> None:
+    job = _job()
+    job.submitted_at = datetime.now(tz=UTC)
+    output = _write(tmp_path / f"{job.label}.castep", memory_run_text())
+    an_hour_ago = (datetime.now(tz=UTC) - timedelta(hours=1)).timestamp()
+    os.utime(output, (an_hour_ago, an_hour_ago))
+
+    assert _oom_report(job, tmp_path).notes == (OUT_OF_MEMORY_ADVICE,)
+
+
+def test_out_of_memory_advice_counts_in_words() -> None:
+    one = CastepMemoryReport(kpoint_count=1, process_count=1)
+
+    assert out_of_memory_advice(one) == (
+        "The run used 1 k-point on 1 MPI process.",
+        OUT_OF_MEMORY_ADVICE,
+    )
+    assert out_of_memory_advice(None) == (OUT_OF_MEMORY_ADVICE,)
+    assert OUT_OF_MEMORY_ADVICE.endswith(OUT_OF_MEMORY_NEXT_STEP)
+
+
+@pytest.mark.parametrize(
+    "reason", [reason for reason in EndReason if reason is not EndReason.OUT_OF_MEMORY]
+)
+def test_other_causes_get_no_memory_advice(tmp_path: Path, reason: EndReason) -> None:
+    job = _job()
+    memory = CastepMemoryReport("780.6 MB", kpoint_count=4, process_count=8)
+
+    report = failed_job_report(
+        job, FailureDiagnosis(reason=reason), tmp_path, job.label, memory_report=memory
+    )
+
+    assert not any("memory" in note for note in report.notes)

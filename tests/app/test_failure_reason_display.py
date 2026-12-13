@@ -9,7 +9,9 @@ import pytest
 from mufinder.app.job_dashboard import JobDashboard
 from mufinder.app.main_window import MainWindow
 from mufinder.domain.enums import EndReason, JobStatus, WorkflowStage
+from mufinder.services.failure_diagnosis import OUT_OF_MEMORY_ADVICE
 from mufinder.services.project_service import ProjectService
+from tests.support.castep_output import memory_run_text
 from tests.support.jobs import set_job_state
 from tests.support.main_window import capture_failed_job_dialogs
 
@@ -90,7 +92,11 @@ def test_dashboard_tooltip_adds_the_recorded_message(qapp, tmp_path: Path) -> No
     assert item.text() == "failed · memory"
     assert item.toolTip() == (
         "The job ran out of memory and the scheduler killed it.\n\n"
-        "Scheduler reported the job as OUT_OF_MEMORY."
+        "Scheduler reported the job as OUT_OF_MEMORY.\n\n"
+        "To run it again, change the request in the cluster submission dialog: ask for "
+        "more memory per core, or for more processor cores per job so that each process "
+        "holds a smaller share of the calculation. Where the dialog shows 'Balanced "
+        "choices', they list core counts that suit the k-point count."
     )
     window.close()
 
@@ -181,3 +187,37 @@ def test_inspect_keeps_a_recorded_cause_the_logs_cannot_show(
     assert report.headline == "MuFinder lost track of the job before it finished."
     assert not any(note.startswith("From ") for note in report.notes)
     window.close()
+
+
+def test_inspect_quotes_castep_memory_estimate_for_an_out_of_memory_job(
+    main_window: MainWindow, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doc = ProjectService().create_project(tmp_path / "oom.mufinder", "oom")
+    job = ProjectService().add_job(
+        doc,
+        label="oom",
+        workflow_stage=WorkflowStage.CONVERGENCE_CUTOFF,
+        calc_type="castep_convergence_cutoff",
+    )
+    set_job_state(job, "failed")
+    job.end_reason = EndReason.OUT_OF_MEMORY
+    job.remote_job_id = "4242"
+    main_window._document = doc
+    output_dir = doc.project_root / "files" / "convergence_cutoff" / job.label
+    output_dir.mkdir(parents=True, exist_ok=True)
+    oom_line = "slurmstepd: error: Detected 1 oom-kill event(s) in StepId=4242.0."
+    (output_dir / "slurm-4242.out").write_text(f"{oom_line}\n", encoding="utf-8")
+    (output_dir / "oom.castep").write_text(memory_run_text(), encoding="utf-8")
+    dialogs = capture_failed_job_dialogs(monkeypatch)
+
+    main_window._jobs.inspect_failed_jobs([job])
+
+    (report,) = dialogs[0]._reports
+    assert report.headline == "The job ran out of memory and the scheduler killed it."
+    assert report.notes == (
+        f"From slurm-4242.out: {oom_line}",
+        "CASTEP estimated 780.6 MB of memory per process for this run. This is CASTEP's "
+        "own estimate; real use is often higher. The run used 4 k-points on 8 MPI "
+        "processes.",
+        OUT_OF_MEMORY_ADVICE,
+    )

@@ -8,8 +8,17 @@ import pytest
 
 from mufinder.castep_io.output_parser import (
     _FORCE_BLOCK_HEADER_RE,
+    CastepMemoryReport,
+    parse_castep_memory_report,
     parse_castep_mulliken_atomic_spins,
     parse_castep_output,
+)
+from tests.support.castep_output import (
+    RUN_BANNER,
+    complete_table,
+    kpoints_text,
+    memory_run_text,
+    partial_table,
 )
 
 
@@ -1503,3 +1512,88 @@ def test_pre_perturbation_entry_banners_suppress_displaced_perturbation_forces(
     parsed_done = parse_castep_output(completed)
     assert parsed_done.unconstrained_muon_force_vector_eV_per_A == pytest.approx((0.03, 0.04, 0.0))
     assert parsed_done.unconstrained_muon_force_eV_per_A == pytest.approx(0.05)
+
+
+# --- Memory estimate and parallel layout ------------------------------------------
+
+
+def test_memory_report_reads_the_complete_table_not_a_later_partial_one(
+    tmp_path: Path,
+) -> None:
+    text = (
+        memory_run_text(processes=8, kpoints=4, total="780.6 MB")
+        + "Final energy, E             =  -340.6018153772     eV\n"
+        + partial_table("102.8 MB")
+    )
+
+    report = parse_castep_memory_report(_write(tmp_path, "si.castep", text))
+
+    assert report == CastepMemoryReport("780.6 MB", kpoint_count=4, process_count=8)
+
+
+def test_memory_report_takes_the_memory_column_not_the_disk_column(tmp_path: Path) -> None:
+    path = _write(tmp_path, "si.castep", RUN_BANNER + complete_table("1.5 GB", disk="9.9 GB"))
+
+    assert parse_castep_memory_report(path).memory_per_process == "1.5 GB"
+
+
+def test_memory_report_reads_only_the_last_run_of_an_appended_file(tmp_path: Path) -> None:
+    first = memory_run_text(processes=2, kpoints=10, total="500.0 MB")
+    last = memory_run_text(processes=16, kpoints=4, total="900.0 MB")
+
+    report = parse_castep_memory_report(_write(tmp_path, "si.castep", first + last))
+
+    assert report == CastepMemoryReport("900.0 MB", kpoint_count=4, process_count=16)
+
+
+def test_a_continued_run_without_its_own_complete_table_has_no_estimate() -> None:
+    # The fixture's second run continues from a checkpoint and prints only a
+    # partial table; the first run's complete table belongs to another attempt.
+    report = parse_castep_memory_report(Path("tests/fixtures/geometry/Si2_lbfgs.castep"))
+
+    assert report == CastepMemoryReport(None, kpoint_count=4, process_count=2)
+
+
+def test_a_restart_killed_before_run_started_does_not_report_the_previous_run(
+    tmp_path: Path,
+) -> None:
+    fixture = Path("tests/fixtures/geometry/Si2_lbfgs.castep").read_text(encoding="utf-8")
+    second_run = fixture.index(" Run started:", fixture.index(" Run started:") + 1)
+    path = _write(tmp_path, "si.castep", fixture[:second_run])
+
+    assert parse_castep_memory_report(path) == CastepMemoryReport()
+
+
+def test_a_run_killed_before_the_table_has_no_estimate(tmp_path: Path) -> None:
+    path = _write(tmp_path, "si.castep", memory_run_text(processes=4, kpoints=None, total=None))
+
+    assert parse_castep_memory_report(path) == CastepMemoryReport(process_count=4)
+
+
+def test_a_table_cut_off_before_its_total_has_no_estimate(tmp_path: Path) -> None:
+    cut = complete_table().split("|                                               ---")[0]
+    path = _write(tmp_path, "si.castep", RUN_BANNER + kpoints_text(4) + cut)
+
+    assert parse_castep_memory_report(path).memory_per_process is None
+
+
+def test_a_run_on_one_core_prints_no_process_count(tmp_path: Path) -> None:
+    path = _write(tmp_path, "si.castep", memory_run_text(processes=None, total="748.9 MB"))
+
+    assert parse_castep_memory_report(path) == CastepMemoryReport("748.9 MB", kpoint_count=4)
+
+
+def test_a_farmed_run_reports_its_farm_count(tmp_path: Path) -> None:
+    path = _write(tmp_path, "si_farm001.castep", memory_run_text(processes=4, farms=2))
+
+    report = parse_castep_memory_report(path)
+
+    assert (report.process_count, report.farm_count) == (4, 2)
+
+
+def test_older_outputs_give_the_process_count_in_their_own_words() -> None:
+    # CASTEP 19.11 writes "Calculation parallelised over N processes." and
+    # prints a second complete table for the phonon stage; the last one counts.
+    report = parse_castep_memory_report(Path("tests/fixtures/alpha_n2/aN2_mu_phonon.castep"))
+
+    assert report == CastepMemoryReport("971.9 MB", kpoint_count=4, process_count=180)
