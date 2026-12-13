@@ -2040,8 +2040,9 @@ def test_energy_barriers_choose_endpoint_uses_stopping_sites_and_rejects_ts_in_g
     assert "equilibrium" in warnings[-1][1].lower() or "endpoint" in warnings[-1][1].lower()
 
 
+@pytest.mark.parametrize(("exchanges", "order"), [(True, 2), (None, None)])
 def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host_fractional(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exchanges, order
 ) -> None:
     from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
     from mufinder.domain.models import STOPPING_SITE_TRANSITION_STATE_ORIGIN
@@ -2080,15 +2081,29 @@ def test_energy_barriers_save_transition_state_converts_supercell_coords_to_host
         clearance_ang=1.42,
         uep_potential_ev=-0.25,
         hop_angle_deg=0.0,
-        exchanges_endpoints=True,
-        stabilizer_order=2,
+        exchanges_endpoints=exchanges,
+        stabilizer_order=order,
         locus_coordinates_ang=(0.15,),
     )
+    import mufinder.app.workflow_controllers.energy_barriers as controller_module
+
+    saved_metadata: list[dict] = []
+    real_create = controller_module.create_transition_state_site
+
+    def _capture(*args, **kwargs):
+        saved_metadata.append(dict(kwargs["metadata"]))
+        return real_create(*args, **kwargs)
+
+    monkeypatch.setattr(controller_module, "create_transition_state_site", _capture)
     record = controller.save_transition_state(payload)
 
     assert record is not None
     assert record.origin_kind == STOPPING_SITE_TRANSITION_STATE_ORIGIN
     assert record.fractional_position == pytest.approx((0.5, 0.25, 0.25), abs=1e-6)
+    # Symmetry not established at a moved position is saved as unknown, not as identity.
+    (metadata,) = saved_metadata
+    assert metadata["exchanges_endpoints"] is exchanges
+    assert metadata["stabilizer_order"] == order
     assert view.transition_state_explorer.selected_site_id == str(record.id)
     assert persisted == ["persist"]
     assert refreshed == [False]

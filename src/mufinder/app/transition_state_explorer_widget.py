@@ -246,6 +246,28 @@ DETAILS_TOGGLE_TEXT = "Details ({count})"
 #: A candidate under the clearance floor: its Clearance cell's tooltip and a note on
 #: its verdict. It stays in the list and can be selected.
 TOO_CLOSE_TEXT = f"Closer than {TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom: ranked last."
+#: The live clearance is under the floor, but discovery's clearance was not.
+LIVE_TOO_CLOSE_TEXT = f"Closer than {TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom."
+#: Discovery ranked the candidate last, but its live clearance is over the floor.
+RANKED_LAST_TEXT = (
+    f"Ranked last: discovery measured it closer than "
+    f"{TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom."
+)
+
+
+def clearance_floor_note(candidate: TransitionStateCandidate, live_below: bool | None) -> str:
+    """What the clearance floor says of a row: its ranking, and the live clearance shown.
+
+    ``live_below`` is whether the live clearance in the row is under the floor, or
+    ``None`` while the row shows discovery's clearance.
+    """
+
+    ranked_last = candidate.below_clearance_floor
+    if live_below is None or live_below == ranked_last:
+        return TOO_CLOSE_TEXT if ranked_last else ""
+    return LIVE_TOO_CLOSE_TEXT if live_below else RANKED_LAST_TEXT
+
+
 _METHOD_WORDS = {
     "symmetry_locus": "symmetry locus",
     "wyckoff": "Wyckoff position",
@@ -332,12 +354,15 @@ class ExplorerCandidateState:
 
     @property
     def displayed_candidate(self) -> TransitionStateCandidate:
-        """The candidate with the Wyckoff label of this position, for its name."""
+        """The candidate at this position, with its Wyckoff label, for its name."""
 
         if self.position_symmetry is None:
             return self.candidate
         return replace(
             self.candidate,
+            fractional_position=self.fractional_position,
+            unwrapped_fractional_position=self.unwrapped_fractional_position,
+            cartesian_position_ang=self.cartesian_position_ang,
             wyckoff_label=self.position_symmetry.wyckoff_label,
             site_symmetry_symbol=self.position_symmetry.site_symmetry_symbol,
         )
@@ -362,8 +387,9 @@ class TransitionStateSavePayload:
     clearance_ang: float
     uep_potential_ev: float | None
     hop_angle_deg: float | None
-    exchanges_endpoints: bool
-    stabilizer_order: int
+    #: ``None`` when the site symmetry at a moved position could not be established.
+    exchanges_endpoints: bool | None
+    stabilizer_order: int | None
     locus_coordinates_ang: tuple[float, ...]
 
 
@@ -521,8 +547,8 @@ def candidate_verdict_sentence(
 ) -> str:
     """What the verdict says, then the notes on the row: the verdict card's text.
 
-    ``site`` judges a position the user moved the candidate to; ``below_floor`` is its
-    live clearance against the floor.
+    ``site`` judges a position the user moved the candidate to; ``below_floor`` is
+    whether the live clearance shown is under the floor (see :func:`clearance_floor_note`).
     """
 
     site = site if site is not None else candidate.site
@@ -556,9 +582,9 @@ def candidate_verdict_sentence(
         ):
             kind = "line" if site.through_both_dimension == 1 else "plane"
             lines.append(THROUGH_BOTH_NOTE.format(kind=kind))
-    too_close = candidate.below_clearance_floor if below_floor is None else below_floor
-    if too_close:
-        lines.append(TOO_CLOSE_TEXT)
+    note = clearance_floor_note(candidate, below_floor)
+    if note:
+        lines.append(note)
     return " ".join(lines)
 
 
@@ -580,15 +606,12 @@ def candidate_verdict_tooltip(
     return f"{sentence} {found_by}"
 
 
-def _state_below_floor(state: ExplorerCandidateState) -> bool:
-    """Whether the selected position is under the clearance floor: live once it is moved."""
+def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
+    """Whether the live clearance shown for the selected position is under the floor."""
 
-    if np.allclose(state.cartesian_position_ang, state.candidate.cartesian_position_ang, atol=1e-6):
-        return state.candidate.below_clearance_floor
-    return (
-        math.isfinite(state.clearance_ang)
-        and state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
-    )
+    if not math.isfinite(state.clearance_ang):
+        return None
+    return state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
 
 
 def _is_weak_main_row(candidate: TransitionStateCandidate) -> bool:
@@ -1132,6 +1155,7 @@ class _VerdictCard(QFrame):
         self.sentence_label.setText(sentence)
         self.sentence_label.setToolTip(sentence)
         style_verdict_card(self, tone)
+        self._fix_sentence_height()
 
     def clear(self) -> None:
         self.set_verdict("", "", "muted")
@@ -1145,14 +1169,15 @@ class _VerdictCard(QFrame):
         width = self.sentence_label.width()
         if width <= 0:
             return
-        needed = (
-            self.sentence_label.fontMetrics()
-            .boundingRect(
-                QRect(0, 0, width, 10_000),
-                int(Qt.TextFlag.TextWordWrap),
-                _LONGEST_CARD_TEXT,
-            )
-            .height()
+        metrics = self.sentence_label.fontMetrics()
+        # The longest usual text fixes the height, so moving between rows never shifts the
+        # layout; a rarer, longer one (several element notes) grows the card instead of
+        # being cut.
+        needed = max(
+            metrics.boundingRect(
+                QRect(0, 0, width, 10_000), int(Qt.TextFlag.TextWordWrap), text
+            ).height()
+            for text in (_LONGEST_CARD_TEXT, self.sentence_label.text())
         )
         if self.sentence_label.height() != needed:
             self.sentence_label.setFixedHeight(needed)
@@ -2234,6 +2259,9 @@ class TransitionStateExplorerWidget(QWidget):
             set_workflow_table_item(
                 self._candidates_table, row_index, _CLEARANCE_COLUMN, clearance_text
             )
+            clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
+            if clearance_item is not None:
+                clearance_item.setToolTip(clearance_floor_note(candidate, None))
             set_workflow_table_item(self._candidates_table, row_index, _BEND_COLUMN, angle_text)
 
     def _populate_candidates_table(self) -> None:
@@ -2266,7 +2294,7 @@ class TransitionStateExplorerWidget(QWidget):
                 # Rows are reused across hops: set the tooltip either way.
                 clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
                 if clearance_item is not None:
-                    clearance_item.setToolTip(TOO_CLOSE_TEXT if cand.below_clearance_floor else "")
+                    clearance_item.setToolTip(clearance_floor_note(cand, None))
             self._candidates_table.resizeRowsToContents()
         self._sync_details_rows()
         self._sync_candidates_pane_minimum_width()
@@ -2912,14 +2940,10 @@ class TransitionStateExplorerWidget(QWidget):
             )
         )
         site_evidence = state.displayed_candidate
-        moved_site = state.position_symmetry.site if state.position_symmetry is not None else None
-        if moved_site is not None and moved_site.operation_count:
-            exchanges_endpoints = bool(moved_site.swaps_endpoints)
-            stabilizer_order = int(moved_site.operation_count)
-        elif moved_site is not None:
-            # Undetermined where it was moved: claim no exchange.
-            exchanges_endpoints = False
-            stabilizer_order = 1
+        moved = state.position_symmetry
+        if moved is not None:
+            exchanges_endpoints = moved.exchanges_endpoints
+            stabilizer_order = moved.stabilizer_order
         else:
             exchanges_endpoints = bool(cand.exchanges_endpoints)
             stabilizer_order = int(cand.stabilizer_order)
@@ -3105,6 +3129,11 @@ class TransitionStateExplorerWidget(QWidget):
                 self._candidates_table, row, _DISTANCE_COLUMN, f"{distance:.2f}"
             )
             set_workflow_table_item(self._candidates_table, row, _CLEARANCE_COLUMN, clearance_text)
+            clearance_item = self._candidates_table.item(row, _CLEARANCE_COLUMN)
+            if clearance_item is not None:
+                clearance_item.setToolTip(
+                    clearance_floor_note(candidate, _state_below_floor(state))
+                )
             set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
             set_workflow_table_item(
                 self._candidates_table, row, 0, _candidate_display_name(state.displayed_candidate)

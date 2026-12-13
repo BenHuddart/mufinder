@@ -1186,8 +1186,13 @@ class EnergyBarriersController(CompletedRowEditsController):
             "hop_key": payload.hop_key,
             "hop_start_fractional": [float(v) for v in payload.start_fractional],
             "hop_end_fractional": [float(v) for v in payload.end_fractional],
-            "exchanges_endpoints": bool(payload.exchanges_endpoints),
-            "stabilizer_order": int(payload.stabilizer_order),
+            # ``None`` (null) when the symmetry at a moved position was not established.
+            "exchanges_endpoints": (
+                None if payload.exchanges_endpoints is None else bool(payload.exchanges_endpoints)
+            ),
+            "stabilizer_order": (
+                None if payload.stabilizer_order is None else int(payload.stabilizer_order)
+            ),
         }
         if hop_candidate is not None and supercell_matrix is not None:
             super_frac = wrap_fractional(

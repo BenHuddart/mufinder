@@ -143,6 +143,12 @@ def test_a_method_is_credited_only_to_the_point_it_found_not_a_periodic_image() 
 
 def test_the_tuple_api_still_fails_when_symmetry_cannot_be_determined(monkeypatch) -> None:
     monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+
+    # It fails before any seed is generated or endpoint aligned.
+    def _no_generation(*_args, **_kwargs):
+        raise AssertionError("discovery went on after symmetry detection failed")
+
+    monkeypatch.setattr(eb, "_single_muon_position", _no_generation)
     start, end, host_start, host_end = COF2_HOPS["along c"]
     host = cof2_host()
 
@@ -377,6 +383,46 @@ def test_undetected_symmetry_leaves_every_candidate_undetermined(monkeypatch) ->
     assert all(cand.verdict is SiteVerdict.SYMMETRY_UNDETERMINED for cand in discovery.candidates)
     judged = discovery.candidates[0].site_judge.judge((0.1, 0.2, 0.3))
     assert judged.site.verdict is SiteVerdict.SYMMETRY_UNDETERMINED
+    # Nothing is claimed for the position: no Wyckoff label, no order, no exchange.
+    assert judged.wyckoff_label == "" and judged.site_symmetry_symbol is None
+    assert judged.stabilizer_order is None and judged.exchanges_endpoints is None
+
+
+def test_distinct_special_points_with_the_same_operations_keep_their_own_labels() -> None:
+    # In a simple cubic host 1a and 1b are fixed by the same 48 operations; a judge that
+    # named one first must still name the other by its own Wyckoff position.
+    from ase import Atoms
+
+    host = host_structure(lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+    atoms = Atoms("Si", scaled_positions=[(0.0, 0.0, 0.0)], cell=np.diag([4.0] * 3), pbc=True)
+    rotations, translations = eb._path_symmetry_operations(atoms, symprec=1e-3)
+    judge = eb.CandidateSiteJudge(
+        rotations=np.asarray(rotations, dtype=float),
+        translations=np.asarray(translations, dtype=float),
+        lattice=np.diag([4.0, 4.0, 4.0]),
+        start_fractional=np.array([0.25, 0.5, 0.5]),
+        end_fractional=np.array([0.75, 0.5, 0.5]),
+        determined=True,
+        tolerance_ang=0.01,
+        coincidence_tolerance_ang=0.05,
+        pristine_structure=host,
+        supercell_matrix=np.eye(3),
+        symprec=1e-3,
+        occupancy_tolerance_ang=0.05,
+    )
+
+    def fresh(point):
+        return replace(judge, _wyckoff_cache={}).judge(point)
+
+    first, second = judge.judge((0.0, 0.0, 0.0)), judge.judge((0.5, 0.5, 0.5))
+    assert first.site.operation_count == second.site.operation_count == 48
+    assert first.wyckoff_label == fresh((0.0, 0.0, 0.0)).wyckoff_label
+    assert second.wyckoff_label == fresh((0.5, 0.5, 0.5)).wyckoff_label == "1b"
+    # Along a line its operations leave in place, the label is reused, not looked up again.
+    on_axis = judge.judge((0.3, 0.5, 0.5))
+    calls = len(judge._wyckoff_cache)
+    assert judge.judge((0.35, 0.5, 0.5)).wyckoff_label == on_axis.wyckoff_label
+    assert len(judge._wyckoff_cache) == calls
 
 
 def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypatch) -> None:

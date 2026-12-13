@@ -2024,7 +2024,7 @@ def test_energy_barriers_page_fits_1160x776_cleanly(
 
 
 def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
-    qapp, tmp_path: Path
+    qapp, tmp_path: Path, monkeypatch
 ) -> None:
     """Interactive Qt views discover only the selected hop off-thread and settle via wait_for_ts_discovery."""
 
@@ -2034,6 +2034,16 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
     )
     from mufinder.services.project_service import ProjectService
 
+    import mufinder.app.workflow_controllers.energy_barriers as controller_module
+
+    discoveries: list[object] = []
+    real_discover = controller_module.discover_transition_state_candidates
+
+    def _counting(**kwargs):
+        discoveries.append(kwargs)
+        return real_discover(**kwargs)
+
+    monkeypatch.setattr(controller_module, "discover_transition_state_candidates", _counting)
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
     widget = EnergyBarriersWidget()
@@ -2049,9 +2059,21 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
-        # The worker's whole answer is cached, its operation count included.
-        (cached,) = controller._ts_candidates_cache.values()
-        assert cached.hop_operation_count > 0
+        explorer = widget.transition_state_explorer
+        rows = explorer._candidates_table.rowCount()
+        hop_line = explorer._hop_symmetry_label.text()
+        assert len(discoveries) == 1
+
+        # Reopening the hop answers from the cache: no new discovery, the same list
+        # and the same hop line.
+        widget.choose_dialog.close()
+        qapp.processEvents()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert len(discoveries) == 1
+        assert explorer._candidates_table.rowCount() == rows
+        assert explorer._hop_symmetry_label.text() == hop_line
     finally:
         widget.close()
         widget.deleteLater()

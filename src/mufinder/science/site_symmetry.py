@@ -23,6 +23,8 @@ from enum import StrEnum
 
 import numpy as np
 
+from mufinder.science.lattice import nearest_image_deltas
+
 #: Eigenvalues of an averaging projector are 0 or 1; this splits them.
 _PROJECTOR_EIGENVALUE_SPLIT = 0.5
 
@@ -329,7 +331,10 @@ def site_pair_action(
     tolerance = float(tolerance_ang)
 
     images = np.einsum("nij,j->ni", rotations, point) + translations
-    shifts = np.rint(images - point)
+    # The lattice shift to each image's nearest copy in the lattice metric: rounding
+    # each component alone can miss it in a sheared cell.
+    to_point = nearest_image_deltas(images, np.broadcast_to(point, images.shape), lattice)
+    shifts = np.rint(images - point + to_point)
     residuals = np.linalg.norm((images - shifts - point) @ lattice, axis=1)
     if np.any((residuals > tolerance) & (residuals <= AMBIGUITY_FACTOR * tolerance)):
         return SitePairAction(determined=False, reason="An operation nearly fixes the position.")

@@ -28,6 +28,7 @@ from mufinder.app.transition_state_explorer_widget import (
     CANDIDATES_JUDGED_URL,
     HOP_SYMMETRY_TEXT,
     MODEL_TEXT,
+    RANKED_LAST_TEXT,
     TOO_CLOSE_TEXT,
     VERDICT_SENTENCE,
     ExplorerCandidateState,
@@ -2165,6 +2166,9 @@ class _StubJudge:
 
     def judge(self, unwrapped_fractional) -> PositionSymmetry:
         self.positions.append(tuple(unwrapped_fractional))
+        return self.answer()
+
+    def answer(self) -> PositionSymmetry:
         return PositionSymmetry(
             site=SiteJudgement(
                 verdict=SiteVerdict.EXCHANGE_PLANE,
@@ -2195,7 +2199,10 @@ def test_a_moved_candidate_is_judged_where_it_is_and_saved_with_that_evidence(
     explorer._u_edit.editingFinished.emit()
     qapp.processEvents()
 
-    # The verdict, the element named and the Wyckoff label follow the position.
+    # The verdict, the element named and the Wyckoff label follow the position, and so
+    # does the position the name is given for.
+    state = explorer.active_candidate_state()
+    assert state.displayed_candidate.fractional_position == state.fractional_position
     assert judge.positions
     assert table.item(1, 1).text() == "Exchange plane"
     assert table.item(1, 0).text().startswith("8j")
@@ -2219,6 +2226,63 @@ def test_a_moved_candidate_is_judged_where_it_is_and_saved_with_that_evidence(
     qapp.processEvents()
     assert table.item(1, 1).text() == "Line through both sites"
     assert table.item(1, 0).text().startswith("8g")
+
+
+class _UndeterminedJudge(_StubJudge):
+    def answer(self) -> PositionSymmetry:
+        return PositionSymmetry(
+            site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED),
+            wyckoff_label="",
+            site_symmetry_symbol=None,
+        )
+
+
+def test_a_moved_candidate_whose_symmetry_is_unknown_is_saved_as_unknown(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    movable = replace(line, site_judge=_UndeterminedJudge())
+    _show_candidates(explorer, qapp, (exchange, movable, idpp, voronoi, wyckoff))
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    assert explorer._candidates_table.item(1, 1).text() == "Symmetry undetermined"
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+    (payload,) = payloads
+    # Not identity-only: nothing is known of the operations there.
+    assert payload.stabilizer_order is None and payload.exchanges_endpoints is None
+    assert payload.wyckoff_label == "" and payload.site_symmetry_symbol is None
+
+
+def test_the_verdict_card_grows_for_a_longer_than_usual_sentence(explorer, qapp) -> None:
+    many_notes = SiteJudgement(
+        verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+        exclusion=Exclusion.PAIR_MOVED,
+        moving_operation=(OperationKind.ROTATION, 4),
+        free_force_components=0,
+        along_hop_force_zero=True,
+        endpoint_elements=tuple(
+            EndpointElement(kind, order, endpoint)
+            for kind, order in (
+                (OperationKind.MIRROR, 1),
+                (OperationKind.ROTATION, 4),
+                (OperationKind.ROTATION, 3),
+            )
+            for endpoint in ("initial", "final")
+        ),
+        operation_count=48,
+    )
+    exchange, *_rest = _evidence_candidates()
+    _show_candidates(explorer, qapp, (replace(exchange, site=many_notes, clearance_ang=0.6),))
+    explorer.resize(900, 700)
+    explorer.show()
+    qapp.processEvents()
+    label = explorer._verdict_card.sentence_label
+    assert label.text().count("site.") >= 6
+    assert label.height() >= label.heightForWidth(label.width())
 
 
 @pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
@@ -2286,5 +2350,16 @@ def test_a_candidate_under_the_clearance_floor_says_so_and_stays_selectable(expl
     assert not table.isRowHidden(row)
     table.selectRow(row)
     qapp.processEvents()
-    assert explorer.active_candidate_state().candidate_index == row
-    assert explorer._verdict_card.sentence_label.text().endswith(TOO_CLOSE_TEXT)
+    state = explorer.active_candidate_state()
+    assert state.candidate_index == row
+    # Selected, the row shows the live clearance, clear of the floor here: its notes say
+    # why it is ranked last without contradicting the number shown.
+    assert state.clearance_ang >= 0.8
+    assert table.item(row, 3).toolTip() == RANKED_LAST_TEXT
+    assert RANKED_LAST_TEXT in table.item(row, 1).toolTip()
+    assert explorer._verdict_card.sentence_label.text().endswith(RANKED_LAST_TEXT)
+
+    # Back to discovery's clearance once another row is selected.
+    table.selectRow(0)
+    qapp.processEvents()
+    assert table.item(row, 3).toolTip() == TOO_CLOSE_TEXT

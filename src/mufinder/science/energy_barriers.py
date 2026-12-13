@@ -42,6 +42,8 @@ from mufinder.science.lattice import (
 )
 from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
 from mufinder.science.site_symmetry import (
+    SitePairAction,
+    invariant_vector_projector,
     Exclusion,
     SiteJudgement,
     SiteVerdict,
@@ -2664,6 +2666,24 @@ class PositionSymmetry:
     wyckoff_label: str
     site_symmetry_symbol: str | None
 
+    @property
+    def determined(self) -> bool:
+        """Whether the operations fixing the position were established."""
+
+        return self.site.verdict is not SiteVerdict.SYMMETRY_UNDETERMINED
+
+    @property
+    def stabilizer_order(self) -> int | None:
+        """How many operations fix the position, or ``None`` when that is unknown."""
+
+        return int(self.site.operation_count) if self.determined else None
+
+    @property
+    def exchanges_endpoints(self) -> bool | None:
+        """Whether an operation fixing the position swaps the sites, or ``None`` if unknown."""
+
+        return bool(self.site.swaps_endpoints) if self.determined else None
+
 
 @dataclass(eq=False)
 class CandidateSiteJudge:
@@ -2687,7 +2707,7 @@ class CandidateSiteJudge:
     supercell_matrix: np.ndarray
     symprec: float
     occupancy_tolerance_ang: float
-    _wyckoff_cache: dict[tuple[int, ...], tuple[str, str | None]] = field(default_factory=dict)
+    _wyckoff_cache: dict[tuple, tuple[str, str | None]] = field(default_factory=dict)
 
     def judge(self, unwrapped_fractional: Sequence[float] | np.ndarray) -> PositionSymmetry:
         """The verdict and Wyckoff label at an unwrapped supercell fractional position."""
@@ -2716,9 +2736,14 @@ class CandidateSiteJudge:
                 tolerance_ang=self.tolerance_ang,
                 coincidence_tolerance_ang=self.coincidence_tolerance_ang,
             )
-        # Positions with the same operations fixing them share a Wyckoff position.
-        key = action.operation_indices if action is not None and action.determined else None
-        cached = self._wyckoff_cache.get(key) if key is not None else None
+        if action is None or not action.determined:
+            # No established site symmetry, so no Wyckoff position to name.
+            return PositionSymmetry(site=site, wyckoff_label="", site_symmetry_symbol=None)
+        # Positions fixed by the same operations, on the same branch of their fixed set
+        # (the same component normal to it), share a Wyckoff position: moving along a
+        # line or plane keeps the key, while two distinct special points never share it.
+        key = (action.operation_indices, *self._branch_key(action, point))
+        cached = self._wyckoff_cache.get(key)
         if cached is None:
             f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
             match = wyckoff_label_for_position(
@@ -2731,9 +2756,16 @@ class CandidateSiteJudge:
                 match.label if match.matched else "",
                 match.site_symmetry_symbol if match.matched else None,
             )
-            if key is not None:
-                self._wyckoff_cache[key] = cached
+            self._wyckoff_cache[key] = cached
         return PositionSymmetry(site=site, wyckoff_label=cached[0], site_symmetry_symbol=cached[1])
+
+    def _branch_key(self, action: SitePairAction, point: np.ndarray) -> tuple[int, int, int]:
+        """The position's component normal to its fixed set, rounded to 1e-3 Å."""
+
+        rotations = [operation.rotation_cartesian for operation in action.operations]
+        normal = np.eye(3) - invariant_vector_projector(rotations)
+        component = normal @ (point @ self.lattice)
+        return tuple(int(value) for value in np.rint(component * 1000.0))
 
 
 def _method_rank(method: str) -> int:
@@ -2809,11 +2841,8 @@ def enumerate_transition_state_candidates(
         corridor_radius_ang=corridor_radius_ang,
         preserve_muon_spin=preserve_muon_spin,
         uep_field=uep_field,
+        require_symmetry=True,
     )
-    if discovery.hop_symmetry is HopSymmetry.UNDETERMINED:
-        raise EnergyBarrierError(
-            "Could not determine host symmetry for transition-state candidate discovery."
-        )
     return discovery.candidates
 
 
@@ -2831,6 +2860,7 @@ def discover_transition_state_candidates(
     corridor_radius_ang: float | None = None,
     preserve_muon_spin: bool = False,
     uep_field: UepField | None = None,
+    require_symmetry: bool = False,
 ) -> TransitionStateDiscovery:
     """Enumerate and rank transition-state candidates for one muon hop.
 
@@ -2848,7 +2878,8 @@ def discover_transition_state_candidates(
     judged by its site symmetry and what that does to the endpoint pair
     (:class:`CandidateSiteJudge`) and ordered by
     :func:`transition_state_candidate_rank_key`. When the host's symmetry cannot be
-    detected every candidate is ``Symmetry undetermined``.
+    detected every candidate is ``Symmetry undetermined``, unless ``require_symmetry`` is
+    set, when :class:`EnergyBarrierError` is raised before any candidate is generated.
     """
 
     reactant_atoms = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -2889,6 +2920,11 @@ def discover_transition_state_candidates(
         pristine_supercell, symprec=symprec, preserve_muon_spin=preserve_muon_spin
     )
     symmetry_determined = path_ops is not None
+    if path_ops is None and require_symmetry:
+        # Fail before any seed is generated: the caller wants symmetry or nothing.
+        raise EnergyBarrierError(
+            "Could not determine host symmetry for transition-state candidate discovery."
+        )
     if path_ops is None:
         # Detection failed: carry on with the identity alone, so the hop still gets its
         # geometric seeds and the chooser says the symmetry is unknown.

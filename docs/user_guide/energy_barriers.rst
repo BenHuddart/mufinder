@@ -661,7 +661,9 @@ Moving a candidate, by dragging, a snap or a coordinate edit, judges the new
 position again: the verdict, the card, the Wyckoff label and the site
 symmetry saved with the transition state follow the position, while the
 constraint used to relax it and the methods that found it stay the
-candidate's.
+candidate's. Where the site symmetry of the new position cannot be
+established, no Wyckoff label is shown and the saved transition state records
+its stabiliser order and endpoint exchange as unknown.
 
 Order and the clearance floor
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -682,7 +684,11 @@ lengths of about 1.0 Å, so a candidate bonded to an anion is not demoted. A
 candidate closer than that, or on a host atom (only the IDPP seed can be),
 ranks last; its ``Clearance (Å)`` tooltip, its ``Symmetry`` tooltip and the
 card say ``Closer than 0.8 Å to a host atom: ranked last.``, and it can still
-be selected. The floor only orders the list: no candidate is removed.
+be selected. The selected row's ``Clearance (Å)`` is measured live in the
+pristine host, and its notes follow that value: a candidate that discovery
+ranked last but that is clear there says ``Ranked last: discovery measured it
+closer than 0.8 Å to a host atom.``, and one that is clear by discovery's
+measure but not live says ``Closer than 0.8 Å to a host atom.`` The floor only orders the list: no candidate is removed.
 ``Clearance (Å)``, the distance to the nearest host atom, measures collisions,
 not energy.
 
@@ -690,8 +696,8 @@ Voronoi apertures and Wyckoff positions judged ``Geometric seed`` or
 ``Symmetry undetermined`` wait under a collapsed ``Details (N geometric
 candidates)`` toggle below the list; any other verdict keeps them in the list.
 When they are all there is, or every other candidate is closer than 0.8 Å to
-a host atom, judged ``Not a direct saddle`` or on a site, they are listed in
-order with no ``Details`` toggle. The candidate's locus (``0D point``, ``1D
+a host atom, judged ``Not a direct saddle`` or on a site while one of them is
+clear of the host, they are listed in order with no ``Details`` toggle. The candidate's locus (``0D point``, ``1D
 line``, ``2D plane`` or ``3D general``, with its site symmetry) is in the
 ``Candidate`` tooltip.
 
