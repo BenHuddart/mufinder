@@ -2834,3 +2834,14 @@ def test_periodic_images_search_gives_one_answer_whatever_its_pass_size(
         _images_near_path_by_brute_force(frames[0], lattice, track, 3.0)
     )
     assert periodic_images_near_band(frames, lattice, track, 3.0) == expected_band
+
+
+def test_periodic_images_near_path_keeps_an_image_on_the_radius_after_rounding() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    # 0.1 × 3 Å is 0.30000000000000004 Å in floating point: on the radius, so kept.
+    images = periodic_images_near_path(
+        [[0.1, 0.0, 0.0]], np.diag([3.0, 3.0, 3.0]), [[0.0, 0.0, 0.0]], 0.3
+    )
+
+    assert (0, (0, 0, 0)) in images
