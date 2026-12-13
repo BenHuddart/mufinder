@@ -2183,9 +2183,15 @@ class TransitionStateExplorerWidget(QWidget):
                 and selected_index == 0
                 and _same_positions(self._candidates, displayed)
             ):
-                position = state.candidate.fractional_position
+                # By the unwrapped position: copies of one wrapped point can both be listed.
+                position = state.candidate.unwrapped_fractional_position
                 index = next(
-                    (i for i, c in enumerate(displayed) if c.fractional_position == position), -1
+                    (
+                        i
+                        for i, c in enumerate(displayed)
+                        if c.unwrapped_fractional_position == position
+                    ),
+                    -1,
                 )
                 if index >= 0:
                     kept = (index, self._active_coords_ang)

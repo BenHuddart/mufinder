@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from itertools import combinations, product
+from itertools import combinations
 import logging
 import math
 from typing import Literal, Sequence
@@ -3705,10 +3705,10 @@ def catalogue_site_candidates(
     A catalogued muon, or an image of it under the hop's operations (taken as
     :func:`catalogue_site_matches` takes them), is a candidate when its position is
     judged ``Zero force at midpoint``, ``Exchange axis`` or ``Exchange plane`` by the
-    hop's site judge. Each image is taken at the periodic copy nearest the finite
-    unwrapped hop (over the 27 lattice shifts around the copy nearest the hop's
-    midpoint) and judged there, against the unwrapped endpoints; of copies equally
-    near, the first with one of those verdicts is taken. Only positions inside
+    hop's site judge. Each image is taken at its periodic copy nearest the finite
+    unwrapped hop (:func:`periodic_images_near_path`) and judged there, against the
+    unwrapped endpoints; of copies equally near, the first with one of those verdicts
+    is taken. Only positions inside
     discovery's search corridor count, as for every other seed; one on either endpoint
     does not. A position within ``merge_tolerance_ang`` of a candidate already listed
     adds the ``catalogue_site`` method to it, which keeps its own position; otherwise it
@@ -3725,8 +3725,6 @@ def catalogue_site_candidates(
     inv_lattice = np.linalg.inv(lattice)
     f_start, f_end = builder.f_start, builder.f_end
     r_start, r_end = f_start @ lattice, f_end @ lattice
-    f_mid = 0.5 * (f_start + f_end)
-    shifts = np.array(list(product((-1, 0, 1), repeat=3)), dtype=float)
     stab_tol = max(float(builder.symprec) * 10.0, 1e-3)
     tolerance = float(merge_tolerance_ang)
 
@@ -3736,9 +3734,13 @@ def catalogue_site_candidates(
     for _key, _own, images in _catalogue_images(
         pristine_structure, cell_structure, catalogue, discovery.operations
     ):
-        for image in images:
-            near_mid = f_mid + np.asarray(nearest_image_delta(image, f_mid, lattice), dtype=float)
-            copies = near_mid + shifts
+        # Every copy within the corridor's radius of the finite hop, by image.
+        near: dict[int, list[np.ndarray]] = {}
+        for index, translation in periodic_images_near_path(
+            images, lattice, (r_start, r_end), builder.corridor_radius_ang
+        ):
+            near.setdefault(index, []).append(images[index] + np.asarray(translation, float))
+        for copies in near.values():
             distances = np.array(
                 [_segment_distance_ang(copy @ lattice, r_start, r_end) for copy in copies]
             )

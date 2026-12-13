@@ -1043,6 +1043,31 @@ def test_an_end_match_is_judged_at_the_ends_discovery_unwrapped(tmp_path: Path) 
     assert at_end[hop.product.key] is False
 
 
+def test_an_end_match_gives_the_distance_to_that_end(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    hop, discovery = _hop_discovery(document)
+    # The candidate is at the final site's relaxed muon; the hop's end, as discovery
+    # carried it, is 0.08 Å along x from there.
+    first, *rest = discovery.candidates
+    site = tuple(float(v) for v in first.end_fractional)
+    shifted_end = (site[0] + 0.08 / 5.0, *site[1:])
+    moved = replace(
+        discovery,
+        candidates=(_moved_to(replace(first, end_fractional=shifted_end), site), *rest),
+    )
+
+    result = transition_state_catalogue_matches(document, hop, moved)
+
+    (match,) = [m for m in result.candidates[0].catalogue_matches if m.key == hop.product.key]
+    assert not match.symmetry_copy
+    assert match.distance_ang == pytest.approx(0.08, abs=1e-6)
+    distances = [m.distance_ang for m in result.candidates[0].catalogue_matches]
+    assert distances == sorted(distances)
+
+
 def test_a_catalogued_site_in_another_charge_state_is_not_listed(tmp_path: Path) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 

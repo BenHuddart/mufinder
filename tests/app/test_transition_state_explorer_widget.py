@@ -2525,6 +2525,35 @@ def test_a_catalogued_site_candidate_arriving_keeps_the_selection_and_the_edit(
     assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
 
 
+def test_the_kept_selection_is_the_periodic_copy_the_user_chose(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    # The same wrapped point a cell further along the hop.
+    further = replace(line, unwrapped_fractional_position=(0.5, 1.4, 0.25))
+    candidates = (exchange, line, further, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    row = next(i for i, c in enumerate(explorer._candidates) if c is further)
+    explorer._candidates_table.selectRow(row)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None and edited.candidate is further
+
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, _catalogued_plane_candidate(), *candidates[1:]),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is further
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+
+
 def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
     # One main candidate and four collapsed extras, then a hop with three main ones:
     # the rows the first hop hid must not stay hidden.

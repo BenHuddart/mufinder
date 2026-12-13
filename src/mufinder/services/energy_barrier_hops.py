@@ -1528,8 +1528,9 @@ def _catalogue_annotated_candidates(
         relabelled = []
         for match in found:
             if match.key in ends:
-                # At the hop's own end, not a periodic copy of it: compared unwrapped.
-                at_end = any(
+                # At the hop's own end, not a periodic copy of it: compared unwrapped,
+                # and then the distance is to that end.
+                to_end = min(
                     float(
                         np.linalg.norm(
                             (
@@ -1539,11 +1540,16 @@ def _catalogue_annotated_candidates(
                             @ lattice
                         )
                     )
-                    <= SITE_IMAGE_MATCH_TOLERANCE_ANG
                     for end in ends[match.key]
                 )
-                match = replace(match, symmetry_copy=not at_end)
+                at_end = to_end <= SITE_IMAGE_MATCH_TOLERANCE_ANG
+                match = replace(
+                    match,
+                    symmetry_copy=not at_end,
+                    distance_ang=to_end if at_end else match.distance_ang,
+                )
             relabelled.append(match)
+        relabelled.sort(key=lambda match: match.distance_ang)
         annotated.append(replace(candidate, catalogue_matches=tuple(relabelled)))
     return tuple(annotated)
 
