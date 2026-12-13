@@ -3610,21 +3610,6 @@ def _hop_symmetry_of(
     return HopSymmetry.MIXED
 
 
-def listed_hop_symmetry(
-    discovery: TransitionStateDiscovery, candidates: Sequence[TransitionStateCandidate]
-) -> HopSymmetry:
-    """``discovery``'s hop symmetry for ``candidates``, its list with catalogued sites added.
-
-    Discovery's own summary stands until a catalogued site adds a candidate.
-    """
-
-    if not any(c.source == "catalogue_site" for c in candidates):
-        return discovery.hop_symmetry
-    return _hop_symmetry_of(
-        candidates, determined=discovery.hop_symmetry is not HopSymmetry.UNDETERMINED
-    )
-
-
 def _unwrapped_distance_ang(
     candidate: TransitionStateCandidate, point_cartesian: np.ndarray, lattice: np.ndarray
 ) -> float:
@@ -3712,7 +3697,9 @@ def catalogue_site_candidates(
     discovery's search corridor count, as for every other seed; one on either endpoint
     does not. A position within ``merge_tolerance_ang`` of a candidate already listed
     adds the ``catalogue_site`` method to it, which keeps its own position; otherwise it
-    is a new candidate at the exact position, found by ``catalogue_site``. The result is
+    is a new candidate there, found by ``catalogue_site``: the site's relaxed muon with
+    the rigid host drift of its own cell taken out and that of ``cell_structure`` put
+    in, not projected onto its locus. The result is
     ordered by :func:`transition_state_candidate_rank_key`; a new candidate's UEP is
     read from ``uep_field`` when given. Without the hop's symmetry
     (``discovery.builder`` is ``None``) the candidates are returned unchanged.

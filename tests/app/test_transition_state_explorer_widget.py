@@ -2290,17 +2290,20 @@ def test_a_catalogue_match_is_a_note_under_the_verdict(explorer, qapp) -> None:
     assert card.property("tone") == "constraint"
     assert table.item(0, 1).text() == "Exchange axis"
     assert table.columnCount() == 5
+    # The card keeps to one short note; the distance, the further site and the Hessian
+    # prompt are in the tooltips, the card's and the cell's.
+    assert card.sentence_label.text().endswith("Catalogued stopping site 'Site B' is here.")
+    assert card.sentence_label.text().startswith(VERDICT_SENTENCE[SiteVerdict.EXCHANGE_AXIS])
     note = (
         "Catalogued stopping site 'Site B' is within 0.02 Å of here. "
         "1 more catalogued site is within 0.1 Å of here too. "
         "It may be a saddle: run a muon Hessian."
     )
-    assert note in card.sentence_label.text()
-    assert card.sentence_label.text().startswith(VERDICT_SENTENCE[SiteVerdict.EXCHANGE_AXIS])
+    assert note in card.sentence_label.toolTip()
     # The tooltip names every matched site with what the records say of it.
     tip = table.item(0, 1).toolTip()
     assert note in tip
-    assert f"'Site B' (its own position, 0.02 Å away): {_SITE_DETAIL}" in tip
+    assert f"'Site B' (its own position, 0.01 Å away): {_SITE_DETAIL}" in tip
     assert "'Site C' (a symmetry copy, 0.08 Å away): catalogued stopping site" in tip
     # A row without a match says nothing of the catalogue.
     assert "catalogued" not in table.item(1, 1).toolTip()
@@ -2324,8 +2327,9 @@ def test_moving_a_matched_candidate_drops_its_catalogue_note(explorer, qapp) -> 
     explorer._candidates_table.selectRow(1)
     qapp.processEvents()
     card = explorer._verdict_card
+    assert card.sentence_label.text().endswith("Catalogued stopping site 'Site C' is here.")
     assert "Catalogued stopping site 'Site C' is within 0.03 Å of here." in (
-        card.sentence_label.text()
+        card.sentence_label.toolTip()
     )
     # A tested site on a line through both sites raises no Hessian prompt.
     assert "muon Hessian" not in card.sentence_label.text()
@@ -2360,7 +2364,16 @@ def test_a_symmetry_copy_of_an_endpoint_gives_its_distance_from_the_hop(explorer
     qapp.processEvents()
     assert explorer._verdict_card.title_label.text() == "Geometric seed"
     assert explorer._verdict_card.sentence_label.text().endswith(
+        "A symmetry copy of the final site is here."
+    )
+    assert explorer._verdict_card.sentence_label.toolTip().startswith(
+        explorer._verdict_card.sentence_label.text().removesuffix(
+            "A symmetry copy of the final site is here."
+        )
+    )
+    assert (
         "A symmetry copy of the final site is within 0.01 Å of here, 0.60 Å from the straight hop."
+        in explorer._verdict_card.sentence_label.toolTip()
     )
 
 
@@ -2452,6 +2465,8 @@ def test_a_catalogued_site_candidate_is_named_after_the_site(explorer, qapp) -> 
         "Catalogued stopping site 'Site B' is within 0.01 Å of here."
         in table.item(row, 1).toolTip()
     )
+    # An exact match gives no distance: the site is at its own position.
+    assert f"'Site B' (at its own position): {_SITE_DETAIL}" in table.item(row, 1).toolTip()
 
     # Renamed with the site, and named by its place once it is moved.
     explorer.set_hop_candidates(
@@ -2482,6 +2497,48 @@ def test_a_catalogued_site_candidate_is_named_after_the_site(explorer, qapp) -> 
     explorer._u_edit.editingFinished.emit()
     qapp.processEvents()
     assert "site 2" not in table.item(row, 0).text()
+
+
+def test_a_catalogued_sites_copy_is_named_apart_and_a_long_name_cut_short(explorer, qapp) -> None:
+    from mufinder.app.transition_state_explorer_widget import _CATALOGUE_NAME_WIDTH_TEXT
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    own = _catalogued_plane_candidate()
+    copy = replace(
+        own,
+        fractional_position=(0.55, 0.5, 0.35),
+        unwrapped_fractional_position=(0.55, 0.5, 0.35),
+        catalogue_matches=(CatalogueMatch("site-b", 0.0, True),),
+    )
+    candidates = (exchange, own, copy, line, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    names = _column(table, 0)
+    assert "'Site B' · 48j" in names
+    assert "Copy of 'Site B' · 48j" in names
+
+    long_name = "Saddle on the twofold axis between the two sites by the silicon plane"
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name=long_name, detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    metrics = table.fontMetrics()
+    limit = metrics.horizontalAdvance(_CATALOGUE_NAME_WIDTH_TEXT)
+    named = [name for name in _column(table, 0) if name.endswith("…' · 48j")]
+    assert [name.startswith("Copy of 'Saddle") for name in named] == [False, True]
+    assert all(metrics.horizontalAdvance(name) <= limit for name in named)
 
 
 def test_a_catalogued_site_candidate_arriving_keeps_the_selection_and_the_edit(
@@ -2523,6 +2580,22 @@ def test_a_catalogued_site_candidate_arriving_keeps_the_selection_and_the_edit(
     assert state is not None
     assert state.candidate is line
     assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+
+
+def test_the_hop_line_counts_sampled_positions_only() -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    sampled = (exchange, line, idpp, voronoi, wyckoff)
+    catalogued = replace(_catalogued_plane_candidate(), site=exchange.site)
+    merged = replace(exchange, generating_methods=(*exchange.generating_methods, "catalogue_site"))
+
+    # A candidate listed only for a catalogued site was not sampled; a sampled one the
+    # catalogue also found still was.
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, (*sampled, catalogued)) == (
+        hop_symmetry_text(HopSymmetry.CONSTRAINED, sampled)
+    )
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, (merged, *sampled[1:])) == (
+        hop_symmetry_text(HopSymmetry.CONSTRAINED, sampled)
+    )
 
 
 def test_the_kept_selection_is_the_periodic_copy_the_user_chose(explorer, qapp) -> None:

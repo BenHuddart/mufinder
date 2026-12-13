@@ -828,8 +828,10 @@ A line above the list counts what the sampled positions show:
 Only verdicts are counted: a ``Not a direct saddle`` candidate is not, even
 when its sentence says the force along the hop is zero there. A hop with none
 of these verdicts that is not identity-only shows no line. The positions
-counted are only those listed, a catalogued site's included (see `Catalogued
-sites at a candidate`_): a point MuFinder did not try is not ruled out.
+counted are only those MuFinder sampled, so a candidate listed only for a
+catalogued site (see `Catalogued sites at a candidate`_) is not counted, and the
+line stays the one the sampled positions give: a point MuFinder did not try is
+not ruled out.
 
 Catalogued sites at a candidate
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -839,19 +841,30 @@ catalogue, or of a symmetry copy of one under the operations the hop's search
 used, says so. A grouped site is compared through its representative
 relaxation, as the catalogue lists it. Only sites relaxed from the same host in the hop's charge state,
 in the same supercell, are compared, using the relaxed muon position; stopping
-sites and relaxed transition states alike, the hop's own sites included. A
-match is a note under the verdict on the card, after the verdict's sentence:
-``Catalogued stopping site 'Site 2' is within 0.03 Å of here.``, ``A symmetry
-copy of catalogued transition state 'TS 1' is within 0.05 Å of here.``, or for
-one of the hop's own sites ``A symmetry copy of the final site is within
-0.01 Å of here, 0.78 Å from the straight hop.``. Distances are rounded up to
-the next 0.01 Å. Further matches add ``N more catalogued sites are within 0.1 Å
-of here too.``. On a candidate judged ``Zero force at midpoint``, ``Exchange
-axis`` or ``Exchange plane`` whose matched site has no muon Hessian result, the
-note ends ``It may be a saddle: run a muon Hessian.``. A candidate on one of
-the hop's own sites does not repeat that site.
+sites and relaxed transition states alike, the hop's own sites included.
 
-The ``Symmetry`` cell's tooltip lists every matched site with how close it is,
+On the card, the nearest matched site is one short note after the verdict's
+sentence: ``Catalogued stopping site 'Site 2' is here.``, ``Catalogued
+transition state 'TS 1' is here.``, ``A symmetry copy of catalogued transition
+state 'TS 1' is here.``, ``The final site is here.`` or ``A symmetry copy of
+the final site is here.`` (``initial site`` or ``hop's site`` likewise). "Here"
+means within 0.1 Å. The card keeps its three lines: a long site name is cut
+short with ``…`` to fit them, and a note that does not fit even so is left to
+the tooltip. A candidate on one of the hop's own sites does not repeat that
+site.
+
+The card's tooltip, and the ``Symmetry`` cell's, give the longer note:
+``Catalogued stopping site 'Site 2' is within 0.03 Å of here.``, or for one of
+the hop's own sites ``A symmetry copy of the final site is within 0.01 Å of
+here, 0.78 Å from the straight hop.``, with distances rounded up to the next
+0.01 Å. Further matches add ``N more catalogued sites are within 0.1 Å of here
+too.``. On a candidate judged ``Zero force at midpoint``, ``Exchange axis`` or
+``Exchange plane`` whose matched site has no muon Hessian result, the note ends
+``It may be a saddle: run a muon Hessian.``.
+
+The tooltips then list every matched site by its full name with how close it is
+(``at its own position`` for an exact match, else its own position or a
+symmetry copy and the distance to 0.01 Å),
 whether it is the site's own position or a symmetry copy, its kind and charge
 state, the relaxation and whether it fixed the muon or held it by symmetry, its
 muon Hessian as the step card words it and, when the relaxations are
@@ -873,10 +886,13 @@ periodic image nearest the straight hop and judged there, against the hop's
 own ends; every such copy inside the search corridor is listed, and one on
 either of the hop's ends is not. A copy within 0.1 Å of a candidate already
 found adds ``catalogued site`` to that candidate's methods, and the candidate
-keeps its position. Any other copy is a new candidate at the site's exact
-relaxed position, named after the site (``'TS 1' · 48j``, or ``'16m · site 2'`` for a site
-already named by its Wyckoff position) until it is moved,
-with the note above at its own position or as a symmetry copy. It takes its
+keeps its position. Any other copy is a new candidate at the site's relaxed
+muon position with the cells' rigid host drift taken out (the site cell's
+removed, the hop cell's added), named after the site until it is moved:
+``'TS 1' · 48j`` at its own position and ``Copy of 'TS 1' · 48j`` at a symmetry
+copy, without the Wyckoff label for a site already named by it (``'16m · site
+2'``). A long name is cut short with ``…`` so the ``Candidate`` column is no
+wider than for a sampled candidate. It carries the note above. It takes its
 place in the list by the usual order and is never under ``Details``; like any
 other candidate, it is ranked last when closer than 0.8 Å to a host atom.
 These candidates come and go with the catalogue while the window is open,

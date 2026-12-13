@@ -94,7 +94,6 @@ from mufinder.science.energy_barriers import (
     discover_transition_state_candidates,
     hop_cartesian_vector,
     imaginary_mode_tangent_angle_deg,
-    listed_hop_symmetry,
     nearest_symmetry_image,
     prepare_transition_state_structures,
     seeded_intermediate_structure,
@@ -207,6 +206,7 @@ from mufinder.services.source_candidates import (
     fractional_triplet_from_source,
     keep_stored_path_keys,
     invalid_hop_explanation,
+    energy_barrier_neb_path_source_for_result,
     is_add_hops_reason,
     energy_barrier_stored_hops,
     judge_stored_hops,
@@ -4277,9 +4277,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         candidates=cached_candidates,
                         catalogue_sites=cached_sites,
                         hop_symmetry=(
-                            listed_hop_symmetry(cached_discovery, cached_candidates)
-                            if cached_discovery is not None
-                            else None
+                            cached_discovery.hop_symmetry if cached_discovery is not None else None
                         ),
                         symmetry_label=(
                             cached_discovery.symmetry_label if cached_discovery is not None else ""
@@ -4398,7 +4396,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 explorer.set_hop_candidates(
                     hop_key,
                     candidates,
-                    hop_symmetry=listed_hop_symmetry(cached, candidates),
+                    hop_symmetry=cached.hop_symmetry,
                     symmetry_label=cached.symmetry_label,
                     uep_field=cached_uep,
                     update_uep_field=True,
@@ -4427,7 +4425,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 explorer.set_hop_candidates(
                     hop_key,
                     candidates,
-                    hop_symmetry=listed_hop_symmetry(discovered, candidates),
+                    hop_symmetry=discovered.hop_symmetry,
                     symmetry_label=discovered.symmetry_label,
                     uep_field=loaded_uep,
                     update_uep_field=True,
@@ -4564,7 +4562,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 explorer.set_hop_candidates(
                     item.hop_key,
                     candidates,
-                    hop_symmetry=listed_hop_symmetry(item.discovery, candidates),
+                    hop_symmetry=item.discovery.hop_symmetry,
                     symmetry_label=item.discovery.symmetry_label,
                     uep_field=item.uep_field,
                     update_uep_field=True,
@@ -4835,6 +4833,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             if key in names:
                 continue
             source = sources.get(band.job.id)
+            # The hop's Add hops flag, wherever it is still held, as the step card has it.
+            held = (
+                raw_sources_by_key.get(key)
+                or source
+                or energy_barrier_neb_path_source_for_result(document, band.result)
+                or {}
+            )
+            held_reason = str(held.get("stale_reason") or "")
             result_only.append(
                 self._build_path_row(
                     document=document,
@@ -4849,6 +4855,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     band=band,
                     endpoint_stale_reason="",
                     has_job=True,
+                    invalid_note=held_reason if is_add_hops_reason(held_reason) else "",
                 )
             )
             lengths[key] = (

@@ -3719,6 +3719,29 @@ def test_the_chooser_lists_a_catalogued_site_on_an_exchange_plane_and_saves_it(
     assert metadata["candidate_source"] == "catalogue_site"
 
 
+def test_a_band_held_only_by_its_definition_says_why_its_hop_is_not_valid(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    definition.parameters["configuration"]["sources"][0]["stale_reason"] = reason
+    job, _result = _add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    # Only the NEB definition holds the hop now: its row is the band's alone.
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    (row,) = view.sources[-1]
+    assert reason in row.tooltip
+
+
 def test_a_hop_flagged_after_its_search_failed_shows_its_state_not_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

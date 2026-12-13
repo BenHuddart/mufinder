@@ -850,19 +850,3 @@ def test_without_the_hops_symmetry_no_catalogued_site_is_added(cof2_discoveries)
     assert (
         _with_catalogue(discovery, _cof2_catalogue(plane=(0.3, 0.7, 0.12))) == discovery.candidates
     )
-
-
-def test_the_hop_symmetry_follows_the_listed_candidates(cof2_discoveries) -> None:
-    discovery = cof2_discoveries["along [110]"]
-    plane = next(c for c in discovery.candidates if c.verdict is SiteVerdict.EXCHANGE_PLANE)
-    seeds = [c for c in discovery.candidates if c.verdict is SiteVerdict.GEOMETRIC_SEED]
-
-    catalogued = replace(plane, source="catalogue_site", generating_methods=("catalogue_site",))
-    mixed = replace(discovery, candidates=tuple(seeds), hop_symmetry=HopSymmetry.MIXED)
-
-    # Discovery's summary stands until a catalogued site adds a candidate.
-    assert eb.listed_hop_symmetry(mixed, seeds) is HopSymmetry.MIXED
-    # A catalogued site on the exchange plane is a constraint the list shows.
-    assert eb.listed_hop_symmetry(mixed, [*seeds, catalogued]) is HopSymmetry.CONSTRAINED
-    undetermined = replace(discovery, hop_symmetry=HopSymmetry.UNDETERMINED)
-    assert eb.listed_hop_symmetry(undetermined, [catalogued]) is HopSymmetry.UNDETERMINED
