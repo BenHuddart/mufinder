@@ -117,7 +117,7 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
 LINE_LINKS: dict[str, tuple[str, str, str]] = {
     "relaxation": (
         "show_relaxation",
-        "In Muon Sites > Relaxations",
+        "In Muon Sites",
         "Show transition-state relaxation in Muon Sites",
     ),
 }
@@ -149,6 +149,8 @@ class HopCardLine:
     caption column widens to fit it). ``tooltip`` is the status's tooltip, for a
     line that keeps to one row and gives the rest there. ``warnings`` follow the
     details in the warning tone: what the step's result cannot be used for.
+    ``link_under_status`` keeps the line's link on its own row under the status
+    even where it would fit beside it.
     """
 
     status: str = ""
@@ -158,6 +160,7 @@ class HopCardLine:
     visible: bool = True
     caption: str = ""
     tooltip: str = ""
+    link_under_status: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,6 +309,7 @@ class _CardLine:
             self._below_layout.addWidget(unit)
         self._inline_count = 0
         self.tone = ""
+        self.link_under_status = False
 
     def place_buttons(self, width: int) -> bool:
         """Put the first buttons beside the status while they fit ``width``; the rest below.
@@ -363,13 +367,19 @@ class _CardLine:
     def _place_link(self, width: int, inline_used: int) -> bool:
         """Put the link at the right end of the status's row where it fits, else under it.
 
+        A line whose model keeps its link under the status puts it there at any width.
+
         Return whether it moved between the two.
         """
 
         if self.link is None or self.link_row is None:
             return False
         shown = not self.link.isHidden()
-        inline = shown and inline_used + form_spacing() + self.link.sizeHint().width() <= width
+        inline = (
+            shown
+            and not self.link_under_status
+            and inline_used + form_spacing() + self.link.sizeHint().width() <= width
+        )
         moved = inline != self._link_inline
         if moved:
             self._link_inline = inline
@@ -710,6 +720,7 @@ class HopStepCard(QWidget):
             line.warnings.setText("\n".join(spec.warnings))
             line.warnings.setVisible(bool(spec.warnings))
             line.tone = spec.tone
+            line.link_under_status = spec.link_under_status
         self._size_caption_column()
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())

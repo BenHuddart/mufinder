@@ -444,8 +444,10 @@ def test_show_in_muon_sites_selects_the_row(card_page) -> None:
     for table in page._all_tables():
         table.clearSelection()
     link = view.hop_card.button("show_relaxation")
-    # A link under the status that says where the row is, not one of the line's buttons.
-    assert link.text() == "In Muon Sites > Relaxations"
+    # A link beside or under the status that says where the row is, not one of the
+    # line's buttons; its tooltip names the page.
+    assert link.text() == "In Muon Sites"
+    assert link.toolTip() == "Show the relaxation's row in Muon Sites > Relaxations."
     assert link.accessibleName() == "Show transition-state relaxation in Muon Sites"
     assert link.focusPolicy() & Qt.FocusPolicy.TabFocus
     assert "show_relaxation" not in view.hop_card._lines["relaxation"].buttons

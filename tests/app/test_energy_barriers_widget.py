@@ -2915,6 +2915,28 @@ def _staged_relaxation_card(key: str) -> HopCardModel:
     )
 
 
+def test_energy_barriers_card_keeps_a_link_under_the_status_when_its_line_asks(qapp) -> None:
+    model = _staged_relaxation_card("path-a")
+    beside = _shown_card(qapp, model, 1400)
+    line = beside._lines["relaxation"]
+    assert not line.link_row.isAncestorOf(beside.button("show_relaxation"))
+    beside.close()
+
+    under = replace(
+        model,
+        lines={
+            **model.lines,
+            "relaxation": HopCardLine("staged, not submitted", link_under_status=True),
+        },
+    )
+    card = _shown_card(qapp, under, 1400)
+    line = card._lines["relaxation"]
+    link = card.button("show_relaxation")
+    assert line.link_row.isAncestorOf(link)
+    assert link.mapTo(line.container, QPoint(0, 0)).y() > line.status.geometry().bottom()
+    card.close()
+
+
 def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
     card = _shown_card(qapp, _staged_relaxation_card("path-a"), 1400)
     line = card._lines["relaxation"]

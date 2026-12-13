@@ -308,7 +308,7 @@ def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardA
     staged row; ``Cancel`` for a queued or running job; for a job that
     failed, stopped or was cancelled, ``Inspect failure`` where the row menu
     offers it and the staged row's actions where the page runs it again; and
-    the ``In Muon Sites > Relaxations`` link for any row. A completed relaxation is not run again
+    the ``In Muon Sites`` link for any row. A completed relaxation is not run again
     from here, as the page does not run a completed row again. A stale or
     result-only hop offers none. The Energy Barriers controller checks an
     action against these again when it is invoked.
@@ -469,6 +469,9 @@ def _relaxation_line(
         details=tuple(details),
         tone=tone,
         warnings=tuple(warnings),
+        # Once staged, the link would sit beside the status in the slot that
+        # ``Stage relaxation`` has just left, under the pointer; it goes below instead.
+        link_under_status=disposition is OwnerDisposition.STAGED,
     )
 
 

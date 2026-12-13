@@ -242,13 +242,15 @@ The step card
     failed, stopped or was cancelled, ``Inspect failure`` (failed or stopped)
     with ``Configure…``, ``Run local`` and ``Run on cluster`` to run it again.
     A completed relaxation is not run again from the card. Whenever the
-    transition state has a row, the link ``In Muon Sites > Relaxations`` says
-    where it is and opens the row on its page. It sits at the right end of the
-    status's row when it fits there beside the status and any buttons, and
-    otherwise on its own row under the status; it is not one of the line's
-    buttons, so the buttons keep their places. The
-    line follows the job as its state changes (queued, running, finished,
-    failed or cancelled), as the Job Dashboard and the Muon Sites row do. A
+    transition state has a row, the link ``In Muon Sites`` says where it is and
+    opens the row on Muon Sites > Relaxations, which its tooltip names. It sits
+    at the right end of the status's row when it fits there beside the status
+    and any buttons, and otherwise on its own row under the status. While the
+    row is staged it is always under the status, so it never takes the place
+    ``Stage relaxation`` has just left. It is not one of the line's buttons, so
+    the buttons keep their places. The line
+    follows the job as its state changes (queued, running, finished, failed or
+    cancelled), as the Job Dashboard and the Muon Sites row do. A
     transition state that several hops share has one relaxation: when its row
     is staged, running or ran with a supercell, cut-off, basis or k-points
     that this hop's initial endpoint did not use, the line says which in the

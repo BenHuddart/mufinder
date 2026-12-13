@@ -721,6 +721,10 @@ def test_the_relaxation_line_offers_what_muon_sites_offers_for_its_row(
     assert _shown(relaxation_card_actions(projection)) == shown
     card = hop_card_model(projection, row_status="ready")
     assert _shown({k: v for k, v in card.actions.items() if k in shown or "relax" in k}) == shown
+    # Only a staged row keeps its link under the status, out of the slot that
+    # ``Stage relaxation`` has just left.
+    staged = line is not None and line.disposition is OwnerDisposition.STAGED
+    assert card.lines["relaxation"].link_under_status is staged
 
 
 def test_a_stale_hop_offers_no_relaxation_actions(tmp_path: Path) -> None:
