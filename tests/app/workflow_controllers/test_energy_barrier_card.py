@@ -968,7 +968,7 @@ def test_run_missing_hessians_counts_every_hessian_quantum_corrections_lacks(
     assert "run_hessian" not in _shown_actions(card)
 
 
-def test_run_missing_hessians_counts_one_and_is_disabled_at_none(tmp_path: Path) -> None:
+def test_run_missing_hessians_counts_one_and_is_hidden_at_none(tmp_path: Path) -> None:
     service, document, _definition, source = _bare_linked_hop(tmp_path)
     projection, _card_before = _card(document)
     _bind(service, document, "hessian")
@@ -977,18 +977,20 @@ def test_run_missing_hessians_counts_one_and_is_disabled_at_none(tmp_path: Path)
     _projection, card = _card(document)
     assert card.actions["run_missing_hessians"].text == "Run 1 missing Hessian…"
     assert "final site, which has none yet" in card.actions["run_missing_hessians"].tooltip
+    assert card.lines["hessian_batch"].visible
 
     _bind(service, document, "final_hessian")
     _projection, card = _card(document)
-    run = card.actions["run_missing_hessians"]
-    assert (run.visible, run.enabled, run.text) == (True, False, "")
-    assert run.tooltip == "Every Hessian of this hop has a row or a job in Quantum Corrections."
+    # Nothing missing: the button and its row go, rather than stay greyed out.
+    assert not card.actions["run_missing_hessians"].visible
+    assert not card.lines["hessian_batch"].visible
 
 
 @pytest.mark.parametrize(
     ("status", "shown"),
     [
-        (JobStatus.ACTIVE, {"cancel_initial_hessian", "show_initial_hessian"}),
+        # A running job is in the Job Dashboard: no link while it runs.
+        (JobStatus.ACTIVE, {"cancel_initial_hessian"}),
         (JobStatus.ENDED, {"inspect_initial_hessian", "show_initial_hessian"}),
         (JobStatus.COMPLETED, {"open_initial_modes"}),
     ],
@@ -1097,9 +1099,7 @@ def test_a_stale_hop_runs_nothing(tmp_path: Path) -> None:
 
     card = hop_card_model(stale, row_status="ready")
 
-    run = card.actions["run_missing_hessians"]
-    assert (run.visible, run.enabled) == (True, False)
-    assert "stale" in run.tooltip
+    assert not card.actions["run_missing_hessians"].visible
     assert missing_hessian_lines(stale) == ()
 
 

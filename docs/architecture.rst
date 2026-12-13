@@ -3415,14 +3415,16 @@ Controller summary
        and ``row_status_can_inspect``, the rules every row menu uses.
        The Hessian lines' buttons (``hessian_card_actions``) go through
        ``run_hessian_action`` on the same terms as the Relaxation line's:
-       ``Run missing Hessians…`` asks where to run once (when a cluster is set
-       up) and hands every line Quantum Corrections has neither a row nor a
+       ``Run missing Hessians…``, shown only while a line is missing and on a
+       row of its own under the Hessian lines (``hessian_batch``), asks where
+       to run once (when a cluster is set up) and hands every line Quantum Corrections has neither a row nor a
        job for (``missing_hessian_lines``) to ``run_missing_muon_hessians``,
        with a recheck that the source is still one of the hop's missing lines,
        on the geometry it was offered on;
        the status bar gives each outcome in one sentence
        (``hessian_batch_status``). A line's own buttons act on its Quantum
-       Corrections row by disposition, and cancelling asks first, naming the
+       Corrections row by disposition (its ``Quantum Corrections →`` link is one of
+       ``LINE_LINKS``, left out while the job runs), and cancelling asks first, naming the
        other hops that use the Hessian (``hops_linking_transition_state`` for
        the saddle's, ``hops_through_site`` for an endpoint's); a job the row no
        longer shows is cancelled from the Job Dashboard. The card's

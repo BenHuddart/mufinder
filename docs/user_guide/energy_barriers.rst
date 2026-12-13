@@ -288,7 +288,7 @@ The step card
     current or not. ``Open modes`` is available once the result records its
     mode file; for a result that does not, it is greyed out and its tooltip
     says so;
-    ``Run missing Hessians…`` on the ``Saddle Hessian`` line runs, in one
+    ``Run missing Hessians…``, on a row of its own under the Hessian lines, runs, in one
     submission to ``Quantum Corrections``, a Muon-only Hessian for every one of
     the hop's Hessian lines that page has neither a row nor a job for, and its
     label counts them (``Run 2 missing Hessians…``). Where a cluster is set up
@@ -299,17 +299,22 @@ The step card
     a job, stopped being the hop's site or was relaxed again while the dialogs
     were open is left out. The status bar says what became of each in one sentence
     (``Submitted 2 muon Hessians; skipped the saddle: not relaxed``). The
-    button stays in its place, greyed out, when nothing is missing or the hop
-    is stale. Each Hessian line then offers what ``Quantum Corrections``
+    button shows only while a Hessian is missing and the hop is neither stale
+    nor result-only. Because it has a row of its own, the ``Cancel`` buttons a
+    submission puts on the Hessian lines never come under the pointer that
+    clicked it. Each Hessian line then offers what ``Quantum Corrections``
     offers for its row: ``Configure…``, ``Run local`` and ``Run on cluster``
     while it is staged; ``Cancel`` while its job is queued or running, which
     asks first and names the site and the other hops that use the same
     Hessian (a job ``Quantum Corrections`` no longer shows under its row is
     cancelled from the Job Dashboard, which the status bar says); ``Inspect
     failure`` for a job that failed or stopped; and the
-    link ``Quantum Corrections →``, after the line's buttons, which opens the
-    row on that page, for a line with a row or a job and no usable result
-    (a usable result offers ``Open modes`` instead). The saddle's line keeps
+    link ``Quantum Corrections →``, which opens the row on that page, for a
+    line with a row or a job that is not running and has no usable result
+    (a running job is in the Job Dashboard, and a usable result offers ``Open
+    modes`` instead). The link sits at the right end of the status's row
+    where it fits there beside the status and any buttons, and otherwise on
+    its own row under the status, as ``Muon Sites →`` does. The saddle's line keeps
     ``Run muon Hessian…`` for a result from an earlier geometry, a full-cell
     result or a job that did not finish: it runs the saddle's Muon-only
     Hessian again through ``Quantum Corrections``, which asks before it

@@ -64,6 +64,9 @@ DIRECT_LINES: tuple[tuple[str, str], ...] = (
     ("hessian", "Saddle Hessian"),
     ("initial_hessian", "Initial Hessian"),
     ("final_hessian", "Final Hessian"),
+    # ``Run missing Hessians…`` on a row of its own under the Hessian lines: what a
+    # submission puts on those lines (``Cancel``) never takes its place.
+    ("hessian_batch", ""),
     ("result", "Result"),
 )
 NEB_LINES: tuple[tuple[str, str], ...] = (
@@ -105,7 +108,7 @@ def hessian_action_name(verb: str, site: str) -> str:
 
 
 def _hessian_link(role: str) -> tuple[str, str, str]:
-    """A Hessian line's ``Quantum Corrections →`` link, the last of its controls."""
+    """A Hessian line's ``Quantum Corrections →`` link."""
 
     return (
         hessian_action_id("show", role),
@@ -146,21 +149,20 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("inspect_relaxation", "Inspect failure", "Inspect transition-state relaxation failure"),
     ),
     "hessian": (
-        ("run_missing_hessians", "Run missing Hessians…", "Run missing muon Hessians"),
         *_hessian_row_actions("saddle"),
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
-        _hessian_link("saddle"),
     ),
     "initial_hessian": (
         *_hessian_row_actions("initial"),
         ("open_initial_modes", "Open modes", "Open initial Hessian modes"),
-        _hessian_link("initial"),
     ),
     "final_hessian": (
         *_hessian_row_actions("final"),
         ("open_final_modes", "Open modes", "Open final Hessian modes"),
-        _hessian_link("final"),
+    ),
+    "hessian_batch": (
+        ("run_missing_hessians", "Run missing Hessians…", "Run missing muon Hessians"),
     ),
     "result": (
         ("nudge", "Nudge off ridge…", "Nudge transition state off ridge"),
@@ -190,11 +192,8 @@ LINE_LINKS: dict[str, tuple[str, str, str]] = {
         "Muon Sites →",
         "Show transition-state relaxation in Muon Sites",
     ),
+    **{line_id: _hessian_link(role) for line_id, role in HESSIAN_LINE_ROLES.items()},
 }
-#: Links that flow with their line's buttons, at the end, so a line with a button
-#: or two keeps them all on one row where they fit: each Hessian line's
-#: ``Quantum Corrections →``. Styled as the links in ``LINE_LINKS``.
-FLOWING_LINKS = frozenset(_hessian_link(role)[0] for role in HESSIAN_LINE_ROLES.values())
 
 #: What the card says while the page has hops but none is current.
 NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
@@ -306,6 +305,9 @@ class _CardLine:
         self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.status.setAccessibleName(f"{caption} status")
         top.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+        # A line with no caption is a row of buttons alone, from the line's start.
+        self.caption.setVisible(bool(caption))
+        self.status.setVisible(bool(caption))
         # The buttons beside the status, and those that do not fit there, under the details.
         self.inline_row = QWidget(self.container)
         style_inline_group(self.inline_row)
@@ -362,8 +364,6 @@ class _CardLine:
         for action_id, text, accessible_name in LINE_ACTIONS.get(line_id, ()):
             button = QPushButton(text, self.buttons_row)
             button.setAccessibleName(accessible_name)
-            if action_id in FLOWING_LINKS:
-                button.setObjectName("overviewActionButton")
             button.setVisible(False)
             self.buttons[action_id] = button
         # What moves between the rows: a button, or a pair kept together in one holder
@@ -408,7 +408,11 @@ class _CardLine:
                 unit.setVisible(any(not member.isHidden() for member in members))
         shown = [unit for unit in self._units if not unit.isHidden()]
         status = self.status.fontMetrics().horizontalAdvance(self.status.text())
-        caption = self.caption.minimumWidth() or self.caption.sizeHint().width()
+        caption = (
+            (self.caption.minimumWidth() or self.caption.sizeHint().width())
+            if not self.caption.isHidden()
+            else -form_spacing()
+        )
         used = caption + form_spacing() + status
         count = 0
         for unit in shown:

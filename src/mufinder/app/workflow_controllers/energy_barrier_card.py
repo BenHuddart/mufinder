@@ -255,6 +255,7 @@ def _direct_route(
         )
         _endpoint_hessian_lines(p, lines, actions)
         actions.update(hessian_card_actions(p))
+        lines["hessian_batch"] = HopCardLine(visible=actions["run_missing_hessians"].visible)
         actions["nudge"] = HopCardAction(
             visible=not frozen and saddle_actions.can_nudge,
             enabled=can_relink,
@@ -629,14 +630,15 @@ _HESSIAN_TOOLTIPS = {
 def hessian_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardAction]:
     """The Hessian lines' buttons, by where Quantum Corrections stands on each.
 
-    ``Run missing Hessians…`` on the saddle's line submits a muon-only
-    Hessian for every line Quantum Corrections has neither a row nor a job for
-    (shown with its count, and disabled with the reason when there is none
-    or the hop is stale). Each line then offers, through its Quantum
-    Corrections row: ``Configure…``, ``Run local`` and ``Run on cluster``
-    for a staged row; ``Cancel`` for a queued or running job;
-    ``Inspect failure`` for a job that ended without a result; and the
-    ``Quantum Corrections →`` link for any row or job. A result is never run
+    ``Run missing Hessians…`` submits a muon-only Hessian for every line
+    Quantum Corrections has neither a row nor a job for, with their count;
+    it shows only while there is one and the hop is neither stale nor
+    result-only. Each line then offers, through its Quantum Corrections row:
+    ``Configure…``, ``Run local`` and ``Run on cluster`` for a staged row;
+    ``Cancel`` for a queued or running job; ``Inspect failure`` for a job
+    that ended without a result; and the ``Quantum Corrections →`` link for
+    a row or a job that is not running and has no usable result (a running
+    job is in the Job Dashboard, a usable result offers ``Open modes``). A result is never run
     again from here, except the saddle's own ``Run muon Hessian…`` for a
     result from an earlier geometry or in another scope, or a job that
     ended, which goes through Quantum Corrections' own questions before it
@@ -651,21 +653,16 @@ def hessian_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardActi
     frozen = p.is_stale or p.is_result_only
     missing = missing_hessian_lines(p)
     roles = [hessian_role_word(p, line_id) for line_id, _line in missing]
-    if frozen:
-        run_tooltip = "This hop is stale, so nothing runs from it until it is generated again."
-    elif missing:
-        run_tooltip = (
+    actions["run_missing_hessians"] = HopCardAction(
+        visible=bool(missing) and not frozen,
+        text=f"Run {plural(len(missing), 'missing Hessian')}…" if missing else "",
+        tooltip=(
             f"Run a muon-only Hessian in Quantum Corrections for the "
             f"{listed(roles)}, which {'has' if len(roles) == 1 else 'have'} none yet. "
             "Nothing that has a result or a job is run again."
         )
-    else:
-        run_tooltip = "Every Hessian of this hop has a row or a job in Quantum Corrections."
-    actions["run_missing_hessians"] = HopCardAction(
-        visible=True,
-        enabled=bool(missing) and not frozen,
-        text=f"Run {plural(len(missing), 'missing Hessian')}…" if missing and not frozen else "",
-        tooltip=run_tooltip,
+        if missing
+        else "",
     )
     if frozen:
         return actions
@@ -681,8 +678,9 @@ def hessian_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardActi
             # As the row menu's: a failed or stopped job, not a cancelled one.
             "inspect": disposition is OwnerDisposition.ENDED
             and row_status_can_inspect(line.status),
-            # A usable result's line offers Open modes instead, which keeps the card short.
-            "show": disposition is not OwnerDisposition.USABLE
+            # A usable result's line offers Open modes instead, and a running job is in
+            # the Job Dashboard, which keeps the card short.
+            "show": disposition not in (OwnerDisposition.USABLE, OwnerDisposition.ACTIVE)
             and (line.job_id is not None or disposition is OwnerDisposition.STAGED),
         }
         for verb, visible in shown.items():

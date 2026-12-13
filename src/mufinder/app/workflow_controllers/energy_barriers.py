@@ -2663,13 +2663,28 @@ class EnergyBarriersController(CompletedRowEditsController):
             return done
         card = view.hop_card
         if action == "run_missing_hessians":
-            # Once submitted, the saddle's Cancel or link; dismissed, the button itself.
-            focused = card.focus_line_action(
-                "hessian",
-                (hessian_action_id("cancel", "saddle"), hessian_action_id("show", "saddle"))
-                if done
-                else ("run_missing_hessians",),
-            )
+            # Once submitted, the first Hessian line's Cancel; dismissed, the button itself.
+            if done:
+                cancels = [
+                    (line_id, hessian_action_id("cancel", role))
+                    for line_id, role in HESSIAN_LINE_ROLES.items()
+                ]
+                line_id, cancel = next(
+                    (
+                        (line_id, cancel)
+                        for line_id, cancel in cancels
+                        if cancel in card.visible_action_ids()
+                    ),
+                    ("hessian", ""),
+                )
+                focused = card.focus_line_action(line_id, (cancel,) if cancel else ())
+            else:
+                # Dismissed: the button again; with nothing left to run it is gone, and the
+                # focus stays where it is.
+                focused = (
+                    card.focus_line_action("hessian_batch", ("run_missing_hessians",))
+                    or "run_missing_hessians" not in card.visible_action_ids()
+                )
         else:
             line_id, verb = HESSIAN_ROW_ACTIONS[action]
             role = HESSIAN_LINE_ROLES[line_id]

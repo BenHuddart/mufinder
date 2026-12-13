@@ -189,8 +189,8 @@ def test_run_missing_hessians_submits_the_hop_in_one_quantum_corrections_submiss
     assert _route(window) == "energy_barriers"
     for line_id in HESSIAN_LINES:
         assert card.line_text(line_id)[0] == "submitting"
-    run = card.button("run_missing_hessians")
-    assert (run.isVisible(), run.isEnabled()) == (True, False)
+    # Nothing is missing now: the button goes rather than stay greyed out.
+    assert card.button("run_missing_hessians").isHidden()
     assert window.focusWidget() is card.button("cancel_saddle_hessian")
 
 
@@ -204,8 +204,7 @@ def test_the_other_hop_sharing_the_sites_has_nothing_left_to_run(
     QApplication.processEvents()
 
     assert view.current_hop_key() == "source-key-2"
-    run = view.hop_card.button("run_missing_hessians")
-    assert (run.isVisible(), run.isEnabled()) == (True, False)
+    assert view.hop_card.button("run_missing_hessians").isHidden()
     assert "cancel_initial_hessian" in view.hop_card.visible_action_ids()
 
 
@@ -224,7 +223,8 @@ def test_the_card_follows_a_hessian_job_as_it_starts_fails_and_runs_again(
 
     window._jobs._on_local_job_started(saddle_job.id)
     assert card.line_text("hessian")[0] == "running"
-    assert _hessian_buttons(card, "hessian") == ["cancel_saddle_hessian", "show_saddle_hessian"]
+    # While it runs, Cancel alone: the Job Dashboard and Quantum Corrections show the job.
+    assert _hessian_buttons(card, "hessian") == ["cancel_saddle_hessian"]
 
     window._jobs._on_local_job_failed(saddle_job.id, "CASTEP stopped")
     window._flush_dashboard(persist=False)
@@ -235,7 +235,7 @@ def test_the_card_follows_a_hessian_job_as_it_starts_fails_and_runs_again(
         "show_saddle_hessian",
     ]
     # A failed Hessian is not missing: Run missing Hessians… does not run it again.
-    assert not card.button("run_missing_hessians").isEnabled()
+    assert card.button("run_missing_hessians").isHidden()
 
     dialogs = capture_failed_job_dialogs(monkeypatch)
     card.button("inspect_saddle_hessian").click()
@@ -312,8 +312,16 @@ def test_quantum_corrections_link_shows_the_row_on_its_page(
     hessian_page, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window, doc, ts, controller, view = hessian_page
-    _run_missing(hessian_page, monkeypatch)
+    _labels, jobs = _run_missing(hessian_page, monkeypatch)
     final_key = _line_keys(controller)[2]
+    final_job = next(
+        job
+        for job in jobs
+        if window._quantum_corrections_controller.key_for_job(job.id) == final_key
+    )
+    assert "show_final_hessian" not in view.hop_card.visible_action_ids()
+    window._jobs._on_local_job_failed(final_job.id, "CASTEP stopped")
+    window._flush_dashboard(persist=False)
 
     view.hop_card.button("show_final_hessian").click()
 
@@ -413,12 +421,20 @@ def test_nothing_destructive_lands_under_the_pointer_after_running_the_missing_h
     QApplication.processEvents()
     point = button.mapToGlobal(button.rect().center())
     assert _action_at(window, card, point) == "run_missing_hessians"
+    # Anywhere on the button, not only its centre.
+    inner = button.rect().adjusted(1, 1, -1, -1)
+    points = [
+        button.mapToGlobal(corner)
+        for corner in (inner.topLeft(), inner.topRight(), inner.bottomLeft(), inner.bottomRight())
+    ]
     _submitting(window, monkeypatch)
 
     button.click()
     QApplication.processEvents()
 
-    assert _action_at(window, card, point) not in UNSAFE_UNDER_POINTER
+    assert {_action_at(window, card, spot) for spot in (point, *points)}.isdisjoint(
+        UNSAFE_UNDER_POINTER
+    )
     assert "cancel_saddle_hessian" in card.visible_action_ids()
 
 
