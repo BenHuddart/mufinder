@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 import json
 
 import pytest
 
 import mufinder.cluster_setup as cluster_setup_module
-from mufinder.cluster_setup import load_cluster_config, load_cluster_configs, save_cluster_configs
-from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup
+from mufinder.cluster_setup import (
+    CLUSTER_PROPERTY_FIELDS,
+    USER_SETTING_FIELDS,
+    builtin_cluster,
+    builtin_profile_differences,
+    content_lost_by_update,
+    load_cluster_config,
+    load_cluster_configs,
+    moved_memory_request,
+    save_cluster_configs,
+    with_builtin_cluster_properties,
+)
+from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
+from tests.support.cluster_profiles import builtin_preset
 
 
 class _FakeSettings:
@@ -815,3 +827,364 @@ def test_cluster_setup_reads_unusable_node_groups_safely(stored: str) -> None:
     settings.setValue("clusters/custom/node_groups", stored)
 
     assert load_cluster_config(settings, "custom").node_groups == ()
+
+
+# ------------------------------------------------- built-in profile defaults
+
+
+def _preset(name: str) -> ClusterConfig:
+    return builtin_preset(name)
+
+
+def _saved(config: ClusterConfig) -> ClusterConfig:
+    """``config`` as saving and loading it gives it back."""
+
+    settings = _FakeSettings()
+    save_cluster_configs(settings, [config])
+    loaded = load_cluster_config(settings, config.name)
+    assert loaded is not None
+    return loaded
+
+
+def _differences(config: ClusterConfig) -> list[str]:
+    return [difference.text() for difference in builtin_profile_differences(config)]
+
+
+def test_every_cluster_config_field_is_a_cluster_property_or_a_user_setting() -> None:
+    names = {field.name for field in fields(ClusterConfig)}
+
+    assert CLUSTER_PROPERTY_FIELDS | USER_SETTING_FIELDS == names
+    assert not CLUSTER_PROPERTY_FIELDS & USER_SETTING_FIELDS
+
+
+@pytest.mark.parametrize("name", ["SCARF", "Redwood"])
+def test_a_saved_built_in_profile_equal_to_its_preset_has_no_differences(name: str) -> None:
+    preset = _preset(name)
+    # User settings never count, however far they are from the preset's.
+    mine = replace(
+        preset,
+        username="alice",
+        jump_username="alice",
+        auth_method="password" if preset.auth_method == "key" else "key",
+        key_path="/home/alice/.ssh/id_ed25519",
+        use_macos_keychain_passwords=True,
+        default_working_directory="/scratch/alice",
+        default_walltime="2-00:00:00",
+        default_memory_gb=12.0,
+        keyword_execution_mode="direct"
+        if preset.keyword_execution_mode != "direct"
+        else "scheduler",
+    )
+
+    assert builtin_profile_differences(_saved(mine)) == ()
+
+
+def test_a_custom_profile_has_no_differences() -> None:
+    custom = replace(_preset("SCARF"), name="SCARF old", cores_per_node=24, node_groups=())
+
+    assert builtin_profile_differences(custom) == ()
+    assert with_builtin_cluster_properties(custom) == custom
+
+
+def test_an_old_saved_scarf_profile_lists_its_cores_and_missing_nodes() -> None:
+    old = _saved(replace(_preset("SCARF"), cores_per_node=24, node_groups=(), username="alice"))
+
+    assert _differences(old) == [
+        "Cores per node: 24 (default 64)",
+        "Node groups: none (default 2 groups with memory per node)",
+    ]
+
+
+def test_a_built_in_profile_is_found_by_its_name_in_any_case() -> None:
+    old = replace(_preset("SCARF"), name="scarf", cores_per_node=24)
+
+    assert builtin_cluster("scarf").name == "SCARF"
+    assert _differences(old) == ["Cores per node: 24 (default 64)"]
+
+
+def test_redwood_node_groups_without_memory_differ_from_the_preset() -> None:
+    old = _saved(
+        replace(
+            _preset("Redwood"),
+            node_groups=(
+                ClusterNodeGroup(count=19, processes=32),
+                ClusterNodeGroup(count=28, processes=64),
+            ),
+        )
+    )
+
+    assert _differences(old) == [
+        "Node groups: 2 groups without memory per node (default 3 groups with memory per node)"
+    ]
+
+
+def test_node_groups_with_the_same_shape_but_other_figures_say_so() -> None:
+    preset = _preset("SCARF")
+    old = replace(
+        preset,
+        node_groups=tuple(replace(group, count=group.count + 1) for group in preset.node_groups),
+    )
+
+    assert _differences(old) == [
+        "Node groups: 2 groups with memory per node "
+        "(default 2 groups with memory per node, other figures)"
+    ]
+
+
+def test_connection_and_scheduler_properties_are_described_in_dialog_order() -> None:
+    old = replace(
+        _preset("Redwood"),
+        hostname="old.example.org",
+        port=2222,
+        jump_hostname="",
+        castep_executable="/opt/castep/castep.mpi",
+        keyword_shell_init="module load castep",
+        submit_command_path="",
+        accounting_command_path="/usr/bin/sacct",
+    )
+
+    assert _differences(old) == [
+        "Host name: old.example.org (default glamdring.physics.ox.ac.uk)",
+        "Port: 2222 (default 22)",
+        "Jump host name: none (default bastion.physics.ox.ac.uk)",
+        "CASTEP executable: /opt/castep/castep.mpi (default /mnt/redwoodfs/muon/castep.mpi)",
+        "Keyword shell init: module load castep (default none)",
+        "Submit command path: not set (default /usr/local/shared/bin/addqueue)",
+        "Accounting command path: /usr/bin/sacct (default /usr/local/shared/slurm/bin/sacct)",
+    ]
+
+
+def test_a_jump_host_turned_off_is_one_difference_and_its_fields_another() -> None:
+    old = replace(_preset("Redwood"), jump_host_enabled=False, jump_hostname="")
+
+    assert _differences(old) == [
+        "Jump host: not used (default used)",
+        "Jump host name: none (default bastion.physics.ox.ac.uk)",
+    ]
+
+
+def test_queue_list_differences_name_the_queues() -> None:
+    redwood = _preset("Redwood")
+    # The preset's single queue and the same queue listed are the same thing.
+    listed = replace(redwood, queues=(ClusterQueue(name="redwood"),))
+    extra = replace(redwood, queues=(ClusterQueue(name="redwood"), ClusterQueue(name="short")))
+    overridden = replace(redwood, queues=(ClusterQueue(name="redwood", max_walltime="2:00:00"),))
+    moved = replace(
+        redwood,
+        default_queue_name="short",
+        queues=(ClusterQueue(name="redwood"), ClusterQueue(name="short")),
+    )
+
+    assert _differences(listed) == []
+    assert _differences(extra) == ["Queues: redwood, short (default redwood)"]
+    assert _differences(overridden) == ["Queues: redwood, with other settings (default redwood)"]
+    assert _differences(moved) == [
+        "Default queue: short (default redwood)",
+        "Queues: redwood, short (default redwood)",
+    ]
+
+
+def test_template_differences_are_described_by_name() -> None:
+    scarf = _preset("SCARF")
+
+    # No template set falls back to the same built-in the preset names.
+    assert _differences(replace(scarf, template_script_path="")) == []
+    assert _differences(
+        replace(scarf, template_script_text="#!/bin/bash\n{{castep_command}}\n")
+    ) == ["Template script: Custom template (default Built-in SCARF template)"]
+    assert _differences(replace(scarf, template_script_path="/home/alice/jobs/slurm.sh")) == [
+        "Template script: slurm.sh (default Built-in SCARF template)"
+    ]
+
+
+def test_updating_replaces_only_the_cluster_properties() -> None:
+    preset = _preset("Redwood")
+    old = replace(
+        preset,
+        hostname="old.example.org",
+        port=2222,
+        jump_host_enabled=False,
+        jump_hostname="old-gateway.example.org",
+        jump_port=2200,
+        queue_system="SLURM",
+        cores_per_node=24,
+        node_groups=(ClusterNodeGroup(count=19, processes=32),),
+        submit_command_path="",
+        queue_check_command_path="",
+        cancel_command_path="",
+        accounting_command_path="",
+        castep_executable="castep.mpi",
+        template_script_path="/home/alice/jobs/slurm.sh",
+        template_script_text="#!/bin/bash\n",
+        keyword_shell_init="module load castep",
+        default_queue_name="short",
+        queues=(ClusterQueue(name="short"),),
+        username="alice",
+        auth_method="key",
+        key_path="/home/alice/.ssh/id_ed25519",
+        jump_username="alice2",
+        jump_auth_method="key",
+        jump_key_path="/home/alice/.ssh/gateway",
+        use_macos_keychain_passwords=True,
+        default_working_directory="/scratch/alice",
+        default_walltime="2:00:00",
+        default_memory_gb=12.0,
+        default_mem_per_cpu_gb=3.0,
+        keyword_execution_mode="scheduler",
+    )
+    assert all(getattr(old, name) != getattr(preset, name) for name in CLUSTER_PROPERTY_FIELDS)
+
+    updated = with_builtin_cluster_properties(old)
+
+    for name in CLUSTER_PROPERTY_FIELDS:
+        assert getattr(updated, name) == getattr(preset, name), name
+    # SLURM to addqueue: the per-CPU request's amount becomes the per-core default.
+    for name in USER_SETTING_FIELDS - {"default_memory_gb"}:
+        assert getattr(updated, name) == getattr(old, name), name
+    assert updated.default_memory_gb == old.default_mem_per_cpu_gb
+    assert builtin_profile_differences(updated) == ()
+
+
+def test_updating_an_addqueue_profile_keeps_its_unused_template() -> None:
+    # addqueue submits without a script: the template is neither compared nor replaced.
+    old = replace(
+        _preset("Redwood"), cores_per_node=16, template_script_text="#!/bin/bash\n{{castep}}\n"
+    )
+
+    assert _differences(old) == ["Cores per node: 16 (default 32)"]
+    assert with_builtin_cluster_properties(old).template_script_text == old.template_script_text
+
+
+def test_an_invalid_queue_or_node_cell_still_counts_as_a_difference() -> None:
+    redwood = _preset("Redwood")
+    # A cell the dialog could not read reaches the comparison as 0.
+    bad_queue = replace(redwood, queues=(ClusterQueue(name="redwood", cores_per_node=0),))
+    bad_nodes = replace(redwood, node_groups=(*redwood.node_groups[:2], ClusterNodeGroup(0, 64)))
+
+    assert _differences(bad_queue) == ["Queues: redwood, with other settings (default redwood)"]
+    assert [line.split(":")[0] for line in _differences(bad_nodes)] == ["Node groups"]
+
+
+def test_a_long_value_is_cut_short_in_its_difference() -> None:
+    init = "module purge && module load CASTEP/26.1.1-foss-2025a OpenMPI/5.0 && export OMP=1"
+    [line] = _differences(replace(_preset("SCARF"), keyword_shell_init=init))
+
+    saved = line.removeprefix("Keyword shell init: ").split(" (default ")[0]
+    assert saved.endswith("…") and len(saved) == 48
+
+
+def test_an_unused_queue_template_is_neither_compared_nor_dropped() -> None:
+    redwood = _preset("Redwood")
+    old = replace(
+        redwood,
+        cores_per_node=16,
+        queues=(ClusterQueue(name="redwood", template_script_text="#!/bin/bash\n"),),
+    )
+
+    assert _differences(old) == ["Cores per node: 16 (default 32)"]
+    updated = with_builtin_cluster_properties(old)
+    assert [queue.template_script_text for queue in updated.queues] == ["#!/bin/bash\n"]
+    assert updated.default_queue_name == "redwood"
+
+
+def test_unused_jump_host_details_are_neither_compared_nor_dropped() -> None:
+    old = replace(
+        _preset("SCARF"), cores_per_node=24, jump_hostname="gateway.example.org", jump_port=2200
+    )
+
+    assert _differences(old) == ["Cores per node: 24 (default 64)"]
+    updated = with_builtin_cluster_properties(old)
+    assert (updated.jump_hostname, updated.jump_port) == ("gateway.example.org", 2200)
+
+
+@pytest.mark.parametrize(
+    ("name", "queue_system", "memory", "expected"),
+    [
+        # A SLURM per-CPU request becomes addqueue's per-core default.
+        ("Redwood", "SLURM", {"default_mem_per_cpu_gb": 20.0}, {"default_memory_gb": 20.0}),
+        # An addqueue per-core default becomes SLURM's per-CPU request.
+        ("SCARF", "ADDQUEUE", {"default_memory_gb": 9.0}, {"default_mem_per_cpu_gb": 9.0}),
+    ],
+)
+def test_a_changed_queue_system_keeps_the_memory_amount(
+    name: str, queue_system: str, memory: dict, expected: dict
+) -> None:
+    old = replace(_preset(name), queue_system=queue_system, **memory)
+
+    updated = with_builtin_cluster_properties(old)
+
+    assert updated.queue_system == _preset(name).queue_system
+    saved = _saved(updated)
+    for field_name, value in expected.items():
+        assert getattr(saved, field_name) == value
+
+
+def test_a_long_queue_list_is_cut_short() -> None:
+    names = [f"partition-with-a-long-name-{index}" for index in range(4)]
+    old = replace(_preset("SCARF"), queues=tuple(ClusterQueue(name=name) for name in names))
+
+    [line] = [line for line in _differences(old) if line.startswith("Queues: ")]
+    assert line.startswith("Queues: partition-with-a-long-name-0")
+    assert "…" in line and len(line) < 100
+
+
+def test_the_content_an_update_discards_is_named_only_when_present() -> None:
+    scarf = _preset("SCARF")
+    redwood = _preset("Redwood")
+
+    assert content_lost_by_update(replace(scarf, cores_per_node=24)) == ""
+    assert content_lost_by_update(replace(scarf, name="Mine", template_script_text="x\n")) == ""
+    assert (
+        content_lost_by_update(replace(scarf, template_script_path="/home/alice/jobs/slurm.sh"))
+        == "This removes the template file /home/alice/jobs/slurm.sh."
+    )
+    assert (
+        content_lost_by_update(
+            replace(redwood, queues=(ClusterQueue(name="redwood"), ClusterQueue(name="extra")))
+        )
+        == "This removes the queue 'extra'."
+    )
+    assert (
+        content_lost_by_update(replace(redwood, castep_executable="castep.mpi"))
+        == "This replaces the CASTEP executable castep.mpi."
+    )
+    # addqueue uses no template, so an unused one is neither listed nor removed.
+    assert content_lost_by_update(replace(redwood, template_script_text="x\n")) == ""
+
+
+def test_a_memory_request_moves_only_with_the_queue_system() -> None:
+    redwood = _preset("Redwood")
+    scarf = _preset("SCARF")
+
+    assert moved_memory_request(replace(redwood, cores_per_node=16)) is None
+    assert moved_memory_request(
+        replace(redwood, queue_system="SLURM", default_mem_per_cpu_gb=5.25)
+    ) == (5.25, "ADDQUEUE")
+    assert moved_memory_request(replace(redwood, queue_system="SLURM")) is None
+    assert moved_memory_request(replace(scarf, queue_system="ADDQUEUE", default_memory_gb=9.0)) == (
+        9.0,
+        "SLURM",
+    )
+    # No request: the SLURM profile the update makes requests none either.
+    updated = with_builtin_cluster_properties(
+        replace(scarf, queue_system="ADDQUEUE", default_memory_gb=None, default_mem_per_cpu_gb=3.0)
+    )
+    assert updated.default_mem_per_cpu_gb is None
+    assert updated.default_walltime == scarf.default_walltime
+
+
+def test_a_queue_template_the_update_drops_is_named() -> None:
+    old = replace(
+        _preset("SCARF"),
+        default_queue_name="scarf",
+        queues=(ClusterQueue(name="scarf", template_script_text="#!/bin/bash\n"),),
+    )
+    # The preset's single default queue is not 'scarf', so this queue is extra.
+    assert "the queue 'scarf'" in content_lost_by_update(old)
+
+    redwood = replace(
+        _preset("Redwood"),
+        queue_system="SLURM",
+        queues=(ClusterQueue(name="redwood", template_script_text="#!/bin/bash\n"),),
+    )
+    assert "the template of the queue 'redwood'" in content_lost_by_update(redwood)

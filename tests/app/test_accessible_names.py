@@ -416,10 +416,14 @@ def test_the_cluster_setup_dialog_and_template_editor_name_every_control(qapp, t
         editor.hide()
         editor.deleteLater()
 
-    setup = ClusterSetupDialog(settings=settings)
+    from tests.support.cluster_profiles import old_scarf_settings
+
+    # An old saved SCARF profile shows the notice of its differences.
+    setup = ClusterSetupDialog(settings=old_scarf_settings())
     setup.show()
     qapp.processEvents()
     try:
+        assert setup._defaults_notice.isVisible()
         for index in range(setup._tabs.count()):
             setup._tabs.setCurrentIndex(index)
             qapp.processEvents()
