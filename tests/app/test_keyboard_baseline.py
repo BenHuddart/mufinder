@@ -854,7 +854,7 @@ def _choose_transition_state(ctx, *, details: bool = False):
                 structure=_cubic_host(),
                 # With geometric extras the Details toggle and the hop's line are shown.
                 candidates=_evidence_candidates() if details else _all_dimension_candidates(),
-                hop_symmetry=HopSymmetry.NONE_CLEAR if details else None,
+                hop_symmetry=HopSymmetry.MIXED if details else None,
             )
         ]
     )

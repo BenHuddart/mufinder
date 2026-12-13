@@ -1,7 +1,8 @@
-"""Evidence, provenance and order of transition-state candidates.
+"""Site-symmetry verdicts, provenance and order of transition-state candidates.
 
-The probes are rutile CoF2 (P4_2/mnm, a = 4.695 Å, c = 3.18 Å, u = 0.303) in
-undisplaced supercells, with hop endpoints in supercell-fractional coordinates.
+The probes are rutile CoF2 (P4_2/mnm, a = 4.695 Å, c = 3.18 Å, u = 0.303) and the
+GdRu2Si2 worked example (I4/mmm) in undisplaced supercells, with hop endpoints in
+supercell-fractional coordinates.
 """
 
 from __future__ import annotations
@@ -15,15 +16,15 @@ import pytest
 from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.energy_barriers import (
-    CandidateEvidence,
     HopSymmetry,
     TransitionStateCandidate,
     discover_transition_state_candidates,
     distance_to_hop_segment_ang,
     enumerate_transition_state_candidates,
 )
+from mufinder.science.site_symmetry import Exclusion, OperationKind, SiteVerdict
 from tests.support.structures import host_structure, relaxed_muon_supercell
-from tests.support.symmetry_hosts import cof2_host
+from tests.support.symmetry_hosts import cof2_host, gdru2si2_host
 
 COF2_SUPERCELL = (2, 2, 2)
 
@@ -179,16 +180,15 @@ def test_the_probe_counts_and_positions_are_those_the_generators_give(cof2_disco
             assert cand.exchanges_endpoints is bool(cand.exchange_operations)
 
 
-def test_the_along_c_midpoint_keeps_its_symmetry_evidence_and_every_method(
-    cof2_discoveries,
-) -> None:
+def test_the_along_c_midpoint_has_zero_force_and_keeps_every_method(cof2_discoveries) -> None:
     discovery = cof2_discoveries["along c"]
     top = discovery.candidates[0]
 
     assert top.wyckoff_label == "4d"
     assert top.fractional_position == pytest.approx((0.0, 0.25, 0.125))
-    assert top.evidence is CandidateEvidence.ENDPOINT_EXCHANGE
-    assert top.endpoint_fixing_operations
+    assert top.verdict is SiteVerdict.ZERO_FORCE_AT_MIDPOINT
+    assert top.site.free_force_components == 0
+    assert top.site.through_both_dimension == 1
     assert top.generating_methods == (
         "symmetry_locus",
         "wyckoff",
@@ -200,19 +200,33 @@ def test_the_along_c_midpoint_keeps_its_symmetry_evidence_and_every_method(
     assert discovery.hop_symmetry is HopSymmetry.CONSTRAINED
 
 
-def test_candidates_are_ordered_by_collision_evidence_then_distance(cof2_discoveries) -> None:
-    rank = list(CandidateEvidence)
+def test_an_exchange_operation_on_the_hop_is_a_swap_in_the_site_group(cof2_discoveries) -> None:
+    # The saved exchange flag and the site group's pair action agree at every candidate,
+    # and a swap always zeroes the force along the straight hop.
     for discovery in cof2_discoveries.values():
-        keys = [
-            (
-                cand.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
-                rank.index(cand.evidence),
-                round(float(cand.hop_distance_ang), 4),
-                tuple(round(value, 6) for value in cand.fractional_position),
-            )
-            for cand in discovery.candidates
-        ]
-        assert keys == sorted(keys)
+        for cand in discovery.candidates:
+            assert cand.site.swaps_endpoints is cand.exchanges_endpoints
+            if cand.exchanges_endpoints:
+                assert cand.site.along_hop_force_zero
+
+
+def _assert_ranked(candidates) -> None:
+    keys = [
+        (
+            cand.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
+            cand.on_endpoint,
+            list(SiteVerdict).index(cand.verdict),
+            round(float(cand.hop_distance_ang), 4),
+            tuple(round(value, 6) for value in cand.fractional_position),
+        )
+        for cand in candidates
+    ]
+    assert keys == sorted(keys)
+
+
+def test_candidates_are_ordered_by_clearance_verdict_then_distance(cof2_discoveries) -> None:
+    for discovery in cof2_discoveries.values():
+        _assert_ranked(discovery.candidates)
 
 
 def test_equal_looking_candidates_are_ordered_by_position_not_rounding_noise() -> None:
@@ -226,30 +240,20 @@ def test_equal_looking_candidates_are_ordered_by_position_not_rounding_noise() -
         start_fractional=(0.0, 0.25, 0.0),
         end_fractional=(0.0, 0.25, 1.5),
     )
-    rank = list(CandidateEvidence)
-    keys = [
-        (
-            cand.below_clearance_floor,
-            rank.index(cand.evidence),
-            round(float(cand.hop_distance_ang), 4),
-            tuple(round(value, 6) for value in cand.fractional_position),
-        )
-        for cand in candidates
-    ]
-    assert keys == sorted(keys)
+    _assert_ranked(candidates)
 
 
 def test_a_candidate_closer_than_the_clearance_floor_ranks_last(cof2_discoveries) -> None:
-    # An exchange candidate 0.7 Å from a host atom ranks below an on-hop geometric seed;
-    # one 0.9 Å away keeps its place by evidence.
+    # The zero-force midpoint 0.7 Å from a host atom ranks below an on-hop geometric
+    # seed; 0.9 Å away it keeps its place by verdict.
     along_c = cof2_discoveries["along c"].candidates
-    exchange = next(c for c in along_c if c.evidence is CandidateEvidence.ENDPOINT_EXCHANGE)
+    midpoint = along_c[0]
     seed = replace(
-        next(c for c in along_c if c.evidence is CandidateEvidence.GEOMETRIC),
+        next(c for c in along_c if c.verdict is SiteVerdict.GEOMETRIC_SEED),
         hop_distance_ang=0.0,
     )
-    too_close = replace(exchange, clearance_ang=0.7)
-    near_but_clear = replace(exchange, clearance_ang=0.9)
+    too_close = replace(midpoint, clearance_ang=0.7)
+    near_but_clear = replace(midpoint, clearance_ang=0.9)
 
     assert eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG == pytest.approx(0.8)
     assert too_close.below_clearance_floor and not near_but_clear.below_clearance_floor
@@ -263,6 +267,23 @@ def test_a_candidate_closer_than_the_clearance_floor_ranks_last(cof2_discoveries
     ]
 
 
+def test_a_candidate_on_an_endpoint_ranks_last_among_the_clear_ones(cof2_discoveries) -> None:
+    candidates = cof2_discoveries["along [110]"].candidates
+    seed = next(c for c in candidates if c.verdict is SiteVerdict.GEOMETRIC_SEED)
+    excluded = next(c for c in candidates if c.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE)
+    on_site = replace(
+        seed,
+        hop_distance_ang=0.0,
+        site=replace(
+            seed.site, verdict=SiteVerdict.NOT_A_DIRECT_SADDLE, exclusion=Exclusion.ON_INITIAL_SITE
+        ),
+    )
+
+    assert on_site.on_endpoint and not on_site.below_clearance_floor
+    ranked = sorted([on_site, excluded, seed], key=eb.transition_state_candidate_rank_key)
+    assert ranked[-1] is on_site
+
+
 def test_discovery_ranks_every_candidate_under_the_floor_last(cof2_discoveries) -> None:
     for discovery in cof2_discoveries.values():
         below = [
@@ -274,51 +295,65 @@ def test_discovery_ranks_every_candidate_under_the_floor_last(cof2_discoveries) 
         )
 
 
-def test_along_110_a_nearer_exchange_candidate_ranks_above_the_off_axis_2b_point(
-    cof2_discoveries,
-) -> None:
+def test_along_110_the_off_hop_2b_point_is_not_a_direct_saddle(cof2_discoveries) -> None:
     candidates = cof2_discoveries["along [110]"].candidates
     top = candidates[0]
     assert top.wyckoff_label == "4g"
-    assert top.evidence is CandidateEvidence.ENDPOINT_EXCHANGE
+    assert top.verdict is SiteVerdict.EXCHANGE_AXIS
     assert top.hop_distance_ang == pytest.approx(0.0, abs=1e-6)
-    # The 2b Voronoi point 1.66 Å off this 3.32 Å hop is on an exchange element too:
-    # it stays in the main list, below the nearer exchange candidates.
+    # The 2b point 1.66 Å off this hop is on an exchange element too, but its
+    # inversion sends the sites to another pair: it ranks after every clear candidate
+    # with another verdict and stays in the main list, with its zero force reported.
     two_b = next(cand for cand in candidates if cand.wyckoff_label == "2b")
-    assert two_b.evidence is CandidateEvidence.ENDPOINT_EXCHANGE
-    assert two_b.hop_distance_ang == pytest.approx(1.66, abs=0.01)
+    assert two_b.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE
+    assert two_b.site.exclusion is Exclusion.PAIR_MOVED
+    assert two_b.site.moving_operation == (OperationKind.INVERSION, 1)
+    assert two_b.site.free_force_components == 0
+    assert two_b.site.swaps_endpoints
     assert not two_b.is_geometric_extra
-    nearer = [
+    others = [
         cand
         for cand in candidates
-        if cand.evidence is CandidateEvidence.ENDPOINT_EXCHANGE
-        and cand.hop_distance_ang < two_b.hop_distance_ang
+        if not cand.below_clearance_floor and cand.verdict is not SiteVerdict.NOT_A_DIRECT_SADDLE
     ]
-    assert nearer and all(candidates.index(c) < candidates.index(two_b) for c in nearer)
+    assert all(candidates.index(c) < candidates.index(two_b) for c in others)
 
 
-def test_only_unconstrained_voronoi_and_wyckoff_seeds_are_geometric_extras(
-    cof2_discoveries,
-) -> None:
+def test_only_identity_voronoi_and_wyckoff_seeds_are_geometric_extras(cof2_discoveries) -> None:
     generic = cof2_discoveries["generic to 4c"]
-    assert generic.hop_symmetry is HopSymmetry.IDENTITY_ONLY
+    # Two special points off this generic hop have no force at all, so the line counts them.
+    assert generic.hop_symmetry is HopSymmetry.CONSTRAINED
     assert generic.hop_operation_count == 0
-    assert all(cand.evidence is CandidateEvidence.GEOMETRIC for cand in generic.candidates)
-    # The IDPP seed is never an extra; every Voronoi or Wyckoff seed here is.
-    assert [cand.source for cand in generic.candidates if not cand.is_geometric_extra] == [
-        "idpp_midpoint"
-    ]
     assert generic.candidates[0].source == "idpp_midpoint"
+    assert generic.candidates[0].verdict is SiteVerdict.GEOMETRIC_SEED
     assert generic.candidates[0].hop_distance_ang == pytest.approx(0.0, abs=1e-6)
-
-    along_110 = cof2_discoveries["along [110]"].candidates
-    extras = [cand for cand in along_110 if cand.is_geometric_extra]
-    assert extras and all(cand.evidence is CandidateEvidence.GEOMETRIC for cand in extras)
-    assert all(
-        cand.is_geometric_extra
-        for cand in along_110
-        if cand.evidence is CandidateEvidence.GEOMETRIC and cand.source != "idpp_midpoint"
+    for cand in generic.candidates:
+        methods = set(cand.generating_methods)
+        assert cand.is_geometric_extra is (
+            cand.verdict is SiteVerdict.GEOMETRIC_SEED
+            and methods <= {"wyckoff", "voronoi_aperture"}
+        )
+    # A Wyckoff seed whose site symmetry moves the pair stays in the main list.
+    assert any(
+        cand.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE and not cand.is_geometric_extra
+        for cand in generic.candidates
     )
+
+
+def test_the_site_judge_follows_a_moved_position(cof2_discoveries) -> None:
+    candidates = cof2_discoveries["along [110]"].candidates
+    top = candidates[0]
+    two_b = next(cand for cand in candidates if cand.wyckoff_label == "2b")
+    general = next(cand for cand in candidates if cand.verdict is SiteVerdict.GEOMETRIC_SEED)
+
+    at_2b = top.site_judge.judge(two_b.unwrapped_fractional_position)
+    at_general = top.site_judge.judge(general.unwrapped_fractional_position)
+    at_top = top.site_judge.judge(top.unwrapped_fractional_position)
+
+    assert at_2b.site == two_b.site and at_2b.wyckoff_label == "2b"
+    assert at_general.site.verdict is SiteVerdict.GEOMETRIC_SEED
+    assert at_general.wyckoff_label == general.wyckoff_label
+    assert at_top.site == top.site and at_top.wyckoff_label == "4g"
 
 
 def test_distance_to_the_hop_is_to_the_finite_unwrapped_segment() -> None:
@@ -330,14 +365,18 @@ def test_distance_to_the_hop_is_to_the_finite_unwrapped_segment() -> None:
     assert distance_to_hop_segment_ang((5.4, 2.0, 2.0), start, end, lattice) == pytest.approx(1.0)
 
 
-def test_undetected_symmetry_still_gives_geometric_seeds(monkeypatch) -> None:
+def test_undetected_symmetry_leaves_every_candidate_undetermined(monkeypatch) -> None:
+    # Detection failure never falls back to the identity: no candidate is called a
+    # geometric seed, and none moves out of sight under Details for being one.
     monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
 
     discovery = _discover("along c")
 
     assert discovery.hop_symmetry is HopSymmetry.UNDETERMINED
     assert discovery.candidates
-    assert all(cand.evidence is CandidateEvidence.GEOMETRIC for cand in discovery.candidates)
+    assert all(cand.verdict is SiteVerdict.SYMMETRY_UNDETERMINED for cand in discovery.candidates)
+    judged = discovery.candidates[0].site_judge.judge((0.1, 0.2, 0.3))
+    assert judged.site.verdict is SiteVerdict.SYMMETRY_UNDETERMINED
 
 
 def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypatch) -> None:
@@ -356,13 +395,88 @@ def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypat
         )
 
 
-def test_symmetry_with_no_clear_candidate_says_so(monkeypatch) -> None:
-    # With a floor this high, no candidate on a symmetry element is clear of the host.
-    monkeypatch.setattr(eb, "TS_CANDIDATE_CLEARANCE_FLOOR_ANG", 10.0)
-    discovery = _discover("along c")
+#: The GdRu2Si2 worked example's hops in its 2×2×1 supercell: (start, end) supercell-
+#: fractional, and the two muon sites in host-fractional coordinates. Site 1 is 8g,
+#: site 2 a 16m position.
+_SITE_1_Z = 0.0715606
+GDRU2SI2_HOPS = {
+    "site 1 along c": (
+        (0.0, 0.75, 0.5 + _SITE_1_Z),
+        (0.0, 0.75, 0.5 - _SITE_1_Z),
+        (0.0, 0.5, 0.5 + _SITE_1_Z),
+        (0.0, 0.5, 0.5 - _SITE_1_Z),
+    ),
+    "site 1 along [1 -1 0]": (
+        (0.25, 0.0, _SITE_1_Z),
+        (0.0, 0.25, _SITE_1_Z),
+        (0.5, 0.0, _SITE_1_Z),
+        (0.0, 0.5, _SITE_1_Z),
+    ),
+    "site 1 to site 2": (
+        (0.75, 0.0, 1.0 - _SITE_1_Z),
+        (0.8952341, 0.1047659, 0.8393515),
+        (0.5, 0.0, 1.0 - _SITE_1_Z),
+        (0.7904682, 0.2095318, 0.8393515),
+    ),
+}
 
-    assert discovery.hop_symmetry is HopSymmetry.NONE_CLEAR
-    assert discovery.hop_operation_count > 0
+
+@pytest.fixture(scope="module")
+def gdru2si2_discoveries() -> dict[str, eb.TransitionStateDiscovery]:
+    host = gdru2si2_host()
+    found = {}
+    for name, (start, end, host_start, host_end) in GDRU2SI2_HOPS.items():
+        found[name] = discover_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=relaxed_muon_supercell(host, (2, 2, 1), host_start),
+            product_structure=relaxed_muon_supercell(host, (2, 2, 1), host_end),
+            start_fractional=start,
+            end_fractional=end,
+        )
+    return found
+
+
+def test_gdru2si2_along_c_has_its_4c_midpoint_first(gdru2si2_discoveries) -> None:
+    discovery = gdru2si2_discoveries["site 1 along c"]
+    top = discovery.candidates[0]
+
+    assert top.wyckoff_label == "4c"
+    assert top.verdict is SiteVerdict.ZERO_FORCE_AT_MIDPOINT
+    assert discovery.hop_symmetry is HopSymmetry.CONSTRAINED
+    _assert_ranked(discovery.candidates)
+
+
+def test_gdru2si2_across_the_diagonal_mirror(gdru2si2_discoveries) -> None:
+    candidates = gdru2si2_discoveries["site 1 along [1 -1 0]"].candidates
+    top = candidates[0]
+    # The 16m points on the diagonal mirror between the sites exchange them.
+    assert top.wyckoff_label == "16m"
+    assert top.verdict is SiteVerdict.EXCHANGE_PLANE
+    assert top.site.free_force_components == 2
+    assert top.hop_distance_ang == pytest.approx(0.0, abs=1e-6)
+    # The 8h point beside the hop has a twofold that moves the pair.
+    eight_h = next(cand for cand in candidates if cand.wyckoff_label == "8h")
+    assert eight_h.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE
+    assert eight_h.site.exclusion is Exclusion.PAIR_MOVED
+    # The 4e point on the fourfold axis is under the floor and not a direct saddle.
+    four_e = next(cand for cand in candidates if cand.wyckoff_label == "4e")
+    assert four_e.site_symmetry_symbol == "4mm"
+    assert four_e.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE
+    assert four_e.below_clearance_floor and candidates[-1] is four_e
+    _assert_ranked(candidates)
+
+
+def test_gdru2si2_site_1_to_site_2_has_no_exchange(gdru2si2_discoveries) -> None:
+    discovery = gdru2si2_discoveries["site 1 to site 2"]
+
+    assert discovery.hop_symmetry is HopSymmetry.MIXED
+    assert not any(cand.site.swaps_endpoints for cand in discovery.candidates)
+    assert discovery.candidates[0].source == "idpp_midpoint"
+    assert discovery.candidates[0].verdict is SiteVerdict.GEOMETRIC_SEED
+    assert {cand.verdict for cand in discovery.candidates} == {
+        SiteVerdict.GEOMETRIC_SEED,
+        SiteVerdict.NOT_A_DIRECT_SADDLE,
+    }
 
 
 def test_an_idpp_seed_that_fell_back_says_so(monkeypatch) -> None:

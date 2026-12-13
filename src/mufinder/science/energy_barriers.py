@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import combinations
 import logging
@@ -41,6 +41,13 @@ from mufinder.science.lattice import (
     wrap_fractional,
 )
 from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
+from mufinder.science.site_symmetry import (
+    Exclusion,
+    SiteJudgement,
+    SiteVerdict,
+    judge_site,
+    site_pair_action,
+)
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     SymmetryOperations,
@@ -132,41 +139,32 @@ GEOMETRIC_EXTRA_METHODS = frozenset({"wyckoff", "voronoi_aperture"})
 TS_CANDIDATE_CLEARANCE_FLOOR_ANG = 0.8
 
 
-class CandidateEvidence(StrEnum):
-    """What a transition-state candidate's position is known to have, strongest first.
-
-    ``ENDPOINT_EXCHANGE``: a lifted hop operation that swaps the two specified
-    endpoint images fixes the candidate. ``ENDPOINT_LINE_OR_PLANE``: a non-identity
-    lifted operation that fixes both endpoints fixes it, so it lies on a line or
-    plane through both. ``GEOMETRIC``: neither; it is a geometric seed only.
-    """
-
-    ENDPOINT_EXCHANGE = "endpoint_exchange"
-    ENDPOINT_LINE_OR_PLANE = "endpoint_line_or_plane"
-    GEOMETRIC = "geometric"
-
-
-_EVIDENCE_RANK = {
-    CandidateEvidence.ENDPOINT_EXCHANGE: 0,
-    CandidateEvidence.ENDPOINT_LINE_OR_PLANE: 1,
-    CandidateEvidence.GEOMETRIC: 2,
+#: The verdicts in search order; the chooser ranks clear candidates by it.
+_VERDICT_RANK = {
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: 0,
+    SiteVerdict.EXCHANGE_AXIS: 1,
+    SiteVerdict.EXCHANGE_PLANE: 2,
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: 3,
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: 4,
+    SiteVerdict.GEOMETRIC_SEED: 5,
+    SiteVerdict.SYMMETRY_UNDETERMINED: 6,
+    SiteVerdict.NOT_A_DIRECT_SADDLE: 7,
 }
 
 
 class HopSymmetry(StrEnum):
-    """What the hop's symmetry search found, for the line above its candidates.
+    """What the site symmetry of a hop's sampled positions found, for the line above them.
 
-    ``CONSTRAINED``: a candidate clear of the host lies on a hop operation's fixed
-    set. ``IDENTITY_ONLY``: only the identity fixes or exchanges the hop.
-    ``UNDETERMINED``: the host's symmetry could not be detected; the candidates
-    are geometric. ``NONE_CLEAR``: the hop has operations, but no candidate on
-    their fixed sets is clear of the host (by the clearance floor).
+    ``CONSTRAINED``: at least one sampled position has zero force along the straight
+    hop by symmetry. ``IDENTITY_ONLY``: every sampled position's site symmetry is
+    verified to be the identity alone. ``UNDETERMINED``: the host's symmetry could not
+    be detected. ``MIXED``: anything else, which has no line.
     """
 
     CONSTRAINED = "constrained"
     IDENTITY_ONLY = "identity_only"
     UNDETERMINED = "undetermined"
-    NONE_CLEAR = "none_clear"
+    MIXED = "mixed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +229,10 @@ class TransitionStateCandidate:
     hop_distance_ang: float | None = None
     #: Whether the IDPP seed fell back to the linear midpoint (``idpp_midpoint`` only).
     idpp_linear_fallback: bool = False
+    #: What the site symmetry at this position says about the hop; ``None`` until judged.
+    site: SiteJudgement | None = None
+    #: Judges any other position of the same hop, for a candidate the user moves.
+    site_judge: CandidateSiteJudge | None = field(default=None, compare=False, repr=False)
 
     @property
     def below_clearance_floor(self) -> bool:
@@ -239,25 +241,33 @@ class TransitionStateCandidate:
         return self.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
 
     @property
-    def evidence(self) -> CandidateEvidence:
-        """The strongest verified evidence for this position."""
+    def verdict(self) -> SiteVerdict:
+        """The site-symmetry verdict on this position; undetermined until judged."""
 
-        if self.exchange_operations or self.exchanges_endpoints:
-            return CandidateEvidence.ENDPOINT_EXCHANGE
-        if self.endpoint_fixing_operations:
-            return CandidateEvidence.ENDPOINT_LINE_OR_PLANE
-        return CandidateEvidence.GEOMETRIC
+        return self.site.verdict if self.site is not None else SiteVerdict.SYMMETRY_UNDETERMINED
+
+    @property
+    def on_endpoint(self) -> bool:
+        """The position coincides with one of the hop's endpoints."""
+
+        return self.site is not None and self.site.exclusion in (
+            Exclusion.ON_INITIAL_SITE,
+            Exclusion.ON_FINAL_SITE,
+        )
 
     @property
     def is_geometric_extra(self) -> bool:
-        """A Voronoi or Wyckoff seed no verified hop operation fixes: a chooser's ``Details`` row.
+        """A Voronoi or Wyckoff seed with no site-symmetry constraint: a ``Details`` row.
 
         This is the seam for catalogue matches, which will also keep a candidate
         in the main list once they exist.
         """
 
         methods = set(self.generating_methods or (self.source,))
-        return self.evidence is CandidateEvidence.GEOMETRIC and methods <= GEOMETRIC_EXTRA_METHODS
+        return (
+            self.verdict in (SiteVerdict.GEOMETRIC_SEED, SiteVerdict.SYMMETRY_UNDETERMINED)
+            and methods <= GEOMETRIC_EXTRA_METHODS
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -2626,21 +2636,104 @@ def _make_ts_candidate(
 
 def transition_state_candidate_rank_key(
     candidate: TransitionStateCandidate,
-) -> tuple[bool, int, float, tuple[float, ...]]:
-    """The candidates' order: the chooser lists them by this key.
+) -> tuple[bool, bool, int, float, tuple[float, ...]]:
+    """The candidates' order, a search preference: the chooser lists them by this key.
 
     Clear of the host first (at least :data:`TS_CANDIDATE_CLEARANCE_FLOOR_ANG` from
-    every host atom); then the evidence class; then the distance to the finite
-    unwrapped hop segment (to 1e-4 Å); then the fractional position (to 1e-6), so
-    floating-point noise never decides between equal-looking candidates.
+    every host atom); within each, a position on an endpoint last; then the verdict
+    in search order, with ``Not a direct saddle`` after every other; then the
+    distance to the finite unwrapped hop segment (to 1e-4 Å), then the fractional
+    position (to 1e-6), so floating-point noise never decides between equal-looking
+    candidates.
     """
 
     return (
         candidate.below_clearance_floor,
-        _EVIDENCE_RANK[candidate.evidence],
+        candidate.on_endpoint,
+        _VERDICT_RANK[candidate.verdict],
         round(float(candidate.hop_distance_ang or 0.0), 4),
         tuple(round(float(value), 6) for value in candidate.fractional_position),
     )
+
+
+@dataclass(frozen=True, slots=True)
+class PositionSymmetry:
+    """The site symmetry of one position on a hop: its verdict and Wyckoff label."""
+
+    site: SiteJudgement
+    wyckoff_label: str
+    site_symmetry_symbol: str | None
+
+
+@dataclass(eq=False)
+class CandidateSiteJudge:
+    """Judges positions of one hop by the site symmetry of the pristine host.
+
+    It holds the operations discovery uses, the supercell lattice and the unwrapped
+    endpoints, so the chooser can judge a position the user moves a candidate to.
+    With ``determined`` False the host's symmetry was not detected and every
+    position is ``Symmetry undetermined``.
+    """
+
+    rotations: np.ndarray
+    translations: np.ndarray
+    lattice: np.ndarray
+    start_fractional: np.ndarray
+    end_fractional: np.ndarray
+    determined: bool
+    tolerance_ang: float
+    coincidence_tolerance_ang: float
+    pristine_structure: Structure
+    supercell_matrix: np.ndarray
+    symprec: float
+    occupancy_tolerance_ang: float
+    _wyckoff_cache: dict[tuple[int, ...], tuple[str, str | None]] = field(default_factory=dict)
+
+    def judge(self, unwrapped_fractional: Sequence[float] | np.ndarray) -> PositionSymmetry:
+        """The verdict and Wyckoff label at an unwrapped supercell fractional position."""
+
+        point = np.asarray(unwrapped_fractional, dtype=float).reshape(3)
+        if self.determined:
+            action = site_pair_action(
+                point,
+                self.start_fractional,
+                self.end_fractional,
+                self.rotations,
+                self.translations,
+                self.lattice,
+                tolerance_ang=self.tolerance_ang,
+            )
+        else:
+            action = None
+        if action is None:
+            site = SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED)
+        else:
+            site = judge_site(
+                action,
+                point @ self.lattice,
+                self.start_fractional @ self.lattice,
+                self.end_fractional @ self.lattice,
+                tolerance_ang=self.tolerance_ang,
+                coincidence_tolerance_ang=self.coincidence_tolerance_ang,
+            )
+        # Positions with the same operations fixing them share a Wyckoff position.
+        key = action.operation_indices if action is not None and action.determined else None
+        cached = self._wyckoff_cache.get(key) if key is not None else None
+        if cached is None:
+            f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
+            match = wyckoff_label_for_position(
+                self.pristine_structure,
+                f_host,
+                symprec=self.symprec,
+                occupancy_tolerance_ang=self.occupancy_tolerance_ang,
+            )
+            cached = (
+                match.label if match.matched else "",
+                match.site_symmetry_symbol if match.matched else None,
+            )
+            if key is not None:
+                self._wyckoff_cache[key] = cached
+        return PositionSymmetry(site=site, wyckoff_label=cached[0], site_symmetry_symbol=cached[1])
 
 
 def _method_rank(method: str) -> int:
@@ -2750,14 +2843,12 @@ def discover_transition_state_candidates(
     adds unoccupied corridor special Wyckoff positions, Voronoi / Delaunay
     shared-face/edge apertures, and the IDPP central point.
 
-    Each candidate records the lifted operations that fix its unwrapped
-    position (:class:`CandidateEvidence`). Duplicates within
-    ``dedup_tolerance_ang`` merge, keeping the highest-symmetry locus and the
-    union of their generating methods. Candidates are ordered: clear of the host
-    first; then endpoint exchange, then a line or plane through both endpoints,
-    then geometric seeds; then distance to the finite unwrapped hop segment;
-    then fractional position. When the host's symmetry cannot be detected the
-    candidates are geometric and the hop line says so.
+    Duplicates within ``dedup_tolerance_ang`` merge, keeping the highest-symmetry
+    locus and the union of their generating methods. Each surviving candidate is
+    judged by its site symmetry and what that does to the endpoint pair
+    (:class:`CandidateSiteJudge`) and ordered by
+    :func:`transition_state_candidate_rank_key`. When the host's symmetry cannot be
+    detected every candidate is ``Symmetry undetermined``.
     """
 
     reactant_atoms = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -3132,39 +3223,45 @@ def discover_transition_state_candidates(
         # Otherwise the duplicate is a periodic image of the kept point, a cell away
         # along the hop: it is dropped, and its methods do not describe the kept point.
 
-    deduplicated.sort(key=transition_state_candidate_rank_key)
-
-    # Attach host-cell Wyckoff labels to deduplicated survivors.
+    judge = CandidateSiteJudge(
+        rotations=np.asarray(path_ops[0], dtype=float),
+        translations=np.asarray(path_ops[1], dtype=float),
+        lattice=lattice,
+        start_fractional=np.asarray(f_start, dtype=float),
+        end_fractional=np.asarray(f_end, dtype=float),
+        determined=symmetry_determined,
+        tolerance_ang=hop_tol_ang,
+        coincidence_tolerance_ang=float(occupancy_tolerance_ang),
+        pristine_structure=pristine_structure,
+        supercell_matrix=np.asarray(supercell_matrix, dtype=float),
+        symprec=float(symprec),
+        occupancy_tolerance_ang=float(occupancy_tolerance_ang),
+    )
     labelled: list[TransitionStateCandidate] = []
     for cand in deduplicated:
-        f_host = _wrap_fractional_clean(
-            np.asarray(cand.fractional_position, dtype=float) @ supercell_matrix
-        )
-        match = wyckoff_label_for_position(
-            pristine_structure,
-            f_host,
-            symprec=symprec,
-            occupancy_tolerance_ang=occupancy_tolerance_ang,
-        )
+        position = judge.judge(cand.unwrapped_fractional_position)
         labelled.append(
             replace(
                 cand,
-                wyckoff_label=match.label if match.matched else "",
-                site_symmetry_symbol=match.site_symmetry_symbol if match.matched else None,
+                wyckoff_label=position.wyckoff_label,
+                site_symmetry_symbol=position.site_symmetry_symbol,
+                site=position.site,
+                site_judge=judge,
             )
         )
+    labelled.sort(key=transition_state_candidate_rank_key)
+
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
     if not symmetry_determined:
         hop_symmetry = HopSymmetry.UNDETERMINED
-    elif not hop_operation_count:
-        hop_symmetry = HopSymmetry.IDENTITY_ONLY
-    elif any(
-        cand.evidence is not CandidateEvidence.GEOMETRIC and not cand.below_clearance_floor
-        for cand in labelled
-    ):
+    elif any(cand.site is not None and cand.site.along_hop_force_zero for cand in labelled):
         hop_symmetry = HopSymmetry.CONSTRAINED
+    elif labelled and all(
+        cand.site is not None and cand.site.operation_count == 1 for cand in labelled
+    ):
+        hop_symmetry = HopSymmetry.IDENTITY_ONLY
     else:
-        hop_symmetry = HopSymmetry.NONE_CLEAR
+        hop_symmetry = HopSymmetry.MIXED
     return TransitionStateDiscovery(
         candidates=tuple(labelled),
         hop_symmetry=hop_symmetry,
