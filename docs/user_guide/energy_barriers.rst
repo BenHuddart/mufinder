@@ -17,8 +17,10 @@ them. From there, MuFinder supports two complementary routes for each hop, one
 page built around the hop:
 
 1. **The direct saddle route.** For
-   high-symmetry hops, crystal (or collinear magnetic) symmetry often restricts
-   the saddle to a 0D point, 1D line, or 2D plane. Exploring those loci in 3D,
+   high-symmetry hops, crystal (or collinear magnetic) symmetry often fixes a
+   0D point, 1D line, or 2D plane that a symmetric route between the two sites
+   must cross, a natural place to look for the saddle (it does not have to be
+   there: see `Transition-state candidates`_). Exploring those loci in 3D,
    relaxing a saved transition state under symmetry or muon-fixed constraints,
    and checking its Muon-only Hessian in :doc:`/user_guide/quantum_corrections`
    verifies whether the stationary point is a true first-order saddle (one
@@ -89,7 +91,8 @@ Running the workflow
 3. **Find a transition state (optional).** Click ``Choose…`` on the card's
    ``Candidate`` line. The ``Choose transition state`` window opens beside the
    page with the hop selected: inspect its 0D/1D/2D symmetry loci and
-   geometric corridor candidates in 3D alongside live host-clearance and
+   geometric corridor candidates in 3D, each labelled with what the pristine
+   host's symmetry says about it (see `How candidates are judged`_), alongside live host-clearance and
    optional UEP profiles, slide free coordinates or snap to maximum clearance /
    UEP saddle, and click ``Save transition state``. Saving does not link it: in
    ``Saved transition states``, select it and click ``Link to this hop``.
@@ -247,7 +250,9 @@ The step card
     ``Relaxation``, where ``Muon Sites > Relaxations`` stands on relaxing it
     (``not staged``, ``staged, not submitted``, the job's status, ``failed``
     or ``cancelled``, or ``relaxed (2×2×2)`` with the cell it relaxed in) and
-    its pre-constraint muon force. Its buttons drive the relaxation's row in
+    its pre-constraint muon force, shown only when a relaxation of the
+    transition state measured it (a force a muon Hessian measured shows only in
+    the ``|F_μ|`` column of ``Saved transition states``). Its buttons drive the relaxation's row in
     ``Muon Sites > Relaxations`` without leaving the page, through that page's
     own dialogs and questions, and the row shows there as the card left it:
     ``Stage relaxation`` when it has no row (a row the transition state already
@@ -408,11 +413,19 @@ The step card
 The ``Choose transition state`` window
   A resizable window beside the page holding the transition-state explorer,
   which scrolls sideways when the window is narrower than the explorer:
-  hop selector, candidate loci (with their ``Path bend``, the angle
-  initial site–transition state–final site, 180° when they are in line), 3D corridor viewer with symmetry
-  planes/axes/points and optional UEP isosurface, live clearance and UEP
-  profile plot, dimension-adaptive locus sliders and fractional edits,
-  ``Snap to max clearance``, ``Snap to UEP`` and ``Save transition state``,
+  hop selector, candidate loci (with their ``Symmetry`` verdict, ``Distance to
+  straight hop (Å)``, ``Clearance (Å)`` and ``Site–candidate–site angle``, 180°
+  when the candidate is in line with the sites; see
+  `Transition-state candidates`_), a card under the list giving the selected
+  candidate's verdict, and under the card two rows of locus controls: the
+  dimension-adaptive sliders (or the fixed point) with ``Save transition
+  state``, then the fractional edits with ``Snap to max clearance`` and ``Snap
+  to UEP``. Beside that column, running its full height, are the 3D corridor
+  viewer with symmetry planes/axes/points and optional UEP isosurface, and
+  below it the live clearance and UEP profile plot, which keeps its height
+  while the viewer takes any height the window gains (drag the divider between
+  them to change that). The viewer does not move as the selected candidate
+  changes between a point, a line and a plane. All of this sits
   above ``Saved transition states`` (showing locus, relaxation status worded
   as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
@@ -535,6 +548,199 @@ earlier stay available for inspection and submission while the user prepares
 another pair. Stale endpoints (reclassified to a transition state) or stale
 linked saddles (reclassified to an equilibrium stopping site) are flagged on
 the row and on the card and blocked from NEB submission until resolved.
+
+Transition-state candidates
+---------------------------
+
+The ``Choose transition state`` window looks for candidate transition-state
+positions in a corridor around the straight hop. Four methods find them:
+
+- **Symmetry locus.** The pristine host's operations (respecting its collinear
+  spin pattern, as for the hops) that leave both endpoint muon positions in
+  place, or swap them, are taken onto this hop's own endpoints rather than a
+  periodic image of them. MuFinder takes the points, lines and planes they
+  leave in place and, on a line or plane, the point of largest clearance from
+  the host atoms inside the corridor.
+- **Wyckoff position.** Unoccupied special positions of the host in the
+  corridor.
+- **Voronoi aperture.** Shared faces, edges and cavities of the host atoms'
+  Voronoi/Delaunay construction in the corridor.
+- **IDPP midpoint.** The central image of an IDPP interpolation of the hop, or
+  the linear midpoint when IDPP fails or brings the muon closer to the host
+  (``linear midpoint (IDPP fell back)``).
+
+Positions found by more than one method within 0.001 Å, at the same point of
+the hop, are one candidate, which lists every method that found it in its
+``Symmetry`` tooltip. A periodic image of a kept point, a cell away along the
+hop, is dropped without adding its method.
+
+A line at the top of the window states the model every verdict rests on:
+``Symmetry predictions use the pristine host and the selected site images.
+Host relaxation can lower this symmetry.`` The ``How candidates are judged``
+link at the end of the ``Hop`` row opens the next section.
+
+How candidates are judged
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Each candidate is judged by the operations of the pristine host (the same
+operations, respecting its collinear spin pattern, that find the hops) that
+leave the candidate in place. Each such operation is taken once as the affine
+map that fixes the hop's own unwrapped candidate, and that same map is applied
+to the hop's unwrapped initial and final sites. It then fixes both sites,
+swaps them, fixes one of them, or sends the pair to a different pair. A
+direct saddle here means a stationary point with one unstable direction whose
+two downhill paths end at the selected sites. Every operation that leaves such
+a point in place maps the point and its two downhill paths onto themselves, so
+it must keep the pair of sites. The verdicts follow from that and from one
+more fact: the force on the muon at the candidate lies along the line or
+plane the operations leave in place, and is zero at a point they leave alone.
+
+The ``Symmetry`` column shows the verdict; the card under the list shows it
+as a title, with the live clearance, angle and UEP beside it and the sentence
+below. A bar down the card's left edge is green for a symmetry constraint
+(the first five verdicts below), grey for a geometric seed and amber for
+``Symmetry undetermined`` and ``Not a direct saddle``. The card keeps room for three lines of sentence, so moving between
+rows does not move the list; a longer text makes the card taller rather than
+being cut. The verdict cell's tooltip gives the
+same sentence, then the methods that found the candidate (once a candidate has
+been moved, the methods it started from):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 22 30 48
+
+   * - Verdict
+     - When
+     - Sentence
+   * - ``Zero force at midpoint``
+     - an operation swaps the sites and the operations leave only this point
+     - Symmetry makes the muon force zero here in all directions. Check the
+       muon modes with the host fixed.
+   * - ``Exchange axis``
+     - a rotation about an axis through the candidate swaps the sites
+     - A rotation about this axis swaps the sites. The force along the
+       straight hop is zero everywhere on the axis.
+   * - ``Exchange plane``
+     - a mirror through the candidate swaps the sites
+     - This mirror swaps the sites. The force along the straight hop is zero
+       throughout the plane.
+   * - ``Line through both sites``
+     - every operation fixes both sites, they leave a line, and the candidate
+       lies between the sites
+     - Both sites lie on this line. The transverse force vanishes. Scan
+       between the sites for possible barriers.
+   * - ``Plane through both sites``
+     - every operation fixes both sites and they leave a plane
+     - Both sites lie in this plane. The normal force vanishes. An in-plane
+       band tests one possible route.
+   * - ``Geometric seed``
+     - only the identity leaves the candidate in place
+     - Only the identity fixes this position.
+   * - ``Symmetry undetermined``
+     - the operations, or where they send the sites, could not be
+       established at the working tolerance
+     - The site symmetry could not be established at the working tolerance.
+   * - ``Not a direct saddle``
+     - an operation sends the pair of sites to a different pair; the
+       candidate coincides with a site; or, on a line that every operation
+       leaves in place with both sites, the candidate lies beyond a site
+     - The operation, named, maps these sites to a different pair. An ordinary
+       saddle here cannot descend directly to both selected sites. Or: This
+       position coincides with the initial (final) site. Or: Both sites lie on
+       the same side of this point on the symmetry line.
+
+``Symmetry undetermined`` is decided first, then ``Not a direct saddle``, then
+the rest. A ``Not a direct saddle`` sentence goes on with the force symmetry
+still gives, when it gives one: ``Symmetry makes the muon force zero here in
+all directions.`` or ``The force along the straight hop is zero here.`` A
+verdict says nothing about a route through several steps or one that breaks
+the symmetry. Notes follow the sentence: a mirror or axis that contains only
+one of the sites is named (``This mirror contains the initial site.``), the
+initial site's before the final site's, and a
+candidate at a special point that also lies on a line or plane through both
+sites says so (``It also lies on a plane through both sites.``).
+
+The verdict is about a smooth energy surface with the pristine host's
+symmetry, and nothing in it is measured. A host that distorts around the muon
+can lower the symmetry; a relaxation on a line or plane stays on it and finds
+a stationary point there, but which one, and whether it is this hop's saddle,
+symmetry does not say. Measuring the muon modes takes a Muon-only Hessian
+(host fixed), and showing that a point connects the sites takes a converged
+band.
+
+Moving a candidate, by dragging, a snap or a coordinate edit, judges the new
+position again: the verdict, the card, the Wyckoff label and the site
+symmetry saved with the transition state follow the position (while dragging,
+the verdict follows each step and the Wyckoff label once the drag pauses or the
+transition state is saved), while the
+constraint used to relax it and the methods that found it stay the
+candidate's. A moved IDPP or Voronoi seed is named by the Wyckoff position it
+is now on, and its tooltip keeps the method it started from. Where the site
+symmetry cannot be established, at a moved position or for any candidate of a
+hop whose symmetry could not be detected, no Wyckoff label is shown, a general
+position is named by its coordinates alone (not ``General``), and the
+saved transition state records its stabiliser order and endpoint exchange as
+unknown.
+
+Order and the clearance floor
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Candidates are listed clear of the host first, then, within each tier, the
+ones that coincide with a site (within 0.05 Å, whether or not their symmetry
+is known) last. Then come the verdicts in the order
+``Zero force at midpoint``, ``Exchange axis``, ``Exchange plane``, ``Line
+through both sites``, ``Plane through both sites``, ``Geometric seed``,
+``Symmetry undetermined`` and ``Not a direct saddle``, then ``Distance to
+straight hop (Å)``, the distance from the candidate to the straight hop
+between the unwrapped sites (to the nearer site beyond either end), then
+position. The distance is compared to 0.0001 Å and the fractional position to
+1e-6, so rounding noise never decides between two equal-looking candidates.
+The order is a search preference, not an energy ranking or a likelihood.
+
+Clear means at least 0.8 Å from every host atom: below typical muon–anion bond
+lengths of about 1.0 Å, so a candidate bonded to an anion is not demoted. A
+candidate closer than that, or on a host atom (only the IDPP seed can be),
+ranks last; its ``Clearance (Å)`` tooltip, its ``Symmetry`` tooltip and the
+card say ``Closer than 0.8 Å to a host atom: ranked last.``, and it can still
+be selected. The selected row's ``Clearance (Å)`` is measured live in the
+pristine host, and its notes follow that value: a candidate that discovery
+ranked last but that is clear there says ``Ranked last: discovery measured it
+closer than 0.8 Å to a host atom.``, and one that is clear by discovery's
+measure but not live says ``Closer than 0.8 Å to a host atom.`` The floor only orders the list: no candidate is removed.
+``Clearance (Å)``, the distance to the nearest host atom, measures collisions,
+not energy.
+
+Voronoi apertures and Wyckoff positions judged ``Geometric seed`` or
+``Symmetry undetermined`` wait under a collapsed ``Details (N geometric
+candidates)`` toggle beside the list's heading; any other verdict keeps them in the list.
+When they are all there is, or every other candidate is closer than 0.8 Å to
+a host atom, judged ``Not a direct saddle`` or on a site while one of them is
+clear of the host, they are listed in order with no ``Details`` toggle. The candidate's locus (``0D point``, ``1D
+line``, ``2D plane`` or ``3D general``, with its site symmetry) is in the
+``Candidate`` tooltip.
+
+A line above the list counts what the sampled positions show:
+
+- ``N sampled positions have zero force along the straight hop by
+  symmetry.``: the candidates judged ``Zero force at midpoint``, ``Exchange
+  axis`` or ``Exchange plane``;
+- ``N sampled positions lie on a line or plane through both sites.``: the
+  candidates judged ``Line through both sites`` or ``Plane through both
+  sites``. When both kinds are present, both sentences are shown;
+- ``Only the identity was found at the sampled positions.``: every candidate
+  is a geometric seed;
+- ``Symmetry could not be determined.``: the host's symmetry could not be
+  detected, and every candidate is ``Symmetry undetermined``. This needs both
+  relaxed endpoint muons already on the hop's ends (within ten times the
+  symmetry tolerance, 0.01 Å by default). A hop to a symmetry image of a
+  relaxed site needs the symmetry to map its endpoints onto the hop, so there
+  the chooser shows the failure with ``Retry`` instead.
+
+Only verdicts are counted: a ``Not a direct saddle`` candidate is not, even
+when its sentence says the force along the hop is zero there. A hop with none
+of these verdicts that is not identity-only shows no line. The positions
+counted are only those MuFinder sampled: a point it did not try is not ruled
+out.
 
 A hop before its band
 ---------------------

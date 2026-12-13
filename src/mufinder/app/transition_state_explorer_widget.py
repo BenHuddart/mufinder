@@ -16,18 +16,21 @@ from typing import Any
 
 from matplotlib.axes import Axes
 import numpy as np
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QBrush, QColor
+from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, QTimer, Qt, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QPushButton,
     QSizePolicy,
     QSlider,
     QSplitter,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -53,6 +56,7 @@ from mufinder.app.theme import (
     style_plot_axes,
     style_plot_legend,
     style_slider,
+    style_verdict_card,
 )
 from mufinder.app.workflow_table_utils import (
     NO_VALUE_TEXT,
@@ -65,14 +69,22 @@ from mufinder.app.workflow_table_utils import (
     table_natural_width,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
+from mufinder.branding import DOCUMENTATION_URL
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
+from mufinder.domain.text import listed, plural
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     HopProfile,
+    TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
+    HopSymmetry,
     LocusEvaluation,
+    PositionSymmetry,
     TransitionStateCandidate,
+    THROUGH_BOTH_VERDICTS,
+    ZERO_ALONG_HOP_VERDICTS,
     clip_plane_to_cell_mesh,
+    distance_to_hop_segment_ang,
     evaluate_locus_position,
     hop_clearance_profile,
     hop_uep_profile,
@@ -84,6 +96,7 @@ from mufinder.science.lattice import (
     lattice_matrix,
     shortest_translation_length,
 )
+from mufinder.science.site_symmetry import Exclusion, OperationKind, SiteJudgement, SiteVerdict
 from mufinder.science.uep import UepField
 from mufinder.services.quantum_results import HessianVerdictKind, WARNING_MARK
 
@@ -101,6 +114,8 @@ _MIN_SAVED_ROWS = 2
 _MAX_SAVED_ROWS = 4
 _CANDIDATES_PANE_MAX_MIN_WIDTH = 420
 _UEP_PROFILE_DEBOUNCE_MS = 35
+#: A moved position's Wyckoff label is looked up once a drag has paused this long (ms).
+_LABEL_DEBOUNCE_MS = 150
 _WORKER_POLL_INTERVAL_MS = 15
 _UEP_CACHE_MAX_SIZE = 64
 _SNAP_UEP_LABEL = "Snap to UEP"
@@ -113,13 +128,159 @@ _CONFIRMED_SADDLE_VERDICTS = frozenset(
     }
 )
 
-_CANDIDATE_HEADERS = ("Candidate", "Locus", "Clearance (Å)", "Path bend")
+#: The long headers wrap, so the table stays narrow beside the viewer.
+_CANDIDATE_HEADERS = (
+    "Candidate",
+    "Symmetry",
+    "Distance to\nstraight hop (Å)",
+    "Clearance\n(Å)",
+    "Site–candidate–\nsite angle",
+)
 _CANDIDATE_HEADER_TOOLTIPS = {
     "Candidate": "Symmetry label or geometric source of the candidate transition state.",
-    "Locus": "Symmetry-invariant subspace dimension and site-symmetry symbol.",
-    "Clearance (Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
-    "Path bend": "Bend angle A–TS–B along the piecewise hop pathway (180° is collinear).",
+    "Symmetry": (
+        "What the candidate's site symmetry, in the pristine host, says about it as a "
+        "saddle between the two selected sites."
+    ),
+    "Distance to\nstraight hop (Å)": (
+        "Distance in Å from the candidate to the straight hop between the two sites."
+    ),
+    "Clearance\n(Å)": "Distance from the candidate muon position to the nearest host atom in Å.",
+    "Site–candidate–\nsite angle": (
+        "Angle between the directions from the candidate to the two sites (180° is collinear)."
+    ),
 }
+_DISTANCE_COLUMN = 2
+#: The Symmetry column's narrowest width, for a small window: a verdict cut short there
+#: is whole on the card under the table and in the cell's tooltip.
+_SYMMETRY_COLUMN_FLOOR_TEXT = "Exch…"
+_CLEARANCE_COLUMN = 3
+_BEND_COLUMN = 4
+
+#: The model the verdicts rest on, stated once at the top of the explorer.
+MODEL_TEXT = (
+    "Symmetry predictions use the pristine host and the selected site images. "
+    "Host relaxation can lower this symmetry."
+)
+#: The user-guide section that explains the verdicts.
+CANDIDATES_JUDGED_URL = (
+    f"{DOCUMENTATION_URL}user_guide/energy_barriers.html#how-candidates-are-judged"
+)
+CANDIDATES_JUDGED_TEXT = "How candidates are judged"
+
+#: The Symmetry column, by verdict.
+VERDICT_TEXT = {
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: "Zero force at midpoint",
+    SiteVerdict.EXCHANGE_AXIS: "Exchange axis",
+    SiteVerdict.EXCHANGE_PLANE: "Exchange plane",
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: "Line through both sites",
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: "Plane through both sites",
+    SiteVerdict.NOT_A_DIRECT_SADDLE: "Not a direct saddle",
+    SiteVerdict.GEOMETRIC_SEED: "Geometric seed",
+    SiteVerdict.SYMMETRY_UNDETERMINED: "Symmetry undetermined",
+}
+#: What each verdict says, for the selected row's card and the Symmetry cell's tooltip.
+VERDICT_SENTENCE = {
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: (
+        "Symmetry makes the muon force zero here in all directions. Check the muon modes "
+        "with the host fixed."
+    ),
+    SiteVerdict.EXCHANGE_AXIS: (
+        "A rotation about this axis swaps the sites. The force along the straight hop is "
+        "zero everywhere on the axis."
+    ),
+    SiteVerdict.EXCHANGE_PLANE: (
+        "This mirror swaps the sites. The force along the straight hop is zero throughout "
+        "the plane."
+    ),
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: (
+        "Both sites lie on this line. The transverse force vanishes. Scan between the sites "
+        "for possible barriers."
+    ),
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: (
+        "Both sites lie in this plane. The normal force vanishes. An in-plane band tests one "
+        "possible route."
+    ),
+    SiteVerdict.GEOMETRIC_SEED: "Only the identity fixes this position.",
+    SiteVerdict.SYMMETRY_UNDETERMINED: (
+        "The site symmetry could not be established at the working tolerance."
+    ),
+}
+PAIR_MOVED_SENTENCE = (
+    "{operation} maps these sites to a different pair. An ordinary saddle here cannot "
+    "descend directly to both selected sites."
+)
+ON_SITE_SENTENCE = "This position coincides with the {endpoint} site."
+BEYOND_AN_ENDPOINT_SENTENCE = "Both sites lie on the same side of this point on the symmetry line."
+ZERO_FORCE_SENTENCE = "Symmetry makes the muon force zero here in all directions."
+ZERO_ALONG_HOP_SENTENCE = "The force along the straight hop is zero here."
+THROUGH_BOTH_NOTE = "It also lies on a {kind} through both sites."
+#: The verdict card's left bar, by verdict: a constraint, a seed, or a caution.
+_VERDICT_TONE = {
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: "constraint",
+    SiteVerdict.EXCHANGE_AXIS: "constraint",
+    SiteVerdict.EXCHANGE_PLANE: "constraint",
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: "constraint",
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: "constraint",
+    SiteVerdict.GEOMETRIC_SEED: "muted",
+    SiteVerdict.NOT_A_DIRECT_SADDLE: "warning",
+    SiteVerdict.SYMMETRY_UNDETERMINED: "warning",
+}
+_ORDER_WORDS = {2: "twofold", 3: "threefold", 4: "fourfold", 6: "sixfold"}
+#: The line above a hop's candidates, by what the site symmetry of its sampled
+#: positions found; none in mixed cases.
+HOP_SYMMETRY_TEXT = {
+    HopSymmetry.IDENTITY_ONLY: "Only the identity was found at the sampled positions.",
+    HopSymmetry.UNDETERMINED: "Symmetry could not be determined.",
+}
+ZERO_ALONG_HOP_COUNT_TEXT = "{count} zero force along the straight hop by symmetry."
+THROUGH_BOTH_COUNT_TEXT = "{count} on a line or plane through both sites."
+_HOP_SYMMETRY_TOOLTIP = {
+    HopSymmetry.CONSTRAINED: (
+        "Counted over the positions MuFinder sampled for this hop, in the pristine host. "
+        "Positions that cannot be a direct saddle are not counted."
+    ),
+    HopSymmetry.IDENTITY_ONLY: (
+        "No operation of the pristine host other than the identity fixes any position "
+        "MuFinder sampled for this hop."
+    ),
+    HopSymmetry.UNDETERMINED: (
+        "The host's symmetry could not be detected, so no candidate's site symmetry is known."
+    ),
+}
+DETAILS_TOGGLE_TEXT = "Details ({count})"
+#: A candidate under the clearance floor: its Clearance cell's tooltip and a note on
+#: its verdict. It stays in the list and can be selected.
+TOO_CLOSE_TEXT = f"Closer than {TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom: ranked last."
+#: The live clearance is under the floor, but discovery's clearance was not.
+LIVE_TOO_CLOSE_TEXT = f"Closer than {TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom."
+#: Discovery ranked the candidate last, but its live clearance is over the floor.
+RANKED_LAST_TEXT = (
+    f"Ranked last: discovery measured it closer than "
+    f"{TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom."
+)
+
+
+def clearance_floor_note(candidate: TransitionStateCandidate, live_below: bool | None) -> str:
+    """What the clearance floor says of a row: its ranking, and the live clearance shown.
+
+    ``live_below`` is whether the live clearance in the row is under the floor, or
+    ``None`` while the row shows discovery's clearance.
+    """
+
+    ranked_last = candidate.below_clearance_floor
+    if live_below is None or live_below == ranked_last:
+        return TOO_CLOSE_TEXT if ranked_last else ""
+    return LIVE_TOO_CLOSE_TEXT if live_below else RANKED_LAST_TEXT
+
+
+_METHOD_WORDS = {
+    "symmetry_locus": "symmetry locus",
+    "wyckoff": "Wyckoff position",
+    "voronoi_aperture": "Voronoi aperture",
+    "idpp_midpoint": "IDPP midpoint",
+}
+_IDPP_FALLBACK_WORDS = "linear midpoint (IDPP fell back)"
 
 _SAVED_HEADERS = (
     "Transition state",
@@ -165,6 +326,8 @@ class ExplorerHopOption:
     structure: Structure | None = None
     candidates: tuple[TransitionStateCandidate, ...] = ()
     uep_field: UepField | None = None
+    #: What the hop's symmetry search found, once its candidates are discovered.
+    hop_symmetry: HopSymmetry | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -184,6 +347,31 @@ class ExplorerCandidateState:
     path_length_ang: float | None
     reaction_coordinate: float | None
     lateral_offset_ang: float | None
+    #: The site symmetry where the user moved the candidate; ``None`` where it was found.
+    position_symmetry: PositionSymmetry | None = None
+
+    @property
+    def site(self) -> SiteJudgement | None:
+        """The verdict and its facts at this position."""
+
+        if self.position_symmetry is not None:
+            return self.position_symmetry.site
+        return self.candidate.site
+
+    @property
+    def displayed_candidate(self) -> TransitionStateCandidate:
+        """The candidate at this position, with its Wyckoff label, for its name."""
+
+        if self.position_symmetry is None:
+            return self.candidate
+        return replace(
+            self.candidate,
+            fractional_position=self.fractional_position,
+            unwrapped_fractional_position=self.unwrapped_fractional_position,
+            cartesian_position_ang=self.cartesian_position_ang,
+            wyckoff_label=self.position_symmetry.wyckoff_label,
+            site_symmetry_symbol=self.position_symmetry.site_symmetry_symbol,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,8 +393,9 @@ class TransitionStateSavePayload:
     clearance_ang: float
     uep_potential_ev: float | None
     hop_angle_deg: float | None
-    exchanges_endpoints: bool
-    stabilizer_order: int
+    #: ``None`` when the site symmetry at a moved position could not be established.
+    exchanges_endpoints: bool | None
+    stabilizer_order: int | None
     locus_coordinates_ang: tuple[float, ...]
 
 
@@ -298,7 +487,27 @@ def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
     if candidate.source == "voronoi_aperture":
         return "Voronoi aperture"
     coords = _format_frac_tuple(candidate.fractional_position)
-    return f"{wyckoff} · {coords}" if wyckoff else f"General · {coords}"
+    if wyckoff:
+        return f"{wyckoff} · {coords}"
+    # A general position is a claim about the site symmetry; without one, only the place.
+    if candidate.verdict is SiteVerdict.SYMMETRY_UNDETERMINED:
+        return coords
+    return f"General · {coords}"
+
+
+def _state_display_name(state: ExplorerCandidateState) -> str:
+    """The Candidate cell for the selected position: once moved, named by where it is.
+
+    A moved 3D seed is named by the Wyckoff position it is now on, not by the method that
+    found it, which its tooltip keeps (``Started from …``).
+    """
+
+    displayed = state.displayed_candidate
+    if state.position_symmetry is None or int(displayed.locus_dimension) != 3:
+        return _candidate_display_name(displayed)
+    coords = _format_frac_tuple(displayed.fractional_position)
+    label = displayed.wyckoff_label.strip()
+    return f"{label} · {coords}" if label else coords
 
 
 def _candidate_locus_label(candidate: TransitionStateCandidate) -> str:
@@ -312,6 +521,195 @@ def _candidate_locus_label(candidate: TransitionStateCandidate) -> str:
     if dim == 2:
         return f"2D plane{sym_suffix}"
     return "3D general"
+
+
+def _method_words(candidate: TransitionStateCandidate) -> list[str]:
+    methods = candidate.generating_methods or (candidate.source,)
+    return [
+        _IDPP_FALLBACK_WORDS
+        if method == "idpp_midpoint" and candidate.idpp_linear_fallback
+        else _METHOD_WORDS.get(method, "geometric search")
+        for method in methods
+    ]
+
+
+def _operation_words(kind: OperationKind, order: int) -> str:
+    if kind is OperationKind.INVERSION:
+        return "Inversion"
+    if kind is OperationKind.MIRROR:
+        return "A mirror"
+    fold = _ORDER_WORDS.get(order, f"{order}-fold")
+    if kind is OperationKind.ROTOINVERSION:
+        return f"A {fold} rotoinversion"
+    return f"A {fold} rotation"
+
+
+def _endpoint_element_note(kind: OperationKind, order: int, endpoint: str) -> str:
+    if kind is OperationKind.MIRROR:
+        return f"This mirror contains the {endpoint} site."
+    fold = _ORDER_WORDS.get(order, f"{order}-fold")
+    return f"This {fold} axis passes through the {endpoint} site."
+
+
+def _verdict_of(candidate: TransitionStateCandidate, site: SiteJudgement | None) -> SiteVerdict:
+    if site is not None:
+        return site.verdict
+    return candidate.verdict
+
+
+def candidate_verdict_text(
+    candidate: TransitionStateCandidate, *, site: SiteJudgement | None = None
+) -> str:
+    """The Symmetry column: the verdict on the candidate, or on ``site`` when given."""
+
+    return VERDICT_TEXT[_verdict_of(candidate, site)]
+
+
+def candidate_verdict_sentence(
+    candidate: TransitionStateCandidate,
+    *,
+    site: SiteJudgement | None = None,
+    below_floor: bool | None = None,
+) -> str:
+    """What the verdict says, then the notes on the row: the verdict card's text.
+
+    ``site`` judges a position the user moved the candidate to; ``below_floor`` is
+    whether the live clearance shown is under the floor (see :func:`clearance_floor_note`).
+    """
+
+    site = site if site is not None else candidate.site
+    verdict = _verdict_of(candidate, site)
+    lines: list[str] = []
+    if verdict is SiteVerdict.NOT_A_DIRECT_SADDLE and site is not None:
+        if site.exclusion is Exclusion.ON_INITIAL_SITE:
+            lines.append(ON_SITE_SENTENCE.format(endpoint="initial"))
+        elif site.exclusion is Exclusion.ON_FINAL_SITE:
+            lines.append(ON_SITE_SENTENCE.format(endpoint="final"))
+        elif site.exclusion is Exclusion.BEYOND_AN_ENDPOINT:
+            lines.append(BEYOND_AN_ENDPOINT_SENTENCE)
+        else:
+            kind, order = site.moving_operation or (OperationKind.ROTATION, 2)
+            lines.append(PAIR_MOVED_SENTENCE.format(operation=_operation_words(kind, order)))
+        # The force is reported apart from the verdict.
+        if site.free_force_components == 0:
+            lines.append(ZERO_FORCE_SENTENCE)
+        elif site.along_hop_force_zero:
+            lines.append(ZERO_ALONG_HOP_SENTENCE)
+    else:
+        lines.append(VERDICT_SENTENCE[verdict])
+    if site is not None:
+        lines.extend(
+            _endpoint_element_note(element.kind, element.order, element.endpoint)
+            # The initial site's note before the final site's.
+            for element in sorted(
+                site.endpoint_elements, key=lambda element: element.endpoint != "initial"
+            )
+        )
+        if site.through_both_dimension in (1, 2) and verdict not in (
+            SiteVerdict.LINE_THROUGH_BOTH_SITES,
+            SiteVerdict.PLANE_THROUGH_BOTH_SITES,
+        ):
+            kind = "line" if site.through_both_dimension == 1 else "plane"
+            lines.append(THROUGH_BOTH_NOTE.format(kind=kind))
+    note = clearance_floor_note(candidate, below_floor)
+    if note:
+        lines.append(note)
+    return " ".join(lines)
+
+
+def candidate_verdict_tooltip(
+    candidate: TransitionStateCandidate,
+    *,
+    site: SiteJudgement | None = None,
+    below_floor: bool | None = None,
+    moved: bool = False,
+) -> str:
+    """The Symmetry cell's tooltip: the card's text and every method that found the candidate.
+
+    ``moved``: the user has moved the candidate, so the methods found where it started.
+    """
+
+    methods = listed(_method_words(candidate))
+    found_by = f"Started from {methods}." if moved else f"Found by {methods}."
+    sentence = candidate_verdict_sentence(candidate, site=site, below_floor=below_floor)
+    return f"{sentence} {found_by}"
+
+
+def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
+    """Whether the live clearance shown for the selected position is under the floor."""
+
+    if not math.isfinite(state.clearance_ang):
+        return None
+    return state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
+
+
+def _is_weak_main_row(candidate: TransitionStateCandidate) -> bool:
+    """A main row that is no reason to keep clear geometric seeds out of sight."""
+
+    return (
+        candidate.below_clearance_floor
+        or candidate.on_endpoint
+        or candidate.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE
+    )
+
+
+def _display_order(
+    candidates: Sequence[TransitionStateCandidate],
+) -> list[TransitionStateCandidate]:
+    """The main list in its ranked order, then the geometric extras under Details.
+
+    When every main row is under the clearance floor, on an endpoint or not a direct
+    saddle, and an extra is clear, nothing waits under Details: the ranked order is
+    the list, and it puts clear geometric seeds ahead of those rows.
+    """
+
+    main = [cand for cand in candidates if not cand.is_geometric_extra]
+    extras = [cand for cand in candidates if cand.is_geometric_extra]
+    if all(_is_weak_main_row(cand) for cand in main) and not all(
+        cand.below_clearance_floor for cand in extras
+    ):
+        return list(candidates)
+    return [*main, *extras]
+
+
+def _details_start(displayed: Sequence[TransitionStateCandidate]) -> int:
+    """The first row under Details: the end of the list when nothing waits there.
+
+    Nothing does when the extras are all there is, or when they rank among the main
+    candidates because no main row is a reason to hide them.
+    """
+
+    main = sum(1 for cand in displayed if not cand.is_geometric_extra)
+    if main and all(cand.is_geometric_extra for cand in displayed[main:]):
+        return main
+    return len(displayed)
+
+
+def hop_symmetry_text(
+    hop_symmetry: HopSymmetry | None, candidates: Sequence[TransitionStateCandidate]
+) -> str:
+    """The line above a hop's candidates; empty when there is none."""
+
+    if hop_symmetry is HopSymmetry.CONSTRAINED:
+        # Only the verdicts count: a position excluded as a direct saddle is not counted,
+        # whatever its force sentence says.
+        exchange = sum(1 for cand in candidates if cand.verdict in ZERO_ALONG_HOP_VERDICTS)
+        through_both = sum(1 for cand in candidates if cand.verdict in THROUGH_BOTH_VERDICTS)
+        sentences = []
+        if exchange:
+            sentences.append(
+                ZERO_ALONG_HOP_COUNT_TEXT.format(
+                    count=plural(exchange, "sampled position has", "sampled positions have")
+                )
+            )
+        if through_both:
+            sentences.append(
+                THROUGH_BOTH_COUNT_TEXT.format(
+                    count=plural(through_both, "sampled position lies", "sampled positions lie")
+                )
+            )
+        return " ".join(sentences)
+    return HOP_SYMMETRY_TEXT.get(hop_symmetry, "") if hop_symmetry is not None else ""
 
 
 def _hop_bend_angle_deg(
@@ -745,6 +1143,88 @@ class _HopProfilePlot(QWidget):
         self._canvas.draw_idle()
 
 
+#: The longest text the verdict card shows: its height is fixed for it, so the layout
+#: never moves when the selection changes.
+#: Lines of sentence the verdict card always keeps room for: most verdicts need one or two,
+#: so moving between ordinary rows never changes its height. A longer text grows the card
+#: rather than being cut.
+_CARD_SENTENCE_LINES = 3
+
+
+class _VerdictCard(QFrame):
+    """The selected candidate's verdict: a bold title, what it says, and its live metrics.
+
+    A bar down the left edge carries its tone: the palette's ``success`` colour for a
+    symmetry constraint, muted for a geometric seed, warning for a caution.
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        style_verdict_card(self, "muted")
+        self.setAccessibleName("Selected candidate's symmetry")
+        layout = QVBoxLayout(self)
+        # A card's side margins, half its top and bottom: the card sits under the table
+        # and every pixel it keeps is a table row the chooser loses.
+        margins = card_margins()
+        layout.setContentsMargins(margins.left(), SPACING.xs, margins.right(), SPACING.xs)
+        layout.setSpacing(SPACING.xs)
+        self.title_label = QLabel("", self)
+        self.title_label.setAccessibleName("Symmetry verdict")
+        title_font = QFont(self.title_label.font())
+        title_font.setBold(True)
+        self.title_label.setFont(title_font)
+        self.sentence_label = QLabel("", self)
+        self.sentence_label.setWordWrap(True)
+        self.sentence_label.setAccessibleName("What the verdict says")
+        self.sentence_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self.sentence_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.metrics_label = ElidingLabel("", self)
+        self.metrics_label.setAccessibleName("Selected candidate's clearance")
+        style_hint_text(self.metrics_label)
+        # The live metrics share the title's row, leaving the sentence the card's height.
+        self.metrics_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        title_row.setSpacing(form_spacing())
+        title_row.addWidget(self.title_label)
+        title_row.addWidget(self.metrics_label, 1)
+        layout.addLayout(title_row)
+        layout.addWidget(self.sentence_label)
+        self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+
+    def set_verdict(self, title: str, sentence: str, tone: str) -> None:
+        self.title_label.setText(title)
+        self.sentence_label.setText(sentence)
+        self.sentence_label.setToolTip(sentence)
+        style_verdict_card(self, tone)
+        self._fix_sentence_height()
+
+    def clear(self) -> None:
+        self.set_verdict("", "", "muted")
+        self.metrics_label.setText("")
+
+    def resizeEvent(self, event) -> None:  # noqa: N802 - Qt API naming.
+        super().resizeEvent(event)
+        self._fix_sentence_height()
+
+    def _fix_sentence_height(self) -> None:
+        width = self.sentence_label.width()
+        if width <= 0:
+            return
+        metrics = self.sentence_label.fontMetrics()
+        reserved = metrics.lineSpacing() * (_CARD_SENTENCE_LINES - 1) + metrics.height()
+        needed = max(
+            reserved,
+            metrics.boundingRect(
+                QRect(0, 0, width, 10_000),
+                int(Qt.TextFlag.TextWordWrap),
+                self.sentence_label.text(),
+            ).height(),
+        )
+        if self.sentence_label.height() != needed:
+            self.sentence_label.setFixedHeight(needed)
+
+
 class TransitionStateExplorerWidget(QWidget):
     """Interactive 3D symmetry-element explorer and Saved transition states handoff panel.
 
@@ -778,6 +1258,9 @@ class TransitionStateExplorerWidget(QWidget):
         self._uep_field: UepField | None = None
         self._hops: list[ExplorerHopOption] = []
         self._candidates: list[TransitionStateCandidate] = []
+        #: Rows from here on are geometric extras, under the collapsed ``Details`` toggle.
+        self._details_start: int = 0
+        self._hop_symmetry: HopSymmetry | None = None
         self._saved_rows: list[SavedTransitionStateRow] = []
 
         self._active_hop_key: str = ""
@@ -812,6 +1295,12 @@ class TransitionStateExplorerWidget(QWidget):
         self._uep_debounce_timer.setSingleShot(True)
         self._uep_debounce_timer.setInterval(_UEP_PROFILE_DEBOUNCE_MS)
         self._uep_debounce_timer.timeout.connect(self._dispatch_pending_uep_profile)
+        # While a slider or edit is dragged, the moved position's verdict is judged at
+        # every step but its Wyckoff label, a host-symmetry search, once it settles.
+        self._label_debounce_timer = QTimer(self)
+        self._label_debounce_timer.setSingleShot(True)
+        self._label_debounce_timer.setInterval(_LABEL_DEBOUNCE_MS)
+        self._label_debounce_timer.timeout.connect(self._apply_pending_label)
 
         self._uep_snap_generation = 0
         self._uep_snap_busy = False
@@ -850,6 +1339,30 @@ class TransitionStateExplorerWidget(QWidget):
         layout.setContentsMargins(card_margins())
         layout.setSpacing(SPACING.xs)
 
+        # The model every verdict rests on, and where the verdicts are explained.
+        model_row = QHBoxLayout()
+        model_row.setContentsMargins(0, 0, 0, 0)
+        model_row.setSpacing(form_spacing())
+        self._model_label = QLabel(MODEL_TEXT, self._explorer_group)
+        self._model_label.setWordWrap(True)
+        self._model_label.setAccessibleName("Symmetry model")
+        style_hint_text(self._model_label)
+        # Styled as the hop card's links; a button keeps the Tab walk whole.
+        self._judged_link = QPushButton(CANDIDATES_JUDGED_TEXT, self._explorer_group)
+        self._judged_link.setObjectName("overviewActionButton")
+        # A link, not the dialog's default: Enter in the table or an edit must not open it.
+        self._judged_link.setAutoDefault(False)
+        self._judged_link.setDefault(False)
+        self._judged_link.setAccessibleName(CANDIDATES_JUDGED_TEXT)
+        self._judged_link.setToolTip(
+            "Open the user guide's description of how candidates are judged."
+        )
+        self._judged_link.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl(CANDIDATES_JUDGED_URL))
+        )
+        model_row.addWidget(self._model_label, 1)
+        layout.addLayout(model_row)
+
         # Hop selector row
         hop_row = QHBoxLayout()
         hop_row.setContentsMargins(0, 0, 0, 0)
@@ -874,6 +1387,9 @@ class TransitionStateExplorerWidget(QWidget):
         hop_row.addWidget(hop_label)
         hop_row.addWidget(self._hop_combo, 1)
         hop_row.addWidget(self._hop_summary_label, 1)
+        # On the hop row rather than beside the model line, so the model line stays one
+        # line of hint text and the table keeps the height.
+        hop_row.addWidget(self._judged_link)
         layout.addLayout(hop_row)
 
         # Main horizontal splitter: Candidate Loci table (left) | 3D viewer + PlotFrame (right)
@@ -887,23 +1403,64 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._candidates_heading = QLabel("Candidate loci", self._candidates_pane)
         style_hint_text(self._candidates_heading)
-        left_layout.addWidget(self._candidates_heading)
+        # The seeds toggle shares the heading's row, so the table keeps the height.
+        heading_row = QHBoxLayout()
+        heading_row.setContentsMargins(0, 0, 0, 0)
+        heading_row.setSpacing(form_spacing())
+        heading_row.addWidget(self._candidates_heading, 1)
+        left_layout.addLayout(heading_row)
+
+        self._hop_symmetry_label = QLabel("", self._candidates_pane)
+        self._hop_symmetry_label.setWordWrap(True)
+        self._hop_symmetry_label.setAccessibleName("Hop symmetry")
+        self._hop_symmetry_label.setVisible(False)
+        left_layout.addWidget(self._hop_symmetry_label)
 
         self._candidates_table = create_workflow_table(
             _CANDIDATE_HEADERS,
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
-            resize_to_contents_columns=(2, 3),
+            resize_to_contents_columns=(0, _DISTANCE_COLUMN, _CLEARANCE_COLUMN, _BEND_COLUMN),
             stretch_last_section=False,
             accessible_name="Candidate loci",
             parent=self._candidates_pane,
         )
         set_header_tooltips(self._candidates_table, _CANDIDATE_HEADER_TOOLTIPS)
-        distribute_spare_column_width(self._candidates_table, {0: 3, 1: 2})
+        # The other columns fit their contents; Symmetry takes the rest. Its verdicts are
+        # short, and the card under the table and the cell's tooltip say what each means.
+        self._candidates_table.horizontalHeader().setSectionResizeMode(
+            1, QHeaderView.ResizeMode.Interactive
+        )
+        # A narrow floor keeps the table unscrolled in a small window, where the verdicts
+        # elide; at the chooser's usual sizes the spare width keeps them whole.
+        self._candidates_table.setColumnWidth(
+            1, self._candidates_table.fontMetrics().horizontalAdvance(_SYMMETRY_COLUMN_FLOOR_TEXT)
+        )
+        distribute_spare_column_width(self._candidates_table, {1: 1})
+        # A cut-short label keeps its start, which says which kind of evidence it is.
+        self._candidates_table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._candidates_table.setToolTip(
             "Select a candidate symmetry locus or geometric midpoint to inspect it in 3D."
         )
         self._candidates_table.itemSelectionChanged.connect(self._on_candidate_selection_changed)
         left_layout.addWidget(self._candidates_table, 1)
+
+        self._details_toggle = QToolButton(self._candidates_pane)
+        self._details_toggle.setObjectName("sectionToggleButton")
+        self._details_toggle.setCheckable(True)
+        self._details_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self._details_toggle.setArrowType(Qt.ArrowType.RightArrow)
+        self._details_toggle.setAccessibleName("Show geometric seeds")
+        self._details_toggle.setToolTip(
+            "Show the Voronoi and Wyckoff seeds whose site symmetry is the identity alone "
+            "or could not be established."
+        )
+        self._details_toggle.toggled.connect(self._on_details_toggled)
+        self._details_toggle.setVisible(False)
+        heading_row.addWidget(self._details_toggle)
+
+        self._verdict_card = _VerdictCard(self._candidates_pane)
+        self._metrics_label = self._verdict_card.metrics_label
+        left_layout.addWidget(self._verdict_card)
 
         self._candidates_empty_label = make_empty_state_label(
             _EMPTY_HOPS_MESSAGE, parent=self._candidates_pane
@@ -915,6 +1472,11 @@ class TransitionStateExplorerWidget(QWidget):
         self._retry_discovery_button.clicked.connect(self._on_retry_discovery_clicked)
         self._retry_discovery_button.setVisible(False)
         left_layout.addWidget(self._retry_discovery_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        # The locus controls sit under the card, in this column only, so the viewer
+        # column runs the explorer's full height and never moves with them. They are
+        # built after Retry, which stays the dialog's (hidden) default: Enter in the
+        # table or an edit must not save a transition state.
+        left_layout.addWidget(self._build_locus_controls_bar(self._candidates_pane))
 
         self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
         self._right_splitter.setChildrenCollapsible(False)
@@ -926,34 +1488,39 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._right_splitter.addWidget(self._viewer)
         self._right_splitter.addWidget(self._profile_plot)
-        self._right_splitter.setStretchFactor(0, 3)
-        self._right_splitter.setStretchFactor(1, 2)
-        self._right_splitter.setSizes([240, 165])
+        # The viewer takes every pixel the window gives the column; the profile keeps
+        # its height unless the divider is dragged.
+        self._right_splitter.setStretchFactor(0, 1)
+        self._right_splitter.setStretchFactor(1, 0)
+        self._right_splitter.setSizes([240, 155])
 
         self._main_splitter.addWidget(self._candidates_pane)
         self._main_splitter.addWidget(self._right_splitter)
-        self._main_splitter.setStretchFactor(0, 2)
-        self._main_splitter.setStretchFactor(1, 3)
-        self._main_splitter.setSizes([380, 520])
+        self._main_splitter.setStretchFactor(0, 1)
+        self._main_splitter.setStretchFactor(1, 1)
+        # The candidate column starts at its minimum (its table and locus rows whole)
+        # and the viewer takes the rest; both share any width the window gains.
+        self._main_splitter.setSizes([480, 600])
         self._sync_candidates_pane_minimum_width()
         layout.addWidget(self._main_splitter, 1)
-
-        # Interactive locus controls + action buttons
-        layout.addWidget(self._build_locus_controls_bar())
         return self._explorer_group
 
-    def _build_locus_controls_bar(self) -> QWidget:
-        container = QWidget(self._explorer_group)
+    def _build_locus_controls_bar(self, parent: QWidget) -> QWidget:
+        """Two rows: the sliders (or the fixed point) and Save; the fractional
+        coordinates and the snaps. Each row keeps one height whichever controls the
+        candidate's locus shows, so moving between rows moves nothing."""
+
+        container = QWidget(parent)
         style_inline_group(container)
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(SPACING.xs)
 
-        # Parameter controls row (adapts to 0D / 1D / 2D / 3D)
         self._locus_inputs_row = QWidget(container)
         style_inline_group(self._locus_inputs_row)
-        inputs_layout = WrappingRowLayout(self._locus_inputs_row, spacing=SPACING.sm)
+        inputs_layout = QHBoxLayout(self._locus_inputs_row)
         inputs_layout.setContentsMargins(0, 0, 0, 0)
+        inputs_layout.setSpacing(SPACING.sm)
 
         self._fixed_readout_label = QLabel("", self._locus_inputs_row)
         self._fixed_readout_label.setAccessibleName("Fixed locus coordinates")
@@ -1026,8 +1593,16 @@ class TransitionStateExplorerWidget(QWidget):
         v_layout.addWidget(self._v_edit)
         inputs_layout.addWidget(self._v_group)
 
+        inputs_layout.addStretch(1)
+
+        self._coordinates_row = QWidget(container)
+        style_inline_group(self._coordinates_row)
+        coordinates_layout = QHBoxLayout(self._coordinates_row)
+        coordinates_layout.setContentsMargins(0, 0, 0, 0)
+        coordinates_layout.setSpacing(SPACING.sm)
+
         # Fractional coordinate edits (x, y, z) for 1D / 2D / 3D
-        self._frac_group = QWidget(self._locus_inputs_row)
+        self._frac_group = QWidget(self._coordinates_row)
         style_inline_group(self._frac_group)
         frac_layout = QHBoxLayout(self._frac_group)
         frac_layout.setContentsMargins(0, 0, 0, 0)
@@ -1058,38 +1633,26 @@ class TransitionStateExplorerWidget(QWidget):
             )
             frac_layout.addWidget(edit)
             self._frac_edits.append(edit)
-        inputs_layout.addWidget(self._frac_group)
-        outer.addWidget(self._locus_inputs_row)
+        coordinates_layout.addWidget(self._frac_group)
+        coordinates_layout.addStretch(1)
 
-        # Metrics readout + Snap / Save actions row
-        action_bar = QWidget(container)
-        style_inline_group(action_bar)
-        action_layout = WrappingRowLayout(action_bar, spacing=SPACING.sm)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-
-        self._snap_clearance_button = QPushButton("Snap to max clearance", action_bar)
+        self._snap_clearance_button = QPushButton("Snap to max clearance", self._coordinates_row)
         self._snap_clearance_button.setAccessibleName("Snap to max clearance")
         self._snap_clearance_button.clicked.connect(self._on_snap_max_clearance)
 
-        self._snap_uep_button = QPushButton("Snap to UEP", action_bar)
+        self._snap_uep_button = QPushButton("Snap to UEP", self._coordinates_row)
         self._snap_uep_button.setAccessibleName("Snap to UEP")
         self._snap_uep_button.clicked.connect(self._on_snap_uep)
 
-        self._save_ts_button = QPushButton("Save transition state", action_bar)
+        self._save_ts_button = QPushButton("Save transition state", self._locus_inputs_row)
         self._save_ts_button.setAccessibleName("Save transition state")
         self._save_ts_button.clicked.connect(self._on_save_transition_state)
 
-        self._metrics_label = ElidingLabel("", action_bar)
-        self._metrics_label.setSizePolicy(
-            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred
-        )
-        style_hint_text(self._metrics_label)
-
-        action_layout.addWidget(self._snap_clearance_button)
-        action_layout.addWidget(self._snap_uep_button)
-        action_layout.addWidget(self._save_ts_button)
-        action_layout.addWidget(self._metrics_label)
-        outer.addWidget(action_bar)
+        inputs_layout.addWidget(self._save_ts_button)
+        coordinates_layout.addWidget(self._snap_clearance_button)
+        coordinates_layout.addWidget(self._snap_uep_button)
+        outer.addWidget(self._locus_inputs_row)
+        outer.addWidget(self._coordinates_row)
         return container
 
     def _build_saved_group(self) -> QGroupBox:
@@ -1344,13 +1907,17 @@ class TransitionStateExplorerWidget(QWidget):
         selected_index: int = 0,
         uep_field: UepField | None = None,
         update_uep_field: bool = False,
+        hop_symmetry: HopSymmetry | None = None,
     ) -> None:
-        """Update the candidate loci for ``hop_key`` and refresh if it is currently selected."""
+        """Update the candidate loci for ``hop_key`` and refresh if it is currently selected.
+
+        ``hop_symmetry`` is what the hop's symmetry search found: the line above the list.
+        """
 
         candidate_tuple = tuple(candidates)
         for index, hop in enumerate(self._hops):
             if hop.key == hop_key:
-                updated_hop = replace(hop, candidates=candidate_tuple)
+                updated_hop = replace(hop, candidates=candidate_tuple, hop_symmetry=hop_symmetry)
                 if update_uep_field:
                     updated_hop = replace(updated_hop, uep_field=uep_field)
                 self._hops[index] = updated_hop
@@ -1363,9 +1930,10 @@ class TransitionStateExplorerWidget(QWidget):
             self._failed_hop_key = ""
             self._failed_reason = ""
         if hop_key == self._active_hop_key:
-            same_candidates = len(self._candidates) == len(candidate_tuple) and all(
+            displayed = _display_order(candidate_tuple)
+            same_candidates = len(self._candidates) == len(displayed) and all(
                 existing is incoming
-                for existing, incoming in zip(self._candidates, candidate_tuple, strict=True)
+                for existing, incoming in zip(self._candidates, displayed, strict=True)
             )
             effective_uep = (
                 self._resolve_hop_uep_field(self._active_hop())
@@ -1377,6 +1945,7 @@ class TransitionStateExplorerWidget(QWidget):
             ):
                 if update_uep_field and effective_uep is not self._uep_field:
                     self.set_uep_field(uep_field)
+                self._hop_symmetry = hop_symmetry
                 self._refresh_empty_states()
                 return
             self.set_candidates(
@@ -1384,6 +1953,7 @@ class TransitionStateExplorerWidget(QWidget):
                 uep_field=uep_field,
                 update_uep_field=update_uep_field,
                 selected_index=selected_index,
+                hop_symmetry=hop_symmetry,
             )
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
@@ -1440,8 +2010,14 @@ class TransitionStateExplorerWidget(QWidget):
         uep_field: UepField | None = None,
         update_uep_field: bool = False,
         selected_index: int = 0,
+        hop_symmetry: HopSymmetry | None = None,
     ) -> None:
-        """Populate the candidate loci table for the active hop and select ``selected_index``."""
+        """Populate the candidate loci table for the active hop and select ``selected_index``.
+
+        Candidates keep their order, except that geometric extras (Voronoi and Wyckoff
+        seeds no hop operation fixes) follow the rest under the collapsed ``Details``
+        toggle; ``selected_index`` counts in that displayed order.
+        """
 
         self._cancel_pending_uep_snap()
         if structure is not None:
@@ -1452,15 +2028,21 @@ class TransitionStateExplorerWidget(QWidget):
             self._set_active_endpoints(start_fractional, end_fractional)
 
         self._active_candidate_index = -1
-        self._candidates = list(candidates)
+        self._candidates = _display_order(candidates)
+        self._details_start = _details_start(self._candidates)
+        self._hop_symmetry = hop_symmetry
         self._candidates_heading.setText(
             f"Candidate loci ({len(self._candidates)})" if self._candidates else "Candidate loci"
         )
+        with QSignalBlocker(self._details_toggle):
+            # The extras start collapsed; when they are all there is, there is no Details.
+            self._details_toggle.setChecked(False)
         self._populate_candidates_table()
         self._refresh_empty_states()
 
         if self._candidates:
             clamped = max(0, min(int(selected_index), len(self._candidates) - 1))
+            self._show_candidate_row(clamped)
             with QSignalBlocker(self._candidates_table):
                 self._candidates_table.selectRow(clamped)
             self._select_candidate_index(clamped, preserve_coords=False)
@@ -1553,6 +2135,7 @@ class TransitionStateExplorerWidget(QWidget):
         """Explicitly tear down background timers and the embedded 3D viewer on disposal."""
 
         self._closed = True
+        self._label_debounce_timer.stop()
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         self._worker_poll_timer.stop()
@@ -1594,6 +2177,7 @@ class TransitionStateExplorerWidget(QWidget):
         # Do not shut down AtomicStructureViewer on close so re-showing the explorer keeps
         # the 3D scene live; callers dispose explicitly via shutdown().
         self._closed = True
+        self._label_debounce_timer.stop()
         self._cancel_pending_uep_snap()
         self._invalidate_uep_profile_requests()
         super().closeEvent(event)
@@ -1642,7 +2226,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._set_active_endpoints(hop.start_fractional, hop.end_fractional)
         self._update_hop_summary_label(hop)
 
-        self.set_candidates(hop.candidates)
+        self.set_candidates(hop.candidates, hop_symmetry=hop.hop_symmetry)
         if emit_signal and changed:
             self.hop_changed.emit(hop.key)
 
@@ -1693,11 +2277,24 @@ class TransitionStateExplorerWidget(QWidget):
         self,
         candidate: TransitionStateCandidate,
         lattice: np.ndarray | None,
-    ) -> tuple[str, str]:
+    ) -> tuple[str, str, str]:
+        """``(to hop, clearance, path bend)`` for a candidate's row."""
+
         clearance_text = (
             f"{candidate.clearance_ang:.2f}"
             if math.isfinite(candidate.clearance_ang)
             else NO_VALUE_TEXT
+        )
+        distance = candidate.hop_distance_ang
+        if distance is None and lattice is not None:
+            distance = distance_to_hop_segment_ang(
+                candidate.cartesian_position_ang,
+                candidate.start_fractional,
+                candidate.end_fractional,
+                lattice,
+            )
+        distance_text = (
+            f"{distance:.2f}" if distance is not None and math.isfinite(distance) else NO_VALUE_TEXT
         )
         angle_text = NO_VALUE_TEXT
         if lattice is not None:
@@ -1706,7 +2303,7 @@ class TransitionStateExplorerWidget(QWidget):
             angle = _hop_bend_angle_deg(candidate.cartesian_position_ang, r_start, r_end)
             if angle is not None:
                 angle_text = f"{round(angle):.0f}°"
-        return clearance_text, angle_text
+        return distance_text, clearance_text, angle_text
 
     def _restore_candidate_row_metrics(self, row_index: int) -> None:
         if not (0 <= row_index < len(self._candidates)):
@@ -1716,12 +2313,28 @@ class TransitionStateExplorerWidget(QWidget):
             if self._structure is not None
             else None
         )
-        clearance_text, angle_text = self._candidate_metrics_text(
-            self._candidates[row_index], lattice
-        )
+        candidate = self._candidates[row_index]
+        distance_text, clearance_text, angle_text = self._candidate_metrics_text(candidate, lattice)
         with QSignalBlocker(self._candidates_table):
-            set_workflow_table_item(self._candidates_table, row_index, 2, clearance_text)
-            set_workflow_table_item(self._candidates_table, row_index, 3, angle_text)
+            set_workflow_table_item(
+                self._candidates_table, row_index, 0, _candidate_display_name(candidate)
+            )
+            set_workflow_table_item(
+                self._candidates_table, row_index, 1, candidate_verdict_text(candidate)
+            )
+            verdict_item = self._candidates_table.item(row_index, 1)
+            if verdict_item is not None:
+                verdict_item.setToolTip(candidate_verdict_tooltip(candidate))
+            set_workflow_table_item(
+                self._candidates_table, row_index, _DISTANCE_COLUMN, distance_text
+            )
+            set_workflow_table_item(
+                self._candidates_table, row_index, _CLEARANCE_COLUMN, clearance_text
+            )
+            clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
+            if clearance_item is not None:
+                clearance_item.setToolTip(clearance_floor_note(candidate, None))
+            set_workflow_table_item(self._candidates_table, row_index, _BEND_COLUMN, angle_text)
 
     def _populate_candidates_table(self) -> None:
         lattice = (
@@ -1732,27 +2345,106 @@ class TransitionStateExplorerWidget(QWidget):
         with QSignalBlocker(self._candidates_table):
             self._candidates_table.setRowCount(len(self._candidates))
             for row_index, cand in enumerate(self._candidates):
-                clearance_text, angle_text = self._candidate_metrics_text(cand, lattice)
+                distance_text, clearance_text, angle_text = self._candidate_metrics_text(
+                    cand, lattice
+                )
                 values = (
                     _candidate_display_name(cand),
-                    _candidate_locus_label(cand),
+                    candidate_verdict_text(cand),
+                    distance_text,
                     clearance_text,
                     angle_text,
                 )
                 for col, text in enumerate(values):
                     set_workflow_table_item(self._candidates_table, row_index, col, text)
+                name_item = self._candidates_table.item(row_index, 0)
+                if name_item is not None:
+                    name_item.setToolTip(f"Locus: {_candidate_locus_label(cand)}.")
+                verdict_item = self._candidates_table.item(row_index, 1)
+                if verdict_item is not None:
+                    verdict_item.setToolTip(candidate_verdict_tooltip(cand))
+                # Rows are reused across hops: set the tooltip either way.
+                clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
+                if clearance_item is not None:
+                    clearance_item.setToolTip(clearance_floor_note(cand, None))
             self._candidates_table.resizeRowsToContents()
+        self._sync_details_rows()
         self._sync_candidates_pane_minimum_width()
 
+    def _details_count(self) -> int:
+        return len(self._candidates) - self._details_start
+
+    def _sync_details_rows(self) -> None:
+        """Hide or show the geometric extras below the main list, as the toggle says."""
+
+        expanded = self._details_toggle.isChecked()
+        self._details_toggle.setArrowType(
+            Qt.ArrowType.DownArrow if expanded else Qt.ArrowType.RightArrow
+        )
+        self._details_toggle.setText(
+            DETAILS_TOGGLE_TEXT.format(count=plural(self._details_count(), "geometric candidate"))
+        )
+        # Every row: the table keeps a row hidden when its row count changes.
+        for row_index in range(len(self._candidates)):
+            self._candidates_table.setRowHidden(
+                row_index, row_index >= self._details_start and not expanded
+            )
+
+    def _on_details_toggled(self, expanded: bool) -> None:
+        self._sync_details_rows()
+        if not expanded and self._active_candidate_index >= self._details_start:
+            # The selected extra is hidden now: select the first candidate of the main list.
+            if self._details_start > 0:
+                self._candidates_table.selectRow(0)
+
+    def _show_candidate_row(self, row_index: int) -> None:
+        """Expand ``Details`` when ``row_index`` is one of the geometric extras."""
+
+        if row_index >= self._details_start and not self._details_toggle.isChecked():
+            self._details_toggle.setChecked(True)
+
     def _sync_candidates_pane_minimum_width(self) -> None:
-        """Protect the candidate table's four columns from horizontal clipping inside the splitter."""
+        """Keep the candidate column wide enough for its table and its locus rows.
+
+        The table's columns are protected from horizontal clipping, and the two rows of
+        locus controls fit whole at their widest (a plane's u and v sliders and Save;
+        the fractional coordinates and both snaps). Each row keeps the height of its
+        tallest control, shown or not, so a point, line or plane moves nothing.
+        """
 
         if not hasattr(self, "_candidates_pane"):
             return
         natural = table_natural_width(self._candidates_table)
-        target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        table_target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        gap = SPACING.sm
+        sliders_row = (
+            self._u_group.minimumSizeHint().width()
+            + self._v_group.minimumSizeHint().width()
+            + self._save_ts_button.sizeHint().width()
+            + 2 * gap
+        )
+        coordinates_row = (
+            self._frac_group.minimumSizeHint().width()
+            + self._snap_clearance_button.sizeHint().width()
+            + self._snap_uep_button.sizeHint().width()
+            + 2 * gap
+        )
+        target = max(table_target, sliders_row, coordinates_row)
         if self._candidates_pane.minimumWidth() != target:
             self._candidates_pane.setMinimumWidth(target)
+        for row, members in (
+            (
+                self._locus_inputs_row,
+                (self._u_group, self._v_group, self._fixed_readout_label, self._save_ts_button),
+            ),
+            (
+                self._coordinates_row,
+                (self._frac_group, self._snap_clearance_button, self._snap_uep_button),
+            ),
+        ):
+            height = max(member.sizeHint().height() for member in members)
+            if row.minimumHeight() != height:
+                row.setMinimumHeight(height)
 
     def _refresh_empty_states(self) -> None:
         has_hops = bool(self._hops) or bool(self._candidates)
@@ -1769,10 +2461,26 @@ class TransitionStateExplorerWidget(QWidget):
             and not is_discovering
         )
         self._candidates_table.setVisible(has_candidates)
+        self._verdict_card.setVisible(has_candidates)
         self._candidates_empty_label.setVisible(not has_candidates)
+        hop_line = (
+            hop_symmetry_text(self._hop_symmetry, self._candidates)
+            if not is_discovering and not has_failed
+            else ""
+        )
+        self._hop_symmetry_label.setText(hop_line)
+        self._hop_symmetry_label.setToolTip(
+            _HOP_SYMMETRY_TOOLTIP.get(self._hop_symmetry, "")
+            if self._hop_symmetry is not None
+            else ""
+        )
+        self._hop_symmetry_label.setVisible(bool(hop_line))
         retry_shown = not self._retry_discovery_button.isHidden()
         self._retry_discovery_button.setVisible(has_failed)
-        if retry_shown != has_failed and self.isVisible():
+        details_shown = not self._details_toggle.isHidden()
+        details_wanted = has_candidates and self._details_count() > 0
+        self._details_toggle.setVisible(details_wanted)
+        if (retry_shown != has_failed or details_shown != details_wanted) and self.isVisible():
             set_screen_tab_order(self.window())
         if is_discovering:
             self._candidates_empty_label.setText(_DISCOVERING_CANDIDATES_MESSAGE)
@@ -1872,13 +2580,12 @@ class TransitionStateExplorerWidget(QWidget):
         try:
             self._clear_edit_session()
             self._clear_locus_editor_focus()
-            self._locus_inputs_row.setVisible(dimension is not None)
             self._fixed_readout_label.setVisible(dimension == 0)
             self._u_group.setVisible(dimension in (1, 2))
             self._v_group.setVisible(dimension == 2)
             self._frac_group.setVisible(dimension in (1, 2, 3))
             if dimension is None:
-                self._metrics_label.setText("")
+                self._verdict_card.clear()
         finally:
             self._refreshing_controls = was_refreshing
 
@@ -2292,7 +2999,55 @@ class TransitionStateExplorerWidget(QWidget):
             del self._uep_value_cache[oldest]
         self._uep_value_cache[key] = float(value_ev)
 
+    def _judge_while_dragging(
+        self, candidate: TransitionStateCandidate, unwrapped: Sequence[float]
+    ) -> PositionSymmetry:
+        """The verdict now, and the label the row showed until the label lookup runs."""
+
+        judged = candidate.site_judge.judge(unwrapped, label=False)
+        if judged.labelled:
+            return judged
+        if not judged.determined:
+            # Nothing to look up: an undetermined position has no label.
+            return PositionSymmetry(site=judged.site, wyckoff_label="", site_symmetry_symbol=None)
+        previous = self._active_state
+        shown = (
+            previous.displayed_candidate
+            if previous is not None and previous.candidate is candidate
+            else candidate
+        )
+        self._label_debounce_timer.start()
+        return replace(
+            judged,
+            wyckoff_label=shown.wyckoff_label,
+            site_symmetry_symbol=shown.site_symmetry_symbol,
+        )
+
+    def _apply_pending_label(self) -> None:
+        """Look up the Wyckoff label of a moved position once it has settled."""
+
+        self._label_debounce_timer.stop()
+        state = self._active_state
+        if (
+            self._closed
+            or state is None
+            or state.position_symmetry is None
+            or state.position_symmetry.labelled
+            or state.candidate.site_judge is None
+        ):
+            return
+        labelled = state.candidate.site_judge.judge(state.unwrapped_fractional_position)
+        state = replace(state, position_symmetry=labelled)
+        self._active_state = state
+        row = self._active_candidate_index
+        if 0 <= row < self._candidates_table.rowCount():
+            with QSignalBlocker(self._candidates_table):
+                set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+        self.candidate_state_changed.emit(state)
+
     def _on_save_transition_state(self) -> None:
+        # A label still to be looked up is looked up now, so the save carries it.
+        self._apply_pending_label()
         state = self._active_state
         if state is None:
             return
@@ -2328,12 +3083,26 @@ class TransitionStateExplorerWidget(QWidget):
                 self._active_state = state
                 self._refresh_metrics_label(state)
 
+        # The relaxation constraint (the locus) and the methods are the candidate's; the
+        # site evidence is that of the position being saved.
         normals = tuple(
             (float(row[0]), float(row[1]), float(row[2]))
             for row in np.asarray(cand.locus.constraint_normals_cartesian, dtype=float).reshape(
                 -1, 3
             )
         )
+        site_evidence = state.displayed_candidate
+        moved = state.position_symmetry
+        if moved is not None:
+            exchanges_endpoints = moved.exchanges_endpoints
+            stabilizer_order = moved.stabilizer_order
+        elif cand.verdict is SiteVerdict.SYMMETRY_UNDETERMINED:
+            # Never judged at a known symmetry: nothing is established to save.
+            exchanges_endpoints = None
+            stabilizer_order = None
+        else:
+            exchanges_endpoints = bool(cand.exchanges_endpoints)
+            stabilizer_order = int(cand.stabilizer_order)
         payload = TransitionStateSavePayload(
             hop_key=state.hop_key,
             fractional_position=state.fractional_position,
@@ -2344,14 +3113,14 @@ class TransitionStateExplorerWidget(QWidget):
             locus_dimension=int(cand.locus_dimension),
             symmetry_constraint_count=int(cand.symmetry_constraint_count),
             constraint_normals_cartesian=normals,
-            wyckoff_label=cand.wyckoff_label,
-            site_symmetry_symbol=cand.site_symmetry_symbol,
+            wyckoff_label=site_evidence.wyckoff_label,
+            site_symmetry_symbol=site_evidence.site_symmetry_symbol,
             source=cand.source,
             clearance_ang=float(state.clearance_ang),
             uep_potential_ev=uep_potential_ev,
             hop_angle_deg=state.hop_angle_deg,
-            exchanges_endpoints=bool(cand.exchanges_endpoints),
-            stabilizer_order=int(cand.stabilizer_order),
+            exchanges_endpoints=exchanges_endpoints,
+            stabilizer_order=stabilizer_order,
             locus_coordinates_ang=state.locus_coordinates_ang,
         )
         self.save_transition_state_requested.emit(payload)
@@ -2397,10 +3166,18 @@ class TransitionStateExplorerWidget(QWidget):
             if state.hop_angle_deg is not None
             else NO_VALUE_TEXT
         )
-        summary_parts = [f"Clearance {clearance_text} Å", f"Path bend {angle_text}"]
+        summary_parts = [f"Clearance {clearance_text} Å", f"Angle {angle_text}"]
         if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
             summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
         self._metrics_label.setText("  ·  ".join(summary_parts))
+        site = state.site
+        below_floor = _state_below_floor(state)
+        verdict = site.verdict if site is not None else state.candidate.verdict
+        self._verdict_card.set_verdict(
+            VERDICT_TEXT[verdict],
+            candidate_verdict_sentence(state.candidate, site=site, below_floor=below_floor),
+            _VERDICT_TONE[verdict],
+        )
 
     def _apply_evaluation(
         self,
@@ -2428,6 +3205,22 @@ class TransitionStateExplorerWidget(QWidget):
         elif uep_ev is not None and cache_key is not None:
             self._remember_uep_value(cache_key, uep_ev)
 
+        moved = not np.allclose(
+            evaluation.cartesian_position_ang, candidate.cartesian_position_ang, atol=1e-6
+        )
+        # The site symmetry follows the position; the locus the user moves it along and
+        # the methods that found it stay the candidate's.
+        position_symmetry = None
+        if moved and candidate.site_judge is not None:
+            if debounce_uep:
+                position_symmetry = self._judge_while_dragging(
+                    candidate, evaluation.unwrapped_fractional_position
+                )
+            else:
+                self._label_debounce_timer.stop()
+                position_symmetry = candidate.site_judge.judge(
+                    evaluation.unwrapped_fractional_position
+                )
         state = ExplorerCandidateState(
             hop_key=self._active_hop_key,
             candidate_index=self._active_candidate_index,
@@ -2442,6 +3235,7 @@ class TransitionStateExplorerWidget(QWidget):
             path_length_ang=evaluation.path_length_ang,
             reaction_coordinate=evaluation.reaction_coordinate,
             lateral_offset_ang=evaluation.lateral_offset_ang,
+            position_symmetry=position_symmetry,
         )
         self._active_state = state
 
@@ -2485,13 +3279,38 @@ class TransitionStateExplorerWidget(QWidget):
             f"{state.clearance_ang:.2f}" if math.isfinite(state.clearance_ang) else NO_VALUE_TEXT
         )
         angle_text = f"{round(angle):.0f}°" if angle is not None else NO_VALUE_TEXT
+        distance = distance_to_hop_segment_ang(
+            state.cartesian_position_ang,
+            candidate.start_fractional,
+            candidate.end_fractional,
+            self._structure.lattice_vectors,
+        )
+        row = self._active_candidate_index
         with QSignalBlocker(self._candidates_table):
             set_workflow_table_item(
-                self._candidates_table, self._active_candidate_index, 2, clearance_text
+                self._candidates_table, row, _DISTANCE_COLUMN, f"{distance:.2f}"
             )
+            set_workflow_table_item(self._candidates_table, row, _CLEARANCE_COLUMN, clearance_text)
+            clearance_item = self._candidates_table.item(row, _CLEARANCE_COLUMN)
+            if clearance_item is not None:
+                clearance_item.setToolTip(
+                    clearance_floor_note(candidate, _state_below_floor(state))
+                )
+            set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
+            set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
             set_workflow_table_item(
-                self._candidates_table, self._active_candidate_index, 3, angle_text
+                self._candidates_table, row, 1, candidate_verdict_text(candidate, site=state.site)
             )
+            verdict_item = self._candidates_table.item(row, 1)
+            if verdict_item is not None:
+                verdict_item.setToolTip(
+                    candidate_verdict_tooltip(
+                        candidate,
+                        site=state.site,
+                        below_floor=_state_below_floor(state),
+                        moved=moved,
+                    )
+                )
 
         self._refresh_metrics_label(state)
         self._update_locus_action_states()

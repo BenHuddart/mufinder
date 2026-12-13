@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from enum import StrEnum
 from itertools import combinations
 import logging
 import math
@@ -40,6 +41,13 @@ from mufinder.science.lattice import (
     wrap_fractional,
 )
 from mufinder.science.muon_distortion import rigid_host_drift_supercell_fractional
+from mufinder.science.site_symmetry import (
+    Exclusion,
+    SiteJudgement,
+    SiteVerdict,
+    judge_site,
+    site_pair_action,
+)
 from mufinder.science.spglib_compat import (
     SYMMETRY_TOLERANCE_ANG,
     SymmetryOperations,
@@ -119,6 +127,90 @@ class PreparedTransitionState:
     product: Structure
 
 
+#: The candidate generators, in the order that names a merged candidate's ``source``:
+#: the symmetry-element search first, then the geometric seeds.
+CANDIDATE_METHODS = ("symmetry_locus", "wyckoff", "voronoi_aperture", "idpp_midpoint")
+#: Generators whose candidates with no verified hop operation are geometric extras.
+GEOMETRIC_EXTRA_METHODS = frozenset({"wyckoff", "voronoi_aperture"})
+#: Candidates closer than this to a host atom rank last, with those on an atom. It sits
+#: below typical muon–anion bond lengths of about 1.0 Å, so a candidate bonded to an
+#: anion is not demoted. It ranks only: no candidate is removed, and generation,
+#: positions and saved records do not depend on it.
+TS_CANDIDATE_CLEARANCE_FLOOR_ANG = 0.8
+
+
+#: The verdicts in search order; the chooser ranks clear candidates by it.
+_VERDICT_RANK = {
+    SiteVerdict.ZERO_FORCE_AT_MIDPOINT: 0,
+    SiteVerdict.EXCHANGE_AXIS: 1,
+    SiteVerdict.EXCHANGE_PLANE: 2,
+    SiteVerdict.LINE_THROUGH_BOTH_SITES: 3,
+    SiteVerdict.PLANE_THROUGH_BOTH_SITES: 4,
+    SiteVerdict.GEOMETRIC_SEED: 5,
+    SiteVerdict.SYMMETRY_UNDETERMINED: 6,
+    SiteVerdict.NOT_A_DIRECT_SADDLE: 7,
+}
+
+
+class HopSymmetry(StrEnum):
+    """What the site symmetry of a hop's sampled positions found, for the line above them.
+
+    ``CONSTRAINED``: at least one sampled position is judged an exchange point or a
+    point on a line or plane through both sites (:data:`CONSTRAINING_VERDICTS`).
+    ``IDENTITY_ONLY``: every sampled position's site symmetry is verified to be the
+    identity alone. ``UNDETERMINED``: the host's symmetry could not be detected.
+    ``MIXED``: anything else, which has no line.
+    """
+
+    CONSTRAINED = "constrained"
+    IDENTITY_ONLY = "identity_only"
+    UNDETERMINED = "undetermined"
+    MIXED = "mixed"
+
+
+#: How close (Å) a candidate must be to an endpoint muon to coincide with it. Fixed, so a
+#: host-clearance setting never changes a verdict.
+ENDPOINT_COINCIDENCE_TOLERANCE_ANG = 0.05
+
+#: Verdicts that make the force along the straight hop zero by symmetry.
+ZERO_ALONG_HOP_VERDICTS = frozenset(
+    {SiteVerdict.ZERO_FORCE_AT_MIDPOINT, SiteVerdict.EXCHANGE_AXIS, SiteVerdict.EXCHANGE_PLANE}
+)
+#: Verdicts that put both sites on the candidate's line or plane.
+THROUGH_BOTH_VERDICTS = frozenset(
+    {SiteVerdict.LINE_THROUGH_BOTH_SITES, SiteVerdict.PLANE_THROUGH_BOTH_SITES}
+)
+#: Verdicts that constrain the hop: a ``CONSTRAINED`` hop has a row with one of them.
+CONSTRAINING_VERDICTS = ZERO_ALONG_HOP_VERDICTS | THROUGH_BOTH_VERDICTS
+
+
+@dataclass(frozen=True, slots=True)
+class HopOperation:
+    """One path-symmetry operation lifted onto a hop's unwrapped endpoints.
+
+    In supercell fractional coordinates the lifted map is
+    ``x -> rotation @ x + translation - lattice_shift``. With
+    ``exchanges_endpoints`` it sends the unwrapped start to the unwrapped end and
+    the end to the start; otherwise it fixes both. It is tested on the pristine
+    host's operations (with its collinear spins) and the endpoints' muon positions.
+    """
+
+    rotation: tuple[tuple[float, float, float], ...]
+    translation: tuple[float, float, float]
+    lattice_shift: tuple[int, int, int]
+    exchanges_endpoints: bool
+
+    def image(self, fractional: Sequence[float] | np.ndarray) -> np.ndarray:
+        """The lifted image of an unwrapped fractional position, with no wrapping."""
+
+        point = np.asarray(fractional, dtype=float).reshape(3)
+        return (
+            np.asarray(self.rotation, dtype=float) @ point
+            + np.asarray(self.translation, dtype=float)
+            - np.asarray(self.lattice_shift, dtype=float)
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class TransitionStateCandidate:
     """One ranked candidate transition state along a muon hop."""
@@ -141,6 +233,71 @@ class TransitionStateCandidate:
     lateral_offset_ang: float
     source: str
     uep_potential_ev: float | None = None
+    #: Every generator that produced this position, in :data:`CANDIDATE_METHODS` order;
+    #: ``source`` is the first of them.
+    generating_methods: tuple[str, ...] = ()
+    #: The non-identity lifted hop operations that fix the unwrapped position and
+    #: swap the endpoints; ``exchanges_endpoints`` is whether there is one.
+    exchange_operations: tuple[HopOperation, ...] = ()
+    #: The non-identity lifted hop operations that fix the unwrapped position and both
+    #: endpoints, so the position lies on a line or plane through both endpoints.
+    endpoint_fixing_operations: tuple[HopOperation, ...] = ()
+    #: Distance in Å from the unwrapped position to the finite unwrapped hop segment.
+    hop_distance_ang: float | None = None
+    #: Whether the IDPP seed fell back to the linear midpoint (``idpp_midpoint`` only).
+    idpp_linear_fallback: bool = False
+    #: What the site symmetry at this position says about the hop; ``None`` until judged.
+    site: SiteJudgement | None = None
+    #: Judges any other position of the same hop, for a candidate the user moves.
+    site_judge: CandidateSiteJudge | None = field(default=None, compare=False, repr=False)
+    #: The position is within :data:`ENDPOINT_COINCIDENCE_TOLERANCE_ANG` of an endpoint,
+    #: measured whether or not its symmetry is known.
+    coincides_with_endpoint: bool = False
+
+    @property
+    def below_clearance_floor(self) -> bool:
+        """Closer than :data:`TS_CANDIDATE_CLEARANCE_FLOOR_ANG` to a host atom: ranked last."""
+
+        return self.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
+
+    @property
+    def verdict(self) -> SiteVerdict:
+        """The site-symmetry verdict on this position; undetermined until judged."""
+
+        return self.site.verdict if self.site is not None else SiteVerdict.SYMMETRY_UNDETERMINED
+
+    @property
+    def on_endpoint(self) -> bool:
+        """The position coincides with one of the hop's endpoints."""
+
+        return self.coincides_with_endpoint or (
+            self.site is not None
+            and self.site.exclusion in (Exclusion.ON_INITIAL_SITE, Exclusion.ON_FINAL_SITE)
+        )
+
+    @property
+    def is_geometric_extra(self) -> bool:
+        """A Voronoi or Wyckoff seed with no site-symmetry constraint: a ``Details`` row.
+
+        This is the seam for catalogue matches, which will also keep a candidate
+        in the main list once they exist.
+        """
+
+        methods = set(self.generating_methods or (self.source,))
+        return (
+            self.verdict in (SiteVerdict.GEOMETRIC_SEED, SiteVerdict.SYMMETRY_UNDETERMINED)
+            and methods <= GEOMETRIC_EXTRA_METHODS
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class TransitionStateDiscovery:
+    """A hop's transition-state candidates and what its symmetry search found."""
+
+    candidates: tuple[TransitionStateCandidate, ...]
+    hop_symmetry: HopSymmetry
+    #: How many non-identity lifted operations fix or exchange the hop's endpoints.
+    hop_operation_count: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -1068,6 +1225,22 @@ def _idpp_intermediate_atoms(
     r_frac: np.ndarray,
     p_frac: np.ndarray,
 ) -> Atoms:
+    central, _fell_back = _idpp_intermediate_atoms_and_fallback(
+        reactant_atoms, product_atoms, label=label, r_frac=r_frac, p_frac=p_frac
+    )
+    return central
+
+
+def _idpp_intermediate_atoms_and_fallback(
+    reactant_atoms: Atoms,
+    product_atoms: Atoms,
+    *,
+    label: str,
+    r_frac: np.ndarray,
+    p_frac: np.ndarray,
+) -> tuple[Atoms, bool]:
+    """The IDPP central image, and whether it fell back to the linear midpoint."""
+
     linear = reactant_atoms.copy()
     linear.set_scaled_positions(0.5 * (r_frac + p_frac))
     central = linear
@@ -1092,7 +1265,7 @@ def _idpp_intermediate_atoms(
             exc_info=True,
         )
         central = linear
-    return central
+    return central, central is linear
 
 
 def idpp_intermediate_structure(
@@ -1740,12 +1913,20 @@ def _classify_hop_operations(
     lattice: np.ndarray,
     *,
     tolerance_ang: float,
-) -> tuple[list[tuple[np.ndarray, np.ndarray]], list[tuple[np.ndarray, np.ndarray]]]:
-    """Split path-symmetry operations into ``(Stab_G(A, B), G_{A<->B})`` for unwrapped ``(f_A, f_B)``."""
+) -> tuple[
+    list[tuple[np.ndarray, np.ndarray, np.ndarray]], list[tuple[np.ndarray, np.ndarray, np.ndarray]]
+]:
+    """Split path-symmetry operations into ``(Stab_G(A, B), G_{A<->B})`` for unwrapped ``(f_A, f_B)``.
+
+    Each entry is ``(rotation, translation, lattice_shift)``: the common lattice
+    shift that lifts the operation onto this finite segment, so
+    ``rotation @ x + translation - lattice_shift`` fixes or swaps the two
+    unwrapped endpoints themselves, not merely their periodic images.
+    """
 
     rotations, translations = operations
-    stabilising: list[tuple[np.ndarray, np.ndarray]] = []
-    exchanging: list[tuple[np.ndarray, np.ndarray]] = []
+    stabilising: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+    exchanging: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
     for rotation, translation in zip(rotations, translations, strict=True):
         rot = np.asarray(rotation, dtype=float)
         trans = np.asarray(translation, dtype=float)
@@ -1757,7 +1938,7 @@ def _classify_hop_operations(
         err_aa = float(np.linalg.norm((img_a - shift_aa - f_start) @ lattice))
         err_bb = float(np.linalg.norm((img_b - shift_aa - f_end) @ lattice))
         if err_aa <= tolerance_ang and err_bb <= tolerance_ang:
-            stabilising.append((rot, trans))
+            stabilising.append((rot, trans, shift_aa))
             continue
 
         delta_ab = np.asarray(nearest_image_delta(img_a, f_end, lattice), dtype=float)
@@ -1765,9 +1946,85 @@ def _classify_hop_operations(
         err_ab = float(np.linalg.norm((img_a - shift_ab - f_end) @ lattice))
         err_ba = float(np.linalg.norm((img_b - shift_ab - f_start) @ lattice))
         if err_ab <= tolerance_ang and err_ba <= tolerance_ang:
-            exchanging.append((rot, trans))
+            exchanging.append((rot, trans, shift_ab))
 
     return stabilising, exchanging
+
+
+def _is_identity_operation(rotation: np.ndarray, translation: np.ndarray) -> bool:
+    return bool(
+        np.allclose(rotation, np.eye(3), atol=1e-9)
+        and np.allclose(translation - np.rint(translation), 0.0, atol=1e-8)
+    )
+
+
+def _lifted_hop_operations(
+    operations: Sequence[tuple[np.ndarray, np.ndarray, np.ndarray]], *, exchanges: bool
+) -> tuple[HopOperation, ...]:
+    """The non-identity entries of ``operations`` as :class:`HopOperation` records."""
+
+    lifted: list[HopOperation] = []
+    for rotation, translation, shift in operations:
+        if not exchanges and _is_identity_operation(rotation, translation):
+            continue
+        lifted.append(
+            HopOperation(
+                rotation=tuple(
+                    (float(row[0]), float(row[1]), float(row[2]))
+                    for row in np.asarray(rotation, dtype=float)
+                ),
+                translation=(float(translation[0]), float(translation[1]), float(translation[2])),
+                lattice_shift=(int(shift[0]), int(shift[1]), int(shift[2])),
+                exchanges_endpoints=exchanges,
+            )
+        )
+    return tuple(lifted)
+
+
+def _operations_fixing(
+    unwrapped_fractional: np.ndarray,
+    operations: Sequence[HopOperation],
+    lattice: np.ndarray,
+    *,
+    tolerance_ang: float,
+) -> tuple[HopOperation, ...]:
+    """The lifted ``operations`` that leave the unwrapped point where it is, unwrapped."""
+
+    point = np.asarray(unwrapped_fractional, dtype=float).reshape(3)
+    return tuple(
+        operation
+        for operation in operations
+        if float(np.linalg.norm((operation.image(point) - point) @ lattice)) <= tolerance_ang
+    )
+
+
+def distance_to_hop_segment_ang(
+    cartesian_position_ang: Sequence[float],
+    start_fractional: Sequence[float],
+    end_fractional: Sequence[float],
+    lattice_vectors: Sequence[Sequence[float]] | np.ndarray,
+) -> float:
+    """Distance in Å from an unwrapped Cartesian point to the finite unwrapped hop segment.
+
+    ``start_fractional`` and ``end_fractional`` are taken as the exact unwrapped
+    endpoint pair (as :func:`unwrapped_hop_endpoints` gives it); nothing is wrapped.
+    """
+
+    lattice = lattice_matrix(lattice_vectors, error=EnergyBarrierError)
+    return _segment_distance_ang(
+        np.asarray(cartesian_position_ang, dtype=float).reshape(3),
+        np.asarray(start_fractional, dtype=float).reshape(3) @ lattice,
+        np.asarray(end_fractional, dtype=float).reshape(3) @ lattice,
+    )
+
+
+def _segment_distance_ang(point: np.ndarray, r_start: np.ndarray, r_end: np.ndarray) -> float:
+    """Distance in Å from a Cartesian point to the finite segment ``r_start``–``r_end``."""
+
+    hop = r_end - r_start
+    length_sq = float(np.dot(hop, hop))
+    t = 0.0 if length_sq <= 0.0 else float(np.clip(np.dot(point - r_start, hop) / length_sq, 0, 1))
+    return float(np.linalg.norm(point - (r_start + t * hop)))
 
 
 def _point_stabiliser_operations(
@@ -2330,10 +2587,12 @@ def _make_ts_candidate(
     lattice: np.ndarray,
     host_fractional: np.ndarray,
     path_operations: SymmetryOperations,
-    exchanging_ops: Sequence[tuple[np.ndarray, np.ndarray]],
+    exchanging_ops: Sequence[HopOperation],
+    fixing_ops: Sequence[HopOperation],
     source: str,
     symprec: float,
     uep_field: UepField | None,
+    idpp_linear_fallback: bool = False,
 ) -> TransitionStateCandidate:
     inv_lattice = np.linalg.inv(lattice)
     f_unwrapped = unwrapped_cartesian @ inv_lattice
@@ -2346,9 +2605,14 @@ def _make_ts_candidate(
         f_wrapped, path_operations, lattice, tolerance_ang=stab_tol
     )
     stabilizer_order = max(1, len(stab_ops))
-    exchanges = any(
-        nearest_image_distance(rot @ np.asarray(f_wrapped) + trans, f_wrapped, lattice) <= stab_tol
-        for rot, trans in exchanging_ops
+    # The lifted test: the same affine map that swaps or fixes the unwrapped endpoints
+    # must fix the unwrapped candidate, so a point on another periodic branch of the
+    # operation's fixed set is not credited with it.
+    exchange_operations = _operations_fixing(
+        f_unwrapped, exchanging_ops, lattice, tolerance_ang=stab_tol
+    )
+    endpoint_fixing_operations = _operations_fixing(
+        f_unwrapped, fixing_ops, lattice, tolerance_ang=stab_tol
     )
     uep_value = (
         None
@@ -2373,7 +2637,7 @@ def _make_ts_candidate(
         locus_dimension=int(locus.dimension),
         symmetry_constraint_count=3 - int(locus.dimension),
         stabilizer_order=stabilizer_order,
-        exchanges_endpoints=bool(exchanges),
+        exchanges_endpoints=bool(exchange_operations),
         wyckoff_label="",
         site_symmetry_symbol=None,
         clearance_ang=clearance,
@@ -2382,6 +2646,188 @@ def _make_ts_candidate(
         lateral_offset_ang=lateral,
         source=source,
         uep_potential_ev=uep_value,
+        generating_methods=(source,),
+        exchange_operations=exchange_operations,
+        endpoint_fixing_operations=endpoint_fixing_operations,
+        hop_distance_ang=_segment_distance_ang(unwrapped_cartesian, r_start, r_end),
+        idpp_linear_fallback=bool(idpp_linear_fallback),
+    )
+
+
+def transition_state_candidate_rank_key(
+    candidate: TransitionStateCandidate,
+) -> tuple[bool, bool, int, float, tuple[float, ...]]:
+    """The candidates' order, a search preference: the chooser lists them by this key.
+
+    Clear of the host first (at least :data:`TS_CANDIDATE_CLEARANCE_FLOOR_ANG` from
+    every host atom); within each, a position on an endpoint last; then the verdict
+    in search order, with ``Not a direct saddle`` after every other; then the
+    distance to the finite unwrapped hop segment (to 1e-4 Å), then the fractional
+    position (to 1e-6), so floating-point noise never decides between equal-looking
+    candidates.
+    """
+
+    return (
+        candidate.below_clearance_floor,
+        candidate.on_endpoint,
+        _VERDICT_RANK[candidate.verdict],
+        round(float(candidate.hop_distance_ang or 0.0), 4),
+        tuple(round(float(value), 6) for value in candidate.fractional_position),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class PositionSymmetry:
+    """The site symmetry of one position on a hop: its verdict and Wyckoff label."""
+
+    site: SiteJudgement
+    wyckoff_label: str
+    site_symmetry_symbol: str | None
+    #: False while the Wyckoff label is still to be looked up (see
+    #: :meth:`CandidateSiteJudge.judge` with ``label=False``); the label fields are then
+    #: placeholders.
+    labelled: bool = True
+
+    @property
+    def determined(self) -> bool:
+        """Whether the operations fixing the position were established."""
+
+        return self.site.verdict is not SiteVerdict.SYMMETRY_UNDETERMINED
+
+    @property
+    def stabilizer_order(self) -> int | None:
+        """How many operations fix the position, or ``None`` when that is unknown."""
+
+        return int(self.site.operation_count) if self.determined else None
+
+    @property
+    def exchanges_endpoints(self) -> bool | None:
+        """Whether an operation fixing the position swaps the sites, or ``None`` if unknown."""
+
+        return bool(self.site.swaps_endpoints) if self.determined else None
+
+
+@dataclass(eq=False)
+class CandidateSiteJudge:
+    """Judges positions of one hop by the site symmetry of the pristine host.
+
+    It holds the operations discovery uses, the supercell lattice and the unwrapped
+    endpoints, so the chooser can judge a position the user moves a candidate to.
+    With ``determined`` False the host's symmetry was not detected and every
+    position is ``Symmetry undetermined``.
+    """
+
+    rotations: np.ndarray
+    translations: np.ndarray
+    lattice: np.ndarray
+    start_fractional: np.ndarray
+    end_fractional: np.ndarray
+    determined: bool
+    tolerance_ang: float
+    coincidence_tolerance_ang: float
+    pristine_structure: Structure
+    supercell_matrix: np.ndarray
+    symprec: float
+    occupancy_tolerance_ang: float
+    _wyckoff_cache: dict[tuple, tuple[str, str | None]] = field(default_factory=dict)
+
+    def judge(
+        self, unwrapped_fractional: Sequence[float] | np.ndarray, *, label: bool = True
+    ) -> PositionSymmetry:
+        """The verdict and Wyckoff label at an unwrapped supercell fractional position.
+
+        With ``label`` False the Wyckoff lookup (a host-symmetry search, a few
+        milliseconds) is left out and the result is marked ``labelled=False``, so a caller
+        judging many positions in a row can look the label up once they settle.
+        """
+
+        point = np.asarray(unwrapped_fractional, dtype=float).reshape(3)
+        if self.determined:
+            action = site_pair_action(
+                point,
+                self.start_fractional,
+                self.end_fractional,
+                self.rotations,
+                self.translations,
+                self.lattice,
+                tolerance_ang=self.tolerance_ang,
+            )
+        else:
+            action = None
+        if action is None:
+            site = SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED)
+        else:
+            site = judge_site(
+                action,
+                point @ self.lattice,
+                self.start_fractional @ self.lattice,
+                self.end_fractional @ self.lattice,
+                tolerance_ang=self.tolerance_ang,
+                coincidence_tolerance_ang=self.coincidence_tolerance_ang,
+            )
+        if action is None or not action.determined:
+            # No established site symmetry, so no Wyckoff position to name.
+            return PositionSymmetry(site=site, wyckoff_label="", site_symmetry_symbol=None)
+        if not label:
+            return PositionSymmetry(
+                site=site, wyckoff_label="", site_symmetry_symbol=None, labelled=False
+            )
+        # The label is the host's, so it is remembered by the host position labelled: the
+        # supercell's (spin-filtered) operations can be fewer than the host's.
+        f_host = _wrap_fractional_clean(_wrap_fractional_clean(point) @ self.supercell_matrix)
+        key = tuple(int(value) for value in np.rint(np.asarray(f_host, dtype=float) * 1e6))
+        cached = self._wyckoff_cache.get(key)
+        if cached is None:
+            match = wyckoff_label_for_position(
+                self.pristine_structure,
+                f_host,
+                symprec=self.symprec,
+                occupancy_tolerance_ang=self.occupancy_tolerance_ang,
+            )
+            cached = (
+                match.label if match.matched else "",
+                match.site_symmetry_symbol if match.matched else None,
+            )
+            self._wyckoff_cache[key] = cached
+        return PositionSymmetry(site=site, wyckoff_label=cached[0], site_symmetry_symbol=cached[1])
+
+
+def _method_rank(method: str) -> int:
+    try:
+        return CANDIDATE_METHODS.index(method)
+    except ValueError:
+        return len(CANDIDATE_METHODS)
+
+
+def _same_hop_position(
+    kept: TransitionStateCandidate, duplicate: TransitionStateCandidate, tolerance_ang: float
+) -> bool:
+    """Whether two candidates sit at the same unwrapped position, not merely the same image."""
+
+    offset = np.asarray(kept.cartesian_position_ang, dtype=float) - np.asarray(
+        duplicate.cartesian_position_ang, dtype=float
+    )
+    return float(np.linalg.norm(offset)) <= tolerance_ang
+
+
+def _merge_duplicate(
+    kept: TransitionStateCandidate,
+    duplicate: TransitionStateCandidate,
+) -> TransitionStateCandidate:
+    """``kept`` with ``duplicate``'s generating methods added.
+
+    Operations are not merged: every hop operation was already tested at ``kept``'s
+    own position, and one that fixes the duplicate need not fix ``kept``.
+    """
+
+    methods = tuple(
+        sorted({*kept.generating_methods, *duplicate.generating_methods}, key=_method_rank)
+    )
+    return replace(
+        kept,
+        source=methods[0],
+        generating_methods=methods,
+        idpp_linear_fallback=kept.idpp_linear_fallback or duplicate.idpp_linear_fallback,
     )
 
 
@@ -2400,17 +2846,64 @@ def enumerate_transition_state_candidates(
     preserve_muon_spin: bool = False,
     uep_field: UepField | None = None,
 ) -> tuple[TransitionStateCandidate, ...]:
+    """The candidates of :func:`discover_transition_state_candidates`, without its hop line.
+
+    Raises :class:`EnergyBarrierError` when the host's symmetry cannot be detected: a
+    bare tuple cannot say that its candidates are geometric seeds for that reason.
+    """
+
+    discovery = discover_transition_state_candidates(
+        pristine_structure=pristine_structure,
+        reactant_structure=reactant_structure,
+        product_structure=product_structure,
+        start_fractional=start_fractional,
+        end_fractional=end_fractional,
+        symprec=symprec,
+        tol=tol,
+        dedup_tolerance_ang=dedup_tolerance_ang,
+        occupancy_tolerance_ang=occupancy_tolerance_ang,
+        corridor_radius_ang=corridor_radius_ang,
+        preserve_muon_spin=preserve_muon_spin,
+        uep_field=uep_field,
+        require_symmetry=True,
+    )
+    return discovery.candidates
+
+
+def discover_transition_state_candidates(
+    *,
+    pristine_structure: Structure,
+    reactant_structure: Structure,
+    product_structure: Structure,
+    start_fractional: Sequence[float] | None = None,
+    end_fractional: Sequence[float] | None = None,
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    tol: float = 1e-4,
+    dedup_tolerance_ang: float = 1e-3,
+    occupancy_tolerance_ang: float = 0.05,
+    corridor_radius_ang: float | None = None,
+    preserve_muon_spin: bool = False,
+    uep_field: UepField | None = None,
+    require_symmetry: bool = False,
+) -> TransitionStateDiscovery:
     """Enumerate and rank transition-state candidates for one muon hop.
 
     Preserves the exact unwrapped periodic endpoint pair ``(f_A, f_B + m)``,
     identifies hop-exchanging operations ``G_{A<->B}`` and hop-stabilising
-    operations ``Stab_G(A, B)`` from collinear-spin-aware path symmetry,
-    projects onto 0D/1D/2D invariant loci via :func:`project_to_symmetry_locus`,
-    optimises free locus coordinates for maximum host clearance inside the hop
-    corridor, adds unoccupied corridor special Wyckoff positions, Voronoi /
-    Delaunay shared-face/edge apertures, and the IDPP central point,
-    deduplicates within ``dedup_tolerance_ang`` keeping the highest-symmetry
-    locus, and ranks by symmetry constraint count, clearance, and path length.
+    operations ``Stab_G(A, B)`` from collinear-spin-aware path symmetry, each
+    with the common lattice shift that lifts it onto the segment, projects onto
+    0D/1D/2D invariant loci via :func:`project_to_symmetry_locus`, optimises
+    free locus coordinates for maximum host clearance inside the hop corridor,
+    adds unoccupied corridor special Wyckoff positions, Voronoi / Delaunay
+    shared-face/edge apertures, and the IDPP central point.
+
+    Duplicates within ``dedup_tolerance_ang`` merge, keeping the highest-symmetry
+    locus and the union of their generating methods. Each surviving candidate is
+    judged by its site symmetry and what that does to the endpoint pair
+    (:class:`CandidateSiteJudge`) and ordered by
+    :func:`transition_state_candidate_rank_key`. When the host's symmetry cannot be
+    detected every candidate is ``Symmetry undetermined``, unless ``require_symmetry`` is
+    set, when :class:`EnergyBarrierError` is raised before any candidate is generated.
     """
 
     reactant_atoms = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -2450,10 +2943,16 @@ def enumerate_transition_state_candidates(
     path_ops = _path_symmetry_operations(
         pristine_supercell, symprec=symprec, preserve_muon_spin=preserve_muon_spin
     )
-    if path_ops is None:
+    symmetry_determined = path_ops is not None
+    if path_ops is None and require_symmetry:
+        # Fail before any seed is generated: the caller wants symmetry or nothing.
         raise EnergyBarrierError(
             "Could not determine host symmetry for transition-state candidate discovery."
         )
+    if path_ops is None:
+        # Detection failed: carry on with the identity alone, so the hop still gets its
+        # geometric seeds and the chooser says the symmetry is unknown.
+        path_ops = (np.eye(3, dtype=int).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
 
     # Align reactant and product endpoints when they are not already at (f_start, f_end),
     # and always establish species-preserving minimum-image host correspondence (with the
@@ -2463,6 +2962,12 @@ def enumerate_transition_state_candidates(
     endpoints_aligned = nearest_image_distance(r_muon_now, f_start, lattice) <= max(
         float(symprec) * 10.0, 1e-3
     ) and nearest_image_distance(p_muon_now, f_end, lattice) <= max(float(symprec) * 10.0, 1e-3)
+    if not endpoints_aligned and not symmetry_determined:
+        # Mapping the relaxed endpoints onto this hop needs the host's symmetry.
+        raise EnergyBarrierError(
+            "The host's symmetry, needed to map the relaxed endpoints onto this hop, "
+            "could not be determined."
+        )
     if endpoints_aligned:
         aligned_r_atoms = reactant_atoms.copy()
         aligned_p_atoms = _align_atom_order_like(aligned_r_atoms, product_atoms)
@@ -2502,17 +3007,16 @@ def enumerate_transition_state_candidates(
     host_fractional = np.delete(mid_all_frac, mid_muon_idx, axis=0)
 
     hop_tol_ang = max(float(symprec) * 10.0, 1e-2)
-    stabilising_ops, exchanging_ops = _classify_hop_operations(
+    stabilising_lifted, exchanging_lifted = _classify_hop_operations(
         path_ops, f_start, f_end, lattice, tolerance_ang=hop_tol_ang
     )
+    exchanging_hop_ops = _lifted_hop_operations(exchanging_lifted, exchanges=True)
+    fixing_hop_ops = _lifted_hop_operations(stabilising_lifted, exchanges=False)
+    stabilising_ops = [(rot, trans) for rot, trans, _shift in stabilising_lifted]
+    exchanging_ops = [(rot, trans) for rot, trans, _shift in exchanging_lifted]
     hop_group_ops = [*stabilising_ops, *exchanging_ops]
     non_id_hop_ops = [
-        (rot, trans)
-        for rot, trans in hop_group_ops
-        if not (
-            np.allclose(rot, np.eye(3), atol=1e-9)
-            and np.allclose(trans - np.rint(trans), 0.0, atol=1e-8)
-        )
+        (rot, trans) for rot, trans in hop_group_ops if not _is_identity_operation(rot, trans)
     ]
 
     # Collect unique symmetry-invariant loci (0D, 1D, 2D) from subgroups of G_hop.
@@ -2587,7 +3091,8 @@ def enumerate_transition_state_candidates(
                 lattice=lattice,
                 host_fractional=host_fractional,
                 path_operations=path_ops,
-                exchanging_ops=exchanging_ops,
+                exchanging_ops=exchanging_hop_ops,
+                fixing_ops=fixing_hop_ops,
                 source="symmetry_locus",
                 symprec=symprec,
                 uep_field=uep_field,
@@ -2636,7 +3141,8 @@ def enumerate_transition_state_candidates(
                     lattice=lattice,
                     host_fractional=host_fractional,
                     path_operations=path_ops,
-                    exchanging_ops=exchanging_ops,
+                    exchanging_ops=exchanging_hop_ops,
+                    fixing_ops=fixing_hop_ops,
                     source="symmetry_locus",
                     symprec=symprec,
                     uep_field=uep_field,
@@ -2644,7 +3150,11 @@ def enumerate_transition_state_candidates(
             )
 
     def _append_geometric_candidate(
-        r_point: np.ndarray, *, source: str, require_unoccupied: bool = True
+        r_point: np.ndarray,
+        *,
+        source: str,
+        require_unoccupied: bool = True,
+        idpp_linear_fallback: bool = False,
     ) -> None:
         f_pt = r_point @ inv_lattice
         stab_tol = max(float(symprec) * 10.0, 1e-3)
@@ -2683,10 +3193,12 @@ def enumerate_transition_state_candidates(
             lattice=lattice,
             host_fractional=host_fractional,
             path_operations=path_ops,
-            exchanging_ops=exchanging_ops,
+            exchanging_ops=exchanging_hop_ops,
+            fixing_ops=fixing_hop_ops,
             source=source,
             symprec=symprec,
             uep_field=uep_field,
+            idpp_linear_fallback=idpp_linear_fallback,
         )
         if (not require_unoccupied) or cand.clearance_ang > occupancy_tolerance_ang:
             raw_candidates.append(cand)
@@ -2720,7 +3232,7 @@ def enumerate_transition_state_candidates(
         _append_geometric_candidate(r_voronoi, source="voronoi_aperture")
 
     # 4. IDPP central point along the exact unwrapped hop chord (fallback seed).
-    idpp_atoms = _idpp_intermediate_atoms(
+    idpp_atoms, idpp_fell_back = _idpp_intermediate_atoms_and_fallback(
         aligned_r_atoms,
         aligned_p_atoms,
         label=reactant_structure.label,
@@ -2731,7 +3243,10 @@ def enumerate_transition_state_candidates(
         idpp_atoms.get_scaled_positions(wrap=False)[mid_muon_idx], dtype=float
     )
     _append_geometric_candidate(
-        f_idpp_unwrapped @ lattice, source="idpp_midpoint", require_unoccupied=False
+        f_idpp_unwrapped @ lattice,
+        source="idpp_midpoint",
+        require_unoccupied=False,
+        idpp_linear_fallback=idpp_fell_back,
     )
 
     # Deduplicate within dedup_tolerance_ang, keeping unoccupied candidates and the
@@ -2744,68 +3259,86 @@ def enumerate_transition_state_candidates(
             not cand.exchanges_endpoints,
             -round(cand.clearance_ang, 4),
             round(cand.path_length_ang, 4),
-            cand.source,
+            _method_rank(cand.source),
             cand.fractional_position,
         )
     )
     deduplicated: list[TransitionStateCandidate] = []
     for cand in raw_candidates:
-        if any(
-            nearest_image_distance(cand.fractional_position, kept.fractional_position, lattice)
-            <= float(dedup_tolerance_ang)
-            for kept in deduplicated
-        ):
-            continue
-        deduplicated.append(cand)
-
-    # Rank final candidates by occupancy (unoccupied first), symmetry constraint count,
-    # clearance, and path length.
-    deduplicated.sort(
-        key=lambda cand: (
-            cand.clearance_ang <= occupancy_tolerance_ang,
-            -cand.symmetry_constraint_count,
-            -round(cand.clearance_ang, 4),
-            round(cand.path_length_ang, 4),
-            -cand.stabilizer_order,
-            cand.fractional_position,
+        match = next(
+            (
+                index
+                for index, kept in enumerate(deduplicated)
+                if nearest_image_distance(
+                    cand.fractional_position, kept.fractional_position, lattice
+                )
+                <= float(dedup_tolerance_ang)
+            ),
+            None,
         )
-    )
+        if match is None:
+            deduplicated.append(cand)
+        elif _same_hop_position(deduplicated[match], cand, float(dedup_tolerance_ang)):
+            deduplicated[match] = _merge_duplicate(deduplicated[match], cand)
+        # Otherwise the duplicate is a periodic image of the kept point, a cell away
+        # along the hop: it is dropped, and its methods do not describe the kept point.
 
-    # Attach host-cell Wyckoff labels to deduplicated survivors.
+    judge = CandidateSiteJudge(
+        rotations=np.asarray(path_ops[0], dtype=float),
+        translations=np.asarray(path_ops[1], dtype=float),
+        lattice=lattice,
+        start_fractional=np.asarray(f_start, dtype=float),
+        end_fractional=np.asarray(f_end, dtype=float),
+        determined=symmetry_determined,
+        tolerance_ang=hop_tol_ang,
+        coincidence_tolerance_ang=ENDPOINT_COINCIDENCE_TOLERANCE_ANG,
+        pristine_structure=pristine_structure,
+        supercell_matrix=np.asarray(supercell_matrix, dtype=float),
+        symprec=float(symprec),
+        occupancy_tolerance_ang=float(occupancy_tolerance_ang),
+    )
     labelled: list[TransitionStateCandidate] = []
     for cand in deduplicated:
-        f_host = _wrap_fractional_clean(
-            np.asarray(cand.fractional_position, dtype=float) @ supercell_matrix
-        )
-        match = wyckoff_label_for_position(
-            pristine_structure,
-            f_host,
-            symprec=symprec,
-            occupancy_tolerance_ang=occupancy_tolerance_ang,
-        )
+        position = judge.judge(cand.unwrapped_fractional_position)
         labelled.append(
-            TransitionStateCandidate(
-                start_fractional=cand.start_fractional,
-                end_fractional=cand.end_fractional,
-                fractional_position=cand.fractional_position,
-                unwrapped_fractional_position=cand.unwrapped_fractional_position,
-                cartesian_position_ang=cand.cartesian_position_ang,
-                locus=cand.locus,
-                locus_dimension=cand.locus_dimension,
-                symmetry_constraint_count=cand.symmetry_constraint_count,
-                stabilizer_order=cand.stabilizer_order,
-                exchanges_endpoints=cand.exchanges_endpoints,
-                wyckoff_label=match.label if match.matched else "",
-                site_symmetry_symbol=match.site_symmetry_symbol if match.matched else None,
-                clearance_ang=cand.clearance_ang,
-                path_length_ang=cand.path_length_ang,
-                reaction_coordinate=cand.reaction_coordinate,
-                lateral_offset_ang=cand.lateral_offset_ang,
-                source=cand.source,
-                uep_potential_ev=cand.uep_potential_ev,
+            replace(
+                cand,
+                wyckoff_label=position.wyckoff_label,
+                site_symmetry_symbol=position.site_symmetry_symbol,
+                site=position.site,
+                site_judge=judge,
+                coincides_with_endpoint=min(
+                    float(
+                        np.linalg.norm(
+                            np.asarray(cand.unwrapped_fractional_position) @ lattice - endpoint
+                        )
+                    )
+                    for endpoint in (
+                        np.asarray(f_start, dtype=float) @ lattice,
+                        np.asarray(f_end, dtype=float) @ lattice,
+                    )
+                )
+                <= ENDPOINT_COINCIDENCE_TOLERANCE_ANG,
             )
         )
-    return tuple(labelled)
+    labelled.sort(key=transition_state_candidate_rank_key)
+
+    hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
+    if not symmetry_determined:
+        hop_symmetry = HopSymmetry.UNDETERMINED
+    elif any(cand.verdict in CONSTRAINING_VERDICTS for cand in labelled):
+        hop_symmetry = HopSymmetry.CONSTRAINED
+    elif labelled and all(
+        cand.site is not None and cand.site.operation_count == 1 for cand in labelled
+    ):
+        hop_symmetry = HopSymmetry.IDENTITY_ONLY
+    else:
+        hop_symmetry = HopSymmetry.MIXED
+    return TransitionStateDiscovery(
+        candidates=tuple(labelled),
+        hop_symmetry=hop_symmetry,
+        hop_operation_count=hop_operation_count,
+    )
 
 
 def evaluate_locus_position(

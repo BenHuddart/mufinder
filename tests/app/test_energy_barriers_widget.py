@@ -49,7 +49,11 @@ from mufinder.app.energy_barriers_widget import (
     EnergyBarriersWidget,
 )
 from mufinder.castep_io.ts_parser import parse_transition_state_file
-from mufinder.science.energy_barriers import band_distances_ang
+from mufinder.science.energy_barriers import (
+    HopSymmetry,
+    TransitionStateDiscovery,
+    band_distances_ang,
+)
 from mufinder.services.tabular_export import ExportProvenance
 from tests.support.controllers import StubRowRemover
 from tests.support.qt import open_and_take_focus, pump_until
@@ -70,6 +74,18 @@ _sample_structure = partial(
     species=("Si", "Si", "H:mu"),
     positions=((0.0, 0.0, 0.0), (0.5, 0.5, 0.5), (0.25, 0.25, 0.25)),
 )
+
+
+def _as_discovery(enumerate_candidates):
+    """A stand-in for candidate discovery from one that returns the candidates alone."""
+
+    def _discover(**kwargs):
+        return TransitionStateDiscovery(
+            candidates=tuple(enumerate_candidates(**kwargs)),
+            hop_symmetry=HopSymmetry.CONSTRAINED,
+        )
+
+    return _discover
 
 
 def _path_row(key: str = "path-a", hop: str = "A → B", **fields) -> EnergyBarrierSourceRow:
@@ -2008,7 +2024,7 @@ def test_energy_barriers_page_fits_1160x776_cleanly(
 
 
 def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
-    qapp, tmp_path: Path
+    qapp, tmp_path: Path, monkeypatch
 ) -> None:
     """Interactive Qt views discover only the selected hop off-thread and settle via wait_for_ts_discovery."""
 
@@ -2018,6 +2034,16 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
     )
     from mufinder.services.project_service import ProjectService
 
+    import mufinder.app.workflow_controllers.energy_barriers as controller_module
+
+    discoveries: list[object] = []
+    real_discover = controller_module.discover_transition_state_candidates
+
+    def _counting(**kwargs):
+        discoveries.append(kwargs)
+        return real_discover(**kwargs)
+
+    monkeypatch.setattr(controller_module, "discover_transition_state_candidates", _counting)
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
     widget = EnergyBarriersWidget()
@@ -2033,6 +2059,21 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+        explorer = widget.transition_state_explorer
+        rows = explorer._candidates_table.rowCount()
+        hop_line = explorer._hop_symmetry_label.text()
+        assert len(discoveries) == 1
+
+        # Reopening the hop answers from the cache: no new discovery, the same list
+        # and the same hop line.
+        widget.choose_dialog.close()
+        qapp.processEvents()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        assert len(discoveries) == 1
+        assert explorer._candidates_table.rowCount() == rows
+        assert explorer._hop_symmetry_label.text() == hop_line
     finally:
         widget.close()
         widget.deleteLater()
@@ -2053,14 +2094,14 @@ def test_closing_the_chooser_drops_discovery_it_asked_for(
 
     release = threading.Event()
     started = threading.Event()
-    real_enumerate = eb_mod.enumerate_transition_state_candidates
+    real_enumerate = eb_mod.discover_transition_state_candidates
 
     def _slow_enumerate(**kwargs):
         started.set()
         release.wait(timeout=30)
         return real_enumerate(**kwargs)
 
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _slow_enumerate)
+    monkeypatch.setattr(eb_mod, "discover_transition_state_candidates", _slow_enumerate)
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
     widget = EnergyBarriersWidget()
@@ -2157,7 +2198,9 @@ def test_failed_discovery_waits_for_retry_through_refreshes(
             raise ValueError("The hop's endpoints coincide.")
         return ()
 
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _flaky_enumerate)
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_flaky_enumerate)
+    )
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
     widget = EnergyBarriersWidget()
@@ -2258,7 +2301,9 @@ def test_hop_list_change_while_ts_discovery_in_flight_drains_and_runs_new_hop(
             release_first.wait(timeout=5.0)
         return (_fast_candidate(start_frac, end_frac),)
 
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _blocking_enumerate)
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_blocking_enumerate)
+    )
 
     widget = EnergyBarriersWidget()
     controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
@@ -2388,7 +2433,9 @@ def test_cached_hop_refresh_and_tab_switch_preserve_edited_locus(
             ),
         )
 
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _fast_candidates)
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_fast_candidates)
+    )
 
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
@@ -2503,7 +2550,9 @@ def test_uep_field_loading_is_deferred_off_ui_thread_until_explorer_discovers_ho
 
     monkeypatch.setattr(eb_mod, "load_uep_source", _spy_load_uep_source)
     monkeypatch.setattr(eb_mod, "UepField", _spy_uep_field)
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_spy_enumerate)
+    )
 
     ui_thread_id = threading.get_ident()
     widget = EnergyBarriersWidget()
@@ -2753,7 +2802,9 @@ def test_wait_for_ts_discovery_dispatches_pending_request_when_idle(
         calls.append(str(kwargs["start_fractional"]))
         return ()
 
-    monkeypatch.setattr(eb_mod, "enumerate_transition_state_candidates", _spy_enumerate)
+    monkeypatch.setattr(
+        eb_mod, "discover_transition_state_candidates", _as_discovery(_spy_enumerate)
+    )
 
     service = ProjectService()
     document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)

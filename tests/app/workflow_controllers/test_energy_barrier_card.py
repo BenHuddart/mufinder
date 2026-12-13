@@ -625,6 +625,36 @@ def test_a_running_relaxation_labels_the_previous_relaxations_force(tmp_path: Pa
     )
 
 
+@pytest.mark.parametrize(
+    "relaxation",
+    [
+        pytest.param(None, id="not staged"),
+        pytest.param(_relaxation(OwnerDisposition.STAGED), id="staged, never run"),
+    ],
+)
+def test_the_relaxation_line_shows_no_force_a_pre_screen_hessian_measured(
+    tmp_path: Path, relaxation: SiteRelaxationLine | None
+) -> None:
+    # A muon Hessian run at the unrelaxed geometry records a force of its own: that
+    # force belongs to the Hessian's output, not to a relaxation that never ran.
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    saddle = projection.saddle
+    assert saddle is not None and saddle.hessian is not None
+    pre_screen = replace(
+        saddle,
+        is_relaxed=False,
+        relaxation=relaxation,
+        recorded_muon_force_eV_per_A=None,
+        hessian=replace(saddle.hessian, effective_force_eV_per_A=0.734),
+    )
+
+    card = hop_card_model(replace(projection, saddle=pre_screen), row_status="ready")
+
+    assert not any("0.734" in detail for detail in card.lines["relaxation"].details)
+    assert card.lines["relaxation"].details == ()
+
+
 def _with_relaxation(projection, line: SiteRelaxationLine | None):
     assert projection.saddle is not None
     return replace(projection, saddle=replace(projection.saddle, relaxation=line))

@@ -40,6 +40,7 @@ from mufinder.science.energy_barriers import (
 )
 from mufinder.science.lattice import nearest_image_distance, nearest_image_distance_matrix
 from mufinder.science.quantum_phonons import parse_phonon_path, structure_from_phonon_calculation
+from mufinder.science.site_symmetry import SiteVerdict
 from mufinder.science.spglib_compat import (
     spglib_cell,
     species_to_atomic_numbers,
@@ -847,7 +848,9 @@ def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4
     assert top.path_length_ang == pytest.approx(0.2 * host.lattice_vectors[0][0] * 2.0, abs=1e-6)
     assert top.wyckoff_label == "4c"
 
-    # Candidates are deduplicated (> 1e-3 A apart) and ranked by (constraint_count, clearance, path_length).
+    # Candidates are deduplicated (> 1e-3 A apart) and ordered: clear of the host, off
+    # the endpoints, by verdict in search order; then the distance to the finite
+    # unwrapped hop segment; then the fractional position.
     lattice = np.asarray(r_struct.lattice_vectors, dtype=float)
     for i, left in enumerate(candidates):
         for right in candidates[i + 1 :]:
@@ -855,8 +858,15 @@ def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4
                 nearest_image_distance(left.fractional_position, right.fractional_position, lattice)
                 > 1e-3 - 1e-9
             )
+    verdict_order = list(SiteVerdict)
     ranking_keys = [
-        (-c.symmetry_constraint_count, -round(c.clearance_ang, 4), round(c.path_length_ang, 4))
+        (
+            c.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
+            c.on_endpoint,
+            verdict_order.index(c.verdict),
+            round(float(c.hop_distance_ang), 4),
+            tuple(round(value, 6) for value in c.fractional_position),
+        )
         for c in candidates
     ]
     assert ranking_keys == sorted(ranking_keys)
@@ -1744,13 +1754,15 @@ def test_enumerate_ts_candidates_sorts_occupied_idpp_fallback_below_unoccupied_s
         occupancy_tolerance_ang=0.05,
     )
 
+    # The occupied fallback ranks last with every candidate under the clearance floor.
+    floor = eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG
     assert len(candidates) >= 2
-    assert candidates[0].clearance_ang > 0.05
+    assert candidates[0].clearance_ang >= floor
     occupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang <= 0.05]
-    unoccupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang > 0.05]
-    assert unoccupied_indices
-    if occupied_indices:
-        assert max(unoccupied_indices) < min(occupied_indices)
+    clear_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang >= floor]
+    assert clear_indices
+    assert occupied_indices
+    assert max(clear_indices) < min(occupied_indices)
 
 
 def test_idpp_intermediate_preserves_unwrapped_endpoint_coordinates_without_overrides() -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import threading
 from typing import Any
 
@@ -24,6 +25,13 @@ from mufinder.app.theme import (
     structure_overlay_colours,
 )
 from mufinder.app.transition_state_explorer_widget import (
+    CANDIDATES_JUDGED_URL,
+    HOP_SYMMETRY_TEXT,
+    MODEL_TEXT,
+    RANKED_LAST_TEXT,
+    TOO_CLOSE_TEXT,
+    VERDICT_SENTENCE,
+    hop_symmetry_text,
     ExplorerCandidateState,
     ExplorerHopOption,
     SavedTransitionStateRow,
@@ -32,11 +40,21 @@ from mufinder.app.transition_state_explorer_widget import (
 )
 from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import (
+    HopOperation,
+    HopSymmetry,
+    PositionSymmetry,
     TransitionStateCandidate,
     enumerate_transition_state_candidates,
     hop_clearance_profile,
     hop_uep_profile,
     unwrapped_hop_endpoints,
+)
+from mufinder.science.site_symmetry import (
+    EndpointElement,
+    Exclusion,
+    OperationKind,
+    SiteJudgement,
+    SiteVerdict,
 )
 from mufinder.science.wyckoff_analysis import SymmetryLocus
 from mufinder.services.quantum_results import HessianVerdictKind
@@ -208,7 +226,7 @@ def _sample_saved_rows() -> list[SavedTransitionStateRow]:
 
 
 @pytest.fixture
-def explorer(qapp):
+def explorer(qapp, restore_app_theme):
     apply_theme(qapp, THEME_LIGHT)
     widget = TransitionStateExplorerWidget()
     widget.resize(1160, 776)
@@ -1687,3 +1705,992 @@ def test_choosing_another_hop_fits_the_whole_structure_again(explorer, qapp) -> 
     assert explorer.selected_hop_key() == "hop-near"
     assert camera.parallel_scale == pytest.approx(fitted_scale)
     assert viewer._points_on_canvas(np.array([[6.4, 7.2, 7.2], [7.2, 7.2, 7.2]]))
+
+
+_FIXING_OPERATION = HopOperation(
+    rotation=((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, -1.0)),
+    translation=(0.0, 0.0, 0.5),
+    lattice_shift=(0, 0, 0),
+    exchanges_endpoints=False,
+)
+
+_EXCHANGE_AXIS = SiteJudgement(
+    verdict=SiteVerdict.EXCHANGE_AXIS,
+    free_force_components=1,
+    along_hop_force_zero=True,
+    through_both_dimension=2,
+    operation_count=4,
+    swaps_endpoints=True,
+)
+_LINE = SiteJudgement(
+    verdict=SiteVerdict.LINE_THROUGH_BOTH_SITES,
+    free_force_components=1,
+    through_both_dimension=1,
+    operation_count=2,
+)
+_SEED = SiteJudgement(
+    verdict=SiteVerdict.GEOMETRIC_SEED, free_force_components=3, operation_count=1
+)
+_MOVED_BY_INVERSION = SiteJudgement(
+    verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+    exclusion=Exclusion.PAIR_MOVED,
+    moving_operation=(OperationKind.INVERSION, 1),
+    free_force_components=0,
+    along_hop_force_zero=True,
+    endpoint_elements=(EndpointElement(OperationKind.MIRROR, 1, "initial"),),
+    operation_count=8,
+    swaps_endpoints=True,
+)
+
+
+def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
+    """In science order: an exchange axis, a line through both sites, an IDPP seed and
+    two geometric Voronoi and Wyckoff seeds."""
+
+    exchange = replace(
+        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
+        generating_methods=("symmetry_locus", "idpp_midpoint"),
+        hop_distance_ang=0.0,
+        site=_EXCHANGE_AXIS,
+    )
+    line = replace(
+        _make_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
+        exchanges_endpoints=False,
+        endpoint_fixing_operations=(_FIXING_OPERATION,),
+        generating_methods=("wyckoff",),
+        hop_distance_ang=0.0,
+        site=_LINE,
+    )
+    voronoi = replace(
+        _make_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
+        exchanges_endpoints=False,
+        source="voronoi_aperture",
+        generating_methods=("voronoi_aperture",),
+        hop_distance_ang=0.35,
+        site=_SEED,
+    )
+    idpp = replace(
+        _make_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
+        exchanges_endpoints=False,
+        source="idpp_midpoint",
+        generating_methods=("idpp_midpoint",),
+        idpp_linear_fallback=True,
+        hop_distance_ang=0.1,
+        site=_SEED,
+    )
+    wyckoff = replace(
+        _make_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
+        exchanges_endpoints=False,
+        source="wyckoff",
+        generating_methods=("wyckoff", "voronoi_aperture"),
+        hop_distance_ang=0.6,
+        site=_SEED,
+    )
+    return (exchange, line, idpp, voronoi, wyckoff)
+
+
+def _show_candidates(explorer, qapp, candidates, hop_symmetry=HopSymmetry.CONSTRAINED) -> None:
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=tuple(candidates),
+                hop_symmetry=hop_symmetry,
+            )
+        ]
+    )
+    qapp.processEvents()
+
+
+def _show_evidence_hop(explorer, qapp, hop_symmetry=HopSymmetry.CONSTRAINED) -> None:
+    _show_candidates(explorer, qapp, _evidence_candidates(), hop_symmetry)
+
+
+def _column(table, column: int) -> list[str]:
+    return [table.item(row, column).text() for row in range(table.rowCount())]
+
+
+def test_candidates_show_their_verdict_distance_and_every_method(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+
+    headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
+    assert headers == [
+        "Candidate",
+        "Symmetry",
+        "Distance to\nstraight hop (Å)",
+        "Clearance\n(Å)",
+        "Site–candidate–\nsite angle",
+    ]
+    assert _column(table, 1) == [
+        "Exchange axis",
+        "Line through both sites",
+        "Geometric seed",
+        "Geometric seed",
+        "Geometric seed",
+    ]
+    assert _column(table, 2)[1:] == ["0.00", "0.10", "0.35", "0.60"]
+    # The verdict cell's tooltip is the card's sentence, then every method.
+    exchange_tip = table.item(0, 1).toolTip()
+    assert exchange_tip == (
+        f"{VERDICT_SENTENCE[SiteVerdict.EXCHANGE_AXIS]} It also lies on a plane through both "
+        "sites. Found by symmetry locus and IDPP midpoint."
+    )
+    assert (
+        table.item(1, 1).toolTip().startswith(VERDICT_SENTENCE[SiteVerdict.LINE_THROUGH_BOTH_SITES])
+    )
+    assert table.item(2, 1).toolTip() == (
+        "Only the identity fixes this position. Found by linear midpoint (IDPP fell back)."
+    )
+    assert table.item(0, 0).toolTip() == "Locus: 0D point (2/m)."
+    # The hop line counts the sampled positions with zero force along the hop.
+    assert explorer._hop_symmetry_label.isVisible()
+    assert explorer._hop_symmetry_label.text() == (
+        "1 sampled position has zero force along the straight hop by symmetry. "
+        "1 sampled position lies on a line or plane through both sites."
+    )
+
+
+def test_the_model_line_and_the_guide_link_sit_above_the_hop(explorer, qapp, monkeypatch) -> None:
+    from PySide6.QtGui import QDesktopServices
+
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    _show_evidence_hop(explorer, qapp)
+
+    assert explorer._model_label.text() == MODEL_TEXT
+    assert explorer._model_label.isVisible()
+    link = explorer._judged_link
+    assert link.text() == "How candidates are judged"
+    assert link.accessibleName() == "How candidates are judged"
+    link.click()
+    assert opened == [CANDIDATES_JUDGED_URL]
+    assert CANDIDATES_JUDGED_URL.endswith("energy_barriers.html#how-candidates-are-judged")
+
+
+def test_enter_in_the_chooser_never_opens_the_guide_or_saves(qapp, monkeypatch) -> None:
+    from PySide6.QtGui import QDesktopServices
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    opened: list[str] = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.show()
+        _show_evidence_hop(explorer, qapp)
+        explorer._candidates_table.selectRow(1)
+        qapp.processEvents()
+        link = explorer._judged_link
+        payloads: list[TransitionStateSavePayload] = []
+        explorer.save_transition_state_requested.connect(payloads.append)
+        # The link is never the dialog's default, so it is not drawn as one.
+        assert not link.autoDefault() and not link.isDefault()
+        for widget in (explorer._candidates_table, explorer._u_edit, *explorer._frac_edits):
+            widget.setFocus()
+            QTest.keyClick(widget, Qt.Key.Key_Return)
+            QTest.keyClick(widget, Qt.Key.Key_Enter)
+            qapp.processEvents()
+            assert not link.isDefault()
+            assert not explorer._save_ts_button.isDefault()
+        assert opened == []
+        # Save sits beside the sliders but is not the default: Enter saves nothing.
+        assert payloads == []
+        assert dialog.isVisible()
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize(
+    ("row", "title", "tone"),
+    [
+        (0, "Exchange axis", "constraint"),
+        (1, "Line through both sites", "constraint"),
+        (2, "Geometric seed", "muted"),
+    ],
+)
+def test_the_verdict_card_shows_the_selected_row(explorer, qapp, row, title, tone) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+    card = explorer._verdict_card
+
+    table.selectRow(row)
+    qapp.processEvents()
+
+    assert card.isVisible()
+    assert card.title_label.text() == title
+    assert card.property("tone") == tone
+    # The card says what the cell's tooltip says, before the methods.
+    assert table.item(row, 1).toolTip().startswith(card.sentence_label.text())
+    assert card.metrics_label.text().startswith("Clearance ")
+
+
+@pytest.mark.parametrize("mode", [THEME_LIGHT, THEME_DARK])
+def test_the_verdict_card_bar_tones_are_distinct(restore_app_theme, mode) -> None:
+    from PySide6.QtGui import QColor
+
+    from mufinder.app.transition_state_explorer_widget import _VerdictCard
+
+    qapp = restore_app_theme
+    apply_theme(qapp, mode)
+    palette = current_palette()
+    card = _VerdictCard()
+    card.resize(320, 90)
+    bars: dict[str, QColor] = {}
+    try:
+        for tone in ("constraint", "muted", "warning"):
+            card.set_verdict("Title", "Sentence.", tone)
+            qapp.processEvents()
+            image = card.grab().toImage()
+            bars[tone] = QColor(image.pixelColor(image.width() // 160 + 1, image.height() // 2))
+    finally:
+        card.deleteLater()
+        qapp.processEvents()
+
+    # A constraint is the good case: the palette's success colour, never the accent,
+    # which is red in the light theme and amber, like the warning, in the dark one.
+    assert bars["constraint"].name().lower() == palette.success.lower()
+    assert palette.success.lower() not in {palette.accent.lower(), palette.danger.lower()}
+    for first, second in (("constraint", "muted"), ("constraint", "warning"), ("muted", "warning")):
+        a_colour, b_colour = bars[first], bars[second]
+        distance = (
+            (a_colour.red() - b_colour.red()) ** 2
+            + (a_colour.green() - b_colour.green()) ** 2
+            + (a_colour.blue() - b_colour.blue()) ** 2
+        ) ** 0.5
+        assert distance > 60, (mode, first, second, a_colour.name(), b_colour.name())
+
+
+def test_the_verdict_card_keeps_its_height_between_rows(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    explorer.resize(1100, 760)
+    explorer.show()
+    qapp.processEvents()
+    card = explorer._verdict_card
+    heights = set()
+    for row in (0, 1, 2):
+        explorer._candidates_table.selectRow(row)
+        qapp.processEvents()
+        heights.add(card.height())
+    assert len(heights) == 1
+
+
+def test_an_excluded_row_says_why_and_keeps_its_force_and_notes(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    excluded = replace(wyckoff, site=_MOVED_BY_INVERSION, wyckoff_label="2b")
+    _show_candidates(explorer, qapp, (exchange, line, idpp, voronoi, excluded))
+    table = explorer._candidates_table
+    row = explorer._candidates.index(excluded)
+
+    # Not a direct saddle stays in the main list, after the other clear rows.
+    assert row == 3 and not table.isRowHidden(row)
+    table.selectRow(row)
+    qapp.processEvents()
+    card = explorer._verdict_card
+    assert card.title_label.text() == "Not a direct saddle"
+    assert card.property("tone") == "warning"
+    assert card.sentence_label.text() == (
+        "Inversion maps these sites to a different pair. An ordinary saddle here cannot "
+        "descend directly to both selected sites. Symmetry makes the muon force zero here "
+        "in all directions. This mirror contains the initial site."
+    )
+
+
+@pytest.mark.parametrize(
+    ("site", "sentence"),
+    [
+        (
+            SiteJudgement(
+                verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+                exclusion=Exclusion.ON_FINAL_SITE,
+                free_force_components=2,
+                operation_count=2,
+            ),
+            "This position coincides with the final site.",
+        ),
+        (
+            SiteJudgement(
+                verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+                exclusion=Exclusion.BEYOND_AN_ENDPOINT,
+                free_force_components=1,
+                operation_count=2,
+            ),
+            "Both sites lie on the same side of this point on the symmetry line.",
+        ),
+        (
+            SiteJudgement(
+                verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+                exclusion=Exclusion.PAIR_MOVED,
+                moving_operation=(OperationKind.ROTATION, 4),
+                free_force_components=1,
+                along_hop_force_zero=True,
+                operation_count=8,
+            ),
+            "A fourfold rotation maps these sites to a different pair. An ordinary saddle here "
+            "cannot descend directly to both selected sites. The force along the straight hop "
+            "is zero here.",
+        ),
+        (
+            SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED),
+            "The site symmetry could not be established at the working tolerance.",
+        ),
+    ],
+)
+def test_each_exclusion_has_its_own_sentence(explorer, qapp, site, sentence) -> None:
+    exchange, *_rest = _evidence_candidates()
+    _show_candidates(explorer, qapp, (replace(exchange, site=site),))
+
+    assert explorer._verdict_card.sentence_label.text() == sentence
+    assert explorer._verdict_card.property("tone") == "warning"
+
+
+def test_unconstrained_voronoi_and_wyckoff_seeds_wait_under_details(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+    toggle = explorer._details_toggle
+
+    assert toggle.isVisible() and not toggle.isChecked()
+    assert toggle.text() == "Details (2 geometric candidates)"
+    assert toggle.accessibleName()
+    shown = [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+    assert shown == [0, 1, 2]
+    assert explorer.active_candidate_state() is not None
+    assert explorer.active_candidate_state().candidate_index == 0
+
+    toggle.click()
+    qapp.processEvents()
+    assert [row for row in range(table.rowCount()) if table.isRowHidden(row)] == []
+    table.selectRow(4)
+    qapp.processEvents()
+    assert explorer.active_candidate_state().candidate_index == 4
+
+    # Collapsing hides the selected extra and returns to the top of the main list.
+    toggle.click()
+    qapp.processEvents()
+    assert table.isRowHidden(4)
+    assert explorer.active_candidate_state().candidate_index == 0
+
+
+def test_clear_seeds_come_out_of_details_when_every_main_row_is_excluded(explorer, qapp) -> None:
+    _exchange, _line, _idpp, voronoi, wyckoff = _evidence_candidates()
+    excluded = replace(
+        _make_candidate(dim=0, frac=(0.5, 0.5, 0.35), wyckoff="2b", sym="mmm"),
+        source="wyckoff",
+        generating_methods=("wyckoff",),
+        hop_distance_ang=0.2,
+        site=_MOVED_BY_INVERSION,
+    )
+    # The science order puts the excluded row after the clear seeds.
+    _show_candidates(explorer, qapp, (voronoi, wyckoff, excluded), HopSymmetry.MIXED)
+    table = explorer._candidates_table
+
+    assert explorer._details_toggle.isHidden()
+    assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+    assert _column(table, 1) == ["Geometric seed", "Geometric seed", "Not a direct saddle"]
+    assert explorer.active_candidate_state().candidate_index == 0
+    # A mixed hop has no line.
+    assert explorer._hop_symmetry_label.isHidden()
+
+
+def test_the_details_toggle_is_on_the_tab_walk_and_space_opens_it(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    stops = screen_tab_order(explorer)
+    toggle = explorer._details_toggle
+    # The toggle sits on the heading's row above the list, and is reached before it.
+    assert stops.index(toggle) < stops.index(explorer._candidates_table)
+
+    toggle.setFocus()
+    QTest.keyClick(toggle, Qt.Key.Key_Space)
+    qapp.processEvents()
+    assert toggle.isChecked()
+    assert not explorer._candidates_table.isRowHidden(4)
+
+
+def test_a_hop_with_only_extras_shows_them_without_details(explorer, qapp) -> None:
+    extras = tuple(cand for cand in _evidence_candidates() if cand.is_geometric_extra)
+    _show_candidates(explorer, qapp, extras, HopSymmetry.IDENTITY_ONLY)
+
+    table = explorer._candidates_table
+    # No Details toggle: collapsing it would hide every candidate, the selected one too.
+    assert explorer._details_toggle.isHidden()
+    assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+    assert explorer.active_candidate_state().candidate_index == 0
+
+
+def test_clear_seeds_are_listed_ahead_of_an_occupied_idpp_seed(explorer, qapp) -> None:
+    # Every main candidate is on a host atom: the clear extras are not hidden behind it,
+    # and the first of them, ranked first by the science, is selected.
+    _exchange, _line, idpp, voronoi, wyckoff = _evidence_candidates()
+    occupied = replace(idpp, clearance_ang=0.0)
+    _show_candidates(explorer, qapp, (voronoi, wyckoff, occupied), HopSymmetry.IDENTITY_ONLY)
+
+    table = explorer._candidates_table
+    assert explorer._details_toggle.isHidden()
+    assert not any(table.isRowHidden(row) for row in range(table.rowCount()))
+    assert _column(table, 1)[0] == "Geometric seed"
+    assert table.item(0, 1).toolTip().endswith("Found by Voronoi aperture.")
+    assert explorer.active_candidate_state().candidate_index == 0
+
+
+@pytest.mark.parametrize(
+    ("sites", "line"),
+    [
+        # Only exchange verdicts count as zero force along the hop.
+        (
+            (_EXCHANGE_AXIS, _EXCHANGE_AXIS, _SEED),
+            "2 sampled positions have zero force along the straight hop by symmetry.",
+        ),
+        ((_LINE, _SEED), "1 sampled position lies on a line or plane through both sites."),
+        # An excluded row is not counted, even with zero force along the hop.
+        (
+            (_MOVED_BY_INVERSION, _LINE),
+            "1 sampled position lies on a line or plane through both sites.",
+        ),
+        ((_MOVED_BY_INVERSION, _SEED), ""),
+    ],
+)
+def test_the_hop_line_counts_only_rows_whose_verdict_constrains_the_hop(sites, line) -> None:
+    exchange, *_rest = _evidence_candidates()
+    candidates = [replace(exchange, site=site) for site in sites]
+
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, candidates) == line
+    assert hop_symmetry_text(HopSymmetry.MIXED, candidates) == ""
+
+
+@pytest.mark.parametrize("hop_symmetry", [HopSymmetry.IDENTITY_ONLY, HopSymmetry.UNDETERMINED])
+def test_the_hop_line_says_what_the_symmetry_search_found(explorer, qapp, hop_symmetry) -> None:
+    _show_evidence_hop(explorer, qapp, hop_symmetry)
+
+    assert explorer._hop_symmetry_label.isVisible()
+    assert explorer._hop_symmetry_label.text() == HOP_SYMMETRY_TEXT[hop_symmetry]
+    assert explorer._hop_symmetry_label.toolTip()
+
+
+def test_the_hop_line_follows_discovery_and_gives_way_to_a_failure(explorer, qapp) -> None:
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-late",
+                label="site 1 → site 2 (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+            )
+        ]
+    )
+    explorer.set_hop_discovering("hop-late", True)
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.isHidden()
+
+    # Symmetry that could not be determined is an answer: the line, not Retry.
+    explorer.set_hop_candidates("hop-late", (), hop_symmetry=HopSymmetry.UNDETERMINED)
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.text() == HOP_SYMMETRY_TEXT[HopSymmetry.UNDETERMINED]
+    assert explorer._retry_discovery_button.isHidden()
+
+    explorer.set_hop_discovery_failed("hop-late", "The hop's endpoints coincide.")
+    qapp.processEvents()
+    assert explorer._hop_symmetry_label.isHidden()
+    assert explorer._retry_discovery_button.isVisible()
+
+
+def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
+    # One main candidate and four collapsed extras, then a hop with three main ones:
+    # the rows the first hop hid must not stay hidden.
+    candidates = _evidence_candidates()
+    seed = {
+        "generating_methods": ("voronoi_aperture",),
+        "source": "voronoi_aperture",
+        "exchanges_endpoints": False,
+        "endpoint_fixing_operations": (),
+        "site": _SEED,
+    }
+    few_main = (candidates[0], *(replace(cand, **seed) for cand in candidates[1:]))
+    common = {
+        "start_fractional": (0.5, 0.25, 0.25),
+        "end_fractional": (0.5, 0.75, 0.25),
+        "structure": _cubic_host(),
+        "hop_symmetry": HopSymmetry.CONSTRAINED,
+    }
+    explorer.set_hops(
+        [
+            ExplorerHopOption(key="hop-a", label="hop a", candidates=few_main, **common),
+            ExplorerHopOption(key="hop-b", label="hop b", candidates=candidates, **common),
+        ]
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    assert [row for row in range(table.rowCount()) if not table.isRowHidden(row)] == [0]
+
+    explorer._hop_combo.setCurrentIndex(1)
+    qapp.processEvents()
+    assert [row for row in range(table.rowCount()) if not table.isRowHidden(row)] == [0, 1, 2]
+
+
+def test_reapplying_a_hop_s_candidates_keeps_the_edited_candidate(explorer, qapp) -> None:
+    # The science order puts a geometric extra ahead of the IDPP seed; the chooser
+    # shows it under Details. The same answer again must not rebuild the list.
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    science_order = (exchange, line, voronoi, idpp, wyckoff)
+    _show_candidates(explorer, qapp, science_order)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    # Move the line candidate along its free coordinate.
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None and edited.candidate_index == 1
+    assert edited.cartesian_position_ang != pytest.approx(science_order[1].cartesian_position_ang)
+
+    explorer.set_hop_candidates(
+        "hop-evidence", science_order, selected_index=1, hop_symmetry=HopSymmetry.CONSTRAINED
+    )
+    qapp.processEvents()
+
+    assert explorer.active_candidate_state() == edited
+
+
+class _StubJudge:
+    """Judges every moved position as a mirror point that swaps the sites."""
+
+    def __init__(self) -> None:
+        self.positions: list[tuple[float, ...]] = []
+
+    def judge(self, unwrapped_fractional, *, label: bool = True) -> PositionSymmetry:
+        self.positions.append(tuple(unwrapped_fractional))
+        return self.answer()
+
+    def answer(self) -> PositionSymmetry:
+        return PositionSymmetry(
+            site=SiteJudgement(
+                verdict=SiteVerdict.EXCHANGE_PLANE,
+                free_force_components=2,
+                along_hop_force_zero=True,
+                operation_count=2,
+                swaps_endpoints=True,
+            ),
+            wyckoff_label="8j",
+            site_symmetry_symbol="m",
+        )
+
+
+class _LabellingStubJudge(_StubJudge):
+    """A stub judge that records whether each call looked up the Wyckoff label."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.labels: list[bool] = []
+
+    def judge(self, unwrapped_fractional, *, label: bool = True) -> PositionSymmetry:
+        self.positions.append(tuple(unwrapped_fractional))
+        self.labels.append(label)
+        answer = self.answer()
+        if label:
+            return answer
+        return replace(answer, wyckoff_label="", site_symmetry_symbol=None, labelled=False)
+
+
+def _drag_the_line_candidate(explorer, qapp, judge) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    _show_candidates(explorer, qapp, (exchange, replace(line, site_judge=judge), idpp))
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    for _step in range(3):
+        explorer._u_slider.setValue(explorer._u_slider.value() + 5)
+        qapp.processEvents()
+
+
+def test_dragging_judges_each_step_and_looks_the_label_up_once_it_settles(explorer, qapp) -> None:
+    judge = _LabellingStubJudge()
+    _drag_the_line_candidate(explorer, qapp, judge)
+    table = explorer._candidates_table
+
+    # Each step judges the verdict; none waits on the host-symmetry search for a label.
+    assert judge.labels and not any(judge.labels)
+    assert table.item(1, 1).text() == "Exchange plane"
+    assert table.item(1, 0).text().startswith("8g")
+
+    assert pump_until(lambda: table.item(1, 0).text().startswith("8j"), timeout=2.0)
+    assert judge.labels[-1] is True
+    assert explorer.active_candidate_state().position_symmetry.labelled
+
+
+def test_saving_mid_drag_looks_the_label_up_first(explorer, qapp) -> None:
+    judge = _LabellingStubJudge()
+    _drag_the_line_candidate(explorer, qapp, judge)
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+
+    explorer._save_ts_button.click()
+
+    (payload,) = payloads
+    assert payload.wyckoff_label == "8j" and payload.site_symmetry_symbol == "m"
+
+
+def test_a_moved_candidate_is_judged_where_it_is_and_saved_with_that_evidence(
+    explorer, qapp
+) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    judge = _StubJudge()
+    movable = replace(line, site_judge=judge)
+    _show_candidates(explorer, qapp, (exchange, movable, idpp, voronoi, wyckoff))
+    table = explorer._candidates_table
+    table.selectRow(1)
+    qapp.processEvents()
+    assert table.item(1, 1).text() == "Line through both sites"
+    assert not judge.positions
+
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    # The verdict, the element named and the Wyckoff label follow the position, and so
+    # does the position the name is given for.
+    state = explorer.active_candidate_state()
+    assert state.displayed_candidate.fractional_position == state.fractional_position
+    assert judge.positions
+    assert table.item(1, 1).text() == "Exchange plane"
+    assert table.item(1, 0).text().startswith("8j")
+    assert explorer._verdict_card.title_label.text() == "Exchange plane"
+    assert table.item(1, 1).toolTip().endswith("Started from Wyckoff position.")
+
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+    (payload,) = payloads
+    assert payload.wyckoff_label == "8j" and payload.site_symmetry_symbol == "m"
+    assert payload.exchanges_endpoints is True and payload.stabilizer_order == 2
+    # The relaxation constraint and the methods stay the candidate's.
+    assert payload.locus_dimension == 1 and payload.source == movable.source
+    assert payload.constraint_normals_cartesian == tuple(
+        tuple(row) for row in movable.locus.constraint_normals_cartesian.tolist()
+    )
+
+    # Selecting another row puts this one back as it was found.
+    table.selectRow(0)
+    qapp.processEvents()
+    assert table.item(1, 1).text() == "Line through both sites"
+    assert table.item(1, 0).text().startswith("8g")
+
+
+class _UndeterminedJudge(_StubJudge):
+    def answer(self) -> PositionSymmetry:
+        return PositionSymmetry(
+            site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED),
+            wyckoff_label="",
+            site_symmetry_symbol=None,
+        )
+
+
+def test_a_moved_candidate_whose_symmetry_is_unknown_is_saved_as_unknown(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    movable = replace(line, site_judge=_UndeterminedJudge())
+    _show_candidates(explorer, qapp, (exchange, movable, idpp, voronoi, wyckoff))
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    assert explorer._candidates_table.item(1, 1).text() == "Symmetry undetermined"
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+    (payload,) = payloads
+    # Not identity-only: nothing is known of the operations there.
+    assert payload.stabilizer_order is None and payload.exchanges_endpoints is None
+    assert payload.wyckoff_label == "" and payload.site_symmetry_symbol is None
+
+
+def test_an_unmoved_candidate_of_unknown_symmetry_is_saved_as_unknown(explorer, qapp) -> None:
+    exchange, *_rest = _evidence_candidates()
+    unknown = replace(exchange, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
+    _show_candidates(explorer, qapp, (unknown,), HopSymmetry.UNDETERMINED)
+
+    payloads: list[TransitionStateSavePayload] = []
+    explorer.save_transition_state_requested.connect(payloads.append)
+    explorer._save_ts_button.click()
+    (payload,) = payloads
+    assert payload.stabilizer_order is None and payload.exchanges_endpoints is None
+
+
+def test_a_moved_seed_is_named_by_the_position_it_is_on(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    movable = replace(idpp, site_judge=_StubJudge())
+    _show_candidates(explorer, qapp, (exchange, line, movable, voronoi, wyckoff))
+    table = explorer._candidates_table
+    table.selectRow(2)
+    qapp.processEvents()
+    assert table.item(2, 0).text() == "IDPP midpoint"
+
+    explorer._frac_edits[0].setValue(0.55)
+    explorer._frac_edits[0].editingFinished.emit()
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert table.item(2, 0).text().startswith("8j · ")
+    assert "IDPP" not in table.item(2, 0).text()
+    assert state.displayed_candidate.fractional_position == state.fractional_position
+    assert table.item(2, 1).toolTip().endswith("Started from linear midpoint (IDPP fell back).")
+
+
+def test_a_general_seed_is_named_general_only_when_its_symmetry_is_known() -> None:
+    from mufinder.app.transition_state_explorer_widget import _candidate_display_name
+
+    seed = replace(_make_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED)
+    undetermined = replace(seed, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
+
+    assert _candidate_display_name(seed).startswith("General · (")
+    assert _candidate_display_name(undetermined).startswith("(")
+    assert "General" not in _candidate_display_name(undetermined)
+
+
+def test_the_card_names_the_initial_site_before_the_final_site() -> None:
+    from mufinder.app.transition_state_explorer_widget import candidate_verdict_sentence
+
+    site = SiteJudgement(
+        verdict=SiteVerdict.GEOMETRIC_SEED,
+        free_force_components=3,
+        operation_count=2,
+        endpoint_elements=(
+            EndpointElement(OperationKind.ROTATION, 2, "final"),
+            EndpointElement(OperationKind.MIRROR, 1, "initial"),
+        ),
+    )
+    sentence = candidate_verdict_sentence(
+        replace(_make_candidate(dim=3, wyckoff="", sym=None), site=site)
+    )
+
+    initial = sentence.index("This mirror contains the initial site.")
+    final = sentence.index("This twofold axis passes through the final site.")
+    assert initial < final
+
+
+def test_the_verdict_card_grows_for_a_longer_than_usual_sentence(explorer, qapp) -> None:
+    many_notes = SiteJudgement(
+        verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+        exclusion=Exclusion.PAIR_MOVED,
+        moving_operation=(OperationKind.ROTATION, 4),
+        free_force_components=0,
+        along_hop_force_zero=True,
+        endpoint_elements=tuple(
+            EndpointElement(kind, order, endpoint)
+            for kind, order in (
+                (OperationKind.MIRROR, 1),
+                (OperationKind.ROTATION, 4),
+                (OperationKind.ROTATION, 3),
+            )
+            for endpoint in ("initial", "final")
+        ),
+        operation_count=48,
+    )
+    exchange, *_rest = _evidence_candidates()
+    _show_candidates(explorer, qapp, (replace(exchange, site=many_notes, clearance_ang=0.6),))
+    explorer.resize(900, 700)
+    explorer.show()
+    qapp.processEvents()
+    label = explorer._verdict_card.sentence_label
+    assert label.text().count("site.") >= 6
+    assert label.height() >= label.heightForWidth(label.width())
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+@pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
+def test_the_symmetry_verdicts_fit_the_chooser_at_its_usual_sizes(
+    qapp, light_theme_at_text_scale, size
+) -> None:
+    from PySide6.QtWidgets import QStyle
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+        widest = replace(
+            wyckoff,
+            site=SiteJudgement(verdict=SiteVerdict.PLANE_THROUGH_BOTH_SITES, operation_count=2),
+        )
+        undetermined = replace(idpp, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
+        _show_candidates(explorer, qapp, (exchange, line, widest, undetermined))
+        qapp.processEvents()
+        table = explorer._candidates_table
+        margin = table.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin) + 1
+        for row in range(table.rowCount()):
+            needed = table.fontMetrics().horizontalAdvance(table.item(row, 1).text()) + 2 * margin
+            assert table.columnWidth(1) >= needed
+        assert table.horizontalScrollBar().maximum() == 0
+        # The card is tall enough for its longest text at this width.
+        card = explorer._verdict_card
+        assert card.isVisible()
+        assert card.sentence_label.height() >= card.sentence_label.heightForWidth(
+            card.sentence_label.width()
+        )
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+@pytest.mark.parametrize(("size", "rows"), [((1180, 820), 9), ((1160, 776), 8)])
+def test_the_chooser_shows_most_candidates_above_the_card(
+    qapp, light_theme_at_text_scale, size, rows
+) -> None:
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    planes = tuple(
+        replace(
+            _make_candidate(dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"),
+            hop_distance_ang=0.05 * index,
+            site=_EXCHANGE_AXIS,
+        )
+        for index in range(12)
+    )
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        # Planes, the tallest controls under the card, with seeds behind the toggle.
+        _show_candidates(explorer, qapp, (*planes, idpp, voronoi))
+        table = explorer._candidates_table
+        assert explorer._details_toggle.isVisible()
+        heights = set()
+        for row in range(4):
+            table.selectRow(row)
+            qapp.processEvents()
+            heights.add((explorer._verdict_card.height(), table.height()))
+        # Moving between ordinary rows moves nothing.
+        assert len(heights) == 1
+        table.selectRow(0)
+        table.scrollToTop()
+        qapp.processEvents()
+        viewport = table.viewport().rect()
+        full = [
+            row
+            for row in range(table.rowCount())
+            if not table.isRowHidden(row)
+            and viewport.contains(table.visualRect(table.model().index(row, 0)))
+        ]
+        assert len(full) >= rows
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+@pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
+def test_the_viewer_runs_the_full_height_and_stays_put_between_kinds(
+    qapp, light_theme_at_text_scale, size
+) -> None:
+    from PySide6.QtCore import QPoint
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    plane = replace(
+        _make_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
+        hop_distance_ang=0.2,
+        site=_EXCHANGE_AXIS,
+    )
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        # A point, a line, a plane and a 3D seed: every arrangement of the locus rows.
+        _show_candidates(explorer, qapp, (exchange, line, plane, idpp))
+        table = explorer._candidates_table
+        viewer = explorer._viewer
+        profile = explorer._profile_plot
+        pane = explorer._candidates_pane
+        geometry = set()
+        for row in range(table.rowCount()):
+            table.selectRow(row)
+            qapp.processEvents()
+            origin = viewer.mapTo(dialog, QPoint(0, 0))
+            geometry.add((origin.x(), origin.y(), viewer.width(), viewer.height()))
+            for button in (
+                explorer._save_ts_button,
+                explorer._snap_clearance_button,
+                explorer._snap_uep_button,
+            ):
+                assert button.width() >= button.sizeHint().width(), button.text()
+            for slider in (explorer._u_slider, explorer._v_slider):
+                assert slider.isHidden() or slider.width() >= 110
+        # The viewer does not move between a point, a line and a plane.
+        assert len(geometry) == 1
+        # The locus controls live in the candidate column: the viewer column runs the
+        # explorer's full height, and the profile keeps its height so the viewer takes
+        # the rest.
+        assert explorer._right_splitter.height() == pane.height()
+        assert profile.height() == 155
+        assert viewer.height() == pane.height() - profile.height() - (
+            explorer._right_splitter.handleWidth()
+        )
+        assert pane.isAncestorOf(explorer._save_ts_button)
+        assert pane.isAncestorOf(explorer._frac_edits[0])
+        assert table.horizontalScrollBar().maximum() == 0
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_a_moved_candidate_s_tooltip_says_where_it_started(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+    table.selectRow(1)
+    qapp.processEvents()
+    assert table.item(1, 1).toolTip().endswith("Found by Wyckoff position.")
+
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    assert table.item(1, 1).toolTip().endswith("Started from Wyckoff position.")
+
+
+def test_a_candidate_under_the_clearance_floor_says_so_and_stays_selectable(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    too_close = replace(exchange, clearance_ang=0.6)
+    _show_candidates(explorer, qapp, (line, idpp, voronoi, wyckoff, too_close))
+    table = explorer._candidates_table
+    row = explorer._candidates.index(too_close)
+
+    assert table.item(row, 3).toolTip() == TOO_CLOSE_TEXT
+    assert TOO_CLOSE_TEXT in table.item(row, 1).toolTip()
+    assert table.item(0, 3).toolTip() == ""
+    assert not table.isRowHidden(row)
+    table.selectRow(row)
+    qapp.processEvents()
+    state = explorer.active_candidate_state()
+    assert state.candidate_index == row
+    # Selected, the row shows the live clearance, clear of the floor here: its notes say
+    # why it is ranked last without contradicting the number shown.
+    assert state.clearance_ang >= 0.8
+    assert table.item(row, 3).toolTip() == RANKED_LAST_TEXT
+    assert RANKED_LAST_TEXT in table.item(row, 1).toolTip()
+    assert explorer._verdict_card.sentence_label.text().endswith(RANKED_LAST_TEXT)
+
+    # Back to discovery's clearance once another row is selected.
+    table.selectRow(0)
+    qapp.processEvents()
+    assert table.item(row, 3).toolTip() == TOO_CLOSE_TEXT

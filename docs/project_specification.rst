@@ -612,7 +612,22 @@ Energy barriers
   as an equilibrium stopping site, and the Site catalogue. ``Link to this hop``
   links a saved transition state to the hop the window shows. Candidate loci
   are discovered only while the window is open, for its hop; a failed discovery
-  is not remembered and offers ``Retry``.
+  is not remembered and offers ``Retry``. Each candidate keeps every method
+  that found it and is judged by the pristine-host operations that leave it in
+  place, each taken once as the map fixing the unwrapped candidate and applied
+  to the hop's unwrapped sites: ``Zero force at midpoint``, ``Exchange axis``,
+  ``Exchange plane``, ``Line through both sites``, ``Plane through both
+  sites``, ``Geometric seed``, ``Symmetry undetermined`` or ``Not a direct
+  saddle`` (an operation moves the pair of sites, or the candidate is on a site
+  or beyond one on a line both share). A card under the list gives the
+  selected candidate's verdict and sentence, and a moved candidate is judged
+  again where it is. Candidates are ordered clear of the host first (at least
+  0.8 Å from every host atom; closer candidates rank last but stay listed),
+  then by verdict, then by distance to the finite hop segment. Geometric
+  Voronoi and Wyckoff seeds sit under a collapsed ``Details`` toggle, and a
+  line above the list counts the sampled positions judged an exchange point
+  (zero force along the hop) and those on a line or plane through both sites,
+  or says only the identity was found or the symmetry could not be determined.
 - Each ``Hops`` row shows ``Hop`` (name and length), ``Status``, signed
   ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, ``Method`` (``NEB`` or
   ``direct``), per-row ``Configure…`` and per-row ``x`` removal (plus

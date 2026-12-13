@@ -1749,6 +1749,19 @@ def style_slider(slider: QSlider) -> None:
     slider.setObjectName("mufinderSlider")
 
 
+def style_verdict_card(card: QWidget, tone: str) -> None:
+    """Draw a frame as a verdict card whose left bar has the ``tone``.
+
+    ``tone`` is ``constraint`` (the palette's ``success`` colour, which reads as the good
+    case in both themes), ``muted`` or ``warning``.
+    """
+
+    card.setObjectName("mufinderVerdictCard")
+    if card.property("tone") != tone:
+        card.setProperty("tone", tone)
+        refresh_widget_style(card)
+
+
 def style_option_card(card: QWidget) -> None:
     """Tag a frame-like widget as a selectable feature option card."""
 
@@ -3415,6 +3428,24 @@ def _card_and_menu_styles(p: MuFinderPalette) -> str:
         border: 1px solid {p.border};
         border-radius: {RADIUS.card}px;
         background: {p.bg_surface_alt};
+    }}
+    QFrame#mufinderVerdictCard {{
+        border: 1px solid {p.border};
+        border-left: 4px solid {p.success};
+        border-radius: {RADIUS.card}px;
+        background: {p.bg_surface_alt};
+    }}
+    QFrame#mufinderVerdictCard[tone="constraint"] {{
+        border-left-color: {p.success};
+    }}
+    QFrame#mufinderVerdictCard[tone="muted"] {{
+        border-left-color: {p.text_muted};
+    }}
+    QFrame#mufinderVerdictCard[tone="warning"] {{
+        border-left-color: {p.warning};
+    }}
+    QFrame#mufinderVerdictCard QLabel {{
+        background: transparent;
     }}
     QFrame#mufinderOptionCard[selected="true"] {{
         border-color: {p.accent};
