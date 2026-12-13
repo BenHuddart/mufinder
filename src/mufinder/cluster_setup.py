@@ -954,10 +954,13 @@ def _template_key(config: ClusterConfig) -> tuple[str, str]:
 
 
 def _template_label(config: ClusterConfig) -> str:
-    return template_display_name(
-        config.template_script_path,
-        cluster_name=config.name,
-        template_script_text=_template_text(config.template_script_text),
+    return _text_or(
+        template_display_name(
+            config.template_script_path,
+            cluster_name=config.name,
+            template_script_text=_template_text(config.template_script_text),
+        ),
+        "none",
     )
 
 
@@ -1149,11 +1152,34 @@ def content_lost_by_update(config: ClusterConfig) -> str:
             removed.append("the custom template script")
         elif kind == "file":
             removed.append("the template file " + _text_or(config.template_script_path, ""))
-    default_names = {queue.name for queue in _effective_queues(preset)}
-    extra = [queue.name for queue in _effective_queues(config) if queue.name not in default_names]
+    defaults = {queue.name: queue for queue in _effective_queues(preset)}
+    saved = _effective_queues(config)
+    extra = [queue.name for queue in saved if queue.name not in defaults]
     if extra:
         quoted = [f"'{_text_or(name, '')}'" for name in extra]
         removed.append(("the queue " if len(extra) == 1 else "the queues ") + _join_words(quoted))
+    if _uses_template(config, preset):
+        # A queue the update keeps loses a template of its own.
+        scripted = [
+            f"'{_text_or(queue.name, '')}'"
+            for queue in saved
+            if queue.name in defaults
+            and (queue.template_script_text.strip() or queue.template_script_path.strip())
+            and (queue.template_script_text, queue.template_script_path)
+            != (
+                defaults[queue.name].template_script_text,
+                defaults[queue.name].template_script_path,
+            )
+        ]
+        if scripted:
+            removed.append(
+                (
+                    "the template of the queue "
+                    if len(scripted) == 1
+                    else "the templates of the queues "
+                )
+                + _join_words(scripted)
+            )
     executable = config.castep_executable.strip() or _DEFAULT_CASTEP_EXECUTABLE
     replaced = executable != preset.castep_executable.strip()
     parts: list[str] = []

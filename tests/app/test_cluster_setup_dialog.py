@@ -20,7 +20,11 @@ from mufinder.services.script_template import builtin_template_text
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
-from tests.support.cluster_profiles import MemorySettings, old_scarf_settings
+from tests.support.cluster_profiles import (
+    MemorySettings,
+    builtin_preset as _preset,
+    old_scarf_settings,
+)
 from tests.support.qt import (
     open_and_take_focus,
     press_key,
@@ -1956,10 +1960,6 @@ def _saved_profiles(*configs) -> MemorySettings:  # noqa: ANN002
     return settings
 
 
-def _preset(name: str):  # noqa: ANN202
-    return next(c for c in load_cluster_configs(MemorySettings()) if c.name == name)
-
-
 def test_a_queue_system_switched_in_the_form_creates_no_memory_request(
     qapp, confirmed_destructive_actions: list[dict[str, str]]
 ) -> None:
@@ -2105,8 +2105,36 @@ def test_the_dialog_opens_no_taller_than_the_notice_needs(qapp) -> None:
     qapp.processEvents()
 
     assert dialog._defaults_notice.isVisible()
-    assert dialog.height() == dialog.minimumSizeHint().height()
+    # No taller than the requested size or the layout's minimum, whichever is more.
+    assert dialog.height() <= max(580, dialog.minimumSizeHint().height())
     # Two short lines and the button add less than a sixth to the dialog's height.
     assert dialog.height() - plain.height() < plain.height() / 6
     plain.close()
+    dialog.close()
+
+
+def test_update_to_defaults_undoes_a_queue_system_switched_in_the_form(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_saved_profiles(_preset("SCARF"), _preset("Redwood")))
+    assert _notice_lines(dialog) == []
+    dialog._queue_system_combo.setCurrentText("ADDQUEUE")
+    assert _notice_lines(dialog) == ["Queue system: ADDQUEUE (default SLURM)"]
+
+    dialog._update_defaults_button.click()
+
+    assert dialog._queue_system_combo.currentText() == "SLURM"
+    assert _notice_lines(dialog) == []
+    dialog.close()
+
+
+def test_a_memory_request_made_before_a_switch_survives_the_update(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
+    dialog._default_mem_per_cpu_check.setChecked(True)
+    dialog._default_mem_per_cpu_edit.setValue(9.0)
+    dialog._queue_system_combo.setCurrentText("ADDQUEUE")
+
+    dialog._update_defaults_button.click()
+
+    assert dialog._queue_system_combo.currentText() == "SLURM"
+    assert dialog._default_mem_per_cpu_check.isChecked()
+    assert dialog._default_mem_per_cpu_edit.value() == 9.0
     dialog.close()

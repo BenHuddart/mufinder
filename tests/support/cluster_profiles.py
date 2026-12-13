@@ -24,6 +24,12 @@ class MemorySettings:
         self._values[key] = value
 
 
+def builtin_preset(name: str) -> ClusterConfig:
+    """The current built-in profile called ``name``, as an empty settings store loads it."""
+
+    return next(config for config in load_cluster_configs(MemorySettings()) if config.name == name)
+
+
 def old_scarf_settings() -> MemorySettings:
     """Saved SCARF and Redwood profiles; SCARF still has its old cores and no nodes."""
 

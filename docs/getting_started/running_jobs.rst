@@ -1304,7 +1304,8 @@ profile that differs.
 its default value in the dialog and leaves your own settings, and anything not
 compared, as they are. The question names what the update discards that you
 made yourself: a custom template script or template file, queues the default
-does not list (with their settings) and a CASTEP executable of your own.
+does not list (with their settings), a template of a queue's own and a CASTEP
+executable of your own.
 
 When the saved profile's queue system differs from the default, the update
 changes it, and the question says so:
@@ -1313,8 +1314,8 @@ changes it, and the question says so:
   reads: ``Default memory per core (GB)`` for ``addqueue``, ``Request default
   memory per CPU (GB)`` for SLURM. A SLURM profile with no request gets none.
   A queue system you have only switched in the dialog, not saved, counts as
-  the saved one, so the starting value the switch fills in never becomes a
-  request.
+  the saved one, with the memory request you left in its field, so the
+  starting value the switch fills in never becomes a request.
 - The default walltime is kept. Only a SLURM profile with none gets
   ``01:00:00``, the rule for saving any SLURM profile.
 

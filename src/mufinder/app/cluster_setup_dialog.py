@@ -1098,9 +1098,13 @@ class ClusterSetupDialog(QDialog):
         index = self._selected_index()
         if not 0 <= index < len(self._configs):
             return
-        config = self._config_for_update(self._configs[index])
+        stored = self._configs[index]
+        # Offered whenever the notice shows, a queue system switched in the form included.
+        if not builtin_profile_differences(self._config_from_form(stored)):
+            return
+        config = self._config_for_update(stored)
         preset = builtin_cluster(config.name)
-        if preset is None or not builtin_profile_differences(config):
+        if preset is None:
             return
         if not workflow_table_utils.confirm_destructive(
             self,
@@ -1119,21 +1123,29 @@ class ClusterSetupDialog(QDialog):
 
         The walltime is read as typed, without the fill a SLURM profile gets on
         saving. A queue system switched in the form but not yet saved fills the
-        memory field of the new scheduler with a starting value, not a request:
-        the memory comes from the profile as it was stored instead.
+        memory field of the new scheduler with a starting value, not a request,
+        so the update starts from the stored queue system and the memory its
+        own field holds, as the user left it (hidden while the other scheduler
+        is shown).
         """
 
         config = replace(
             self._config_from_form(stored), default_walltime=self._walltime_edit.text().strip()
         )
-        if config.queue_system.strip().upper() != stored.queue_system.strip().upper():
-            config = replace(
-                config,
-                queue_system=stored.queue_system,
-                default_memory_gb=stored.default_memory_gb,
-                default_mem_per_cpu_gb=stored.default_mem_per_cpu_gb,
-            )
-        return config
+        if config.queue_system.strip().upper() == stored.queue_system.strip().upper():
+            return config
+        stored_is_slurm = stored.queue_system.strip().upper() == "SLURM"
+        request = (
+            float(self._default_mem_per_cpu_edit.value())
+            if self._default_mem_per_cpu_check.isChecked()
+            else None
+        )
+        return replace(
+            config,
+            queue_system=stored.queue_system,
+            default_mem_per_cpu_gb=request if stored_is_slurm else None,
+            default_memory_gb=None if stored_is_slurm else float(self._default_memory_spin.value()),
+        )
 
     def _update_detail(self, config: ClusterConfig) -> str:
         """What updating ``config`` changes beyond the lines listed, in a few sentences."""

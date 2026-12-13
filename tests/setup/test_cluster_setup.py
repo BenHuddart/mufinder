@@ -21,6 +21,7 @@ from mufinder.cluster_setup import (
     with_builtin_cluster_properties,
 )
 from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
+from tests.support.cluster_profiles import builtin_preset
 
 
 class _FakeSettings:
@@ -832,7 +833,7 @@ def test_cluster_setup_reads_unusable_node_groups_safely(stored: str) -> None:
 
 
 def _preset(name: str) -> ClusterConfig:
-    return next(config for config in load_cluster_configs(_FakeSettings()) if config.name == name)
+    return builtin_preset(name)
 
 
 def _saved(config: ClusterConfig) -> ClusterConfig:
@@ -1170,3 +1171,20 @@ def test_a_memory_request_moves_only_with_the_queue_system() -> None:
     )
     assert updated.default_mem_per_cpu_gb is None
     assert updated.default_walltime == scarf.default_walltime
+
+
+def test_a_queue_template_the_update_drops_is_named() -> None:
+    old = replace(
+        _preset("SCARF"),
+        default_queue_name="scarf",
+        queues=(ClusterQueue(name="scarf", template_script_text="#!/bin/bash\n"),),
+    )
+    # The preset's single default queue is not 'scarf', so this queue is extra.
+    assert "the queue 'scarf'" in content_lost_by_update(old)
+
+    redwood = replace(
+        _preset("Redwood"),
+        queue_system="SLURM",
+        queues=(ClusterQueue(name="redwood", template_script_text="#!/bin/bash\n"),),
+    )
+    assert "the template of the queue 'redwood'" in content_lost_by_update(redwood)
