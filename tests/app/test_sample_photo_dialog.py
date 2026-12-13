@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QLabel
+from PySide6.QtWidgets import QLabel, QSlider
 
 import mufinder.app.sample_photo_dialog as photo_module
 from mufinder.app import theme as theme_module
@@ -99,7 +99,13 @@ def test_photo_dialog_names_the_controls_without_a_form_label(qapp) -> None:
 def test_photo_dialog_threshold_uses_the_themed_slider(qapp) -> None:
     dialog = SamplePhotoDialog()
 
-    assert dialog._threshold_slider.objectName() == "mufinderSlider"
+    (threshold,) = [
+        slider for slider in dialog.findChildren(QSlider) if slider.accessibleName() == "Threshold"
+    ]
+    assert threshold.objectName() == "mufinderSlider"
+    # No dialog-local stylesheet overrides the application's themed slider.
+    assert dialog.styleSheet() == ""
+    assert threshold.styleSheet() == ""
     dialog.close()
 
 

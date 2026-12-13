@@ -1175,19 +1175,29 @@ def test_style_slider_opts_into_the_shared_themed_slider_rules(qapp, mode: str) 
 
 
 @pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
-def test_themed_slider_shows_its_parent_and_a_distinct_disabled_handle(qapp, mode: str) -> None:
+def test_themed_slider_shows_its_parent_and_a_distinct_disabled_handle(
+    restore_app_theme, mode: str
+) -> None:
+    qapp = restore_app_theme
     theme_module.apply_theme(qapp, mode)
+    palette = theme_module.current_palette()
     window = QWidget()
     layout = QVBoxLayout(window)
-    enabled, disabled = _themed_slider(), _themed_slider()
+    # A card and the window behind it differ in colour, so an opaque slider
+    # cannot match both.
+    card = QFrame(window)
+    card.setObjectName("analysisSliderPanel")
+    card_layout = QVBoxLayout(card)
+    on_card, on_window, disabled = _themed_slider(), _themed_slider(), _themed_slider()
     disabled.setEnabled(False)
-    layout.addWidget(enabled)
+    card_layout.addWidget(on_card)
+    layout.addWidget(card)
+    layout.addWidget(on_window)
     layout.addWidget(disabled)
-    window.resize(320, 120)
+    window.resize(320, 200)
     window.show()
     QApplication.processEvents()
     try:
-        background = QColor(theme_module.current_palette().bg_primary)
         image = window.grab().toImage()
         ratio = window.devicePixelRatioF()
 
@@ -1195,19 +1205,19 @@ def test_themed_slider_shows_its_parent_and_a_distinct_disabled_handle(qapp, mod
             at = slider.mapTo(window, point)
             return image.pixelColor(int(at.x() * ratio), int(at.y() * ratio))
 
-        # The top row beside the handle is the window behind the slider.
-        assert pixel(enabled, QPoint(4, 0)).name() == background.name()
-        handle = enabled.style().subControlRect(
+        # The top row beside the handle is whatever lies behind the slider.
+        assert pixel(on_card, QPoint(4, 0)).name() == QColor(palette.bg_surface).name()
+        assert pixel(on_window, QPoint(4, 0)).name() == QColor(palette.bg_primary).name()
+        handle = on_window.style().subControlRect(
             QStyle.ComplexControl.CC_Slider,
-            _slider_option(enabled),
+            _slider_option(on_window),
             QStyle.SubControl.SC_SliderHandle,
-            enabled,
+            on_window,
         )
-        assert pixel(enabled, handle.center()) != pixel(disabled, handle.center())
+        assert pixel(on_window, handle.center()) != pixel(disabled, handle.center())
     finally:
         window.close()
         window.deleteLater()
-        theme_module.apply_theme(qapp, theme_module.THEME_LIGHT)
 
 
 def _slider_option(slider: QSlider) -> QStyleOptionSlider:

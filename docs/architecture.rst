@@ -4338,7 +4338,7 @@ each platform's native look:
   mouse click that moves focus shows no ring, and a click on the ringed control
   removes it. Fusion's own focus tint is switched off where the ring replaces it
   and stays on the current cell or row of an item view, on tabs and on plain tool
-  buttons. Sliders keep Fusion's focus highlight. Controls that draw their own
+  buttons. Controls that draw their own
   focus state, such as the project home chart and journal entry cards, do not get
   the ring.
 - Every scroll area comes from one of two helpers in ``mufinder.app.theme``.
