@@ -725,3 +725,128 @@ def test_a_drifted_cell_is_compared_in_its_own_frame(cof2_discoveries) -> None:
 
     (row,) = [row for row in matches if row]
     assert row[0].distance_ang == pytest.approx(0.0, abs=1e-6)
+
+
+def _with_catalogue(discovery: eb.TransitionStateDiscovery, catalogue):
+    host = cof2_host()
+    return eb.catalogue_site_candidates(
+        discovery,
+        pristine_structure=host,
+        cell_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.0)),
+        catalogue=catalogue,
+    )
+
+
+def _catalogue_found(candidates) -> list[eb.TransitionStateCandidate]:
+    return [c for c in candidates if "catalogue_site" in c.generating_methods]
+
+
+def test_a_catalogued_site_on_an_exchange_plane_is_a_candidate(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along [110]"]
+    # On the mirror that swaps the [110] hop's ends, 0.35 Å from the nearest sampled
+    # candidate; the hop's operations give a second copy of it at -z.
+    candidates = _with_catalogue(discovery, _cof2_catalogue(plane=(0.3, 0.7, 0.12)))
+
+    found = _catalogue_found(candidates)
+    assert len(candidates) == len(discovery.candidates) + 2
+    assert sorted(tuple(np.round(c.unwrapped_fractional_position, 6)) for c in found) == [
+        (0.15, 0.35, -0.06),
+        (0.15, 0.35, 0.06),
+    ]
+    for candidate in found:
+        assert candidate.source == "catalogue_site"
+        assert candidate.generating_methods == ("catalogue_site",)
+        assert candidate.verdict is SiteVerdict.EXCHANGE_PLANE
+        assert candidate.wyckoff_label == "8j"
+        assert candidate.site_judge is not None
+        assert not candidate.is_geometric_extra
+    # Placed among the others by the usual order, not ranked apart.
+    assert list(candidates) == sorted(candidates, key=eb.transition_state_candidate_rank_key)
+
+
+def test_a_catalogued_site_off_every_swap_element_is_not_added(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along [110]"]
+    # 0.38 Å off the exchange mirror.
+    off = _cof2_catalogue(off=(0.30, 0.66, 0.12))
+
+    assert _with_catalogue(discovery, off) == discovery.candidates
+
+
+def test_a_catalogued_site_at_a_sampled_candidate_merges_into_it(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along [110]"]
+    aperture = next(c for c in discovery.candidates if c.verdict is SiteVerdict.EXCHANGE_PLANE)
+    # 0.05 Å from the Voronoi aperture on the exchange mirror, along the mirror's c.
+    shift = 0.05 / (2 * cof2_host().lattice_vectors[2][2])
+    site = 2 * np.asarray(aperture.fractional_position) + np.array([0.0, 0.0, 2 * shift])
+
+    candidates = _with_catalogue(discovery, _cof2_catalogue(near=tuple(site)))
+
+    assert len(candidates) == len(discovery.candidates)
+    merged = [c for c in candidates if c.source == "voronoi_aperture" and _catalogue_found([c])]
+    assert merged
+    for candidate in merged:
+        assert candidate.generating_methods == ("voronoi_aperture", "catalogue_site")
+        # The sampled position is kept.
+        assert any(
+            c.fractional_position == candidate.fractional_position for c in discovery.candidates
+        )
+
+
+def test_the_hops_own_sites_are_not_added(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along [110]"]
+    ends = _cof2_catalogue(start=(0.0, 0.5, 0.0), end=(0.5, 1.0, 0.0))
+
+    assert _with_catalogue(discovery, ends) == discovery.candidates
+
+
+def test_only_catalogued_sites_inside_the_search_corridor_are_added() -> None:
+    narrow = _discover("along [110]", corridor_radius_ang=0.4)
+
+    # 0.51 Å from the hop: outside a 0.4 Å corridor.
+    assert _with_catalogue(narrow, _cof2_catalogue(plane=(0.3, 0.7, 0.12))) == narrow.candidates
+    # 0.18 Å from the hop: inside it.
+    inside = _catalogue_found(_with_catalogue(narrow, _cof2_catalogue(plane=(0.27, 0.73, 0.04))))
+    assert [round(c.hop_distance_ang, 3) for c in inside] == [0.184, 0.184]
+
+
+def test_catalogued_site_copies_come_from_the_hops_own_operations(cof2_discoveries) -> None:
+    discovery = cof2_discoveries["along [110]"]
+    # With the identity alone, only the site's own position is a copy.
+    identity = (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3)))
+    alone = replace(discovery, operations=identity)
+
+    found = _catalogue_found(_with_catalogue(alone, _cof2_catalogue(plane=(0.3, 0.7, 0.12))))
+
+    assert [tuple(np.round(c.unwrapped_fractional_position, 6)) for c in found] == [
+        (0.15, 0.35, 0.06)
+    ]
+
+
+def test_a_catalogued_site_on_a_hop_across_the_cell_boundary_is_judged_unwrapped() -> None:
+    host = cof2_host()
+    # The [110] hop the other way, from x = 0 to x = -1/4: its midpoint is across the
+    # supercell's boundary, as is the catalogued site on its exchange mirror.
+    discovery = discover_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.0)),
+        product_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (1.5, 0.0, 0.0)),
+        start_fractional=(0.0, 0.25, 0.0),
+        end_fractional=(0.75, 0.0, 0.0),
+    )
+
+    found = _catalogue_found(_with_catalogue(discovery, _cof2_catalogue(plane=(-0.3, 0.3, -0.12))))
+
+    assert sorted(tuple(np.round(c.unwrapped_fractional_position, 6)) for c in found) == [
+        (-0.15, 0.15, -0.06),
+        (-0.15, 0.15, 0.06),
+    ]
+    assert {c.verdict for c in found} == {SiteVerdict.EXCHANGE_PLANE}
+    assert all(c.hop_distance_ang == pytest.approx(0.506, abs=1e-3) for c in found)
+
+
+def test_without_the_hops_symmetry_no_catalogued_site_is_added(cof2_discoveries) -> None:
+    discovery = replace(cof2_discoveries["along [110]"], builder=None)
+
+    assert (
+        _with_catalogue(discovery, _cof2_catalogue(plane=(0.3, 0.7, 0.12))) == discovery.candidates
+    )

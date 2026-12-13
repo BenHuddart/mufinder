@@ -49,14 +49,15 @@ from mufinder.domain.models import (
     Job,
     Result,
     StoppingSite,
+    Structure,
     as_aware_utc,
 )
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.energy_barriers import (
     SITE_IMAGE_MATCH_TOLERANCE_ANG,
-    CatalogueMatch,
     TransitionStateCandidate,
     TransitionStateDiscovery,
+    catalogue_site_candidates,
     catalogue_site_matches,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
@@ -1422,9 +1423,7 @@ def transition_state_catalogue_matches(
     discovery: TransitionStateDiscovery,
     *,
     output_directory: Callable[[Job], Path | None] | None = None,
-    geometry_cache: MutableMapping[
-        Hashable, tuple[Hashable, tuple[tuple[CatalogueMatch, ...], ...]]
-    ]
+    geometry_cache: MutableMapping[Hashable, tuple[Hashable, tuple[TransitionStateCandidate, ...]]]
     | None = None,
     cache_key: Hashable = None,
 ) -> CatalogueMatchedCandidates:
@@ -1436,15 +1435,19 @@ def transition_state_catalogue_matches(
     matches one when the site's muon or an image of it under the hop's operations
     lies within
     :data:`~mufinder.science.energy_barriers.SITE_IMAGE_MATCH_TOLERANCE_ANG`
-    (:func:`~mufinder.science.energy_barriers.catalogue_site_matches`). A match with
+    (:func:`~mufinder.science.energy_barriers.catalogue_site_matches`). First, every
+    such position the hop's symmetry swaps the sites at, inside discovery's corridor,
+    is listed as a candidate of its own or added as a method to the candidate already
+    there (:func:`~mufinder.science.energy_barriers.catalogue_site_candidates`). A match with
     the hop's own initial or final site is a ``symmetry_copy`` unless the candidate
     is at the hop's own end, whichever image of the site that is. A match records a
     position only: nothing about a barrier follows from it, and nothing is changed.
     Only reads.
 
     ``geometry_cache``, keyed by ``cache_key`` (which names ``discovery``), keeps the
-    position matches for the catalogue's current sites and relaxations; the readouts
-    are read afresh each call.
+    annotated candidates for the catalogue's current sites and relaxations, so the
+    same candidate objects come back while it is unchanged; the readouts are read
+    afresh each call.
     """
 
     host_id = document.project.host_structure_id
@@ -1468,28 +1471,56 @@ def transition_state_catalogue_matches(
         (candidate.key, candidate.structure.id, candidate.run.id) for candidate in catalogue
     )
     cached = geometry_cache.get(cache_key) if geometry_cache is not None else None
-    matches = cached[1] if cached is not None and cached[0] == catalogue_signature else None
-    if matches is None:
-        try:
-            matches = catalogue_site_matches(
-                pristine_structure=host,
-                cell_structure=hop.reactant.structure,
-                positions=[candidate.fractional_position for candidate in discovery.candidates],
-                catalogue=[(candidate.key, candidate.structure) for candidate in catalogue],
-                operations=discovery.operations,
-            )
-        except ValueError:  # EnergyBarrierError, or a malformed cell
-            matches = tuple(() for _candidate in discovery.candidates)
+    if cached is not None and cached[0] == catalogue_signature:
+        annotated = cached[1]
+    else:
+        annotated = _catalogue_annotated_candidates(host, hop, discovery, catalogue)
         if geometry_cache is not None and cache_key is not None:
             # Only the catalogue as it stands now is kept for a discovery.
-            geometry_cache[cache_key] = (catalogue_signature, matches)
+            geometry_cache[cache_key] = (catalogue_signature, annotated)
+    matched_keys = {match.key for candidate in annotated for match in candidate.catalogue_matches}
+    return CatalogueMatchedCandidates(
+        annotated,
+        _catalogue_site_readouts(
+            document,
+            hop,
+            [candidate for candidate in catalogue if candidate.key in matched_keys],
+            output_directory=output_directory,
+        ),
+    )
+
+
+def _catalogue_annotated_candidates(
+    host: Structure,
+    hop: EnergyBarrierSourceCandidate,
+    discovery: TransitionStateDiscovery,
+    catalogue: Sequence[QuantumSourceCandidate],
+) -> tuple[TransitionStateCandidate, ...]:
+    """The hop's candidates with the catalogue's swap-element sites added, then matched."""
+
+    pairs = [(candidate.key, candidate.structure) for candidate in catalogue]
+    try:
+        candidates = catalogue_site_candidates(
+            discovery,
+            pristine_structure=host,
+            cell_structure=hop.reactant.structure,
+            catalogue=pairs,
+        )
+        matches = catalogue_site_matches(
+            pristine_structure=host,
+            cell_structure=hop.reactant.structure,
+            positions=[candidate.fractional_position for candidate in candidates],
+            catalogue=pairs,
+            operations=discovery.operations,
+        )
+    except ValueError:  # EnergyBarrierError, or a malformed cell
+        return discovery.candidates
     lattice = np.asarray(hop.reactant.structure.lattice_vectors, dtype=float)
     ends: dict[str, list[Sequence[float]]] = {}
     ends.setdefault(hop.reactant.key, []).append(hop.path.start_fractional)
     ends.setdefault(hop.product.key, []).append(hop.path.end_fractional)
     annotated: list[TransitionStateCandidate] = []
-    matched_keys: set[str] = set()
-    for candidate, found in zip(discovery.candidates, matches, strict=True):
+    for candidate, found in zip(candidates, matches, strict=True):
         if not found:
             annotated.append(candidate)
             continue
@@ -1512,17 +1543,8 @@ def transition_state_catalogue_matches(
                 )
                 match = replace(match, symmetry_copy=not at_end)
             relabelled.append(match)
-            matched_keys.add(match.key)
         annotated.append(replace(candidate, catalogue_matches=tuple(relabelled)))
-    return CatalogueMatchedCandidates(
-        tuple(annotated),
-        _catalogue_site_readouts(
-            document,
-            hop,
-            [candidate for candidate in catalogue if candidate.key in matched_keys],
-            output_directory=output_directory,
-        ),
-    )
+    return tuple(annotated)
 
 
 def _catalogue_site_readouts(

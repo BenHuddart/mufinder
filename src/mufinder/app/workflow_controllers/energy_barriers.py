@@ -874,13 +874,17 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._explorer_hop_specs: dict[str, _ExplorerHopDiscoverySpec] = {}
         #: The hop each explorer spec is for, to match its candidates with the catalogue.
         self._explorer_hop_sources: dict[str, EnergyBarrierSourceCandidate] = {}
-        #: Each discovery's candidates with their catalogue matches, and the matches,
-        #: so the explorer is given the same candidates while the matches stay the same.
+        #: Each discovery's candidates with their catalogue matches, and what the
+        #: catalogue changed (added candidates, methods and matches), so the explorer is
+        #: given the same candidates while those stay the same.
         self._annotated_ts_candidates: dict[
             tuple[object, ...], tuple[tuple[object, ...], tuple[TransitionStateCandidate, ...]]
         ] = {}
-        #: Each discovery's position matches with the catalogue, by discovery and sites.
-        self._catalogue_geometry_cache: dict[object, tuple[tuple[object, ...], ...]] = {}
+        #: Each discovery's candidates with the catalogue's sites added and matched, by
+        #: discovery and sites.
+        self._catalogue_geometry_cache: dict[
+            object, tuple[object, tuple[TransitionStateCandidate, ...]]
+        ] = {}
         self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
         # The (hop, inputs) whose discovery last failed: a refresh does not try it again,
         # only Retry, reopening the dialog, choosing the hop again or changed inputs.
@@ -5697,11 +5701,12 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> tuple[
         tuple[TransitionStateCandidate, ...], dict[str, CatalogueSiteNote], tuple[object, ...]
     ]:
-        """``discovery``'s candidates with their catalogue matches, the matched sites' notes
-        and the matches, as the catalogue stands now.
+        """``discovery``'s candidates with the catalogue's sites added and matched, the
+        matched sites' notes and a signature of what the catalogue changed, as the
+        catalogue stands now.
 
-        The same candidates are returned while the matches stay the same, so the
-        explorer keeps its selection when only a site's note changes.
+        The same candidates are returned while the positions, methods and matches stay
+        the same, so the explorer keeps its selection when only a site's note changes.
         """
 
         document = self._context.document()
@@ -5715,7 +5720,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             geometry_cache=self._catalogue_geometry_cache,
             cache_key=cache_key,
         )
-        matches = tuple(candidate.catalogue_matches for candidate in matched.candidates)
+        matches = tuple(
+            (
+                candidate.fractional_position,
+                candidate.generating_methods,
+                candidate.catalogue_matches,
+            )
+            for candidate in matched.candidates
+        )
         previous = self._annotated_ts_candidates.get(cache_key)
         if previous is not None and previous[0] == matches:
             candidates = previous[1]

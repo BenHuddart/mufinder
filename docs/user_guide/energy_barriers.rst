@@ -637,7 +637,7 @@ Transition-state candidates
 ---------------------------
 
 The ``Choose transition state`` window looks for candidate transition-state
-positions in a corridor around the straight hop. Four methods find them:
+positions in a corridor around the straight hop. Five methods find them:
 
 - **Symmetry locus.** The pristine host's operations (those of `Which
   symmetry is used`_, as for the hops) that leave both endpoint muon positions in
@@ -652,6 +652,8 @@ positions in a corridor around the straight hop. Four methods find them:
 - **IDPP midpoint.** The central image of an IDPP interpolation of the hop, or
   the linear midpoint when IDPP fails or brings the muon closer to the host
   (``linear midpoint (IDPP fell back)``).
+- **Catalogued site.** A relaxed site in the Site catalogue at a position the
+  hop's symmetry swaps its ends at (see `Catalogued sites at a candidate`_).
 
 Positions found by more than one method within 0.001 Å, at the same point of
 the hop, are one candidate, which lists every method that found it in its
@@ -863,6 +865,23 @@ computed and nothing is reclassified or linked. The note describes the position
 discovery found: once the candidate is moved, the card and tooltip drop it.
 The notes follow the catalogue while the window is open, without looking for
 the candidates again.
+
+A compared site, or a symmetry copy of it, whose own position is judged ``Zero
+force at midpoint``, ``Exchange axis`` or ``Exchange plane`` for the hop is a
+candidate itself, found by ``catalogued site``. Each copy is taken at the
+periodic image nearest the straight hop and judged there, against the hop's
+own ends; every such copy inside the search corridor is listed, and one on
+either of the hop's ends is not. A copy within 0.1 Å of a candidate already
+found adds ``catalogued site`` to that candidate's methods, and the candidate
+keeps its position. Any other copy is a new candidate at the site's exact
+relaxed position, named after the site (``'TS 1' · 48j``, or ``'16m · site 2'`` for a site
+already named by its Wyckoff position) until it is moved,
+with the note above at its own position or as a symmetry copy. It takes its
+place in the list by the usual order and is never under ``Details``; like any
+other candidate, it is ranked last when closer than 0.8 Å to a host atom.
+These candidates come and go with the catalogue while the window is open,
+keeping the selected candidate and any edit to it. A saved one records
+``catalogued site`` as the method that found it.
 
 A hop before its band
 ---------------------

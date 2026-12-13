@@ -30,6 +30,7 @@ from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.project_document import definitions_for_stage
 from mufinder.services.project_service import ProjectService
+from mufinder.science.site_symmetry import SiteVerdict
 from mufinder.services.source_candidates import (
     PhononZpeSource,
     eligible_energy_barrier_endpoint_candidates,
@@ -944,6 +945,8 @@ def test_a_relaxed_transition_state_at_a_candidate_is_matched_with_its_records(
     assert readout.relative_energy_eV == pytest.approx(0.050)
     # Nothing is changed: the candidates still carry their own verdicts.
     assert [c.verdict for c in result.candidates] == [c.verdict for c in discovery.candidates]
+    # The site is on the hop's exchange axis at sampled candidates: they gain the method.
+    assert "catalogue_site" in result.candidates[0].generating_methods
 
 
 def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(tmp_path: Path) -> None:
@@ -958,6 +961,82 @@ def test_a_match_gives_no_energy_unless_the_relaxations_are_comparable(tmp_path:
 
     (readout,) = result.sites.values()
     assert readout.relative_energy_eV is None
+
+
+def test_a_catalogued_site_on_the_exchange_plane_is_listed_as_a_candidate(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    # On the mirror half-way along the hop, 0.43 Å from it and from any sampled point.
+    record, *_rest = seed_relaxed_transition_state(
+        service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
+    )
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    added = [c for c in result.candidates if c.source == "catalogue_site"]
+    assert len(result.candidates) == len(discovery.candidates) + len(added)
+    assert [c.unwrapped_fractional_position for c in added] == [
+        pytest.approx((0.5, 0.2, 0.32)),
+        pytest.approx((0.5, 0.32, 0.2)),
+    ]
+    assert {c.verdict for c in added} == {SiteVerdict.EXCHANGE_PLANE}
+    assert [c.hop_distance_ang for c in added] == [pytest.approx(0.43, abs=0.005)] * 2
+    own, copy = (c.catalogue_matches for c in added)
+    ((own_match,), (copy_match,)) = own, copy
+    assert own_match.distance_ang == pytest.approx(0.0, abs=1e-6)
+    assert not own_match.symmetry_copy
+    assert copy_match.symmetry_copy
+    assert result.sites[own_match.key].name == record.name
+
+
+def test_a_catalogued_site_in_another_charge_state_is_not_listed(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    seed_relaxed_transition_state(
+        service,
+        document,
+        name="TS Mu plane",
+        host_fractional=(0.5, 0.2, 0.32),
+        charge_state="muonium",
+    )
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    assert result.candidates == discovery.candidates
+
+
+def test_catalogued_candidates_are_kept_until_the_catalogue_changes(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    hop, discovery = _hop_discovery(document)
+    cache: dict = {}
+
+    first = transition_state_catalogue_matches(
+        document, hop, discovery, geometry_cache=cache, cache_key="hop"
+    )
+    again = transition_state_catalogue_matches(
+        document, hop, discovery, geometry_cache=cache, cache_key="hop"
+    )
+    assert again.candidates is first.candidates
+
+    seed_relaxed_transition_state(
+        service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
+    )
+    changed = transition_state_catalogue_matches(
+        document, hop, discovery, geometry_cache=cache, cache_key="hop"
+    )
+    assert len(changed.candidates) == len(first.candidates) + 2
+    assert list(cache) == ["hop"]
 
 
 def test_a_site_relaxed_in_another_charge_state_is_not_matched(tmp_path: Path) -> None:

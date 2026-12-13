@@ -3646,6 +3646,79 @@ def test_the_chooser_notes_catalogued_sites_at_candidates_as_the_catalogue_chang
     assert len(explorer.hop_candidates_calls) == calls
 
 
+def test_the_chooser_lists_a_catalogued_site_on_an_exchange_plane_and_saves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
+    from mufinder.services.stopping_sites import transition_state_metadata_for_charge
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    discoveries: list[object] = []
+    discover = energy_barriers_controller_module.discover_transition_state_candidates
+
+    def _counting(**kwargs):
+        discoveries.append(1)
+        return discover(**kwargs)
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "discover_transition_state_candidates", _counting
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    _hop, plain = explorer.hop_candidates_calls[-1]
+
+    # A site relaxed on the hop's exchange plane while Choose… is open: listed as two
+    # candidates (it and its mirror copy) with no discovery run again.
+    _seed_relaxed_transition_state(
+        service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
+    )
+    controller.refresh_view()
+
+    assert discoveries == [1]
+    _hop, listed = explorer.hop_candidates_calls[-1]
+    added = [c for c in listed if c.source == "catalogue_site"]
+    assert len(listed) == len(plain) + 2 == len(plain) + len(added)
+    (note,) = explorer.catalogue_sites["source-key"].values()
+    assert note.name == "TS plane"
+
+    # Saved like any other candidate, with its method recorded and read back.
+    first = added[0]
+    record = controller.save_transition_state(
+        TransitionStateSavePayload(
+            hop_key="source-key",
+            fractional_position=first.fractional_position,
+            unwrapped_fractional_position=first.unwrapped_fractional_position,
+            cartesian_position_ang=first.cartesian_position_ang,
+            start_fractional=(0.25, 0.25, 0.25),
+            end_fractional=(0.75, 0.25, 0.25),
+            locus_dimension=first.locus_dimension,
+            symmetry_constraint_count=first.symmetry_constraint_count,
+            constraint_normals_cartesian=tuple(
+                tuple(float(v) for v in row) for row in first.locus.constraint_normals_cartesian
+            ),
+            wyckoff_label=first.wyckoff_label,
+            site_symmetry_symbol=first.site_symmetry_symbol,
+            source=first.source,
+            clearance_ang=first.clearance_ang,
+            uep_potential_ev=None,
+            hop_angle_deg=None,
+            exchanges_endpoints=first.exchanges_endpoints,
+            stabilizer_order=first.stabilizer_order,
+            locus_coordinates_ang=(0.0, 0.0),
+        )
+    )
+    assert record is not None
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    metadata = transition_state_metadata_for_charge(
+        reopened.sites[record.representative_site_id], record.charge_state
+    )
+    assert metadata["candidate_source"] == "catalogue_site"
+
+
 def test_a_hop_flagged_after_its_search_failed_shows_its_state_not_retry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

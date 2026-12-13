@@ -412,6 +412,7 @@ _METHOD_WORDS = {
     "wyckoff": "Wyckoff position",
     "voronoi_aperture": "Voronoi aperture",
     "idpp_midpoint": "IDPP midpoint",
+    "catalogue_site": "catalogued site",
 }
 _IDPP_FALLBACK_WORDS = "linear midpoint (IDPP fell back)"
 
@@ -606,8 +607,22 @@ def _format_frac_tuple(position: Sequence[float]) -> str:
     return "(" + ", ".join(_format_frac_component(float(v)) for v in position) + ")"
 
 
-def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
+def _candidate_display_name(
+    candidate: TransitionStateCandidate,
+    catalogue: Mapping[str, CatalogueSiteNote] | None = None,
+) -> str:
     wyckoff = candidate.wyckoff_label.strip()
+    if candidate.source == "catalogue_site" and catalogue:
+        # Listed because a catalogued site is here: named after the site.
+        named = next(
+            (catalogue[m.key].name for m in candidate.catalogue_matches if m.key in catalogue),
+            "",
+        )
+        if named:
+            # A site named by its Wyckoff position (``16m · site 2``) is not told it twice.
+            if not wyckoff or named.startswith(f"{wyckoff} "):
+                return f"'{named}'"
+            return f"'{named}' · {wyckoff}"
     sym = (candidate.site_symmetry_symbol or "").strip()
     dim = int(candidate.locus_dimension)
     if dim == 0:
@@ -632,14 +647,19 @@ def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
     return f"General · {coords}"
 
 
-def _state_display_name(state: ExplorerCandidateState) -> str:
+def _state_display_name(
+    state: ExplorerCandidateState, catalogue: Mapping[str, CatalogueSiteNote] | None = None
+) -> str:
     """The Candidate cell for the selected position: once moved, named by where it is.
 
     A moved 3D seed is named by the Wyckoff position it is now on, not by the method that
-    found it, which its tooltip keeps (``Started from …``).
+    found it, which its tooltip keeps (``Started from …``). A catalogued-site candidate
+    keeps its site's name until it is moved.
     """
 
     displayed = state.displayed_candidate
+    if displayed.source == "catalogue_site" and not _state_moved(state):
+        return _candidate_display_name(displayed, catalogue)
     if state.position_symmetry is None or int(displayed.locus_dimension) != 3:
         return _candidate_display_name(displayed)
     coords = _format_frac_tuple(displayed.fractional_position)
@@ -794,14 +814,25 @@ def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
     return state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
 
 
+def _catalogue_only(candidate: TransitionStateCandidate) -> bool:
+    """Whether only a catalogued site put ``candidate`` in the list."""
+
+    return set(candidate.generating_methods or (candidate.source,)) == {"catalogue_site"}
+
+
 def _same_positions(
     old: Sequence[TransitionStateCandidate], new: Sequence[TransitionStateCandidate]
 ) -> bool:
-    """Whether two candidate lists hold the same positions, in any order."""
+    """Whether two candidate lists hold the same discovered positions, in any order.
 
-    return len(old) == len(new) and sorted(c.fractional_position for c in old) == sorted(
-        c.fractional_position for c in new
-    )
+    A candidate only a catalogued site put in the list is left out: it comes and goes
+    with the catalogue, not with discovery.
+    """
+
+    def discovered(candidates: Sequence[TransitionStateCandidate]) -> list[tuple[float, ...]]:
+        return sorted(c.fractional_position for c in candidates if not _catalogue_only(c))
+
+    return discovered(old) == discovered(new)
 
 
 def _state_moved(state: ExplorerCandidateState) -> bool:
@@ -2142,8 +2173,9 @@ class TransitionStateExplorerWidget(QWidget):
                     self._refresh_catalogue_notes()
                 self._refresh_empty_states()
                 return
-            # The same positions with other catalogue matches (which can move a row
-            # out of Details): keep the selected candidate and where it was moved to.
+            # The same discovered positions with other catalogue matches (which can move
+            # a row out of Details) or catalogued-site candidates: keep the selected
+            # candidate and where it was moved to.
             kept: tuple[int, tuple[float, ...]] | None = None
             state = self._active_state
             if (
@@ -2578,7 +2610,10 @@ class TransitionStateExplorerWidget(QWidget):
         distance_text, clearance_text, angle_text = self._candidate_metrics_text(candidate, lattice)
         with QSignalBlocker(self._candidates_table):
             set_workflow_table_item(
-                self._candidates_table, row_index, 0, _candidate_display_name(candidate)
+                self._candidates_table,
+                row_index,
+                0,
+                _candidate_display_name(candidate, self._catalogue_sites),
             )
             set_workflow_table_item(
                 self._candidates_table, row_index, 1, candidate_verdict_text(candidate)
@@ -2612,7 +2647,7 @@ class TransitionStateExplorerWidget(QWidget):
                     cand, lattice
                 )
                 values = (
-                    _candidate_display_name(cand),
+                    _candidate_display_name(cand, self._catalogue_sites),
                     candidate_verdict_text(cand),
                     distance_text,
                     clearance_text,
@@ -3317,7 +3352,12 @@ class TransitionStateExplorerWidget(QWidget):
         row = self._active_candidate_index
         if 0 <= row < self._candidates_table.rowCount():
             with QSignalBlocker(self._candidates_table):
-                set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+                set_workflow_table_item(
+                    self._candidates_table,
+                    row,
+                    0,
+                    _state_display_name(state, self._catalogue_sites),
+                )
         self.candidate_state_changed.emit(state)
 
     def _on_save_transition_state(self) -> None:
@@ -3466,6 +3506,9 @@ class TransitionStateExplorerWidget(QWidget):
         for row_index, candidate in enumerate(self._candidates):
             if row_index == self._active_candidate_index and self._active_state is not None:
                 continue
+            name_item = self._candidates_table.item(row_index, 0)
+            if name_item is not None:
+                name_item.setText(_candidate_display_name(candidate, self._catalogue_sites))
             item = self._candidates_table.item(row_index, 1)
             if item is not None:
                 item.setToolTip(
@@ -3473,6 +3516,9 @@ class TransitionStateExplorerWidget(QWidget):
                 )
         state = self._active_state
         if state is not None:
+            name_item = self._candidates_table.item(self._active_candidate_index, 0)
+            if name_item is not None:
+                name_item.setText(_state_display_name(state, self._catalogue_sites))
             item = self._candidates_table.item(self._active_candidate_index, 1)
             if item is not None:
                 item.setToolTip(
@@ -3604,7 +3650,9 @@ class TransitionStateExplorerWidget(QWidget):
                     clearance_floor_note(candidate, _state_below_floor(state))
                 )
             set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
-            set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+            set_workflow_table_item(
+                self._candidates_table, row, 0, _state_display_name(state, self._catalogue_sites)
+            )
             set_workflow_table_item(
                 self._candidates_table, row, 1, candidate_verdict_text(candidate, site=state.site)
             )

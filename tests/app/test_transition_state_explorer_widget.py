@@ -2416,6 +2416,115 @@ def test_a_new_match_that_lifts_a_seed_out_of_details_keeps_the_edit(explorer, q
     assert explorer._details_toggle.text() == "Details (1 geometric candidate)"
 
 
+def _catalogued_plane_candidate() -> TransitionStateCandidate:
+    """A candidate listed because catalogued 'Site B' is on the hop's exchange plane."""
+
+    return replace(
+        _make_candidate(dim=2, frac=(0.45, 0.5, 0.35), wyckoff="48j", sym="m"),
+        source="catalogue_site",
+        generating_methods=("catalogue_site",),
+        hop_distance_ang=0.43,
+        site=_SEED,
+        catalogue_matches=(CatalogueMatch("site-b", 0.0, False),),
+    )
+
+
+def test_a_catalogued_site_candidate_is_named_after_the_site(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    catalogued = _catalogued_plane_candidate()
+    candidates = (exchange, line, catalogued, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+
+    # A main-list row, named after the site, found by the catalogued site.
+    row = _column(table, 0).index("'Site B' · 48j")
+    assert not table.isRowHidden(row)
+    assert explorer._details_toggle.text() == "Details (2 geometric candidates)"
+    assert "Found by catalogued site." in table.item(row, 1).toolTip()
+    assert (
+        "Catalogued stopping site 'Site B' is within 0.01 Å of here."
+        in table.item(row, 1).toolTip()
+    )
+
+    # Renamed with the site, and named by its place once it is moved.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name="Site B2", detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'Site B2' · 48j"
+    table.selectRow(row)
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'Site B2' · 48j"
+    # A site already named by its Wyckoff position is not told it twice.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name="48j · site 2", detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'48j · site 2'"
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert "site 2" not in table.item(row, 0).text()
+
+
+def test_a_catalogued_site_candidate_arriving_keeps_the_selection_and_the_edit(
+    explorer, qapp
+) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None
+
+    # A site relaxed meanwhile on the exchange plane is listed above the edited row.
+    exchange, line, idpp, voronoi, wyckoff = candidates
+    catalogued = _catalogued_plane_candidate()
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, catalogued, line, idpp, voronoi, wyckoff),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+    assert "'Site B' · 48j" in _column(explorer._candidates_table, 0)
+
+    # And it leaves again when the site is removed, still keeping the edit.
+    explorer.set_hop_candidates(
+        "hop-evidence", candidates, hop_symmetry=HopSymmetry.CONSTRAINED, catalogue_sites={}
+    )
+    qapp.processEvents()
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+
+
 def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
     # One main candidate and four collapsed extras, then a hop with three main ones:
     # the rows the first hop hid must not stay hidden.
