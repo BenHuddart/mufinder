@@ -31,6 +31,8 @@ from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequenc
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
+
+import numpy as np
 from uuid import UUID
 
 from mufinder.castep_io.ts_parser import TransitionStateImage
@@ -57,7 +59,6 @@ from mufinder.science.energy_barriers import (
     TransitionStateDiscovery,
     catalogue_site_matches,
 )
-from mufinder.science.lattice import nearest_image_distance
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import (
     ACTIVE_JOB_STATUS_WORDS,
@@ -1421,7 +1422,10 @@ def transition_state_catalogue_matches(
     discovery: TransitionStateDiscovery,
     *,
     output_directory: Callable[[Job], Path | None] | None = None,
-    geometry_cache: MutableMapping[Hashable, tuple[tuple[CatalogueMatch, ...], ...]] | None = None,
+    geometry_cache: MutableMapping[
+        Hashable, tuple[Hashable, tuple[tuple[CatalogueMatch, ...], ...]]
+    ]
+    | None = None,
     cache_key: Hashable = None,
 ) -> CatalogueMatchedCandidates:
     """Match ``hop``'s transition-state candidates against the Site catalogue.
@@ -1438,9 +1442,9 @@ def transition_state_catalogue_matches(
     position only: nothing about a barrier follows from it, and nothing is changed.
     Only reads.
 
-    ``geometry_cache``, keyed by ``cache_key`` (which names ``discovery``) and the
-    catalogue's sites and relaxations, keeps the position matches; the readouts are
-    read afresh each call.
+    ``geometry_cache``, keyed by ``cache_key`` (which names ``discovery``), keeps the
+    position matches for the catalogue's current sites and relaxations; the readouts
+    are read afresh each call.
     """
 
     host_id = document.project.host_structure_id
@@ -1460,11 +1464,11 @@ def transition_state_catalogue_matches(
         and candidate.structure.parent_structure_id == host.id
         and charge_state_for_job(candidate.job) == charge_state
     ]
-    geometry_key = (
-        cache_key,
-        tuple((candidate.key, candidate.structure.id, candidate.run.id) for candidate in catalogue),
+    catalogue_signature = tuple(
+        (candidate.key, candidate.structure.id, candidate.run.id) for candidate in catalogue
     )
-    matches = geometry_cache.get(geometry_key) if geometry_cache is not None else None
+    cached = geometry_cache.get(cache_key) if geometry_cache is not None else None
+    matches = cached[1] if cached is not None and cached[0] == catalogue_signature else None
     if matches is None:
         try:
             matches = catalogue_site_matches(
@@ -1477,8 +1481,9 @@ def transition_state_catalogue_matches(
         except ValueError:  # EnergyBarrierError, or a malformed cell
             matches = tuple(() for _candidate in discovery.candidates)
         if geometry_cache is not None and cache_key is not None:
-            geometry_cache[geometry_key] = matches
-    lattice = hop.reactant.structure.lattice_vectors
+            # Only the catalogue as it stands now is kept for a discovery.
+            geometry_cache[cache_key] = (catalogue_signature, matches)
+    lattice = np.asarray(hop.reactant.structure.lattice_vectors, dtype=float)
     ends: dict[str, list[Sequence[float]]] = {}
     ends.setdefault(hop.reactant.key, []).append(hop.path.start_fractional)
     ends.setdefault(hop.product.key, []).append(hop.path.end_fractional)
@@ -1491,8 +1496,17 @@ def transition_state_catalogue_matches(
         relabelled = []
         for match in found:
             if match.key in ends:
+                # At the hop's own end, not a periodic copy of it: compared unwrapped.
                 at_end = any(
-                    nearest_image_distance(candidate.fractional_position, end, lattice)
+                    float(
+                        np.linalg.norm(
+                            (
+                                np.asarray(candidate.unwrapped_fractional_position, dtype=float)
+                                - np.asarray(end, dtype=float)
+                            )
+                            @ lattice
+                        )
+                    )
                     <= SITE_IMAGE_MATCH_TOLERANCE_ANG
                     for end in ends[match.key]
                 )

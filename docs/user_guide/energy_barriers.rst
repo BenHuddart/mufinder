@@ -599,10 +599,10 @@ The ``Hops`` table has these columns:
   largest value of 1 when they are no simple ratio). The column takes the
   table's spare width and shortens a long name with ``…``; the row tooltip and
   the step card give it in full;
-- ``Status``, the NEB job's status in the colours of every workflow table;
-  without an active job, ``stale endpoint`` or ``stale saddle`` when an
-  endpoint or linked saddle was reclassified, and ``not valid`` when ``Add
-  hops`` found the hop is no longer a hop under the symmetry (see `Adding hops
+- ``Status``, the NEB job's status in the colours of every workflow table,
+  ``stale endpoint`` or ``stale saddle`` when an endpoint or linked saddle was
+  reclassified, or, for a hop without a job or band, ``not valid`` when ``Add
+  hops`` found it is no longer a hop under the symmetry (see `Adding hops
   again`_);
 - ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, signed, see
   `Outputs and interpretation`_. They read ``–`` until a comparable linked

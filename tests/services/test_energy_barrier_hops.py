@@ -894,6 +894,19 @@ def _hop_discovery(document):
     return hop, discovery
 
 
+def _moved_to(candidate, unwrapped):
+    """``candidate`` placed at ``unwrapped`` (and its wrapped point)."""
+
+    import numpy as np
+
+    wrapped = tuple(float(v) for v in np.asarray(unwrapped, dtype=float) % 1.0)
+    return replace(
+        candidate,
+        fractional_position=wrapped,
+        unwrapped_fractional_position=tuple(float(v) for v in unwrapped),
+    )
+
+
 def _matched(result):
     return [
         (candidate.fractional_position, candidate.catalogue_matches)
@@ -985,8 +998,8 @@ def test_a_candidate_on_a_copy_of_the_final_site_is_a_symmetry_copy(tmp_path: Pa
     moved = replace(
         discovery,
         candidates=(
-            replace(first, fractional_position=tuple(float(v) for v in end)),
-            replace(second, fractional_position=tuple(float(v) for v in copy)),
+            _moved_to(first, tuple(float(v) for v in end)),
+            _moved_to(second, tuple(float(v) for v in copy)),
             *rest,
         ),
     )
@@ -1064,7 +1077,6 @@ def test_no_energy_is_given_once_the_initial_site_is_relaxed_again(tmp_path: Pat
 
 
 def test_a_hop_between_images_of_one_site_matches_it_at_both_ends(tmp_path: Path) -> None:
-    import numpy as np
 
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 
@@ -1082,14 +1094,32 @@ def test_a_hop_between_images_of_one_site_matches_it_at_both_ends(tmp_path: Path
     document.ui_state["energy_barriers_form"]["generated_sources"] = [same]
     definition.parameters["configuration"]["sources"] = [same]
     hop, discovery = _hop_discovery(document)
-    start = tuple(float(v) for v in np.asarray(hop.path.start_fractional) % 1.0)
-    first, *rest = discovery.candidates
-    moved = replace(discovery, candidates=(replace(first, fractional_position=start), *rest))
+    start = tuple(float(v) for v in hop.path.start_fractional)
+    end = tuple(float(v) for v in hop.path.end_fractional)
+    # A candidate a cell away from the final end, but at the same wrapped point.
+    beyond = (end[0] - 2.0, end[1], end[2])
+    first, second, third, *rest = discovery.candidates
+    moved = replace(
+        discovery,
+        candidates=(
+            _moved_to(first, start),
+            _moved_to(second, end),
+            _moved_to(third, beyond),
+            *rest,
+        ),
+    )
 
     result = transition_state_catalogue_matches(document, hop, moved)
 
-    (match,) = [m for m in result.candidates[0].catalogue_matches if m.key == hop.reactant.key]
-    assert not match.symmetry_copy
+    def _own(index: int) -> bool:
+        (match,) = [
+            m for m in result.candidates[index].catalogue_matches if m.key == hop.reactant.key
+        ]
+        return not match.symmetry_copy
+
+    # Both ends are the site's own position; a periodic copy of an end is not.
+    assert _own(0) and _own(1)
+    assert not _own(2)
     assert result.sites[hop.reactant.key].endpoint == "both"
 
 

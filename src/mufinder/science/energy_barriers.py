@@ -3595,10 +3595,11 @@ def catalogue_site_matches(
     :func:`magnetic_counterparts` does not compare one. Each catalogued muon is taken
     with its cell's rigid host drift removed, with every image of it under
     ``operations`` (the hop operations of :class:`TransitionStateDiscovery`, or the
-    identity alone when they are ``None``). A site matches a position when one of
-    those images lies within ``match_tolerance_ang`` of it (minimum image); it is a
-    ``symmetry_copy`` match when its own position does not. Each position's matches
-    are nearest first.
+    identity alone when they are ``None``), then moved by ``cell_structure``'s own
+    drift into the frame ``positions`` are in. A site matches a position when its own
+    position lies within ``match_tolerance_ang`` of it (minimum image), with that
+    distance; otherwise when one of its images does, as a ``symmetry_copy`` with
+    the nearest image's distance. Each position's matches are nearest first.
     """
 
     points = np.asarray(positions, dtype=float).reshape(-1, 3)
@@ -3612,6 +3613,15 @@ def catalogue_site_matches(
     )
     found: list[list[CatalogueMatch]] = [[] for _ in range(len(points))]
     tolerance = float(match_tolerance_ang)
+    try:
+        cell_drift = np.asarray(
+            rigid_host_drift_supercell_fractional(
+                pristine_structure, cell_structure, error=EnergyBarrierError
+            ),
+            dtype=float,
+        )
+    except EnergyBarrierError:
+        cell_drift = np.zeros(3, dtype=float)
     for key, structure in catalogue:
         try:
             atoms = _structure_to_atoms(structure, require_muon=True)
@@ -3620,18 +3630,21 @@ def catalogue_site_matches(
         if not np.allclose(atoms.cell.array, cell, atol=1e-3):
             continue
         muon = _drift_corrected_muon(pristine_structure, structure, atoms)
-        images = _wrap_unit(rotations @ muon + translations)
+        images = _wrap_unit(rotations @ muon + translations + cell_drift)
         to_images = np.linalg.norm(nearest_image_delta_matrix(points, images, cell) @ cell, axis=-1)
         nearest = to_images.min(axis=1)
+        own_position = _wrap_unit(muon + cell_drift).reshape(1, 3)
         own = np.linalg.norm(
-            nearest_image_delta_matrix(points, muon.reshape(1, 3), cell)[:, 0] @ cell, axis=-1
+            nearest_image_delta_matrix(points, own_position, cell)[:, 0] @ cell, axis=-1
         )
         for index in np.nonzero(nearest <= tolerance)[0]:
+            at_own = bool(own[index] <= tolerance)
             found[int(index)].append(
                 CatalogueMatch(
                     key=key,
-                    distance_ang=float(nearest[index]),
-                    symmetry_copy=bool(own[index] > tolerance),
+                    # The distance to the image the match names.
+                    distance_ang=float(own[index] if at_own else nearest[index]),
+                    symmetry_copy=not at_own,
                 )
             )
     return tuple(

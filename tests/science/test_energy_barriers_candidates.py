@@ -677,3 +677,51 @@ def test_a_site_beyond_the_tolerance_or_in_another_cell_is_not_matched(cof2_disc
 
     assert not any(_matches(discovery, beyond))
     assert not any(_matches(discovery, other_cell))
+
+
+def test_a_match_at_the_sites_own_position_gives_that_distance() -> None:
+    host = cof2_host()
+    site = relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.25))
+    a = 2 * host.lattice_vectors[0][0]
+    muon = np.array(site.fractional_positions[-1], dtype=float)
+    # The own position is 0.09 Å away; a copy (here a small translation) 0.01 Å away.
+    point = muon + np.array([0.09 / a, 0.0, 0.0])
+    operations = (
+        np.stack([np.eye(3), np.eye(3)]),
+        np.array([[0.0, 0.0, 0.0], [0.08 / a, 0.0, 0.0]]),
+    )
+
+    ((match,),) = eb.catalogue_site_matches(
+        pristine_structure=host,
+        cell_structure=site,
+        positions=[point],
+        catalogue=[("site", site)],
+        operations=operations,
+    )
+
+    assert not match.symmetry_copy
+    assert match.distance_ang == pytest.approx(0.09, abs=1e-6)
+
+
+def test_a_drifted_cell_is_compared_in_its_own_frame(cof2_discoveries) -> None:
+    host = cof2_host()
+    discovery = cof2_discoveries["along c"]
+    reactant = relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.0))
+    # The hop's cells drifted rigidly by 0.2 Å along a; its candidates moved with them.
+    shift = np.array([0.2 / (2 * host.lattice_vectors[0][0]), 0.0, 0.0])
+    drifted = replace(
+        reactant,
+        fractional_positions=[list(np.asarray(p) + shift) for p in reactant.fractional_positions],
+    )
+    positions = [np.asarray(c.fractional_position) + shift for c in discovery.candidates]
+
+    matches = eb.catalogue_site_matches(
+        pristine_structure=host,
+        cell_structure=drifted,
+        positions=positions,
+        catalogue=_cof2_catalogue(four_d=(0.0, 0.5, 0.25)),
+        operations=discovery.operations,
+    )
+
+    (row,) = [row for row in matches if row]
+    assert row[0].distance_ang == pytest.approx(0.0, abs=1e-6)

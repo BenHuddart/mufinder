@@ -4216,11 +4216,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                 for cand in candidates
             ),
         )
+        # Each hop as it stands now (its endpoint runs can change with no new geometry),
+        # for matching its candidates with the catalogue.
+        self._explorer_hop_sources = {cand.key: cand for cand in candidates}
         if hop_signature != self._explorer_hops_signature:
             self._invalidate_ts_discovery(stop_timer=False)
             self._explorer_hops_signature = hop_signature
             self._explorer_hop_specs.clear()
-            self._explorer_hop_sources.clear()
             hops: list[ExplorerHopOption] = []
             for cand in candidates:
                 try:
@@ -4251,7 +4253,6 @@ class EnergyBarriersController(CompletedRowEditsController):
                         uep_spec=uep_spec,
                         uep_field=cached_uep if uep_cached else None,
                     )
-                    self._explorer_hop_sources[cand.key] = cand
                     cached_discovery = self._ts_candidates_cache.get(cache_key)
                 cached_candidates: tuple[TransitionStateCandidate, ...] = ()
                 cached_sites: dict[str, CatalogueSiteNote] = {}
@@ -4531,7 +4532,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 # whatever the search found or why it failed.
                 if item.discovery is not None and not item.failure:
                     self._remember_ts_candidates(item.cache_key, item.discovery)
-                if explorer is not None:
+                if item.generation == self._ts_discovery_generation and explorer is not None:
                     explorer.set_hop_unavailable(item.hop_key, flagged)
                     self._applied_explorer_hop_state = None
                 continue
