@@ -3006,6 +3006,11 @@ class AtomicStructureViewer(QWidget):
             return
         if self._try_move_pyvista_atoms() or self._try_update_pyvista_atom_geometry():
             return
+        if self._atom_focus is not None:
+            # Same atoms and cell: a rebuild keeps the focus and the overlays.
+            self._store_view()
+            self._render()
+            return
         self._load_structure_preserving_view(structure)
 
     @_renders_once
@@ -4049,10 +4054,20 @@ class AtomicStructureViewer(QWidget):
             plotter, pv, positions, colors, radii
         )
         if len(draw_positions) == 0:
+            # No atom at full strength (slice planes hide them all, or a focus keeps
+            # none): the cell and the overlays still show.
             if self._show_cell.isChecked():
                 self._draw_pyvista_unit_cell(plotter, pv)
+            if self._isosurface_specs:
+                self._draw_pyvista_isosurfaces(plotter, pv)
             if self._slice_specs:
                 self._draw_pyvista_slices(plotter, pv)
+            if self._point_overlay_specs:
+                self._draw_pyvista_point_overlays(plotter, pv)
+            if self._line_overlay_specs:
+                self._draw_pyvista_line_overlays(plotter, pv)
+            if self._selected_indexes:
+                self._draw_pyvista_selection(plotter, pv, positions, radii)
             if self._limits is None:
                 self._limits = _compute_limits(
                     positions, atom_radii=radii, extra_points=extra_points, margin=0.1
@@ -4935,6 +4950,12 @@ class AtomicStructureViewer(QWidget):
         if len(visible_indices) == 0 or not np.array_equal(
             visible_indices, self._pyvista_atom_lookup_indices
         ):
+            return False
+        if not np.allclose(
+            self._pyvista_atom_positions - previous[visible_indices],
+            draw_positions - positions[visible_indices],
+        ):
+            # A slice plane now shows another image of a focused atom.
             return False
         ghost_indices = self._ghost_atom_indices(positions)
         if not np.array_equal(ghost_indices, self._pyvista_ghost_indices):

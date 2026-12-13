@@ -1618,24 +1618,57 @@ def test_slice_planes_judge_each_focused_image_where_it_is_drawn(qapp) -> None:
     viewer.show()
     try:
         viewer.set_structure(_focus_structure())
-        # The first Si at its own position and at its image one cell along a.
+        # A plane across the middle of the cell, at x = 2.5 Å; the default camera looks
+        # from +x, so the atoms beyond it are in front and hidden.
+        viewer.set_slice_planes(
+            [
+                {
+                    "x_coordinates": np.array([[2.5, 2.5], [2.5, 2.5]], dtype=float),
+                    "y_coordinates": np.array([[0.0, 5.0], [0.0, 5.0]], dtype=float),
+                    "z_coordinates": np.array([[0.0, 0.0], [5.0, 5.0]], dtype=float),
+                    "values": np.zeros((2, 2), dtype=float),
+                    "anchor": np.array([2.5, 0.0, 0.0], dtype=float),
+                    "normal": np.array([1.0, 0.0, 0.0], dtype=float),
+                    "minimum": 0.0,
+                    "maximum": 1.0,
+                }
+            ]
+        )
+        viewer.set_hide_atoms_in_front_of_planes(True)
+
+        # The first Si at its own position, x = 0.25 Å, and one cell on, x = 5.25 Å.
         viewer.set_atom_focus([(0, (0, 0, 0)), (0, (1, 0, 0))])
-        positions = viewer._pyvista_all_atom_positions
-        drawn = positions[[0, 0]] + np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
-        hidden_mask = np.array([False, True])
-        original = viewer._hidden_atom_indexes_for_slices
 
-        def hide_far_image(points: np.ndarray) -> np.ndarray:
-            if len(points) == 2 and np.allclose(points, drawn):
-                return hidden_mask
-            return original(points)
+        assert viewer._pyvista_atom_lookup_indices.tolist() == [0]
+        np.testing.assert_allclose(viewer._pyvista_atom_positions, [[0.25, 2.5, 2.5]])
+    finally:
+        viewer.close()
 
-        viewer._hidden_atom_indexes_for_slices = hide_far_image
 
-        indexes, shown = viewer._drawn_atom_rows(positions)
+def test_an_empty_focus_keeps_the_overlays_and_survives_a_geometry_update(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        with viewer.batch_update():
+            viewer.set_atom_focus([])
+            viewer.set_point_overlays([{"positions": [[1.0, 1.0, 1.0]], "colors": "red"}])
+            viewer.set_line_overlays([{"start": (1.0, 1.0, 1.0), "end": (2.0, 1.0, 1.0)}])
+        assert viewer._pyvista_point_overlay_actors
+        assert viewer._pyvista_line_overlay_actors
 
-        assert indexes.tolist() == [0]
-        np.testing.assert_allclose(shown, [drawn[0]])
+        viewer.update_structure_geometry_preserving_view(
+            dataclasses.replace(
+                structure,
+                fractional_positions=[[0.05, 0.5, 0.5], [0.82, 0.5, 0.5], [0.5, 0.1, 0.5]],
+            )
+        )
+
+        assert viewer.atom_focus() == []
+        assert viewer._pyvista_ghost_indices.tolist() == [0, 1, 2]
+        assert viewer.has_line_overlays()
+        assert viewer._pyvista_point_overlay_actors
     finally:
         viewer.close()
 

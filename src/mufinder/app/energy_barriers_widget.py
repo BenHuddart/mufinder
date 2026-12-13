@@ -18,6 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 import dataclasses
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from matplotlib.axes import Axes
@@ -772,7 +773,9 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_index = 0
         self._preview_reset_pending = True
         # The atom images near the hop or band shown, which Clip to hop keeps.
-        # None while no hop is shown; a hop through a void keeps none.
+        # What finds the atom images near the hop or band shown (None with none
+        # shown), and what it found, once Clip to hop first asks.
+        self._clip_source: Callable[[], list[tuple[int, tuple[int, int, int]]] | None] | None = None
         self._clip_images: list[tuple[int, tuple[int, int, int]]] | None = None
         self._tab_order_dirty = True
         self._card_width_restored = False
@@ -1069,7 +1072,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._clip_to_hop_check.setAccessibleName("Clip to hop")
         self._clip_to_hop_check.setChecked(True)
         self._clip_to_hop_check.toggled.connect(self._apply_clip)
-        self._set_clip_images(None)
+        self._set_clip_source(None)
 
         # The finished band's image stepper, which joins the viewer's control row (so it
         # goes with the viewer into the pop-out window); hidden without a band.
@@ -1458,9 +1461,8 @@ class EnergyBarriersWidget(SourceTableWidget):
             else None
         )
         self._hop_shown = (start, end, saddle)
-        self._set_clip_images(
-            _images_near_hop(structure, [start, end] if saddle is None else [start, saddle, end])
-        )
+        path = [start, end] if saddle is None else [start, saddle, end]
+        self._set_clip_source(partial(_images_near_hop, structure, path))
         points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
@@ -1493,7 +1495,11 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_path_name = path_name
         self._preview_provenance = provenance
         self._preview_structures, self._preview_trail = _band_with_muon_track(structures)
-        self._set_clip_images(_images_near_band(self._preview_structures, self._preview_trail))
+        self._set_clip_source(
+            partial(_images_near_band, list(self._preview_structures), list(self._preview_trail))
+            if len(self._preview_trail) >= 2
+            else None
+        )
         self._preview_reset_pending = True
         self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
@@ -1506,7 +1512,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Empty the viewer; ``message`` says why when a hop is current."""
 
         self._clear_band()
-        self._set_clip_images(None)
+        self._set_clip_source(None)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
@@ -1542,22 +1548,34 @@ class EnergyBarriersWidget(SourceTableWidget):
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
 
-    def _set_clip_images(self, images: Sequence[tuple[int, tuple[int, int, int]]] | None) -> None:
-        """Hold the atom images near what the viewer shows; ``None``, with no hop, says why."""
+    def _set_clip_source(
+        self, source: Callable[[], list[tuple[int, tuple[int, int, int]]] | None] | None
+    ) -> None:
+        """Hold what finds the atom images near what the viewer shows; ``None`` says why not.
 
-        self._clip_images = None if images is None else list(images)
-        available = self._clip_images is not None
+        The images are found the first time ``Clip to hop`` needs them, so an
+        unticked box costs nothing.
+        """
+
+        self._clip_source = source
+        self._clip_images = None
+        available = source is not None
         self._clip_to_hop_check.setEnabled(available)
         self._clip_to_hop_check.setToolTip(
             _CLIP_TO_HOP_TOOLTIP if available else _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP
         )
 
     def _clip_focus(self) -> list[tuple[int, tuple[int, int, int]]] | None:
-        """The images the viewer draws at full strength: all of them unless clipped."""
+        """The images the viewer draws at full strength: all of them unless clipped.
 
-        if self._clip_images is not None and self._clip_to_hop_check.isChecked():
-            return self._clip_images
-        return None
+        A hop with no atom near it clips to none, which ghosts every atom.
+        """
+
+        if self._clip_source is None or not self._clip_to_hop_check.isChecked():
+            return None
+        if self._clip_images is None:
+            self._clip_images = self._clip_source()
+        return self._clip_images
 
     def _apply_clip(self) -> None:
         viewer = self._preview_viewer
@@ -2065,7 +2083,10 @@ def _band_with_muon_track(
     count = len(structures[0].fractional_positions)
     if any(
         len(structure.fractional_positions) != count
-        or not np.allclose(np.asarray(structure.lattice_vectors, dtype=float), lattice)
+        # The tolerance band_distances_ang accepts a band's cell with.
+        or not np.allclose(
+            np.asarray(structure.lattice_vectors, dtype=float), lattice, rtol=0.0, atol=1e-6
+        )
         for structure in structures
     ):
         return list(structures), []

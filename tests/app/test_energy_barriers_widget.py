@@ -3716,3 +3716,33 @@ def test_clip_to_hop_keeps_a_host_atom_on_one_side_as_it_wraps_during_the_band(q
         ]
         assert drawn[0] > 11.0
     widget.close()
+
+
+def test_clip_to_hop_finds_the_band_atoms_only_once_ticked(qapp, monkeypatch) -> None:
+    calls: list[int] = []
+    original = energy_barriers_widget_module.periodic_images_near_band
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(energy_barriers_widget_module, "periodic_images_near_band", counted)
+    widget = EnergyBarriersWidget()
+    widget._clip_to_hop_check.setChecked(False)
+    muons = [(10.0 / 12.0, 0.5, 0.5), (10.5 / 12.0, 0.5, 0.5), (11.0 / 12.0, 0.5, 0.5)]
+
+    widget.set_neb_preview(
+        image_rows=_sample_preview_rows(),
+        structures=[_grid_structure(muon) for muon in muons],
+    )
+    widget._preview_next_button.click()
+
+    assert calls == []
+    assert widget._clip_to_hop_check.isEnabled()
+
+    widget._clip_to_hop_check.setChecked(True)
+    widget._preview_next_button.click()
+
+    assert calls == [1]
+    assert widget._preview_viewer.atom_focus()
+    widget.close()
