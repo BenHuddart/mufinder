@@ -208,7 +208,7 @@ def test_candidates_are_ordered_by_collision_evidence_then_distance(cof2_discove
                 cand.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
                 rank.index(cand.evidence),
                 round(float(cand.hop_distance_ang), 4),
-                cand.fractional_position,
+                tuple(round(value, 6) for value in cand.fractional_position),
             )
             for cand in discovery.candidates
         ]

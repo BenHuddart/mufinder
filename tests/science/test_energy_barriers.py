@@ -861,10 +861,10 @@ def test_enumerate_ts_candidates_handles_boundary_crossing_hop_and_ranking_in_i4
     evidence_order = list(CandidateEvidence)
     ranking_keys = [
         (
-            c.clearance_ang <= 0.05,
+            c.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
             evidence_order.index(c.evidence),
             round(float(c.hop_distance_ang), 4),
-            c.fractional_position,
+            tuple(round(value, 6) for value in c.fractional_position),
         )
         for c in candidates
     ]
