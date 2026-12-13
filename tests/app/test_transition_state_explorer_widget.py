@@ -1872,7 +1872,7 @@ def test_the_model_line_and_the_guide_link_sit_above_the_hop(explorer, qapp, mon
     assert CANDIDATES_JUDGED_URL.endswith("energy_barriers.html#how-candidates-are-judged")
 
 
-def test_enter_in_the_chooser_never_opens_the_guide(qapp, monkeypatch) -> None:
+def test_enter_in_the_chooser_never_opens_the_guide_or_saves(qapp, monkeypatch) -> None:
     from PySide6.QtGui import QDesktopServices
 
     from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
@@ -1887,6 +1887,8 @@ def test_enter_in_the_chooser_never_opens_the_guide(qapp, monkeypatch) -> None:
         explorer._candidates_table.selectRow(1)
         qapp.processEvents()
         link = explorer._judged_link
+        payloads: list[TransitionStateSavePayload] = []
+        explorer.save_transition_state_requested.connect(payloads.append)
         # The link is never the dialog's default, so it is not drawn as one.
         assert not link.autoDefault() and not link.isDefault()
         for widget in (explorer._candidates_table, explorer._u_edit, *explorer._frac_edits):
@@ -1895,7 +1897,10 @@ def test_enter_in_the_chooser_never_opens_the_guide(qapp, monkeypatch) -> None:
             QTest.keyClick(widget, Qt.Key.Key_Enter)
             qapp.processEvents()
             assert not link.isDefault()
+            assert not explorer._save_ts_button.isDefault()
         assert opened == []
+        # Save sits beside the sliders but is not the default: Enter saves nothing.
+        assert payloads == []
         assert dialog.isVisible()
     finally:
         explorer.shutdown()
@@ -2582,6 +2587,66 @@ def test_the_chooser_shows_most_candidates_above_the_card(
             and viewport.contains(table.visualRect(table.model().index(row, 0)))
         ]
         assert len(full) >= rows
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+@pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
+def test_the_viewer_runs_the_full_height_and_stays_put_between_kinds(
+    qapp, light_theme_at_text_scale, size
+) -> None:
+    from PySide6.QtCore import QPoint
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    plane = replace(
+        _make_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
+        hop_distance_ang=0.2,
+        site=_EXCHANGE_AXIS,
+    )
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        # A point, a line, a plane and a 3D seed: every arrangement of the locus rows.
+        _show_candidates(explorer, qapp, (exchange, line, plane, idpp))
+        table = explorer._candidates_table
+        viewer = explorer._viewer
+        profile = explorer._profile_plot
+        pane = explorer._candidates_pane
+        geometry = set()
+        for row in range(table.rowCount()):
+            table.selectRow(row)
+            qapp.processEvents()
+            origin = viewer.mapTo(dialog, QPoint(0, 0))
+            geometry.add((origin.x(), origin.y(), viewer.width(), viewer.height()))
+            for button in (
+                explorer._save_ts_button,
+                explorer._snap_clearance_button,
+                explorer._snap_uep_button,
+            ):
+                assert button.width() >= button.sizeHint().width(), button.text()
+            for slider in (explorer._u_slider, explorer._v_slider):
+                assert slider.isHidden() or slider.width() >= 110
+        # The viewer does not move between a point, a line and a plane.
+        assert len(geometry) == 1
+        # The locus controls live in the candidate column: the viewer column runs the
+        # explorer's full height, and the profile keeps its height so the viewer takes
+        # the rest.
+        assert explorer._right_splitter.height() == pane.height()
+        assert profile.height() == 155
+        assert viewer.height() == pane.height() - profile.height() - (
+            explorer._right_splitter.handleWidth()
+        )
+        assert pane.isAncestorOf(explorer._save_ts_button)
+        assert pane.isAncestorOf(explorer._frac_edits[0])
+        assert table.horizontalScrollBar().maximum() == 0
     finally:
         explorer.shutdown()
         dialog.close()

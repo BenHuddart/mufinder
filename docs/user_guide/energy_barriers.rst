@@ -417,10 +417,15 @@ The ``Choose transition state`` window
   straight hop (Å)``, ``Clearance (Å)`` and ``Site–candidate–site angle``, 180°
   when the candidate is in line with the sites; see
   `Transition-state candidates`_), a card under the list giving the selected
-  candidate's verdict, 3D corridor viewer with symmetry
-  planes/axes/points and optional UEP isosurface, live clearance and UEP
-  profile plot, dimension-adaptive locus sliders and fractional edits,
-  ``Snap to max clearance``, ``Snap to UEP`` and ``Save transition state``,
+  candidate's verdict, and under the card two rows of locus controls: the
+  dimension-adaptive sliders (or the fixed point) with ``Save transition
+  state``, then the fractional edits with ``Snap to max clearance`` and ``Snap
+  to UEP``. Beside that column, running its full height, are the 3D corridor
+  viewer with symmetry planes/axes/points and optional UEP isosurface, and
+  below it the live clearance and UEP profile plot, which keeps its height
+  while the viewer takes any height the window gains (drag the divider between
+  them to change that). The viewer does not move as the selected candidate
+  changes between a point, a line and a plane. All of this sits
   above ``Saved transition states`` (showing locus, relaxation status worded
   as on the card's ``Relaxation`` line,
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and

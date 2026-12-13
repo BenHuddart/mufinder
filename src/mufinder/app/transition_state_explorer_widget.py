@@ -1472,6 +1472,11 @@ class TransitionStateExplorerWidget(QWidget):
         self._retry_discovery_button.clicked.connect(self._on_retry_discovery_clicked)
         self._retry_discovery_button.setVisible(False)
         left_layout.addWidget(self._retry_discovery_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        # The locus controls sit under the card, in this column only, so the viewer
+        # column runs the explorer's full height and never moves with them. They are
+        # built after Retry, which stays the dialog's (hidden) default: Enter in the
+        # table or an edit must not save a transition state.
+        left_layout.addWidget(self._build_locus_controls_bar(self._candidates_pane))
 
         self._right_splitter = _ExplorerSplitter(Qt.Orientation.Vertical, self._main_splitter)
         self._right_splitter.setChildrenCollapsible(False)
@@ -1483,35 +1488,39 @@ class TransitionStateExplorerWidget(QWidget):
 
         self._right_splitter.addWidget(self._viewer)
         self._right_splitter.addWidget(self._profile_plot)
-        self._right_splitter.setStretchFactor(0, 3)
-        self._right_splitter.setStretchFactor(1, 2)
-        self._right_splitter.setSizes([240, 165])
+        # The viewer takes every pixel the window gives the column; the profile keeps
+        # its height unless the divider is dragged.
+        self._right_splitter.setStretchFactor(0, 1)
+        self._right_splitter.setStretchFactor(1, 0)
+        self._right_splitter.setSizes([240, 155])
 
         self._main_splitter.addWidget(self._candidates_pane)
         self._main_splitter.addWidget(self._right_splitter)
         self._main_splitter.setStretchFactor(0, 1)
         self._main_splitter.setStretchFactor(1, 1)
-        # The candidate list starts wide enough for its evidence labels.
-        self._main_splitter.setSizes([480, 500])
+        # The candidate column starts at its minimum (its table and locus rows whole)
+        # and the viewer takes the rest; both share any width the window gains.
+        self._main_splitter.setSizes([480, 600])
         self._sync_candidates_pane_minimum_width()
         layout.addWidget(self._main_splitter, 1)
-
-        # Interactive locus controls + action buttons
-        layout.addWidget(self._build_locus_controls_bar())
         return self._explorer_group
 
-    def _build_locus_controls_bar(self) -> QWidget:
-        container = QWidget(self._explorer_group)
+    def _build_locus_controls_bar(self, parent: QWidget) -> QWidget:
+        """Two rows: the sliders (or the fixed point) and Save; the fractional
+        coordinates and the snaps. Each row keeps one height whichever controls the
+        candidate's locus shows, so moving between rows moves nothing."""
+
+        container = QWidget(parent)
         style_inline_group(container)
         outer = QVBoxLayout(container)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(SPACING.xs)
 
-        # Parameter controls row (adapts to 0D / 1D / 2D / 3D)
         self._locus_inputs_row = QWidget(container)
         style_inline_group(self._locus_inputs_row)
-        inputs_layout = WrappingRowLayout(self._locus_inputs_row, spacing=SPACING.sm)
+        inputs_layout = QHBoxLayout(self._locus_inputs_row)
         inputs_layout.setContentsMargins(0, 0, 0, 0)
+        inputs_layout.setSpacing(SPACING.sm)
 
         self._fixed_readout_label = QLabel("", self._locus_inputs_row)
         self._fixed_readout_label.setAccessibleName("Fixed locus coordinates")
@@ -1584,8 +1593,16 @@ class TransitionStateExplorerWidget(QWidget):
         v_layout.addWidget(self._v_edit)
         inputs_layout.addWidget(self._v_group)
 
+        inputs_layout.addStretch(1)
+
+        self._coordinates_row = QWidget(container)
+        style_inline_group(self._coordinates_row)
+        coordinates_layout = QHBoxLayout(self._coordinates_row)
+        coordinates_layout.setContentsMargins(0, 0, 0, 0)
+        coordinates_layout.setSpacing(SPACING.sm)
+
         # Fractional coordinate edits (x, y, z) for 1D / 2D / 3D
-        self._frac_group = QWidget(self._locus_inputs_row)
+        self._frac_group = QWidget(self._coordinates_row)
         style_inline_group(self._frac_group)
         frac_layout = QHBoxLayout(self._frac_group)
         frac_layout.setContentsMargins(0, 0, 0, 0)
@@ -1616,31 +1633,26 @@ class TransitionStateExplorerWidget(QWidget):
             )
             frac_layout.addWidget(edit)
             self._frac_edits.append(edit)
-        inputs_layout.addWidget(self._frac_group)
-        outer.addWidget(self._locus_inputs_row)
+        coordinates_layout.addWidget(self._frac_group)
+        coordinates_layout.addStretch(1)
 
-        # Metrics readout + Snap / Save actions row
-        action_bar = QWidget(container)
-        style_inline_group(action_bar)
-        action_layout = WrappingRowLayout(action_bar, spacing=SPACING.sm)
-        action_layout.setContentsMargins(0, 0, 0, 0)
-
-        self._snap_clearance_button = QPushButton("Snap to max clearance", action_bar)
+        self._snap_clearance_button = QPushButton("Snap to max clearance", self._coordinates_row)
         self._snap_clearance_button.setAccessibleName("Snap to max clearance")
         self._snap_clearance_button.clicked.connect(self._on_snap_max_clearance)
 
-        self._snap_uep_button = QPushButton("Snap to UEP", action_bar)
+        self._snap_uep_button = QPushButton("Snap to UEP", self._coordinates_row)
         self._snap_uep_button.setAccessibleName("Snap to UEP")
         self._snap_uep_button.clicked.connect(self._on_snap_uep)
 
-        self._save_ts_button = QPushButton("Save transition state", action_bar)
+        self._save_ts_button = QPushButton("Save transition state", self._locus_inputs_row)
         self._save_ts_button.setAccessibleName("Save transition state")
         self._save_ts_button.clicked.connect(self._on_save_transition_state)
 
-        action_layout.addWidget(self._snap_clearance_button)
-        action_layout.addWidget(self._snap_uep_button)
-        action_layout.addWidget(self._save_ts_button)
-        outer.addWidget(action_bar)
+        inputs_layout.addWidget(self._save_ts_button)
+        coordinates_layout.addWidget(self._snap_clearance_button)
+        coordinates_layout.addWidget(self._snap_uep_button)
+        outer.addWidget(self._locus_inputs_row)
+        outer.addWidget(self._coordinates_row)
         return container
 
     def _build_saved_group(self) -> QGroupBox:
@@ -2392,14 +2404,47 @@ class TransitionStateExplorerWidget(QWidget):
             self._details_toggle.setChecked(True)
 
     def _sync_candidates_pane_minimum_width(self) -> None:
-        """Protect the candidate table's four columns from horizontal clipping inside the splitter."""
+        """Keep the candidate column wide enough for its table and its locus rows.
+
+        The table's columns are protected from horizontal clipping, and the two rows of
+        locus controls fit whole at their widest (a plane's u and v sliders and Save;
+        the fractional coordinates and both snaps). Each row keeps the height of its
+        tallest control, shown or not, so a point, line or plane moves nothing.
+        """
 
         if not hasattr(self, "_candidates_pane"):
             return
         natural = table_natural_width(self._candidates_table)
-        target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        table_target = min(max(natural, 0), _CANDIDATES_PANE_MAX_MIN_WIDTH)
+        gap = SPACING.sm
+        sliders_row = (
+            self._u_group.minimumSizeHint().width()
+            + self._v_group.minimumSizeHint().width()
+            + self._save_ts_button.sizeHint().width()
+            + 2 * gap
+        )
+        coordinates_row = (
+            self._frac_group.minimumSizeHint().width()
+            + self._snap_clearance_button.sizeHint().width()
+            + self._snap_uep_button.sizeHint().width()
+            + 2 * gap
+        )
+        target = max(table_target, sliders_row, coordinates_row)
         if self._candidates_pane.minimumWidth() != target:
             self._candidates_pane.setMinimumWidth(target)
+        for row, members in (
+            (
+                self._locus_inputs_row,
+                (self._u_group, self._v_group, self._fixed_readout_label, self._save_ts_button),
+            ),
+            (
+                self._coordinates_row,
+                (self._frac_group, self._snap_clearance_button, self._snap_uep_button),
+            ),
+        ):
+            height = max(member.sizeHint().height() for member in members)
+            if row.minimumHeight() != height:
+                row.setMinimumHeight(height)
 
     def _refresh_empty_states(self) -> None:
         has_hops = bool(self._hops) or bool(self._candidates)
@@ -2535,7 +2580,6 @@ class TransitionStateExplorerWidget(QWidget):
         try:
             self._clear_edit_session()
             self._clear_locus_editor_focus()
-            self._locus_inputs_row.setVisible(dimension is not None)
             self._fixed_readout_label.setVisible(dimension == 0)
             self._u_group.setVisible(dimension in (1, 2))
             self._v_group.setVisible(dimension == 2)
