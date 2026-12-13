@@ -63,6 +63,7 @@ from mufinder.services.quantum_results import HessianVerdictKind
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.symmetry_hosts import bcc_host
+from tests.support.energy_barriers import make_transition_state_candidate
 
 
 class _AnalyticUepField:
@@ -102,70 +103,12 @@ def _bcc_with_muon(position: tuple[float, float, float]) -> Structure:
     )
 
 
-def _make_candidate(
-    *,
-    dim: int,
-    frac: tuple[float, float, float] = (0.5, 0.5, 0.25),
-    start: tuple[float, float, float] = (0.5, 0.25, 0.25),
-    end: tuple[float, float, float] = (0.5, 0.75, 0.25),
-    a: float = 5.0,
-    wyckoff: str = "4c",
-    sym: str | None = "2/m",
-    source: str = "symmetry_locus",
-) -> TransitionStateCandidate:
-    cart = (frac[0] * a, frac[1] * a, frac[2] * a)
-    if dim == 0:
-        basis = np.empty((0, 3), dtype=float)
-        normals = np.eye(3, dtype=float)
-    elif dim == 1:
-        # 1D line along z passing through cart
-        basis = np.array([[0.0, 0.0, 1.0]], dtype=float)
-        normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float)
-    elif dim == 2:
-        # 2D mirror plane y = frac[1] * a (transverse to hop along y)
-        basis = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-        normals = np.array([[0.0, 1.0, 0.0]], dtype=float)
-    else:
-        basis = np.eye(3, dtype=float)
-        normals = np.empty((0, 3), dtype=float)
-
-    locus = SymmetryLocus(
-        dimension=dim,
-        fractional_position=frac,
-        cartesian_position_ang=cart,
-        distance_ang=0.0,
-        basis_cartesian=basis,
-        constraint_normals_cartesian=normals,
-        operation_count=max(1, 4 - dim),
-    )
-    return TransitionStateCandidate(
-        start_fractional=start,
-        end_fractional=end,
-        fractional_position=frac,
-        unwrapped_fractional_position=frac,
-        cartesian_position_ang=cart,
-        locus=locus,
-        locus_dimension=dim,
-        symmetry_constraint_count=3 - dim,
-        stabilizer_order=max(1, 4 - dim),
-        exchanges_endpoints=dim in (0, 2),
-        wyckoff_label=wyckoff,
-        site_symmetry_symbol=sym,
-        clearance_ang=1.25,
-        path_length_ang=2.5,
-        reaction_coordinate=0.5,
-        lateral_offset_ang=0.0,
-        source=source,
-        uep_potential_ev=None,
-    )
-
-
 def _all_dimension_candidates() -> tuple[TransitionStateCandidate, ...]:
     return (
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25), wyckoff="4c", sym="2/m"),
-        _make_candidate(dim=1, frac=(0.5, 0.5, 0.25), wyckoff="8g", sym="2"),
-        _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"),
-        _make_candidate(
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.25), wyckoff="4c", sym="2/m"),
+        make_transition_state_candidate(dim=1, frac=(0.5, 0.5, 0.25), wyckoff="8g", sym="2"),
+        make_transition_state_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"),
+        make_transition_state_candidate(
             dim=3,
             frac=(0.45, 0.50, 0.30),
             wyckoff="",
@@ -461,7 +404,7 @@ def test_snap_clearance_snap_uep_plot_and_save_payload(explorer, qapp) -> None:
     host = _cubic_host(5.0)
     # Place 2D mirror plane y = 0.5 starting right near the Si atom at (0.5, 0.5, 0.5)
     # so clearance snapping clearly moves away from the atom!
-    plane_cand = _make_candidate(
+    plane_cand = make_transition_state_candidate(
         dim=2,
         frac=(0.5, 0.5, 0.49),
         start=(0.5, 0.25, 0.25),
@@ -763,7 +706,7 @@ def test_remove_button_confirms_and_backspace_in_line_edit_does_not_remove(
 
 def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    cand_1d = _make_candidate(
+    cand_1d = make_transition_state_candidate(
         dim=1,
         frac=(0.0, 0.5, 0.25),
         start=(-0.15, 0.5, 0.25),
@@ -822,7 +765,7 @@ def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp)
 
 def test_uep_profile_and_snap_run_off_gui_thread_and_discard_stale_results(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(
+    plane_cand = make_transition_state_candidate(
         dim=2,
         frac=(0.5, 0.5, 0.45),
         start=(0.5, 0.25, 0.25),
@@ -1009,7 +952,7 @@ def test_updating_defaults_preserves_active_hop_overrides(explorer, qapp) -> Non
                 start_fractional=(0.5, 0.25, 0.25),
                 end_fractional=(0.5, 0.75, 0.25),
                 structure=host_override,
-                candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+                candidates=(make_transition_state_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
                 uep_field=uep_override,
             ),
             ExplorerHopOption(
@@ -1076,7 +1019,9 @@ def test_direct_hop_reunwraps_endpoints_when_lattice_arrives_later(explorer, qap
 
 def test_save_preserves_uep_value_while_profile_in_flight_and_after_commit(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m")
+    plane_cand = make_transition_state_candidate(
+        dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"
+    )
     release_profile = threading.Event()
 
     class _SlowProfileUepField(_AnalyticUepField):
@@ -1126,7 +1071,9 @@ def test_uep_worker_failure_clears_busy_state_and_bounds_concurrent_snaps(
     explorer, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.40), wyckoff="8j", sym="m")
+    plane_cand = make_transition_state_candidate(
+        dim=2, frac=(0.5, 0.5, 0.40), wyckoff="8j", sym="m"
+    )
 
     # 1. Unexpected worker error must still clear busy flags and re-enable Snap to UEP.
     class _FailingUepField(_AnalyticUepField):
@@ -1373,7 +1320,9 @@ def test_profile_preserves_displayed_via_image_without_periodic_folding(explorer
     assert uep_preserved.distances_ang[-1] == pytest.approx(7.0, abs=1e-6)
 
     # Explorer passes preserve_via_image=True so plotted profile matches displayed 3D marker.
-    cand = _make_candidate(dim=3, frac=via_unfolded, start=start, end=end, wyckoff="", sym=None)
+    cand = make_transition_state_candidate(
+        dim=3, frac=via_unfolded, start=start, end=end, wyckoff="", sym=None
+    )
     explorer.set_hops(
         [
             ExplorerHopOption(
@@ -1442,7 +1391,7 @@ def test_per_hop_structure_and_uep_overrides_do_not_leak_and_direct_hop_refreshe
             start_fractional=(0.5, 0.25, 0.25),
             end_fractional=(0.5, 0.75, 0.25),
             structure=host_override,
-            candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+            candidates=(make_transition_state_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
             uep_field=uep_override,
         ),
         ExplorerHopOption(
@@ -1750,13 +1699,13 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
     two geometric Voronoi and Wyckoff seeds."""
 
     exchange = replace(
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
         generating_methods=("symmetry_locus", "idpp_midpoint"),
         hop_distance_ang=0.0,
         site=_EXCHANGE_AXIS,
     )
     line = replace(
-        _make_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
+        make_transition_state_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
         exchanges_endpoints=False,
         endpoint_fixing_operations=(_FIXING_OPERATION,),
         generating_methods=("wyckoff",),
@@ -1764,7 +1713,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_LINE,
     )
     voronoi = replace(
-        _make_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
+        make_transition_state_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
         exchanges_endpoints=False,
         source="voronoi_aperture",
         generating_methods=("voronoi_aperture",),
@@ -1772,7 +1721,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_SEED,
     )
     idpp = replace(
-        _make_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
+        make_transition_state_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
         exchanges_endpoints=False,
         source="idpp_midpoint",
         generating_methods=("idpp_midpoint",),
@@ -1781,7 +1730,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_SEED,
     )
     wyckoff = replace(
-        _make_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
+        make_transition_state_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
         exchanges_endpoints=False,
         source="wyckoff",
         generating_methods=("wyckoff", "voronoi_aperture"),
@@ -2084,7 +2033,7 @@ def test_unconstrained_voronoi_and_wyckoff_seeds_wait_under_details(explorer, qa
 def test_clear_seeds_come_out_of_details_when_every_main_row_is_excluded(explorer, qapp) -> None:
     _exchange, _line, _idpp, voronoi, wyckoff = _evidence_candidates()
     excluded = replace(
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.35), wyckoff="2b", sym="mmm"),
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.35), wyckoff="2b", sym="mmm"),
         source="wyckoff",
         generating_methods=("wyckoff",),
         hop_distance_ang=0.2,
@@ -2433,7 +2382,7 @@ def _catalogued_plane_candidate() -> TransitionStateCandidate:
     """A candidate listed because catalogued 'Site B' is on the hop's exchange plane."""
 
     return replace(
-        _make_candidate(dim=2, frac=(0.45, 0.5, 0.35), wyckoff="48j", sym="m"),
+        make_transition_state_candidate(dim=2, frac=(0.45, 0.5, 0.35), wyckoff="48j", sym="m"),
         source="catalogue_site",
         generating_methods=("catalogue_site",),
         hop_distance_ang=0.43,
@@ -2497,6 +2446,32 @@ def test_a_catalogued_site_candidate_is_named_after_the_site(explorer, qapp) -> 
     explorer._u_edit.editingFinished.emit()
     qapp.processEvents()
     assert "site 2" not in table.item(row, 0).text()
+
+
+def test_a_catalogued_name_without_spaces_is_cut_to_the_cards_width(explorer, qapp) -> None:
+    from PySide6.QtCore import QRect
+
+    from mufinder.app.transition_state_explorer_widget import CATALOGUE_CARD_NOTE
+
+    _show_candidates(explorer, qapp, _evidence_candidates())
+    card = explorer._verdict_card
+    # A short sentence leaves room in the lines, so only the width can cut the name.
+    card.set_verdict(
+        "Geometric seed",
+        "Only the identity fixes this position.",
+        "muted",
+        note=(CATALOGUE_CARD_NOTE.format(what="Catalogued stopping site"), "x" * 200),
+        tooltip="x" * 200,
+    )
+    qapp.processEvents()
+    label = card.sentence_label
+    text = label.text()
+    assert text.endswith("…' is here.")
+    bounds = label.fontMetrics().boundingRect(
+        QRect(0, 0, label.width(), 10_000), int(Qt.TextFlag.TextWordWrap), text
+    )
+    assert bounds.width() <= label.width()
+    assert label.toolTip() == "x" * 200
 
 
 def test_a_catalogued_sites_copy_is_named_apart_and_a_long_name_cut_short(explorer, qapp) -> None:
@@ -2871,7 +2846,9 @@ def test_a_moved_seed_is_named_by_the_position_it_is_on(explorer, qapp) -> None:
 def test_a_general_seed_is_named_general_only_when_its_symmetry_is_known() -> None:
     from mufinder.app.transition_state_explorer_widget import _candidate_display_name
 
-    seed = replace(_make_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED)
+    seed = replace(
+        make_transition_state_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED
+    )
     undetermined = replace(seed, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
 
     assert _candidate_display_name(seed).startswith("General · (")
@@ -2892,7 +2869,7 @@ def test_the_card_names_the_initial_site_before_the_final_site() -> None:
         ),
     )
     sentence = candidate_verdict_sentence(
-        replace(_make_candidate(dim=3, wyckoff="", sym=None), site=site)
+        replace(make_transition_state_candidate(dim=3, wyckoff="", sym=None), site=site)
     )
 
     initial = sentence.index("This mirror contains the initial site.")
@@ -2979,7 +2956,9 @@ def test_the_chooser_shows_most_candidates_above_the_card(
     exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
     planes = tuple(
         replace(
-            _make_candidate(dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"),
+            make_transition_state_candidate(
+                dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"
+            ),
             hop_distance_ang=0.05 * index,
             site=_EXCHANGE_AXIS,
         )
@@ -3030,7 +3009,7 @@ def test_the_viewer_runs_the_full_height_and_stays_put_between_kinds(
 
     exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
     plane = replace(
-        _make_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
+        make_transition_state_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
         hop_distance_ang=0.2,
         site=_EXCHANGE_AXIS,
     )

@@ -4229,6 +4229,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._explorer_hops_signature = hop_signature
             self._explorer_hop_specs.clear()
             hops: list[ExplorerHopOption] = []
+            # Only the hop the open window shows is matched with the catalogue now; any
+            # other is matched when it is shown, and keeps meanwhile what it last had.
+            shown_hop = explorer.selected_hop_key() if view.choose_dialog_open() else ""
+            annotated_hop = ""
             for cand in candidates:
                 try:
                     preview_structure = energy_barrier_path_preview_structure(document, cand)
@@ -4261,10 +4265,14 @@ class EnergyBarriersController(CompletedRowEditsController):
                     cached_discovery = self._ts_candidates_cache.get(cache_key)
                 cached_candidates: tuple[TransitionStateCandidate, ...] = ()
                 cached_sites: dict[str, CatalogueSiteNote] = {}
-                if cached_discovery is not None:
+                if cached_discovery is not None and cand.key == shown_hop:
                     cached_candidates, cached_sites, _matches = self._catalogue_annotated(
                         cand, cache_key, cached_discovery
                     )
+                    annotated_hop = cand.key
+                elif cached_discovery is not None:
+                    held = self._annotated_ts_candidates.get(cache_key)
+                    cached_candidates = held[1] if held is not None else cached_discovery.candidates
                 label = f"{hop_names.get(cand.key, cand.key)} ({cand.path.length_ang:.2f} Å)"
                 hops.append(
                     ExplorerHopOption(
@@ -4292,7 +4300,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 update_uep_field=True,
             )
             selected_after_hops = explorer.selected_hop_key()
-            if selected_after_hops:
+            if selected_after_hops and selected_after_hops == annotated_hop:
                 sel_spec = self._explorer_hop_specs.get(selected_after_hops)
                 if (
                     sel_spec is not None

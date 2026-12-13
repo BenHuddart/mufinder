@@ -8,7 +8,7 @@ signals without the widget mutating project or service state directly.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import math
 import threading
@@ -1516,19 +1516,24 @@ class _VerdictCard(QFrame):
         metrics = self.sentence_label.fontMetrics()
         reserved = metrics.lineSpacing() * (_CARD_SENTENCE_LINES - 1) + metrics.height()
 
-        def height(text: str) -> int:
+        def bounds(text: str) -> QRect:
             return metrics.boundingRect(
                 QRect(0, 0, width, 10_000), int(Qt.TextFlag.TextWordWrap), text
-            ).height()
+            )
 
-        text = self._fitted_text(metrics, height, reserved)
+        def fits(text: str) -> bool:
+            # A word longer than the line overruns the width without adding a line.
+            rect = bounds(text)
+            return rect.height() <= reserved and rect.width() <= width
+
+        text = self._fitted_text(metrics, fits)
         if self.sentence_label.text() != text:
             self.sentence_label.setText(text)
-        needed = max(reserved, height(text))
+        needed = max(reserved, bounds(text).height())
         if self.sentence_label.height() != needed:
             self.sentence_label.setFixedHeight(needed)
 
-    def _fitted_text(self, metrics: QFontMetrics, height, reserved: int) -> str:
+    def _fitted_text(self, metrics: QFontMetrics, fits: Callable[[str], bool]) -> str:
         """The sentence and as much of the note as the reserved lines hold.
 
         The site's name is elided by measured width, longest first that fits; a note
@@ -1539,7 +1544,7 @@ class _VerdictCard(QFrame):
             return self._sentence
         name = self._note[1]
         full = self._composed(name)
-        if height(full) <= reserved:
+        if fits(full):
             return full
         if name:
             best = ""
@@ -1548,7 +1553,7 @@ class _VerdictCard(QFrame):
                 middle = (low + high) // 2
                 elided = metrics.elidedText(name, Qt.TextElideMode.ElideRight, middle)
                 text = self._composed(elided) if elided else ""
-                if text and height(text) <= reserved:
+                if text and fits(text):
                     best, low = text, middle + 1
                 else:
                     high = middle - 1

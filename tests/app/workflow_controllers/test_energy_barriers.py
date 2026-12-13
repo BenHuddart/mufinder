@@ -3646,6 +3646,49 @@ def test_the_chooser_notes_catalogued_sites_at_candidates_as_the_catalogue_chang
     assert len(explorer.hop_candidates_calls) == calls
 
 
+def test_a_new_hop_list_matches_only_the_shown_hop_with_the_catalogue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=3
+    )
+    _seed_relaxed_transition_state(service, document, name="TS 1")
+    matched_hops: list[str] = []
+    match = energy_barriers_controller_module.transition_state_catalogue_matches
+
+    def _counting(document, hop, discovery, **kwargs):
+        matched_hops.append(hop.key)
+        return match(document, hop, discovery, **kwargs)
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "transition_state_catalogue_matches", _counting
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    for key in ("source-key-2", "source-key"):
+        explorer.active_hop_key = key
+        controller._on_explorer_hop_changed(key)
+    assert set(matched_hops) == {"source-key", "source-key-2"}
+
+    # The hop list changes while the window is open: only the shown hop is matched.
+    form = document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]
+    form["generated_sources"] = form["generated_sources"][:2]
+    matched_hops.clear()
+    controller.refresh_view()
+    assert set(matched_hops) == {"source-key"}
+
+    # And while it is closed, none is.
+    view.choose_open = False
+    controller._on_choose_dialog_closed()
+    form["generated_sources"] = form["generated_sources"][:1]
+    matched_hops.clear()
+    controller.refresh_view()
+    assert matched_hops == []
+
+
 def test_the_chooser_lists_a_catalogued_site_on_an_exchange_plane_and_saves_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

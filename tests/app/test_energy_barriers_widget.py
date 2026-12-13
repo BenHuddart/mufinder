@@ -3443,7 +3443,6 @@ def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp)
     from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
     from tests.app.test_transition_state_explorer_widget import (
         _all_dimension_candidates,
-        _cubic_host,
         _sample_saved_rows,
     )
 
@@ -3457,7 +3456,7 @@ def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp)
                     label="Site 1 → Site 2",
                     start_fractional=(0.5, 0.5, 0.0),
                     end_fractional=(0.5, 0.5, 0.5),
-                    structure=_cubic_host(),
+                    structure=host_structure(),
                     candidates=_all_dimension_candidates(),
                 )
             ]
@@ -3944,7 +3943,7 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
         SiteVerdict,
     )
     from mufinder.services.project_service import ProjectService
-    from tests.app.test_transition_state_explorer_widget import _cubic_host, _make_candidate
+    from tests.support.energy_barriers import make_transition_state_candidate
 
     judgements = [
         SiteJudgement(
@@ -3993,7 +3992,9 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
     }
     matches = (CatalogueMatch("ts", 0.0, True), CatalogueMatch("other", 0.04, False))
     fillers = tuple(
-        _make_candidate(dim=3, frac=(0.1 + 0.02 * index, 0.5, 0.3), wyckoff="", sym=None)
+        make_transition_state_candidate(
+            dim=3, frac=(0.1 + 0.02 * index, 0.5, 0.3), wyckoff="", sym=None
+        )
         for index in range(16)
     )
 
@@ -4020,7 +4021,7 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
                         label="Site 1 → Site 1 along b (2.50 Å)",
                         start_fractional=(0.5, 0.25, 0.25),
                         end_fractional=(0.5, 0.75, 0.25),
-                        structure=_cubic_host(),
+                        structure=host_structure(),
                         candidates=(candidate, *fillers),
                         catalogue_sites=sites,
                     )
@@ -4033,7 +4034,7 @@ def test_a_catalogue_note_never_grows_the_verdict_card(
 
         elided = 0
         for judgement in judgements:
-            plain = replace(_make_candidate(dim=1), site=judgement)
+            plain = replace(make_transition_state_candidate(dim=1), site=judgement)
             height, rows, sentence = shown(plain)
             noted_height, noted_rows, noted = shown(replace(plain, catalogue_matches=matches))
             assert (noted_height, noted_rows) == (height, rows), judgement.verdict

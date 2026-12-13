@@ -433,8 +433,8 @@ The ``Choose transition state`` window
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
   the hand-off actions). ``Link to this hop`` links the selected saved
   transition state to the hop the window shows; a transition state of
-  another charge state or another host structure is refused. Candidate loci are found only
-  while the window is open, for the hop it shows; if finding them fails the
+  another charge state or another host structure is refused. Candidate loci are found, and
+  matched with the Site catalogue, only while the window is open, for the hop it shows; if finding them fails the
   window says why and offers ``Retry``, and does not try again by itself until
   ``Retry``, the window is opened again or the hop changes. Closing the window
   drops any search it asked for.
