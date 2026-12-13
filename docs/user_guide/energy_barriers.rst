@@ -572,7 +572,10 @@ Each candidate is then tested against the hop's operations, as an affine map
 of the hop's own unwrapped endpoints and the unwrapped candidate, so a point
 that an operation leaves in place only up to a lattice vector, on another
 branch of its fixed set, is not credited with it. The ``Evidence`` column says
-what is known about the position, and no more:
+what is known about the position, and no more. Its cell shows the short form
+(``Endpoint-exchange element``, ``Line or plane through endpoints``); the
+cell's tooltip and the line under the viewer give the full sentence, and once
+a candidate has been moved its tooltip says which methods it started from:
 
 ``On an endpoint-exchange symmetry element``
   A pristine-host operation that swaps the two endpoints leaves the candidate
@@ -596,7 +599,9 @@ host atoms displaced, can keep fewer of them.
 Candidates are listed clear of the host first (only the IDPP seed can sit on
 a host atom), then by evidence in the order above, then by ``To hop (Å)``, the
 distance from the candidate to the straight hop between the unwrapped
-endpoints (to the nearer endpoint beyond either end), then by position.
+endpoints (to the nearer endpoint beyond either end), then by position. The
+distance is compared to 0.0001 Å and the fractional position to 1e-6, so
+rounding noise never decides between two equal-looking candidates.
 ``Clearance (Å)``, the distance to the nearest host atom, measures collisions,
 not energy, and the order is not an energy ranking. Voronoi apertures and
 Wyckoff positions that no operation of the hop leaves in place wait under a
@@ -613,9 +618,11 @@ A line above the list explains a hop whose list has no symmetry evidence:
   hop's endpoints in place or swaps them, so every candidate is a geometric
   seed;
 - ``Symmetry could not be determined.``: the host's symmetry could not be
-  detected, and the candidates are geometric seeds (when the relaxed endpoints
-  are not already on the hop, mapping them onto it needs that symmetry, and
-  the chooser shows the failure with ``Retry`` instead);
+  detected, and the candidates are geometric seeds. This needs both relaxed
+  endpoint muons already on the hop's ends (within ten times the symmetry
+  tolerance, 0.01 Å by default). A hop to a symmetry image of a relaxed site needs the
+  symmetry to map its endpoints onto the hop, so there the chooser shows the
+  failure with ``Retry`` instead;
 - ``Symmetry elements found, but no candidate on them is clear of the host.``:
   the hop has operations, but every candidate MuFinder generated on their
   fixed sets lies on a host atom. Points it did not try are not ruled out.

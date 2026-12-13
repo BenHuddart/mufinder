@@ -132,14 +132,17 @@ _CANDIDATE_HEADER_TOOLTIPS = {
 }
 _DISTANCE_COLUMN = 2
 #: The Evidence column's narrowest width: enough to tell the three kinds apart.
-_EVIDENCE_COLUMN_FLOOR_TEXT = "On a line or pl"
+_EVIDENCE_COLUMN_FLOOR_TEXT = "Line or plane"
 _CLEARANCE_COLUMN = 3
 _BEND_COLUMN = 4
 
 #: The Evidence column, by the strongest verified evidence for a candidate's position.
-EXCHANGE_EVIDENCE_TEXT = "On an endpoint-exchange symmetry element"
-LINE_OR_PLANE_EVIDENCE_TEXT = "On a line or plane through both endpoints"
+EXCHANGE_EVIDENCE_TEXT = "Endpoint-exchange element"
+LINE_OR_PLANE_EVIDENCE_TEXT = "Line or plane through endpoints"
 GEOMETRIC_SEED_TEXT = "Geometric seed: {methods}"
+#: The same evidence in full, for the cell's tooltip and the metrics line.
+EXCHANGE_EVIDENCE_SENTENCE = "On an endpoint-exchange symmetry element"
+LINE_OR_PLANE_EVIDENCE_SENTENCE = "On a line or plane through both endpoints"
 #: The line above a hop's candidates, by what its symmetry search found; none when a
 #: candidate clear of the host lies on one of its symmetry elements.
 HOP_SYMMETRY_TEXT = {
@@ -377,14 +380,17 @@ def _method_words(candidate: TransitionStateCandidate) -> list[str]:
     ]
 
 
-def candidate_evidence_text(candidate: TransitionStateCandidate) -> str:
-    """The Evidence column: the candidate's strongest verified evidence, or its seed methods."""
+def candidate_evidence_text(candidate: TransitionStateCandidate, *, full: bool = False) -> str:
+    """The Evidence column: the candidate's strongest verified evidence, or its seed methods.
+
+    ``full`` gives the whole sentence, as the tooltip and the metrics line show it.
+    """
 
     evidence = candidate.evidence
     if evidence is CandidateEvidence.ENDPOINT_EXCHANGE:
-        return EXCHANGE_EVIDENCE_TEXT
+        return EXCHANGE_EVIDENCE_SENTENCE if full else EXCHANGE_EVIDENCE_TEXT
     if evidence is CandidateEvidence.ENDPOINT_LINE_OR_PLANE:
-        return LINE_OR_PLANE_EVIDENCE_TEXT
+        return LINE_OR_PLANE_EVIDENCE_SENTENCE if full else LINE_OR_PLANE_EVIDENCE_TEXT
     return GEOMETRIC_SEED_TEXT.format(methods=listed(_method_words(candidate)))
 
 
@@ -417,10 +423,14 @@ def _details_start(displayed: Sequence[TransitionStateCandidate]) -> int:
     return len(displayed)
 
 
-def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
-    """What the candidate's evidence shows, what it does not, and every method that found it."""
+def candidate_evidence_tooltip(candidate: TransitionStateCandidate, *, moved: bool = False) -> str:
+    """What the candidate's evidence shows, what it does not, and every method that found it.
 
-    found_by = f"Found by {listed(_method_words(candidate))}."
+    ``moved``: the user has moved the candidate, so the methods found where it started.
+    """
+
+    methods = listed(_method_words(candidate))
+    found_by = f"Started from {methods}." if moved else f"Found by {methods}."
     evidence = candidate.evidence
     if evidence is CandidateEvidence.ENDPOINT_EXCHANGE:
         lines = [
@@ -443,7 +453,7 @@ def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
             "No symmetry operation of this hop was verified to fix this point: "
             "it is a starting geometry."
         ]
-    return " ".join([*lines, found_by])
+    return " ".join([f"{candidate_evidence_text(candidate, full=True)}.", *lines, found_by])
 
 
 def _hop_bend_angle_deg(
@@ -1033,21 +1043,24 @@ class TransitionStateExplorerWidget(QWidget):
         self._candidates_table = create_workflow_table(
             _CANDIDATE_HEADERS,
             selection_mode=QAbstractItemView.SelectionMode.SingleSelection,
-            resize_to_contents_columns=(_DISTANCE_COLUMN, _CLEARANCE_COLUMN, _BEND_COLUMN),
+            resize_to_contents_columns=(0, _DISTANCE_COLUMN, _CLEARANCE_COLUMN, _BEND_COLUMN),
             stretch_last_section=False,
             accessible_name="Candidate loci",
             parent=self._candidates_pane,
         )
         set_header_tooltips(self._candidates_table, _CANDIDATE_HEADER_TOOLTIPS)
-        # The evidence labels are long: the column starts narrow enough for the pane and
-        # elides, takes spare width as the pane widens, and its tooltip has every word.
+        # The other columns fit their contents; Evidence takes the rest. Its labels are
+        # short, a geometric seed found by several methods can still elide, and the
+        # tooltip and the metrics line have every word.
         self._candidates_table.horizontalHeader().setSectionResizeMode(
             1, QHeaderView.ResizeMode.Interactive
         )
+        # A narrow floor keeps the table unscrolled in a small window, where the labels
+        # elide; at the chooser's usual sizes the spare width keeps them whole.
         self._candidates_table.setColumnWidth(
             1, self._candidates_table.fontMetrics().horizontalAdvance(_EVIDENCE_COLUMN_FLOOR_TEXT)
         )
-        distribute_spare_column_width(self._candidates_table, {0: 1, 1: 4})
+        distribute_spare_column_width(self._candidates_table, {1: 1})
         # A cut-short label keeps its start, which says which kind of evidence it is.
         self._candidates_table.setTextElideMode(Qt.TextElideMode.ElideRight)
         self._candidates_table.setToolTip(
@@ -2661,7 +2674,8 @@ class TransitionStateExplorerWidget(QWidget):
         summary_parts = [f"Clearance {clearance_text} Å", f"Path bend {angle_text}"]
         if 0 <= self._active_candidate_index < len(self._candidates):
             summary_parts.insert(
-                0, candidate_evidence_text(self._candidates[self._active_candidate_index])
+                0,
+                candidate_evidence_text(self._candidates[self._active_candidate_index], full=True),
             )
         if state.uep_potential_ev is not None and math.isfinite(state.uep_potential_ev):
             summary_parts.append(f"UEP {state.uep_potential_ev * MEV_PER_EV:+.0f} meV")
@@ -2763,6 +2777,12 @@ class TransitionStateExplorerWidget(QWidget):
             )
             set_workflow_table_item(self._candidates_table, row, _CLEARANCE_COLUMN, clearance_text)
             set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
+            evidence_item = self._candidates_table.item(row, 1)
+            if evidence_item is not None:
+                moved = not np.allclose(
+                    state.cartesian_position_ang, candidate.cartesian_position_ang, atol=1e-6
+                )
+                evidence_item.setToolTip(candidate_evidence_tooltip(candidate, moved=moved))
 
         self._refresh_metrics_label(state)
         self._update_locus_action_states()

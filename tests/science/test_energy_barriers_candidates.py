@@ -214,6 +214,30 @@ def test_candidates_are_ordered_by_collision_evidence_then_distance(cof2_discove
         assert keys == sorted(keys)
 
 
+def test_equal_looking_candidates_are_ordered_by_position_not_rounding_noise() -> None:
+    # The long hop along c in the 2×2×1 cell has mirror-image candidates whose x and y
+    # differ only by floating-point noise: their order is decided by z.
+    host = cof2_host()
+    candidates = enumerate_transition_state_candidates(
+        pristine_structure=host,
+        reactant_structure=relaxed_muon_supercell(host, (2, 2, 1), (0.0, 0.5, 0.0)),
+        product_structure=relaxed_muon_supercell(host, (2, 2, 1), (0.0, 0.5, 0.5)),
+        start_fractional=(0.0, 0.25, 0.0),
+        end_fractional=(0.0, 0.25, 1.5),
+    )
+    rank = list(CandidateEvidence)
+    keys = [
+        (
+            not cand.clear_of_host,
+            rank.index(cand.evidence),
+            round(float(cand.hop_distance_ang), 4),
+            tuple(round(value, 6) for value in cand.fractional_position),
+        )
+        for cand in candidates
+    ]
+    assert keys == sorted(keys)
+
+
 def test_along_110_a_nearer_exchange_candidate_ranks_above_the_off_axis_2b_point(
     cof2_discoveries,
 ) -> None:

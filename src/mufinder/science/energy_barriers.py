@@ -2786,7 +2786,8 @@ def discover_transition_state_candidates(
     if not endpoints_aligned and not symmetry_determined:
         # Mapping the relaxed endpoints onto this hop needs the host's symmetry.
         raise EnergyBarrierError(
-            "Could not determine host symmetry to map the relaxed endpoints onto this hop."
+            "The host's symmetry, needed to map the relaxed endpoints onto this hop, "
+            "could not be determined."
         )
     if endpoints_aligned:
         aligned_r_atoms = reactant_atoms.copy()
@@ -3104,13 +3105,14 @@ def discover_transition_state_candidates(
         # along the hop: it is dropped, and its methods do not describe the kept point.
 
     # Order: clear of the host first; then the evidence class; then the distance to
-    # the finite unwrapped hop segment; then the fractional position.
+    # the finite unwrapped hop segment (to 1e-4 Å); then the fractional position (to
+    # 1e-6), so floating-point noise never decides between equal-looking candidates.
     deduplicated.sort(
         key=lambda cand: (
             cand.clearance_ang <= occupancy_tolerance_ang,
             _EVIDENCE_RANK[cand.evidence],
             round(float(cand.hop_distance_ang or 0.0), 4),
-            cand.fractional_position,
+            tuple(round(float(value), 6) for value in cand.fractional_position),
         )
     )
 

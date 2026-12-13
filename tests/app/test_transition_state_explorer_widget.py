@@ -25,9 +25,7 @@ from mufinder.app.theme import (
     structure_overlay_colours,
 )
 from mufinder.app.transition_state_explorer_widget import (
-    EXCHANGE_EVIDENCE_TEXT,
     HOP_SYMMETRY_TEXT,
-    LINE_OR_PLANE_EVIDENCE_TEXT,
     ExplorerCandidateState,
     ExplorerHopOption,
     SavedTransitionStateRow,
@@ -1771,14 +1769,17 @@ def test_candidates_show_their_evidence_distance_and_every_method(explorer, qapp
     headers = [table.horizontalHeaderItem(c).text() for c in range(table.columnCount())]
     assert headers == ["Candidate", "Evidence", "To hop (Å)", "Clearance (Å)", "Path bend"]
     assert _column(table, 1) == [
-        EXCHANGE_EVIDENCE_TEXT,
-        LINE_OR_PLANE_EVIDENCE_TEXT,
+        "Endpoint-exchange element",
+        "Line or plane through endpoints",
         "Geometric seed: linear midpoint (IDPP fell back)",
         "Geometric seed: Voronoi aperture",
         "Geometric seed: Wyckoff position and Voronoi aperture",
     ]
     assert _column(table, 2)[1:] == ["0.00", "0.10", "0.35", "0.60"]
     exchange_tip = table.item(0, 1).toolTip()
+    # The tooltip opens with the evidence in full.
+    assert exchange_tip.startswith("On an endpoint-exchange symmetry element. ")
+    assert table.item(1, 1).toolTip().startswith("On a line or plane through both endpoints. ")
     assert "pristine host" in exchange_tip
     assert "does not show that the saddle is here" in exchange_tip
     assert exchange_tip.endswith("Found by symmetry locus and IDPP midpoint.")
@@ -1985,3 +1986,45 @@ def test_reapplying_a_hop_s_candidates_keeps_the_edited_candidate(explorer, qapp
     qapp.processEvents()
 
     assert explorer.active_candidate_state() == edited
+
+
+@pytest.mark.parametrize("size", [(1180, 820), (1160, 776)])
+def test_the_symmetry_evidence_labels_fit_the_chooser_at_its_usual_sizes(qapp, size) -> None:
+    from PySide6.QtWidgets import QStyle
+
+    from mufinder.app.energy_barriers_dialogs import ChooseTransitionStateDialog
+
+    dialog = ChooseTransitionStateDialog()
+    explorer = dialog.explorer
+    try:
+        dialog.resize(*size)
+        dialog.show()
+        _show_evidence_hop(explorer, qapp)
+        qapp.processEvents()
+        table = explorer._candidates_table
+        margin = table.style().pixelMetric(QStyle.PixelMetric.PM_FocusFrameHMargin) + 1
+        for row in (0, 1):
+            needed = table.fontMetrics().horizontalAdvance(table.item(row, 1).text()) + 2 * margin
+            assert table.columnWidth(1) >= needed
+        assert table.horizontalScrollBar().maximum() == 0
+        # The full sentence is on the metrics line.
+        assert explorer._metrics_label.text().startswith("On an endpoint-exchange symmetry element")
+    finally:
+        explorer.shutdown()
+        dialog.close()
+        dialog.deleteLater()
+        qapp.processEvents()
+
+
+def test_a_moved_candidate_s_tooltip_says_where_it_started(explorer, qapp) -> None:
+    _show_evidence_hop(explorer, qapp)
+    table = explorer._candidates_table
+    table.selectRow(1)
+    qapp.processEvents()
+    assert table.item(1, 1).toolTip().endswith("Found by Wyckoff position.")
+
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+
+    assert table.item(1, 1).toolTip().endswith("Started from Wyckoff position.")
