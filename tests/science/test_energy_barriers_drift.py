@@ -18,7 +18,7 @@ import pytest
 
 from mufinder.science import energy_barriers as eb
 from mufinder.science.lattice import nearest_image_delta_matrix
-from tests.support.structures import relaxed_muon_supercell, rigidly_drifted
+from tests.support.structures import host_structure, relaxed_muon_supercell, rigidly_drifted
 from tests.support.symmetry_hosts import gdru2si2_host, magnetic_cof2_host
 
 DRIFTS_ANG = (0.003, 0.01, 0.05, 0.2, 0.3)
@@ -305,3 +305,36 @@ def test_the_representative_hop_does_not_depend_on_round_off() -> None:
                     [getattr(before, name)], [getattr(after, name)], lattice
                 )[0, 0]
                 assert np.linalg.norm(offset @ lattice) <= 1e-6
+
+
+def test_discovery_puts_the_product_in_the_reactants_frame_by_default() -> None:
+    host, cells = _cells("CoF2")
+    drift = _drift_vector("generic", 0.2)
+
+    def discover(reactant, product):
+        return eb.discover_transition_state_candidates(
+            pristine_structure=host, reactant_structure=reactant, product_structure=product
+        )
+
+    undrifted = discover(cells["a"], cells["b"])
+    drifted = discover(rigidly_drifted(cells["a"], drift), rigidly_drifted(cells["b"], 0.5 * drift))
+
+    assert len(drifted.candidates) == len(undrifted.candidates)
+    assert [c.verdict for c in drifted.candidates] == [c.verdict for c in undrifted.candidates]
+
+
+def test_a_relaxed_saddle_seed_across_a_cell_face_lands_between_the_endpoints() -> None:
+    host = host_structure(label="host")
+    lattice = np.asarray(host.lattice_vectors, dtype=float)
+    drift = np.array([0.06, 0.0, 0.0]) @ lattice
+    # In the pristine frame the endpoints are at x = -0.05 and 0.03 and the saddle at
+    # -0.01; the endpoints' cells drifted by +0.06 in x, so they sit at 0.01 and 0.09.
+    reactant = rigidly_drifted(relaxed_muon_supercell(host, (1, 1, 1), (0.95, 0.25, 0.25)), drift)
+    product = rigidly_drifted(relaxed_muon_supercell(host, (1, 1, 1), (0.03, 0.25, 0.25)), drift)
+    saddle = relaxed_muon_supercell(host, (1, 1, 1), (0.99, 0.25, 0.25), label="saddle")
+
+    intermediate = eb.seeded_intermediate_structure(
+        reactant, product, relaxed_ts_structure=saddle, pristine_structure=host
+    )
+
+    assert intermediate.fractional_positions[-1] == pytest.approx([0.05, 0.25, 0.25], abs=1e-9)

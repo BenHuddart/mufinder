@@ -547,8 +547,9 @@ def enumerate_distinct_muon_paths(
 
     start_array = np.asarray(start_positions, dtype=float)
     end_array = np.asarray(end_positions, dtype=float)
-    deltas = nearest_image_delta_matrix(start_array, end_array, reactant.cell.array)
-    lengths = np.linalg.norm(deltas @ reactant.cell.array, axis=2)
+    cell_array = np.asarray(reactant.cell.array, dtype=float)
+    deltas = nearest_image_delta_matrix(start_array, end_array, cell_array)
+    lengths = np.linalg.norm(deltas @ cell_array, axis=2)
     mask = (lengths > tol) & (lengths <= float(max_distance_ang))
     start_indexes, end_indexes = np.nonzero(mask)
     if start_indexes.size == 0:
@@ -3268,7 +3269,8 @@ def discover_transition_state_candidates(
         else start_fractional
     )
     raw_end = (
-        _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)]
+        # The product's own muon, moved into the reactant's frame.
+        _raw_fractional_positions(product_atoms)[_muon_index(product_atoms)] + product_shift
         if end_fractional is None
         else end_fractional
     )
@@ -5082,7 +5084,7 @@ def seeded_intermediate_structure(
         )
 
         target_raw = (
-            ts_muon_wrapped + frame_drift
+            _wrap_unit(ts_muon_wrapped + frame_drift)
             if ts_fractional is None
             else np.asarray(ts_fractional, dtype=float).reshape(3)
         )

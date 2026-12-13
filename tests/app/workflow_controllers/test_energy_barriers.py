@@ -2686,11 +2686,19 @@ def test_opening_a_project_with_hops_from_a_drifted_cell_leaves_them_as_saved(
     tmp_path: Path,
 ) -> None:
     service = ProjectService()
-    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    # The initial cell drifted 0.1 Å along a, and its hop was stored at the relaxed
-    # muon's raw position, which is not where Add hops now puts it.
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    # The initial cell drifted 0.1 Å along a. The stored hop runs from its raw relaxed
+    # muon to the final cell's, which is not a hop once the drift is taken out: in the
+    # initial cell's frame the final site is at x = 0.77.
     reactant = document.structures[UUID(source["reactant_structure_id"])]
     reactant.fractional_positions = [[0.02, 0.0, 0.0], [0.52, 0.5, 0.5], [0.27, 0.25, 0.25]]
+    for stored in (
+        *document.ui_state["energy_barriers_form"]["generated_sources"],
+        *definition.parameters["configuration"]["sources"],
+    ):
+        stored["path_start_fractional"] = [0.27, 0.25, 0.25]
+        stored["path_end_fractional"] = [0.75, 0.25, 0.25]
+        stored["path_length_ang"] = 2.4
     service.save_project(document)
 
     def saved_files() -> dict[str, bytes]:
@@ -2718,6 +2726,9 @@ def test_opening_a_project_with_hops_from_a_drifted_cell_leaves_them_as_saved(
     after = saved_files()
     assert {name: after[name] for name in before} == before
     assert stored_hops() == hops_before
+    (stored,) = hops_before
+    assert stored["path_start_fractional"] == [0.27, 0.25, 0.25]
+    assert stored["path_end_fractional"] == [0.75, 0.25, 0.25]
 
 
 def test_a_saved_transition_state_is_put_in_the_pristine_host_it_relaxes_in(

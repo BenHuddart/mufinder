@@ -84,25 +84,23 @@ Compatibility ledger
        keys reads as no linked saddle and no stale flag.
      - Current schema-11 optional fields, not deprecated.
    * - Energy Barriers hop positions (``path_start_fractional``,
-       ``path_end_fractional``, ``path_length_ang``) relative to a drifted
-       relaxed cell
+       ``path_end_fractional``, ``path_length_ang``) in the initial endpoint
+       cell's frame
      - ``ui_state["energy_barriers_form"]["generated_sources"]``; Energy Barriers
        ``CalculationDefinition`` ``configuration``;
        ``mufinder.science.energy_barriers`` (``cell_host_drift``);
        ``mufinder.services.source_candidates``
-     - Hops are enumerated, matched and judged with each relaxed cell's rigid host
-       drift taken out, and stored in the initial endpoint cell's frame. A hop
-       stored by an earlier MuFinder applied the pristine operations to the
-       drifted muons directly, so where a relaxed cell drifted its ends can lie a
-       fraction of the drift away from where Add hops now puts them, and its
-       length can differ by up to twice the drift. There is no migration and no
-       second frame: loading and saving such a project changes nothing, and
-       nothing is re-keyed on load. The next Add hops of the pair judges each
-       stored hop by the rules above in the new frame: a hop whose ends are no
-       longer images of its relaxed sites is removed when it has no NEB job,
-       saved settings or linked saddle (its key is not reused, so the listed hop
-       takes a new path number) and is flagged ``Not listed by Add hops:`` and
-       blocked from NEB submission when it has one.
+     - A stored hop's ends are fractional positions in its initial endpoint
+       cell's frame: the pristine host moved by that cell's rigid host drift.
+       Whether a stored hop is still a hop is judged with each relaxed cell's
+       drift taken out; no other frame is accepted and stored positions are
+       never converted. Loading and saving a project leaves every stored hop as
+       saved, and nothing is re-keyed on load. Add hops judges every stored hop
+       of the pair: one whose start or end is not an image of its relaxed site in
+       this frame is removed when it has no NEB job, saved settings or linked
+       saddle (its key is not reused, so the listed hop takes a new path number)
+       and is flagged ``Not listed by Add hops:`` and blocked from NEB submission
+       when it has one.
      - Current behaviour, not deprecated; no shim.
    * - ``PolarisationWidget`` (``mufinder.app.polarisation_widget``),
        standalone ``"polarisation"`` navigator stage, and
