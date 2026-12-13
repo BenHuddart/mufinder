@@ -575,7 +575,8 @@ what is known about the position, and no more:
 ``On an endpoint-exchange symmetry element``
   A pristine-host operation that swaps the two endpoints leaves the candidate
   in place. A route that the operation maps onto itself, end for end, crosses
-  here. It does not show that the saddle is here: two off-axis routes can be
+  the set of points the operation leaves in place, though not necessarily at
+  this candidate. It does not show that the saddle is here: two off-axis routes can be
   swapped as wholes, each with its own saddle, and a symmetric route can have
   a minimum at its midpoint.
 ``On a line or plane through both endpoints``
@@ -608,10 +609,12 @@ A line above the list explains a hop whose list has no symmetry evidence:
   hop's endpoints in place or swaps them, so every candidate is a geometric
   seed;
 - ``Symmetry could not be determined.``: the host's symmetry could not be
-  detected, and the candidates are geometric seeds;
+  detected, and the candidates are geometric seeds (when the relaxed endpoints
+  are not already on the hop, mapping them onto it needs that symmetry, and
+  the chooser shows the failure with ``Retry`` instead);
 - ``Symmetry elements found, but no candidate on them is clear of the host.``:
-  the hop has operations, but every point on their fixed sets lies on a host
-  atom or outside the corridor.
+  the hop has operations, but every candidate MuFinder generated on their
+  fixed sets lies on a host atom. Points it did not try are not ruled out.
 
 A hop with a candidate on one of its symmetry elements shows no line.
 

@@ -2623,45 +2623,20 @@ def _method_rank(method: str) -> int:
 def _merge_duplicate(
     kept: TransitionStateCandidate,
     duplicate: TransitionStateCandidate,
-    lattice: np.ndarray,
-    *,
-    tolerance_ang: float,
 ) -> TransitionStateCandidate:
-    """``kept`` with ``duplicate``'s generating methods, and its operations on the same branch.
+    """``kept`` with ``duplicate``'s generating methods added.
 
-    Operations are unioned only when the two unwrapped positions coincide: a
-    duplicate that is a periodic image of ``kept`` lies on another branch of the
-    fixed sets, and an operation verified there says nothing about ``kept``.
+    Operations are not merged: every hop operation was already tested at ``kept``'s
+    own position, and one that fixes the duplicate need not fix ``kept``.
     """
 
     methods = tuple(
         sorted({*kept.generating_methods, *duplicate.generating_methods}, key=_method_rank)
     )
-    exchange_operations = kept.exchange_operations
-    fixing_operations = kept.endpoint_fixing_operations
-    same_branch = (
-        float(
-            np.linalg.norm(
-                np.asarray(kept.cartesian_position_ang, dtype=float)
-                - np.asarray(duplicate.cartesian_position_ang, dtype=float)
-            )
-        )
-        <= tolerance_ang
-    )
-    if same_branch:
-        exchange_operations = tuple(
-            dict.fromkeys((*kept.exchange_operations, *duplicate.exchange_operations))
-        )
-        fixing_operations = tuple(
-            dict.fromkeys((*kept.endpoint_fixing_operations, *duplicate.endpoint_fixing_operations))
-        )
     return replace(
         kept,
         source=methods[0],
         generating_methods=methods,
-        exchange_operations=exchange_operations,
-        endpoint_fixing_operations=fixing_operations,
-        exchanges_endpoints=bool(exchange_operations),
         idpp_linear_fallback=kept.idpp_linear_fallback or duplicate.idpp_linear_fallback,
     )
 
@@ -2786,6 +2761,11 @@ def discover_transition_state_candidates(
     endpoints_aligned = nearest_image_distance(r_muon_now, f_start, lattice) <= max(
         float(symprec) * 10.0, 1e-3
     ) and nearest_image_distance(p_muon_now, f_end, lattice) <= max(float(symprec) * 10.0, 1e-3)
+    if not endpoints_aligned and not symmetry_determined:
+        # Mapping the relaxed endpoints onto this hop needs the host's symmetry.
+        raise EnergyBarrierError(
+            "Could not determine host symmetry to map the relaxed endpoints onto this hop."
+        )
     if endpoints_aligned:
         aligned_r_atoms = reactant_atoms.copy()
         aligned_p_atoms = _align_atom_order_like(aligned_r_atoms, product_atoms)
@@ -3097,9 +3077,7 @@ def discover_transition_state_candidates(
         if match is None:
             deduplicated.append(cand)
         else:
-            deduplicated[match] = _merge_duplicate(
-                deduplicated[match], cand, lattice, tolerance_ang=float(dedup_tolerance_ang)
-            )
+            deduplicated[match] = _merge_duplicate(deduplicated[match], cand)
 
     # Order: clear of the host first; then the evidence class; then the distance to
     # the finite unwrapped hop segment; then the fractional position.

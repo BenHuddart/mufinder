@@ -214,7 +214,7 @@ def _sample_saved_rows() -> list[SavedTransitionStateRow]:
 
 
 @pytest.fixture
-def explorer(qapp):
+def explorer(qapp, restore_app_theme):
     apply_theme(qapp, THEME_LIGHT)
     widget = TransitionStateExplorerWidget()
     widget.resize(1160, 776)
@@ -1886,3 +1886,69 @@ def test_the_hop_line_follows_discovery_and_gives_way_to_a_failure(explorer, qap
     qapp.processEvents()
     assert explorer._hop_symmetry_label.isHidden()
     assert explorer._retry_discovery_button.isVisible()
+
+
+def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
+    # One main candidate and four collapsed extras, then a hop with three main ones:
+    # the rows the first hop hid must not stay hidden.
+    candidates = _evidence_candidates()
+    seed = {
+        "generating_methods": ("voronoi_aperture",),
+        "source": "voronoi_aperture",
+        "exchanges_endpoints": False,
+        "endpoint_fixing_operations": (),
+    }
+    few_main = (candidates[0], *(replace(cand, **seed) for cand in candidates[1:]))
+    common = {
+        "start_fractional": (0.5, 0.25, 0.25),
+        "end_fractional": (0.5, 0.75, 0.25),
+        "structure": _cubic_host(),
+        "hop_symmetry": HopSymmetry.CONSTRAINED,
+    }
+    explorer.set_hops(
+        [
+            ExplorerHopOption(key="hop-a", label="hop a", candidates=few_main, **common),
+            ExplorerHopOption(key="hop-b", label="hop b", candidates=candidates, **common),
+        ]
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    assert [row for row in range(table.rowCount()) if not table.isRowHidden(row)] == [0]
+
+    explorer._hop_combo.setCurrentIndex(1)
+    qapp.processEvents()
+    assert [row for row in range(table.rowCount()) if not table.isRowHidden(row)] == [0, 1, 2]
+
+
+def test_reapplying_a_hop_s_candidates_keeps_the_edited_candidate(explorer, qapp) -> None:
+    # The science order puts a geometric extra ahead of the IDPP seed; the chooser
+    # shows it under Details. The same answer again must not rebuild the list.
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    science_order = (exchange, line, voronoi, idpp, wyckoff)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="hop",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=science_order,
+                hop_symmetry=HopSymmetry.CONSTRAINED,
+            )
+        ]
+    )
+    qapp.processEvents()
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    rebuilt: list[int] = []
+    monkey = explorer._populate_candidates_table
+    explorer._populate_candidates_table = lambda: (rebuilt.append(1), monkey())[1]
+
+    explorer.set_hop_candidates(
+        "hop-evidence", science_order, selected_index=1, hop_symmetry=HopSymmetry.CONSTRAINED
+    )
+    qapp.processEvents()
+
+    assert rebuilt == []
+    assert explorer.active_candidate_state().candidate_index == 1

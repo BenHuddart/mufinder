@@ -88,8 +88,6 @@ from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
-    HopSymmetry,
-    TransitionStateCandidate,
     TransitionStateDiscovery,
     band_distances_ang,
     discover_transition_state_candidates,
@@ -592,13 +590,12 @@ class _TsDiscoveryResult:
     generation: int
     hop_key: str
     cache_key: tuple[object, ...]
-    candidates: tuple[TransitionStateCandidate, ...]
+    #: The hop's candidates and symmetry; ``None`` when discovery failed.
+    discovery: TransitionStateDiscovery | None = None
     uep_sig: object = None
-    #: What the hop's symmetry search found; ``None`` when discovery failed.
-    hop_symmetry: HopSymmetry | None = None
     uep_field: UepField | None = None
     uep_loaded: bool = False
-    #: Why discovery failed; ``""`` when ``candidates`` is its answer.
+    #: Why discovery failed; ``""`` when ``discovery`` is its answer.
     failure: str = ""
 
 
@@ -641,18 +638,15 @@ def _ts_discovery_worker_entry(
     spec = request.spec
     uep_field = spec.uep_field
     uep_loaded = False
-    discovered: tuple[TransitionStateCandidate, ...] = ()
-    hop_symmetry: HopSymmetry | None = None
+    discovery: TransitionStateDiscovery | None = None
     failure = ""
     try:
         if spec.needs_uep_load and spec.uep_spec is not None:
             uep_field = _load_uep_field_from_spec(spec.uep_spec)
             uep_loaded = True
         discovery = _enumerate_hop_candidates(spec, uep_field)
-        discovered, hop_symmetry = discovery.candidates, discovery.hop_symmetry
     except Exception as exc:  # noqa: BLE001 - guarantee mailbox delivery clears in-flight state
-        discovered = ()
-        hop_symmetry = None
+        discovery = None
         failure = _discovery_failure_text(exc)
     finally:
         mailbox.put(
@@ -660,8 +654,7 @@ def _ts_discovery_worker_entry(
                 generation=request.generation,
                 hop_key=spec.hop_key,
                 cache_key=spec.cache_key,
-                candidates=discovered,
-                hop_symmetry=hop_symmetry,
+                discovery=discovery,
                 uep_sig=spec.uep_sig,
                 uep_field=uep_field,
                 uep_loaded=uep_loaded,
@@ -4220,20 +4213,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._ts_discovery_active_key = None
             if item.uep_loaded and item.uep_sig is not None:
                 self._remember_uep_field(item.uep_sig, item.uep_field)
-            if item.failure:
+            if item.failure or item.discovery is None:
                 # A failure is not an empty answer: nothing is cached, and Retry asks again.
                 if item.generation == self._ts_discovery_generation and explorer is not None:
                     explorer.set_hop_discovery_failed(item.hop_key, item.failure)
                     self._applied_explorer_hop_state = None
                     self._failed_discovery = (item.hop_key, item.cache_key)
                 continue
-            if item.hop_symmetry is not None:
-                self._remember_ts_candidates(
-                    item.cache_key,
-                    TransitionStateDiscovery(
-                        candidates=item.candidates, hop_symmetry=item.hop_symmetry
-                    ),
-                )
+            self._remember_ts_candidates(item.cache_key, item.discovery)
             if (
                 item.generation == self._ts_discovery_generation
                 and explorer is not None
@@ -4241,8 +4228,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             ):
                 explorer.set_hop_candidates(
                     item.hop_key,
-                    item.candidates,
-                    hop_symmetry=item.hop_symmetry,
+                    item.discovery.candidates,
+                    hop_symmetry=item.discovery.hop_symmetry,
                     uep_field=item.uep_field,
                     update_uep_field=True,
                 )

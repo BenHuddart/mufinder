@@ -2049,6 +2049,9 @@ def test_energy_barriers_controller_async_ts_discovery_populates_selected_hop(
         assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
         qapp.processEvents()
         assert widget.transition_state_explorer._candidates_table.rowCount() >= 1
+        # The worker's whole answer is cached, its operation count included.
+        (cached,) = controller._ts_candidates_cache.values()
+        assert cached.hop_operation_count > 0
     finally:
         widget.close()
         widget.deleteLater()

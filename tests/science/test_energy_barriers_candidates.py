@@ -87,10 +87,7 @@ def test_exchange_is_tested_on_the_unwrapped_candidate_not_a_periodic_image() ->
     assert _at(0.25).exchanges_endpoints is False
 
 
-def test_the_lifted_operation_maps_the_endpoints_and_fixes_its_candidate(
-    cof2_discoveries,
-) -> None:
-    discovery = cof2_discoveries["along [110]"]
+def _assert_operations_hold(discovery: eb.TransitionStateDiscovery) -> None:
     start = np.asarray(discovery.candidates[0].start_fractional)
     end = np.asarray(discovery.candidates[0].end_fractional)
     lattice = np.asarray(
@@ -107,6 +104,21 @@ def test_the_lifted_operation_maps_the_endpoints_and_fixes_its_candidate(
             assert operation.image(end) @ lattice == pytest.approx(end @ lattice, abs=1e-2)
             assert operation.image(point) @ lattice == pytest.approx(point @ lattice, abs=1e-2)
             assert not np.allclose(operation.rotation, np.eye(3))
+
+
+def test_the_lifted_operation_maps_the_endpoints_and_fixes_its_candidate(
+    cof2_discoveries,
+) -> None:
+    _assert_operations_hold(cof2_discoveries["along [110]"])
+
+
+def test_merging_duplicates_keeps_only_operations_verified_at_the_kept_position() -> None:
+    # A loose merge tolerance folds distinct points together; an operation that fixed
+    # a folded-in point must not be reported for the point that was kept.
+    discovery = _discover("along [110]", dedup_tolerance_ang=1.7)
+
+    assert any(len(cand.generating_methods) > 1 for cand in discovery.candidates)
+    _assert_operations_hold(discovery)
 
 
 def test_the_probe_counts_and_positions_are_those_the_generators_give(cof2_discoveries) -> None:
@@ -233,6 +245,22 @@ def test_undetected_symmetry_still_gives_geometric_seeds(monkeypatch) -> None:
     assert discovery.hop_symmetry is HopSymmetry.UNDETERMINED
     assert discovery.candidates
     assert all(cand.evidence is CandidateEvidence.GEOMETRIC for cand in discovery.candidates)
+
+
+def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypatch) -> None:
+    # The relaxed muons sit on (0, 1/4, 0) and (0, 1/4, 1/4); mapping them onto a hop
+    # elsewhere in the supercell needs the host's symmetry, so this is a failure.
+    monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+    host = cof2_host()
+
+    with pytest.raises(eb.EnergyBarrierError, match="map the relaxed endpoints"):
+        discover_transition_state_candidates(
+            pristine_structure=host,
+            reactant_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.0)),
+            product_structure=relaxed_muon_supercell(host, COF2_SUPERCELL, (0.0, 0.5, 0.5)),
+            start_fractional=(0.5, 0.25, 0.0),
+            end_fractional=(0.5, 0.25, 0.25),
+        )
 
 
 def test_symmetry_with_no_clear_candidate_says_so() -> None:

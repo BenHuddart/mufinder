@@ -158,8 +158,9 @@ _HOP_SYMMETRY_TOOLTIP = {
         "The host's symmetry could not be detected, so the candidates are geometric seeds."
     ),
     HopSymmetry.NONE_CLEAR: (
-        "Symmetry operations fix or swap this hop's endpoints, but every candidate on their "
-        "fixed points, lines or planes lies on a host atom or outside the hop's corridor."
+        "Symmetry operations fix or swap this hop's endpoints, but every candidate MuFinder "
+        "generated on their fixed points, lines or planes lies on a host atom. Points it did "
+        "not try are not ruled out."
     ),
 }
 DETAILS_TOGGLE_TEXT = "Details ({count})"
@@ -387,6 +388,15 @@ def candidate_evidence_text(candidate: TransitionStateCandidate) -> str:
     return GEOMETRIC_SEED_TEXT.format(methods=listed(_method_words(candidate)))
 
 
+def _display_order(
+    candidates: Sequence[TransitionStateCandidate],
+) -> list[TransitionStateCandidate]:
+    """The main list in its ranked order, then the geometric extras under Details."""
+
+    main = [cand for cand in candidates if not cand.is_geometric_extra]
+    return [*main, *(cand for cand in candidates if cand.is_geometric_extra)]
+
+
 def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
     """What the candidate's evidence shows, what it does not, and every method that found it."""
 
@@ -396,8 +406,9 @@ def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
         lines = [
             "A symmetry operation of the pristine host that swaps this hop's two endpoint "
             "muon positions, tested on the hop itself rather than a periodic image, leaves "
-            "this point where it is. A route that operation maps onto itself crosses here; "
-            "it does not show that the saddle is here."
+            "this point where it is. A route that operation maps onto itself crosses the "
+            "set of points it fixes, though not necessarily at this point; it does not show "
+            "that the saddle is here."
         ]
         if candidate.endpoint_fixing_operations:
             lines.append("It also lies on a line or plane through both endpoints.")
@@ -408,7 +419,10 @@ def candidate_evidence_tooltip(candidate: TransitionStateCandidate) -> str:
             "plane through both endpoints. It does not show that the route stays on it."
         ]
     else:
-        lines = ["No symmetry operation of this hop fixes this point: it is a starting geometry."]
+        lines = [
+            "No symmetry operation of this hop was verified to fix this point: "
+            "it is a starting geometry."
+        ]
     return " ".join([*lines, found_by])
 
 
@@ -1500,9 +1514,10 @@ class TransitionStateExplorerWidget(QWidget):
             self._failed_hop_key = ""
             self._failed_reason = ""
         if hop_key == self._active_hop_key:
-            same_candidates = len(self._candidates) == len(candidate_tuple) and all(
+            displayed = _display_order(candidate_tuple)
+            same_candidates = len(self._candidates) == len(displayed) and all(
                 existing is incoming
-                for existing, incoming in zip(self._candidates, candidate_tuple, strict=True)
+                for existing, incoming in zip(self._candidates, displayed, strict=True)
             )
             effective_uep = (
                 self._resolve_hop_uep_field(self._active_hop())
@@ -1597,10 +1612,9 @@ class TransitionStateExplorerWidget(QWidget):
             self._set_active_endpoints(start_fractional, end_fractional)
 
         self._active_candidate_index = -1
-        main = [cand for cand in candidates if not cand.is_geometric_extra]
-        extras = [cand for cand in candidates if cand.is_geometric_extra]
-        self._candidates = [*main, *extras]
-        self._details_start = len(main)
+        self._candidates = _display_order(candidates)
+        self._details_start = sum(1 for cand in self._candidates if not cand.is_geometric_extra)
+        main = self._candidates[: self._details_start]
         self._hop_symmetry = hop_symmetry
         self._candidates_heading.setText(
             f"Candidate loci ({len(self._candidates)})" if self._candidates else "Candidate loci"
@@ -1938,8 +1952,11 @@ class TransitionStateExplorerWidget(QWidget):
         self._details_toggle.setText(
             DETAILS_TOGGLE_TEXT.format(count=plural(self._details_count(), "geometric candidate"))
         )
-        for row_index in range(self._details_start, len(self._candidates)):
-            self._candidates_table.setRowHidden(row_index, not expanded)
+        # Every row: the table keeps a row hidden when its row count changes.
+        for row_index in range(len(self._candidates)):
+            self._candidates_table.setRowHidden(
+                row_index, row_index >= self._details_start and not expanded
+            )
 
     def _on_details_toggled(self, expanded: bool) -> None:
         self._sync_details_rows()
