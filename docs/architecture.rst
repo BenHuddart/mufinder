@@ -3322,7 +3322,8 @@ Controller summary
        ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
        ``saved_transition_state_actions`` (``mufinder.services.energy_barrier_hops``)
        is the one home of the rules for which of them a saved transition state
-       offers. An endpoint Hessian line's ``Open modes`` opens its result
+       offers, and why staging is not offered (relaxed, a row already in
+       ``Muon Sites > Relaxations``, or no site to stage). An endpoint Hessian line's ``Open modes`` opens its result
        through ``EnergyBarriersDeps.open_phonon_analysis``. It links shared
        transition states per hop in ``row_settings`` extras
        (``saddle_site_id``, ``saddle_source_key``), carries links across
@@ -3376,8 +3377,8 @@ Controller summary
        ``mufinder.services.stopping_sites``), which staging also requires
        before it copies the endpoint's settings. ``refresh_job_states``
        refreshes the Hops table's statuses and the card on every Job Dashboard
-       sync, so the card's job lines follow other workflows' jobs as they
-       start. The band's run,
+       sync while the page is shown, so the card's job lines follow other
+       workflows' jobs as they start; a hidden page catches up when shown. The band's run,
        cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.

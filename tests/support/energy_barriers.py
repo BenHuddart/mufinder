@@ -524,8 +524,8 @@ class FakeSaddleRelaxationOwner:
     def run_row(self, key, *, target):
         return self._answer("run_row", True, key, target=target)
 
-    def remove_row(self, key):
-        return self._answer("remove_row", True, key)
+    def remove_row(self, key, *, note=""):
+        return self._answer("remove_row", True, key, note=note)
 
     def cancel_row_job(self, key, job_id):
         return self._answer("cancel_row_job", True, key, job_id)

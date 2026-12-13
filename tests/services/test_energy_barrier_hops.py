@@ -22,6 +22,7 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_neb_line,
     energy_barrier_row_farms,
     hops_linking_transition_state,
+    saved_transition_state_actions,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import OwnerDisposition
@@ -635,6 +636,27 @@ def test_two_hops_sharing_a_saddle_read_the_same_owner_lines(tmp_path: Path) -> 
     assert first.initial_hessian == second.initial_hessian
 
 
+def test_a_transition_state_without_a_site_to_stage_says_why(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from mufinder.services.site_relaxations import SiteRelaxationLine
+
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record = create_transition_state_site(document, (0.5, 0.25, 0.25), name="Draft TS")
+    _link(definition, "source-key", record.id)
+    projection = _projection(document, "source-key")
+    assert projection is not None and projection.saddle is not None
+    gone = SiteRelaxationLine(
+        uuid4(), "positive_muon", OwnerDisposition.INELIGIBLE, reason="No site record."
+    )
+
+    actions = saved_transition_state_actions(document, replace(projection.saddle, relaxation=gone))
+
+    assert not actions.can_stage
+    assert actions.stage_unavailable_reason == "No site record."
+
+
 def test_an_unrelaxed_saddle_reads_staged_from_its_row_in_any_definition(tmp_path: Path) -> None:
     service = ProjectService()
     document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
@@ -663,7 +685,11 @@ def test_an_unrelaxed_saddle_reads_staged_from_its_row_in_any_definition(tmp_pat
 
     assert projection is not None and projection.saddle_relaxation is not None
     assert projection.saddle_relaxation.disposition is OwnerDisposition.STAGED
-    assert projection.saddle_actions is not None and projection.saddle_actions.can_stage
+    # Staged already: it is not staged again.
+    assert projection.saddle_actions is not None and not projection.saddle_actions.can_stage
+    assert projection.saddle_actions.stage_unavailable_reason == (
+        "This transition state is already staged in Muon Sites > Relaxations."
+    )
 
 
 def test_the_neb_line_reads_the_active_definitions_job(tmp_path: Path) -> None:

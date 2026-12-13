@@ -591,9 +591,12 @@ class SavedTransitionStateActions:
 
     ``held_by_running_neb``: a hop whose NEB job is active links it or was
     seeded from it, so nothing may reclassify or remove it until that job ends.
+    ``stage_unavailable_reason`` says why ``can_stage`` is false, ``""`` when
+    it is true.
     """
 
     can_stage: bool = False
+    stage_unavailable_reason: str = ""
     can_nudge: bool = False
     can_mark: bool = False
     held_by_running_neb: bool = False
@@ -613,6 +616,10 @@ def saved_transition_state_actions(
     than one unstable mode and its phonon file; marking as a stopping site
     needs a relaxed one that is not a saddle by its Hessian and that the Site
     catalogue would reclassify.
+
+    Staging also needs ``Muon Sites > Relaxations`` to have no row for it yet
+    (once it has one, the row is relaxed from there or from the step card) and
+    a site to stage.
     """
 
     verdict = readout.hessian_verdict
@@ -630,8 +637,19 @@ def saved_transition_state_actions(
             document, readout.site_id, SITE_KIND_STOPPING_SITE
         ).can_change
     )
+    line = readout.relaxation
+    disposition = line.disposition if line is not None else OwnerDisposition.MISSING
+    if readout.is_relaxed:
+        stage_reason = "This transition state is already relaxed."
+    elif disposition is OwnerDisposition.INELIGIBLE and line is not None:
+        stage_reason = line.reason
+    elif disposition is not OwnerDisposition.MISSING or readout.relaxation_active:
+        stage_reason = "This transition state is already staged in Muon Sites > Relaxations."
+    else:
+        stage_reason = ""
     return SavedTransitionStateActions(
-        can_stage=not readout.is_relaxed and not readout.relaxation_active,
+        can_stage=not stage_reason,
+        stage_unavailable_reason=stage_reason,
         can_nudge=can_nudge,
         can_mark=can_mark,
         held_by_running_neb=held_by_running_neb,

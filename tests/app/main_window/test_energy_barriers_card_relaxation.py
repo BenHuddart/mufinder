@@ -77,12 +77,15 @@ def _open_card_page(
     *,
     settings_by_side=None,
     project_cutoff_eV: float | None = None,
+    read_inputs: bool = False,
 ):
     """Open a project whose two hops share one unrelaxed transition state; show the first.
 
     ``settings_by_side`` gives each endpoint's input settings (``"reactant"``,
     ``"product"``); with it the second hop starts at the product, so the two
     hops' initial sites differ. By default only the reactant has inputs.
+    ``read_inputs`` reads the endpoints' own input files, which the seeded
+    jobs never wrote, rather than ``settings_by_side``.
     """
 
     # The jobs these tests start have no process behind them: nothing polls for one.
@@ -135,13 +138,14 @@ def _open_card_page(
         "source_relaxation_parameter_values",
         lambda job, _directory: dict(by_job.get(str(job.id), {})),
     )
-    monkeypatch.setattr(
-        energy_barriers_module,
-        "observed_relaxation_settings",
-        lambda _document, job, _directory: (
-            _observed(by_job[str(job.id)]) if str(job.id) in by_job else None
-        ),
-    )
+    if not read_inputs:
+        monkeypatch.setattr(
+            energy_barriers_module,
+            "observed_relaxation_settings",
+            lambda _document, job, _directory: (
+                _observed(by_job[str(job.id)]) if str(job.id) in by_job else None
+            ),
+        )
     select_route(window, "energy_barriers")
     controller = window._energy_barriers_controller
     assert controller.set_path_saddle(["source-key", "source-key-2"], ts.id)
@@ -725,7 +729,7 @@ def test_staging_without_the_initial_sites_inputs_says_it_used_the_defaults(
     shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     window, doc, ts, controller, view = _open_card_page(
-        shown_main_window, tmp_path, monkeypatch, settings_by_side={}
+        shown_main_window, tmp_path, monkeypatch, settings_by_side={}, read_inputs=True
     )
     view.hop_card.button("stage_relaxation").click()
 
@@ -736,27 +740,24 @@ def test_staging_without_the_initial_sites_inputs_says_it_used_the_defaults(
 
 def test_the_choose_window_stops_offering_to_stage_once_the_row_exists(card_page) -> None:
     window, doc, ts, controller, view = card_page
+    explorer = view.transition_state_explorer
+    controller.refresh_view()
+    rows = [row.site_id for row in explorer._saved_rows]
+    explorer._saved_table.selectRow(rows.index(str(ts.id)))
+    QApplication.processEvents()
+    button = explorer._stage_relaxation_button
+    assert explorer.selected_saved_site_id() == str(ts.id)
+    assert button.isEnabled()
 
-    def _saved_row():
-        (row,) = [
-            row for row in controller._saved_transition_state_rows(doc) if row.site_id == str(ts.id)
-        ]
-        return row
+    button.click()
+    QApplication.processEvents()
 
-    assert _saved_row().effective_can_stage_relaxation
-    _staged(card_page)
-
-    row = _saved_row()
-    assert not row.effective_can_stage_relaxation
-    assert row.stage_unavailable_reason == (
+    assert len(_muon_rows(window, ts.representative_site_id)) == 1
+    assert explorer.selected_saved_site_id() == str(ts.id)
+    assert not button.isEnabled()
+    assert button.toolTip() == (
         "This transition state is already staged in Muon Sites > Relaxations."
     )
-    explorer = view.transition_state_explorer
-    explorer.set_saved_transition_states([row])
-    explorer._saved_table.selectRow(0)
-    QApplication.processEvents()
-    assert not explorer._stage_relaxation_button.isEnabled()
-    assert explorer._stage_relaxation_button.toolTip() == row.stage_unavailable_reason
 
 
 @pytest.mark.parametrize("clusters", [True, False], ids=["dialog-dismissed", "no-clusters"])
@@ -811,3 +812,16 @@ def test_run_on_cluster_from_the_card_does_what_the_pages_run_on_cluster_does_fo
     assert from_card == from_page
     assert from_card[0] == (["cluster dialog"] if clusters else ["No configured clusters"])
     assert from_card[2] == set()
+
+
+def test_a_hidden_page_shows_the_job_as_it_stands_when_shown_again(
+    card_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, ts, controller, view = card_page
+    job = _run(card_page, monkeypatch)
+    select_route(window, "muon_relaxations")
+
+    window._jobs._on_local_job_started(job.id)
+    select_route(window, "energy_barriers")
+
+    assert view.hop_card.line_text("relaxation")[0] == "running"

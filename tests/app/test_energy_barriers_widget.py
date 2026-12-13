@@ -2958,6 +2958,19 @@ def test_energy_barriers_card_focuses_a_lines_next_button(qapp) -> None:
     assert card.focusWidget() is card.button("configure_relaxation")
     # A line that is not shown takes nothing.
     assert not card.focus_line_action("hessian")
+    # A line with only its link left gives it the focus.
+    model = _staged_relaxation_card("path-a")
+    card.set_model(
+        replace(
+            model,
+            actions={
+                **{action: HopCardAction() for action in model.actions},
+                "show_relaxation": HopCardAction(visible=True),
+            },
+        )
+    )
+    assert card.focus_line_action("relaxation", ("cancel_relaxation",))
+    assert card.focusWidget() is card.button("show_relaxation")
     card.close()
 
 

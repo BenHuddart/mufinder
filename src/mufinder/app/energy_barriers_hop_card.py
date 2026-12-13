@@ -573,12 +573,16 @@ class HopStepCard(QWidget):
         line = self._lines.get(line_id)
         if line is None or line.container.isHidden():
             return False
-        shown = [action_id for action_id, button in line.buttons.items() if not button.isHidden()]
+        # The line's buttons, then its link: the link is the last of the line's controls.
+        controls = dict(line.buttons)
+        if line.link is not None:
+            controls[LINE_LINKS[line_id][0]] = line.link
+        shown = [action_id for action_id, button in controls.items() if not button.isHidden()]
         target = next((action for action in preferred if action in shown), None)
         target = target or (shown[0] if shown else None)
         if target is None:
             return False
-        button = line.buttons[target]
+        button = controls[target]
         button.setFocus(Qt.FocusReason.OtherFocusReason)
         self._scroll.ensureWidgetVisible(button)
         return True

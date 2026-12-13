@@ -150,7 +150,7 @@ from mufinder.services.energy_barrier_names import (
 from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
-from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
+from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
     COMPARED_RELAXATION_SETTINGS,
@@ -1305,9 +1305,11 @@ class EnergyBarriersController(CompletedRowEditsController):
             ),
             reference_parameters=settings or {},
         )
+        # What can be checked now: the row names none of those settings and the
+        # endpoint's inputs give none of them.
         return {
             "relaxation_differences": differences,
-            "relaxation_on_defaults": settings is None and not own_settings,
+            "relaxation_on_defaults": not settings and not own_settings,
         }
 
     def run_transition_state_hessian(self, site_id_str: str) -> bool:
@@ -2349,9 +2351,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             # The page's row under that key must be this transition state's, not another
             # site's that took its label.
             found = self._transition_state_site(document, site_id) if document else None
-            if found is None or owner.row_site(row_key) != found[1].id:
+            page_site = owner.row_site(row_key)
+            if found is None or page_site != found[1].id:
                 self._context.status_message(
-                    "Muon Sites > Relaxations lists another site's row under this "
+                    "Muon Sites > Relaxations does not list this relaxation's row"
+                    if page_site is None
+                    else "Muon Sites > Relaxations lists another site's row under this "
                     "relaxation's name; the card leaves it alone"
                 )
                 return False
@@ -3438,12 +3443,14 @@ class EnergyBarriersController(CompletedRowEditsController):
         """Follow a job-state change: the Hops table's statuses and the card's job lines.
 
         The card shows other workflows' jobs (the saddle's relaxation, the muon
-        Hessians), so it follows every sync; the endpoints and the explorer do
-        not change with a job's state and wait for the full refresh.
+        Hessians), so it follows every sync while the page is shown; a hidden
+        page catches up when it is shown. The endpoints and the explorer do not
+        change with a job's state and wait for the full refresh.
         """
 
         view = self._view_getter()
-        if view is None or self._context.document() is None:
+        if view is None or self._context.document() is None or not view.isVisible():
+            # A hidden page shows the jobs as they stand when it is next shown.
             return
         self._card_shown = False
         view.set_sources(self._path_rows())
@@ -3933,18 +3940,6 @@ class EnergyBarriersController(CompletedRowEditsController):
             if record.notes.strip():
                 tooltip_lines.append(f"Notes: {record.notes.strip()}")
 
-            # Once Muon Sites has the row, it is relaxed from there (or the step card).
-            has_row = (
-                readout.relaxation is not None
-                and readout.relaxation.disposition is not OwnerDisposition.MISSING
-            )
-            stage_reason = (
-                "This transition state is already relaxed."
-                if readout.is_relaxed
-                else "This transition state is already staged in Muon Sites > Relaxations."
-                if has_row
-                else ""
-            )
             rows.append(
                 SavedTransitionStateRow(
                     site_id=str(record.id),
@@ -3956,8 +3951,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                     hessian=hessian_text,
                     zpe_mev=zpe_text,
                     is_relaxed=readout.is_relaxed,
-                    can_stage_relaxation=actions.can_stage and not has_row,
-                    stage_unavailable_reason=stage_reason,
+                    can_stage_relaxation=actions.can_stage,
+                    stage_unavailable_reason=actions.stage_unavailable_reason,
                     has_completed_hessian=has_completed_hessian,
                     hessian_verdict_kind=hessian_verdict_kind,
                     can_mark_as_stopping_site=actions.can_mark,
