@@ -1236,6 +1236,56 @@ def test_a_show_event_sent_while_an_interactor_is_built_does_not_build_another(
     viewer.close()
 
 
+@pytest.mark.parametrize("finish", ["close", "reject"])
+def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebinds_them(
+    qapp, monkeypatch, finish
+) -> None:
+    """Closing a window destroys its native windows; its render windows let go of them.
+
+    A VTK OpenGL context left on a destroyed native window crashed the next
+    render anywhere in the app. Each render window is finalized as Qt drops its
+    native window, renders nothing until it has a new one, and draws into that
+    one when the window shows again.
+    """
+
+    from PySide6.QtWidgets import QDialog, QVBoxLayout
+
+    interactors = count_created_interactors(monkeypatch, native_windows=True)
+    dialog = QDialog()
+    layout = QVBoxLayout(dialog)
+    viewer = AtomicStructureViewer(dialog)
+    layout.addWidget(viewer)
+    viewer.set_structure(_magnetic_host())
+    dialog.resize(600, 500)
+    dialog.show()
+    qapp.processEvents()
+    assert len(interactors) == 2
+    assert all(plotter.render_window.finalize_calls == 0 for plotter in interactors)
+
+    getattr(dialog, finish)()
+    qapp.processEvents()
+
+    assert all(plotter.internalWinId() == 0 for plotter in interactors)
+    assert [plotter.render_window.finalize_calls for plotter in interactors] == [1, 1]
+    # With no native window to draw in, a render would build a context on the destroyed one.
+    assert all(plotter.suppress_rendering for plotter in interactors)
+    assert all(plotter.paint_requests == 0 for plotter in interactors)
+
+    dialog.show()
+    qapp.processEvents()
+
+    for plotter in interactors:
+        assert plotter.internalWinId() != 0
+        assert plotter.render_window.window_info == str(int(plotter.internalWinId()))
+        assert plotter.render_window.finalize_calls == 1
+        assert not plotter.suppress_rendering
+        # The new native window is drawn even though the scene has not changed.
+        assert plotter.paint_requests == 1
+    assert len(interactors) == 2
+    viewer.shutdown()
+    dialog.close()
+
+
 def test_a_viewer_shown_while_another_builds_its_interactor_is_ready_once_that_returns(
     qapp, monkeypatch
 ) -> None:

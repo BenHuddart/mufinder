@@ -2970,7 +2970,12 @@ page that is never opened costs only its Qt controls. Interactors are built one
 at a time: building one can send the viewer a show event, and pyvistaqt patches
 ``BasePlotter.__init__`` for the whole process while it builds one, so a show
 event that arrives then is finished once the construction returns, and a cell
-survey asked for its viewer then creates it at that point. The pages that a dashboard
+survey asked for its viewer then creates it at that point. A VTK render window
+draws only into its interactor's current native window: closing a window
+(``close()``, a dialog's ``done()``) destroys its native windows, so each render
+window in it is finalized as Qt drops its native window and is pointed at the
+new one when the window shows again. A window may therefore keep a viewer
+without shutting it down when it closes. The pages that a dashboard
 refresh updates check what their viewer draws with ``structure_render_guard``
 and skip the update when nothing has changed. A spin edit on Host Structure
 reaches Generation at once: the page hands its viewer the new spins
