@@ -1244,7 +1244,8 @@ def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebin
 
     A VTK OpenGL context left on a destroyed native window crashed the next
     render anywhere in the app. Each render window is finalized as Qt drops its
-    native window, and drawn into the new native window when the window shows again.
+    native window, renders nothing until it has a new one, and draws into that
+    one when the window shows again.
     """
 
     from PySide6.QtWidgets import QDialog, QVBoxLayout
@@ -1266,6 +1267,8 @@ def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebin
 
     assert all(plotter.internalWinId() == 0 for plotter in interactors)
     assert [plotter.render_window.finalize_calls for plotter in interactors] == [1, 1]
+    # With no native window to draw in, a render would build a context on the destroyed one.
+    assert all(plotter.suppress_rendering for plotter in interactors)
 
     dialog.show()
     qapp.processEvents()
@@ -1274,6 +1277,7 @@ def test_a_closed_window_releases_its_viewers_render_windows_and_reopening_rebin
         assert plotter.internalWinId() != 0
         assert plotter.render_window.window_info == str(int(plotter.internalWinId()))
         assert plotter.render_window.finalize_calls == 1
+        assert not plotter.suppress_rendering
     assert len(interactors) == 2
     viewer.shutdown()
     dialog.close()

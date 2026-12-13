@@ -1778,12 +1778,16 @@ class _NativeWindowFollower(QObject):
     destroyed window crashes the next OpenGL call of any render window in the
     process. So the render window is finalized when Qt drops the native window,
     which still exists while its ``WinIdChange`` is sent, and is pointed at the
-    new one, where VTK builds a fresh context on its next render.
+    new one, where VTK builds a fresh context on its next render. Renders are
+    suppressed in between, since a render with no native window would build a
+    context on the destroyed one.
     """
 
     def __init__(self, plotter: QWidget) -> None:
         super().__init__(plotter)
         self._window_id = int(plotter.internalWinId())
+        # The plotter's own suppression, kept while the follower suppresses renders.
+        self._suppressed_before: bool | None = None
         plotter.installEventFilter(self)
 
     def eventFilter(self, watched, event) -> bool:  # noqa: N802 - Qt API naming.
@@ -1801,9 +1805,17 @@ class _NativeWindowFollower(QObject):
         if render_window is None:
             return
         if window_id == 0:
+            if self._suppressed_before is None:
+                self._suppressed_before = bool(getattr(plotter, "suppress_rendering", False))
+            plotter.suppress_rendering = True
             render_window.Finalize()
-        else:
-            render_window.SetWindowInfo(str(window_id))
+            return
+        render_window.SetWindowInfo(str(window_id))
+        if self._suppressed_before is not None:
+            plotter.suppress_rendering = self._suppressed_before
+            self._suppressed_before = None
+        # The scene may be unchanged, so nothing else would draw the new window.
+        plotter.update()
 
 
 def _create_qt_interactor(parent: QWidget):
