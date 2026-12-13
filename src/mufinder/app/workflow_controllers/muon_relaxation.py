@@ -1593,18 +1593,19 @@ class MuonRelaxationController(RelaxationController):
         self.store_form_state(self._view.collect_state())
         return self._last_submit_dispatched
 
-    def unstage_row(self, key: str) -> bool:
+    def remove_row(self, key: str, *, note: str = "") -> bool:
         """Remove row ``key`` as its remove button does, after the page's confirmation.
 
-        Refused (``False``, nothing asked) when a definition binds ``key`` to a
-        job of another site: the removal would take that job too. Returns
-        whether the row went.
+        The question shows over the main window, its detail ending with
+        ``note``. Refused (``False``, nothing asked) when a definition binds
+        ``key`` to a job of another site: the removal would take that job too.
+        Returns whether the row went.
         """
 
         site_id = self.row_site(key)
         if site_id is None or self._key_holds_another_sites_job(key, site_id):
             return False
-        return self._view.remove_row(key)
+        return self._view.remove_row(key, parent=self._deps.dialog_parent(), note=note)
 
     def _key_holds_another_sites_job(self, key: str, site_id: UUID) -> bool:
         """Whether any definition binds ``key`` to a job of a site other than ``site_id``."""
@@ -1674,6 +1675,44 @@ class MuonRelaxationController(RelaxationController):
             if charge_qualified_row_key(charge, str(row["label"]).strip()) == key:
                 return uuid_or_none(row.get("site_id"))
         return None
+
+    def row_run_settings(self, key: str) -> dict[str, object] | None:
+        """The cut-off, basis precision and k-points the page's row ``key`` would run with.
+
+        Resolved as submitting the row resolves them (the row's values over the
+        workflow and project defaults, k-points scaled to its supercell), by
+        expanding its job without writing any input. A setting the resolved
+        inputs do not give is left out; ``None`` when the page lists no such
+        row or it cannot be expanded.
+        """
+
+        document = self._context.document()
+        host = self.source_structure()
+        config = self.form_config()
+        if document is None or host is None or config is None:
+            return None
+        rows = tuple(row for row in config.rows if self.config_row_key(row) == key)
+        if len(rows) != 1 or rows[0].imported:
+            return None
+        try:
+            expansion = self._expand_for_host(document, host, replace(config, rows=rows))
+        except (ValueError, StructureBridgeError, JobNameTooLongError):
+            return None
+        if len(expansion.jobs) != 1:
+            return None
+        spec = expansion.jobs[0]
+        settings: dict[str, object] = {
+            name: assignment.value
+            for assignment in spec.param_file.keywords
+            if (name := canonical_keyword_name("param", assignment.name))
+            in ("cut_off_energy", "basis_precision")
+            and assignment.value is not None
+        }
+        if spec.cell_file.kpoint_mp_grid is not None:
+            settings["kpoint_mp_grid"] = tuple(spec.cell_file.kpoint_mp_grid)
+        if spec.cell_file.kpoint_mp_spacing is not None:
+            settings["kpoint_mp_spacing"] = spec.cell_file.kpoint_mp_spacing
+        return settings
 
     def show_row(self, key: str) -> bool:
         """Show this page with row ``key`` selected in its charge state's tab.

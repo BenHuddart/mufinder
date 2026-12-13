@@ -103,9 +103,11 @@ Running the workflow
    candidate turns out to be a local minimum). ``Stage relaxation`` takes its
    calculation settings from the hop's initial endpoint, so the relaxed saddle
    compares with that hop, while the endpoint's folder still holds its own
-   inputs (otherwise the row takes the project's defaults). Each saved transition state in the
+   inputs (otherwise the row takes the project's defaults, and the card says
+   so). Each saved transition state in the
    ``Choose transition state`` window has ``Stage relaxation`` (which stages
-   without leaving the window), ``Run muon Hessian…``, ``Open modes``,
+   without leaving the window, and is greyed out once ``Muon Sites >
+   Relaxations`` has the row or the transition state is relaxed), ``Run muon Hessian…``, ``Open modes``,
    ``Nudge off ridge…`` and ``Mark as stopping site``; configuring, running,
    cancelling and inspecting the relaxation are on the card. Once the
    linked transition state has a comparable completed relaxation, the hop's
@@ -232,23 +234,35 @@ The step card
     own dialogs and questions, and the row shows there as the card left it:
     ``Stage relaxation`` when it has no row (a row the transition state already
     has in its charge state is used, never a second one); ``Configure…``,
-    ``Run local``, ``Run on cluster`` and ``Unstage`` when it is staged;
+    ``Run local``, ``Run on cluster`` and ``Remove row`` when it is staged
+    (``Remove row`` asks the page's removal question, which names the
+    transition state);
     ``Cancel`` while its job is queued or running, which asks first and names
     the other hops that link the same transition state; and for a job that
     failed, stopped or was cancelled, ``Inspect failure`` (failed or stopped)
     with ``Configure…``, ``Run local`` and ``Run on cluster`` to run it again.
-    A completed relaxation is not run again from the card. ``Show in Muon
-    Sites`` opens the row on its page. A transition state that several hops
-    share has one relaxation: when its row was staged or run with a supercell,
-    basis or k-points that this hop's initial endpoint did not use, the line
-    says which (``Staged with a 2×2×2 supercell; this hop's endpoints use the
-    unit cell: energies will not be comparable.``) and the row is left as it
-    is. A submitted relaxation is compared by what its job ran with. A button
-    that acts on the page's row does nothing, and says so in the status bar,
-    when the page does not list this transition state's row under that name
-    (another site's row took it, or the row is in an earlier configuration);
-    ``Unstage`` also keeps a row whose name an earlier configuration gives to
-    another site's job;
+    A completed relaxation is not run again from the card. Whenever the
+    transition state has a row, the link ``In Muon Sites > Relaxations``
+    directly under the status says where it is and opens the row on its page;
+    it is not one of the line's buttons, so the buttons keep their places. The
+    line follows the job as its state changes (queued, running, finished,
+    failed or cancelled), as the Job Dashboard and the Muon Sites row do. A
+    transition state that several hops share has one relaxation: when its row
+    is staged, running or ran with a supercell, cut-off, basis or k-points
+    that this hop's initial endpoint did not use, the line says which in the
+    warning colour (``Staged with a 2×2×2 supercell; this hop's endpoints use
+    the unit cell: energies will not be comparable.``, or ``Running with …``
+    and ``Ran with …`` once it is submitted) and the row is left as it is. A
+    staged row is compared by what it would run with (its own values over the
+    page's and the project's defaults), whichever hop staged it, and a
+    submitted one by what its job ran with. A row staged without the initial
+    site's settings says so: ``Staged with the project's default settings: the
+    initial site's input files were not found.`` A button that acts on the
+    page's row does nothing, and says so in the status bar, when the page does
+    not list this transition state's row under that name (another site's row
+    took it, or the row is in an earlier configuration); ``Remove row`` also
+    keeps a row whose name an earlier configuration gives to another site's
+    job;
     ``Saddle Hessian``, where ``Quantum Corrections`` stands on its Muon-only
     Hessian, then the verdict (``One unstable mode with the host fixed`` for a
     first-order saddle, ``One unstable mode in the full cell`` for a full-cell

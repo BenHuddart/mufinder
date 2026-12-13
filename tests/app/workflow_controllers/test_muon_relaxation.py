@@ -4419,6 +4419,27 @@ def test_staging_a_transition_state_row_reuses_the_row_it_has(qapp, tmp_path: Pa
         widget.close()
 
 
+def test_a_rows_run_settings_are_what_submitting_it_would_resolve(qapp, tmp_path: Path) -> None:
+    _service, document, _host, site, widget, controller, _persisted, _window = (
+        _row_keyed_controller(tmp_path)
+    )
+    try:
+        document.project.recommended_cutoff_energy = 1000.0
+        key = controller.stage_transition_state_row(
+            site, charge_state="positive_muon", parameter_values={"kpoint_mp_grid": (3, 3, 3)}
+        )
+        assert key is not None
+        # The row stores only its own grid; the cut-off it inherits is resolved too.
+        settings = controller.row_run_settings(key)
+        assert settings is not None
+        assert settings["kpoint_mp_grid"] == (3, 3, 3)
+        cut_off = settings["cut_off_energy"]
+        assert (float(cut_off.value), cut_off.unit.casefold()) == (1000.0, "ev")
+        assert controller.row_run_settings("positivemuon:absent") is None
+    finally:
+        widget.close()
+
+
 def test_a_row_the_page_does_not_list_is_not_configured_run_or_removed(
     qapp, tmp_path: Path
 ) -> None:
@@ -4427,7 +4448,7 @@ def test_a_row_the_page_does_not_list_is_not_configured_run_or_removed(
     )
     try:
         assert controller.configure_row("positivemuon:absent") is False
-        assert controller.unstage_row("positivemuon:absent") is False
+        assert controller.remove_row("positivemuon:absent") is False
         assert controller.show_row("positivemuon:absent") is False
         assert persisted == []
     finally:
@@ -4506,7 +4527,7 @@ def test_unstaging_a_row_whose_key_holds_another_sites_job_is_refused(qapp, tmp_
             older, [(other, _muon_job(service, document, "ts", "castep_positivemuon_relaxation"))]
         )
 
-        assert controller.unstage_row(key) is False
+        assert controller.remove_row(key) is False
         assert widget.has_row(key)
     finally:
         widget.close()

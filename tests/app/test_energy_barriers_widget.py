@@ -2907,7 +2907,7 @@ def _staged_relaxation_card(key: str) -> HopCardModel:
                     "configure_relaxation",
                     "run_relaxation_local",
                     "run_relaxation_cluster",
-                    "unstage_relaxation",
+                    "remove_relaxation",
                     "show_relaxation",
                 )
             },
@@ -2924,10 +2924,10 @@ def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
             "configure_relaxation",
             "run_relaxation_local",
             "run_relaxation_cluster",
-            "unstage_relaxation",
-            "show_relaxation",
+            "remove_relaxation",
         )
     ]
+    link = card.button("show_relaxation")
     rows = set()
     # Whatever the width, the buttons sit all beside the status or all below it.
     for width in range(1400, 200, -20):
@@ -2936,6 +2936,13 @@ def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
         inline = {line.inline_row.isAncestorOf(button) for button in buttons}
         assert len(inline) == 1, width
         rows |= inline
+        # The link stays where it is, directly under the status, at every width.
+        assert line.container.isAncestorOf(link), width
+        assert not line.inline_row.isAncestorOf(link), width
+        assert not line.buttons_row.isAncestorOf(link), width
+        at = link.mapTo(line.container, QPoint(0, 0))
+        assert at.y() > line.status.geometry().bottom(), width
+        assert at.x() == line.status.geometry().left(), width
     assert rows == {True, False}
     card.close()
 

@@ -51,6 +51,7 @@ from mufinder.app.theme import (
     style_hint_text,
     style_inline_group,
     style_subsection_title,
+    style_warning_text,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
 
@@ -81,14 +82,9 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("configure_relaxation", "Configure…", "Configure transition-state relaxation"),
         ("run_relaxation_local", "Run local", "Run transition-state relaxation locally"),
         ("run_relaxation_cluster", "Run on cluster", "Run transition-state relaxation on cluster"),
-        ("unstage_relaxation", "Unstage", "Unstage transition-state relaxation"),
+        ("remove_relaxation", "Remove row", "Remove transition-state relaxation row"),
         ("cancel_relaxation", "Cancel", "Cancel transition-state relaxation"),
         ("inspect_relaxation", "Inspect failure", "Inspect transition-state relaxation failure"),
-        (
-            "show_relaxation",
-            "Show in Muon Sites",
-            "Show transition-state relaxation in Muon Sites",
-        ),
     ),
     "hessian": (
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
@@ -111,6 +107,17 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("cancel", "Cancel", "Cancel NEB job for this hop"),
         ("inspect", "Inspect failure", "Inspect NEB failure for this hop"),
         ("save_peak", "Save peak as transition state", "Save NEB peak as transition state"),
+    ),
+}
+
+#: Each line's link, directly under its status: id, text and accessible name. It
+#: says in words where the step's job lives and opens it there; it is not one of
+#: the line's buttons, so it never moves them.
+LINE_LINKS: dict[str, tuple[str, str, str]] = {
+    "relaxation": (
+        "show_relaxation",
+        "In Muon Sites > Relaxations",
+        "Show transition-state relaxation in Muon Sites",
     ),
 }
 
@@ -139,12 +146,14 @@ class HopCardLine:
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
     tables colour it. ``caption`` replaces the line's own caption (the
     caption column widens to fit it). ``tooltip`` is the status's tooltip, for a
-    line that keeps to one row and gives the rest there.
+    line that keeps to one row and gives the rest there. ``warnings`` follow the
+    details in the warning tone: what the step's result cannot be used for.
     """
 
     status: str = ""
     details: tuple[str, ...] = ()
     tone: str = ""
+    warnings: tuple[str, ...] = ()
     visible: bool = True
     caption: str = ""
     tooltip: str = ""
@@ -219,12 +228,42 @@ class _CardLine:
         self._inline_layout.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.inline_row, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addLayout(top)
+        # The line's link sits directly under the status, where it always is.
+        # It is styled as the Site catalogue's ``Used in`` links, which also open a row
+        # on its page, and starts in the status's column, under the caption's.
+        self.link: QPushButton | None = None
+        self.link_row: QWidget | None = None
+        self.link_indent: QWidget | None = None
+        if line_id in LINE_LINKS:
+            _link_id, text, accessible_name = LINE_LINKS[line_id]
+            self.link_row = QWidget(self.container)
+            style_inline_group(self.link_row)
+            link_layout = QHBoxLayout(self.link_row)
+            link_layout.setContentsMargins(0, 0, 0, 0)
+            link_layout.setSpacing(form_spacing())
+            self.link_indent = QWidget(self.link_row)
+            style_inline_group(self.link_indent)
+            link_layout.addWidget(self.link_indent)
+            self.link = QPushButton(text, self.link_row)
+            self.link.setObjectName("overviewActionButton")
+            self.link.setAccessibleName(accessible_name)
+            link_layout.addWidget(self.link)
+            link_layout.addStretch(1)
+            self.link_row.setVisible(False)
+            layout.addWidget(self.link_row)
         self.details = QLabel("", self.container)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.details.setAccessibleName(f"{caption} details")
         style_hint_text(self.details)
         layout.addWidget(self.details)
+        self.warnings = QLabel("", self.container)
+        self.warnings.setWordWrap(True)
+        self.warnings.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.warnings.setAccessibleName(f"{caption} warnings")
+        style_warning_text(self.warnings)
+        self.warnings.setVisible(False)
+        layout.addWidget(self.warnings)
         self.buttons_row = QWidget(self.container)
         style_inline_group(self.buttons_row)
         self._below_layout = WrappingRowLayout(self.buttons_row, spacing=form_spacing())
@@ -478,7 +517,8 @@ class HopStepCard(QWidget):
             line = _CardLine(group, line_id, caption)
             group_layout.addWidget(line.container)
             self._lines[line_id] = line
-            for action_id, button in line.buttons.items():
+            links = {LINE_LINKS[line_id][0]: line.link} if line.link is not None else {}
+            for action_id, button in {**line.buttons, **links}.items():
                 self._buttons[action_id] = button
                 button.clicked.connect(
                     lambda _checked=False, action=action_id: self._emit_action(action)
@@ -558,6 +598,12 @@ class HopStepCard(QWidget):
         line = self._lines[line_id]
         return line.status.text(), line.details.text()
 
+    def line_warnings(self, line_id: str) -> str:
+        """The warnings a line shows under its details, ``""`` for none."""
+
+        line = self._lines[line_id]
+        return line.warnings.text() if not line.warnings.isHidden() else ""
+
     def line_shown(self, line_id: str) -> bool:
         line = self._lines[line_id]
         return not line.container.isHidden()
@@ -576,8 +622,8 @@ class HopStepCard(QWidget):
     # -- internals -------------------------------------------------------------
 
     def _button_section_hidden(self, action_id: str) -> bool:
-        for line in self._lines.values():
-            if action_id in line.buttons:
+        for line_id, line in self._lines.items():
+            if action_id in line.buttons or LINE_LINKS.get(line_id, ("",))[0] == action_id:
                 return line.container.isHidden() or bool(self._model.empty_message)
         return True
 
@@ -613,17 +659,20 @@ class HopStepCard(QWidget):
                 line.caption.setText(caption)
                 line.status.setAccessibleName(f"{caption} status")
                 line.details.setAccessibleName(f"{caption} details")
+                line.warnings.setAccessibleName(f"{caption} warnings")
             line.status.setText(spec.status)
             line.status.setToolTip(spec.tooltip)
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
+            line.warnings.setText("\n".join(spec.warnings))
+            line.warnings.setVisible(bool(spec.warnings))
             line.tone = spec.tone
         self._size_caption_column()
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())
             default_text, default_name = next(
                 (text, name)
-                for actions in LINE_ACTIONS.values()
+                for actions in (*LINE_ACTIONS.values(), tuple(LINE_LINKS.values()))
                 for candidate_id, text, name in actions
                 if candidate_id == action_id
             )
@@ -632,6 +681,9 @@ class HopStepCard(QWidget):
             button.setToolTip(action.tooltip)
             button.setEnabled(action.enabled)
             button.setVisible(action.visible and not empty)
+        for line in self._lines.values():
+            if line.link is not None and line.link_row is not None:
+                line.link_row.setVisible(not line.link.isHidden())
         # A route with no line to show (a result-only band's direct route) is not shown.
         for group, section in ((self._direct_group, DIRECT_LINES), (self._neb_group, NEB_LINES)):
             group.setVisible(
@@ -667,6 +719,8 @@ class HopStepCard(QWidget):
         # Fixed, not a minimum: a label's cached size hint can hold an earlier, wider minimum.
         for line in self._lines.values():
             line.caption.setFixedWidth(width)
+            if line.link_indent is not None:
+                line.link_indent.setFixedWidth(width)
 
     def _apply_tones(self) -> None:
         palette = current_palette()

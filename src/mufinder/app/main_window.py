@@ -1650,8 +1650,7 @@ class MainWindow(QMainWindow):
 
         self._jobs.sync_cluster_status_widgets()
         for controller in self._workflow_controllers:
-            if controller.refreshes_on_dashboard_sync:
-                controller.refresh_view()
+            controller.refresh_job_states()
         self._refresh_relaxation_analysis_context()
         if self._main_stack.currentWidget() is self._muon_sites_summary_view:
             self._refresh_muon_sites_summary()

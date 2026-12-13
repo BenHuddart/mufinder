@@ -1650,13 +1650,21 @@ class RowTableWidget(QWidget):
         if row_ids:
             self._open_parameter_dialog(row_ids)
 
-    def _confirm_removal(self, row_ids: tuple[int, ...]) -> bool:
+    def _confirm_removal(
+        self, row_ids: tuple[int, ...], *, parent: QWidget | None = None, note: str = ""
+    ) -> bool:
+        """Ask before removing ``row_ids``, over ``parent`` (the page by default).
+
+        ``note`` ends the question's detail, after what the page says itself.
+        """
+
+        parent = parent or self
         if self._splits_a_repeated_label(row_ids):
             return False
         if self._row_remover is None:
             statuses = [self._row_status_for_id(row_id) for row_id in row_ids]
             submitted = sum(workflow_row_has_submitted_job(status) for status in statuses)
-            return confirm_row_removal(self, len(row_ids), submitted_count=submitted)
+            return confirm_row_removal(parent, len(row_ids), submitted_count=submitted, note=note)
         # The row remover cancels the rows' queued or running jobs, and
         # counts them, since a row need not show its job.
         rows_by_key = self._first_row_per_key(row_ids)
@@ -1665,20 +1673,21 @@ class RowTableWidget(QWidget):
             self._runtime_status(self._runtime_state_at(entry.row, table=entry.table))
             for entry in rows_by_key.values()
         ]
+        # A read-only row stays (it leaves through its own route), and so do its jobs.
+        remover_note = self._row_remover.removal_note(
+            list(
+                self._first_row_per_key(
+                    [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
+                )
+            )
+        )
         return confirm_removal_with_jobs(
-            self,
+            parent,
             len(row_ids),
             statuses,
             self._row_remover.cancelled_job_count(keys),
             submitted_jobs=self._row_remover.submitted_job_count(keys),
-            # A read-only row stays (it leaves through its own route), and so do its jobs.
-            note=self._row_remover.removal_note(
-                list(
-                    self._first_row_per_key(
-                        [row_id for row_id in row_ids if not self._row_is_read_only(row_id)]
-                    )
-                )
-            ),
+            note=" ".join(part for part in (remover_note, note) if part),
         )
 
     def _removal_consequence(self, row_ids: Sequence[int]) -> str:
@@ -2043,15 +2052,16 @@ class RowTableWidget(QWidget):
             return False
         return self._open_parameter_dialog((row_id,), parent=parent)
 
-    def remove_row(self, key: object) -> bool:
+    def remove_row(self, key: object, *, parent: QWidget | None = None, note: str = "") -> bool:
         """Remove row ``key`` as its own remove button does, after the same confirmation.
 
-        Returns whether the row is gone; ``False`` for a row the page does not
-        list, or a removal declined at a question.
+        The question shows over ``parent`` (the page by default) and its detail
+        ends with ``note``. Returns whether the row is gone; ``False`` for a row
+        the page does not list, or a removal declined at a question.
         """
 
         row_id = self._row_id_for_key(key)
-        if row_id is None or not self._confirm_removal((row_id,)):
+        if row_id is None or not self._confirm_removal((row_id,), parent=parent, note=note):
             return False
         self._remove_rows_by_id((row_id,))
         return not self.has_row(key)

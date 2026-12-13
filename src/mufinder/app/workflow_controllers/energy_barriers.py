@@ -150,10 +150,10 @@ from mufinder.services.energy_barrier_names import (
 from mufinder.services.generation_runs import staged_charge_states_by_site
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
-from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.job_monitoring import OwnerDisposition, job_status_word
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
-    RelaxationSettingDifference,
+    COMPARED_RELAXATION_SETTINGS,
     integer_supercell_matrix,
     relaxation_row_differences,
 )
@@ -383,7 +383,7 @@ class SaddleRelaxationOwner(Protocol):
 
     def run_row(self, key: str, *, target: Literal["local", "cluster"]) -> bool: ...
 
-    def unstage_row(self, key: str) -> bool: ...
+    def remove_row(self, key: str, *, note: str = "") -> bool: ...
 
     def cancel_row_job(self, key: str, job_id: UUID) -> bool: ...
 
@@ -392,6 +392,8 @@ class SaddleRelaxationOwner(Protocol):
     def show_row(self, key: str) -> bool: ...
 
     def row_site(self, key: str) -> UUID | None: ...
+
+    def row_run_settings(self, key: str) -> dict[str, object] | None: ...
 
 
 #: The step card's Relaxation-line actions, carried out through Muon Sites.
@@ -404,7 +406,7 @@ _RELAXATION_PAGE_ROW_ACTIONS = frozenset(
         "configure_relaxation",
         "run_relaxation_local",
         "run_relaxation_cluster",
-        "unstage_relaxation",
+        "remove_relaxation",
         "show_relaxation",
     }
 )
@@ -414,7 +416,7 @@ _RELAXATION_NEXT_FOCUS: dict[str, tuple[str, ...]] = {
     "configure_relaxation": ("run_relaxation_local", "configure_relaxation"),
     "run_relaxation_local": ("cancel_relaxation", "run_relaxation_local"),
     "run_relaxation_cluster": ("cancel_relaxation", "run_relaxation_cluster"),
-    "unstage_relaxation": ("stage_relaxation",),
+    "remove_relaxation": ("stage_relaxation",),
     "cancel_relaxation": ("inspect_relaxation", "run_relaxation_local", "cancel_relaxation"),
     "inspect_relaxation": ("inspect_relaxation", "configure_relaxation"),
 }
@@ -1242,43 +1244,60 @@ class EnergyBarriersController(CompletedRowEditsController):
             self.refresh_view()
         return staged_key
 
-    def _relaxation_differences(
+    def _relaxation_comparison(
         self, key: str, projection: EnergyBarrierHopProjection
-    ) -> tuple[RelaxationSettingDifference, ...]:
-        """The settings the saddle's relaxation row has that hop ``key``'s endpoints do not.
+    ) -> dict[str, Any]:
+        """How the saddle's relaxation row compares with hop ``key``'s endpoints, for the card.
 
-        The row is the one that decides the Relaxation line (its job's, else
-        the staged one); the endpoint's settings are read from its own inputs
-        while no newer job has written over them.
+        ``relaxation_differences``: the settings the row has that the hop's
+        initial endpoint did not use. The row is the one that decides the
+        Relaxation line (its job's, else the staged one): a submitted row by
+        what its job's inputs say it ran with, a staged row by what it would
+        run with (:meth:`SaddleRelaxationOwner.row_run_settings`), so the
+        comparison does not depend on which hop staged it. The endpoint's
+        settings are read from its own inputs while no newer job has written
+        over them. ``relaxation_on_defaults``: the row holds none of those
+        settings of its own and the endpoint's inputs were not found, so it
+        stages the project's defaults.
         """
 
+        none: dict[str, Any] = {"relaxation_differences": (), "relaxation_on_defaults": False}
         document = self._context.document()
         line = projection.saddle_relaxation
         site_id = projection.link.site_id
         if document is None or line is None or site_id is None:
-            return ()
+            return none
         row = line.staged_row
         found = self._transition_state_site(document, str(site_id))
         if row is None or found is None:
-            return ()
+            return none
         record, muon_site = found
         _charge, _cell, reference, reference_supercell = self._relaxation_reference(
             document, record, muon_site, key
         )
+        own_settings = any(name in row.parameter_values for name in COMPARED_RELAXATION_SETTINGS)
         if reference is None:
-            return ()
+            return {**none, "relaxation_on_defaults": not own_settings}
         saddle_job = document.jobs.get(row.job_id) if row.job_id is not None else None
         if saddle_job is not None and saddle_job.status != JobStatus.DEFINED:
             # A submitted row is compared by what its job ran with, read from its inputs.
             ran_with = observed_relaxation_settings(
                 document, saddle_job, self._context.job_output_directory
             )
-            if ran_with:
-                row = replace(row, parameter_values={**row.parameter_values, **ran_with})
+        else:
+            # A staged row by what it would run with: its values over the defaults.
+            owner = self._deps.saddle_relaxations
+            ran_with = (
+                owner.row_run_settings(row.row_key)
+                if owner is not None and owner.row_site(row.row_key) == muon_site.id
+                else None
+            )
+        if ran_with:
+            row = replace(row, parameter_values={**row.parameter_values, **ran_with})
         settings = observed_relaxation_settings(
             document, reference.job, self._context.job_output_directory
         )
-        return relaxation_row_differences(
+        differences = relaxation_row_differences(
             row,
             # A reference cell that is not known is not compared.
             reference_supercell=(
@@ -1286,6 +1305,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             ),
             reference_parameters=settings or {},
         )
+        return {
+            "relaxation_differences": differences,
+            "relaxation_on_defaults": settings is None and not own_settings,
+        }
 
     def run_transition_state_hessian(self, site_id_str: str) -> bool:
         """Add the transition state to Quantum Corrections in Muon-only mode and submit."""
@@ -2186,7 +2209,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             row_status=view.row_status_for_key(key),
             hessian_notes=hessian_notes,
             band_notes=band_notes,
-            relaxation_differences=self._relaxation_differences(key, projection),
+            **self._relaxation_comparison(key, projection),
         )
 
     def link_transition_state(self, hop_key: str, site_id: str) -> bool:
@@ -2328,8 +2351,8 @@ class EnergyBarriersController(CompletedRowEditsController):
             found = self._transition_state_site(document, site_id) if document else None
             if found is None or owner.row_site(row_key) != found[1].id:
                 self._context.status_message(
-                    "The relaxation's row is not on Muon Sites > Relaxations; "
-                    "use Show in Muon Sites to find it"
+                    "Muon Sites > Relaxations lists another site's row under this "
+                    "relaxation's name; the card leaves it alone"
                 )
                 return False
         if action == "show_relaxation":
@@ -2341,8 +2364,13 @@ class EnergyBarriersController(CompletedRowEditsController):
                 "local" if action == "run_relaxation_local" else "cluster"
             )
             return owner.run_row(row_key, target=target)
-        if action == "unstage_relaxation":
-            if owner.unstage_row(row_key):
+        if action == "remove_relaxation":
+            name = projection.link.name or "this transition state"
+            note = (
+                f"It is the relaxation of the transition state '{name}', which stays in "
+                "the Site catalogue and can be staged again."
+            )
+            if owner.remove_row(row_key, note=note):
                 return True
             self._context.status_message("The relaxation's row was kept")
             return False
@@ -3406,6 +3434,22 @@ class EnergyBarriersController(CompletedRowEditsController):
             view.set_hop_card(self.hop_card(view.current_hop_key()))
         self._refresh_explorer(view, document)
 
+    def refresh_job_states(self) -> None:
+        """Follow a job-state change: the Hops table's statuses and the card's job lines.
+
+        The card shows other workflows' jobs (the saddle's relaxation, the muon
+        Hessians), so it follows every sync; the endpoints and the explorer do
+        not change with a job's state and wait for the full refresh.
+        """
+
+        view = self._view_getter()
+        if view is None or self._context.document() is None:
+            return
+        self._card_shown = False
+        view.set_sources(self._path_rows())
+        if not self._card_shown:
+            view.set_hop_card(self.hop_card(view.current_hop_key()))
+
     def _refresh_explorer(self, view: EnergyBarriersWidget, document: ProjectDocument) -> None:
         """Sync Tab 1's TransitionStateExplorerWidget lazily without parsing UEP or discovering hops."""
 
@@ -3889,6 +3933,18 @@ class EnergyBarriersController(CompletedRowEditsController):
             if record.notes.strip():
                 tooltip_lines.append(f"Notes: {record.notes.strip()}")
 
+            # Once Muon Sites has the row, it is relaxed from there (or the step card).
+            has_row = (
+                readout.relaxation is not None
+                and readout.relaxation.disposition is not OwnerDisposition.MISSING
+            )
+            stage_reason = (
+                "This transition state is already relaxed."
+                if readout.is_relaxed
+                else "This transition state is already staged in Muon Sites > Relaxations."
+                if has_row
+                else ""
+            )
             rows.append(
                 SavedTransitionStateRow(
                     site_id=str(record.id),
@@ -3900,7 +3956,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                     hessian=hessian_text,
                     zpe_mev=zpe_text,
                     is_relaxed=readout.is_relaxed,
-                    can_stage_relaxation=actions.can_stage,
+                    can_stage_relaxation=actions.can_stage and not has_row,
+                    stage_unavailable_reason=stage_reason,
                     has_completed_hessian=has_completed_hessian,
                     hessian_verdict_kind=hessian_verdict_kind,
                     can_mark_as_stopping_site=actions.can_mark,

@@ -524,8 +524,8 @@ class FakeSaddleRelaxationOwner:
     def run_row(self, key, *, target):
         return self._answer("run_row", True, key, target=target)
 
-    def unstage_row(self, key):
-        return self._answer("unstage_row", True, key)
+    def remove_row(self, key):
+        return self._answer("remove_row", True, key)
 
     def cancel_row_job(self, key, job_id):
         return self._answer("cancel_row_job", True, key, job_id)
@@ -538,6 +538,9 @@ class FakeSaddleRelaxationOwner:
 
     def row_site(self, key):
         return self._answer("row_site", None, key)
+
+    def row_run_settings(self, key):
+        return self._answer("row_run_settings", None, key)
 
     def names(self) -> list[str]:
         """The methods asked, in order."""

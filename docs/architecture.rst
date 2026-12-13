@@ -2667,12 +2667,17 @@ overriding these hooks.
      - base property
    * - ``refresh_view()``
      - Push the latest states into the widget (default: no-op). Driven across
-       controllers with ``refreshes_on_dashboard_sync = True`` on lightweight
-       Job Dashboard syncs, and across all registered controllers on
-       submissions, job status changes, resets and dashboard flushes (where
-       downstream controllers with ``refreshes_on_dashboard_sync = False`` are
-       timed individually).
+       all registered controllers on submissions, job status changes, resets
+       and dashboard flushes (where downstream controllers with
+       ``refreshes_on_dashboard_sync = False`` are timed individually).
      - all
+   * - ``refresh_job_states()``
+     - Show what a lightweight Job Dashboard sync reports (a job starting, a
+       cluster connection change), driven across every registered controller.
+       Default: ``refresh_view`` when ``refreshes_on_dashboard_sync`` is set,
+       nothing otherwise. A controller whose full refresh is too heavy for
+       every sync but whose view shows jobs refreshes just those parts.
+     - base; energy barriers
    * - ``clear_runtime_state()``
      - Clear runtime state shown by the view when no project is open. Default
        delegates to ``refresh_view``; row-table and sweep controllers reset
@@ -3193,8 +3198,11 @@ Controller summary
        ``Configure…`` dialog, parented to the window), ``run_row`` (the page's
        checks through ``RowTableWidget.submission_config``, which its own run
        buttons use, then ``configure`` and ``submit`` for that row alone),
-       ``unstage_row`` (the row's removal and its question, refused while a
-       definition binds the key to another site's job),
+       ``remove_row`` (the row's removal and its question, over the window and
+       ending with the caller's note, refused while a definition binds the
+       key to another site's job), ``row_run_settings`` (the cut-off, basis
+       precision and k-points the row would run with, resolved by expanding
+       its job as submission does, without writing inputs),
        ``cancel_row_job`` and ``inspect_row_failure`` (only while the row
        still holds that job; inspection goes through the page's
        ``inspect_failed_requested``), ``show_row`` and ``row_site`` (the site
@@ -3359,12 +3367,17 @@ Controller summary
        time, asks before cancelling (naming the other hops that link the
        transition state, ``hops_linking_transition_state``), acts on a page
        row only while ``row_site`` says it is the transition state's, and
-       leaves the keyboard focus on the line's next button. The line names
-       the settings the deciding row (``SiteRelaxationLine.staged_row``, or
-       for a submitted row what its job ran with) does not share with the
-       hop's initial endpoint, both read from each job's own inputs
-       (``observed_relaxation_settings``, ``mufinder.services.stopping_sites``),
-       which staging also requires before it copies the endpoint's settings. The band's run,
+       leaves the keyboard focus on the line's next button. The line names,
+       as a warning, the settings the deciding row
+       (``SiteRelaxationLine.staged_row``) does not share with the hop's
+       initial endpoint: a staged row by ``row_run_settings``, a submitted one
+       by what its job ran with, and the endpoint by its own inputs, each job's
+       read while they are still its own (``observed_relaxation_settings``,
+       ``mufinder.services.stopping_sites``), which staging also requires
+       before it copies the endpoint's settings. ``refresh_job_states``
+       refreshes the Hops table's statuses and the card on every Job Dashboard
+       sync, so the card's job lines follow other workflows' jobs as they
+       start. The band's run,
        cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.

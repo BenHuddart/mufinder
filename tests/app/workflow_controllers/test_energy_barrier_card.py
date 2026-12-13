@@ -26,6 +26,7 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     NOT_STAGED_TEXT,
     NO_MODE_FILE_TOOLTIP,
     PREVIOUS_RELAXATION_TEXT,
+    STAGED_ON_DEFAULTS_TEXT,
     STAGED_TEXT,
     hessian_card_line,
     hop_card_model,
@@ -637,7 +638,7 @@ def _shown(actions) -> list[str]:
                 "configure_relaxation",
                 "run_relaxation_local",
                 "run_relaxation_cluster",
-                "unstage_relaxation",
+                "remove_relaxation",
                 "show_relaxation",
             ],
             id="staged",
@@ -746,20 +747,60 @@ def test_the_relaxation_line_names_the_settings_the_hop_does_not_share(tmp_path:
 
     card = hop_card_model(staged, row_status="ready", relaxation_differences=differences)
 
-    assert card.lines["relaxation"].details[-1] == (
+    # A warning, in the warning tone, not one of the muted details.
+    assert card.lines["relaxation"].warnings == (
         "Staged with a 2×2×2 supercell; this hop's endpoints use the unit cell: "
+        "energies will not be comparable.",
+    )
+    assert not any("comparable" in text for text in card.lines["relaxation"].details)
+
+
+@pytest.mark.parametrize(
+    ("disposition", "lead"),
+    [
+        (OwnerDisposition.STAGED, "Staged with"),
+        (OwnerDisposition.ACTIVE, "Running with"),
+        (OwnerDisposition.USABLE, "Ran with"),
+        (OwnerDisposition.ENDED, "Ran with"),
+    ],
+)
+def test_the_comparison_says_where_the_row_stands(disposition, lead: str) -> None:
+    difference = RelaxationSettingDifference("cut_off_energy", (500.0, "ev"), (400.0, "ev"))
+
+    assert relaxation_differences_text((difference,), disposition=disposition) == (
+        f"{lead} a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
         "energies will not be comparable."
     )
 
 
 @pytest.mark.parametrize(
-    ("difference", "staged", "text"),
+    ("disposition", "said"),
+    [(OwnerDisposition.STAGED, True), (OwnerDisposition.ACTIVE, False)],
+    ids=["staged", "running"],
+)
+def test_a_row_staged_on_the_project_defaults_says_so(
+    tmp_path: Path, disposition, said: bool
+) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    staged = _with_relaxation(
+        projection,
+        _relaxation(disposition, row_key="positivemuon:ts", job_id=None, status="running"),
+    )
+
+    card = hop_card_model(staged, row_status="ready", relaxation_on_defaults=True)
+
+    assert (STAGED_ON_DEFAULTS_TEXT in card.lines["relaxation"].warnings) is said
+
+
+@pytest.mark.parametrize(
+    ("difference", "disposition", "text"),
     [
         (
             RelaxationSettingDifference(
                 "supercell", ((1, 1, 0), (0, 1, 0), (0, 0, 2)), ((2, 0, 0), (0, 1, 0), (0, 0, 1))
             ),
-            True,
+            OwnerDisposition.STAGED,
             "Staged with the [1 1 0; 0 1 0; 0 0 2] supercell; this hop's endpoints use a "
             "2×1×1 supercell: energies will not be comparable.",
         ),
@@ -767,30 +808,30 @@ def test_the_relaxation_line_names_the_settings_the_hop_does_not_share(tmp_path:
             RelaxationSettingDifference(
                 "cut_off_energy", (30.0, "ha"), {"value": 800, "unit": "eV"}
             ),
-            True,
+            OwnerDisposition.STAGED,
             "Staged with a cut-off of 30 Ha; this hop's endpoints use a cut-off of 800 eV: "
             "energies will not be comparable.",
         ),
         (
             RelaxationSettingDifference("cut_off_energy", "500 eV", 400.0),
-            False,
-            "Run with a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
+            OwnerDisposition.USABLE,
+            "Ran with a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
             "energies will not be comparable.",
         ),
         (
             RelaxationSettingDifference("basis_precision", "fine", "medium"),
-            True,
+            OwnerDisposition.STAGED,
             "Staged with FINE basis precision; this hop's endpoints use MEDIUM basis precision: "
             "energies will not be comparable.",
         ),
         (
             RelaxationSettingDifference("kpoint_mp_spacing", 0.05, 0.03),
-            True,
+            OwnerDisposition.STAGED,
             "Staged with a k-point spacing of 0.05 Å⁻¹; this hop's endpoints use a k-point "
             "spacing of 0.03 Å⁻¹: energies will not be comparable.",
         ),
     ],
 )
-def test_each_compared_setting_is_worded(difference, staged: bool, text: str) -> None:
-    assert relaxation_differences_text((difference,), staged=staged) == text
-    assert relaxation_differences_text((), staged=staged) == ""
+def test_each_compared_setting_is_worded(difference, disposition, text: str) -> None:
+    assert relaxation_differences_text((difference,), disposition=disposition) == text
+    assert relaxation_differences_text((), disposition=disposition) == ""

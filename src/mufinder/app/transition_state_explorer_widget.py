@@ -231,6 +231,8 @@ class SavedTransitionStateRow:
     tooltip: str = ""
     #: Why the record may not be reclassified or removed now (a running NEB job uses it).
     held_reason: str = ""
+    #: Why ``Stage relaxation`` is unavailable (already relaxed, or already staged).
+    stage_unavailable_reason: str = ""
 
     @property
     def effective_can_stage_relaxation(self) -> bool:
@@ -2890,10 +2892,10 @@ class TransitionStateExplorerWidget(QWidget):
         can_stage = row.effective_can_stage_relaxation
         self._stage_relaxation_button.setEnabled(can_stage)
         self._stage_relaxation_button.setToolTip(
-            "Stage this transition state in Muon Sites > Relaxations, or use the row it "
-            "already has there, without leaving this window."
+            "Stage this transition state in Muon Sites > Relaxations without leaving this window."
             if can_stage
-            else "This transition state already has a completed relaxation."
+            else row.stage_unavailable_reason
+            or "This transition state already has a completed relaxation."
         )
 
         # Run muon Hessian…

@@ -21,15 +21,18 @@ from mufinder.app.param_dialog import ParameterDialog
 from mufinder.app.workflow_controllers import energy_barriers as energy_barriers_module
 from mufinder.app.workflow_table_utils import confirm_destructive as _real_confirm_destructive
 from mufinder.castep_io.types import ValueWithUnit
-from mufinder.domain.enums import JobStatus
+from mufinder.domain.enums import JobActivity, JobStatus
 from mufinder.services.project_service import ProjectService
+from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
 from tests.support.energy_barriers import (
+    neb_job,
     seed_energy_barriers_document,
     seed_relaxed_transition_state,
     seed_unrelaxed_transition_state,
 )
 from tests.support.main_window import (
+    CONTINUATION_CLUSTER,
     capture_failed_job_dialogs,
     fake_local_submission,
     select_route,
@@ -41,9 +44,18 @@ STAGED_ACTIONS = [
     "configure_relaxation",
     "run_relaxation_local",
     "run_relaxation_cluster",
-    "unstage_relaxation",
+    "remove_relaxation",
     "show_relaxation",
 ]
+#: What must not come under the pointer after a click: it cancels, removes or leaves the page.
+UNSAFE_UNDER_POINTER = {
+    "cancel_relaxation",
+    "remove_relaxation",
+    "show_relaxation",
+    "unlink",
+    "choose_ts",
+    "run_hessian",
+}
 
 
 def _relaxation_buttons(card) -> list[str]:
@@ -58,11 +70,21 @@ def _relaxation_buttons(card) -> list[str]:
 ENDPOINT_SETTINGS = {"kpoint_mp_grid": (2, 2, 2), "cut_off_energy": ValueWithUnit(400.0, "eV")}
 
 
-@pytest.fixture
-def card_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Open a project whose two hops share one unrelaxed transition state; show the first."""
+def _open_card_page(
+    window,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    settings_by_side=None,
+    project_cutoff_eV: float | None = None,
+):
+    """Open a project whose two hops share one unrelaxed transition state; show the first.
 
-    window = shown_main_window
+    ``settings_by_side`` gives each endpoint's input settings (``"reactant"``,
+    ``"product"``); with it the second hop starts at the product, so the two
+    hops' initial sites differ. By default only the reactant has inputs.
+    """
+
     # The jobs these tests start have no process behind them: nothing polls for one.
     window._jobs.check_timer.stop()
     window.show()
@@ -73,23 +95,51 @@ def card_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     doc, _definition, source, _output_root = seed_energy_barriers_document(
         service, tmp_path, paths=2
     )
+    if settings_by_side is None:
+        settings_by_side = {"reactant": ENDPOINT_SETTINGS}
+    else:
+        reversed_hop = doc.ui_state["energy_barriers_form"]["generated_sources"][1]
+        for name in ("site", "run", "job", "structure"):
+            reversed_hop[f"reactant_{name}_id"], reversed_hop[f"product_{name}_id"] = (
+                source[f"product_{name}_id"],
+                source[f"reactant_{name}_id"],
+            )
+        reversed_hop["path_start_fractional"] = source["path_end_fractional"]
+        reversed_hop["path_end_fractional"] = source["path_start_fractional"]
+        for definition in doc.calculations.values():
+            configuration = definition.parameters.get("configuration", {})
+            if "sources" in configuration:
+                configuration["sources"] = [
+                    dict(entry)
+                    for entry in doc.ui_state["energy_barriers_form"]["generated_sources"]
+                ]
+    if project_cutoff_eV is not None:
+        doc.project.recommended_cutoff_energy = project_cutoff_eV
     ts = seed_unrelaxed_transition_state(doc, name="TS 1")
     service.save_project(doc)
     assert window.open_project(doc.project_root)
     doc = window._document
-    reactant_job_id = source["reactant_job_id"]
+    by_job = {source[f"{side}_job_id"]: settings for side, settings in settings_by_side.items()}
+
+    def _observed(settings):
+        observed = {}
+        for name, value in settings.items():
+            if isinstance(value, ValueWithUnit):
+                observed[name] = (value.value, value.unit.casefold())
+            else:
+                observed[name] = tuple(value)
+        return observed
+
     monkeypatch.setattr(
         energy_barriers_module,
         "source_relaxation_parameter_values",
-        lambda job, _directory: dict(ENDPOINT_SETTINGS) if str(job.id) == reactant_job_id else {},
+        lambda job, _directory: dict(by_job.get(str(job.id), {})),
     )
     monkeypatch.setattr(
         energy_barriers_module,
         "observed_relaxation_settings",
         lambda _document, job, _directory: (
-            {"cut_off_energy": (400.0, "ev"), "kpoint_mp_grid": (2, 2, 2)}
-            if str(job.id) == reactant_job_id
-            else None
+            _observed(by_job[str(job.id)]) if str(job.id) in by_job else None
         ),
     )
     select_route(window, "energy_barriers")
@@ -100,6 +150,13 @@ def card_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     QApplication.processEvents()
     assert view.current_hop_key() == "source-key"
     return window, doc, ts, controller, view
+
+
+@pytest.fixture
+def card_page(shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Open a project whose two hops share one unrelaxed transition state; show the first."""
+
+    return _open_card_page(shown_main_window, tmp_path, monkeypatch)
 
 
 def _muon_rows(window, site_id) -> list[dict]:
@@ -129,7 +186,7 @@ def test_stage_relaxation_stays_on_the_card_and_stages_one_row(card_page) -> Non
     # Staged with this hop's endpoint settings, and saved as staging saves.
     assert tuple(rows[0]["parameter_values"]["kpoint_mp_grid"]) == (2, 2, 2)
     assert doc.ui_state["muon_relaxation_form"]["rows"][0]["label"] == rows[0]["label"]
-    assert "comparable" not in card.line_text("relaxation")[1]
+    assert card.line_warnings("relaxation") == ""
 
     # Staging again, from this hop or the other that shares the saddle, adds nothing.
     key = rows[0]["label"]
@@ -159,6 +216,7 @@ def _submitting(window, monkeypatch: pytest.MonkeyPatch, *, accept: bool = True)
     def _start(jobs, **kwargs):
         for job in jobs:
             job.status = JobStatus.ACTIVE
+            job.activity = JobActivity.SUBMITTING
         return record(jobs, **kwargs)
 
     monkeypatch.setattr(window._job_execution, "submit_local_jobs", _start)
@@ -332,17 +390,23 @@ def test_a_failed_relaxation_is_inspected_and_run_again(
 
 
 @pytest.mark.parametrize("accept", [True, False], ids=["remove", "keep"])
-def test_unstage_goes_through_the_pages_removal_question(
+def test_remove_row_goes_through_the_pages_removal_question(
     card_page, monkeypatch: pytest.MonkeyPatch, accept: bool
 ) -> None:
     window, doc, ts, controller, view = card_page
     _staged(card_page)
     monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
     seen = answer_next_message_box(click="Remove 1 row" if accept else "Cancel")
-    view.hop_card.button("unstage_relaxation").click()
+    view.hop_card.button("remove_relaxation").click()
 
     assert seen["title"] == "Remove row"
     assert seen["escape"] == seen["default"] == "Cancel"
+    # Over the window, naming the transition state the row relaxes.
+    assert seen["parent"] is window
+    assert seen["informative"].endswith(
+        "It is the relaxation of the transition state 'TS 1', which stays in the Site "
+        "catalogue and can be staged again."
+    )
     rows = _muon_rows(window, ts.representative_site_id)
     card = view.hop_card
     if accept:
@@ -351,7 +415,22 @@ def test_unstage_goes_through_the_pages_removal_question(
         assert window.focusWidget() is card.button("stage_relaxation")
     else:
         assert len(rows) == 1
-        assert "unstage_relaxation" in _relaxation_buttons(card)
+        assert "remove_relaxation" in _relaxation_buttons(card)
+
+
+def test_the_page_asks_its_own_removal_question_unchanged(
+    card_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, ts, controller, view = card_page
+    key = _staged(card_page)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+    seen = answer_next_message_box(click="Cancel")
+    page = window._muon_relaxation_view
+
+    assert page.remove_row(key) is False
+
+    assert seen["parent"] is page
+    assert "transition state" not in seen["informative"]
 
 
 def test_show_in_muon_sites_selects_the_row(card_page) -> None:
@@ -360,7 +439,13 @@ def test_show_in_muon_sites_selects_the_row(card_page) -> None:
     page = window._muon_relaxation_view
     for table in page._all_tables():
         table.clearSelection()
-    view.hop_card.button("show_relaxation").click()
+    link = view.hop_card.button("show_relaxation")
+    # A link under the status that says where the row is, not one of the line's buttons.
+    assert link.text() == "In Muon Sites > Relaxations"
+    assert link.accessibleName() == "Show transition-state relaxation in Muon Sites"
+    assert link.focusPolicy() & Qt.FocusPolicy.TabFocus
+    assert "show_relaxation" not in view.hop_card._lines["relaxation"].buttons
+    link.click()
     assert _route(window) == "muon_relaxations"
     assert page._selected_keys() == [key]
 
@@ -380,12 +465,12 @@ def test_a_row_staged_with_other_settings_is_named_not_overwritten(
     before = _muon_rows(window, ts.representative_site_id)
     controller.refresh_view()
 
-    status, details = view.hop_card.line_text("relaxation")
+    status, _details = view.hop_card.line_text("relaxation")
     assert status == "staged, not submitted"
     assert (
         "Staged with a 2×2×2 supercell and a 1×1×1 k-point grid; this hop's endpoints use "
         "the unit cell and a 2×2×2 k-point grid: energies will not be comparable."
-    ) in details
+    ) == view.hop_card.line_warnings("relaxation")
     controller.run_relaxation_action("stage_relaxation", "source-key")
     assert _muon_rows(window, ts.representative_site_id) == before
 
@@ -498,7 +583,7 @@ def test_a_page_row_of_another_site_under_the_key_is_not_touched(
 
     assert opened == []
     assert submitted == []
-    assert "not on Muon Sites" in window.statusBar().currentMessage()
+    assert "another site's row" in window.statusBar().currentMessage()
 
 
 @pytest.mark.parametrize("dispatched", [True, False], ids=["accepted", "dismissed"])
@@ -521,3 +606,208 @@ def test_run_on_cluster_submits_that_row_to_the_cluster(
     assert asked == [([key], "cluster")]
     assert set(doc.jobs) == jobs_before
     assert view.current_hop_key() == "source-key"
+
+
+def test_the_card_follows_the_relaxation_job_as_it_starts_and_ends(
+    card_page, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, ts, controller, view = card_page
+    job = _run(card_page, monkeypatch)
+    card = view.hop_card
+    assert card.line_text("relaxation")[0] == "submitting"
+
+    # The runner reports the start: the card follows, as the Muon Sites row does.
+    window._jobs._on_local_job_started(job.id)
+    assert card.line_text("relaxation")[0] == "running"
+    assert "cancel_relaxation" in _relaxation_buttons(card)
+
+    window._jobs._on_local_job_failed(job.id, "CASTEP stopped")
+    window._flush_dashboard(persist=False)
+    assert card.line_text("relaxation")[0] == "failed"
+    assert "inspect_relaxation" in _relaxation_buttons(card)
+
+
+def test_the_band_line_and_the_hops_table_follow_a_neb_job_as_it_starts(card_page) -> None:
+    window, doc, ts, controller, view = card_page
+    service = ProjectService()
+    definition = controller.active_definition()
+    neb = neb_job(service, doc, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    neb.status = JobStatus.ACTIVE
+    neb.activity = JobActivity.SUBMITTING
+    definition.parameters["job_ids_by_label"]["source-key"] = str(neb.id)
+    controller.refresh_view()
+    card = view.hop_card
+    assert card.line_text("band")[0] == "submitting"
+
+    window._jobs._on_local_job_started(neb.id)
+
+    assert card.line_text("band")[0] == "running"
+    assert view.source_row_values(view._source_rows[0])[1] == "running"
+
+
+@pytest.mark.parametrize("staged_from", ["source-key", "source-key-2"])
+def test_a_staged_row_is_compared_by_what_it_would_run_with_from_either_hop(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, staged_from: str
+) -> None:
+    # The first hop's initial site ran at the project's 1000 eV, the second's at 800 eV.
+    window, doc, ts, controller, view = _open_card_page(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        settings_by_side={
+            "reactant": {"cut_off_energy": ValueWithUnit(1000.0, "eV")},
+            "product": {"cut_off_energy": ValueWithUnit(800.0, "eV")},
+        },
+        project_cutoff_eV=1000.0,
+    )
+    assert controller.stage_transition_state_relaxation(str(ts.id), hop_key=staged_from)
+    cutoffs = {"source-key": "1000 eV", "source-key-2": "800 eV"}
+    other = "source-key-2" if staged_from == "source-key" else "source-key"
+
+    for row, hop in ((0, "source-key"), (1, "source-key-2")):
+        view._sources_table.selectRow(row)
+        QApplication.processEvents()
+        assert view.current_hop_key() == hop
+        warnings = view.hop_card.line_warnings("relaxation")
+        if hop == staged_from:
+            assert warnings == ""
+        else:
+            assert warnings == (
+                f"Staged with a cut-off of {cutoffs[staged_from]}; this hop's endpoints use "
+                f"a cut-off of {cutoffs[other]}: energies will not be comparable."
+            )
+
+
+def _action_at(window, card, point) -> str:
+    """The card action whose control is at global ``point``, ``""`` for none."""
+
+    widget = window.childAt(window.mapFromGlobal(point))
+    ids = {button: action for action, button in card._buttons.items()}
+    while widget is not None:
+        if widget in ids:
+            return ids[widget]
+        widget = widget.parentWidget()
+    return ""
+
+
+@pytest.mark.parametrize("size", [(1280, 960), (1160, 776)], ids=["1280x960", "1160x776"])
+def test_nothing_destructive_lands_under_the_pointer_after_an_action(
+    card_page, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
+) -> None:
+    window, doc, ts, controller, view = card_page
+    window.resize(*size)
+    QApplication.processEvents()
+    card = view.hop_card
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", _real_confirm_destructive)
+
+    def _click(action: str) -> str:
+        button = card.button(action)
+        card.scroll_area().ensureWidgetVisible(button)
+        QApplication.processEvents()
+        point = button.mapToGlobal(button.rect().center())
+        assert _action_at(window, card, point) == action
+        button.click()
+        QApplication.processEvents()
+        return _action_at(window, card, point)
+
+    # Stage → Configure…; Remove row → Stage relaxation; Run local → Cancel.
+    assert _click("stage_relaxation") not in UNSAFE_UNDER_POINTER
+    answer_next_message_box(click="Remove 1 row")
+    assert _click("remove_relaxation") not in UNSAFE_UNDER_POINTER
+    assert _relaxation_buttons(card) == ["stage_relaxation"]
+    _click("stage_relaxation")
+    _submitting(window, monkeypatch)
+    assert _click("run_relaxation_local") not in UNSAFE_UNDER_POINTER
+    assert "cancel_relaxation" in _relaxation_buttons(card)
+
+
+def test_staging_without_the_initial_sites_inputs_says_it_used_the_defaults(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    window, doc, ts, controller, view = _open_card_page(
+        shown_main_window, tmp_path, monkeypatch, settings_by_side={}
+    )
+    view.hop_card.button("stage_relaxation").click()
+
+    assert view.hop_card.line_warnings("relaxation") == (
+        "Staged with the project's default settings: the initial site's input files were not found."
+    )
+
+
+def test_the_choose_window_stops_offering_to_stage_once_the_row_exists(card_page) -> None:
+    window, doc, ts, controller, view = card_page
+
+    def _saved_row():
+        (row,) = [
+            row for row in controller._saved_transition_state_rows(doc) if row.site_id == str(ts.id)
+        ]
+        return row
+
+    assert _saved_row().effective_can_stage_relaxation
+    _staged(card_page)
+
+    row = _saved_row()
+    assert not row.effective_can_stage_relaxation
+    assert row.stage_unavailable_reason == (
+        "This transition state is already staged in Muon Sites > Relaxations."
+    )
+    explorer = view.transition_state_explorer
+    explorer.set_saved_transition_states([row])
+    explorer._saved_table.selectRow(0)
+    QApplication.processEvents()
+    assert not explorer._stage_relaxation_button.isEnabled()
+    assert explorer._stage_relaxation_button.toolTip() == row.stage_unavailable_reason
+
+
+@pytest.mark.parametrize("clusters", [True, False], ids=["dialog-dismissed", "no-clusters"])
+def test_run_on_cluster_from_the_card_does_what_the_pages_run_on_cluster_does_for_one_row(
+    card_page, monkeypatch: pytest.MonkeyPatch, clusters: bool
+) -> None:
+    import mufinder.app.jobs_controller as jobs_controller_module
+
+    window, doc, ts, controller, view = card_page
+    key = _staged(card_page)
+    # Another row on the page, as a project with other sites to relax has.
+    other = seed_unrelaxed_transition_state(doc, name="TS 2", host_fractional=(0.5, 0.5, 0.25))
+    owner = window._muon_relaxation_controller
+    owner.stage_transition_state_row(other.representative_site_id, charge_state="positive_muon")
+    asked: list[str] = []
+
+    class _Dismissed:
+        DialogCode = QDialog.DialogCode
+
+        def __init__(self, **_kwargs) -> None:
+            asked.append("cluster dialog")
+
+        def exec(self) -> int:
+            return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(jobs_controller_module, "ClusterSubmissionDialog", _Dismissed)
+    monkeypatch.setattr(
+        jobs_controller_module,
+        "load_cluster_configs",
+        lambda _settings: [CONTINUATION_CLUSTER] if clusters else [],
+    )
+    monkeypatch.setattr(
+        window._jobs,
+        "_ready_or_offer_setup",
+        lambda is_ready, *, title, **_kwargs: bool(is_ready()) or asked.append(title) or False,
+    )
+    jobs_before = set(doc.jobs)
+
+    def _outcome():
+        outcome = (list(asked), window.statusBar().currentMessage(), set(doc.jobs) - jobs_before)
+        asked.clear()
+        window.statusBar().clearMessage()
+        return outcome
+
+    view.hop_card.button("run_relaxation_cluster").click()
+    from_card = _outcome()
+    page = window._muon_relaxation_view
+    assert page.select_rows_for_keys([key])
+    page._run_cluster_selected_rows()
+    from_page = _outcome()
+
+    assert from_card == from_page
+    assert from_card[0] == (["cluster dialog"] if clusters else ["No configured clusters"])
+    assert from_card[2] == set()
