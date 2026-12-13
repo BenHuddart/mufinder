@@ -828,8 +828,8 @@ A line above the list counts what the sampled positions show:
 Only verdicts are counted: a ``Not a direct saddle`` candidate is not, even
 when its sentence says the force along the hop is zero there. A hop with none
 of these verdicts that is not identity-only shows no line. The positions
-counted are only those MuFinder sampled: a point it did not try is not ruled
-out.
+counted are only those listed, a catalogued site's included (see `Catalogued
+sites at a candidate`_): a point MuFinder did not try is not ruled out.
 
 Catalogued sites at a candidate
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -3568,16 +3568,7 @@ def discover_transition_state_candidates(
     labelled.sort(key=transition_state_candidate_rank_key)
 
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
-    if not symmetry_determined:
-        hop_symmetry = HopSymmetry.UNDETERMINED
-    elif any(cand.verdict in CONSTRAINING_VERDICTS for cand in labelled):
-        hop_symmetry = HopSymmetry.CONSTRAINED
-    elif labelled and all(
-        cand.site is not None and cand.site.operation_count == 1 for cand in labelled
-    ):
-        hop_symmetry = HopSymmetry.IDENTITY_ONLY
-    else:
-        hop_symmetry = HopSymmetry.MIXED
+    hop_symmetry = _hop_symmetry_of(labelled, determined=symmetry_determined)
     return TransitionStateDiscovery(
         candidates=tuple(labelled),
         hop_symmetry=hop_symmetry,
@@ -3594,7 +3585,6 @@ def discover_transition_state_candidates(
                 exchanging_ops=tuple(exchanging_hop_ops),
                 fixing_ops=tuple(fixing_hop_ops),
                 symprec=float(symprec),
-                uep_field=uep_field,
                 corridor_radius_ang=corridor_radius,
                 judge=judge,
             )
@@ -3602,6 +3592,46 @@ def discover_transition_state_candidates(
             else None
         ),
     )
+
+
+def _hop_symmetry_of(
+    candidates: Sequence[TransitionStateCandidate], *, determined: bool
+) -> HopSymmetry:
+    """What a hop's listed candidates show of its symmetry."""
+
+    if not determined:
+        return HopSymmetry.UNDETERMINED
+    if any(cand.verdict in CONSTRAINING_VERDICTS for cand in candidates):
+        return HopSymmetry.CONSTRAINED
+    if candidates and all(
+        cand.site is not None and cand.site.operation_count == 1 for cand in candidates
+    ):
+        return HopSymmetry.IDENTITY_ONLY
+    return HopSymmetry.MIXED
+
+
+def listed_hop_symmetry(
+    discovery: TransitionStateDiscovery, candidates: Sequence[TransitionStateCandidate]
+) -> HopSymmetry:
+    """``discovery``'s hop symmetry for ``candidates``, its list with catalogued sites added.
+
+    Discovery's own summary stands until a catalogued site adds a candidate.
+    """
+
+    if not any(c.source == "catalogue_site" for c in candidates):
+        return discovery.hop_symmetry
+    return _hop_symmetry_of(
+        candidates, determined=discovery.hop_symmetry is not HopSymmetry.UNDETERMINED
+    )
+
+
+def _unwrapped_distance_ang(
+    candidate: TransitionStateCandidate, point_cartesian: np.ndarray, lattice: np.ndarray
+) -> float:
+    """How far ``candidate``'s unwrapped position is from ``point_cartesian``."""
+
+    here = np.asarray(candidate.unwrapped_fractional_position, dtype=float) @ lattice
+    return float(np.linalg.norm(here - point_cartesian))
 
 
 @dataclass(frozen=True, eq=False)
@@ -3616,7 +3646,6 @@ class _HopCandidateBuilder:
     exchanging_ops: tuple[HopOperation, ...]
     fixing_ops: tuple[HopOperation, ...]
     symprec: float
-    uep_field: UepField | None
     corridor_radius_ang: float
     judge: CandidateSiteJudge
 
@@ -3669,20 +3698,23 @@ def catalogue_site_candidates(
     cell_structure: Structure,
     catalogue: Sequence[tuple[str, Structure]],
     merge_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    uep_field: UepField | None = None,
 ) -> tuple[TransitionStateCandidate, ...]:
     """``discovery``'s candidates with the catalogued sites the hop's symmetry swaps it at.
 
     A catalogued muon, or an image of it under the hop's operations (taken as
     :func:`catalogue_site_matches` takes them), is a candidate when its position is
     judged ``Zero force at midpoint``, ``Exchange axis`` or ``Exchange plane`` by the
-    hop's site judge. Each image is placed at the periodic copy nearest the finite
+    hop's site judge. Each image is taken at the periodic copy nearest the finite
     unwrapped hop (over the 27 lattice shifts around the copy nearest the hop's
-    midpoint) and judged there, against the unwrapped endpoints. Only positions inside
+    midpoint) and judged there, against the unwrapped endpoints; of copies equally
+    near, the first with one of those verdicts is taken. Only positions inside
     discovery's search corridor count, as for every other seed; one on either endpoint
     does not. A position within ``merge_tolerance_ang`` of a candidate already listed
     adds the ``catalogue_site`` method to it, which keeps its own position; otherwise it
     is a new candidate at the exact position, found by ``catalogue_site``. The result is
-    ordered by :func:`transition_state_candidate_rank_key`. Without the hop's symmetry
+    ordered by :func:`transition_state_candidate_rank_key`; a new candidate's UEP is
+    read from ``uep_field`` when given. Without the hop's symmetry
     (``discovery.builder`` is ``None``) the candidates are returned unchanged.
     """
 
@@ -3707,8 +3739,22 @@ def catalogue_site_candidates(
         for image in images:
             near_mid = f_mid + np.asarray(nearest_image_delta(image, f_mid, lattice), dtype=float)
             copies = near_mid + shifts
-            distances = [_segment_distance_ang(copy @ lattice, r_start, r_end) for copy in copies]
-            f_point = copies[int(np.argmin(distances))]
+            distances = np.array(
+                [_segment_distance_ang(copy @ lattice, r_start, r_end) for copy in copies]
+            )
+            # Copies equally near a hop longer than the cell: the one on its swap element.
+            tied = np.flatnonzero(distances <= distances.min() + 1e-6)
+            f_point = next(
+                (
+                    copies[index]
+                    for index in tied
+                    if builder.judge.judge(copies[index], label=False).site.verdict
+                    in ZERO_ALONG_HOP_VERDICTS
+                ),
+                None,
+            )
+            if f_point is None:
+                continue
             r_point = f_point @ lattice
             if (
                 min(
@@ -3721,23 +3767,16 @@ def catalogue_site_candidates(
                 r_point, r_start, r_end, corridor_radius_ang=builder.corridor_radius_ang
             ):
                 continue
-            if any(
-                float(np.linalg.norm(np.asarray(c.cartesian_position_ang) - r_point)) <= tolerance
-                for c in added
-            ):
+            if any(_unwrapped_distance_ang(c, r_point, lattice) <= tolerance for c in added):
                 continue
             listed = next(
                 (
                     index
                     for index, c in enumerate(candidates)
-                    if float(np.linalg.norm(np.asarray(c.cartesian_position_ang) - r_point))
-                    <= tolerance
+                    if _unwrapped_distance_ang(c, r_point, lattice) <= tolerance
                 ),
                 None,
             )
-            position = builder.judge.judge(f_point, label=False)
-            if position.site.verdict not in ZERO_ALONG_HOP_VERDICTS:
-                continue
             if listed is not None:
                 merged.add(listed)
                 continue
@@ -3779,7 +3818,7 @@ def catalogue_site_candidates(
                 fixing_ops=builder.fixing_ops,
                 source="catalogue_site",
                 symprec=builder.symprec,
-                uep_field=builder.uep_field,
+                uep_field=uep_field,
             )
             labelled = builder.judge.judge(r_point @ inv_lattice)
             added.append(

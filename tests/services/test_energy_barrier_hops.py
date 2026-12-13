@@ -994,6 +994,55 @@ def test_a_catalogued_site_on_the_exchange_plane_is_listed_as_a_candidate(
     assert result.sites[own_match.key].name == record.name
 
 
+def test_a_catalogued_site_on_a_hop_longer_than_the_cell_is_taken_on_its_swap_plane(
+    tmp_path: Path,
+) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    # The final site two cells further on: the hop's mirror is at x = 1.5, and copies
+    # of the catalogued site at x = 0.5, 1.5 and 2.5 are all as near the hop.
+    longer = {**source, "path_end_fractional": [2.75, 0.25, 0.25], "path_length_ang": 12.5}
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [longer]
+    definition.parameters["configuration"]["sources"] = [longer]
+    seed_relaxed_transition_state(
+        service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
+    )
+    hop, discovery = _hop_discovery(document)
+
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    added = [c for c in result.candidates if "catalogue_site" in c.generating_methods]
+    assert added
+    assert {round(c.unwrapped_fractional_position[0], 6) for c in added} == {1.5}
+    assert {c.verdict for c in added} <= {SiteVerdict.EXCHANGE_PLANE, SiteVerdict.EXCHANGE_AXIS}
+
+
+def test_an_end_match_is_judged_at_the_ends_discovery_unwrapped(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    hop, discovery = _hop_discovery(document)
+    # Discovery carried the hop a cell on from where the stored path has it.
+    shifted = [
+        replace(
+            c,
+            start_fractional=(c.start_fractional[0] + 1.0, *c.start_fractional[1:]),
+            end_fractional=(c.end_fractional[0] + 1.0, *c.end_fractional[1:]),
+        )
+        for c in discovery.candidates
+    ]
+    end = shifted[0].end_fractional
+    moved = replace(discovery, candidates=(_moved_to(shifted[0], end), *shifted[1:]))
+
+    result = transition_state_catalogue_matches(document, hop, moved)
+
+    at_end = {m.key: m.symmetry_copy for m in result.candidates[0].catalogue_matches}
+    assert at_end[hop.product.key] is False
+
+
 def test_a_catalogued_site_in_another_charge_state_is_not_listed(tmp_path: Path) -> None:
     from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
 

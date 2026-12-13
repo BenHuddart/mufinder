@@ -1516,14 +1516,15 @@ def _catalogue_annotated_candidates(
     except ValueError:  # EnergyBarrierError, or a malformed cell
         return discovery.candidates
     lattice = np.asarray(hop.reactant.structure.lattice_vectors, dtype=float)
-    ends: dict[str, list[Sequence[float]]] = {}
-    ends.setdefault(hop.reactant.key, []).append(hop.path.start_fractional)
-    ends.setdefault(hop.product.key, []).append(hop.path.end_fractional)
     annotated: list[TransitionStateCandidate] = []
     for candidate, found in zip(candidates, matches, strict=True):
         if not found:
             annotated.append(candidate)
             continue
+        # The hop's ends as discovery unwrapped them, as the candidate carries them.
+        ends: dict[str, list[Sequence[float]]] = {}
+        ends.setdefault(hop.reactant.key, []).append(candidate.start_fractional)
+        ends.setdefault(hop.product.key, []).append(candidate.end_fractional)
         relabelled = []
         for match in found:
             if match.key in ends:
