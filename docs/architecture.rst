@@ -3283,15 +3283,19 @@ Controller summary
        own rule, the caller's recheck (one call for the whole batch) and the
        geometry each was planned on, and returns a
        ``MuonHessianSubmission`` (``mufinder.services.muon_hessians``) for each
-       source: ``submitted`` (its job went to the runner and did not end
-       there), ``skipped`` or ``refused`` with a reason. The
+       source: ``submitted`` (the runner took its job, which is active),
+       ``skipped`` or ``refused`` with a reason. A finished legacy singlepoint
+       is no Hessian and leaves its source missing; a running one does not. The
        muon-only scope a batch asks for holds only while it is planned, and is
        recorded with the job once it is accepted. ``configure_row`` and
        ``run_row`` act on a listed row as its ``Configure…`` and run buttons
-       do; ``cancel_row_job`` and ``inspect_row_failure`` act only while the
-       row still shows that job (inspection through ``inspect_failed_requested``);
-       ``show_row`` shows the page with the row of a given job selected (an
-       earlier definition's result under its own row), else the source's row;
+       do, only while the row holds the job the caller shows (none for a
+       staged row; ``shows_row`` asks); ``cancel_row_job`` and
+       ``inspect_row_failure`` act only while the row still shows that job
+       (inspection through ``inspect_failed_requested``); ``show_row`` shows
+       the page with the row of a given job selected (an earlier definition's
+       result under its own row) and shows nothing for a job without a row,
+       else the source's row;
        ``site_name`` names
        a source as the page's questions do; ``ensure_and_run_muon_hessian``
        adds one source and runs it, asking before it replaces a result.
@@ -3414,14 +3418,17 @@ Controller summary
        ``Run missing Hessians…`` asks where to run once (when a cluster is set
        up) and hands every line Quantum Corrections has neither a row nor a
        job for (``missing_hessian_lines``) to ``run_missing_muon_hessians``,
-       with a recheck that the source is still one of the hop's missing lines;
+       with a recheck that the source is still one of the hop's missing lines,
+       on the geometry it was offered on;
        the status bar gives each outcome in one sentence
        (``hessian_batch_status``). A line's own buttons act on its Quantum
        Corrections row by disposition, and cancelling asks first, naming the
        other hops that use the Hessian (``hops_linking_transition_state`` for
-       the saddle's, ``hops_through_site`` for an endpoint's). The card's
+       the saddle's, ``hops_through_site`` for an endpoint's); a job the row no
+       longer shows is cancelled from the Job Dashboard. The card's
        ``Nudge off ridge`` needs a current higher-order verdict, the hop's own
-       tangent (no other hop's) and a link it can change; it saves the child
+       tangent (no other hop's) and a link it can change, checked again with
+       the Hessian result and geometry after its question; it saves the child
        and links it to the hop through ``set_path_saddle``, leaving the
        parent's other links, and when the hop refuses the link the child stays
        saved and the parent linked.

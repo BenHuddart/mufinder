@@ -1802,9 +1802,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
             return "already in Quantum Corrections"
         _definition, job, _result = find_phonon_job_for_source_key(document, key)
         if job is not None or any(
-            self.legacy_singlepoint_job_for_key(definition, key) is not None
+            (legacy := self.legacy_singlepoint_job_for_key(definition, key)) is not None
+            and legacy.status == JobStatus.ACTIVE
             for definition in self.definitions()
         ):
+            # A finished legacy singlepoint is no Hessian: a phonon job may follow it.
             return "already has a Hessian job"
         return ""
 
@@ -1828,8 +1830,8 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         answer leaves it out. Both checks run again at acceptance, with the
         geometry each was planned on, so a source reclassified, given a job or
         relaxed again while the dialogs were open is left out then. Returns
-        each source's outcome, in the order given: ``submitted`` once its job
-        went to the runner without ending there.
+        each source's outcome, in the order given: ``submitted`` once the
+        runner took its job (the job is active).
         """
 
         keys = list(dict.fromkeys(str(key).strip() for key in source_keys if str(key).strip()))
@@ -1891,8 +1893,9 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                     dispatched[key] = MuonHessianSubmission(key, "skipped", at_acceptance[key])
                 elif job is None or job.id in jobs_before:
                     dispatched[key] = MuonHessianSubmission(key, "refused", "not submitted")
-                elif job.status == JobStatus.ENDED:
-                    # Created on acceptance, but the runner did not take it.
+                elif job.status != JobStatus.ACTIVE:
+                    # Created on acceptance, but the runner did not take it: a job it
+                    # takes is active (submitting) before the submission returns.
                     dispatched[key] = MuonHessianSubmission(key, "refused", "did not start")
                 else:
                     dispatched[key] = MuonHessianSubmission(key, "submitted")
@@ -1961,27 +1964,37 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         candidate = self.candidate_by_key(key)
         return self.site_names([candidate])[0] if candidate is not None else key
 
-    def configure_row(self, key: str) -> bool:
+    def shows_row(self, key: str, job_id: UUID | None) -> bool:
+        """Whether the page lists row ``key`` holding job ``job_id`` (``None``: holding none)."""
+
+        if key not in {row.key for row in self.listed_rows()}:
+            return False
+        return [job.id for job in self.jobs_for_keys([key])] == ([job_id] if job_id else [])
+
+    def configure_row(self, key: str, job_id: UUID | None = None) -> bool:
         """Open row ``key``'s ``Configure…`` dialog over the window, as the row's own button does.
 
         Accepting stores the row's parameters and saves; dismissing changes
         nothing. Returns whether it was accepted; ``False`` for a source the
-        page does not list.
+        page does not list, or whose row holds another job than ``job_id``.
         """
 
-        if key not in {row.key for row in self.listed_rows()}:
+        if not self.shows_row(key, job_id):
             return False
         return self.configure_sources([key])
 
-    def run_row(self, key: str, *, target: Literal["local", "cluster"]) -> bool:
+    def run_row(
+        self, key: str, *, target: Literal["local", "cluster"], job_id: UUID | None = None
+    ) -> bool:
         """Run row ``key`` on ``target`` as the page's ``Run local`` / ``Run on cluster`` does.
 
         :meth:`submit` for that row alone, with its checks and questions and
         the submission dialog the target shows. Returns whether anything was
-        submitted; ``False`` for a source the page does not list.
+        submitted; ``False`` for a source the page does not list, or whose
+        row holds another job than ``job_id``.
         """
 
-        if key not in {row.key for row in self.listed_rows()}:
+        if not self.shows_row(key, job_id):
             return False
         self.submit([key], target=target)
         return self._last_submit_dispatched
@@ -2031,7 +2044,11 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         """
 
         if job_id is not None:
-            key = str(self.key_for_job(job_id) or key)
+            row_key = self.key_for_job(job_id)
+            if row_key is None:
+                # The job has no row on this page: show no other row in its place.
+                return False
+            key = str(row_key)
         route = self.route
         if route is not None:
             self._deps.show_page(route)

@@ -201,6 +201,7 @@ from mufinder.services.source_candidates import (
     neb_barrier_energies,
     newest_phonon_results,
     phonon_source_candidate_by_key,
+    phonon_source_geometry_fingerprint,
     phonon_source_is_transition_state,
     quantum_source_candidate_by_key,
     quantum_source_relative_energies,
@@ -455,9 +456,13 @@ class MuonHessianOwner(Protocol):
         recheck: Callable[[Sequence[str]], Mapping[str, str]] | None = None,
     ) -> tuple[MuonHessianSubmission, ...]: ...
 
-    def configure_row(self, key: str) -> bool: ...
+    def shows_row(self, key: str, job_id: UUID | None) -> bool: ...
 
-    def run_row(self, key: str, *, target: Literal["local", "cluster"]) -> bool: ...
+    def configure_row(self, key: str, job_id: UUID | None = None) -> bool: ...
+
+    def run_row(
+        self, key: str, *, target: Literal["local", "cluster"], job_id: UUID | None = None
+    ) -> bool: ...
 
     def cancel_row_job(self, key: str, job_id: UUID) -> bool: ...
 
@@ -1614,6 +1619,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             )
             return None
 
+        basis = self._nudge_basis(document, record)
         choice = workflow_table_utils.confirm_choice(
             self.dialog_parent(),
             "Nudge off ridge",
@@ -1629,6 +1635,17 @@ class EnergyBarriersController(CompletedRowEditsController):
             escape="cancel",
         )
         if choice not in ("plus", "minus"):
+            return None
+        # A job can finish while the question is open: nudge only the geometry and
+        # Hessian the modes and direction were read from.
+        refusal = self._card_nudge_refusal(hop_key, record) if hop_key else ""
+        if not refusal and self._nudge_basis(document, record) != basis:
+            refusal = (
+                f"'{record.name}' or its Hessian changed while the question was open. "
+                "Nothing was created; nudge again to use them as they are now."
+            )
+        if refusal:
+            self._deps.show_warning("Nudge off ridge unavailable", refusal)
             return None
         direction_sign = 1 if choice == "plus" else -1
         try:
@@ -1669,6 +1686,21 @@ class EnergyBarriersController(CompletedRowEditsController):
         # The status bar's last word: linking writes its own sentence.
         self._context.status_message(message)
         return child
+
+    @staticmethod
+    def _nudge_basis(
+        document: ProjectDocument, record: StoppingSite
+    ) -> tuple[UUID | None, str | None]:
+        """The Hessian result and source geometry a nudge of ``record`` reads its modes from."""
+
+        _definition, _job, result = find_phonon_job_for_source_key(document, record.source_key)
+        candidate = phonon_source_candidate_by_key(
+            document, record.source_key, include_unrelaxed_transition_states=True
+        )
+        fingerprint = (
+            phonon_source_geometry_fingerprint(candidate) if candidate is not None else None
+        )
+        return (result.id if result is not None else None, fingerprint)
 
     def _nudge_detail(self, record: StoppingSite, hop_key: str) -> str:
         """What a nudge keeps and, from a hop's card, which link it replaces."""
@@ -2677,6 +2709,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         roles = {
             line.source_key: hessian_role_word(projection, line_id) for line_id, line in missing
         }
+        # The geometry each was offered on: one relaxed again while a question is
+        # open keeps its key, so the recheck compares geometries too.
+        offered_geometry = {source_key: self._source_geometry(source_key) for source_key in roles}
         target: Literal["local", "cluster"] = "local"
         if self._deps.has_cluster_profiles():
             choice = workflow_table_utils.confirm_choice(
@@ -2713,11 +2748,21 @@ class EnergyBarriersController(CompletedRowEditsController):
                     )
                 elif line.disposition is not OwnerDisposition.MISSING:
                     reasons[source_key] = "no longer missing"
+                elif self._source_geometry(source_key) != offered_geometry.get(source_key):
+                    reasons[source_key] = "its geometry changed"
             return reasons
 
         outcomes = owner.run_missing_muon_hessians(list(roles), target=target, recheck=_recheck)
         self._context.status_message(hessian_batch_status(outcomes, roles))
         return any(item.outcome == "submitted" for item in outcomes)
+
+    def _source_geometry(self, source_key: str) -> str | None:
+        """The fingerprint of the geometry a Hessian of ``source_key`` would run on now."""
+
+        candidate = phonon_source_candidate_by_key(
+            self._context.document(), source_key, include_unrelaxed_transition_states=True
+        )
+        return phonon_source_geometry_fingerprint(candidate) if candidate is not None else None
 
     def _run_hessian_row_action(self, action: str, key: str) -> bool:
         owner = self._deps.muon_hessians
@@ -2742,11 +2787,18 @@ class EnergyBarriersController(CompletedRowEditsController):
                 return True
             self._context.status_message("Quantum Corrections does not list this Hessian's row")
             return False
+        if verb in ("configure", "run_local", "run_cluster") and not owner.shows_row(
+            source_key, line.job_id
+        ):
+            self._context.status_message(
+                "Quantum Corrections does not show this Hessian's row; open it from that page"
+            )
+            return False
         if verb == "configure":
-            return owner.configure_row(source_key)
+            return owner.configure_row(source_key, line.job_id)
         if verb in ("run_local", "run_cluster"):
             target: Literal["local", "cluster"] = "local" if verb == "run_local" else "cluster"
-            return owner.run_row(source_key, target=target)
+            return owner.run_row(source_key, target=target, job_id=line.job_id)
         job_id = line.job_id
         if job_id is None:
             return False
@@ -2762,7 +2814,17 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not self._confirm_hessian_cancel(projection, line_id, line):
             return False
         if not owner.cancel_row_job(source_key, job_id):
-            self._context.status_message("The Hessian had already finished; nothing was cancelled")
+            document = self._context.document()
+            job = document.jobs.get(job_id) if document is not None else None
+            if job is not None and job.status == JobStatus.ACTIVE:
+                self._context.status_message(
+                    "Quantum Corrections does not show this Hessian's job; cancel it from the "
+                    "Job Dashboard"
+                )
+            else:
+                self._context.status_message(
+                    "The Hessian had already finished; nothing was cancelled"
+                )
             return False
         return True
 

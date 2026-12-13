@@ -5491,29 +5491,17 @@ def _phonon_scope_by_key(controller) -> dict[str, object]:
     return dict(definition.parameters.get("phonon_scopes_by_label", {}))
 
 
-def _record_choices(monkeypatch: pytest.MonkeyPatch, answer: str) -> list[dict[str, object]]:
-    from mufinder.app import workflow_table_utils
-
-    calls: list[dict[str, object]] = []
-
-    def _answer(_parent, title, text, choices, **kwargs):
-        calls.append({"title": title, "text": text, "choices": choices, **kwargs})
-        return answer
-
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _answer)
-    return calls
-
-
 def test_missing_hessians_go_in_one_submission_as_muon_only_rows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answered_choices: list[dict[str, object]],
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    questions = _record_choices(monkeypatch, "cancel")
 
     outcomes = controller.run_missing_muon_hessians([relaxed_ts_key, eq_key], target="local")
 
@@ -5521,7 +5509,7 @@ def test_missing_hessians_go_in_one_submission_as_muon_only_rows(
         (relaxed_ts_key, "submitted"),
         (eq_key, "submitted"),
     ]
-    assert questions == []
+    assert answered_choices == []
     assert len(backend.calls) == 1
     assert len(backend.calls[0][0]) == 2
     rows = _rows_by_key(controller)
@@ -5538,9 +5526,8 @@ def test_a_source_with_a_row_or_a_job_is_never_submitted_again(
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
     controller.run_missing_muon_hessians([eq_key], target="local")
     controller.ensure_definition([relaxed_ts_key])
     backend.calls.clear()
@@ -5555,13 +5542,14 @@ def test_a_source_with_a_row_or_a_job_is_never_submitted_again(
 
 
 def test_an_unrelaxed_saddle_is_asked_about_once_and_left_out_when_declined(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answered_choices: list[dict[str, object]],
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, _relaxed, unrelaxed_key = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    questions = _record_choices(monkeypatch, "cancel")
 
     outcomes = controller.run_missing_muon_hessians([unrelaxed_key, eq_key], target="local")
 
@@ -5569,29 +5557,30 @@ def test_an_unrelaxed_saddle_is_asked_about_once_and_left_out_when_declined(
         ("skipped", "not relaxed"),
         ("submitted", ""),
     ]
-    (question,) = questions
+    (question,) = answered_choices
     assert question["title"] == "Run unrelaxed transition-state pre-screen?"
     assert controller.site_name(unrelaxed_key) in str(question["text"])
     # With others going ahead, the safe answer says what it does.
-    assert question["choices"] == (("run", "Run pre-screen"), ("cancel", "Skip pre-screen"))
+    assert question["choices"] == [("run", "Run pre-screen"), ("cancel", "Skip pre-screen")]
     assert (question["default"], question["escape"]) == ("cancel", "cancel")
     assert unrelaxed_key not in _rows_by_key(controller)
     assert len(backend.calls) == 1
 
 
 def test_an_unrelaxed_saddle_alone_is_cancelled_by_the_pre_screen_question(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    answered_choices: list[dict[str, object]],
 ) -> None:
     service = ProjectService()
     document, output_root, _eq, _relaxed, unrelaxed_key = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    questions = _record_choices(monkeypatch, "cancel")
 
     (outcome,) = controller.run_missing_muon_hessians([unrelaxed_key], target="local")
 
     assert (outcome.outcome, outcome.reason) == ("skipped", "not relaxed")
-    assert questions[0]["choices"] == (("run", "Run pre-screen"), ("cancel", "Cancel"))
+    assert answered_choices[0]["choices"] == [("run", "Run pre-screen"), ("cancel", "Cancel")]
     assert backend.calls == []
     assert unrelaxed_key not in {row.key for row in controller.listed_rows()}
 
@@ -5601,9 +5590,16 @@ def test_an_accepted_pre_screen_is_submitted_without_asking_again(
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, _relaxed, unrelaxed_key = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    questions = _record_choices(monkeypatch, "run")
+    from mufinder.app import workflow_table_utils
+
+    questions: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_choice",
+        lambda _parent, title, *_args, **_kwargs: questions.append(title) or "run",
+    )
 
     outcomes = controller.run_missing_muon_hessians([unrelaxed_key, eq_key], target="local")
 
@@ -5621,7 +5617,6 @@ def test_a_dismissed_submission_dialog_submits_and_lists_nothing(
     )
     backend = RecordingBackend(accept=False)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
 
     outcomes = controller.run_missing_muon_hessians([eq_key, relaxed_ts_key], target="local")
 
@@ -5633,6 +5628,7 @@ def test_a_dismissed_submission_dialog_submits_and_lists_nothing(
     assert controller.listed_rows() == []
     # Run again after dismissing: both still missing, both go.
     backend.accept = True
+    backend.start = True
     again = controller.run_missing_muon_hessians([eq_key, relaxed_ts_key], target="local")
     assert [item.outcome for item in again] == ["submitted", "submitted"]
 
@@ -5644,9 +5640,8 @@ def test_a_source_that_changed_while_the_dialog_was_open_is_left_out_at_acceptan
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
     asked: list[list[str]] = []
 
     def _recheck(keys) -> dict[str, str]:
@@ -5676,9 +5671,8 @@ def test_everything_left_out_at_acceptance_starts_nothing(
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, _relaxed, _unrelaxed = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
     asked: list[list[str]] = []
 
     def _recheck(keys) -> dict[str, str]:
@@ -5697,9 +5691,8 @@ def test_a_full_cell_endpoint_result_is_never_replaced_by_a_batch(
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, _relaxed, _unrelaxed = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
     controller.ensure_definition([eq_key])
     (job,) = controller.materialize([eq_key])
     set_job_state(job, JobStatus.COMPLETED)
@@ -5718,9 +5711,8 @@ def test_the_pages_own_submission_of_a_stopping_site_stays_full_cell_after_a_bat
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
-    _record_choices(monkeypatch, "cancel")
     controller.run_missing_muon_hessians([relaxed_ts_key], target="local")
 
     controller.ensure_definition([eq_key])
@@ -5733,7 +5725,7 @@ def test_configure_and_run_a_row_by_key_refuse_a_source_the_page_does_not_list(
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, _relaxed, _unrelaxed = _host_with_eq_and_ts(service, tmp_path)
-    backend = RecordingBackend()
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
 
     assert controller.configure_row(eq_key) is False
@@ -5741,8 +5733,23 @@ def test_configure_and_run_a_row_by_key_refuse_a_source_the_page_does_not_list(
     assert backend.calls == []
 
     controller.ensure_definition([eq_key])
-    assert controller.run_row(eq_key, target="local") is True
+    (job,) = controller.materialize([eq_key])
+    # The row holds a job: an action bound to no job, or to another, is refused.
+    assert controller.shows_row(eq_key, job.id) is True
+    assert controller.configure_row(eq_key) is False
+    assert controller.run_row(eq_key, target="local", job_id=uuid4()) is False
+    assert backend.calls == []
+    assert controller.run_row(eq_key, target="local", job_id=job.id) is True
     assert len(backend.calls) == 1
+
+
+def test_showing_a_job_the_page_has_no_row_for_selects_no_other_row(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, output_root, eq_key, _relaxed, _unrelaxed = _host_with_eq_and_ts(service, tmp_path)
+    controller = _quantum_document_controller(service, document, output_root)
+    controller.ensure_definition([eq_key])
+
+    assert controller.show_row(eq_key, uuid4()) is False
 
 
 def test_cancel_by_key_acts_only_on_the_job_the_row_shows_while_it_runs(tmp_path: Path) -> None:
@@ -5784,8 +5791,9 @@ def test_a_source_whose_geometry_moved_while_the_dialog_was_open_is_left_out(
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    _record_choices(monkeypatch, "cancel")
-    controller = _quantum_document_controller(service, document, output_root)
+    controller = _quantum_document_controller(
+        service, document, output_root, local_backend=RecordingBackend(start=True)
+    )
     real_describe = controller.describe_rows
 
     def _relaxed_meanwhile(keys, **kwargs):
@@ -5817,23 +5825,23 @@ def test_a_source_whose_geometry_moved_while_the_dialog_was_open_is_left_out(
     assert relaxed_ts_key not in {row.key for row in controller.listed_rows()}
 
 
+@pytest.mark.parametrize("left", [JobStatus.ENDED, JobStatus.DEFINED])
 def test_a_hessian_the_runner_did_not_take_is_not_reported_submitted(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: JobStatus
 ) -> None:
     service = ProjectService()
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    _record_choices(monkeypatch, "cancel")
     holder: dict[str, object] = {}
 
     def _runner(jobs, **kwargs):
         accept_submission(jobs, kwargs)
-        # The runner takes the stopping site's job and fails the saddle's.
+        # The runner takes the stopping site's job; the saddle's it fails or skips.
         controller = holder["controller"]
         for job in jobs:
             failed = controller.key_for_job(job.id) == relaxed_ts_key
-            set_job_state(job, JobStatus.ENDED if failed else JobStatus.ACTIVE)
+            set_job_state(job, left if failed else JobStatus.ACTIVE)
 
     controller = _quantum_document_controller(service, document, output_root, local_backend=_runner)
     holder["controller"] = controller
@@ -5856,8 +5864,7 @@ def test_a_running_legacy_singlepoint_of_an_earlier_definition_is_not_missing(
     document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
         service, tmp_path
     )
-    backend = RecordingBackend()
-    _record_choices(monkeypatch, "cancel")
+    backend = RecordingBackend(start=True)
     controller = _quantum_document_controller(service, document, output_root, local_backend=backend)
     earlier = controller.active_definition()
     assert earlier is not None
@@ -5875,3 +5882,27 @@ def test_a_running_legacy_singlepoint_of_an_earlier_definition_is_not_missing(
     (outcome,) = controller.run_missing_muon_hessians([eq_key], target="local")
     assert outcome.outcome == "skipped"
     assert backend.calls == []
+
+
+def test_a_finished_legacy_singlepoint_leaves_its_hessian_missing(tmp_path: Path) -> None:
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
+
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(service, document, output_root)
+    earlier = controller.active_definition()
+    assert earlier is not None
+    _bind_legacy_singlepoint(service, document, earlier, eq_key, status=JobStatus.COMPLETED)
+    newer = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={"configuration": {"selected_sources": [relaxed_ts_key]}},
+    )
+    newer.created_at = earlier.created_at + timedelta(days=1)
+    document.calculations[newer.id] = newer
+
+    # A finished singlepoint is no Hessian: a phonon job may follow it.
+    assert controller.missing_hessian_reason(eq_key) == ""

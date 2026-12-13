@@ -583,6 +583,15 @@ class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
     def show_row(self, key, job_id=None):
         return self._answer("show_row", True, key, job_id)
 
+    def shows_row(self, key, job_id):
+        return self._answer("shows_row", True, key, job_id)
+
+    def configure_row(self, key, job_id=None):
+        return self._answer("configure_row", True, key, job_id)
+
+    def run_row(self, key, *, target, job_id=None):
+        return self._answer("run_row", True, key, target=target, job_id=job_id)
+
     def site_name(self, key):
         return self._answer("site_name", key, key)
 

@@ -4811,6 +4811,91 @@ def test_a_hessian_that_got_a_job_meanwhile_is_skipped_not_submitted_twice(
     assert statuses[-1] == "Submitted 2 muon Hessians; skipped the saddle: no longer missing"
 
 
+def test_a_source_relaxed_again_during_the_questions_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.workflow_controllers import energy_barriers as energy_barriers_module
+
+    holder: dict[str, object] = {}
+
+    def _submit(keys, *, target, recheck):
+        from mufinder.services.muon_hessians import MuonHessianSubmission
+
+        # The saddle is relaxed again while the questions are open: same key, new geometry.
+        saddle_key = holder["saddle_key"]
+        real = energy_barriers_module.phonon_source_geometry_fingerprint
+        monkeypatch.setattr(
+            energy_barriers_module,
+            "phonon_source_geometry_fingerprint",
+            lambda candidate: "moved" if candidate.key == saddle_key else real(candidate),
+        )
+        reasons = recheck(keys)
+        return tuple(
+            MuonHessianSubmission(key, "skipped", reasons[key])
+            if key in reasons
+            else MuonHessianSubmission(key, "submitted")
+            for key in keys
+        )
+
+    owner = FakeMuonHessianOwner(run_missing_muon_hessians=_submit)
+    _service, _document, _definition, _source, _ts, controller, view, _owner, statuses, _w = (
+        _hessian_card_hop(tmp_path, muon_hessians=owner)
+    )
+    holder["saddle_key"] = _hessian_line(controller, "hessian").source_key
+    _shown_card(controller, view)
+
+    controller.run_card_action("run_missing_hessians", "source-key")
+
+    assert statuses[-1] == "Submitted 2 muon Hessians; skipped the saddle: its geometry changed"
+
+
+def test_cancelling_a_running_hessian_quantum_corrections_cannot_reach_points_to_the_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    owner = FakeMuonHessianOwner(cancel_row_job=False)
+    service, document, _definition, _source, _ts, controller, view, _o, statuses, _w = (
+        _hessian_card_hop(tmp_path, muon_hessians=owner)
+    )
+    _bind_on_current_geometry(
+        service, document, controller, "final_hessian", status=JobStatus.ACTIVE
+    )
+    _shown_card(controller, view)
+    monkeypatch.setattr(workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True)
+
+    controller.run_card_action("cancel_final_hessian", "source-key")
+    assert statuses[-1] == (
+        "Quantum Corrections does not show this Hessian's job; cancel it from the Job Dashboard"
+    )
+
+
+def test_a_staged_hessian_whose_row_holds_another_job_is_not_run_from_the_card(
+    tmp_path: Path,
+) -> None:
+    from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
+
+    owner = FakeMuonHessianOwner(shows_row=False)
+    _service, document, _definition, _source, _ts, controller, view, _o, statuses, _w = (
+        _hessian_card_hop(tmp_path, muon_hessians=owner)
+    )
+    final_key = _hessian_line(controller, "final_hessian").source_key
+    listed = _CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={"configuration": {"selected_sources": [final_key]}},
+    )
+    document.calculations[listed.id] = listed
+    _shown_card(controller, view)
+
+    controller.run_card_action("run_final_hessian_local", "source-key")
+
+    assert owner.names() == ["shows_row"]
+    assert statuses[-1] == (
+        "Quantum Corrections does not show this Hessian's row; open it from that page"
+    )
+
+
 def test_run_missing_hessians_does_nothing_once_nothing_is_missing(tmp_path: Path) -> None:
     service, document, _definition, _source, _ts, controller, view, owner, statuses, _w = (
         _hessian_card_hop(tmp_path)
@@ -4849,9 +4934,12 @@ def test_a_staged_hessians_buttons_act_on_its_quantum_corrections_row(tmp_path: 
         controller.run_card_action(action, "source-key")
 
     assert [(name, args, kwargs) for name, args, kwargs in owner.calls] == [
-        ("configure_row", (final_key,), {}),
-        ("run_row", (final_key,), {"target": "local"}),
-        ("run_row", (final_key,), {"target": "cluster"}),
+        ("shows_row", (final_key, None), {}),
+        ("configure_row", (final_key, None), {}),
+        ("shows_row", (final_key, None), {}),
+        ("run_row", (final_key,), {"target": "local", "job_id": None}),
+        ("shows_row", (final_key, None), {}),
+        ("run_row", (final_key,), {"target": "cluster", "job_id": None}),
         ("show_row", (final_key, None), {}),
     ]
 
@@ -4965,7 +5053,7 @@ def test_a_second_click_while_a_hessian_action_is_open_does_nothing(tmp_path: Pa
 
     holder: dict[str, object] = {}
 
-    def _configure(_key):
+    def _configure(_key, _job_id=None):
         # The dialog is open: the user clicks Run missing Hessians… on the card again.
         holder["again"] = holder["controller"].run_hessian_action(
             "run_missing_hessians", "source-key"
@@ -4989,7 +5077,7 @@ def test_a_second_click_while_a_hessian_action_is_open_does_nothing(tmp_path: Pa
     controller.run_card_action("configure_saddle_hessian", "source-key")
 
     assert holder["again"] is False
-    assert owner.names() == ["configure_row"]
+    assert owner.names() == ["shows_row", "configure_row"]
 
 
 def test_unlinking_one_hop_keeps_the_other_hops_link(
@@ -5134,14 +5222,17 @@ def test_a_refused_relink_keeps_the_child_and_the_parents_link(
     from mufinder.app import workflow_table_utils
 
     document, definition, record, controller, statuses, warnings = _nudge_controller(tmp_path)
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "plus")
+    real_set_path_saddle = controller.set_path_saddle
 
-    def _answer_then_start_the_neb(*_a, **_k):
+    def _start_the_neb_then_relink(keys, site_id):
+        # The hop's NEB starts after the child is saved, before it is linked.
         neb = _neb_job(ProjectService(), document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
         set_job_state(neb, "running")
         definition.parameters.setdefault("job_ids_by_label", {})["source-key"] = str(neb.id)
-        return "plus"
+        return real_set_path_saddle(keys, site_id)
 
-    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _answer_then_start_the_neb)
+    monkeypatch.setattr(controller, "set_path_saddle", _start_the_neb_then_relink)
 
     child = controller.nudge_transition_state_off_ridge_action(str(record.id), hop_key="source-key")
 
@@ -5152,6 +5243,52 @@ def test_a_refused_relink_keeps_the_child_and_the_parents_link(
     assert statuses[-1] == (
         f"Created nudged transition state '{child.name}'; this hop still links '{record.name}'"
     )
+
+
+def test_a_nudge_whose_hop_or_hessian_changed_during_the_question_creates_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+    from mufinder.app.workflow_controllers import energy_barriers as energy_barriers_module
+
+    document, definition, record, controller, _statuses, warnings = _nudge_controller(tmp_path)
+    sites_before = set(document.stopping_sites)
+
+    def _answer_then_start_the_neb(*_a, **_k):
+        neb = _neb_job(ProjectService(), document, "barrier_neb", NUDGED_ELASTIC_BAND_CALC_TYPE)
+        set_job_state(neb, "running")
+        definition.parameters.setdefault("job_ids_by_label", {})["source-key"] = str(neb.id)
+        return "plus"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _answer_then_start_the_neb)
+    assert (
+        controller.nudge_transition_state_off_ridge_action(str(record.id), hop_key="source-key")
+        is None
+    )
+    assert warnings[-1][1].startswith("Wait for the hop's NEB job to finish")
+    assert set(document.stopping_sites) == sites_before
+
+    document2, _d2, record2, controller2, _s2, warnings2 = _nudge_controller(tmp_path / "moved")
+    sites_before2 = set(document2.stopping_sites)
+
+    def _answer_then_relax_again(*_a, **_k):
+        # Another relaxation finishes: the saddle's geometry is not the one the modes are from.
+        monkeypatch.setattr(
+            energy_barriers_module, "phonon_source_geometry_fingerprint", lambda _c: "moved"
+        )
+        return "plus"
+
+    monkeypatch.setattr(workflow_table_utils, "confirm_choice", _answer_then_relax_again)
+    assert (
+        controller2.nudge_transition_state_off_ridge_action(str(record2.id), hop_key="source-key")
+        is None
+    )
+    assert warnings2[-1] == (
+        "Nudge off ridge unavailable",
+        f"'{record2.name}' or its Hessian changed while the question was open. Nothing was "
+        "created; nudge again to use them as they are now.",
+    )
+    assert set(document2.stopping_sites) == sites_before2
 
 
 def test_the_card_does_not_nudge_a_first_order_saddle(

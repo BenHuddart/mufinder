@@ -304,7 +304,9 @@ The step card
     offers for its row: ``Configure…``, ``Run local`` and ``Run on cluster``
     while it is staged; ``Cancel`` while its job is queued or running, which
     asks first and names the site and the other hops that use the same
-    Hessian; ``Inspect failure`` for a job that failed or stopped; and the
+    Hessian (a job ``Quantum Corrections`` no longer shows under its row is
+    cancelled from the Job Dashboard, which the status bar says); ``Inspect
+    failure`` for a job that failed or stopped; and the
     link ``Quantum Corrections →``, after the line's buttons, which opens the
     row on that page, for a line with a row or a job and no usable result
     (a usable result offers ``Open modes`` instead). The saddle's line keeps
@@ -322,7 +324,9 @@ The step card
     higher-order saddle, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
-    its question names the hop whose link it replaces.
+    its question names the hop whose link it replaces. If the link, the
+    saddle's geometry or its Hessian changes while the question is open,
+    nothing is created and a message says to nudge again.
     If the hop refuses the new link, the new transition state stays saved,
     the parent stays linked and the status bar says both. Negative
     energies carry a true minus sign (``−10 meV``).

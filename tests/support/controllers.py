@@ -66,36 +66,45 @@ class RecordingBackend:
     calls ``on_accepted`` (a workflow that creates its jobs then), clearing no
     output, or else applies a ``run_again`` plan to the jobs it is given;
     ``accept=False`` stands for a cancelled dialog, which applies nothing.
+    With ``start`` it also puts the jobs ``on_accepted`` lets go ahead in
+    ``submitting``, as a runner taking them does.
     """
 
-    def __init__(self, *, accept: bool = True) -> None:
+    def __init__(self, *, accept: bool = True, start: bool = False) -> None:
         self.calls: list[tuple[list[Job], dict[str, object]]] = []
         self.accept = accept
+        self.start = start
 
     def __call__(self, jobs: list[Job], **kwargs: object) -> None:
         self.calls.append((list(jobs), dict(kwargs)))
         if self.accept:
-            accept_submission(jobs, kwargs)
+            accepted = accept_submission(jobs, kwargs)
+            if self.start:
+                for job in accepted:
+                    set_job_state(job, JobStatus.ACTIVE)
 
 
-def accept_submission(jobs: list[Job], kwargs: Mapping[str, object]) -> None:
+def accept_submission(jobs: list[Job], kwargs: Mapping[str, object]) -> list[Job]:
     """Do what a submit backend does with ``jobs`` once its dialog is accepted, clearing no output.
 
     Calls ``on_accepted`` (a workflow that creates its jobs then), else applies
-    a ``run_again`` plan. For a test that stands in for a backend.
+    a ``run_again`` plan. Returns the jobs that go ahead. For a test that
+    stands in for a backend.
     """
 
     run_again = kwargs.get("run_again")
     on_accepted = kwargs.get("on_accepted")
     if callable(on_accepted):
         start_again = run_again.start_again_job_ids if isinstance(run_again, RunAgainPlan) else ()
-        on_accepted(
+        accepted = on_accepted(
             jobs,
             {job.id for job in jobs if job.id in start_again},
             lambda restarting: (list(restarting), []),
         )
-    elif isinstance(run_again, RunAgainPlan):
+        return list(getattr(accepted, "jobs", jobs))
+    if isinstance(run_again, RunAgainPlan):
         run_again.prepare(jobs)
+    return list(jobs)
 
 
 def start_again_by_reset(service: ProjectService) -> Callable[[object], RunAgainPlan]:
