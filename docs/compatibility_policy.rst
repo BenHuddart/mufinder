@@ -70,7 +70,10 @@ Compatibility ledger
        hop under the spin-aware hop symmetry (its start or end is no longer an
        image of the relaxed site) and that keeps an NEB job, saved settings or
        a linked saddle; the reason starts ``Not listed by Add hops:`` and says
-       which end, and NEB submission is refused for the row. A stored hop that
+       which end, and NEB submission is refused for the row. Every stored copy
+       is judged against the relaxed structures it was stored with, even when
+       no hop is listed; a saved ``Not regenerated:`` reason is replaced or
+       cleared the same way. A stored hop that
        is still a hop but is not listed (longer than the maximum length, or
        equivalent to another row's hop) is left unflagged, and a later Add
        hops that finds a flagged hop valid clears its flag. A reason already
@@ -2300,6 +2303,14 @@ their pair's hops are added again.
   (``mufinder.services.source_candidates``): it returns ``RegeneratedHops``;
   read its ``candidates``, and pass its ``invalid_reasons`` and ``valid_keys``
   (with the candidates' keys) to ``mark_invalid_hops``.
+- ``RegeneratedHops.unmatched_reasons``, ``mark_unmatched_hops``,
+  ``UNMATCHED_HOP_REASON_PREFIX`` and the ``UNMATCHED_HOP_*_REASON`` texts
+  (``mufinder.services.source_candidates``): read
+  ``RegeneratedHops.invalid_reasons`` and ``valid_keys``, call
+  ``mark_invalid_hops``, and test a reason with ``is_add_hops_reason``
+  (``INVALID_HOP_REASON_PREFIX``, or a saved ``Not regenerated:`` reason from
+  ``LEGACY_ADD_HOPS_REASON_PREFIXES``). ``judge_stored_hops`` judges a pair's
+  stored hops without listing any.
 - ``PATH_SYMMETRY_CRYSTAL_NOTE`` and ``PATH_SYMMETRY_MAGNETIC_NOTE``
   (``mufinder.app.workflow_controllers.energy_barriers``): call
   ``path_symmetry_note_text`` with the ``SpinSymmetry``.

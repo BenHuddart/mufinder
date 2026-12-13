@@ -563,8 +563,10 @@ ordered start and end positions under the operations of the rule:
   is when it has an NEB job, saved settings or a linked saddle, and can still
   be submitted;
 - a stored hop that is no longer a hop under the rule, because its start or
-  end is not an image of the relaxed site, stays when it has an NEB job, saved
-  settings or a linked saddle, and NEB submission is blocked for it. Its
+  end is not an image of the relaxed site it was stored with, stays when it has
+  an NEB job, saved settings or a linked saddle, and NEB submission is blocked
+  for it. Every stored hop of the pair is checked, even when ``Max length``
+  leaves no hop to list. Its
   reason reads, for example, "Not listed by Add hops: this hop is not valid
   under spin-preserving symmetry. Its final position is not a symmetry image of
   the relaxed final site. Relax a muon at that position separately and add the

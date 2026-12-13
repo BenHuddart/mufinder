@@ -59,6 +59,7 @@ from mufinder.science.spglib_compat import (
     symmetry_orbit,
 )
 from mufinder.science.spin_symmetry import (
+    MISMATCHED_SPINS,
     NON_COLLINEAR_SPINS,
     SPIN_MATCH_RELATIVE_TOLERANCE,
     SpinSymmetry,
@@ -640,7 +641,8 @@ def hop_endpoints_reachable(
     """Return, for each stored hop, whether its start and its end are images of the relaxed sites.
 
     A hop's start is reachable when an operation of :func:`hop_symmetry_operations` maps the
-    reactant's muon onto it, and its end likewise from the product's muon. A hop
+    reactant's muon onto it, within ``tol`` in each fractional coordinate as NEB
+    endpoint alignment compares, and its end likewise from the product's muon. A hop
     with an unreachable endpoint needs that image relaxed separately. With no
     detectable symmetry, only the relaxed positions themselves are reachable.
     """
@@ -664,6 +666,7 @@ def hop_endpoints_reachable(
                 dtype=float,
             ),
             tol=tol,
+            per_coordinate=True,
         )
         for atoms in (reactant, product)
     )
@@ -905,9 +908,12 @@ def _orbits_coincide(start_array: np.ndarray, end_array: np.ndarray, *, tol: flo
 class _PeriodicLookup:
     """Find positions of one orbit by fractional distance, periodic in every axis."""
 
-    def __init__(self, orbit: np.ndarray, *, tol: float) -> None:
+    def __init__(self, orbit: np.ndarray, *, tol: float, per_coordinate: bool = False) -> None:
         self._tree = cKDTree(_wrap_unit(orbit), boxsize=1.0)
         self._tol = float(tol)
+        # Within ``tol`` in every coordinate, as :func:`_operation_onto` compares, rather
+        # than within ``tol`` in distance.
+        self._p = np.inf if per_coordinate else 2.0
 
     def indexes(self, positions: np.ndarray) -> np.ndarray:
         """Return the index of the orbit member within ``tol`` of each position, or ``-1``."""
@@ -915,6 +921,7 @@ class _PeriodicLookup:
         distances, indexes = self._tree.query(
             _wrap_unit(np.asarray(positions, dtype=float).reshape(-1, 3)),
             distance_upper_bound=self._tol,
+            p=self._p,
         )
         return np.where(np.isfinite(distances), indexes, -1).astype(int)
 
@@ -1668,6 +1675,25 @@ def _collinear_host_spins(structure: Structure) -> list[float] | None:
     return spins
 
 
+def _unusable_host_spins(structure: Structure) -> str:
+    """Why the host has spins that cannot be used, or ``""`` when it has none to use."""
+
+    magnetic = structure.properties.get("magnetic_structure")
+    if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
+        return NON_COLLINEAR_SPINS
+    for name in ("atomic_spins", "initial_magnetic_moments"):
+        raw = structure.properties.get(name)
+        if not isinstance(raw, (list, tuple)) or len(raw) == len(structure.species):
+            continue
+        try:
+            values = [float(value) for value in raw]
+        except (TypeError, ValueError):
+            continue
+        if has_nonzero_spins(values):
+            return MISMATCHED_SPINS
+    return ""
+
+
 def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
     """Return the pristine host expanded to ``target``'s cell.
 
@@ -1682,9 +1708,9 @@ def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
     spins = _collinear_host_spins(pristine_structure)
     if spins is None:
         supercell = _make_supercell_like(pristine, target)
-        magnetic = pristine_structure.properties.get("magnetic_structure")
-        if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
-            supercell.info[_PATH_SYMMETRY_UNUSABLE_SPINS] = NON_COLLINEAR_SPINS
+        reason = _unusable_host_spins(pristine_structure)
+        if reason:
+            supercell.info[_PATH_SYMMETRY_UNUSABLE_SPINS] = reason
         return supercell
     element_host = Structure(
         label=pristine_structure.label,

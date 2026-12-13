@@ -203,8 +203,9 @@ from mufinder.services.source_candidates import (
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
-    INVALID_HOP_REASON_PREFIX,
     invalid_hop_explanation,
+    is_add_hops_reason,
+    judge_stored_hops,
     mark_invalid_hops,
     stored_hop_charge_state,
     muon_relaxation_rows_by_job,
@@ -1165,8 +1166,26 @@ class EnergyBarriersController(CompletedRowEditsController):
             product_key,
             max_distance_ang=max_distance_ang,
         )
+        # Every stored hop of the pair, in the form and in path definitions, is judged
+        # by itself, whether or not any hop is listed this time.
+        all_stored = energy_barrier_generated_sources(document)
+        durable_keys = self._durable_hop_keys(document, all_stored)
+        charge_state = charge_state_for_job(reactant.job)
         if not candidates:
-            # Nothing changes, and the Add hops dialog stays open for another try.
+            judged = judge_stored_hops(
+                document,
+                all_stored,
+                reactant_site_id=str(reactant.site.id),
+                product_site_id=str(product.site.id),
+                charge_state=charge_state,
+                durable_keys=durable_keys,
+            )
+            if mark_invalid_hops(document, judged.invalid_reasons, judged.valid_keys):
+                self.refresh_view()
+                self._context.persist_ui_state(
+                    failure_message="Energy Barriers hops were checked, but autosave failed."
+                )
+            # No row is added, and the Add hops dialog stays open for another try.
             self._context.show_info(
                 NO_HOPS_FOUND_TITLE,
                 NO_HOPS_FOUND_TEXT,
@@ -1180,29 +1199,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         else:
             state["max_path_length_ang"] = max_distance_ang
         stored = state.get("generated_sources", [])
-        definitions = self.path_definitions()
         stored_by_key = {
             str(source.get("key", "")).strip(): source
-            for source in (stored if isinstance(stored, list) else ())
+            for source in all_stored
             if isinstance(source, dict) and str(source.get("key", "")).strip()
-        }
-        stored_keys = set(stored_by_key)
-        durable_keys = {
-            key
-            for key in stored_keys
-            if key
-            and (
-                any(
-                    self.job_for_key(definition, key) is not None
-                    or workflow_row_configuration_exists(definition, key)
-                    for definition in definitions
-                )
-                or any(self._persisted_saddle_fields(document, None, key))
-            )
         }
         # A row saved without a charge state that belongs to the pair's other charge
         # state is not this regeneration's to replace.
-        charge_state = charge_state_for_job(reactant.job)
         other_charge_keys = {
             str(source.get("key", "")).strip()
             for source in (stored if isinstance(stored, list) else ())
@@ -1210,7 +1213,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             and not source.get("charge_state")
             and stored_hop_charge_state(document, source) not in (None, charge_state)
         }
-        regenerated = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
+        regenerated = keep_stored_path_keys(
+            document, candidates, all_stored, durable_keys=durable_keys
+        )
         new_sources = serialize_energy_barrier_source_candidates(regenerated.candidates)
         for entry in new_sources:
             key = str(entry.get("key", "")).strip()
@@ -1239,6 +1244,27 @@ class EnergyBarriersController(CompletedRowEditsController):
             failure_message="Energy Barriers paths were generated, but autosave failed."
         )
         return True
+
+    def _durable_hop_keys(
+        self, document: ProjectDocument, sources: Sequence[Mapping[str, object]]
+    ) -> set[str]:
+        """The keys of ``sources`` with a job, saved settings or a linked saddle."""
+
+        definitions = self.path_definitions()
+        keys = {str(source.get("key", "")).strip() for source in sources}
+        return {
+            key
+            for key in keys
+            if key
+            and (
+                any(
+                    self.job_for_key(definition, key) is not None
+                    or workflow_row_configuration_exists(definition, key)
+                    for definition in definitions
+                )
+                or any(self._persisted_saddle_fields(document, None, key))
+            )
+        }
 
     def path_symmetry_note(self, reactant_key: str) -> str:
         """Return which symmetry groups the paths from ``reactant_key``, for the page."""
@@ -4691,9 +4717,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             # found it is not a hop, since that is why it cannot be submitted again.
             stored_reason = str(raw_source.get("stale_reason") or "")
             invalid_note = (
-                stored_reason
-                if not endpoint_stale and stored_reason.startswith(INVALID_HOP_REASON_PREFIX)
-                else ""
+                stored_reason if not endpoint_stale and is_add_hops_reason(stored_reason) else ""
             )
             base_status = getattr(states.get(candidate.key), "status", "ready") or "ready"
             rows.append(
