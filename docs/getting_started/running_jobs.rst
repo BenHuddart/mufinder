@@ -1292,15 +1292,19 @@ A built-in profile's settings fall into two kinds:
 When a built-in profile's cluster properties differ from the current preset,
 the dialog shows *This profile differs from MuFinder's current defaults for
 SCARF:* above the tabs, with one line per difference, such as ``Cores per node:
-24 (default 64)``. The list scrolls past three lines. It is worked out again as
-you edit: setting a value back to the default removes its line. The warning
-does not stop you saving a profile that differs.
+24 (default 64)``. A long value is cut short with ``…``, and the list scrolls
+past three lines. It is worked out again as you edit: setting a value back to
+the default removes its line. The template script is compared only when the
+profile or the preset uses SLURM, since ``addqueue`` submits without one. The
+warning does not stop you saving a profile that differs.
 
-``Update to defaults`` asks first, then gives every cluster property its default
-value in the dialog and leaves your own settings as they are. Like any other
-edit, the change is saved when you press ``OK`` and dropped by ``Cancel``. When
-it changes the host or jump host, passwords typed in a submission dialog are
-asked for again, as after any other host edit.
+``Update to defaults`` asks first, then gives every compared cluster property
+its default value in the dialog and leaves your own settings as they are. When
+the queue system changes, the default walltime and memory request take the new
+scheduler's form, and the question says so. Like any other edit, the change is
+saved when you press ``OK`` and dropped by ``Cancel``. When it changes the host
+or jump host, passwords typed in a submission dialog are asked for again, as
+after any other host edit.
 
 Job script templates
 ^^^^^^^^^^^^^^^^^^^^

@@ -21,6 +21,7 @@ from mufinder.domain.cluster import (
     ClusterNodeGroup,
     ClusterQueue,
 )
+from mufinder.domain.text import plural
 from mufinder.services.script_template import is_builtin_template, template_display_name
 
 __all__ = [
@@ -31,6 +32,7 @@ __all__ = [
     "ClusterQueue",
     "builtin_cluster",
     "builtin_profile_differences",
+    "queue_system_change",
     "with_builtin_cluster_properties",
     "load_cluster_config",
     "load_cluster_configs",
@@ -875,14 +877,31 @@ def builtin_cluster(name: str) -> ClusterConfig | None:
     return _builtin_cluster_by_name(name)
 
 
+#: The most characters a value shows in a difference line; a longer one ends in "…".
+_DIFFERENCE_VALUE_LIMIT = 48
+
+
 def _text_or(value: str, empty: str) -> str:
-    return value.strip() or empty
+    text = " ".join(value.split())
+    if len(text) > _DIFFERENCE_VALUE_LIMIT:
+        return text[: _DIFFERENCE_VALUE_LIMIT - 1].rstrip() + "…"
+    return text or empty
+
+
+def _uses_template(*configs: ClusterConfig) -> bool:
+    """Whether any of ``configs`` is a SLURM profile; addqueue submits without a script."""
+
+    return any((config.queue_system.strip().upper() or "SLURM") == "SLURM" for config in configs)
 
 
 def _effective_queues(config: ClusterConfig) -> tuple[ClusterQueue, ...]:
-    """The profile's queues, a single-queue profile's default counting as one."""
+    """The profile's queues, a single-queue profile's default counting as one.
 
-    queues = _normalise_queues(config.queues, queue_system=config.queue_system)
+    The queues are compared as they stand, not cleaned up for saving, so a
+    cell the user has made invalid still counts as a difference.
+    """
+
+    queues = tuple(config.queues)
     if not queues and config.default_queue_name.strip():
         return (ClusterQueue(name=config.default_queue_name.strip()),)
     return queues
@@ -895,7 +914,7 @@ def _queue_list_text(queues: tuple[ClusterQueue, ...]) -> str:
 def _node_groups_summary(groups: tuple[ClusterNodeGroup, ...]) -> str:
     if not groups:
         return "none"
-    count = "1 group" if len(groups) == 1 else f"{len(groups)} groups"
+    count = plural(len(groups), "group")
     known = sum(group.memory_gb is not None for group in groups)
     if known == len(groups):
         return f"{count} with memory per node"
@@ -948,7 +967,7 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
         return value.strip().casefold()
 
     if host(config.hostname) != host(preset.hostname):
-        add("Host name", _text_or(config.hostname, "none"), preset.hostname)
+        add("Host name", _text_or(config.hostname, "none"), _text_or(preset.hostname, "none"))
     if int(config.port) != int(preset.port):
         add("Port", str(config.port), str(preset.port))
     if bool(config.jump_host_enabled) != bool(preset.jump_host_enabled):
@@ -972,12 +991,15 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
     if saved_system != default_system:
         add("Queue system", saved_system, default_system)
     # An addqueue profile submits without a job script, so its template is unused.
-    uses_template = "SLURM" in {saved_system, default_system}
-    if uses_template and _template_key(config) != _template_key(preset):
+    if _uses_template(config, preset) and _template_key(config) != _template_key(preset):
         add("Template script", _template_label(config), _template_label(preset))
     saved_executable = config.castep_executable.strip() or _DEFAULT_CASTEP_EXECUTABLE
     if saved_executable != preset.castep_executable.strip():
-        add("CASTEP executable", saved_executable, preset.castep_executable)
+        add(
+            "CASTEP executable",
+            _text_or(saved_executable, "none"),
+            _text_or(preset.castep_executable, "none"),
+        )
     if int(config.cores_per_node) != int(preset.cores_per_node):
         add("Cores per node", str(config.cores_per_node), str(preset.cores_per_node))
     if config.keyword_shell_init.strip() != preset.keyword_shell_init.strip():
@@ -1014,8 +1036,9 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
             saved_text = f"{saved_text}, with other settings"
         add("Queues", saved_text, default_text)
 
-    saved_groups = _normalise_node_groups(config.node_groups)
-    default_groups = _normalise_node_groups(preset.node_groups)
+    # As they stand, like the queues, so an invalid row still counts.
+    saved_groups = tuple(config.node_groups)
+    default_groups = tuple(preset.node_groups)
     if saved_groups != default_groups:
         saved_text = _node_groups_summary(saved_groups)
         default_text = _node_groups_summary(default_groups)
@@ -1028,13 +1051,30 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
 def with_builtin_cluster_properties(config: ClusterConfig) -> ClusterConfig:
     """Return ``config`` with its cluster properties taken from its built-in preset.
 
-    Every field in ``USER_SETTING_FIELDS`` keeps the profile's value. A profile
-    that is not a built-in one is returned unchanged.
+    Every field in ``USER_SETTING_FIELDS`` keeps the profile's value, and so
+    does the template where neither the profile nor the preset uses SLURM:
+    it is not compared there, so it is not replaced either. A profile that is
+    not a built-in one is returned unchanged.
     """
 
     preset = builtin_cluster(config.name)
     if preset is None:
         return config
-    return replace(
-        config, **{name: getattr(preset, name) for name in sorted(CLUSTER_PROPERTY_FIELDS)}
-    )
+    names = set(CLUSTER_PROPERTY_FIELDS)
+    if not _uses_template(config, preset):
+        names -= {"template_script_path", "template_script_text"}
+    return replace(config, **{name: getattr(preset, name) for name in sorted(names)})
+
+
+def queue_system_change(config: ClusterConfig) -> tuple[str, str] | None:
+    """The queue system updating ``config`` to its preset would change, as (saved, default).
+
+    ``None`` when it would not change, or the profile is not a built-in one.
+    """
+
+    preset = builtin_cluster(config.name)
+    if preset is None:
+        return None
+    saved = config.queue_system.strip().upper() or "SLURM"
+    default = preset.queue_system.strip().upper() or "SLURM"
+    return None if saved == default else (saved, default)

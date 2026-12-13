@@ -1934,7 +1934,7 @@ def test_update_to_defaults_asks_first_and_keeps_the_user_settings(
     # Nothing is saved before OK.
     assert load_cluster_config(settings, "SCARF").cores_per_node == 24
 
-    dialog._accept_and_save()
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Ok).click()
 
     saved = load_cluster_config(settings, "SCARF")
     assert saved.cores_per_node == 64
@@ -1979,4 +1979,38 @@ def test_update_to_defaults_is_reached_and_pressed_from_the_keyboard(qapp) -> No
 
     assert dialog._cores_per_node_spin.value() == 64
     assert _notice_lines(dialog) == []
+    dialog.close()
+
+
+def test_update_to_defaults_says_when_the_queue_system_changes(
+    qapp, confirmed_destructive_actions: list[dict[str, str]]
+) -> None:
+    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog._queue_system_combo.setCurrentText("ADDQUEUE")
+    assert "Queue system: ADDQUEUE (default SLURM)" in _notice_lines(dialog)
+
+    dialog._update_defaults_button.click()
+
+    assert "changes from ADDQUEUE to SLURM" in confirmed_destructive_actions[-1]["detail"]
+    assert dialog._queue_system_combo.currentText() == "SLURM"
+    dialog.close()
+
+
+def test_a_long_difference_wraps_inside_the_notice(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog.show()
+    dialog._cores_per_node_spin.setValue(64)
+    dialog._node_table.setRowCount(0)
+    dialog._update_defaults_button.click()
+    dialog._keyword_shell_init_edit.setText(
+        "module purge && module load CASTEP/26.1.1-foss-2025a OpenMPI/5.0 && export OMP=1"
+    )
+    qapp.processEvents()
+
+    [line] = _notice_lines(dialog)
+    assert line.startswith("Keyword shell init: module purge && module load")
+    assert "…" in line
+    viewport = dialog._defaults_scroll.viewport()
+    assert viewport.height() >= dialog._defaults_list.fontMetrics().lineSpacing()
+    assert dialog._defaults_list.width() <= viewport.width()
     dialog.close()

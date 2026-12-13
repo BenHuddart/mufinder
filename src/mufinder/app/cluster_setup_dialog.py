@@ -58,6 +58,7 @@ from mufinder.cluster_setup import (
     builtin_cluster,
     builtin_profile_differences,
     load_cluster_configs,
+    queue_system_change,
     save_cluster_configs,
     with_builtin_cluster_properties,
 )
@@ -256,8 +257,11 @@ class ClusterSetupDialog(QDialog):
         self._defaults_list = QLabel(notice)
         self._defaults_list.setTextFormat(Qt.TextFormat.PlainText)
         self._defaults_list.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        # A long line wraps rather than scrolling sideways out of sight.
+        self._defaults_list.setWordWrap(True)
         self._defaults_scroll = reading_scroll_area(notice)
         self._defaults_scroll.setAccessibleName("Differences from the defaults")
+        self._defaults_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         style_transparent_surface(self._defaults_scroll.viewport())
         self._defaults_scroll.setWidget(self._defaults_list)
         text_column.addWidget(self._defaults_scroll)
@@ -1030,17 +1034,35 @@ class ClusterSetupDialog(QDialog):
         self._defaults_heading.setText(heading)
         self._defaults_list.setText("\n".join(lines))
         self._update_defaults_button.setAccessibleDescription(" ".join([heading, *lines]))
-        self._defaults_scroll.setFixedHeight(self._defaults_list_height(len(lines)))
         self._defaults_notice.setVisible(True)
+        self._fit_defaults_list()
 
-    def _defaults_list_height(self, line_count: int) -> int:
-        """Fit up to ``_DEFAULTS_LIST_LINES`` lines; a longer list scrolls."""
+    def _fit_defaults_list(self) -> None:
+        """Fit up to ``_DEFAULTS_LIST_LINES`` lines, wrapped ones included; more scroll."""
 
-        shown = min(line_count, _DEFAULTS_LIST_LINES)
-        content = self._defaults_list.fontMetrics().lineSpacing() * shown
+        if self._defaults_notice.isHidden():
+            return
+        viewport = self._defaults_scroll.viewport().width()
+        # Before the first layout the viewport has no width; the tabs below it do.
+        width = viewport if viewport > 1 else max(self._tabs.width(), self._tabs.sizeHint().width())
+        content = self._defaults_list.heightForWidth(width)
+        if content <= 0:
+            content = self._defaults_list.sizeHint().height()
+        cap = self._defaults_list.fontMetrics().lineSpacing() * _DEFAULTS_LIST_LINES
         margins = self._defaults_scroll.viewportMargins()
         frame = 2 * self._defaults_scroll.frameWidth()
-        return content + margins.top() + margins.bottom() + frame
+        self._defaults_scroll.setFixedHeight(
+            min(content, cap) + margins.top() + margins.bottom() + frame
+        )
+
+    def resizeEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().resizeEvent(event)
+        # The list wraps to the new width, so it may need more or fewer lines.
+        self._fit_defaults_list()
+
+    def showEvent(self, event) -> None:  # noqa: ANN001, N802
+        super().showEvent(event)
+        self._fit_defaults_list()
 
     def _update_to_defaults(self) -> None:
         """Give the shown built-in profile its preset's cluster properties, once confirmed.
@@ -1055,13 +1077,25 @@ class ClusterSetupDialog(QDialog):
         preset = builtin_cluster(config.name)
         if preset is None or not builtin_profile_differences(config):
             return
+        change = queue_system_change(config)
+        if change is None:
+            kept = (
+                "Usernames, sign-in methods, key paths, the working directory, walltime, memory "
+                "and keyword generation are kept."
+            )
+        else:
+            # Walltime and memory defaults take the other scheduler's form.
+            kept = (
+                f"The queue system changes from {change[0]} to {change[1]}, so the default "
+                f"walltime and memory request take {change[1]}'s form. Usernames, sign-in "
+                "methods, key paths, the working directory and keyword generation are kept."
+            )
         if not workflow_table_utils.confirm_destructive(
             self,
             "Update to defaults",
             f"Update this profile to MuFinder's current defaults for {preset.name}?",
-            "The settings listed take the default values, which are saved when you press OK. "
-            "Usernames, sign-in methods, key paths, the working directory, walltime, memory "
-            "and keyword generation are kept.",
+            f"The settings listed take the default values, which are saved when you press OK. "
+            f"{kept}",
             accept_label="Update to defaults",
         ):
             return

@@ -1038,3 +1038,31 @@ def test_updating_replaces_only_the_cluster_properties() -> None:
     for name in USER_SETTING_FIELDS:
         assert getattr(updated, name) == getattr(old, name), name
     assert builtin_profile_differences(updated) == ()
+
+
+def test_updating_an_addqueue_profile_keeps_its_unused_template() -> None:
+    # addqueue submits without a script: the template is neither compared nor replaced.
+    old = replace(
+        _preset("Redwood"), cores_per_node=16, template_script_text="#!/bin/bash\n{{castep}}\n"
+    )
+
+    assert _differences(old) == ["Cores per node: 16 (default 32)"]
+    assert with_builtin_cluster_properties(old).template_script_text == old.template_script_text
+
+
+def test_an_invalid_queue_or_node_cell_still_counts_as_a_difference() -> None:
+    redwood = _preset("Redwood")
+    # A cell the dialog could not read reaches the comparison as 0.
+    bad_queue = replace(redwood, queues=(ClusterQueue(name="redwood", cores_per_node=0),))
+    bad_nodes = replace(redwood, node_groups=(*redwood.node_groups[:2], ClusterNodeGroup(0, 64)))
+
+    assert _differences(bad_queue) == ["Queues: redwood, with other settings (default redwood)"]
+    assert [line.split(":")[0] for line in _differences(bad_nodes)] == ["Node groups"]
+
+
+def test_a_long_value_is_cut_short_in_its_difference() -> None:
+    init = "module purge && module load CASTEP/26.1.1-foss-2025a OpenMPI/5.0 && export OMP=1"
+    [line] = _differences(replace(_preset("SCARF"), keyword_shell_init=init))
+
+    saved = line.removeprefix("Keyword shell init: ").split(" (default ")[0]
+    assert saved.endswith("…") and len(saved) == 48
