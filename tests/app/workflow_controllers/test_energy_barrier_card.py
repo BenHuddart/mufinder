@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from mufinder.app.workflow_controllers.energy_barrier_card import (
+    catalogue_site_note,
     EARLIER_BAND_TEXT,
     EARLIER_CONFIGURATION_TEXT,
     ENDPOINT_HESSIAN_CAPTION,
@@ -1154,6 +1155,77 @@ def test_a_stale_hop_runs_nothing(tmp_path: Path) -> None:
 
     assert not card.actions["run_missing_hessians"].visible
     assert missing_hessian_lines(stale) == ()
+
+
+_INVALID = (
+    "This hop is not valid under spin-preserving symmetry. Its final position is not a "
+    "symmetry image of the relaxed final site."
+)
+
+
+@pytest.mark.parametrize("has_job", [False, True])
+def test_a_hop_add_hops_found_invalid_says_so_once_as_a_warning(
+    tmp_path: Path, has_job: bool
+) -> None:
+    _service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    flagged = replace(
+        projection,
+        stale_reason="" if has_job else f"Not listed by Add hops: {_INVALID}",
+        invalid_reason=_INVALID,
+    )
+
+    card = hop_card_model(flagged, row_status="completed" if has_job else "not valid")
+
+    # Once, in the warning colour, whether the hop has a job or not; never in the subheading.
+    assert card.warning == _INVALID
+    assert "Stale" not in card.subheading
+    assert _INVALID not in card.subheading
+
+
+def test_another_stale_hop_keeps_its_reason_in_the_subheading(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+
+    card = hop_card_model(
+        replace(projection, stale_reason="Endpoint relaxed again."), row_status="stale endpoint"
+    )
+
+    assert card.subheading.endswith("\nStale: Endpoint relaxed again.")
+    assert card.warning == ""
+
+
+def test_a_catalogued_site_note_words_its_records() -> None:
+    from mufinder.services.energy_barrier_hops import CatalogueSiteReadout
+
+    readout = CatalogueSiteReadout(
+        key="ts",
+        name="TS 1",
+        charge_state="positive_muon",
+        is_transition_state=True,
+        endpoint="",
+        run_label="mu-ts_1",
+        muon_constraint="fixed",
+        hessian=MuonHessianLine("ts", OwnerDisposition.MISSING),
+        relative_energy_eV=0.050,
+    )
+
+    note = catalogue_site_note(readout)
+
+    assert note.name == "TS 1"
+    assert note.is_transition_state
+    assert not note.hessian_tested
+    assert note.detail == (
+        "catalogued transition state, positive muon; relaxation 'mu-ts_1', muon fixed; "
+        "muon Hessian: not run; ΔE +50 meV from the initial site."
+    )
+    # A Hessian under way is not asked for again; one staged but not run still is.
+    running = MuonHessianLine("ts", OwnerDisposition.ACTIVE, status="running")
+    assert catalogue_site_note(replace(readout, hessian=running)).hessian_tested
+    staged = MuonHessianLine("ts", OwnerDisposition.STAGED)
+    assert not catalogue_site_note(replace(readout, hessian=staged)).hessian_tested
+    # No energy is given when the relaxations are not comparable.
+    assert "ΔE" not in catalogue_site_note(replace(readout, relative_energy_eV=None)).detail
 
 
 def test_the_batch_status_names_each_left_out_hessian_by_role() -> None:

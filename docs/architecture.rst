@@ -1665,6 +1665,15 @@ defined by two of these modules, and a pinned count may only fall.
        (``energy_barrier_hop_row_state``, ``HopRowState``), its farms and
        whether it is configured (``energy_barrier_row_farms``) and whether a
        band's peak can be saved (``band_has_strict_interior_peak``).
+       ``transition_state_catalogue_matches`` adds the catalogued sites of
+       the hop's host and charge state that its symmetry swaps the ends at
+       as candidates (``catalogue_site_candidates`` in
+       ``mufinder.science.energy_barriers``, judged by discovery's own site
+       judge inside discovery's own corridor, kept with the discovery) and
+       notes which catalogued sites lie at its transition-state candidates
+       (``catalogue_site_matches``, under the hop's operations and the 0.1 Å
+       site-image tolerance) with each site's readouts
+       (``CatalogueSiteReadout``); a match changes no verdict, link or site.
        ``energy_barrier_hop_projection`` gathers them for one path key
        into a frozen ``EnergyBarrierHopProjection``: the hop's name, length,
        charge state and endpoint runs, stale and result-only state, the live
@@ -2075,8 +2084,10 @@ defined by two of these modules, and a pinned count may only fall.
        ``mufinder.science.energy_barriers`` (and the private helper behind it),
        so hop listing, stored-hop matching, NEB
        endpoint alignment, transition-state candidates, saddle seeds, mode
-       rotation, the Quantum Corrections principal axes and magnetic
-       counterparts (``magnetic_counterparts``) use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
+       rotation, the Quantum Corrections principal axes, magnetic
+       counterparts (``magnetic_counterparts``) and catalogue matches and
+       candidates (``catalogue_site_matches``, ``catalogue_site_candidates``)
+       use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
        operations by spin itself.
    * - ``mufinder.science.ase_bridge``
      - Structure to ASE ``Atoms`` (``structure_to_ase_atoms`` with

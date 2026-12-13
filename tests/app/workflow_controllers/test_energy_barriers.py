@@ -106,7 +106,9 @@ class _FakeExplorerView:
         self.active_hop_key: str = ""
         self.clear_calls: int = 0
         self.failures: dict[str, str] = {}
+        self.unavailable: dict[str, str] = {}
         self.hop_symmetries: dict[str, object] = {}
+        self.catalogue_sites: dict[str, object] = {}
 
     def clear(self) -> None:
         self.clear_calls += 1
@@ -125,7 +127,9 @@ class _FakeExplorerView:
     def set_hop_candidates(self, hop_key: str, candidates, **kwargs) -> None:
         self.hop_candidates_calls.append((hop_key, tuple(candidates)))
         self.hop_symmetries[hop_key] = kwargs.get("hop_symmetry")
+        self.catalogue_sites[hop_key] = kwargs.get("catalogue_sites")
         self.failures.pop(hop_key, None)
+        self.unavailable.pop(hop_key, None)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         self.discovering_calls.append((hop_key, discovering))
@@ -134,6 +138,9 @@ class _FakeExplorerView:
 
     def set_hop_discovery_failed(self, hop_key: str, reason: str) -> None:
         self.failures[hop_key] = reason
+
+    def set_hop_unavailable(self, hop_key: str, reason: str) -> None:
+        self.unavailable[hop_key] = reason
 
     def discovery_failed_for(self, hop_key: str) -> bool:
         return hop_key in self.failures
@@ -900,7 +907,8 @@ def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_cat
     assert len(notes) == expected
     for note in notes:
         assert re.search(
-            r"has 1 magnetic counterpart at \([0-9., ]+\) that is not in the site "
+            # A position keeps to one line: no breaking space inside it.
+            r"has 1 magnetic counterpart at \([0-9.,\u00a0]+\) that is not in the site "
             r"catalogue\. Relax a muon there to list hops between them\.$",
             note.text,
         )
@@ -930,10 +938,16 @@ def _counterpart(host: tuple[float, float, float], distance: float) -> MagneticC
     )
 
 
+def _unbroken(text: str) -> str:
+    """``text`` with the spaces inside each parenthesised position made non-breaking."""
+
+    return re.sub(r"\([^)]*\)", lambda match: match.group(0).replace(" ", "\u00a0"), text)
+
+
 def test_a_counterpart_line_names_up_to_three_positions() -> None:
     one = magnetic_counterpart_note("Site 1", [_counterpart((0.0, 0.5, 0.5), 1.59)])
     assert one is not None
-    assert one.text == (
+    assert one.text == _unbroken(
         "Site 1 has 1 magnetic counterpart at (0, 0.5, 0.5) that is not in the site "
         "catalogue. Relax a muon there to list hops between them."
     )
@@ -944,18 +958,20 @@ def test_a_counterpart_line_names_up_to_three_positions() -> None:
     )
     assert two is not None
     assert two.text.startswith(
-        "Site 1 has 2 magnetic counterparts, at (0, 0.5, 0.5) and (0.25, 0, 0.125), that "
-        "are not in the site catalogue."
+        _unbroken(
+            "Site 1 has 2 magnetic counterparts, at (0, 0.5, 0.5) and (0.25, 0, 0.125), that "
+            "are not in the site catalogue."
+        )
     )
 
     five = magnetic_counterpart_note(
         "Site 1", [_counterpart((0.1 * index, 0.0, 0.0), 1.0 + index) for index in range(1, 6)]
     )
     assert five is not None
-    assert "at (0.1, 0, 0), (0.2, 0, 0), (0.3, 0, 0) and 2 more, that" in five.text
+    assert _unbroken("at (0.1, 0, 0), (0.2, 0, 0), (0.3, 0, 0) and 2 more, that") in five.text
     # The tooltip and the accessible description give all five.
     assert "(0.5, 0, 0)" in five.tooltip and "(0.5, 0, 0)" in five.description
-    assert "(0.5, 0, 0)" not in five.text
+    assert _unbroken("(0.5, 0, 0)") not in five.text
 
 
 def test_editing_host_spins_drops_the_chooser_hops_found_under_the_old_spins(
@@ -1599,9 +1615,13 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     )
     view.choose_open = True
     controller.refresh_view()
-    # No transition state is looked for: the hop is not valid.
+    # No transition state is looked for: the hop is not valid. That is the hop's
+    # state, not a failed search, so there is nothing to retry.
     assert discovered == []
-    assert explorer.failures[to_counterpart["key"]] == explanation[:1].upper() + explanation[1:]
+    assert explorer.unavailable[to_counterpart["key"]] == (
+        explanation[:1].upper() + explanation[1:]
+    )
+    assert to_counterpart["key"] not in explorer.failures
     view.choose_open = False
     # The flag survives saving, and adding the hops again gives the same rows.
     service.save_project(document)
@@ -3575,6 +3595,225 @@ def test_explorer_discovery_failure_is_not_cached_and_retry_runs_it_again(
     assert explorer.failures == {}
     assert explorer.hop_candidates_calls[-1] == ("source-key", ())
     assert explorer.hop_symmetries["source-key"] is HopSymmetry.UNDETERMINED
+
+
+def test_the_chooser_notes_catalogued_sites_at_candidates_as_the_catalogue_changes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    discoveries: list[object] = []
+    discover = energy_barriers_controller_module.discover_transition_state_candidates
+
+    def _counting(**kwargs):
+        discoveries.append(1)
+        return discover(**kwargs)
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "discover_transition_state_candidates", _counting
+    )
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    view.choose_open = True
+    controller.refresh_view()
+    assert discoveries == [1]
+    assert explorer.catalogue_sites["source-key"] == {}
+    _hop, plain = explorer.hop_candidates_calls[-1]
+    assert not any(candidate.catalogue_matches for candidate in plain)
+
+    # A transition state relaxed at the hop's midpoint: the same candidates, now
+    # annotated, with no discovery run again.
+    _seed_relaxed_transition_state(service, document, name="TS 1")
+    controller.refresh_view()
+
+    assert discoveries == [1]
+    (note,) = explorer.catalogue_sites["source-key"].values()
+    assert note.name == "TS 1" and note.is_transition_state and not note.hessian_tested
+    assert "catalogued transition state, positive muon" in note.detail
+    _hop, annotated = explorer.hop_candidates_calls[-1]
+    matched = [candidate for candidate in annotated if candidate.catalogue_matches]
+    assert matched and matched[0].fractional_position == pytest.approx((0.5, 0.25, 0.25))
+    # Nothing is reclassified or linked by a match.
+    assert [c.verdict for c in annotated] == [c.verdict for c in plain]
+    row_settings = definition.parameters["configuration"].get("row_settings", {})
+    assert not row_settings.get("source-key", {}).get("saddle_site_id")
+
+    # Refreshing again with nothing changed gives the explorer nothing new.
+    calls = len(explorer.hop_candidates_calls)
+    controller.refresh_view()
+    assert len(explorer.hop_candidates_calls) == calls
+
+
+def test_a_new_hop_list_matches_only_the_shown_hop_with_the_catalogue(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=3
+    )
+    _seed_relaxed_transition_state(service, document, name="TS 1")
+    matched_hops: list[str] = []
+    match = energy_barriers_controller_module.transition_state_catalogue_matches
+
+    def _counting(document, hop, discovery, **kwargs):
+        matched_hops.append(hop.key)
+        return match(document, hop, discovery, **kwargs)
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "transition_state_catalogue_matches", _counting
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    for key in ("source-key-2", "source-key"):
+        explorer.active_hop_key = key
+        controller._on_explorer_hop_changed(key)
+    assert set(matched_hops) == {"source-key", "source-key-2"}
+
+    # The hop list changes while the window is open: only the shown hop is matched.
+    form = document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]
+    form["generated_sources"] = form["generated_sources"][:2]
+    matched_hops.clear()
+    controller.refresh_view()
+    assert set(matched_hops) == {"source-key"}
+
+    # And while it is closed, none is.
+    view.choose_open = False
+    controller._on_choose_dialog_closed()
+    form["generated_sources"] = form["generated_sources"][:1]
+    matched_hops.clear()
+    controller.refresh_view()
+    assert matched_hops == []
+
+
+def test_the_chooser_lists_a_catalogued_site_on_an_exchange_plane_and_saves_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app.transition_state_explorer_widget import TransitionStateSavePayload
+    from mufinder.services.stopping_sites import transition_state_metadata_for_charge
+
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    discoveries: list[object] = []
+    discover = energy_barriers_controller_module.discover_transition_state_candidates
+
+    def _counting(**kwargs):
+        discoveries.append(1)
+        return discover(**kwargs)
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "discover_transition_state_candidates", _counting
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    _hop, plain = explorer.hop_candidates_calls[-1]
+
+    # A site relaxed on the hop's exchange plane while Choose… is open: listed as two
+    # candidates (it and its mirror copy) with no discovery run again.
+    _seed_relaxed_transition_state(
+        service, document, name="TS plane", host_fractional=(0.5, 0.2, 0.32)
+    )
+    controller.refresh_view()
+
+    assert discoveries == [1]
+    _hop, listed = explorer.hop_candidates_calls[-1]
+    added = [c for c in listed if c.source == "catalogue_site"]
+    assert len(listed) == len(plain) + 2 == len(plain) + len(added)
+    (note,) = explorer.catalogue_sites["source-key"].values()
+    assert note.name == "TS plane"
+
+    # Saved like any other candidate, with its method recorded and read back.
+    first = added[0]
+    record = controller.save_transition_state(
+        TransitionStateSavePayload(
+            hop_key="source-key",
+            fractional_position=first.fractional_position,
+            unwrapped_fractional_position=first.unwrapped_fractional_position,
+            cartesian_position_ang=first.cartesian_position_ang,
+            start_fractional=(0.25, 0.25, 0.25),
+            end_fractional=(0.75, 0.25, 0.25),
+            locus_dimension=first.locus_dimension,
+            symmetry_constraint_count=first.symmetry_constraint_count,
+            constraint_normals_cartesian=tuple(
+                tuple(float(v) for v in row) for row in first.locus.constraint_normals_cartesian
+            ),
+            wyckoff_label=first.wyckoff_label,
+            site_symmetry_symbol=first.site_symmetry_symbol,
+            source=first.source,
+            clearance_ang=first.clearance_ang,
+            uep_potential_ev=None,
+            hop_angle_deg=None,
+            exchanges_endpoints=first.exchanges_endpoints,
+            stabilizer_order=first.stabilizer_order,
+            locus_coordinates_ang=(0.0, 0.0),
+        )
+    )
+    assert record is not None
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    metadata = transition_state_metadata_for_charge(
+        reopened.sites[record.representative_site_id], record.charge_state
+    )
+    assert metadata["candidate_source"] == "catalogue_site"
+
+
+def test_a_band_held_only_by_its_definition_says_why_its_hop_is_not_valid(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    definition.parameters["configuration"]["sources"][0]["stale_reason"] = reason
+    job, _result = _add_band(service, document)
+    definition.parameters["job_ids_by_label"]["source-key"] = str(job.id)
+    # Only the NEB definition holds the hop now: its row is the band's alone.
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    (row,) = view.sources[-1]
+    assert reason in row.tooltip
+
+
+def test_a_hop_flagged_after_its_search_failed_shows_its_state_not_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+
+    def _fails(**_kwargs):
+        raise ValueError("The hop's endpoints coincide.")
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "discover_transition_state_candidates", _fails
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    assert explorer.failures == {"source-key": "The hop's endpoints coincide."}
+
+    # Add hops then flags the hop with the same key and positions.
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"][0]["stale_reason"] = (
+        reason
+    )
+    controller.refresh_view()
+
+    assert explorer.unavailable["source-key"].startswith("This hop is not valid under")
 
 
 def test_path_rows_skips_evaluate_path_barriers_for_unlinked_ready_paths(

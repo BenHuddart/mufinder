@@ -5,12 +5,16 @@ from __future__ import annotations
 from pathlib import Path
 from uuid import UUID
 
+import numpy as np
+
 from mufinder.domain.enums import JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationDefinition as _CalculationDefinition
 from mufinder.domain.models import CalculationRun, Job
 from mufinder.domain.models import MuonSite as _MuonSite
 from mufinder.domain.models import Result as _Result
 from mufinder.domain.models import Structure as _Structure
+from mufinder.science.energy_barriers import TransitionStateCandidate
+from mufinder.science.wyckoff_analysis import SymmetryLocus
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
@@ -604,3 +608,66 @@ class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
 
     def ensure_and_run_muon_hessian(self, site_key, *, target):
         return self._answer("ensure_and_run_muon_hessian", True, site_key, target=target)
+
+
+def make_transition_state_candidate(
+    *,
+    dim: int,
+    frac: tuple[float, float, float] = (0.5, 0.5, 0.25),
+    start: tuple[float, float, float] = (0.5, 0.25, 0.25),
+    end: tuple[float, float, float] = (0.5, 0.75, 0.25),
+    a: float = 5.0,
+    wyckoff: str = "4c",
+    sym: str | None = "2/m",
+    source: str = "symmetry_locus",
+) -> TransitionStateCandidate:
+    """A hop candidate of locus dimension ``dim`` on a hop along y in a cube of edge ``a``.
+
+    The locus runs along z for a line and is the plane normal to the hop for a plane.
+    """
+
+    cart = (frac[0] * a, frac[1] * a, frac[2] * a)
+    if dim == 0:
+        basis = np.empty((0, 3), dtype=float)
+        normals = np.eye(3, dtype=float)
+    elif dim == 1:
+        # 1D line along z passing through cart
+        basis = np.array([[0.0, 0.0, 1.0]], dtype=float)
+        normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float)
+    elif dim == 2:
+        # 2D mirror plane y = frac[1] * a (transverse to hop along y)
+        basis = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=float)
+        normals = np.array([[0.0, 1.0, 0.0]], dtype=float)
+    else:
+        basis = np.eye(3, dtype=float)
+        normals = np.empty((0, 3), dtype=float)
+
+    locus = SymmetryLocus(
+        dimension=dim,
+        fractional_position=frac,
+        cartesian_position_ang=cart,
+        distance_ang=0.0,
+        basis_cartesian=basis,
+        constraint_normals_cartesian=normals,
+        operation_count=max(1, 4 - dim),
+    )
+    return TransitionStateCandidate(
+        start_fractional=start,
+        end_fractional=end,
+        fractional_position=frac,
+        unwrapped_fractional_position=frac,
+        cartesian_position_ang=cart,
+        locus=locus,
+        locus_dimension=dim,
+        symmetry_constraint_count=3 - dim,
+        stabilizer_order=max(1, 4 - dim),
+        exchanges_endpoints=dim in (0, 2),
+        wyckoff_label=wyckoff,
+        site_symmetry_symbol=sym,
+        clearance_ang=1.25,
+        path_length_ang=2.5,
+        reaction_coordinate=0.5,
+        lateral_offset_ang=0.0,
+        source=source,
+        uep_potential_ev=None,
+    )

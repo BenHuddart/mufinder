@@ -403,7 +403,9 @@ The step card
     ``ΔE``.
 
   A stale hop (an endpoint or linked saddle reclassified) says why under its
-  name and keeps only the actions that still apply; so does a finished band
+  name and keeps only the actions that still apply. A hop that ``Add hops``
+  found is not valid under the symmetry says why once, in amber under its
+  name, whether or not it has an NEB job or band; so does a finished band
   whose hop is no longer generated, which shows what is recorded: its
   ``Seed`` is the one the band was submitted with, named with its relaxation
   state, or ``Not recorded``; it shows no direct saddle route, since what the
@@ -431,8 +433,8 @@ The ``Choose transition state`` window
   comparable ``ΔE``, pre-constraint ``|F_μ|``, Hessian verdict, ``ZPE``, and
   the hand-off actions). ``Link to this hop`` links the selected saved
   transition state to the hop the window shows; a transition state of
-  another charge state or another host structure is refused. Candidate loci are found only
-  while the window is open, for the hop it shows; if finding them fails the
+  another charge state or another host structure is refused. Candidate loci are found, and
+  matched with the Site catalogue, only while the window is open, for the hop it shows; if finding them fails the
   window says why and offers ``Retry``, and does not try again by itself until
   ``Retry``, the window is opened again or the hop changes. Closing the window
   drops any search it asked for.
@@ -571,8 +573,9 @@ ordered start and end positions under the operations of the rule:
   under spin-preserving symmetry. Its final position is not a symmetry image of
   the relaxed final site. Relax a muon at that position separately and add the
   hop to it." A row with an NEB job keeps the job's status and gives the
-  reason in its tooltip, and ``Choose…`` gives the same explanation without
-  looking for transition states. Without a job, settings or saddle the hop goes
+  reason in its tooltip, and the step card says it once, in amber. ``Choose…``
+  gives the same explanation as the hop's state, without looking for
+  transition states: it offers no ``Retry`` and nothing to save. Without a job, settings or saddle the hop goes
   from every place it is stored, and its key is not given to another hop. A
   hop is judged against the stored copies in path definitions too, and an NEB
   band's hop held only there keeps its key.
@@ -596,8 +599,11 @@ The ``Hops`` table has these columns:
   largest value of 1 when they are no simple ratio). The column takes the
   table's spare width and shortens a long name with ``…``; the row tooltip and
   the step card give it in full;
-- ``Status``, the NEB job's status in the colours of every workflow table, or
-  ``stale`` when an endpoint or linked saddle was reclassified;
+- ``Status``, the NEB job's status in the colours of every workflow table,
+  ``stale endpoint`` or ``stale saddle`` when an endpoint or linked saddle was
+  reclassified, or, for a hop without a job or band, ``not valid`` when ``Add
+  hops`` found it is no longer a hop under the symmetry (see `Adding hops
+  again`_);
 - ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, signed, see
   `Outputs and interpretation`_. They read ``–`` until a comparable linked
   relaxed saddle or finished NEB band is available; ``*`` marks provenance
@@ -631,7 +637,7 @@ Transition-state candidates
 ---------------------------
 
 The ``Choose transition state`` window looks for candidate transition-state
-positions in a corridor around the straight hop. Four methods find them:
+positions in a corridor around the straight hop. Five methods find them:
 
 - **Symmetry locus.** The pristine host's operations (those of `Which
   symmetry is used`_, as for the hops) that leave both endpoint muon positions in
@@ -646,6 +652,8 @@ positions in a corridor around the straight hop. Four methods find them:
 - **IDPP midpoint.** The central image of an IDPP interpolation of the hop, or
   the linear midpoint when IDPP fails or brings the muon closer to the host
   (``linear midpoint (IDPP fell back)``).
+- **Catalogued site.** A relaxed site in the Site catalogue at a position the
+  hop's symmetry swaps its ends at (see `Catalogued sites at a candidate`_).
 
 Positions found by more than one method within 0.001 Å, at the same point of
 the hop, are one candidate, which lists every method that found it in its
@@ -791,7 +799,9 @@ not energy.
 
 Voronoi apertures and Wyckoff positions judged ``Geometric seed`` or
 ``Symmetry undetermined`` wait under a collapsed ``Details (N geometric
-candidates)`` toggle beside the list's heading; any other verdict keeps them in the list.
+candidates)`` toggle beside the list's heading; any other verdict, or a
+catalogued site at the position (see `Catalogued sites at a candidate`_), keeps
+them in the list.
 When they are all there is, or every other candidate is closer than 0.8 Å to
 a host atom, judged ``Not a direct saddle`` or on a site while one of them is
 clear of the host, they are listed in order with no ``Details`` toggle. The candidate's locus (``0D point``, ``1D
@@ -818,8 +828,76 @@ A line above the list counts what the sampled positions show:
 Only verdicts are counted: a ``Not a direct saddle`` candidate is not, even
 when its sentence says the force along the hop is zero there. A hop with none
 of these verdicts that is not identity-only shows no line. The positions
-counted are only those MuFinder sampled: a point it did not try is not ruled
-out.
+counted are only those MuFinder sampled, so a candidate listed only for a
+catalogued site (see `Catalogued sites at a candidate`_) is not counted, and the
+line stays the one the sampled positions give: a point MuFinder did not try is
+not ruled out.
+
+Catalogued sites at a candidate
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A candidate whose position is within 0.1 Å of a relaxed site in the Site
+catalogue, or of a symmetry copy of one under the operations the hop's search
+used, says so. A grouped site is compared through its representative
+relaxation, as the catalogue lists it. Only sites relaxed from the same host in the hop's charge state,
+in the same supercell, are compared, using the relaxed muon position; stopping
+sites and relaxed transition states alike, the hop's own sites included.
+
+On the card, the nearest matched site is one short note after the verdict's
+sentence: ``Catalogued stopping site 'Site 2' is here.``, ``Catalogued
+transition state 'TS 1' is here.``, ``A symmetry copy of catalogued transition
+state 'TS 1' is here.``, ``The final site is here.`` or ``A symmetry copy of
+the final site is here.`` (``initial site`` or ``hop's site`` likewise). "Here"
+means within 0.1 Å. The card keeps its three lines: a long site name is cut
+short with ``…`` to fit them, and a note that does not fit even so is left to
+the tooltip. A candidate on one of the hop's own sites does not repeat that
+site.
+
+The card's tooltip, and the ``Symmetry`` cell's, give the longer note:
+``Catalogued stopping site 'Site 2' is within 0.03 Å of here.``, or for one of
+the hop's own sites ``A symmetry copy of the final site is within 0.01 Å of
+here, 0.78 Å from the straight hop.``, with distances rounded up to the next
+0.01 Å. Further matches add ``N more catalogued sites are within 0.1 Å of here
+too.``. On a candidate judged ``Zero force at midpoint``, ``Exchange axis`` or
+``Exchange plane`` whose matched site has no muon Hessian result and none under way, the note ends
+``It may be a saddle: run a muon Hessian.``.
+
+The tooltips then list every matched site by its full name with how close it is
+(``at its own position`` for an exact match, else its own position or a
+symmetry copy and the distance to 0.01 Å),
+whether it is the site's own position or a symmetry copy, its kind and charge
+state, the relaxation and whether it fixed the muon or held it by symmetry, its
+muon Hessian as the step card words it and, when the relaxations are
+comparable (see `Outputs and interpretation`_) and the initial site has not been
+relaxed again since the hop was added, its energy against the hop's initial
+site (``ΔE +50 meV from the initial site``).
+
+A match records a position only. The verdict, its title, its colour and the
+candidate's place in the list stay as the symmetry gives them; no barrier is
+computed and nothing is reclassified or linked. The note describes the position
+discovery found: once the candidate is moved, the card and tooltip drop it.
+The notes follow the catalogue while the window is open, without looking for
+the candidates again.
+
+A compared site, or a symmetry copy of it, whose own position is judged ``Zero
+force at midpoint``, ``Exchange axis`` or ``Exchange plane`` for the hop is a
+candidate itself, found by ``catalogued site``. Each copy is taken at the
+periodic image nearest the straight hop and judged there, against the hop's
+own ends; every such copy inside the search corridor is listed, and one on
+either of the hop's ends is not. A copy within 0.1 Å of a candidate already
+found adds ``catalogued site`` to that candidate's methods, and the candidate
+keeps its position. Any other copy is a new candidate at the site's relaxed
+muon position with the cells' rigid host drift taken out (the site cell's
+removed, the hop cell's added), named after the site until it is moved:
+``'TS 1' · 48j`` at its own position and ``Copy of 'TS 1' · 48j`` at a symmetry
+copy, without the Wyckoff label for a site already named by it (``'16m · site
+2'``). A long name is cut short with ``…`` so the ``Candidate`` column is no
+wider than for a sampled candidate. It carries the note above. It takes its
+place in the list by the usual order and is never under ``Details``; like any
+other candidate, it is ranked last when closer than 0.8 Å to a host atom.
+These candidates come and go with the catalogue while the window is open,
+keeping the selected candidate and any edit to it. A saved one records
+``catalogued site`` as the method that found it.
 
 A hop before its band
 ---------------------

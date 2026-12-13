@@ -156,6 +156,24 @@ class MagneticCounterpart:
 
 
 @dataclass(frozen=True, slots=True)
+class CatalogueMatch:
+    """A catalogued muon site within the match tolerance of a transition-state candidate.
+
+    The site's muon, or an image of it under the hop operations, lies within
+    :data:`SITE_IMAGE_MATCH_TOLERANCE_ANG` (minimum image) of the candidate. A match
+    records only that: it says nothing about the energy at the candidate or about a
+    route between the hop's sites.
+    """
+
+    #: The catalogued site's key, as the caller gave it.
+    key: str
+    #: Distance in Å from the candidate to the nearest matching image (minimum image).
+    distance_ang: float
+    #: Whether only a symmetry image other than the site's own position matches.
+    symmetry_copy: bool
+
+
+@dataclass(frozen=True, slots=True)
 class PreparedTransitionState:
     """Reactant/product structures aligned to one selected transition path."""
 
@@ -165,7 +183,13 @@ class PreparedTransitionState:
 
 #: The candidate generators, in the order that names a merged candidate's ``source``:
 #: the symmetry-element search first, then the geometric seeds.
-CANDIDATE_METHODS = ("symmetry_locus", "wyckoff", "voronoi_aperture", "idpp_midpoint")
+CANDIDATE_METHODS = (
+    "symmetry_locus",
+    "wyckoff",
+    "voronoi_aperture",
+    "idpp_midpoint",
+    "catalogue_site",
+)
 #: Generators whose candidates with no verified hop operation are geometric extras.
 GEOMETRIC_EXTRA_METHODS = frozenset({"wyckoff", "voronoi_aperture"})
 #: Candidates closer than this to a host atom rank last, with those on an atom. It sits
@@ -289,6 +313,9 @@ class TransitionStateCandidate:
     #: The position is within :data:`ENDPOINT_COINCIDENCE_TOLERANCE_ANG` of an endpoint,
     #: measured whether or not its symmetry is known.
     coincides_with_endpoint: bool = False
+    #: The catalogued sites at this position (:func:`catalogue_site_matches`), nearest
+    #: first; empty until the caller matches the catalogue.
+    catalogue_matches: tuple[CatalogueMatch, ...] = ()
 
     @property
     def below_clearance_floor(self) -> bool:
@@ -315,14 +342,14 @@ class TransitionStateCandidate:
     def is_geometric_extra(self) -> bool:
         """A Voronoi or Wyckoff seed with no site-symmetry constraint: a ``Details`` row.
 
-        This is the seam for catalogue matches, which will also keep a candidate
-        in the main list once they exist.
+        A catalogue match keeps the seed in the main list.
         """
 
         methods = set(self.generating_methods or (self.source,))
         return (
             self.verdict in (SiteVerdict.GEOMETRIC_SEED, SiteVerdict.SYMMETRY_UNDETERMINED)
             and methods <= GEOMETRIC_EXTRA_METHODS
+            and not self.catalogue_matches
         )
 
 
@@ -337,6 +364,13 @@ class TransitionStateDiscovery:
     #: Which operations the search used (:attr:`SpinSymmetry.label`); empty when the
     #: host's symmetry could not be detected.
     symmetry_label: str = ""
+    #: The operations the search used, in the endpoints' cell, for
+    #: :func:`catalogue_site_matches`; ``None`` when the host's symmetry could not be
+    #: detected.
+    operations: SymmetryOperations | None = field(default=None, compare=False, repr=False)
+    #: What :func:`catalogue_site_candidates` needs to add candidates to this hop
+    #: without searching again; ``None`` when the host's symmetry could not be detected.
+    builder: _HopCandidateBuilder | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3534,21 +3568,321 @@ def discover_transition_state_candidates(
     labelled.sort(key=transition_state_candidate_rank_key)
 
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
-    if not symmetry_determined:
-        hop_symmetry = HopSymmetry.UNDETERMINED
-    elif any(cand.verdict in CONSTRAINING_VERDICTS for cand in labelled):
-        hop_symmetry = HopSymmetry.CONSTRAINED
-    elif labelled and all(
-        cand.site is not None and cand.site.operation_count == 1 for cand in labelled
-    ):
-        hop_symmetry = HopSymmetry.IDENTITY_ONLY
-    else:
-        hop_symmetry = HopSymmetry.MIXED
+    hop_symmetry = _hop_symmetry_of(labelled, determined=symmetry_determined)
     return TransitionStateDiscovery(
         candidates=tuple(labelled),
         hop_symmetry=hop_symmetry,
         hop_operation_count=hop_operation_count,
         symmetry_label=symmetry.label if symmetry is not None else "",
+        operations=symmetry.operations if symmetry is not None else None,
+        builder=(
+            _HopCandidateBuilder(
+                lattice=lattice,
+                f_start=np.asarray(f_start, dtype=float),
+                f_end=np.asarray(f_end, dtype=float),
+                host_fractional=host_fractional,
+                path_operations=path_ops,
+                exchanging_ops=tuple(exchanging_hop_ops),
+                fixing_ops=tuple(fixing_hop_ops),
+                symprec=float(symprec),
+                corridor_radius_ang=corridor_radius,
+                judge=judge,
+            )
+            if symmetry_determined
+            else None
+        ),
+    )
+
+
+def _hop_symmetry_of(
+    candidates: Sequence[TransitionStateCandidate], *, determined: bool
+) -> HopSymmetry:
+    """What a hop's listed candidates show of its symmetry."""
+
+    if not determined:
+        return HopSymmetry.UNDETERMINED
+    if any(cand.verdict in CONSTRAINING_VERDICTS for cand in candidates):
+        return HopSymmetry.CONSTRAINED
+    if candidates and all(
+        cand.site is not None and cand.site.operation_count == 1 for cand in candidates
+    ):
+        return HopSymmetry.IDENTITY_ONLY
+    return HopSymmetry.MIXED
+
+
+def _unwrapped_distance_ang(
+    candidate: TransitionStateCandidate, point_cartesian: np.ndarray, lattice: np.ndarray
+) -> float:
+    """How far ``candidate``'s unwrapped position is from ``point_cartesian``."""
+
+    here = np.asarray(candidate.unwrapped_fractional_position, dtype=float) @ lattice
+    return float(np.linalg.norm(here - point_cartesian))
+
+
+@dataclass(frozen=True, eq=False)
+class _HopCandidateBuilder:
+    """The hop context discovery built its candidates in, kept to build more later."""
+
+    lattice: np.ndarray
+    f_start: np.ndarray
+    f_end: np.ndarray
+    host_fractional: np.ndarray
+    path_operations: SymmetryOperations
+    exchanging_ops: tuple[HopOperation, ...]
+    fixing_ops: tuple[HopOperation, ...]
+    symprec: float
+    corridor_radius_ang: float
+    judge: CandidateSiteJudge
+
+
+def _catalogue_images(
+    pristine_structure: Structure,
+    cell_structure: Structure,
+    catalogue: Sequence[tuple[str, Structure]],
+    operations: SymmetryOperations | None,
+):
+    """Yield ``(key, own position, images)`` of each catalogued muon in ``cell_structure``'s frame.
+
+    Each catalogued muon is taken with its cell's rigid host drift removed, its images
+    under ``operations`` (the identity alone when ``None``) are taken in the pristine
+    frame, and both are moved by ``cell_structure``'s own drift. A structure in another
+    cell, or without a muon, is skipped.
+    """
+
+    cell = np.asarray(_structure_to_atoms(cell_structure, require_muon=False).cell.array)
+    rotations, translations = (
+        (np.asarray(operations[0], dtype=float), np.asarray(operations[1], dtype=float))
+        if operations is not None
+        else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
+    )
+    try:
+        cell_drift = np.asarray(
+            rigid_host_drift_supercell_fractional(
+                pristine_structure, cell_structure, error=EnergyBarrierError
+            ),
+            dtype=float,
+        )
+    except EnergyBarrierError:
+        cell_drift = np.zeros(3, dtype=float)
+    for key, structure in catalogue:
+        try:
+            atoms = _structure_to_atoms(structure, require_muon=True)
+        except EnergyBarrierError:
+            continue
+        if not np.allclose(atoms.cell.array, cell, atol=1e-3):
+            continue
+        muon = _drift_corrected_muon(pristine_structure, structure, atoms)
+        images = _wrap_unit(rotations @ muon + translations + cell_drift)
+        yield key, _wrap_unit(muon + cell_drift), images
+
+
+def catalogue_site_candidates(
+    discovery: TransitionStateDiscovery,
+    *,
+    pristine_structure: Structure,
+    cell_structure: Structure,
+    catalogue: Sequence[tuple[str, Structure]],
+    merge_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    uep_field: UepField | None = None,
+) -> tuple[TransitionStateCandidate, ...]:
+    """``discovery``'s candidates with the catalogued sites the hop's symmetry swaps it at.
+
+    A catalogued muon, or an image of it under the hop's operations (taken as
+    :func:`catalogue_site_matches` takes them), is a candidate when its position is
+    judged ``Zero force at midpoint``, ``Exchange axis`` or ``Exchange plane`` by the
+    hop's site judge. Each image is taken at its periodic copy nearest the finite
+    unwrapped hop (:func:`periodic_images_near_path`) and judged there, against the
+    unwrapped endpoints; of copies equally near, the first with one of those verdicts
+    is taken. Only positions inside
+    discovery's search corridor count, as for every other seed; one on either endpoint
+    does not. A position within ``merge_tolerance_ang`` of a candidate already listed
+    adds the ``catalogue_site`` method to it, which keeps its own position; otherwise it
+    is a new candidate there, found by ``catalogue_site``: the site's relaxed muon with
+    the rigid host drift of its own cell taken out and that of ``cell_structure`` put
+    in, not projected onto its locus. The result is
+    ordered by :func:`transition_state_candidate_rank_key`; a new candidate's UEP is
+    read from ``uep_field`` when given. Without the hop's symmetry
+    (``discovery.builder`` is ``None``) the candidates are returned unchanged.
+    """
+
+    builder = discovery.builder
+    if builder is None or not catalogue:
+        return discovery.candidates
+    lattice = builder.lattice
+    inv_lattice = np.linalg.inv(lattice)
+    f_start, f_end = builder.f_start, builder.f_end
+    r_start, r_end = f_start @ lattice, f_end @ lattice
+    stab_tol = max(float(builder.symprec) * 10.0, 1e-3)
+    tolerance = float(merge_tolerance_ang)
+
+    candidates = list(discovery.candidates)
+    merged: set[int] = set()
+    added: list[TransitionStateCandidate] = []
+    for _key, _own, images in _catalogue_images(
+        pristine_structure, cell_structure, catalogue, discovery.operations
+    ):
+        # Every copy within the corridor's radius of the finite hop, by image.
+        near: dict[int, list[np.ndarray]] = {}
+        for index, translation in periodic_images_near_path(
+            images, lattice, (r_start, r_end), builder.corridor_radius_ang
+        ):
+            near.setdefault(index, []).append(images[index] + np.asarray(translation, float))
+        for copies in near.values():
+            distances = np.array(
+                [_segment_distance_ang(copy @ lattice, r_start, r_end) for copy in copies]
+            )
+            # Copies equally near a hop longer than the cell: the one on its swap element.
+            tied = [
+                copies[index]
+                for index in np.flatnonzero(distances <= distances.min() + 1e-6)
+                if _in_corridor(
+                    copies[index] @ lattice,
+                    r_start,
+                    r_end,
+                    corridor_radius_ang=builder.corridor_radius_ang,
+                )
+                and min(
+                    float(np.linalg.norm(copies[index] @ lattice - r_start)),
+                    float(np.linalg.norm(copies[index] @ lattice - r_end)),
+                )
+                > ENDPOINT_COINCIDENCE_TOLERANCE_ANG
+            ]
+            f_point = next(
+                (
+                    copy
+                    for copy in tied
+                    if builder.judge.judge(copy, label=False).site.verdict
+                    in ZERO_ALONG_HOP_VERDICTS
+                ),
+                None,
+            )
+            if f_point is None:
+                continue
+            r_point = f_point @ lattice
+            if any(_unwrapped_distance_ang(c, r_point, lattice) <= tolerance for c in added):
+                continue
+            listed = next(
+                (
+                    index
+                    for index, c in enumerate(candidates)
+                    if _unwrapped_distance_ang(c, r_point, lattice) <= tolerance
+                ),
+                None,
+            )
+            if listed is not None:
+                merged.add(listed)
+                continue
+            stab_ops = _point_stabiliser_operations(
+                _wrap_fractional_clean(f_point),
+                builder.path_operations,
+                lattice,
+                tolerance_ang=stab_tol,
+            )
+            locus = project_to_symmetry_locus(f_point, stab_ops, lattice)
+            if locus is None:
+                basis = np.eye(3, dtype=float)
+                basis.setflags(write=False)
+                normals = np.empty((0, 3), dtype=float)
+                normals.setflags(write=False)
+                wrapped = _wrap_fractional_clean(f_point)
+                locus = SymmetryLocus(
+                    dimension=3,
+                    fractional_position=wrapped,
+                    cartesian_position_ang=tuple(
+                        float(v) for v in fractional_to_cartesian(wrapped, lattice)
+                    ),
+                    distance_ang=0.0,
+                    basis_cartesian=basis,
+                    constraint_normals_cartesian=normals,
+                    operation_count=1,
+                )
+            candidate = _make_ts_candidate(
+                r_point,
+                locus,
+                f_start=f_start,
+                f_end=f_end,
+                r_start=r_start,
+                r_end=r_end,
+                lattice=lattice,
+                host_fractional=builder.host_fractional,
+                path_operations=builder.path_operations,
+                exchanging_ops=builder.exchanging_ops,
+                fixing_ops=builder.fixing_ops,
+                source="catalogue_site",
+                symprec=builder.symprec,
+                uep_field=uep_field,
+            )
+            labelled = builder.judge.judge(r_point @ inv_lattice)
+            added.append(
+                replace(
+                    candidate,
+                    wyckoff_label=labelled.wyckoff_label,
+                    site_symmetry_symbol=labelled.site_symmetry_symbol,
+                    site=labelled.site,
+                    site_judge=builder.judge,
+                )
+            )
+    if not merged and not added:
+        return discovery.candidates
+    for index in merged:
+        kept = candidates[index]
+        methods = tuple(sorted({*kept.generating_methods, "catalogue_site"}, key=_method_rank))
+        candidates[index] = replace(kept, generating_methods=methods)
+    return tuple(sorted([*candidates, *added], key=transition_state_candidate_rank_key))
+
+
+def catalogue_site_matches(
+    *,
+    pristine_structure: Structure,
+    cell_structure: Structure,
+    positions: Sequence[Sequence[float]],
+    catalogue: Sequence[tuple[str, Structure]],
+    operations: SymmetryOperations | None,
+    match_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+) -> tuple[tuple[CatalogueMatch, ...], ...]:
+    """Return, for each position, the catalogued sites within ``match_tolerance_ang`` of it.
+
+    ``positions`` are fractional coordinates of ``cell_structure``'s cell, such as a
+    hop's transition-state candidates. ``catalogue`` holds ``(key, relaxed
+    structure)`` pairs; a structure in another cell is not compared, as
+    :func:`magnetic_counterparts` does not compare one. Each catalogued muon is taken
+    with its cell's rigid host drift removed, with every image of it under
+    ``operations`` (the hop operations of :class:`TransitionStateDiscovery`, or the
+    identity alone when they are ``None``), then moved by ``cell_structure``'s own
+    drift into the frame ``positions`` are in. A site matches a position when its own
+    position lies within ``match_tolerance_ang`` of it (minimum image), with that
+    distance; otherwise when one of its images does, as a ``symmetry_copy`` with
+    the nearest image's distance. Each position's matches are nearest first.
+    """
+
+    points = np.asarray(positions, dtype=float).reshape(-1, 3)
+    if not len(points):
+        return ()
+    cell = np.asarray(_structure_to_atoms(cell_structure, require_muon=False).cell.array)
+    found: list[list[CatalogueMatch]] = [[] for _ in range(len(points))]
+    tolerance = float(match_tolerance_ang)
+    for key, own_wrapped, images in _catalogue_images(
+        pristine_structure, cell_structure, catalogue, operations
+    ):
+        to_images = np.linalg.norm(nearest_image_delta_matrix(points, images, cell) @ cell, axis=-1)
+        nearest = to_images.min(axis=1)
+        own_position = own_wrapped.reshape(1, 3)
+        own = np.linalg.norm(
+            nearest_image_delta_matrix(points, own_position, cell)[:, 0] @ cell, axis=-1
+        )
+        for index in np.nonzero(nearest <= tolerance)[0]:
+            at_own = bool(own[index] <= tolerance)
+            found[int(index)].append(
+                CatalogueMatch(
+                    key=key,
+                    # The distance to the image the match names.
+                    distance_ang=float(own[index] if at_own else nearest[index]),
+                    symmetry_copy=not at_own,
+                )
+            )
+    return tuple(
+        tuple(sorted(matches, key=lambda match: (match.distance_ang, match.key)))
+        for matches in found
     )
 
 

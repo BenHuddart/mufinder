@@ -8,8 +8,8 @@ signals without the widget mutating project or service state directly.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 import math
 import threading
 from typing import Any
@@ -17,7 +17,7 @@ from typing import Any
 from matplotlib.axes import Axes
 import numpy as np
 from PySide6.QtCore import QEvent, QRect, QSignalBlocker, QSize, QTimer, Qt, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
+from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont, QFontMetrics
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
@@ -74,12 +74,14 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import listed, plural
 from mufinder.science.energy_barriers import (
+    CatalogueMatch,
     EnergyBarrierError,
     HopProfile,
     TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
     HopSymmetry,
     LocusEvaluation,
     PositionSymmetry,
+    SITE_IMAGE_MATCH_TOLERANCE_ANG,
     TransitionStateCandidate,
     THROUGH_BOTH_VERDICTS,
     ZERO_ALONG_HOP_VERDICTS,
@@ -287,11 +289,174 @@ def clearance_floor_note(candidate: TransitionStateCandidate, live_below: bool |
     return LIVE_TOO_CLOSE_TEXT if live_below else RANKED_LAST_TEXT
 
 
+@dataclass(frozen=True, slots=True)
+class CatalogueSiteNote:
+    """What the chooser says of a catalogued site a candidate matches, worded by the page.
+
+    ``name`` is the site's name in the Site catalogue; ``endpoint`` is
+    ``"initial"``, ``"final"`` or ``"both"`` for the hop's own site, else ``""``.
+    ``detail`` is one sentence for the tooltip (kind, charge state, relaxation,
+    muon Hessian and any comparable energy). ``hessian_tested`` is whether the site
+    has a muon Hessian result or one under way.
+    """
+
+    name: str
+    is_transition_state: bool = False
+    endpoint: str = ""
+    detail: str = ""
+    hessian_tested: bool = False
+
+
+#: A catalogued site at a candidate, in the tooltips: what it is, then how close.
+CATALOGUE_MATCH_SENTENCE = "{what} is within {distance} Å of here."
+#: The same for a symmetry copy of one of the hop's own sites, with the candidate's
+#: distance from the straight hop.
+ENDPOINT_COPY_MATCH_SENTENCE = (
+    "A symmetry copy of the {endpoint} is within {distance} Å of here, {hop} Å from the "
+    "straight hop."
+)
+#: Further catalogued sites at the same candidate, all named in the tooltip.
+MORE_CATALOGUE_MATCHES_SENTENCE = (
+    f"{{count}} within {SITE_IMAGE_MATCH_TOLERANCE_ANG:g} Å of here too."
+)
+#: A match on an exchange element whose site has no muon Hessian result.
+UNTESTED_EXCHANGE_MATCH_SENTENCE = "It may be a saddle: run a muon Hessian."
+_ENDPOINT_SITE_WORDS = {"initial": "initial site", "final": "final site", "both": "hop's site"}
+
+
+def _distance_within(distance_ang: float) -> str:
+    """A distance rounded up to the hundredth, so "within" it stays true."""
+
+    return f"{max(math.ceil(distance_ang * 100.0 - 1e-9), 1) / 100.0:.2f}"
+
+
+def _catalogue_site_words(note: CatalogueSiteNote) -> str:
+    kind = "catalogued transition state" if note.is_transition_state else "catalogued stopping site"
+    return f"{kind} '{note.name}'"
+
+
+#: The card's one note on a catalogued site at a candidate: always within 0.1 Å of it.
+CATALOGUE_CARD_NOTE = "{what} '{{name}}' is here."
+#: The same for one of the hop's own sites.
+ENDPOINT_CARD_NOTE = "{what} is here."
+
+
+def catalogue_card_note(
+    candidate: TransitionStateCandidate, sites: Mapping[str, CatalogueSiteNote]
+) -> tuple[str, str] | None:
+    """The card's short note on the nearest catalogued site at ``candidate``, or ``None``.
+
+    Returns the note with ``{name}`` where the site's name goes, and the name, so the
+    card can elide the name to keep within its lines. The distance, further sites and
+    the Hessian prompt are in the tooltip (:func:`catalogue_match_note`).
+    """
+
+    matches = [
+        match
+        for match in candidate.catalogue_matches
+        if match.key in sites and not (candidate.on_endpoint and sites[match.key].endpoint)
+    ]
+    if not matches:
+        return None
+    first = matches[0]
+    note = sites[first.key]
+    endpoint = _ENDPOINT_SITE_WORDS.get(note.endpoint, "")
+    if endpoint:
+        what = f"a symmetry copy of the {endpoint}" if first.symmetry_copy else f"the {endpoint}"
+        return ENDPOINT_CARD_NOTE.format(what=what[:1].upper() + what[1:]), ""
+    kind = "catalogued transition state" if note.is_transition_state else "catalogued stopping site"
+    what = f"a symmetry copy of {kind}" if first.symmetry_copy else kind
+    return CATALOGUE_CARD_NOTE.format(what=what[:1].upper() + what[1:]), note.name
+
+
+def catalogue_match_note(
+    candidate: TransitionStateCandidate, sites: Mapping[str, CatalogueSiteNote]
+) -> str:
+    """What the tooltips say of the catalogued sites at ``candidate``; ``""`` for none.
+
+    The card says less (:func:`catalogue_card_note`).
+
+    The nearest site is named with its distance; a symmetry copy of one of the hop's
+    own sites also gives the candidate's distance from the straight hop. Further
+    matches are counted (the tooltip names them). A match on an exchange element whose
+    site has no muon Hessian result says it may be a saddle. A position match is all
+    this says: nothing about the energy here or a route.
+    """
+
+    matches = [
+        match
+        for match in candidate.catalogue_matches
+        if match.key in sites
+        # On an endpoint the verdict already says so: the hop's own sites add nothing.
+        and not (candidate.on_endpoint and sites[match.key].endpoint)
+    ]
+    if not matches:
+        return ""
+    first = matches[0]
+    note = sites[first.key]
+    distance = _distance_within(first.distance_ang)
+    endpoint = _ENDPOINT_SITE_WORDS.get(note.endpoint, "")
+    if endpoint and first.symmetry_copy and candidate.hop_distance_ang is not None:
+        sentences = [
+            ENDPOINT_COPY_MATCH_SENTENCE.format(
+                endpoint=endpoint, distance=distance, hop=f"{candidate.hop_distance_ang:.2f}"
+            )
+        ]
+    else:
+        if endpoint:
+            what = f"the {endpoint}"
+        else:
+            what = _catalogue_site_words(note)
+        if first.symmetry_copy:
+            what = f"a symmetry copy of {what}"
+        sentences = [
+            CATALOGUE_MATCH_SENTENCE.format(what=what[:1].upper() + what[1:], distance=distance)
+        ]
+    if len(matches) > 1:
+        sentences.append(
+            MORE_CATALOGUE_MATCHES_SENTENCE.format(
+                count=plural(
+                    len(matches) - 1, "more catalogued site is", "more catalogued sites are"
+                )
+            )
+        )
+    if candidate.verdict in ZERO_ALONG_HOP_VERDICTS and any(
+        not sites[match.key].hessian_tested for match in matches
+    ):
+        sentences.append(UNTESTED_EXCHANGE_MATCH_SENTENCE)
+    return " ".join(sentences)
+
+
+def _match_place(match: CatalogueMatch) -> str:
+    """Which image of the site is at the candidate, and how far, rounded to 0.01 Å."""
+
+    if match.symmetry_copy:
+        return f"a symmetry copy, {match.distance_ang:.2f} Å away"
+    if match.distance_ang < 0.005:
+        return "at its own position"
+    return f"its own position, {match.distance_ang:.2f} Å away"
+
+
+def catalogue_match_details(
+    candidate: TransitionStateCandidate, sites: Mapping[str, CatalogueSiteNote]
+) -> str:
+    """Every catalogued site at ``candidate``, a sentence each, for the row's tooltip."""
+
+    lines = []
+    for match in candidate.catalogue_matches:
+        note = sites.get(match.key)
+        if note is None:
+            continue
+        lines.append(f"'{note.name}' ({_match_place(match)}): {note.detail}")
+    return "\n".join(lines)
+
+
 _METHOD_WORDS = {
     "symmetry_locus": "symmetry locus",
     "wyckoff": "Wyckoff position",
     "voronoi_aperture": "Voronoi aperture",
     "idpp_midpoint": "IDPP midpoint",
+    "catalogue_site": "catalogued site",
 }
 _IDPP_FALLBACK_WORDS = "linear midpoint (IDPP fell back)"
 
@@ -343,6 +508,8 @@ class ExplorerHopOption:
     hop_symmetry: HopSymmetry | None = None
     #: Which operations the search used, once its candidates are discovered.
     symmetry_label: str = ""
+    #: The catalogued sites the hop's candidates match, by key, as the page words them.
+    catalogue_sites: Mapping[str, CatalogueSiteNote] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,8 +651,51 @@ def _format_frac_tuple(position: Sequence[float]) -> str:
     return "(" + ", ".join(_format_frac_component(float(v)) for v in position) + ")"
 
 
-def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
+#: The widest Candidate cell a catalogued site's name may make: as wide as a sampled
+#: candidate's name, so a long site name is cut short rather than widening the column.
+_CATALOGUE_NAME_WIDTH_TEXT = "General · (0.000, 0.000, 0.000)"
+
+
+def _catalogue_site_row_name(
+    candidate: TransitionStateCandidate,
+    catalogue: Mapping[str, CatalogueSiteNote],
+    metrics: QFontMetrics | None,
+) -> str:
+    """The Candidate cell of a candidate listed for a catalogued site; ``""`` if unnamed.
+
+    ``'TS 1' · 48j`` at the site's own position, ``Copy of 'TS 1' · 48j`` at a symmetry
+    copy of it. With ``metrics``, a long site name is elided to keep the cell no wider
+    than a sampled candidate's.
+    """
+
+    match = next((m for m in candidate.catalogue_matches if m.key in catalogue), None)
+    if match is None:
+        return ""
+    named = catalogue[match.key].name
     wyckoff = candidate.wyckoff_label.strip()
+    prefix = "Copy of " if match.symmetry_copy else ""
+    # A site named by its Wyckoff position (``16m · site 2``) is not told it twice.
+    suffix = "" if not wyckoff or named.startswith(f"{wyckoff} ") else f" · {wyckoff}"
+    if metrics is not None:
+        room = metrics.horizontalAdvance(_CATALOGUE_NAME_WIDTH_TEXT) - metrics.horizontalAdvance(
+            f"{prefix}''{suffix}"
+        )
+        if metrics.horizontalAdvance(named) > room:
+            named = metrics.elidedText(named, Qt.TextElideMode.ElideRight, max(room, 0)) or "…"
+    return f"{prefix}'{named}'{suffix}"
+
+
+def _candidate_display_name(
+    candidate: TransitionStateCandidate,
+    catalogue: Mapping[str, CatalogueSiteNote] | None = None,
+    metrics: QFontMetrics | None = None,
+) -> str:
+    wyckoff = candidate.wyckoff_label.strip()
+    if candidate.source == "catalogue_site" and catalogue:
+        # Listed because a catalogued site is here: named after the site.
+        named = _catalogue_site_row_name(candidate, catalogue, metrics)
+        if named:
+            return named
     sym = (candidate.site_symmetry_symbol or "").strip()
     dim = int(candidate.locus_dimension)
     if dim == 0:
@@ -510,14 +720,21 @@ def _candidate_display_name(candidate: TransitionStateCandidate) -> str:
     return f"General · {coords}"
 
 
-def _state_display_name(state: ExplorerCandidateState) -> str:
+def _state_display_name(
+    state: ExplorerCandidateState,
+    catalogue: Mapping[str, CatalogueSiteNote] | None = None,
+    metrics: QFontMetrics | None = None,
+) -> str:
     """The Candidate cell for the selected position: once moved, named by where it is.
 
     A moved 3D seed is named by the Wyckoff position it is now on, not by the method that
-    found it, which its tooltip keeps (``Started from …``).
+    found it, which its tooltip keeps (``Started from …``). A catalogued-site candidate
+    keeps its site's name until it is moved.
     """
 
     displayed = state.displayed_candidate
+    if displayed.source == "catalogue_site" and not _state_moved(state):
+        return _candidate_display_name(displayed, catalogue, metrics)
     if state.position_symmetry is None or int(displayed.locus_dimension) != 3:
         return _candidate_display_name(displayed)
     coords = _format_frac_tuple(displayed.fractional_position)
@@ -585,11 +802,14 @@ def candidate_verdict_sentence(
     *,
     site: SiteJudgement | None = None,
     below_floor: bool | None = None,
+    catalogue: Mapping[str, CatalogueSiteNote] | None = None,
 ) -> str:
     """What the verdict says, then the notes on the row: the verdict card's text.
 
     ``site`` judges a position the user moved the candidate to; ``below_floor`` is
     whether the live clearance shown is under the floor (see :func:`clearance_floor_note`).
+    ``catalogue`` words the catalogued sites the candidate matches
+    (:func:`catalogue_match_note`); give it only for the position discovery found.
     """
 
     site = site if site is not None else candidate.site
@@ -626,6 +846,10 @@ def candidate_verdict_sentence(
         ):
             kind = "line" if site.through_both_dimension == 1 else "plane"
             lines.append(THROUGH_BOTH_NOTE.format(kind=kind))
+    if catalogue:
+        match_note = catalogue_match_note(candidate, catalogue)
+        if match_note:
+            lines.append(match_note)
     note = clearance_floor_note(candidate, below_floor)
     if note:
         lines.append(note)
@@ -638,16 +862,23 @@ def candidate_verdict_tooltip(
     site: SiteJudgement | None = None,
     below_floor: bool | None = None,
     moved: bool = False,
+    catalogue: Mapping[str, CatalogueSiteNote] | None = None,
 ) -> str:
-    """The Symmetry cell's tooltip: the card's text and every method that found the candidate.
+    """The Symmetry cell's tooltip: the card's text, every method that found the candidate,
+    and each catalogued site it matches.
 
-    ``moved``: the user has moved the candidate, so the methods found where it started.
+    ``moved``: the user has moved the candidate, so the methods found where it started
+    and the catalogue matches, which are of that position, are left out.
     """
 
     methods = listed(_method_words(candidate))
     found_by = f"Started from {methods}." if moved else f"Found by {methods}."
-    sentence = candidate_verdict_sentence(candidate, site=site, below_floor=below_floor)
-    return f"{sentence} {found_by}"
+    catalogue = None if moved else catalogue
+    sentence = candidate_verdict_sentence(
+        candidate, site=site, below_floor=below_floor, catalogue=catalogue
+    )
+    details = catalogue_match_details(candidate, catalogue) if catalogue else ""
+    return f"{sentence} {found_by}" + (f"\n{details}" if details else "")
 
 
 def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
@@ -656,6 +887,35 @@ def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
     if not math.isfinite(state.clearance_ang):
         return None
     return state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
+
+
+def _catalogue_only(candidate: TransitionStateCandidate) -> bool:
+    """Whether only a catalogued site put ``candidate`` in the list."""
+
+    return set(candidate.generating_methods or (candidate.source,)) == {"catalogue_site"}
+
+
+def _same_positions(
+    old: Sequence[TransitionStateCandidate], new: Sequence[TransitionStateCandidate]
+) -> bool:
+    """Whether two candidate lists hold the same discovered positions, in any order.
+
+    A candidate only a catalogued site put in the list is left out: it comes and goes
+    with the catalogue, not with discovery.
+    """
+
+    def discovered(candidates: Sequence[TransitionStateCandidate]) -> list[tuple[float, ...]]:
+        return sorted(c.fractional_position for c in candidates if not _catalogue_only(c))
+
+    return discovered(old) == discovered(new)
+
+
+def _state_moved(state: ExplorerCandidateState) -> bool:
+    """Whether the selected position is not where discovery found the candidate."""
+
+    return not np.allclose(
+        state.cartesian_position_ang, state.candidate.cartesian_position_ang, atol=1e-6
+    )
 
 
 def _is_weak_main_row(candidate: TransitionStateCandidate) -> bool:
@@ -707,7 +967,9 @@ def hop_symmetry_text(
 
     if hop_symmetry is HopSymmetry.CONSTRAINED:
         # Only the verdicts count: a position excluded as a direct saddle is not counted,
-        # whatever its force sentence says.
+        # whatever its force sentence says. Only sampled positions count: a candidate
+        # listed for a catalogued site alone was not sampled.
+        candidates = [cand for cand in candidates if not _catalogue_only(cand)]
         exchange = sum(1 for cand in candidates if cand.verdict in ZERO_ALONG_HOP_VERDICTS)
         through_both = sum(1 for cand in candidates if cand.verdict in THROUGH_BOTH_VERDICTS)
         sentences = []
@@ -1206,13 +1468,38 @@ class _VerdictCard(QFrame):
         layout.addLayout(title_row)
         layout.addWidget(self.sentence_label)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
+        self._sentence = ""
+        self._note: tuple[str, str] | None = None
 
-    def set_verdict(self, title: str, sentence: str, tone: str) -> None:
+    def set_verdict(
+        self,
+        title: str,
+        sentence: str,
+        tone: str,
+        *,
+        note: tuple[str, str] | None = None,
+        tooltip: str = "",
+    ) -> None:
+        """Show the verdict; ``note`` is a template with ``{name}`` and the name in it.
+
+        The note follows the sentence, its name elided as far as the card's reserved
+        lines need, and left out when even that does not fit. ``tooltip`` (else the
+        sentence) carries everything the card leaves out.
+        """
+
         self.title_label.setText(title)
-        self.sentence_label.setText(sentence)
-        self.sentence_label.setToolTip(sentence)
+        self._sentence = sentence
+        self._note = note
+        self.sentence_label.setText(self._composed(note[1] if note else ""))
+        self.sentence_label.setToolTip(tooltip or self.sentence_label.text())
         style_verdict_card(self, tone)
         self._fix_sentence_height()
+
+    def _composed(self, name: str) -> str:
+        if self._note is None:
+            return self._sentence
+        note = self._note[0].format(name=name)
+        return f"{self._sentence} {note}" if self._sentence else note
 
     def clear(self) -> None:
         self.set_verdict("", "", "muted")
@@ -1228,16 +1515,51 @@ class _VerdictCard(QFrame):
             return
         metrics = self.sentence_label.fontMetrics()
         reserved = metrics.lineSpacing() * (_CARD_SENTENCE_LINES - 1) + metrics.height()
-        needed = max(
-            reserved,
-            metrics.boundingRect(
-                QRect(0, 0, width, 10_000),
-                int(Qt.TextFlag.TextWordWrap),
-                self.sentence_label.text(),
-            ).height(),
-        )
+
+        def bounds(text: str) -> QRect:
+            return metrics.boundingRect(
+                QRect(0, 0, width, 10_000), int(Qt.TextFlag.TextWordWrap), text
+            )
+
+        def fits(text: str) -> bool:
+            # A word longer than the line overruns the width without adding a line.
+            rect = bounds(text)
+            return rect.height() <= reserved and rect.width() <= width
+
+        text = self._fitted_text(metrics, fits)
+        if self.sentence_label.text() != text:
+            self.sentence_label.setText(text)
+        needed = max(reserved, bounds(text).height())
         if self.sentence_label.height() != needed:
             self.sentence_label.setFixedHeight(needed)
+
+    def _fitted_text(self, metrics: QFontMetrics, fits: Callable[[str], bool]) -> str:
+        """The sentence and as much of the note as the reserved lines hold.
+
+        The site's name is elided by measured width, longest first that fits; a note
+        that does not fit even with its name cut to an ellipsis is left out.
+        """
+
+        if self._note is None:
+            return self._sentence
+        name = self._note[1]
+        full = self._composed(name)
+        if fits(full):
+            return full
+        if name:
+            best = ""
+            low, high = 1, metrics.horizontalAdvance(name)
+            while low <= high:
+                middle = (low + high) // 2
+                elided = metrics.elidedText(name, Qt.TextElideMode.ElideRight, middle)
+                text = self._composed(elided) if elided else ""
+                if text and fits(text):
+                    best, low = text, middle + 1
+                else:
+                    high = middle - 1
+            if best:
+                return best
+        return self._sentence
 
 
 class TransitionStateExplorerWidget(QWidget):
@@ -1283,6 +1605,11 @@ class TransitionStateExplorerWidget(QWidget):
         #: The hop whose loci discovery failed, and why.
         self._failed_hop_key: str = ""
         self._failed_reason: str = ""
+        #: The hop no transition state is offered for, and why (a plain state, not a failure).
+        self._unavailable_hop_key: str = ""
+        self._unavailable_reason: str = ""
+        #: The catalogued sites the active hop's candidates match, by key.
+        self._catalogue_sites: Mapping[str, CatalogueSiteNote] = {}
         self._raw_start_frac: tuple[float, float, float] | None = None
         self._raw_end_frac: tuple[float, float, float] | None = None
         self._active_start_frac: np.ndarray | None = None
@@ -1924,14 +2251,22 @@ class TransitionStateExplorerWidget(QWidget):
         update_uep_field: bool = False,
         hop_symmetry: HopSymmetry | None = None,
         symmetry_label: str = "",
+        catalogue_sites: Mapping[str, CatalogueSiteNote] | None = None,
     ) -> None:
         """Update the candidate loci for ``hop_key`` and refresh if it is currently selected.
 
         ``hop_symmetry`` is what the hop's symmetry search found: the line above the list.
         ``symmetry_label`` names the operations it used, for the model line.
+        ``catalogue_sites`` words the catalogued sites the candidates match
+        (``TransitionStateCandidate.catalogue_matches``), by key; when only they change,
+        the selection and any edit are kept.
         """
 
         candidate_tuple = tuple(candidates)
+        sites = dict(catalogue_sites or {})
+        if self._unavailable_hop_key == hop_key:
+            self._unavailable_hop_key = ""
+            self._unavailable_reason = ""
         for index, hop in enumerate(self._hops):
             if hop.key == hop_key:
                 updated_hop = replace(
@@ -1939,6 +2274,7 @@ class TransitionStateExplorerWidget(QWidget):
                     candidates=candidate_tuple,
                     hop_symmetry=hop_symmetry,
                     symmetry_label=symmetry_label,
+                    catalogue_sites=sites,
                 )
                 if update_uep_field:
                     updated_hop = replace(updated_hop, uep_field=uep_field)
@@ -1969,8 +2305,34 @@ class TransitionStateExplorerWidget(QWidget):
                     self.set_uep_field(uep_field)
                 self._hop_symmetry = hop_symmetry
                 self._model_label.setText(model_text(symmetry_label))
+                if sites != self._catalogue_sites:
+                    self._catalogue_sites = sites
+                    self._refresh_catalogue_notes()
                 self._refresh_empty_states()
                 return
+            # The same discovered positions with other catalogue matches (which can move
+            # a row out of Details) or catalogued-site candidates: keep the selected
+            # candidate and where it was moved to.
+            kept: tuple[int, tuple[float, ...]] | None = None
+            state = self._active_state
+            if (
+                state is not None
+                and selected_index == 0
+                and _same_positions(self._candidates, displayed)
+            ):
+                # By the unwrapped position: copies of one wrapped point can both be listed.
+                position = state.candidate.unwrapped_fractional_position
+                index = next(
+                    (
+                        i
+                        for i, c in enumerate(displayed)
+                        if c.unwrapped_fractional_position == position
+                    ),
+                    -1,
+                )
+                if index >= 0:
+                    kept = (index, self._active_coords_ang)
+                    selected_index = index
             self.set_candidates(
                 candidate_tuple,
                 uep_field=uep_field,
@@ -1978,7 +2340,11 @@ class TransitionStateExplorerWidget(QWidget):
                 selected_index=selected_index,
                 hop_symmetry=hop_symmetry,
                 symmetry_label=symmetry_label,
+                catalogue_sites=sites,
             )
+            if kept is not None and any(kept[1]) and self._active_candidate_index == kept[0]:
+                self._active_coords_ang = kept[1]
+                self._select_candidate_index(kept[0], preserve_coords=True)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""
@@ -1998,12 +2364,47 @@ class TransitionStateExplorerWidget(QWidget):
 
         if self._discovering_hop_key == hop_key:
             self._discovering_hop_key = ""
+        if self._unavailable_hop_key == hop_key:
+            self._unavailable_hop_key = ""
+            self._unavailable_reason = ""
         self._failed_hop_key = hop_key
         self._failed_reason = (
             reason.strip().rstrip(".") + "." if reason.strip() else "unknown error."
         )
         if hop_key == self._active_hop_key:
             self._refresh_empty_states()
+
+    def set_hop_unavailable(self, hop_key: str, reason: str) -> None:
+        """Say why no transition state is offered for ``hop_key``, as a state of the hop.
+
+        Not a failed search: there is no ``Retry``, and no candidate is listed, so
+        nothing can be saved for the hop.
+        """
+
+        if self._discovering_hop_key == hop_key:
+            self._discovering_hop_key = ""
+        if self._failed_hop_key == hop_key:
+            self._failed_hop_key = ""
+            self._failed_reason = ""
+        self._unavailable_hop_key = hop_key
+        self._unavailable_reason = reason.strip()
+        for index, hop in enumerate(self._hops):
+            if hop.key == hop_key:
+                self._hops[index] = replace(
+                    hop, candidates=(), hop_symmetry=None, symmetry_label="", catalogue_sites={}
+                )
+                break
+        if hop_key == self._active_hop_key:
+            if self._candidates:
+                self.set_candidates(())
+            else:
+                self._refresh_empty_states()
+                self._update_locus_action_states()
+
+    def unavailable_reason_for(self, hop_key: str) -> str:
+        """Why no transition state is offered for ``hop_key``; ``""`` when one can be."""
+
+        return self._unavailable_reason if hop_key and self._unavailable_hop_key == hop_key else ""
 
     def discovery_failed_for(self, hop_key: str) -> bool:
         """Whether the last discovery of ``hop_key``'s loci failed."""
@@ -2036,6 +2437,7 @@ class TransitionStateExplorerWidget(QWidget):
         selected_index: int = 0,
         hop_symmetry: HopSymmetry | None = None,
         symmetry_label: str = "",
+        catalogue_sites: Mapping[str, CatalogueSiteNote] | None = None,
     ) -> None:
         """Populate the candidate loci table for the active hop and select ``selected_index``.
 
@@ -2053,6 +2455,7 @@ class TransitionStateExplorerWidget(QWidget):
             self._set_active_endpoints(start_fractional, end_fractional)
 
         self._active_candidate_index = -1
+        self._catalogue_sites = dict(catalogue_sites or {})
         self._candidates = _display_order(candidates)
         self._details_start = _details_start(self._candidates)
         self._hop_symmetry = hop_symmetry
@@ -2148,6 +2551,8 @@ class TransitionStateExplorerWidget(QWidget):
         self._discovering_hop_key = ""
         self._failed_hop_key = ""
         self._failed_reason = ""
+        self._unavailable_hop_key = ""
+        self._unavailable_reason = ""
         self._uep_value_cache.clear()
         self._default_structure = None
         self._default_uep_field = None
@@ -2253,7 +2658,10 @@ class TransitionStateExplorerWidget(QWidget):
         self._update_hop_summary_label(hop)
 
         self.set_candidates(
-            hop.candidates, hop_symmetry=hop.hop_symmetry, symmetry_label=hop.symmetry_label
+            hop.candidates,
+            hop_symmetry=hop.hop_symmetry,
+            symmetry_label=hop.symmetry_label,
+            catalogue_sites=hop.catalogue_sites,
         )
         if emit_signal and changed:
             self.hop_changed.emit(hop.key)
@@ -2345,14 +2753,21 @@ class TransitionStateExplorerWidget(QWidget):
         distance_text, clearance_text, angle_text = self._candidate_metrics_text(candidate, lattice)
         with QSignalBlocker(self._candidates_table):
             set_workflow_table_item(
-                self._candidates_table, row_index, 0, _candidate_display_name(candidate)
+                self._candidates_table,
+                row_index,
+                0,
+                _candidate_display_name(
+                    candidate, self._catalogue_sites, self._candidates_table.fontMetrics()
+                ),
             )
             set_workflow_table_item(
                 self._candidates_table, row_index, 1, candidate_verdict_text(candidate)
             )
             verdict_item = self._candidates_table.item(row_index, 1)
             if verdict_item is not None:
-                verdict_item.setToolTip(candidate_verdict_tooltip(candidate))
+                verdict_item.setToolTip(
+                    candidate_verdict_tooltip(candidate, catalogue=self._catalogue_sites)
+                )
             set_workflow_table_item(
                 self._candidates_table, row_index, _DISTANCE_COLUMN, distance_text
             )
@@ -2377,7 +2792,9 @@ class TransitionStateExplorerWidget(QWidget):
                     cand, lattice
                 )
                 values = (
-                    _candidate_display_name(cand),
+                    _candidate_display_name(
+                        cand, self._catalogue_sites, self._candidates_table.fontMetrics()
+                    ),
                     candidate_verdict_text(cand),
                     distance_text,
                     clearance_text,
@@ -2390,7 +2807,9 @@ class TransitionStateExplorerWidget(QWidget):
                     name_item.setToolTip(f"Locus: {_candidate_locus_label(cand)}.")
                 verdict_item = self._candidates_table.item(row_index, 1)
                 if verdict_item is not None:
-                    verdict_item.setToolTip(candidate_verdict_tooltip(cand))
+                    verdict_item.setToolTip(
+                        candidate_verdict_tooltip(cand, catalogue=self._catalogue_sites)
+                    )
                 # Rows are reused across hops: set the tooltip either way.
                 clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
                 if clearance_item is not None:
@@ -2488,12 +2907,17 @@ class TransitionStateExplorerWidget(QWidget):
             and not has_candidates
             and not is_discovering
         )
+        unavailable = bool(
+            self._unavailable_hop_key
+            and self._unavailable_hop_key == self._active_hop_key
+            and not has_candidates
+        )
         self._candidates_table.setVisible(has_candidates)
         self._verdict_card.setVisible(has_candidates)
         self._candidates_empty_label.setVisible(not has_candidates)
         hop_line = (
             hop_symmetry_text(self._hop_symmetry, self._candidates)
-            if not is_discovering and not has_failed
+            if not is_discovering and not has_failed and not unavailable
             else ""
         )
         self._hop_symmetry_label.setText(hop_line)
@@ -2512,6 +2936,8 @@ class TransitionStateExplorerWidget(QWidget):
             set_screen_tab_order(self.window())
         if is_discovering:
             self._candidates_empty_label.setText(_DISCOVERING_CANDIDATES_MESSAGE)
+        elif unavailable:
+            self._candidates_empty_label.setText(self._unavailable_reason)
         elif has_failed:
             self._candidates_empty_label.setText(
                 _DISCOVERY_FAILED_MESSAGE.format(reason=self._failed_reason)
@@ -2663,7 +3089,10 @@ class TransitionStateExplorerWidget(QWidget):
             )
 
         self._save_ts_button.setEnabled(has_active)
-        if has_active:
+        unavailable = self.unavailable_reason_for(self._active_hop_key)
+        if unavailable and not has_active:
+            self._save_ts_button.setToolTip(unavailable)
+        elif has_active:
             self._save_ts_button.setToolTip(
                 "Save this candidate position as a transition state in the Site catalogue."
             )
@@ -3070,7 +3499,14 @@ class TransitionStateExplorerWidget(QWidget):
         row = self._active_candidate_index
         if 0 <= row < self._candidates_table.rowCount():
             with QSignalBlocker(self._candidates_table):
-                set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+                set_workflow_table_item(
+                    self._candidates_table,
+                    row,
+                    0,
+                    _state_display_name(
+                        state, self._catalogue_sites, self._candidates_table.fontMetrics()
+                    ),
+                )
         self.candidate_state_changed.emit(state)
 
     def _on_save_transition_state(self) -> None:
@@ -3201,11 +3637,62 @@ class TransitionStateExplorerWidget(QWidget):
         site = state.site
         below_floor = _state_below_floor(state)
         verdict = site.verdict if site is not None else state.candidate.verdict
+        moved = _state_moved(state)
+        # The matches are of the position discovery found.
+        catalogue = None if moved else self._catalogue_sites
         self._verdict_card.set_verdict(
             VERDICT_TEXT[verdict],
             candidate_verdict_sentence(state.candidate, site=site, below_floor=below_floor),
             _VERDICT_TONE[verdict],
+            note=catalogue_card_note(state.candidate, catalogue) if catalogue else None,
+            tooltip=candidate_verdict_tooltip(
+                state.candidate,
+                site=site,
+                below_floor=below_floor,
+                moved=moved,
+                catalogue=self._catalogue_sites,
+            ),
         )
+
+    def _refresh_catalogue_notes(self) -> None:
+        """Word the catalogue matches again: every row's tooltip, and the card."""
+
+        for row_index, candidate in enumerate(self._candidates):
+            if row_index == self._active_candidate_index and self._active_state is not None:
+                continue
+            name_item = self._candidates_table.item(row_index, 0)
+            if name_item is not None:
+                name_item.setText(
+                    _candidate_display_name(
+                        candidate, self._catalogue_sites, self._candidates_table.fontMetrics()
+                    )
+                )
+            item = self._candidates_table.item(row_index, 1)
+            if item is not None:
+                item.setToolTip(
+                    candidate_verdict_tooltip(candidate, catalogue=self._catalogue_sites)
+                )
+        state = self._active_state
+        if state is not None:
+            name_item = self._candidates_table.item(self._active_candidate_index, 0)
+            if name_item is not None:
+                name_item.setText(
+                    _state_display_name(
+                        state, self._catalogue_sites, self._candidates_table.fontMetrics()
+                    )
+                )
+            item = self._candidates_table.item(self._active_candidate_index, 1)
+            if item is not None:
+                item.setToolTip(
+                    candidate_verdict_tooltip(
+                        state.candidate,
+                        site=state.site,
+                        below_floor=_state_below_floor(state),
+                        moved=_state_moved(state),
+                        catalogue=self._catalogue_sites,
+                    )
+                )
+            self._refresh_metrics_label(state)
 
     def _apply_evaluation(
         self,
@@ -3325,7 +3812,14 @@ class TransitionStateExplorerWidget(QWidget):
                     clearance_floor_note(candidate, _state_below_floor(state))
                 )
             set_workflow_table_item(self._candidates_table, row, _BEND_COLUMN, angle_text)
-            set_workflow_table_item(self._candidates_table, row, 0, _state_display_name(state))
+            set_workflow_table_item(
+                self._candidates_table,
+                row,
+                0,
+                _state_display_name(
+                    state, self._catalogue_sites, self._candidates_table.fontMetrics()
+                ),
+            )
             set_workflow_table_item(
                 self._candidates_table, row, 1, candidate_verdict_text(candidate, site=state.site)
             )
@@ -3337,6 +3831,7 @@ class TransitionStateExplorerWidget(QWidget):
                         site=state.site,
                         below_floor=_state_below_floor(state),
                         moved=moved,
+                        catalogue=self._catalogue_sites,
                     )
                 )
 

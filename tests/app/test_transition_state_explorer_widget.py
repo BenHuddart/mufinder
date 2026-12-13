@@ -31,6 +31,7 @@ from mufinder.app.transition_state_explorer_widget import (
     RANKED_LAST_TEXT,
     TOO_CLOSE_TEXT,
     VERDICT_SENTENCE,
+    CatalogueSiteNote,
     hop_symmetry_text,
     ExplorerCandidateState,
     ExplorerHopOption,
@@ -40,6 +41,7 @@ from mufinder.app.transition_state_explorer_widget import (
 )
 from mufinder.domain.models import Structure
 from mufinder.science.energy_barriers import (
+    CatalogueMatch,
     HopOperation,
     HopSymmetry,
     PositionSymmetry,
@@ -61,6 +63,7 @@ from mufinder.services.quantum_results import HessianVerdictKind
 from tests.support.accessible_names import buddy_addresses, unnamed_controls
 from tests.support.qt import open_and_take_focus, pump_until
 from tests.support.symmetry_hosts import bcc_host
+from tests.support.energy_barriers import make_transition_state_candidate
 
 
 class _AnalyticUepField:
@@ -100,70 +103,12 @@ def _bcc_with_muon(position: tuple[float, float, float]) -> Structure:
     )
 
 
-def _make_candidate(
-    *,
-    dim: int,
-    frac: tuple[float, float, float] = (0.5, 0.5, 0.25),
-    start: tuple[float, float, float] = (0.5, 0.25, 0.25),
-    end: tuple[float, float, float] = (0.5, 0.75, 0.25),
-    a: float = 5.0,
-    wyckoff: str = "4c",
-    sym: str | None = "2/m",
-    source: str = "symmetry_locus",
-) -> TransitionStateCandidate:
-    cart = (frac[0] * a, frac[1] * a, frac[2] * a)
-    if dim == 0:
-        basis = np.empty((0, 3), dtype=float)
-        normals = np.eye(3, dtype=float)
-    elif dim == 1:
-        # 1D line along z passing through cart
-        basis = np.array([[0.0, 0.0, 1.0]], dtype=float)
-        normals = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], dtype=float)
-    elif dim == 2:
-        # 2D mirror plane y = frac[1] * a (transverse to hop along y)
-        basis = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], dtype=float)
-        normals = np.array([[0.0, 1.0, 0.0]], dtype=float)
-    else:
-        basis = np.eye(3, dtype=float)
-        normals = np.empty((0, 3), dtype=float)
-
-    locus = SymmetryLocus(
-        dimension=dim,
-        fractional_position=frac,
-        cartesian_position_ang=cart,
-        distance_ang=0.0,
-        basis_cartesian=basis,
-        constraint_normals_cartesian=normals,
-        operation_count=max(1, 4 - dim),
-    )
-    return TransitionStateCandidate(
-        start_fractional=start,
-        end_fractional=end,
-        fractional_position=frac,
-        unwrapped_fractional_position=frac,
-        cartesian_position_ang=cart,
-        locus=locus,
-        locus_dimension=dim,
-        symmetry_constraint_count=3 - dim,
-        stabilizer_order=max(1, 4 - dim),
-        exchanges_endpoints=dim in (0, 2),
-        wyckoff_label=wyckoff,
-        site_symmetry_symbol=sym,
-        clearance_ang=1.25,
-        path_length_ang=2.5,
-        reaction_coordinate=0.5,
-        lateral_offset_ang=0.0,
-        source=source,
-        uep_potential_ev=None,
-    )
-
-
 def _all_dimension_candidates() -> tuple[TransitionStateCandidate, ...]:
     return (
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25), wyckoff="4c", sym="2/m"),
-        _make_candidate(dim=1, frac=(0.5, 0.5, 0.25), wyckoff="8g", sym="2"),
-        _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"),
-        _make_candidate(
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.25), wyckoff="4c", sym="2/m"),
+        make_transition_state_candidate(dim=1, frac=(0.5, 0.5, 0.25), wyckoff="8g", sym="2"),
+        make_transition_state_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"),
+        make_transition_state_candidate(
             dim=3,
             frac=(0.45, 0.50, 0.30),
             wyckoff="",
@@ -459,7 +404,7 @@ def test_snap_clearance_snap_uep_plot_and_save_payload(explorer, qapp) -> None:
     host = _cubic_host(5.0)
     # Place 2D mirror plane y = 0.5 starting right near the Si atom at (0.5, 0.5, 0.5)
     # so clearance snapping clearly moves away from the atom!
-    plane_cand = _make_candidate(
+    plane_cand = make_transition_state_candidate(
         dim=2,
         frac=(0.5, 0.5, 0.49),
         start=(0.5, 0.25, 0.25),
@@ -761,7 +706,7 @@ def test_remove_button_confirms_and_backspace_in_line_edit_does_not_remove(
 
 def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    cand_1d = _make_candidate(
+    cand_1d = make_transition_state_candidate(
         dim=1,
         frac=(0.0, 0.5, 0.25),
         start=(-0.15, 0.5, 0.25),
@@ -820,7 +765,7 @@ def test_boundary_crossing_hop_1d_edit_saved_selection_and_clear(explorer, qapp)
 
 def test_uep_profile_and_snap_run_off_gui_thread_and_discard_stale_results(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(
+    plane_cand = make_transition_state_candidate(
         dim=2,
         frac=(0.5, 0.5, 0.45),
         start=(0.5, 0.25, 0.25),
@@ -1007,7 +952,7 @@ def test_updating_defaults_preserves_active_hop_overrides(explorer, qapp) -> Non
                 start_fractional=(0.5, 0.25, 0.25),
                 end_fractional=(0.5, 0.75, 0.25),
                 structure=host_override,
-                candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+                candidates=(make_transition_state_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
                 uep_field=uep_override,
             ),
             ExplorerHopOption(
@@ -1074,7 +1019,9 @@ def test_direct_hop_reunwraps_endpoints_when_lattice_arrives_later(explorer, qap
 
 def test_save_preserves_uep_value_while_profile_in_flight_and_after_commit(explorer, qapp) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m")
+    plane_cand = make_transition_state_candidate(
+        dim=2, frac=(0.5, 0.5, 0.30), wyckoff="8j", sym="m"
+    )
     release_profile = threading.Event()
 
     class _SlowProfileUepField(_AnalyticUepField):
@@ -1124,7 +1071,9 @@ def test_uep_worker_failure_clears_busy_state_and_bounds_concurrent_snaps(
     explorer, qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     host = _cubic_host(5.0)
-    plane_cand = _make_candidate(dim=2, frac=(0.5, 0.5, 0.40), wyckoff="8j", sym="m")
+    plane_cand = make_transition_state_candidate(
+        dim=2, frac=(0.5, 0.5, 0.40), wyckoff="8j", sym="m"
+    )
 
     # 1. Unexpected worker error must still clear busy flags and re-enable Snap to UEP.
     class _FailingUepField(_AnalyticUepField):
@@ -1371,7 +1320,9 @@ def test_profile_preserves_displayed_via_image_without_periodic_folding(explorer
     assert uep_preserved.distances_ang[-1] == pytest.approx(7.0, abs=1e-6)
 
     # Explorer passes preserve_via_image=True so plotted profile matches displayed 3D marker.
-    cand = _make_candidate(dim=3, frac=via_unfolded, start=start, end=end, wyckoff="", sym=None)
+    cand = make_transition_state_candidate(
+        dim=3, frac=via_unfolded, start=start, end=end, wyckoff="", sym=None
+    )
     explorer.set_hops(
         [
             ExplorerHopOption(
@@ -1440,7 +1391,7 @@ def test_per_hop_structure_and_uep_overrides_do_not_leak_and_direct_hop_refreshe
             start_fractional=(0.5, 0.25, 0.25),
             end_fractional=(0.5, 0.75, 0.25),
             structure=host_override,
-            candidates=(_make_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
+            candidates=(make_transition_state_candidate(dim=2, a=6.5, wyckoff="8j", sym="m"),),
             uep_field=uep_override,
         ),
         ExplorerHopOption(
@@ -1748,13 +1699,13 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
     two geometric Voronoi and Wyckoff seeds."""
 
     exchange = replace(
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.25)),
         generating_methods=("symmetry_locus", "idpp_midpoint"),
         hop_distance_ang=0.0,
         site=_EXCHANGE_AXIS,
     )
     line = replace(
-        _make_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
+        make_transition_state_candidate(dim=1, frac=(0.5, 0.4, 0.25), wyckoff="8g", sym="2"),
         exchanges_endpoints=False,
         endpoint_fixing_operations=(_FIXING_OPERATION,),
         generating_methods=("wyckoff",),
@@ -1762,7 +1713,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_LINE,
     )
     voronoi = replace(
-        _make_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
+        make_transition_state_candidate(dim=3, frac=(0.45, 0.5, 0.3), wyckoff="", sym=None),
         exchanges_endpoints=False,
         source="voronoi_aperture",
         generating_methods=("voronoi_aperture",),
@@ -1770,7 +1721,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_SEED,
     )
     idpp = replace(
-        _make_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
+        make_transition_state_candidate(dim=3, frac=(0.5, 0.52, 0.25), wyckoff="", sym=None),
         exchanges_endpoints=False,
         source="idpp_midpoint",
         generating_methods=("idpp_midpoint",),
@@ -1779,7 +1730,7 @@ def _evidence_candidates() -> tuple[TransitionStateCandidate, ...]:
         site=_SEED,
     )
     wyckoff = replace(
-        _make_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
+        make_transition_state_candidate(dim=0, frac=(0.4, 0.5, 0.3), wyckoff="2b", sym="mmm"),
         exchanges_endpoints=False,
         source="wyckoff",
         generating_methods=("wyckoff", "voronoi_aperture"),
@@ -2082,7 +2033,7 @@ def test_unconstrained_voronoi_and_wyckoff_seeds_wait_under_details(explorer, qa
 def test_clear_seeds_come_out_of_details_when_every_main_row_is_excluded(explorer, qapp) -> None:
     _exchange, _line, _idpp, voronoi, wyckoff = _evidence_candidates()
     excluded = replace(
-        _make_candidate(dim=0, frac=(0.5, 0.5, 0.35), wyckoff="2b", sym="mmm"),
+        make_transition_state_candidate(dim=0, frac=(0.5, 0.5, 0.35), wyckoff="2b", sym="mmm"),
         source="wyckoff",
         generating_methods=("wyckoff",),
         hop_distance_ang=0.2,
@@ -2200,6 +2151,455 @@ def test_the_hop_line_follows_discovery_and_gives_way_to_a_failure(explorer, qap
     qapp.processEvents()
     assert explorer._hop_symmetry_label.isHidden()
     assert explorer._retry_discovery_button.isVisible()
+
+
+def test_a_hop_not_valid_under_the_symmetry_says_so_with_nothing_to_retry_or_save(
+    explorer, qapp
+) -> None:
+    _show_evidence_hop(explorer, qapp)
+    reason = (
+        "This hop is not valid under spin-preserving symmetry. Its final position is not a "
+        "symmetry image of the relaxed final site."
+    )
+
+    explorer.set_hop_unavailable("hop-evidence", reason)
+    qapp.processEvents()
+
+    # A plain state of the hop: no failure prefix, no Retry, nothing to save.
+    assert explorer._candidates_empty_label.isVisible()
+    assert explorer._candidates_empty_label.text() == reason
+    assert explorer._retry_discovery_button.isHidden()
+    assert not explorer._save_ts_button.isEnabled()
+    assert explorer._save_ts_button.toolTip() == reason
+    assert explorer._candidates_table.rowCount() == 0
+    assert explorer.unavailable_reason_for("hop-evidence") == reason
+    assert not explorer.discovery_failed_for("hop-evidence")
+
+    # Candidates for the hop end the state.
+    explorer.set_hop_candidates(
+        "hop-evidence", _evidence_candidates(), hop_symmetry=HopSymmetry.CONSTRAINED
+    )
+    qapp.processEvents()
+    assert explorer.unavailable_reason_for("hop-evidence") == ""
+    assert explorer._save_ts_button.isEnabled()
+
+
+_SITE_DETAIL = (
+    "catalogued stopping site, positive muon; relaxation 'Site B'; muon Hessian: not run."
+)
+
+
+def _catalogue_sites(**overrides: CatalogueSiteNote) -> dict[str, CatalogueSiteNote]:
+    sites = {
+        "site-b": CatalogueSiteNote(name="Site B", detail=_SITE_DETAIL),
+        "site-c": CatalogueSiteNote(
+            name="Site C",
+            detail="catalogued stopping site, positive muon; relaxed; muon Hessian: minimum.",
+            hessian_tested=True,
+        ),
+        "final": CatalogueSiteNote(
+            name="Site 1", endpoint="final", detail=_SITE_DETAIL, hessian_tested=True
+        ),
+    }
+    sites.update(overrides)
+    return sites
+
+
+def test_a_catalogue_match_is_a_note_under_the_verdict(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    matched = replace(
+        exchange,
+        catalogue_matches=(
+            CatalogueMatch("site-b", 0.012, False),
+            CatalogueMatch("site-c", 0.08, True),
+        ),
+    )
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-evidence",
+                label="site 1 → site 1 · along b (2.50 Å)",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=(matched, line, idpp, voronoi, wyckoff),
+                hop_symmetry=HopSymmetry.CONSTRAINED,
+                catalogue_sites=_catalogue_sites(),
+            )
+        ]
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    card = explorer._verdict_card
+    table.selectRow(0)
+    qapp.processEvents()
+
+    # The verdict still governs the title, the tone and the cell; the match is a note.
+    assert card.title_label.text() == "Exchange axis"
+    assert card.property("tone") == "constraint"
+    assert table.item(0, 1).text() == "Exchange axis"
+    assert table.columnCount() == 5
+    # The card keeps to one short note; the distance, the further site and the Hessian
+    # prompt are in the tooltips, the card's and the cell's.
+    assert card.sentence_label.text().endswith("Catalogued stopping site 'Site B' is here.")
+    assert card.sentence_label.text().startswith(VERDICT_SENTENCE[SiteVerdict.EXCHANGE_AXIS])
+    note = (
+        "Catalogued stopping site 'Site B' is within 0.02 Å of here. "
+        "1 more catalogued site is within 0.1 Å of here too. "
+        "It may be a saddle: run a muon Hessian."
+    )
+    assert note in card.sentence_label.toolTip()
+    # The tooltip names every matched site with what the records say of it.
+    tip = table.item(0, 1).toolTip()
+    assert note in tip
+    assert f"'Site B' (its own position, 0.01 Å away): {_SITE_DETAIL}" in tip
+    assert "'Site C' (a symmetry copy, 0.08 Å away): catalogued stopping site" in tip
+    # A row without a match says nothing of the catalogue.
+    assert "catalogued" not in table.item(1, 1).toolTip()
+
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    assert "catalogued" not in card.sentence_label.text()
+
+
+def test_moving_a_matched_candidate_drops_its_catalogue_note(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    matched = replace(line, catalogue_matches=(CatalogueMatch("site-c", 0.03, False),))
+    candidates = (exchange, matched, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    card = explorer._verdict_card
+    assert card.sentence_label.text().endswith("Catalogued stopping site 'Site C' is here.")
+    assert "Catalogued stopping site 'Site C' is within 0.03 Å of here." in (
+        card.sentence_label.toolTip()
+    )
+    # A tested site on a line through both sites raises no Hessian prompt.
+    assert "muon Hessian" not in card.sentence_label.text()
+
+    # The match is of the position discovery found, not of where the user moved it.
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert "catalogued" not in card.sentence_label.text()
+    tip = explorer._candidates_table.item(1, 1).toolTip()
+    assert "catalogued" not in tip and "Started from" in tip
+
+
+def test_a_symmetry_copy_of_an_endpoint_gives_its_distance_from_the_hop(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    copy = replace(wyckoff, catalogue_matches=(CatalogueMatch("final", 0.004, True),))
+    _show_candidates(explorer, qapp, (exchange, line, idpp, voronoi, copy))
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, line, idpp, voronoi, copy),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+
+    # The matched Wyckoff seed stays in the main list rather than under Details.
+    shown = [row for row in range(table.rowCount()) if not table.isRowHidden(row)]
+    assert shown == [0, 1, 2, 3]
+    assert explorer._details_toggle.text() == "Details (1 geometric candidate)"
+    table.selectRow(3)
+    qapp.processEvents()
+    assert explorer._verdict_card.title_label.text() == "Geometric seed"
+    assert explorer._verdict_card.sentence_label.text().endswith(
+        "A symmetry copy of the final site is here."
+    )
+    assert explorer._verdict_card.sentence_label.toolTip().startswith(
+        explorer._verdict_card.sentence_label.text().removesuffix(
+            "A symmetry copy of the final site is here."
+        )
+    )
+    assert (
+        "A symmetry copy of the final site is within 0.01 Å of here, 0.60 Å from the straight hop."
+        in explorer._verdict_card.sentence_label.toolTip()
+    )
+
+
+def test_new_catalogue_matches_keep_the_selection_and_the_edit(explorer, qapp) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+
+    # Only a site's note changes (its Hessian ran): the list is not rebuilt.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    assert explorer.active_candidate_state() == edited
+
+
+def test_a_new_match_that_lifts_a_seed_out_of_details_keeps_the_edit(explorer, qapp) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None
+
+    # A site relaxed meanwhile matches the Wyckoff seed: new candidate objects, the
+    # seed leaves Details, and the edited line candidate stays as the user left it.
+    exchange, line, idpp, voronoi, wyckoff = candidates
+    matched = replace(wyckoff, catalogue_matches=(CatalogueMatch("site-b", 0.02, False),))
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, line, idpp, voronoi, matched),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+    assert explorer._details_toggle.text() == "Details (1 geometric candidate)"
+
+
+def _catalogued_plane_candidate() -> TransitionStateCandidate:
+    """A candidate listed because catalogued 'Site B' is on the hop's exchange plane."""
+
+    return replace(
+        make_transition_state_candidate(dim=2, frac=(0.45, 0.5, 0.35), wyckoff="48j", sym="m"),
+        source="catalogue_site",
+        generating_methods=("catalogue_site",),
+        hop_distance_ang=0.43,
+        site=_SEED,
+        catalogue_matches=(CatalogueMatch("site-b", 0.0, False),),
+    )
+
+
+def test_a_catalogued_site_candidate_is_named_after_the_site(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    catalogued = _catalogued_plane_candidate()
+    candidates = (exchange, line, catalogued, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+
+    # A main-list row, named after the site, found by the catalogued site.
+    row = _column(table, 0).index("'Site B' · 48j")
+    assert not table.isRowHidden(row)
+    assert explorer._details_toggle.text() == "Details (2 geometric candidates)"
+    assert "Found by catalogued site." in table.item(row, 1).toolTip()
+    assert (
+        "Catalogued stopping site 'Site B' is within 0.01 Å of here."
+        in table.item(row, 1).toolTip()
+    )
+    # An exact match gives no distance: the site is at its own position.
+    assert f"'Site B' (at its own position): {_SITE_DETAIL}" in table.item(row, 1).toolTip()
+
+    # Renamed with the site, and named by its place once it is moved.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name="Site B2", detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'Site B2' · 48j"
+    table.selectRow(row)
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'Site B2' · 48j"
+    # A site already named by its Wyckoff position is not told it twice.
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name="48j · site 2", detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    assert table.item(row, 0).text() == "'48j · site 2'"
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    assert "site 2" not in table.item(row, 0).text()
+
+
+def test_a_catalogued_name_without_spaces_is_cut_to_the_cards_width(explorer, qapp) -> None:
+    from PySide6.QtCore import QRect
+
+    from mufinder.app.transition_state_explorer_widget import CATALOGUE_CARD_NOTE
+
+    _show_candidates(explorer, qapp, _evidence_candidates())
+    card = explorer._verdict_card
+    # A short sentence leaves room in the lines, so only the width can cut the name.
+    card.set_verdict(
+        "Geometric seed",
+        "Only the identity fixes this position.",
+        "muted",
+        note=(CATALOGUE_CARD_NOTE.format(what="Catalogued stopping site"), "x" * 200),
+        tooltip="x" * 200,
+    )
+    qapp.processEvents()
+    label = card.sentence_label
+    text = label.text()
+    assert text.endswith("…' is here.")
+    bounds = label.fontMetrics().boundingRect(
+        QRect(0, 0, label.width(), 10_000), int(Qt.TextFlag.TextWordWrap), text
+    )
+    assert bounds.width() <= label.width()
+    assert label.toolTip() == "x" * 200
+
+
+def test_a_catalogued_sites_copy_is_named_apart_and_a_long_name_cut_short(explorer, qapp) -> None:
+    from mufinder.app.transition_state_explorer_widget import _CATALOGUE_NAME_WIDTH_TEXT
+
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    own = _catalogued_plane_candidate()
+    copy = replace(
+        own,
+        fractional_position=(0.55, 0.5, 0.35),
+        unwrapped_fractional_position=(0.55, 0.5, 0.35),
+        catalogue_matches=(CatalogueMatch("site-b", 0.0, True),),
+    )
+    candidates = (exchange, own, copy, line, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    names = _column(table, 0)
+    assert "'Site B' · 48j" in names
+    assert "Copy of 'Site B' · 48j" in names
+
+    long_name = "Saddle on the twofold axis between the two sites by the silicon plane"
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        candidates,
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(
+            **{"site-b": CatalogueSiteNote(name=long_name, detail=_SITE_DETAIL)}
+        ),
+    )
+    qapp.processEvents()
+    metrics = table.fontMetrics()
+    limit = metrics.horizontalAdvance(_CATALOGUE_NAME_WIDTH_TEXT)
+    named = [name for name in _column(table, 0) if name.endswith("…' · 48j")]
+    assert [name.startswith("Copy of 'Saddle") for name in named] == [False, True]
+    assert all(metrics.horizontalAdvance(name) <= limit for name in named)
+
+
+def test_a_catalogued_site_candidate_arriving_keeps_the_selection_and_the_edit(
+    explorer, qapp
+) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None
+
+    # A site relaxed meanwhile on the exchange plane is listed above the edited row.
+    exchange, line, idpp, voronoi, wyckoff = candidates
+    catalogued = _catalogued_plane_candidate()
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, catalogued, line, idpp, voronoi, wyckoff),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+    assert "'Site B' · 48j" in _column(explorer._candidates_table, 0)
+
+    # And it leaves again when the site is removed, still keeping the edit.
+    explorer.set_hop_candidates(
+        "hop-evidence", candidates, hop_symmetry=HopSymmetry.CONSTRAINED, catalogue_sites={}
+    )
+    qapp.processEvents()
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+
+
+def test_the_hop_line_counts_sampled_positions_only() -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    sampled = (exchange, line, idpp, voronoi, wyckoff)
+    catalogued = replace(_catalogued_plane_candidate(), site=exchange.site)
+    merged = replace(exchange, generating_methods=(*exchange.generating_methods, "catalogue_site"))
+
+    # A candidate listed only for a catalogued site was not sampled; a sampled one the
+    # catalogue also found still was.
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, (*sampled, catalogued)) == (
+        hop_symmetry_text(HopSymmetry.CONSTRAINED, sampled)
+    )
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, (merged, *sampled[1:])) == (
+        hop_symmetry_text(HopSymmetry.CONSTRAINED, sampled)
+    )
+
+
+def test_the_kept_selection_is_the_periodic_copy_the_user_chose(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    # The same wrapped point a cell further along the hop.
+    further = replace(line, unwrapped_fractional_position=(0.5, 1.4, 0.25))
+    candidates = (exchange, line, further, idpp, voronoi, wyckoff)
+    _show_candidates(explorer, qapp, candidates)
+    row = next(i for i, c in enumerate(explorer._candidates) if c is further)
+    explorer._candidates_table.selectRow(row)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None and edited.candidate is further
+
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, _catalogued_plane_candidate(), *candidates[1:]),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is further
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
 
 
 def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
@@ -2446,7 +2846,9 @@ def test_a_moved_seed_is_named_by_the_position_it_is_on(explorer, qapp) -> None:
 def test_a_general_seed_is_named_general_only_when_its_symmetry_is_known() -> None:
     from mufinder.app.transition_state_explorer_widget import _candidate_display_name
 
-    seed = replace(_make_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED)
+    seed = replace(
+        make_transition_state_candidate(dim=3, wyckoff="", sym=None, source="wyckoff"), site=_SEED
+    )
     undetermined = replace(seed, site=SiteJudgement(verdict=SiteVerdict.SYMMETRY_UNDETERMINED))
 
     assert _candidate_display_name(seed).startswith("General · (")
@@ -2467,7 +2869,7 @@ def test_the_card_names_the_initial_site_before_the_final_site() -> None:
         ),
     )
     sentence = candidate_verdict_sentence(
-        replace(_make_candidate(dim=3, wyckoff="", sym=None), site=site)
+        replace(make_transition_state_candidate(dim=3, wyckoff="", sym=None), site=site)
     )
 
     initial = sentence.index("This mirror contains the initial site.")
@@ -2554,7 +2956,9 @@ def test_the_chooser_shows_most_candidates_above_the_card(
     exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
     planes = tuple(
         replace(
-            _make_candidate(dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"),
+            make_transition_state_candidate(
+                dim=2, frac=(0.5, 0.5, 0.05 * index), wyckoff="16m", sym="..m"
+            ),
             hop_distance_ang=0.05 * index,
             site=_EXCHANGE_AXIS,
         )
@@ -2605,7 +3009,7 @@ def test_the_viewer_runs_the_full_height_and_stays_put_between_kinds(
 
     exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
     plane = replace(
-        _make_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
+        make_transition_state_candidate(dim=2, frac=(0.5, 0.5, 0.2), wyckoff="16m", sym="..m"),
         hop_distance_ang=0.2,
         site=_EXCHANGE_AXIS,
     )

@@ -2894,6 +2894,27 @@ def test_energy_barriers_empty_card_points_to_the_add_hops_button(qapp) -> None:
     widget.close()
 
 
+def test_energy_barriers_card_says_a_hop_warning_once_in_the_warning_colour(qapp) -> None:
+    from dataclasses import replace
+
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    card = widget.hop_card
+    widget.set_hop_card(_card_model("path-a"))
+    assert card.warning_text() == ""
+
+    reason = "This hop is not valid under spin-preserving symmetry."
+    widget.set_hop_card(replace(_card_model("path-a"), warning=reason))
+
+    assert card.warning_text() == reason
+    assert reason not in card.subheading_text()
+    warnings = [w for w in card.findChildren(QLabel) if w.accessibleName() == "Hop warning"]
+    assert len(warnings) == 1
+    assert warnings[0].objectName() == "warningText"
+    widget.close()
+
+
 def test_energy_barriers_card_shows_the_hop_and_sends_its_actions(qapp) -> None:
     widget = EnergyBarriersWidget()
     widget.set_sources([_path_row("path-a")])
@@ -3422,7 +3443,6 @@ def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp)
     from mufinder.app.transition_state_explorer_widget import ExplorerHopOption
     from tests.app.test_transition_state_explorer_widget import (
         _all_dimension_candidates,
-        _cubic_host,
         _sample_saved_rows,
     )
 
@@ -3436,7 +3456,7 @@ def test_choose_dialog_links_the_saved_transition_state_selected_by_a_save(qapp)
                     label="Site 1 → Site 2",
                     start_fractional=(0.5, 0.5, 0.0),
                     end_fractional=(0.5, 0.5, 0.5),
-                    structure=_cubic_host(),
+                    structure=host_structure(),
                     candidates=_all_dimension_candidates(),
                 )
             ]
@@ -3900,3 +3920,212 @@ def test_a_band_whose_atoms_change_order_gets_no_clip_or_track(qapp) -> None:
     assert widget._preview_trail == []
     assert not widget._clip_to_hop_check.isEnabled()
     widget.close()
+
+
+@pytest.mark.parametrize("size", [(1160, 776), (1180, 820)])
+def test_a_catalogue_note_never_grows_the_verdict_card(
+    qapp, restore_app_theme, tmp_path: Path, size: tuple[int, int]
+) -> None:
+    """With a long catalogued name, every verdict's card keeps its height and the list
+    its rows: the note's name is cut short, or the note left to the tooltip."""
+
+    from mufinder.app.main_window import MainWindow
+    from mufinder.app.transition_state_explorer_widget import (
+        CatalogueSiteNote,
+        ExplorerHopOption,
+    )
+    from mufinder.science.energy_barriers import CatalogueMatch
+    from mufinder.science.site_symmetry import (
+        EndpointElement,
+        Exclusion,
+        OperationKind,
+        SiteJudgement,
+        SiteVerdict,
+    )
+    from mufinder.services.project_service import ProjectService
+    from tests.support.energy_barriers import make_transition_state_candidate
+
+    judgements = [
+        SiteJudgement(
+            verdict=verdict,
+            free_force_components=1,
+            along_hop_force_zero=True,
+            # The exchange verdicts with the plane-through-both note: the longest text.
+            through_both_dimension=2,
+            operation_count=4,
+            swaps_endpoints=True,
+        )
+        for verdict in SiteVerdict
+        if verdict is not SiteVerdict.NOT_A_DIRECT_SADDLE
+    ] + [
+        SiteJudgement(
+            verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+            exclusion=Exclusion.PAIR_MOVED,
+            moving_operation=(OperationKind.ROTOINVERSION, 4),
+            free_force_components=0,
+            along_hop_force_zero=True,
+            endpoint_elements=(
+                EndpointElement(OperationKind.MIRROR, 1, "initial"),
+                EndpointElement(OperationKind.ROTATION, 2, "final"),
+            ),
+            operation_count=8,
+            swaps_endpoints=True,
+        ),
+        SiteJudgement(
+            verdict=SiteVerdict.NOT_A_DIRECT_SADDLE,
+            exclusion=Exclusion.ON_INITIAL_SITE,
+            free_force_components=1,
+            along_hop_force_zero=True,
+            operation_count=2,
+        ),
+    ]
+    sites = {
+        "ts": CatalogueSiteNote(
+            name=(
+                "Saddle on the twofold axis between the two sites by the silicon plane, "
+                "relaxed with the muon held on the axis and the host free, second try"
+            ),
+            is_transition_state=True,
+            detail="catalogued transition state, positive muon; relaxed.",
+        ),
+        "other": CatalogueSiteNote(name="Site 7", detail="catalogued stopping site."),
+    }
+    matches = (CatalogueMatch("ts", 0.0, True), CatalogueMatch("other", 0.04, False))
+    fillers = tuple(
+        make_transition_state_candidate(
+            dim=3, frac=(0.1 + 0.02 * index, 0.5, 0.3), wyckoff="", sym=None
+        )
+        for index in range(16)
+    )
+
+    project_dir = tmp_path / "card_fit"
+    ProjectService().create_project(project_dir, "Card fit")
+    window = MainWindow()
+    try:
+        assert window.open_project(project_dir) is True
+        window.resize(*size)
+        window.show()
+        assert window.show_page("energy_barriers") is True
+        eb = window._energy_barriers_view
+        assert eb is not None
+        eb.open_choose_dialog()
+        # The chooser is a window of its own: it is the one sized.
+        eb.choose_dialog.resize(*size)
+        qapp.processEvents()
+        assert (eb.choose_dialog.width(), eb.choose_dialog.height()) == size
+        explorer = eb.transition_state_explorer
+        card = explorer._verdict_card
+        table = explorer._candidates_table
+
+        def shown(candidate) -> tuple[int, int, str]:
+            explorer.set_hops(
+                [
+                    ExplorerHopOption(
+                        key="hop",
+                        label="Site 1 → Site 1 along b (2.50 Å)",
+                        start_fractional=(0.5, 0.25, 0.25),
+                        end_fractional=(0.5, 0.75, 0.25),
+                        structure=host_structure(),
+                        candidates=(candidate, *fillers),
+                        catalogue_sites=sites,
+                    )
+                ]
+            )
+            table.selectRow(0)
+            for _ in range(4):
+                qapp.processEvents()
+            return card.height(), _rows_shown_without_scrolling(table), card.sentence_label.text()
+
+        elided = 0
+        for judgement in judgements:
+            plain = replace(make_transition_state_candidate(dim=1), site=judgement)
+            height, rows, sentence = shown(plain)
+            noted_height, noted_rows, noted = shown(replace(plain, catalogue_matches=matches))
+            assert (noted_height, noted_rows) == (height, rows), judgement.verdict
+            assert noted.startswith(sentence)
+            # Kept to the card's lines by cutting the name short, or left out.
+            elided += "…' is here." in noted
+            # All the card leaves out is in its tooltip, the full name first among it.
+            assert sites["ts"].name in card.sentence_label.toolTip()
+        assert elided
+        eb.choose_dialog.close()
+    finally:
+        window.close()
+        window.deleteLater()
+        qapp.processEvents()
+
+
+def test_a_search_finishing_for_a_hop_no_longer_shown_leaves_the_shown_hop(
+    qapp, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import threading
+
+    import mufinder.app.workflow_controllers.energy_barriers as eb_mod
+    from mufinder.services.project_service import ProjectService
+    from tests.app.workflow_controllers.test_energy_barriers import (
+        _neb_controller,
+        _seed_energy_barriers_document,
+    )
+
+    release = threading.Event()
+    started = threading.Event()
+    real_enumerate = eb_mod.discover_transition_state_candidates
+    real_match = eb_mod.transition_state_catalogue_matches
+    matched_hops: list[str] = []
+
+    def _enumerate(**kwargs):
+        # The second hop's search waits; the first answers at once.
+        if tuple(round(float(v), 6) for v in kwargs["end_fractional"]) == (0.25, 0.75, 0.25):
+            started.set()
+            release.wait(timeout=30)
+        return real_enumerate(**kwargs)
+
+    def _match(document, hop, discovery, **kwargs):
+        matched_hops.append(hop.key)
+        return real_match(document, hop, discovery, **kwargs)
+
+    monkeypatch.setattr(eb_mod, "discover_transition_state_candidates", _enumerate)
+    monkeypatch.setattr(eb_mod, "transition_state_catalogue_matches", _match)
+    service = ProjectService()
+    document, definition, _source, output_root = _seed_energy_barriers_document(
+        service, tmp_path, paths=2
+    )
+    # The second hop goes to another image of the final site.
+    for sources in (
+        document.ui_state["energy_barriers_form"]["generated_sources"],
+        definition.parameters["configuration"]["sources"],
+    ):
+        sources[1]["path_end_fractional"] = [0.25, 0.75, 0.25]
+    widget = EnergyBarriersWidget()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: widget)
+    controller.bind_view(widget)
+    explorer = widget.transition_state_explorer
+    combo = explorer._hop_combo
+    try:
+        controller.refresh_view()
+        widget.open_choose_dialog()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+        first = explorer.selected_hop_key()
+        shown = [explorer._candidates_table.item(r, 0).text() for r in range(3)]
+
+        # Show the other hop, whose search waits, then go back to the first.
+        combo.setCurrentIndex(1 - combo.currentIndex())
+        assert started.wait(timeout=30)
+        combo.setCurrentIndex(combo.findData(first))
+        qapp.processEvents()
+        matched_hops.clear()
+        release.set()
+        assert controller.wait_for_ts_discovery(timeout_ms=30_000) is True
+        qapp.processEvents()
+
+        # The hidden hop's answer is kept for later, not matched or shown now.
+        assert explorer.selected_hop_key() == first
+        assert all(key == first for key in matched_hops)
+        assert [explorer._candidates_table.item(r, 0).text() for r in range(3)] == shown
+    finally:
+        release.set()
+        widget.choose_dialog.close()
+        widget.close()
+        widget.deleteLater()
+        qapp.processEvents()

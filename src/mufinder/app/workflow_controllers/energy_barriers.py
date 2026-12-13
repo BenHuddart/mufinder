@@ -88,6 +88,7 @@ from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
     MagneticCounterpart,
+    TransitionStateCandidate,
     TransitionStateDiscovery,
     band_distances_ang,
     discover_transition_state_candidates,
@@ -125,6 +126,7 @@ from mufinder.services.definition_mappings import (
 )
 from mufinder.services.energy_barrier_hops import (
     NEB_SEED_PROVENANCE_MAPPING,
+    transition_state_catalogue_matches,
     transition_states_held_by_active_nebs,
     SADDLE_LINK_FIELDS,
     EnergyBarrierHopProjection,
@@ -204,6 +206,7 @@ from mufinder.services.source_candidates import (
     fractional_triplet_from_source,
     keep_stored_path_keys,
     invalid_hop_explanation,
+    energy_barrier_neb_path_source_for_result,
     is_add_hops_reason,
     energy_barrier_stored_hops,
     judge_stored_hops,
@@ -282,6 +285,7 @@ from mufinder.app.energy_barriers_widget import (
 )
 from mufinder.app.relaxation_types import RelaxationRunState
 from mufinder.app.transition_state_explorer_widget import (
+    CatalogueSiteNote,
     ExplorerHopOption,
     SavedTransitionStateRow,
     TransitionStateSavePayload,
@@ -303,6 +307,7 @@ from mufinder.app.workflow_controllers.base import (
 from mufinder.app.workflow_controllers.completed_row_edits import CompletedRowEditsController
 from mufinder.app.workflow_controllers.energy_barrier_card import (
     HELD_BY_RUNNING_NEB_TOOLTIP,
+    catalogue_site_note,
     HESSIAN_LINE_ROLES,
     HESSIAN_ROW_ACTIONS,
     hessian_action_id,
@@ -463,14 +468,16 @@ def magnetic_counterpart_note(
     if not missing:
         return None
     positions = [_short_fractional(counterpart.host_position) for counterpart in missing]
+    # A position never breaks across lines in the wrapped note.
+    unbroken = [position.replace(" ", "\N{NO-BREAK SPACE}") for position in positions]
     if len(missing) == 1:
         text = (
-            f"{site_name} has 1 magnetic counterpart at {positions[0]} that is not in the "
+            f"{site_name} has 1 magnetic counterpart at {unbroken[0]} that is not in the "
             "site catalogue. Relax a muon there to list hops between them."
         )
     else:
-        shown = positions[:COUNTERPART_POSITIONS_SHOWN]
-        more = len(positions) - len(shown)
+        shown = unbroken[:COUNTERPART_POSITIONS_SHOWN]
+        more = len(unbroken) - len(shown)
         listed = (
             f"{', '.join(shown)} and {more} more"
             if more
@@ -796,6 +803,12 @@ def _enumerate_hop_candidates(
     )
 
 
+def _notes_signature(sites: Mapping[str, CatalogueSiteNote]) -> tuple[object, ...]:
+    """What the explorer shows of the matched sites, to tell when it changes."""
+
+    return tuple(sorted((key, note) for key, note in sites.items()))
+
+
 def _discovery_failure_text(exc: BaseException) -> str:
     """Say why discovering a hop's loci failed, in a sentence for the explorer."""
 
@@ -860,6 +873,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._uep_field_cache: tuple[object, UepField | None] | None = None
         self._explorer_hops_signature: object = None
         self._explorer_hop_specs: dict[str, _ExplorerHopDiscoverySpec] = {}
+        #: The hop each explorer spec is for, to match its candidates with the catalogue.
+        self._explorer_hop_sources: dict[str, EnergyBarrierSourceCandidate] = {}
+        #: Each discovery's candidates with their catalogue matches, and what the
+        #: catalogue changed (added candidates, methods and matches), so the explorer is
+        #: given the same candidates while those stay the same.
+        self._annotated_ts_candidates: dict[
+            tuple[object, ...], tuple[tuple[object, ...], tuple[TransitionStateCandidate, ...]]
+        ] = {}
+        #: Each discovery's candidates with the catalogue's sites added and matched, by
+        #: discovery and sites.
+        self._catalogue_geometry_cache: dict[
+            object, tuple[object, tuple[TransitionStateCandidate, ...]]
+        ] = {}
         self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
         # The (hop, inputs) whose discovery last failed: a refresh does not try it again,
         # only Retry, reopening the dialog, choosing the hop again or changed inputs.
@@ -4099,6 +4125,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._invalidate_ts_discovery(stop_timer=False)
             self._explorer_hops_signature = None
             self._explorer_hop_specs.clear()
+            self._explorer_hop_sources.clear()
             self._applied_explorer_hop_state = None
             view.set_endpoints(
                 reactant=None,
@@ -4194,11 +4221,19 @@ class EnergyBarriersController(CompletedRowEditsController):
                 for cand in candidates
             ),
         )
+        # Each hop as it stands now (its endpoint runs can change with no new geometry),
+        # for matching its candidates with the catalogue.
+        self._explorer_hop_sources = {cand.key: cand for cand in candidates}
         if hop_signature != self._explorer_hops_signature:
             self._invalidate_ts_discovery(stop_timer=False)
             self._explorer_hops_signature = hop_signature
             self._explorer_hop_specs.clear()
             hops: list[ExplorerHopOption] = []
+            # Only the hop the open window shows is matched with the catalogue now; any
+            # other is matched when it is shown, and keeps meanwhile what it last had.
+            shown_hop = explorer.selected_hop_key() if view.choose_dialog_open() else ""
+            annotated_hop = ""
+            annotated_signature: object = None
             for cand in candidates:
                 try:
                     preview_structure = energy_barrier_path_preview_structure(document, cand)
@@ -4229,6 +4264,17 @@ class EnergyBarriersController(CompletedRowEditsController):
                         uep_field=cached_uep if uep_cached else None,
                     )
                     cached_discovery = self._ts_candidates_cache.get(cache_key)
+                cached_candidates: tuple[TransitionStateCandidate, ...] = ()
+                cached_sites: dict[str, CatalogueSiteNote] = {}
+                if cached_discovery is not None and cand.key == shown_hop:
+                    cached_candidates, cached_sites, shown_matches = self._catalogue_annotated(
+                        cand, cache_key, cached_discovery
+                    )
+                    annotated_hop = cand.key
+                    annotated_signature = (shown_matches, _notes_signature(cached_sites))
+                elif cached_discovery is not None:
+                    held = self._annotated_ts_candidates.get(cache_key)
+                    cached_candidates = held[1] if held is not None else cached_discovery.candidates
                 label = f"{hop_names.get(cand.key, cand.key)} ({cand.path.length_ang:.2f} Å)"
                 hops.append(
                     ExplorerHopOption(
@@ -4238,9 +4284,8 @@ class EnergyBarriersController(CompletedRowEditsController):
                         end_fractional=cand.path.end_fractional,
                         length_ang=cand.path.length_ang,
                         structure=preview_structure,
-                        candidates=(
-                            cached_discovery.candidates if cached_discovery is not None else ()
-                        ),
+                        candidates=cached_candidates,
+                        catalogue_sites=cached_sites,
                         hop_symmetry=(
                             cached_discovery.hop_symmetry if cached_discovery is not None else None
                         ),
@@ -4257,7 +4302,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 update_uep_field=True,
             )
             selected_after_hops = explorer.selected_hop_key()
-            if selected_after_hops:
+            if selected_after_hops and selected_after_hops == annotated_hop:
                 sel_spec = self._explorer_hop_specs.get(selected_after_hops)
                 if (
                     sel_spec is not None
@@ -4268,6 +4313,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         selected_after_hops,
                         sel_spec.cache_key,
                         sel_spec.uep_sig,
+                        annotated_signature,
                     )
 
         if view.choose_dialog_open():
@@ -4335,27 +4381,36 @@ class EnergyBarriersController(CompletedRowEditsController):
         explorer = view.transition_state_explorer
         uep_cached, cached_uep = self._cached_uep_field(spec.uep_spec)
         cached = self._ts_candidates_cache.get(spec.cache_key)
-        state_sig = (hop_key, spec.cache_key, spec.uep_sig)
+        flagged = self._hop_failure_text(hop_key, "")
+        if flagged:
+            # Add hops found this hop invalid: no transition state is offered for it,
+            # which is a state of the hop, not a search that failed. It takes the place
+            # of a failure or a search under way.
+            if self._failed_discovery is not None and self._failed_discovery[0] == hop_key:
+                self._failed_discovery = None
+            explorer.set_hop_unavailable(hop_key, flagged)
+            self._applied_explorer_hop_state = None
+            return
         if self._failed_discovery == (hop_key, spec.cache_key):
             # The explorer still says why; asking again waits for Retry.
             return
-        flagged = self._hop_failure_text(hop_key, "")
-        if flagged:
-            # Add hops found this hop invalid: no transition state is offered for it.
-            explorer.set_hop_discovery_failed(hop_key, flagged)
-            self._applied_explorer_hop_state = None
-            return
         if cached is not None and uep_cached:
+            # The catalogue matches are made afresh: the catalogue changes on its own.
+            candidates, sites, matches = self._catalogue_annotated(
+                self._explorer_hop_sources.get(hop_key), spec.cache_key, cached
+            )
+            state_sig = (hop_key, spec.cache_key, spec.uep_sig, (matches, _notes_signature(sites)))
             if self._applied_explorer_hop_state == state_sig:
                 return
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
                     hop_key,
-                    cached.candidates,
+                    candidates,
                     hop_symmetry=cached.hop_symmetry,
                     symmetry_label=cached.symmetry_label,
                     uep_field=cached_uep,
                     update_uep_field=True,
+                    catalogue_sites=sites,
                 )
             self._applied_explorer_hop_state = state_sig
             return
@@ -4373,16 +4428,25 @@ class EnergyBarriersController(CompletedRowEditsController):
                 self._applied_explorer_hop_state = None
                 self._failed_discovery = (hop_key, spec.cache_key)
                 return
+            candidates, sites, matches = self._catalogue_annotated(
+                self._explorer_hop_sources.get(hop_key), spec.cache_key, discovered
+            )
             if hasattr(explorer, "set_hop_candidates"):
                 explorer.set_hop_candidates(
                     hop_key,
-                    discovered.candidates,
+                    candidates,
                     hop_symmetry=discovered.hop_symmetry,
                     symmetry_label=discovered.symmetry_label,
                     uep_field=loaded_uep,
                     update_uep_field=True,
+                    catalogue_sites=sites,
                 )
-            self._applied_explorer_hop_state = state_sig
+            self._applied_explorer_hop_state = (
+                hop_key,
+                spec.cache_key,
+                spec.uep_sig,
+                (matches, _notes_signature(sites)),
+            )
             return
 
         if (
@@ -4477,6 +4541,16 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._ts_discovery_active_key = None
             if item.uep_loaded and item.uep_sig is not None:
                 self._remember_uep_field(item.uep_sig, item.uep_field)
+            flagged = self._hop_failure_text(item.hop_key, "")
+            if flagged:
+                # Add hops flagged the hop while it was searched: its state wins over
+                # whatever the search found or why it failed.
+                if item.discovery is not None and not item.failure:
+                    self._remember_ts_candidates(item.cache_key, item.discovery)
+                if item.generation == self._ts_discovery_generation and explorer is not None:
+                    explorer.set_hop_unavailable(item.hop_key, flagged)
+                    self._applied_explorer_hop_state = None
+                continue
             if item.failure or item.discovery is None:
                 # A failure is not an empty answer: nothing is cached, and Retry asks again.
                 if item.generation == self._ts_discovery_generation and explorer is not None:
@@ -4491,19 +4565,26 @@ class EnergyBarriersController(CompletedRowEditsController):
                 item.generation == self._ts_discovery_generation
                 and explorer is not None
                 and hasattr(explorer, "set_hop_candidates")
+                # A hop no longer shown is matched and shown from the cache when it is.
+                and explorer.selected_hop_key() == item.hop_key
             ):
+                candidates, sites, matches = self._catalogue_annotated(
+                    self._explorer_hop_sources.get(item.hop_key), item.cache_key, item.discovery
+                )
                 explorer.set_hop_candidates(
                     item.hop_key,
-                    item.discovery.candidates,
+                    candidates,
                     hop_symmetry=item.discovery.hop_symmetry,
                     symmetry_label=item.discovery.symmetry_label,
                     uep_field=item.uep_field,
                     update_uep_field=True,
+                    catalogue_sites=sites,
                 )
                 self._applied_explorer_hop_state = (
                     item.hop_key,
                     item.cache_key,
                     item.uep_sig,
+                    (matches, _notes_signature(sites)),
                 )
         if self._ts_discovery_pending is not None:
             self._dispatch_pending_ts_discovery()
@@ -4764,6 +4845,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             if key in names:
                 continue
             source = sources.get(band.job.id)
+            # The hop's Add hops flag, wherever it is still held, as the step card has it.
+            held = (
+                raw_sources_by_key.get(key)
+                or source
+                or energy_barrier_neb_path_source_for_result(document, band.result)
+                or {}
+            )
+            held_reason = str(held.get("stale_reason") or "")
             result_only.append(
                 self._build_path_row(
                     document=document,
@@ -4778,6 +4867,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     band=band,
                     endpoint_stale_reason="",
                     has_job=True,
+                    invalid_note=held_reason if is_add_hops_reason(held_reason) else "",
                 )
             )
             lengths[key] = (
@@ -5621,7 +5711,53 @@ class EnergyBarriersController(CompletedRowEditsController):
     ) -> None:
         if len(self._ts_candidates_cache) >= _CACHE_MAX_SIZE:
             self._ts_candidates_cache.clear()
+            self._annotated_ts_candidates.clear()
+            self._catalogue_geometry_cache.clear()
         self._ts_candidates_cache[cache_key] = discovered
+
+    def _catalogue_annotated(
+        self,
+        hop: EnergyBarrierSourceCandidate | None,
+        cache_key: tuple[object, ...],
+        discovery: TransitionStateDiscovery,
+    ) -> tuple[
+        tuple[TransitionStateCandidate, ...], dict[str, CatalogueSiteNote], tuple[object, ...]
+    ]:
+        """``discovery``'s candidates with the catalogue's sites added and matched, the
+        matched sites' notes and a signature of what the catalogue changed, as the
+        catalogue stands now.
+
+        The same candidates are returned while the positions, methods and matches stay
+        the same, so the explorer keeps its selection when only a site's note changes.
+        """
+
+        document = self._context.document()
+        if document is None or hop is None:
+            return discovery.candidates, {}, ()
+        matched = transition_state_catalogue_matches(
+            document,
+            hop,
+            discovery,
+            output_directory=self._context.job_output_directory,
+            geometry_cache=self._catalogue_geometry_cache,
+            cache_key=cache_key,
+        )
+        matches = tuple(
+            (
+                candidate.fractional_position,
+                candidate.generating_methods,
+                candidate.catalogue_matches,
+            )
+            for candidate in matched.candidates
+        )
+        previous = self._annotated_ts_candidates.get(cache_key)
+        if previous is not None and previous[0] == matches:
+            candidates = previous[1]
+        else:
+            candidates = matched.candidates
+            self._annotated_ts_candidates[cache_key] = (matches, candidates)
+        notes = {key: catalogue_site_note(readout) for key, readout in matched.sites.items()}
+        return candidates, notes, matches
 
     def _discover_hop_candidates_sync(
         self, spec: _ExplorerHopDiscoverySpec
