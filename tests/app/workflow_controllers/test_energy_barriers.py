@@ -4974,12 +4974,39 @@ def test_cancelling_a_shared_endpoints_hessian_names_the_other_hops_using_it(
         "Cancel Hessian",
         workflow_table_utils.DONT_CANCEL_TEXT,
     )
-    assert text == f"Cancel the muon Hessian of '{initial_key}'?"
+    assert text == f"Cancel the muon Hessian of '{initial_key}' (positive muon)?"
     assert detail.startswith("1 other hop uses this Hessian and will lose it too: ")
 
     answer[0] = True
     controller.run_card_action("cancel_initial_hessian", "source-key")
     assert owner.calls[-1] == ("cancel_row_job", (initial_key, job.id), {})
+
+
+def test_cancelling_a_hessian_many_hops_use_names_three_and_counts_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from mufinder.app import workflow_table_utils
+
+    service, document, _definition, _source, _ts, controller, view, _owner, _s, _w = (
+        _hessian_card_hop(tmp_path, paths=6)
+    )
+    _bind_on_current_geometry(
+        service, document, controller, "initial_hessian", status=JobStatus.ACTIVE
+    )
+    _shown_card(controller, view)
+    details: list[str] = []
+    monkeypatch.setattr(
+        workflow_table_utils,
+        "confirm_destructive",
+        lambda _p, _t, _text, detail="", **_k: details.append(detail) or False,
+    )
+
+    controller.run_card_action("cancel_initial_hessian", "source-key")
+
+    (detail,) = details
+    assert detail.startswith("5 other hops use this Hessian and will lose it too: ")
+    assert detail.endswith(" and 2 more.")
+    assert detail.count("→") == 3
 
 
 def test_cancelling_the_saddles_hessian_names_the_other_hops_linking_it(
@@ -5196,7 +5223,10 @@ def test_nudging_from_the_card_links_the_child_to_this_hop_only(
 
     assert child is not None, warnings
     # The question says the hop's link is replaced, and that the parent keeps its other links.
-    assert details[0].startswith(f"The new transition state replaces '{record.name}' as 'siteA")
+    assert details[0].startswith(
+        f"The new transition state replaces '{record.name}' on the hop 'siteA"
+    )
+    assert "''s" not in details[0]
     assert "with its links to other hops" in details[0]
     from mufinder.services.stopping_sites import transition_state_metadata_for_charge
 

@@ -3297,7 +3297,10 @@ Controller summary
        result under its own row) and shows nothing for a job without a row,
        else the source's row;
        ``site_name`` names
-       a source as the page's questions do; ``ensure_and_run_muon_hessian``
+       a source as the page's questions do, quotes included
+       (``'8g · site 1' (positive muon)``); ``hessian_scope`` gives the Mode
+       (``Muon only`` or ``Full cell``) a listed row or a bound job runs with,
+       which the card's staged and running Hessian lines name; ``ensure_and_run_muon_hessian``
        adds one source and runs it, asking before it replaces a result.
    * - ``HyperfineCouplingController``
      - One magres job per relaxed-site source, bound through

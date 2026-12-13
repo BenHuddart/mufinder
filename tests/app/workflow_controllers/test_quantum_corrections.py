@@ -5781,7 +5781,7 @@ def test_cancel_by_key_acts_only_on_the_job_the_row_shows_while_it_runs(tmp_path
         controller.site_name(eq_key)
         == controller.site_names([controller.candidate_by_key(eq_key)])[0]
     )
-    assert controller.site_name("no-such-key") == "no-such-key"
+    assert controller.site_name("no-such-key") == "'no-such-key'"
 
 
 def test_a_source_whose_geometry_moved_while_the_dialog_was_open_is_left_out(
@@ -5906,3 +5906,24 @@ def test_a_finished_legacy_singlepoint_leaves_its_hessian_missing(tmp_path: Path
 
     # A finished singlepoint is no Hessian: a phonon job may follow it.
     assert controller.missing_hessian_reason(eq_key) == ""
+
+
+def test_the_hessian_scope_is_the_mode_the_row_or_job_runs_with(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, output_root, eq_key, relaxed_ts_key, _unrelaxed = _host_with_eq_and_ts(
+        service, tmp_path
+    )
+    controller = _quantum_document_controller(
+        service, document, output_root, local_backend=RecordingBackend(start=True)
+    )
+    assert controller.hessian_scope(eq_key) == ""
+
+    controller.ensure_definition([eq_key])
+    # Staged on this page, a stopping site runs in the full cell.
+    assert controller.hessian_scope(eq_key) == "Full cell"
+
+    (outcome,) = controller.run_missing_muon_hessians([relaxed_ts_key], target="local")
+    assert outcome.outcome == "submitted"
+    (job,) = controller.jobs_for_keys([relaxed_ts_key])
+    assert controller.hessian_scope(relaxed_ts_key, job.id) == "Muon only"
+    assert controller.hessian_scope(relaxed_ts_key, uuid4()) == ""

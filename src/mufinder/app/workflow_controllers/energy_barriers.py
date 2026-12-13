@@ -458,6 +458,8 @@ class MuonHessianOwner(Protocol):
 
     def shows_row(self, key: str, job_id: UUID | None) -> bool: ...
 
+    def hessian_scope(self, key: str, job_id: UUID | None = None) -> str: ...
+
     def configure_row(self, key: str, job_id: UUID | None = None) -> bool: ...
 
     def run_row(
@@ -478,6 +480,9 @@ class MuonHessianOwner(Protocol):
 
 
 #: Where the keyboard focus goes on a Hessian line after each of its actions, by verb.
+#: How many other hops a Hessian's cancel question names before it counts the rest.
+_HOPS_NAMED = 3
+
 _HESSIAN_NEXT_FOCUS: dict[str, tuple[str, ...]] = {
     "configure": ("run_local", "configure"),
     "run_local": ("cancel", "run_local"),
@@ -1708,10 +1713,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not hop_key:
             return "The original ridge transition state is kept for comparison."
         projection = self.hop_projection(hop_key)
-        hop = f"'{projection.name}'" if projection is not None else "this hop"
+        hop = f"the hop '{projection.name}'" if projection is not None else "this hop"
         return (
-            f"The new transition state replaces '{record.name}' as {hop}'s link, which changes "
-            f"the hop's direct barrier and NEB seed. '{record.name}' is kept, with its links to "
+            f"The new transition state replaces '{record.name}' on {hop}, which changes the "
+            f"hop's direct barrier and NEB seed. '{record.name}' is kept, with its links to "
             "other hops."
         )
 
@@ -2399,8 +2404,23 @@ class EnergyBarriersController(CompletedRowEditsController):
             row_status=view.row_status_for_key(key),
             hessian_notes=hessian_notes,
             band_notes=band_notes,
+            hessian_scopes=self._hessian_scopes(projection),
             **self._relaxation_comparison(key, projection),
         )
+
+    def _hessian_scopes(self, projection: EnergyBarrierHopProjection) -> dict[str, str]:
+        """The Mode Quantum Corrections gives each staged or running Hessian line, by line id."""
+
+        owner = self._deps.muon_hessians
+        if owner is None:
+            return {}
+        scopes: dict[str, str] = {}
+        for line_id, line in hessian_card_lines(projection):
+            if line.disposition is OwnerDisposition.STAGED:
+                scopes[line_id] = owner.hessian_scope(line.source_key)
+            elif line.disposition is OwnerDisposition.ACTIVE and line.job_id is not None:
+                scopes[line_id] = owner.hessian_scope(line.source_key, line.job_id)
+        return {line_id: scope for line_id, scope in scopes.items() if scope}
 
     def link_transition_state(self, hop_key: str, site_id: str) -> bool:
         """Link saved transition state ``site_id`` to hop ``hop_key`` (Link to this hop)."""
@@ -2853,7 +2873,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         """
 
         owner = self._deps.muon_hessians
-        name = owner.site_name(line.source_key) if owner is not None else line.source_key
+        # The page's name carries its own quotes (``'8g · site 1' (positive muon)``).
+        name = owner.site_name(line.source_key) if owner is not None else f"'{line.source_key}'"
         document = self._context.document()
         if line_id == "hessian":
             site_id = projection.link.site_id
@@ -2869,16 +2890,18 @@ class EnergyBarriersController(CompletedRowEditsController):
         others = [hop for hop in using if hop != projection.key]
         hop_names = self._hop_names()
         names = [hop_names.get(hop, hop) for hop in others]
+        if len(names) > _HOPS_NAMED:
+            names = [*names[:_HOPS_NAMED], f"{len(names) - _HOPS_NAMED} more"]
         detail = (
             f"{plural(len(others), 'other hop uses', 'other hops use')} this Hessian and will "
-            f"lose it too: {', '.join(names)}."
+            f"lose it too: {listed(names)}."
             if others
             else "The site stays in Quantum Corrections, where its Hessian can be run again."
         )
         return workflow_table_utils.confirm_destructive(
             self.dialog_parent(),
             "Cancel muon Hessian",
-            f"Cancel the muon Hessian of '{name}'?",
+            f"Cancel the muon Hessian of {name}?",
             detail,
             accept_label="Cancel Hessian",
             reject_label=workflow_table_utils.DONT_CANCEL_TEXT,

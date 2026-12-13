@@ -1025,6 +1025,29 @@ def test_a_staged_hessian_offers_its_rows_configure_and_run_buttons(tmp_path: Pa
     assert card.actions["run_missing_hessians"].text == "Run 2 missing Hessians…"
 
 
+def test_a_staged_or_running_hessian_names_the_mode_it_runs_with(tmp_path: Path) -> None:
+    service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _bind(service, document, "initial_hessian", status=JobStatus.ACTIVE)
+    _list_in_quantum_corrections(document, projection.final_hessian.source_key)
+    projection, _card_model = _card(document)
+    running = projection.initial_hessian.status
+
+    card = hop_card_model(
+        projection,
+        row_status="ready",
+        hessian_scopes={"final_hessian": "Full cell", "initial_hessian": "Muon only"},
+    )
+
+    # As Quantum Corrections' Mode column words it, so a staged full-cell row reads apart.
+    assert card.lines["final_hessian"].status == "staged · full cell"
+    assert card.lines["initial_hessian"].status == f"{running} · muon only"
+    # Without a Mode, the line says what it said.
+    assert hop_card_model(projection, row_status="ready").lines["final_hessian"].status == (
+        STAGED_TEXT
+    )
+
+
 @pytest.mark.parametrize(
     ("status", "scope", "rerun"),
     [

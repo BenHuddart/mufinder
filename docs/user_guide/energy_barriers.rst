@@ -306,7 +306,7 @@ The step card
     offers for its row: ``Configure…``, ``Run local`` and ``Run on cluster``
     while it is staged; ``Cancel`` while its job is queued or running, which
     asks first and names the site and the other hops that use the same
-    Hessian (a job ``Quantum Corrections`` no longer shows under its row is
+    Hessian (three of them, then how many more; a job ``Quantum Corrections`` no longer shows under its row is
     cancelled from the Job Dashboard, which the status bar says); ``Inspect
     failure`` for a job that failed or stopped; and the
     link ``Quantum Corrections →``, which opens the row on that page, for a
@@ -329,7 +329,7 @@ The step card
     higher-order saddle, displaces along the mode most transverse to this
     hop, saves the new transition state (recording its parent) and links it
     to this hop in place of its parent, which keeps its links to other hops;
-    its question names the hop whose link it replaces. If the link, the
+    its question names the hop on which the new transition state replaces it. If the link, the
     saddle's geometry or its Hessian changes while the question is open,
     nothing is created and a message says to nudge again.
     If the hop refuses the new link, the new transition state stays saved,
@@ -338,8 +338,12 @@ The step card
 
     Each Hessian line reads the job ``Quantum Corrections`` binds for the site
     now, so a failed or running rerun shows rather than an earlier result:
-    ``not run``, ``staged, not submitted`` (listed but not yet run), the job's
-    status, ``completed, no readable result``, or the result. An endpoint
+    ``not run``, ``staged · full cell`` or ``staged · muon only`` (listed but
+    not yet run), the job's status with its Mode (``running · muon only``),
+    ``completed, no readable result``, or the result. The Mode is the one
+    ``Quantum Corrections`` gives the row or job: a row staged on that page for
+    a stopping site runs in the full cell, while ``Run missing Hessians…``
+    runs muon only. An endpoint
     line keeps to one row where the card's width allows: its verdict in a
     word and its ZPE (``Minimum · ZPE 600 meV`` or ``Unstable · ZPE 600 meV``)
     beside ``Open modes``; hovering the status gives the full verdict, which

@@ -149,6 +149,7 @@ def hop_card_model(
     band_notes: tuple[str, ...] = (),
     relaxation_differences: tuple[RelaxationSettingDifference, ...] = (),
     relaxation_defaults: StagedDefaults | None = None,
+    hessian_scopes: Mapping[str, str] | None = None,
 ) -> HopCardModel:
     """Build the step card for ``projection``.
 
@@ -161,7 +162,9 @@ def hop_card_model(
     use (:func:`~mufinder.services.site_relaxations.relaxation_row_differences`),
     which the Relaxation line names. ``relaxation_defaults`` are the settings
     the staged row was left to the project's defaults for, which the line names
-    too (:func:`staged_defaults_text`).
+    too (:func:`staged_defaults_text`). ``hessian_scopes`` are the Modes
+    Quantum Corrections gives the staged and running Hessian lines, by line id
+    (``Muon only`` or ``Full cell``), which their statuses name.
     """
 
     p = projection
@@ -180,6 +183,7 @@ def hop_card_model(
         actions,
         shown,
     )
+    _name_hessian_scopes(p, lines, hessian_scopes or {})
     _neb_route(p, row_status, frozen, band_notes, lines, actions, shown)
 
     subheading_parts = []
@@ -534,6 +538,25 @@ def _relaxation_line(
         # ``Stage relaxation`` has just left, under the pointer; it goes below instead.
         link_under_status=disposition is OwnerDisposition.STAGED,
     )
+
+
+def _name_hessian_scopes(
+    p: EnergyBarrierHopProjection, lines: dict[str, HopCardLine], scopes: Mapping[str, str]
+) -> None:
+    """Name the Mode of each staged or running Hessian line: ``staged · muon only``."""
+
+    for line_id, line in hessian_card_lines(p):
+        scope = scopes.get(line_id, "")
+        card_line = lines.get(line_id)
+        if not scope or card_line is None:
+            continue
+        if line.disposition is OwnerDisposition.STAGED:
+            status = f"staged · {scope.lower()}"
+        elif line.disposition is OwnerDisposition.ACTIVE:
+            status = f"{card_line.status} · {scope.lower()}"
+        else:
+            continue
+        lines[line_id] = replace(card_line, status=status)
 
 
 def _endpoint_hessian_lines(

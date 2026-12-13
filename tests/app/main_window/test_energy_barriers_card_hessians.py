@@ -188,7 +188,7 @@ def test_run_missing_hessians_submits_the_hop_in_one_quantum_corrections_submiss
     assert {scopes[key] for key in keys} == {"muon_only"}
     assert _route(window) == "energy_barriers"
     for line_id in HESSIAN_LINES:
-        assert card.line_text(line_id)[0] == "submitting"
+        assert card.line_text(line_id)[0] == "submitting · muon only"
     # Nothing is missing now: the button goes rather than stay greyed out.
     assert card.button("run_missing_hessians").isHidden()
     assert window.focusWidget() is card.button("cancel_saddle_hessian")
@@ -222,7 +222,7 @@ def test_the_card_follows_a_hessian_job_as_it_starts_fails_and_runs_again(
     card = view.hop_card
 
     window._jobs._on_local_job_started(saddle_job.id)
-    assert card.line_text("hessian")[0] == "running"
+    assert card.line_text("hessian")[0] == "running · muon only"
     # While it runs, Cancel alone: the Job Dashboard and Quantum Corrections show the job.
     assert _hessian_buttons(card, "hessian") == ["cancel_saddle_hessian"]
 
@@ -246,7 +246,7 @@ def test_the_card_follows_a_hessian_job_as_it_starts_fails_and_runs_again(
     submitted = _submitting(window, monkeypatch)
     card.button("run_hessian").click()
     assert len(submitted) == 1
-    assert card.line_text("hessian")[0] == "submitting"
+    assert card.line_text("hessian")[0] == "submitting · muon only"
 
 
 def test_an_unrelaxed_saddles_pre_screen_is_asked_once_and_skipped_when_declined(
@@ -297,7 +297,10 @@ def test_cancelling_a_shared_endpoints_hessian_names_the_site_and_the_other_hop(
 
     seen = answer_next_message_box(click="Don't cancel")
     view.hop_card.button("cancel_initial_hessian").click()
-    assert seen["text"] == f"Cancel the muon Hessian of '{name}'?"
+    # The page's name for the site carries its own quotes: quoted once.
+    assert name.startswith("'")
+    assert seen["text"] == f"Cancel the muon Hessian of {name}?"
+    assert "''" not in seen["text"]
     assert "1 other hop uses this Hessian" in seen["informative"]
     assert "siteA → siteB" in seen["informative"]
     assert cancelled == []
@@ -339,6 +342,9 @@ def test_a_staged_hessians_configure_opens_the_rows_own_dialog(
     window._quantum_corrections_controller.ensure_definition([final_key])
     controller.refresh_view()
     card = view.hop_card
+    # Staged on Quantum Corrections, a stopping site's row runs in the full cell; the
+    # card says so, as the batch's rows read muon only.
+    assert card.line_text("final_hessian")[0] == "staged · full cell"
     assert _hessian_buttons(card, "final_hessian") == [
         "configure_final_hessian",
         "run_final_hessian_local",
@@ -412,6 +418,15 @@ def _action_at(window, card, point) -> str:
 def test_nothing_destructive_lands_under_the_pointer_after_running_the_missing_hessians(
     hessian_page, monkeypatch: pytest.MonkeyPatch, size: tuple[int, int]
 ) -> None:
+    """A second click where ``Run missing Hessians…`` was finds nothing unsafe.
+
+    This covers an action with no dialog between the two clicks: the batch
+    goes straight to the submission once no cluster is set up. After a
+    *confirmed* ``Cancel`` the line's link or ``Run muon Hessian…`` can take
+    ``Cancel``'s place; that case is accepted, because the confirmation
+    question sits between the two clicks, so a double click cannot reach them.
+    """
+
     window, doc, ts, controller, view = hessian_page
     window.resize(*size)
     QApplication.processEvents()

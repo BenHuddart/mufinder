@@ -1959,10 +1959,36 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         )
 
     def site_name(self, key: str) -> str:
-        """How this page names the site of source ``key`` in its questions, ``key`` without one."""
+        """How this page names the site of source ``key`` in its questions, quotes included.
+
+        ``'8g · site 1' (positive muon)``, as :meth:`site_names` gives it; ``'key'``
+        for a source the page has no site for.
+        """
 
         candidate = self.candidate_by_key(key)
-        return self.site_names([candidate])[0] if candidate is not None else key
+        return self.site_names([candidate])[0] if candidate is not None else f"'{key}'"
+
+    def hessian_scope(self, key: str, job_id: UUID | None = None) -> str:
+        """The Mode this page gives source ``key``'s Hessian: ``Muon only`` or ``Full cell``.
+
+        With ``job_id``, the scope that job runs with, while it is the job the
+        page binds for the source; without, the scope the page's listed row
+        would run with. ``""`` for neither.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return ""
+        if job_id is not None:
+            definition, job, _result = find_phonon_job_for_source_key(document, key)
+            if job is None or job.id != job_id:
+                return ""
+            return _phonon_scope_display_label(self._job_phonon_scope(definition, key, job))
+        if key not in {row.key for row in self.listed_rows()}:
+            return ""
+        return _phonon_scope_display_label(
+            self.effective_phonon_scope(self.active_definition(), key)
+        )
 
     def shows_row(self, key: str, job_id: UUID | None) -> bool:
         """Whether the page lists row ``key`` holding job ``job_id`` (``None``: holding none)."""
