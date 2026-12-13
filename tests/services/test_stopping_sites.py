@@ -79,6 +79,8 @@ from mufinder.services.stopping_sites import (
     site_catalogue_survey_layer,
     site_record_names,
     site_selection_reason,
+    observed_relaxation_settings,
+    relaxation_input_files_found,
     site_relaxed_with_text,
     site_usage,
     site_use_link_text,
@@ -1081,6 +1083,46 @@ def test_relaxed_with_reads_the_row_s_cell_and_the_relaxation_s_files(project, t
         return folder if candidate.id in {job.id, newer.id} else None
 
     assert site_relaxed_with_text(doc, first, shared_folder) == "Unit cell"
+
+
+def test_observed_relaxation_settings_read_the_job_s_own_files(project, tmp_path) -> None:
+    _service, doc, host = project
+    workspace = _bound_project(doc, host)[3]
+    store_workspaces(doc, workspace)
+    job = doc.jobs[site_browser_rows(doc)[0].representative_job_id]
+    folder = tmp_path / job.label
+    folder.mkdir()
+    (folder / f"{job.label}.param").write_text(
+        "cut_off_energy : 700 eV\nbasis_precision : FINE\n", encoding="utf-8"
+    )
+    (folder / f"{job.label}.cell").write_text(
+        "%BLOCK LATTICE_CART\n5 0 0\n0 5 0\n0 0 5\n%ENDBLOCK LATTICE_CART\n"
+        "%BLOCK POSITIONS_FRAC\nSi 0 0 0\n%ENDBLOCK POSITIONS_FRAC\n"
+        "KPOINT_MP_GRID : 4 4 4\n",
+        encoding="utf-8",
+    )
+
+    settings = observed_relaxation_settings(
+        doc, job, lambda candidate: folder if candidate.id == job.id else None
+    )
+
+    assert settings is not None
+    assert settings["cut_off_energy"] == (700.0, "ev")
+    assert settings["kpoint_mp_grid"] == (4, 4, 4)
+    assert str(settings["basis_precision"]).casefold() == "fine"
+    assert observed_relaxation_settings(doc, job, lambda _job: None) is None
+    own = lambda candidate: folder if candidate.id == job.id else None  # noqa: E731
+    assert relaxation_input_files_found(doc, job, own) == (True, True)
+    (folder / f"{job.label}.param").unlink()
+    assert relaxation_input_files_found(doc, job, own) == (False, True)
+    assert relaxation_input_files_found(doc, job, lambda _job: None) == (False, False)
+    (folder / f"{job.label}.param").write_text("cut_off_energy : 700 eV\n", encoding="utf-8")
+    # A newer job that wrote the same seed in that folder owns the files now.
+    newer = replace(job, id=uuid4(), created_at=job.created_at + timedelta(hours=1))
+    doc.jobs[newer.id] = newer
+    shared = lambda candidate: folder if candidate.id in {job.id, newer.id} else None  # noqa: E731
+    assert observed_relaxation_settings(doc, job, shared) is None
+    assert relaxation_input_files_found(doc, job, shared) == (False, False)
 
 
 @pytest.mark.parametrize(

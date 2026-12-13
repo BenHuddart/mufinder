@@ -20,7 +20,7 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
 from mufinder.app.workflow_table_utils import (
@@ -33,6 +33,7 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
+from mufinder.domain.text import listed
 from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import HessianRole, MuonHessianLine
@@ -42,7 +43,12 @@ from mufinder.services.quantum_results import (
     WARNING_MARK,
     HessianVerdictKind,
 )
-from mufinder.services.site_relaxations import SiteRelaxationLine
+from mufinder.services.site_relaxations import (
+    RelaxationSettingDifference,
+    SiteRelaxationLine,
+    relaxation_quantity,
+    supercell_matrix_label,
+)
 from mufinder.services.source_candidates import PhononZpeSource
 
 #: The Candidate line of an unlinked hop.
@@ -133,6 +139,8 @@ def hop_card_model(
     row_status: str,
     hessian_notes: tuple[str, ...] = (),
     band_notes: tuple[str, ...] = (),
+    relaxation_differences: tuple[RelaxationSettingDifference, ...] = (),
+    relaxation_defaults: StagedDefaults | None = None,
 ) -> HopCardModel:
     """Build the step card for ``projection``.
 
@@ -140,6 +148,12 @@ def hop_card_model(
     row), which the run, cancel and inspect buttons follow as the row menu does.
     ``hessian_notes`` are extra lines for the Saddle Hessian line (an
     imaginary mode's angle to the hop) and ``band_notes`` for the Band line.
+    ``relaxation_differences`` are the settings the transition state's
+    relaxation row was staged with that this hop's initial endpoint did not
+    use (:func:`~mufinder.services.site_relaxations.relaxation_row_differences`),
+    which the Relaxation line names. ``relaxation_defaults`` are the settings
+    the staged row was left to the project's defaults for, which the line names
+    too (:func:`staged_defaults_text`).
     """
 
     p = projection
@@ -149,7 +163,15 @@ def hop_card_model(
 
     # Each caveat shows once on the card, on the first line that has it.
     shown: set[str] = set()
-    _direct_route(p, frozen, hessian_notes, lines, actions, shown)
+    _direct_route(
+        p,
+        frozen,
+        hessian_notes,
+        (relaxation_differences, relaxation_defaults or StagedDefaults()),
+        lines,
+        actions,
+        shown,
+    )
     _neb_route(p, row_status, frozen, band_notes, lines, actions, shown)
 
     subheading_parts = []
@@ -177,6 +199,7 @@ def _direct_route(
     p: EnergyBarrierHopProjection,
     frozen: bool,
     hessian_notes: tuple[str, ...],
+    relaxation_comparison: tuple[tuple[RelaxationSettingDifference, ...], StagedDefaults],
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
     shown: set[str],
@@ -215,11 +238,8 @@ def _direct_route(
     readout = p.saddle
     saddle_actions = p.saddle_actions
     if readout is not None and saddle_actions is not None and not link.stale_reason:
-        lines["relaxation"] = _relaxation_line(p)
-        actions["stage_relaxation"] = HopCardAction(
-            visible=not frozen and saddle_actions.can_stage,
-            tooltip="Stage this transition state in Muon Sites > Relaxations.",
-        )
+        lines["relaxation"] = _relaxation_line(p, *relaxation_comparison)
+        actions.update(relaxation_card_actions(p))
         lines["hessian"] = hessian_card_line(p.saddle_hessian, role="saddle", notes=hessian_notes)
         phonon_active = (
             p.saddle_hessian is not None and p.saddle_hessian.disposition is OwnerDisposition.ACTIVE
@@ -270,7 +290,202 @@ def _direct_route(
         lines["result"] = HopCardLine(status="No energy difference yet", tone="muted")
 
 
-def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
+#: The Relaxation line's actions that act on the Muon Sites row the card shows.
+RELAXATION_ROW_ACTIONS = (
+    "configure_relaxation",
+    "run_relaxation_local",
+    "run_relaxation_cluster",
+    "remove_relaxation",
+    "cancel_relaxation",
+    "inspect_relaxation",
+)
+
+
+def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardAction]:
+    """The Relaxation line's buttons, by where ``Muon Sites > Relaxations`` stands.
+
+    ``Stage relaxation`` for a transition state the page has no row for;
+    ``Configure…``, ``Run local``, ``Run on cluster`` and ``Remove row`` for a
+    staged row; ``Cancel`` for a queued or running job; for a job that
+    failed, stopped or was cancelled, ``Inspect failure`` where the row menu
+    offers it and the staged row's actions where the page runs it again; and
+    the ``Muon Sites →`` link for any row. A completed relaxation is not run again
+    from here, as the page does not run a completed row again. A stale or
+    result-only hop offers none. The Energy Barriers controller checks an
+    action against these again when it is invoked.
+    """
+
+    frozen = p.is_stale or p.is_result_only
+    line = p.saddle_relaxation
+    actions: dict[str, HopCardAction] = {}
+    if frozen or p.saddle is None or p.saddle_actions is None or p.link.stale_reason:
+        return actions
+    disposition = line.disposition if line is not None else OwnerDisposition.MISSING
+    status = line.status.strip().lower() if line is not None else ""
+    staged = disposition is OwnerDisposition.STAGED
+    rerun = disposition is OwnerDisposition.ENDED and row_status_can_run(status)
+    actions["stage_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.MISSING and p.saddle_actions.can_stage,
+        tooltip="Stage this transition state in Muon Sites > Relaxations with the calculation "
+        "settings of this hop's initial site, without leaving this page.",
+    )
+    actions["configure_relaxation"] = HopCardAction(
+        visible=staged or rerun,
+        tooltip="Set the relaxation's CASTEP parameters, as its row's Configure… in Muon Sites "
+        "does.",
+    )
+    actions["run_relaxation_local"] = HopCardAction(
+        visible=staged or rerun, tooltip="Run this transition state's relaxation on this computer."
+    )
+    actions["run_relaxation_cluster"] = HopCardAction(
+        visible=staged or rerun, tooltip="Run this transition state's relaxation on a cluster."
+    )
+    actions["remove_relaxation"] = HopCardAction(
+        visible=staged and line is not None and line.job_id is None,
+        tooltip="Remove the relaxation's row from Muon Sites > Relaxations.",
+    )
+    actions["cancel_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.ACTIVE,
+        tooltip="Cancel this transition state's relaxation job.",
+    )
+    actions["inspect_relaxation"] = HopCardAction(
+        visible=disposition is OwnerDisposition.ENDED and row_status_can_inspect(status),
+        tooltip="Show why this transition state's relaxation job did not finish.",
+    )
+    actions["show_relaxation"] = HopCardAction(
+        visible=line is not None and bool(line.row_key),
+        tooltip="Show the relaxation's row in Muon Sites > Relaxations.",
+    )
+    return actions
+
+
+#: How the card writes the units a cut-off or a k-point spacing may be stored in.
+_UNIT_TEXT = {"ev": "eV", "mev": "meV", "ha": "Ha", "hartree": "Ha", "ry": "Ry", "1/ang": "Å⁻¹"}
+
+
+def _settings_text(setting: str, value: object) -> str:
+    """One relaxation setting in words, for the Relaxation line's comparison."""
+
+    if setting == "supercell":
+        matrix = tuple(tuple(int(item) for item in line) for line in value)  # type: ignore[union-attr]
+        diagonal = all(matrix[i][j] == 0 for i in range(3) for j in range(3) if i != j)
+        if not diagonal:
+            # Two other matrices of one volume read alike by volume: name the matrix.
+            rows = "; ".join(" ".join(str(item) for item in line) for line in matrix)
+            return f"the [{rows}] supercell"
+        label = supercell_matrix_label(matrix)
+        return "the unit cell" if label == "unit cell" else f"a {label} supercell"
+    if setting in ("cut_off_energy", "kpoint_mp_spacing"):
+        default = "ev" if setting == "cut_off_energy" else "1/ang"
+        quantity = relaxation_quantity(value, default)
+        text = (
+            f"{quantity[0]:g} {_UNIT_TEXT.get(quantity[1], quantity[1])}"
+            if quantity is not None
+            else str(value)
+        )
+        return (
+            f"a cut-off of {text}"
+            if setting == "cut_off_energy"
+            else f"a k-point spacing of {text}"
+        )
+    if setting == "basis_precision":
+        return f"{str(value).upper()} basis precision"
+    grid = value.split() if isinstance(value, str) else value
+    return f"a {'×'.join(_whole(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
+
+
+def _whole(part: object) -> str:
+    """A k-point grid's division as written: ``5``, not the ``5.0`` it may be stored as."""
+
+    try:
+        return f"{float(part):g}"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(part)
+
+
+#: How the comparison starts, by where the relaxation's row stands.
+_DIFFERENCES_LEAD = {
+    OwnerDisposition.STAGED: "Staged with",
+    OwnerDisposition.ACTIVE: "Running with",
+}
+#: What the Relaxation line says of a row staged without the initial site's settings.
+STAGED_ON_DEFAULTS_TEXT = (
+    "Staged with the project's default settings: the initial site's input files were not found."
+)
+#: The settings a staged row may be left to the project's defaults for, in the
+#: order the line names them: its words and the input file that gives it.
+_DEFAULTED_SETTINGS = {
+    "cut_off_energy": ("cut-off", "param"),
+    "basis_precision": ("basis precision", "param"),
+    "kpoints": ("k-points", "cell"),
+}
+_INPUT_FILE_WORDS = {"param": "parameter file", "cell": "cell file"}
+
+
+@dataclass(frozen=True, slots=True)
+class StagedDefaults:
+    """What a staged relaxation row was left to the project's defaults for.
+
+    ``settings`` are among ``cut_off_energy``, ``basis_precision`` and
+    ``kpoints``: those the row holds no value of its own for because the initial
+    site's input file that gives them was not found. ``missing_files`` are those
+    files (``param``, ``cell``).
+    """
+
+    settings: tuple[str, ...] = ()
+    missing_files: tuple[str, ...] = ()
+
+
+def staged_defaults_text(defaults: StagedDefaults) -> str:
+    """Say which settings a staged row took from the project's defaults, and why.
+
+    ``Staged with the project's default cut-off and basis precision: the
+    initial site's parameter file was not found.`` With every setting
+    defaulted and neither file found, :data:`STAGED_ON_DEFAULTS_TEXT`.
+    """
+
+    settings = [name for name in _DEFAULTED_SETTINGS if name in defaults.settings]
+    if not settings:
+        return ""
+    if len(settings) == len(_DEFAULTED_SETTINGS) and set(defaults.missing_files) >= {
+        "param",
+        "cell",
+    }:
+        return STAGED_ON_DEFAULTS_TEXT
+    files = list(dict.fromkeys(_DEFAULTED_SETTINGS[name][1] for name in settings))
+    reason = (
+        f"{_INPUT_FILE_WORDS[files[0]]} was not found"
+        if len(files) == 1
+        else "input files were not found"
+    )
+    names = listed([_DEFAULTED_SETTINGS[name][0] for name in settings])
+    return f"Staged with the project's default {names}: the initial site's {reason}."
+
+
+def relaxation_differences_text(
+    differences: tuple[RelaxationSettingDifference, ...], *, disposition: OwnerDisposition
+) -> str:
+    """Say which settings a shared transition state's relaxation row does not share with the hop.
+
+    ``Staged with a 2×2×2 supercell; this hop's endpoints use the unit cell:
+    energies will not be comparable.`` The lead follows ``disposition``, the
+    row's: ``Staged with`` before it runs, ``Running with`` while its job is
+    queued or running, and ``Ran with`` once the job has finished or ended.
+    """
+
+    if not differences:
+        return ""
+    row = listed([_settings_text(item.setting, item.row_value) for item in differences])
+    reference = listed([_settings_text(item.setting, item.reference_value) for item in differences])
+    lead = _DIFFERENCES_LEAD.get(disposition, "Ran with")
+    return f"{lead} {row}; this hop's endpoints use {reference}: energies will not be comparable."
+
+
+def _relaxation_line(
+    p: EnergyBarrierHopProjection,
+    differences: tuple[RelaxationSettingDifference, ...] = (),
+    defaults: StagedDefaults | None = None,
+) -> HopCardLine:
     readout = p.saddle
     assert readout is not None
     line = readout.relaxation
@@ -299,7 +514,22 @@ def _relaxation_line(p: EnergyBarrierHopProjection) -> HopCardLine:
     if details and readout.is_relaxed and disposition is not OwnerDisposition.USABLE:
         # Another job decides the status: the force is the finished relaxation's.
         details = [f"{PREVIOUS_RELAXATION_TEXT}: {details[0][0].lower()}{details[0][1:]}"]
-    return HopCardLine(status=relaxation_status_text(line), details=tuple(details), tone=tone)
+    warnings: list[str] = []
+    defaulted = staged_defaults_text(defaults) if defaults is not None else ""
+    if defaulted and disposition is OwnerDisposition.STAGED:
+        warnings.append(defaulted)
+    conflict = relaxation_differences_text(differences, disposition=disposition)
+    if conflict:
+        warnings.append(conflict)
+    return HopCardLine(
+        status=relaxation_status_text(line),
+        details=tuple(details),
+        tone=tone,
+        warnings=tuple(warnings),
+        # Once staged, the link would sit beside the status in the slot that
+        # ``Stage relaxation`` has just left, under the pointer; it goes below instead.
+        link_under_status=disposition is OwnerDisposition.STAGED,
+    )
 
 
 def _endpoint_hessian_lines(

@@ -51,6 +51,7 @@ from mufinder.app.theme import (
     style_hint_text,
     style_inline_group,
     style_subsection_title,
+    style_warning_text,
 )
 from mufinder.app.wrapping_layout import WrappingRowLayout
 
@@ -76,7 +77,15 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("choose_ts", "Choose…", "Choose transition state for the direct saddle route"),
         ("unlink", "Unlink", "Unlink transition state"),
     ),
-    "relaxation": (("stage_relaxation", "Stage relaxation…", "Stage transition-state relaxation"),),
+    "relaxation": (
+        ("stage_relaxation", "Stage relaxation", "Stage transition-state relaxation"),
+        ("configure_relaxation", "Configure…", "Configure transition-state relaxation"),
+        ("run_relaxation_local", "Run local", "Run transition-state relaxation locally"),
+        ("run_relaxation_cluster", "Run on cluster", "Run transition-state relaxation on cluster"),
+        ("remove_relaxation", "Remove row", "Remove transition-state relaxation row"),
+        ("cancel_relaxation", "Cancel", "Cancel transition-state relaxation"),
+        ("inspect_relaxation", "Inspect failure", "Inspect transition-state relaxation failure"),
+    ),
     "hessian": (
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
@@ -101,6 +110,18 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
     ),
 }
 
+#: Each line's link: id, text and accessible name. It sits at the right end of the
+#: status's row where it fits there, else on its own row under the status. It says
+#: in words where the step's job lives and opens it there; it is not one of the
+#: line's buttons, so it never moves them.
+LINE_LINKS: dict[str, tuple[str, str, str]] = {
+    "relaxation": (
+        "show_relaxation",
+        "Muon Sites →",
+        "Show transition-state relaxation in Muon Sites",
+    ),
+}
+
 #: What the card says while the page has hops but none is current.
 NO_HOP_SELECTED_TEXT = "Select a hop to see what each route has done."
 #: What the card says while the page has no hops.
@@ -111,7 +132,9 @@ ROUTES_TOOLTIP = (
     "Either can be run on its own, or both, to compare them."
 )
 #: Pairs of a line's actions that sit on one row: beside the status or below, together.
-_KEPT_TOGETHER = (("run_local", "run_cluster"),)
+_KEPT_TOGETHER = (("run_local", "run_cluster"), ("run_relaxation_local", "run_relaxation_cluster"))
+#: Lines whose buttons stay together: all beside the status where they fit, else all below.
+_BUTTONS_AS_ONE = frozenset({"relaxation"})
 #: The one line under the heading that says so where it is always seen.
 ROUTES_CAPTION = "Two routes to one barrier: run either, or both to compare."
 
@@ -124,15 +147,20 @@ class HopCardLine:
     ``"muted"``, or ``"job:<status word>"`` for a job status coloured as the
     tables colour it. ``caption`` replaces the line's own caption (the
     caption column widens to fit it). ``tooltip`` is the status's tooltip, for a
-    line that keeps to one row and gives the rest there.
+    line that keeps to one row and gives the rest there. ``warnings`` follow the
+    details in the warning tone: what the step's result cannot be used for.
+    ``link_under_status`` keeps the line's link on its own row under the status
+    even where it would fit beside it.
     """
 
     status: str = ""
     details: tuple[str, ...] = ()
     tone: str = ""
+    warnings: tuple[str, ...] = ()
     visible: bool = True
     caption: str = ""
     tooltip: str = ""
+    link_under_status: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,6 +217,7 @@ class _CardLine:
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(form_spacing())
         self.default_caption = caption
+        self.buttons_as_one = line_id in _BUTTONS_AS_ONE
         self.caption = QLabel(caption, self.container)
         top.addWidget(self.caption, 0, Qt.AlignmentFlag.AlignVCenter)
         self.status = QLabel("", self.container)
@@ -202,13 +231,47 @@ class _CardLine:
         self._inline_layout = WrappingRowLayout(self.inline_row, spacing=form_spacing())
         self._inline_layout.setContentsMargins(0, 0, 0, 0)
         top.addWidget(self.inline_row, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._top = top
         layout.addLayout(top)
+        # The line's link: at the right end of the status's row where it fits, else on
+        # this row of its own, in the status's column (place_buttons decides). It is
+        # styled as the Site catalogue's ``Used in`` links, which also open a row on
+        # its page.
+        self.link: QPushButton | None = None
+        self.link_row: QWidget | None = None
+        self.link_indent: QWidget | None = None
+        if line_id in LINE_LINKS:
+            _link_id, text, accessible_name = LINE_LINKS[line_id]
+            self.link_row = QWidget(self.container)
+            style_inline_group(self.link_row)
+            link_layout = QHBoxLayout(self.link_row)
+            link_layout.setContentsMargins(0, 0, 0, 0)
+            link_layout.setSpacing(form_spacing())
+            self.link_indent = QWidget(self.link_row)
+            style_inline_group(self.link_indent)
+            link_layout.addWidget(self.link_indent)
+            self.link = QPushButton(text, self.link_row)
+            self.link.setObjectName("overviewActionButton")
+            self.link.setAccessibleName(accessible_name)
+            link_layout.addWidget(self.link)
+            link_layout.addStretch(1)
+            self._link_layout = link_layout
+            self.link_row.setVisible(False)
+            layout.addWidget(self.link_row)
+        self._link_inline = False
         self.details = QLabel("", self.container)
         self.details.setWordWrap(True)
         self.details.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.details.setAccessibleName(f"{caption} details")
         style_hint_text(self.details)
         layout.addWidget(self.details)
+        self.warnings = QLabel("", self.container)
+        self.warnings.setWordWrap(True)
+        self.warnings.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.warnings.setAccessibleName(f"{caption} warnings")
+        style_warning_text(self.warnings)
+        self.warnings.setVisible(False)
+        layout.addWidget(self.warnings)
         self.buttons_row = QWidget(self.container)
         style_inline_group(self.buttons_row)
         self._below_layout = WrappingRowLayout(self.buttons_row, spacing=form_spacing())
@@ -246,11 +309,14 @@ class _CardLine:
             self._below_layout.addWidget(unit)
         self._inline_count = 0
         self.tone = ""
+        self.link_under_status = False
 
     def place_buttons(self, width: int) -> bool:
         """Put the first buttons beside the status while they fit ``width``; the rest below.
 
-        Return whether any button moved between the rows.
+        The line's link then goes at the right end of the status's row if it fits
+        there too, else on its own row under the status. Return whether any button
+        or the link moved between rows.
         """
 
         for unit in self._units:
@@ -267,8 +333,17 @@ class _CardLine:
             if used > width:
                 break
             count += 1
-        # Beside buttons, the status keeps its one line; alone, it wraps as it needs.
-        self.status.setMinimumWidth(status if count else 0)
+        if self.buttons_as_one and count < len(shown):
+            count = 0
+        inline_used = (
+            caption
+            + form_spacing()
+            + status
+            + sum(form_spacing() + unit.sizeHint().width() for unit in shown[:count])
+        )
+        link_moved = self._place_link(width, inline_used)
+        # Beside buttons or the link, the status keeps its one line; alone, it wraps.
+        self.status.setMinimumWidth(status if count or self._link_inline else 0)
         moved = count != self._inline_count or self._misplaced(shown, count)
         if moved:
             self._inline_count = count
@@ -287,6 +362,37 @@ class _CardLine:
                 unit.setVisible(not hidden)
         self.inline_row.setVisible(count > 0)
         self.buttons_row.setVisible(len(shown) > count)
+        return moved or link_moved
+
+    def _place_link(self, width: int, inline_used: int) -> bool:
+        """Put the link at the right end of the status's row where it fits, else under it.
+
+        A line whose model keeps its link under the status puts it there at any width.
+
+        Return whether it moved between the two.
+        """
+
+        if self.link is None or self.link_row is None:
+            return False
+        shown = not self.link.isHidden()
+        inline = (
+            shown
+            and not self.link_under_status
+            and inline_used + form_spacing() + self.link.sizeHint().width() <= width
+        )
+        moved = inline != self._link_inline
+        if moved:
+            self._link_inline = inline
+            if inline:
+                self._link_layout.removeWidget(self.link)
+                self.link.setParent(self.container)
+                self._top.addWidget(self.link, 0, Qt.AlignmentFlag.AlignVCenter)
+            else:
+                self._top.removeWidget(self.link)
+                self.link.setParent(self.link_row)
+                self._link_layout.insertWidget(1, self.link)
+            self.link.setVisible(shown)
+        self.link_row.setVisible(shown and not inline)
         return moved
 
     def _misplaced(self, shown: list[QWidget], count: int) -> bool:
@@ -460,7 +566,8 @@ class HopStepCard(QWidget):
             line = _CardLine(group, line_id, caption)
             group_layout.addWidget(line.container)
             self._lines[line_id] = line
-            for action_id, button in line.buttons.items():
+            links = {LINE_LINKS[line_id][0]: line.link} if line.link is not None else {}
+            for action_id, button in {**line.buttons, **links}.items():
                 self._buttons[action_id] = button
                 button.clicked.connect(
                     lambda _checked=False, action=action_id: self._emit_action(action)
@@ -506,6 +613,29 @@ class HopStepCard(QWidget):
 
         return self._buttons[action_id]
 
+    def focus_line_action(self, line_id: str, preferred: tuple[str, ...] = ()) -> bool:
+        """Give the keyboard focus to the first of ``preferred`` the line shows, else its first button.
+
+        Returns whether a button took it; a line with no button shown leaves the focus.
+        """
+
+        line = self._lines.get(line_id)
+        if line is None or line.container.isHidden():
+            return False
+        # The line's buttons, then its link: the link is the last of the line's controls.
+        controls = dict(line.buttons)
+        if line.link is not None:
+            controls[LINE_LINKS[line_id][0]] = line.link
+        shown = [action_id for action_id, button in controls.items() if not button.isHidden()]
+        target = next((action for action in preferred if action in shown), None)
+        target = target or (shown[0] if shown else None)
+        if target is None:
+            return False
+        button = controls[target]
+        button.setFocus(Qt.FocusReason.OtherFocusReason)
+        self._scroll.ensureWidgetVisible(button)
+        return True
+
     def visible_action_ids(self) -> list[str]:
         """The ids of the actions the card shows now, in card order."""
 
@@ -520,6 +650,12 @@ class HopStepCard(QWidget):
 
         line = self._lines[line_id]
         return line.status.text(), line.details.text()
+
+    def line_warnings(self, line_id: str) -> str:
+        """The warnings a line shows under its details, ``""`` for none."""
+
+        line = self._lines[line_id]
+        return line.warnings.text() if not line.warnings.isHidden() else ""
 
     def line_shown(self, line_id: str) -> bool:
         line = self._lines[line_id]
@@ -539,8 +675,8 @@ class HopStepCard(QWidget):
     # -- internals -------------------------------------------------------------
 
     def _button_section_hidden(self, action_id: str) -> bool:
-        for line in self._lines.values():
-            if action_id in line.buttons:
+        for line_id, line in self._lines.items():
+            if action_id in line.buttons or LINE_LINKS.get(line_id, ("",))[0] == action_id:
                 return line.container.isHidden() or bool(self._model.empty_message)
         return True
 
@@ -576,17 +712,21 @@ class HopStepCard(QWidget):
                 line.caption.setText(caption)
                 line.status.setAccessibleName(f"{caption} status")
                 line.details.setAccessibleName(f"{caption} details")
+                line.warnings.setAccessibleName(f"{caption} warnings")
             line.status.setText(spec.status)
             line.status.setToolTip(spec.tooltip)
             line.details.setText("\n".join(spec.details))
             line.details.setVisible(bool(spec.details))
+            line.warnings.setText("\n".join(spec.warnings))
+            line.warnings.setVisible(bool(spec.warnings))
             line.tone = spec.tone
+            line.link_under_status = spec.link_under_status
         self._size_caption_column()
         for action_id, button in self._buttons.items():
             action = model.actions.get(action_id, HopCardAction())
             default_text, default_name = next(
                 (text, name)
-                for actions in LINE_ACTIONS.values()
+                for actions in (*LINE_ACTIONS.values(), tuple(LINE_LINKS.values()))
                 for candidate_id, text, name in actions
                 if candidate_id == action_id
             )
@@ -630,6 +770,8 @@ class HopStepCard(QWidget):
         # Fixed, not a minimum: a label's cached size hint can hold an earlier, wider minimum.
         for line in self._lines.values():
             line.caption.setFixedWidth(width)
+            if line.link_indent is not None:
+                line.link_indent.setFixedWidth(width)
 
     def _apply_tones(self) -> None:
         palette = current_palette()

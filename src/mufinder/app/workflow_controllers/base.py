@@ -2007,6 +2007,17 @@ class WorkflowJobController:
         document and job state into their widget.
         """
 
+    def refresh_job_states(self) -> None:
+        """Show the job states a Job Dashboard sync reports, as a job starts or a check lands.
+
+        Default: :meth:`refresh_view` where ``refreshes_on_dashboard_sync`` is set,
+        nothing otherwise. A workflow whose full refresh is too heavy for every
+        sync, but whose view shows other workflows' jobs, refreshes just that part.
+        """
+
+        if self.refreshes_on_dashboard_sync:
+            self.refresh_view()
+
     def clear_runtime_state(self) -> None:
         """Clear runtime state shown by this workflow's view when no project is open.
 

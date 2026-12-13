@@ -19,11 +19,16 @@ from mufinder.domain.models import CalculationDefinition, CalculationRun, Job, M
 from mufinder.domain.workflows import MUON_RELAXATION_DEFINITION_CALC_TYPE
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.project_service import ProjectDocument, ProjectService
+from mufinder.castep_io.types import ValueWithUnit
 from mufinder.services.site_relaxations import (
     MUON_RELAXATION_FORM_STATE_KEY,
     NO_SITE_RECORD_REASON,
+    OwnerRelaxationRow,
+    RelaxationSettingDifference,
     record_site_relaxation,
+    relaxation_row_differences,
     site_relaxation_line,
+    supercell_matrix_label,
 )
 from mufinder.services.source_candidates import phonon_source_candidate_by_key
 from mufinder.services.stopping_sites import create_transition_state_site
@@ -341,3 +346,76 @@ def test_the_staged_row_is_the_one_whose_job_decides(tmp_path: Path) -> None:
     assert row is not None
     assert row.definition_id == stored.id and row.job_id == running.id
     assert row.supercell_matrix == ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+
+
+_CUBE = ((2, 0, 0), (0, 2, 0), (0, 0, 2))
+
+
+def _owner_row(supercell=None, **values) -> OwnerRelaxationRow:
+    return OwnerRelaxationRow("positivemuon:ts", None, None, supercell, values)
+
+
+def test_a_row_with_the_references_settings_differs_in_nothing() -> None:
+    row = _owner_row(cut_off_energy=400.0, kpoint_mp_grid=(2, 2, 2))
+
+    assert (
+        relaxation_row_differences(
+            row,
+            reference_supercell=None,
+            reference_parameters={
+                "cut_off_energy": ValueWithUnit(400.0, "eV"),
+                "kpoint_mp_grid": [2, 2, 2],
+                "xc_functional": "PBE",
+            },
+        )
+        == ()
+    )
+
+
+def test_a_row_differs_in_its_cell_and_each_setting_both_name() -> None:
+    row = _owner_row(_CUBE, cut_off_energy="500 eV", kpoint_mp_grid="1 1 1", basis_precision="fine")
+
+    differences = relaxation_row_differences(
+        row,
+        reference_supercell=((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+        reference_parameters={
+            "cut_off_energy": ValueWithUnit(400.0, "eV"),
+            "kpoint_mp_grid": (2, 2, 2),
+        },
+    )
+
+    assert differences == (
+        RelaxationSettingDifference("supercell", _CUBE, ((1, 0, 0), (0, 1, 0), (0, 0, 1))),
+        RelaxationSettingDifference("cut_off_energy", "500 eV", ValueWithUnit(400.0, "eV")),
+        RelaxationSettingDifference("kpoint_mp_grid", "1 1 1", (2, 2, 2)),
+    )
+
+
+def test_a_setting_the_row_inherits_is_not_compared() -> None:
+    # The row stores only what it overrides; what it inherits is not known here.
+    assert (
+        relaxation_row_differences(
+            _owner_row(),
+            reference_supercell=None,
+            reference_parameters={"cut_off_energy": 400.0, "kpoint_mp_grid": (4, 4, 4)},
+        )
+        == ()
+    )
+
+
+def test_an_energy_in_another_unit_is_compared_as_written() -> None:
+    differences = relaxation_row_differences(
+        _owner_row(cut_off_energy={"value": 30, "unit": "Ha"}),
+        reference_supercell=None,
+        reference_parameters={"cut_off_energy": 400.0},
+    )
+
+    assert [difference.setting for difference in differences] == ["cut_off_energy"]
+
+
+@pytest.mark.parametrize(
+    ("matrix", "label"),
+    [(None, "unit cell"), (((1, 0, 0), (0, 1, 0), (0, 0, 1)), "unit cell"), (_CUBE, "2×2×2")],
+)
+def test_a_supercell_matrix_is_named(matrix, label: str) -> None:
+    assert supercell_matrix_label(matrix) == label

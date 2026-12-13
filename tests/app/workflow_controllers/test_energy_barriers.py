@@ -52,6 +52,8 @@ from tests.support.jobs import set_job_state
 from tests.support.parameter_dialogs import record_parameter_dialog_intros
 from tests.support.energy_barriers import (
     NEB_TS_FIXTURE as _NEB_TS_FIXTURE,
+    FakeSaddleRelaxationOwner,
+    seed_unrelaxed_transition_state,
     add_band as _add_band,
     neb_job as _neb_job,
     attach_comparable_relaxation_rows as _attach_comparable_relaxation_rows,
@@ -2145,8 +2147,10 @@ def test_energy_barriers_explorer_handoffs_relax_hessian_modes_reclassify_nudge_
         output_root,
         view_getter=lambda: view,
         deps=_stub_energy_barriers_deps(
-            stage_transition_state=lambda site_id, **kw: (
-                staged_calls.append((site_id, kw)) or "staged-key"
+            saddle_relaxations=FakeSaddleRelaxationOwner(
+                stage_transition_state_row=lambda site_id, **kw: (
+                    staged_calls.append((site_id, kw)) or "staged-key"
+                )
             ),
             ensure_and_run_muon_hessian=lambda source_key, **kw: (
                 hessian_calls.append((source_key, kw)) or True
@@ -2162,7 +2166,7 @@ def test_energy_barriers_explorer_handoffs_relax_hessian_modes_reclassify_nudge_
     # Relax hand-off
     assert controller.stage_transition_state_relaxation(str(ts_record.id)) == "staged-key"
     assert staged_calls[0][0] == ts_record.representative_site_id
-    assert staged_calls[0][1]["show_page"] is True
+    assert "show_page" not in staged_calls[0][1]
 
     # Hessian hand-off (with cluster choice dialog -> cluster)
     monkeypatch.setattr(workflow_table_utils, "confirm_choice", lambda *_a, **_k: "cluster")
@@ -4371,7 +4375,7 @@ def test_hop_card_stages_the_relaxation_with_its_own_hops_endpoint(
 ) -> None:
     service = ProjectService()
     document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
-    ts_record, _job, _s, _p = _seed_relaxed_transition_state(service, document, name="TS card")
+    ts_record = seed_unrelaxed_transition_state(document, name="TS card")
     staged: list[dict] = []
     view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(
@@ -4380,7 +4384,9 @@ def test_hop_card_stages_the_relaxation_with_its_own_hops_endpoint(
         output_root,
         view_getter=lambda: view,
         deps=_stub_energy_barriers_deps(
-            stage_transition_state=lambda _site, **kwargs: staged.append(kwargs) or "row"
+            saddle_relaxations=FakeSaddleRelaxationOwner(
+                stage_transition_state_row=lambda _site, **kwargs: staged.append(kwargs) or "row"
+            )
         ),
     )
     assert controller.set_path_saddle(["source-key"], ts_record.id) is True
@@ -4392,6 +4398,13 @@ def test_hop_card_stages_the_relaxation_with_its_own_hops_endpoint(
         energy_barriers_controller_module,
         "source_relaxation_parameter_values",
         lambda job, directory: used.append(str(job.id)) or real_values(job, directory),
+    )
+
+    # The endpoint's folder holds its own inputs.
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "observed_relaxation_settings",
+        lambda _document, _job, _directory: {},
     )
 
     controller.run_card_action("stage_relaxation", "source-key")
@@ -4601,3 +4614,32 @@ def test_hop_card_opens_an_endpoints_hessian_modes(tmp_path: Path) -> None:
         str(projection.final_hessian.result_id),
         str(projection.initial_hessian.result_id),
     ]
+
+
+def test_staging_takes_no_settings_from_inputs_a_newer_job_wrote_over(
+    tmp_path: Path, monkeypatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    ts_record = seed_unrelaxed_transition_state(document, name="TS card")
+    owner = FakeSaddleRelaxationOwner()
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(saddle_relaxations=owner),
+    )
+    assert controller.set_path_saddle(["source-key"], ts_record.id) is True
+    monkeypatch.setattr(
+        energy_barriers_controller_module,
+        "observed_relaxation_settings",
+        lambda _document, _job, _directory: None,
+    )
+
+    controller.stage_transition_state_relaxation(str(ts_record.id), hop_key="source-key")
+
+    ((name, _args, kwargs),) = owner.calls
+    assert name == "stage_transition_state_row"
+    assert kwargs["parameter_values"] is None

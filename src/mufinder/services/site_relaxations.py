@@ -170,6 +170,14 @@ def relaxed_supercell_label(host: Structure | None, relaxed: Structure) -> str:
     matrix = integer_supercell_matrix(host.lattice_vectors, relaxed.lattice_vectors)
     if matrix is None:
         return ""
+    return supercell_matrix_label(matrix)
+
+
+def supercell_matrix_label(matrix: Sequence[Sequence[int]] | None) -> str:
+    """Name an integer supercell matrix: ``2×2×2``, ``unit cell`` (also for ``None``), ``4× supercell``."""
+
+    if matrix is None:
+        return "unit cell"
     arr = np.asarray(matrix, dtype=int)
     if np.array_equal(arr, np.eye(3, dtype=int)):
         return "unit cell"
@@ -177,6 +185,120 @@ def relaxed_supercell_label(host: Structure | None, relaxed: Structure) -> str:
         return f"{arr[0, 0]}×{arr[1, 1]}×{arr[2, 2]}"
     det = abs(int(round(float(np.linalg.det(arr)))))
     return f"{det}× supercell" if det > 1 else "unit cell"
+
+
+#: The settings of a relaxation row compared with another relaxation's, in the order they
+#: are named: the cell, then the shared parameters that decide whether energies compare.
+COMPARED_RELAXATION_SETTINGS = (
+    "supercell",
+    "cut_off_energy",
+    "basis_precision",
+    "kpoint_mp_grid",
+    "kpoint_mp_spacing",
+)
+
+
+@dataclass(frozen=True, slots=True)
+class RelaxationSettingDifference:
+    """One setting a relaxation row was staged with that another relaxation does not share.
+
+    ``setting`` is one of :data:`COMPARED_RELAXATION_SETTINGS`; ``row_value``
+    and ``reference_value`` are the two values as stored (a supercell as an
+    integer matrix, the identity for the unit cell).
+    """
+
+    setting: str
+    row_value: object
+    reference_value: object
+
+
+def relaxation_quantity(value: object, default_unit: str) -> tuple[float, str] | None:
+    """A stored quantity as ``(magnitude, unit)``, the unit case-folded.
+
+    Reads ``400``, ``"400 eV"``, ``{"value": 400, "unit": "eV"}``, a value
+    with a unit, and the ``(400.0, "ev")`` pairs comparisons store; a bare
+    number is in ``default_unit``. ``None`` for anything else.
+    """
+
+    unit: object = default_unit
+    raw: object = value
+    if isinstance(value, Mapping):
+        raw, unit = value.get("value"), value.get("unit") or default_unit
+    elif hasattr(value, "value") and hasattr(value, "unit"):
+        raw, unit = value.value, value.unit or default_unit  # type: ignore[attr-defined]
+    elif isinstance(value, str):
+        parts = value.split()
+        raw = parts[0] if parts else ""
+        unit = parts[1] if len(parts) > 1 else default_unit
+    elif isinstance(value, (list, tuple)) and len(value) == 2 and isinstance(value[1], str):
+        raw, unit = value
+    try:
+        return round(float(raw), 6), str(unit).strip().casefold()  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+def _grid(value: object) -> tuple[int, ...] | None:
+    raw = value.split() if isinstance(value, str) else value
+    if not isinstance(raw, (list, tuple)) or len(raw) != 3:
+        return None
+    try:
+        return tuple(int(component) for component in raw)
+    except (TypeError, ValueError):
+        return None
+
+
+#: The unit a bare number of each compared quantity is in.
+_DEFAULT_UNITS = {"cut_off_energy": "ev", "kpoint_mp_spacing": "1/ang"}
+
+
+def _same_setting(setting: str, left: object, right: object) -> bool:
+    if setting in _DEFAULT_UNITS:
+        unit = _DEFAULT_UNITS[setting]
+        left_q, right_q = relaxation_quantity(left, unit), relaxation_quantity(right, unit)
+        if left_q is not None and right_q is not None:
+            return left_q == right_q
+    elif setting == "kpoint_mp_grid":
+        left_grid, right_grid = _grid(left), _grid(right)
+        if left_grid is not None and right_grid is not None:
+            return left_grid == right_grid
+    return str(left).strip().casefold() == str(right).strip().casefold()
+
+
+def relaxation_row_differences(
+    row: OwnerRelaxationRow,
+    *,
+    reference_supercell: Sequence[Sequence[int]] | None,
+    reference_parameters: Mapping[str, object],
+) -> tuple[RelaxationSettingDifference, ...]:
+    """The settings ``row`` was staged with that differ from a reference relaxation's.
+
+    ``reference_supercell`` is the cell the reference relaxed in (``None`` for
+    the unit cell, as a row stores it) and ``reference_parameters`` the
+    settings it ran with (``observed_relaxation_settings``). The cell is
+    always compared; a parameter (:data:`COMPARED_RELAXATION_SETTINGS`) only
+    where both name it, since a row stores only what it overrides and a value
+    it inherits is not known here. Only reads.
+    """
+
+    identity = ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+    row_cell = row.supercell_matrix or identity
+    reference_cell = (
+        tuple(tuple(int(value) for value in line) for line in reference_supercell)
+        if reference_supercell is not None
+        else identity
+    )
+    differences: list[RelaxationSettingDifference] = []
+    if row_cell != reference_cell:
+        differences.append(RelaxationSettingDifference("supercell", row_cell, reference_cell))
+    values = row.parameter_values
+    for name in COMPARED_RELAXATION_SETTINGS[1:]:
+        row_value, reference_value = values.get(name), reference_parameters.get(name)
+        if row_value is None or reference_value is None:
+            continue
+        if not _same_setting(name, row_value, reference_value):
+            differences.append(RelaxationSettingDifference(name, row_value, reference_value))
+    return tuple(differences)
 
 
 def _stored_matrix(raw: object) -> tuple[tuple[int, ...], ...] | None:
@@ -325,13 +447,18 @@ def site_relaxation_line(
 
 
 __all__ = [
+    "COMPARED_RELAXATION_SETTINGS",
     "MUON_RELAXATION_FORM_STATE_KEY",
     "NO_SITE_RECORD_REASON",
     "OwnerRelaxationRow",
+    "RelaxationSettingDifference",
     "SiteRelaxationLine",
     "integer_supercell_matrix",
     "record_site_relaxation",
+    "relaxation_quantity",
+    "relaxation_row_differences",
     "relaxed_supercell_label",
     "site_relaxation_line",
     "site_relaxation_rows",
+    "supercell_matrix_label",
 ]

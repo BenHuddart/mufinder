@@ -1650,8 +1650,7 @@ class MainWindow(QMainWindow):
 
         self._jobs.sync_cluster_status_widgets()
         for controller in self._workflow_controllers:
-            if controller.refreshes_on_dashboard_sync:
-                controller.refresh_view()
+            controller.refresh_job_states()
         self._refresh_relaxation_analysis_context()
         if self._main_stack.currentWidget() is self._muon_sites_summary_view:
             self._refresh_muon_sites_summary()
@@ -2223,7 +2222,7 @@ class MainWindow(QMainWindow):
             show_warning=lambda title, text: QMessageBox.warning(self, title, text),
             dialog_parent=lambda: self,
             show_page=lambda route: self.show_page(route),
-            stage_transition_state=self._muon_relaxation_controller.stage_transition_state,
+            saddle_relaxations=self._muon_relaxation_controller,
             ensure_and_run_muon_hessian=(
                 self._quantum_corrections_controller.ensure_and_run_muon_hessian
             ),

@@ -26,10 +26,15 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     NOT_STAGED_TEXT,
     NO_MODE_FILE_TOOLTIP,
     PREVIOUS_RELAXATION_TEXT,
+    STAGED_ON_DEFAULTS_TEXT,
     STAGED_TEXT,
+    StagedDefaults,
     hessian_card_line,
     hop_card_model,
+    relaxation_card_actions,
+    relaxation_differences_text,
     relaxation_status_text,
+    staged_defaults_text,
 )
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -45,7 +50,10 @@ from mufinder.services.quantum_results import (
     PHONON_SCOPE_MUON_ONLY,
     evaluate_hessian_saddle_verdict,
 )
-from mufinder.services.site_relaxations import SiteRelaxationLine
+from mufinder.services.site_relaxations import (
+    RelaxationSettingDifference,
+    SiteRelaxationLine,
+)
 from mufinder.services.source_candidates import (
     PhononZpeSource,
     TransitionStateHessianAssessment,
@@ -611,3 +619,274 @@ def test_a_running_relaxation_labels_the_previous_relaxations_force(tmp_path: Pa
     assert line.details == (
         f"{PREVIOUS_RELAXATION_TEXT}: pre-constraint muon force 0.012 eV/Å (tolerance 0.050 eV/Å)",
     )
+
+
+def _with_relaxation(projection, line: SiteRelaxationLine | None):
+    assert projection.saddle is not None
+    return replace(projection, saddle=replace(projection.saddle, relaxation=line))
+
+
+def _shown(actions) -> list[str]:
+    return [action for action, shown in actions.items() if shown.visible]
+
+
+@pytest.mark.parametrize(
+    ("line", "shown"),
+    [
+        pytest.param(None, ["stage_relaxation"], id="missing"),
+        pytest.param(
+            _relaxation(OwnerDisposition.STAGED, row_key="positivemuon:ts"),
+            [
+                "configure_relaxation",
+                "run_relaxation_local",
+                "run_relaxation_cluster",
+                "remove_relaxation",
+                "show_relaxation",
+            ],
+            id="staged",
+        ),
+        pytest.param(
+            # A row whose job is written but not submitted runs, and leaves through its job.
+            _relaxation(OwnerDisposition.STAGED, row_key="positivemuon:ts", job_id=uuid4()),
+            [
+                "configure_relaxation",
+                "run_relaxation_local",
+                "run_relaxation_cluster",
+                "show_relaxation",
+            ],
+            id="written",
+        ),
+        pytest.param(
+            _relaxation(
+                OwnerDisposition.ACTIVE, row_key="positivemuon:ts", job_id=uuid4(), status="running"
+            ),
+            ["cancel_relaxation", "show_relaxation"],
+            id="active",
+        ),
+        pytest.param(
+            _relaxation(
+                OwnerDisposition.USABLE,
+                row_key="positivemuon:ts",
+                job_id=uuid4(),
+                status="completed",
+            ),
+            ["show_relaxation"],
+            id="usable",
+        ),
+        pytest.param(
+            _relaxation(
+                OwnerDisposition.ENDED, row_key="positivemuon:ts", job_id=uuid4(), status="failed"
+            ),
+            [
+                "configure_relaxation",
+                "run_relaxation_local",
+                "run_relaxation_cluster",
+                "inspect_relaxation",
+                "show_relaxation",
+            ],
+            id="failed",
+        ),
+        pytest.param(
+            _relaxation(
+                OwnerDisposition.ENDED,
+                row_key="positivemuon:ts",
+                job_id=uuid4(),
+                status="cancelled",
+            ),
+            [
+                "configure_relaxation",
+                "run_relaxation_local",
+                "run_relaxation_cluster",
+                "show_relaxation",
+            ],
+            id="cancelled",
+        ),
+        pytest.param(
+            _relaxation(OwnerDisposition.INELIGIBLE, reason="No site record."),
+            [],
+            id="ineligible",
+        ),
+    ],
+)
+def test_the_relaxation_line_offers_what_muon_sites_offers_for_its_row(
+    tmp_path: Path, line, shown: list[str]
+) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    projection = _with_relaxation(projection, line)
+    if line is None:
+        assert projection.saddle_actions is not None
+        projection = replace(
+            projection, saddle_actions=replace(projection.saddle_actions, can_stage=True)
+        )
+
+    assert _shown(relaxation_card_actions(projection)) == shown
+    card = hop_card_model(projection, row_status="ready")
+    assert _shown({k: v for k, v in card.actions.items() if k in shown or "relax" in k}) == shown
+    # Only a staged row keeps its link under the status, out of the slot that
+    # ``Stage relaxation`` has just left.
+    staged = line is not None and line.disposition is OwnerDisposition.STAGED
+    assert card.lines["relaxation"].link_under_status is staged
+
+
+def test_a_stale_hop_offers_no_relaxation_actions(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    staged = _with_relaxation(
+        projection, _relaxation(OwnerDisposition.STAGED, row_key="positivemuon:ts")
+    )
+
+    assert _shown(relaxation_card_actions(replace(staged, stale_reason="Endpoint moved."))) == []
+
+
+def test_the_relaxation_line_names_the_settings_the_hop_does_not_share(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    staged = _with_relaxation(
+        projection, _relaxation(OwnerDisposition.STAGED, row_key="positivemuon:ts")
+    )
+    differences = (
+        RelaxationSettingDifference(
+            "supercell", ((2, 0, 0), (0, 2, 0), (0, 0, 2)), ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        ),
+    )
+
+    card = hop_card_model(staged, row_status="ready", relaxation_differences=differences)
+
+    # A warning, in the warning tone, not one of the muted details.
+    assert card.lines["relaxation"].warnings == (
+        "Staged with a 2×2×2 supercell; this hop's endpoints use the unit cell: "
+        "energies will not be comparable.",
+    )
+    assert not any("comparable" in text for text in card.lines["relaxation"].details)
+
+
+@pytest.mark.parametrize(
+    ("disposition", "lead"),
+    [
+        (OwnerDisposition.STAGED, "Staged with"),
+        (OwnerDisposition.ACTIVE, "Running with"),
+        (OwnerDisposition.USABLE, "Ran with"),
+        (OwnerDisposition.ENDED, "Ran with"),
+    ],
+)
+def test_the_comparison_says_where_the_row_stands(disposition, lead: str) -> None:
+    difference = RelaxationSettingDifference("cut_off_energy", (500.0, "ev"), (400.0, "ev"))
+
+    assert relaxation_differences_text((difference,), disposition=disposition) == (
+        f"{lead} a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
+        "energies will not be comparable."
+    )
+
+
+@pytest.mark.parametrize(
+    ("disposition", "said"),
+    [(OwnerDisposition.STAGED, True), (OwnerDisposition.ACTIVE, False)],
+    ids=["staged", "running"],
+)
+def test_a_row_staged_on_the_project_defaults_says_so(
+    tmp_path: Path, disposition, said: bool
+) -> None:
+    _service, document, _definition, _source = _linked_hop(tmp_path, endpoint_zpe=True)
+    projection, _card_before = _card(document)
+    staged = _with_relaxation(
+        projection,
+        _relaxation(disposition, row_key="positivemuon:ts", job_id=None, status="running"),
+    )
+
+    card = hop_card_model(
+        staged,
+        row_status="ready",
+        relaxation_defaults=StagedDefaults(
+            ("cut_off_energy", "basis_precision", "kpoints"), ("param", "cell")
+        ),
+    )
+
+    assert (STAGED_ON_DEFAULTS_TEXT in card.lines["relaxation"].warnings) is said
+
+
+@pytest.mark.parametrize(
+    ("defaults", "text"),
+    [
+        pytest.param(StagedDefaults(), "", id="none"),
+        pytest.param(
+            StagedDefaults(("cut_off_energy", "basis_precision"), ("param",)),
+            "Staged with the project's default cut-off and basis precision: "
+            "the initial site's parameter file was not found.",
+            id="param-missing",
+        ),
+        pytest.param(
+            StagedDefaults(("kpoints",), ("cell",)),
+            "Staged with the project's default k-points: "
+            "the initial site's cell file was not found.",
+            id="cell-missing",
+        ),
+        pytest.param(
+            StagedDefaults(("cut_off_energy", "basis_precision", "kpoints"), ("param", "cell")),
+            STAGED_ON_DEFAULTS_TEXT,
+            id="all-missing",
+        ),
+    ],
+)
+def test_the_defaults_line_names_each_setting_left_to_the_defaults(defaults, text: str) -> None:
+    assert staged_defaults_text(defaults) == text
+
+
+def test_the_comparison_lists_several_settings_and_writes_grids_in_whole_numbers() -> None:
+    differences = (
+        RelaxationSettingDifference(
+            "supercell", ((2, 0, 0), (0, 2, 0), (0, 0, 2)), ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        ),
+        RelaxationSettingDifference("cut_off_energy", (1000.0, "ev"), (400.0, "ev")),
+        RelaxationSettingDifference("kpoint_mp_grid", (5.0, 5.0, 3.0), (2.0, 2.0, 2.0)),
+    )
+
+    assert relaxation_differences_text(differences, disposition=OwnerDisposition.STAGED) == (
+        "Staged with a 2×2×2 supercell, a cut-off of 1000 eV and a 5×5×3 k-point grid; "
+        "this hop's endpoints use the unit cell, a cut-off of 400 eV and a 2×2×2 k-point "
+        "grid: energies will not be comparable."
+    )
+
+
+@pytest.mark.parametrize(
+    ("difference", "disposition", "text"),
+    [
+        (
+            RelaxationSettingDifference(
+                "supercell", ((1, 1, 0), (0, 1, 0), (0, 0, 2)), ((2, 0, 0), (0, 1, 0), (0, 0, 1))
+            ),
+            OwnerDisposition.STAGED,
+            "Staged with the [1 1 0; 0 1 0; 0 0 2] supercell; this hop's endpoints use a "
+            "2×1×1 supercell: energies will not be comparable.",
+        ),
+        (
+            RelaxationSettingDifference(
+                "cut_off_energy", (30.0, "ha"), {"value": 800, "unit": "eV"}
+            ),
+            OwnerDisposition.STAGED,
+            "Staged with a cut-off of 30 Ha; this hop's endpoints use a cut-off of 800 eV: "
+            "energies will not be comparable.",
+        ),
+        (
+            RelaxationSettingDifference("cut_off_energy", "500 eV", 400.0),
+            OwnerDisposition.USABLE,
+            "Ran with a cut-off of 500 eV; this hop's endpoints use a cut-off of 400 eV: "
+            "energies will not be comparable.",
+        ),
+        (
+            RelaxationSettingDifference("basis_precision", "fine", "medium"),
+            OwnerDisposition.STAGED,
+            "Staged with FINE basis precision; this hop's endpoints use MEDIUM basis precision: "
+            "energies will not be comparable.",
+        ),
+        (
+            RelaxationSettingDifference("kpoint_mp_spacing", 0.05, 0.03),
+            OwnerDisposition.STAGED,
+            "Staged with a k-point spacing of 0.05 Å⁻¹; this hop's endpoints use a k-point "
+            "spacing of 0.03 Å⁻¹: energies will not be comparable.",
+        ),
+    ],
+)
+def test_each_compared_setting_is_worded(difference, disposition, text: str) -> None:
+    assert relaxation_differences_text((difference,), disposition=disposition) == text
+    assert relaxation_differences_text((), disposition=disposition) == ""

@@ -21,6 +21,8 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_hop_row_state,
     energy_barrier_neb_line,
     energy_barrier_row_farms,
+    hops_linking_transition_state,
+    saved_transition_state_actions,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
 from mufinder.services.job_monitoring import OwnerDisposition
@@ -46,6 +48,7 @@ from tests.support.energy_barriers import (
     neb_job,
     seed_energy_barriers_document,
     seed_relaxed_transition_state,
+    seed_unrelaxed_transition_state,
 )
 
 
@@ -633,6 +636,27 @@ def test_two_hops_sharing_a_saddle_read_the_same_owner_lines(tmp_path: Path) -> 
     assert first.initial_hessian == second.initial_hessian
 
 
+def test_a_transition_state_without_a_site_to_stage_says_why(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from mufinder.services.site_relaxations import SiteRelaxationLine
+
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record = create_transition_state_site(document, (0.5, 0.25, 0.25), name="Draft TS")
+    _link(definition, "source-key", record.id)
+    projection = _projection(document, "source-key")
+    assert projection is not None and projection.saddle is not None
+    gone = SiteRelaxationLine(
+        uuid4(), "positive_muon", OwnerDisposition.INELIGIBLE, reason="No site record."
+    )
+
+    actions = saved_transition_state_actions(document, replace(projection.saddle, relaxation=gone))
+
+    assert not actions.can_stage
+    assert actions.stage_unavailable_reason == "No site record."
+
+
 def test_an_unrelaxed_saddle_reads_staged_from_its_row_in_any_definition(tmp_path: Path) -> None:
     service = ProjectService()
     document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
@@ -661,7 +685,11 @@ def test_an_unrelaxed_saddle_reads_staged_from_its_row_in_any_definition(tmp_pat
 
     assert projection is not None and projection.saddle_relaxation is not None
     assert projection.saddle_relaxation.disposition is OwnerDisposition.STAGED
-    assert projection.saddle_actions is not None and projection.saddle_actions.can_stage
+    # Staged already: it is not staged again.
+    assert projection.saddle_actions is not None and not projection.saddle_actions.can_stage
+    assert projection.saddle_actions.stage_unavailable_reason == (
+        "This transition state is already staged in Muon Sites > Relaxations."
+    )
 
 
 def test_the_neb_line_reads_the_active_definitions_job(tmp_path: Path) -> None:
@@ -796,3 +824,30 @@ def test_a_neb_job_reads_its_newest_band(tmp_path: Path) -> None:
 
     assert line.disposition is OwnerDisposition.USABLE
     assert line.band_key == str(newest.id)
+
+
+def test_the_hops_linking_a_transition_state_are_listed(tmp_path: Path) -> None:
+    service = ProjectService()
+    document, definition, _source, _root = seed_energy_barriers_document(service, tmp_path, paths=3)
+    linked = seed_unrelaxed_transition_state(document, name="TS shared")
+    other = seed_unrelaxed_transition_state(
+        document, name="TS other", host_fractional=(0.5, 0.3, 0.25)
+    )
+    rows = definition.parameters["configuration"].setdefault("row_settings", {})
+    rows["source-key"] = {"saddle_site_id": str(linked.id)}
+    rows["source-key-2"] = {"saddle_site_id": str(other.id)}
+    rows["source-key-3"] = {"saddle_source_key": linked.source_key}
+
+    assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
+        "source-key",
+        "source-key-3",
+    )
+    assert hops_linking_transition_state(document, definition, [definition], other.id) == (
+        "source-key-2",
+    )
+    assert hops_linking_transition_state(None, definition, [definition], linked.id) == ()
+    # A stale link is not live.
+    rows["source-key"]["saddle_stale_reason"] = "Endpoint moved."
+    assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
+        "source-key-3",
+    )

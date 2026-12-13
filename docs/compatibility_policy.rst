@@ -2608,6 +2608,17 @@ project data depends on them, and only MuFinder's own code and tests used them.
   ``ComparisonTablesDeps.refresh_project_tree`` and ``set_tree_label``: use
   ``refresh_navigator`` and ``set_navigator_label``.
 
+The name below was removed without a deprecation period or a shim when the
+Energy Barriers step card came to drive a transition state's relaxation. It is
+not in the API reference, no project data depends on it, and only MuFinder's
+own code and tests used it.
+
+- ``EnergyBarriersDeps.stage_transition_state``
+  (``mufinder.app.workflow_controllers.energy_barriers``): pass
+  ``saddle_relaxations``, the ``MuonRelaxationController`` whose row-keyed
+  entry points (``stage_transition_state_row`` and its peers) the step card
+  and the ``Choose transition state`` window call.
+
 The keywords below were removed without a deprecation period. They belonged to
 an unpersisted record that is not in the API reference and that only MuFinder
 constructs, so no project data or packaged build depends on them. Code that

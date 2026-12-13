@@ -231,6 +231,8 @@ class SavedTransitionStateRow:
     tooltip: str = ""
     #: Why the record may not be reclassified or removed now (a running NEB job uses it).
     held_reason: str = ""
+    #: Why ``Stage relaxation`` is unavailable (already relaxed, or already staged).
+    stage_unavailable_reason: str = ""
 
     @property
     def effective_can_stage_relaxation(self) -> bool:
@@ -1121,7 +1123,7 @@ class TransitionStateExplorerWidget(QWidget):
         buttons_layout = WrappingRowLayout(buttons_bar, spacing=SPACING.sm)
         buttons_layout.setContentsMargins(0, 0, 0, 0)
 
-        self._stage_relaxation_button = QPushButton("Stage relaxation…", buttons_bar)
+        self._stage_relaxation_button = QPushButton("Stage relaxation", buttons_bar)
         self._stage_relaxation_button.setAccessibleName("Stage relaxation")
         self._stage_relaxation_button.clicked.connect(self._emit_stage_relaxation)
 
@@ -2886,13 +2888,14 @@ class TransitionStateExplorerWidget(QWidget):
             self._remove_ts_button.setToolTip("Select a saved transition state to remove it.")
             return
 
-        # Stage relaxation…
+        # Stage relaxation
         can_stage = row.effective_can_stage_relaxation
         self._stage_relaxation_button.setEnabled(can_stage)
         self._stage_relaxation_button.setToolTip(
-            "Stage this transition state in Muon Sites > Relaxations."
+            "Stage this transition state in Muon Sites > Relaxations without leaving this window."
             if can_stage
-            else "This transition state already has a completed relaxation."
+            else row.stage_unavailable_reason
+            or "This transition state already has a completed relaxation."
         )
 
         # Run muon Hessian…

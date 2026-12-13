@@ -2894,6 +2894,168 @@ def test_energy_barriers_card_keeps_run_local_and_run_on_cluster_together(qapp) 
     card.close()
 
 
+def _staged_relaxation_card(key: str) -> HopCardModel:
+    model = _card_model(key)
+    return replace(
+        model,
+        lines={**model.lines, "relaxation": HopCardLine("staged, not submitted")},
+        actions={
+            **model.actions,
+            **{
+                action: HopCardAction(visible=True)
+                for action in (
+                    "configure_relaxation",
+                    "run_relaxation_local",
+                    "run_relaxation_cluster",
+                    "remove_relaxation",
+                    "show_relaxation",
+                )
+            },
+        },
+    )
+
+
+def test_energy_barriers_card_keeps_a_link_under_the_status_when_its_line_asks(qapp) -> None:
+    model = _staged_relaxation_card("path-a")
+    beside = _shown_card(qapp, model, 1400)
+    line = beside._lines["relaxation"]
+    assert not line.link_row.isAncestorOf(beside.button("show_relaxation"))
+    beside.close()
+
+    under = replace(
+        model,
+        lines={
+            **model.lines,
+            "relaxation": HopCardLine("staged, not submitted", link_under_status=True),
+        },
+    )
+    card = _shown_card(qapp, under, 1400)
+    line = card._lines["relaxation"]
+    link = card.button("show_relaxation")
+    assert line.link_row.isAncestorOf(link)
+    assert link.mapTo(line.container, QPoint(0, 0)).y() > line.status.geometry().bottom()
+    card.close()
+
+
+def test_energy_barriers_card_moves_the_relaxation_buttons_as_one(qapp) -> None:
+    card = _shown_card(qapp, _staged_relaxation_card("path-a"), 1400)
+    line = card._lines["relaxation"]
+    buttons = [
+        card.button(action)
+        for action in (
+            "configure_relaxation",
+            "run_relaxation_local",
+            "run_relaxation_cluster",
+            "remove_relaxation",
+        )
+    ]
+    link = card.button("show_relaxation")
+    rows = set()
+    links = set()
+    # Whatever the width, the buttons sit all beside the status or all below it.
+    for width in range(1400, 200, -20):
+        card.resize(width, 400)
+        qapp.processEvents()
+        inline = {line.inline_row.isAncestorOf(button) for button in buttons}
+        assert len(inline) == 1, width
+        rows |= inline
+        # The link is never among the buttons: at the right end of the status's row
+        # where it fits there, else on its own row under the status, in its column.
+        assert not line.inline_row.isAncestorOf(link), width
+        assert not line.buttons_row.isAncestorOf(link), width
+        at = link.mapTo(line.container, QPoint(0, 0))
+        status = line.status.geometry()
+        if line.link_row.isAncestorOf(link):
+            links.add("under")
+            assert at.y() > status.bottom(), width
+            assert at.x() == status.left(), width
+        else:
+            links.add("beside")
+            assert at.y() <= status.bottom() and at.x() >= status.right(), width
+            for button in buttons:
+                if line.inline_row.isAncestorOf(button):
+                    assert button.mapTo(line.container, QPoint(0, 0)).x() < at.x(), width
+    assert rows == {True, False}
+    assert links == {"beside", "under"}
+    card.close()
+
+
+def test_energy_barriers_tab_follows_the_relaxation_link_as_it_moves(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.resize(1400, 640)
+    widget.show()
+    widget.set_sources([_path_row("path-a")])
+    widget._sources_table.selectRow(0)
+    widget.set_hop_card(_staged_relaxation_card("path-a"))
+    qapp.processEvents()
+    card = widget.hop_card
+    controls = [
+        card.button(action)
+        for action in (
+            "configure_relaxation",
+            "run_relaxation_local",
+            "remove_relaxation",
+            "show_relaxation",
+        )
+    ]
+
+    def place(button):
+        point = button.mapTo(card, QPoint(0, 0))
+        return (point.y(), point.x())
+
+    def on_screen() -> list[str]:
+        return [button.text() for button in sorted(controls, key=place)]
+
+    def in_tab_order() -> list[str]:
+        # Walked from the control first on screen, so the chain need not wrap.
+        first = min(controls, key=place)
+        order, current = [], first
+        for _ in range(300):
+            if current in controls and current.text() not in order:
+                order.append(current.text())
+            current = current.nextInFocusChain()
+            if current is first:
+                break
+        return order
+
+    placements = set()
+    for width in (card.minimumWidth(), 1100):
+        widget._lower_splitter.setSizes([max(1, widget._lower_splitter.width() - width), width])
+        qapp.processEvents()
+        placements.add(tuple(on_screen()))
+        assert in_tab_order() == on_screen()
+    # The link is under the status at one width and beside it at the other.
+    assert len(placements) == 2
+    widget.close()
+
+
+def test_energy_barriers_card_focuses_a_lines_next_button(qapp) -> None:
+    card = _shown_card(qapp, _staged_relaxation_card("path-a"), 900)
+    card.activateWindow()
+
+    assert card.focus_line_action("relaxation", ("cancel_relaxation", "run_relaxation_local"))
+    assert card.focusWidget() is card.button("run_relaxation_local")
+    # None of the preferred buttons shown: the line's first.
+    assert card.focus_line_action("relaxation", ("cancel_relaxation",))
+    assert card.focusWidget() is card.button("configure_relaxation")
+    # A line that is not shown takes nothing.
+    assert not card.focus_line_action("hessian")
+    # A line with only its link left gives it the focus.
+    model = _staged_relaxation_card("path-a")
+    card.set_model(
+        replace(
+            model,
+            actions={
+                **{action: HopCardAction() for action in model.actions},
+                "show_relaxation": HopCardAction(visible=True),
+            },
+        )
+    )
+    assert card.focus_line_action("relaxation", ("cancel_relaxation",))
+    assert card.focusWidget() is card.button("show_relaxation")
+    card.close()
+
+
 def test_energy_barriers_card_statuses_start_in_one_column(qapp) -> None:
     model = _card_model("path-a")
     model = replace(
