@@ -2454,18 +2454,37 @@ def enumerate_energy_barrier_source_candidates(
     ]
 
 
-def _stored_hop_charge_state(
+def stored_hop_charge_state(
     document: ProjectDocument | None, source: Mapping[str, object]
 ) -> str | None:
-    """A stored hop's charge state, from its own field or, for a row saved without one,
-    its initial endpoint's job; ``None`` when neither says."""
+    """Return a stored hop's canonical charge state, deriving a legacy row's from its endpoint job.
 
-    stored = canonical_charge_state(str(source.get("charge_state") or ""))
-    if stored:
-        return stored
-    job_id = uuid_from_source(source, "reactant_job_id")
-    job = document.jobs.get(job_id) if document is not None and job_id is not None else None
-    return charge_state_for_job(job) if job is not None else None
+    A row saved without ``charge_state`` takes the charge state of its initial, then
+    its final, endpoint's job (found directly or through its run); ``None`` when
+    neither says.
+    """
+
+    raw = canonical_charge_state(str(source.get("charge_state") or ""))
+    if raw:
+        return raw
+    if document is None:
+        return None
+    for job_field, run_field in (
+        ("reactant_job_id", "reactant_run_id"),
+        ("product_job_id", "product_run_id"),
+    ):
+        job_id = uuid_from_source(source, job_field)
+        job = document.jobs.get(job_id) if job_id is not None else None
+        if job is None:
+            run_id = uuid_from_source(source, run_field)
+            run = document.runs.get(run_id) if run_id is not None else None
+            if run is not None and run.job_id is not None:
+                job = document.jobs.get(run.job_id)
+        if job is not None:
+            derived = charge_state_for_job(job)
+            if derived:
+                return derived
+    return None
 
 
 def _path_key(reactant_key: str, product_key: str, path_index: int) -> str:
@@ -2523,7 +2542,7 @@ def keep_stored_path_keys(
             product_site_id=str(first.product.site.id),
             charge_state=charge_state,
         )
-        and _stored_hop_charge_state(document, source) in (None, charge_state)
+        and stored_hop_charge_state(document, source) in (None, charge_state)
     ]
     if not pair:
         return RegeneratedHops(list(candidates))
@@ -2661,23 +2680,34 @@ UNMATCHED_HOP_DUPLICATE_REASON = (
 )
 
 
-def mark_unmatched_hops(document: ProjectDocument, reasons: Mapping[str, str]) -> None:
+def mark_unmatched_hops(
+    document: ProjectDocument,
+    reasons: Mapping[str, str],
+    regenerated_keys: Collection[str] = (),
+) -> None:
     """Record on each stored hop in ``reasons`` why regeneration left it out.
 
     The reason is the hop's ``stale_reason`` in every stored copy of the hop
     (:func:`energy_barrier_mutable_source_lists`), so the row stays for inspection
-    and cannot be submitted (:func:`energy_barrier_source_stale_reason`). A reason an
-    endpoint's reclassification set stays: it says what to resolve first.
+    and cannot be submitted (:func:`energy_barrier_source_stale_reason`). A hop in
+    ``regenerated_keys`` was generated again, so a reason an earlier regeneration
+    left on any copy of it is cleared. A reason an endpoint's reclassification set
+    stays: it says what to resolve first.
     """
 
+    regenerated = set(regenerated_keys)
     for sources in energy_barrier_mutable_source_lists(document):
         for source in sources:
             if not isinstance(source, dict):
                 continue
-            reason = reasons.get(str(source.get("key", "")).strip())
+            key = str(source.get("key", "")).strip()
             existing = str(source.get("stale_reason") or "")
-            if reason and (not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)):
+            ours = not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)
+            reason = reasons.get(key)
+            if reason and ours:
                 source["stale_reason"] = reason
+            elif key in regenerated and existing and ours:
+                source.pop("stale_reason", None)
 
 
 def _unmatched_hop_reason(
@@ -4761,6 +4791,7 @@ __all__ = [
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
     "mark_unmatched_hops",
+    "stored_hop_charge_state",
     "energy_barrier_mutable_source_lists",
     "RegeneratedHops",
     "mixes_calculations",

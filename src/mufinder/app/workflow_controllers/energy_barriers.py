@@ -205,6 +205,7 @@ from mufinder.services.source_candidates import (
     keep_stored_path_keys,
     UNMATCHED_HOP_REASON_PREFIX,
     mark_unmatched_hops,
+    stored_hop_charge_state,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
     newest_phonon_results,
@@ -1170,6 +1171,16 @@ class EnergyBarriersController(CompletedRowEditsController):
                 or any(self._persisted_saddle_fields(document, None, key))
             )
         }
+        # A row saved without a charge state that belongs to the pair's other charge
+        # state is not this regeneration's to replace.
+        charge_state = charge_state_for_job(reactant.job)
+        other_charge_keys = {
+            str(source.get("key", "")).strip()
+            for source in (stored if isinstance(stored, list) else ())
+            if isinstance(source, dict)
+            and not source.get("charge_state")
+            and stored_hop_charge_state(document, source) not in (None, charge_state)
+        }
         regenerated = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
         new_sources = serialize_energy_barrier_source_candidates(regenerated.candidates)
         for entry in new_sources:
@@ -1185,11 +1196,15 @@ class EnergyBarriersController(CompletedRowEditsController):
             reactant_site_id=str(reactant.site.id),
             product_site_id=str(product.site.id),
             new_sources=new_sources,
-            charge_state=charge_state_for_job(reactant.job),
-            keep_keys=durable_keys,
+            charge_state=charge_state,
+            keep_keys=durable_keys | other_charge_keys,
         )
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
-        mark_unmatched_hops(document, regenerated.unmatched_reasons)
+        mark_unmatched_hops(
+            document,
+            regenerated.unmatched_reasons,
+            [candidate.key for candidate in regenerated.candidates],
+        )
         self.refresh_view()
         self._context.persist_ui_state(
             failure_message="Energy Barriers paths were generated, but autosave failed."
@@ -1245,7 +1260,16 @@ class EnergyBarriersController(CompletedRowEditsController):
         catalogue = self._picker_endpoint_candidates(document)
         signature = (
             id(document),
-            tuple((candidate.key, candidate.structure.id) for candidate in catalogue),
+            # A continued relaxation moves its muon under the same structure id.
+            tuple(
+                (
+                    candidate.key,
+                    candidate.structure.id,
+                    repr(candidate.structure.lattice_vectors),
+                    repr(candidate.structure.fractional_positions),
+                )
+                for candidate in catalogue
+            ),
             _host_symmetry_signature(host),
         )
         names = self._endpoint_names(document, catalogue)

@@ -76,6 +76,7 @@ from mufinder.services.quantum_results import (
 )
 from mufinder.services.site_relaxations import SiteRelaxationLine, site_relaxation_line
 from mufinder.services.source_candidates import (
+    stored_hop_charge_state,
     ENERGY_BARRIERS_FORM_STATE_KEY,
     BarrierEvaluation,
     EnergyBarrierCompletedNebCandidate,
@@ -413,27 +414,7 @@ def energy_barrier_path_charge_state(
 ) -> str | None:
     """Return a path source's canonical charge state, deriving legacy rows from their endpoint job."""
 
-    raw = canonical_charge_state(str(source.get("charge_state") or ""))
-    if raw:
-        return raw
-    if document is None:
-        return None
-    for job_field, run_field in (
-        ("reactant_job_id", "reactant_run_id"),
-        ("product_job_id", "product_run_id"),
-    ):
-        job_id = uuid_from_source(source, job_field)
-        job = document.jobs.get(job_id) if job_id is not None else None
-        if job is None:
-            run_id = uuid_from_source(source, run_field)
-            run = document.runs.get(run_id) if run_id is not None else None
-            if run is not None and run.job_id is not None:
-                job = document.jobs.get(run.job_id)
-        if job is not None:
-            derived = charge_state_for_job(job)
-            if derived:
-                return derived
-    return None
+    return stored_hop_charge_state(document, source)
 
 
 def energy_barrier_band_hop_name(

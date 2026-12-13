@@ -13,6 +13,7 @@ from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.spglib_compat import spglib_cell
 from mufinder.science.spin_symmetry import (
+    SpinSymmetry,
     SpinSymmetryPolicy,
     spin_policy_for_charge_state,
     spin_symmetry,
@@ -304,6 +305,36 @@ def test_no_magnetic_counterpart_when_the_spins_keep_the_crystal_symmetry(
     spins: tuple[float, float] | None, charge_state: str
 ) -> None:
     assert _cof2_counterparts(spins, charge_state) == ()
+
+
+def test_no_magnetic_counterpart_when_the_spin_operations_are_not_a_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A chain of four atoms, 3 Å apart, and a muon between the first two.
+    host = Structure(
+        label="Chain",
+        lattice_vectors=[[12.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]],
+        species=["Fe"] * 4,
+        fractional_positions=[[index / 4, 0.0, 0.0] for index in range(4)],
+    )
+    site = relaxed_muon_supercell(host, (1, 1, 1), (0.125, 0.5, 0.0))
+    # Moments that match only within the spin tolerance can keep one step along the
+    # chain but not two: the identity and that step split the four images in two
+    # pairs, though the step takes the second image of the first pair to the next one.
+    step = SpinSymmetry(
+        rotations=np.array([np.eye(3), np.eye(3)]),
+        translations=np.array([[0.0, 0.0, 0.0], [0.25, 0.0, 0.0]]),
+        policy=SpinSymmetryPolicy.KEEP_SPINS,
+        crystal_operation_count=64,
+    )
+    monkeypatch.setattr(eb, "_hop_symmetry", lambda *_args, **_kwargs: step)
+
+    assert (
+        eb.magnetic_counterparts(
+            pristine_structure=host, site_structure=site, charge_state=MUONIUM_CHARGE_STATE
+        )
+        == ()
+    )
 
 
 # --- One set for every consumer ---------------------------------------------------------

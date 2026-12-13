@@ -1432,7 +1432,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         candidate = self.candidate_by_key(key) if key else None
         if candidate is None:
             return host, None, None, "", ""
-        charge_state = charge_state_for_job(candidate.job)
+        charge_state = phonon_source_charge_state(candidate)
         ranking = zpe_ranking(document, self.candidates())
         if ranking.results.get(candidate.key) is not result:
             return host, candidate.structure, charge_state, "", ""

@@ -4635,9 +4635,16 @@ def test_marking_unmatched_hops_replaces_only_a_regeneration_reason(
         None,
     ]
     assert copy["stale_reason"] == reason
+
     assert (
         next(
             source for source in energy_barrier_generated_sources(document) if source["key"] == "a"
         )["stale_reason"]
         == reason
     )
+
+    # Generated again, the hop's flag goes from every copy; a reclassification's stays.
+    mark_unmatched_hops(document, {}, ["a", "c"])
+    assert "stale_reason" not in sources[0]
+    assert "stale_reason" not in copy
+    assert sources[2]["stale_reason"] == reclassified

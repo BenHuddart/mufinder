@@ -537,7 +537,9 @@ the same host and in the same supercell, lies within 0.1 Å of it or of an image
 of it under the hop operations, after any rigid drift of each relaxed cell's
 host lattice is removed. Counterparts are counted as the classes into
 which the hop operations split the site's crystal orbit, other than the site's
-own class; positions within 0.1 Å of each other are one position.
+own class; positions within 0.1 Å of each other are one position. When moments
+that agree only within that 5 % tolerance keep operations that do not split the
+orbit into classes consistently, no counterpart is reported.
 
 Adding hops again
 ~~~~~~~~~~~~~~~~~

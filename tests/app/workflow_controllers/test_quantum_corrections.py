@@ -4230,8 +4230,11 @@ def test_unrelaxed_ts_prescreen_confirms_writes_muon_only_and_records_honest_res
     assert built.payload["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.02)
 
     job.status = JobStatus.COMPLETED
-    _store_phonon_result(document, job, built.payload)
+    result = _store_phonon_result(document, job, built.payload)
     row = _rows_by_key(controller)[unrelaxed_ts_key]
+    # The analysis window reads the pre-screen's charge state, which has no job.
+    _host, _relaxed, charge_state, _mark, _note = controller._analysis_site_context(result)
+    assert charge_state == "positive_muon"
     assert row.mode == "Muon only"
     assert row.witness == "–"
     assert row.hessian == "1 imag (unrelaxed estimate)"

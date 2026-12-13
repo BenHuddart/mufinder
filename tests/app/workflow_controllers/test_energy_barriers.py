@@ -908,6 +908,15 @@ def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_cat
         document.sites[UUID(source["reactant_site_id"])].label = "renamed"
         controller.refresh_view()
         assert view.counterpart_notes[-1][0].text.startswith("renamed has 1")
+        # The final site's relaxation moves onto the initial site's counterpart, under
+        # the same structure: each site now covers the other's counterpart.
+        document.structures[UUID(source["product_structure_id"])].fractional_positions[-1] = [
+            0.5,
+            0.5,
+            0.0,
+        ]
+        controller.refresh_view()
+        assert view.counterpart_notes[-1] == ()
 
 
 def test_editing_host_spins_drops_the_chooser_hops_found_under_the_old_spins(
@@ -1511,10 +1520,12 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     if with_band:
         _bind_band(service, document, definition, to_counterpart["key"])
     warnings: list[tuple[str, str]] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
     controller = _neb_controller(
         service,
         document,
         output_root,
+        view_getter=lambda: view,
         deps=_stub_energy_barriers_deps(
             show_warning=lambda title, text: warnings.append((title, text))
         ),
@@ -1535,8 +1546,8 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     )
     assert controller.pre_submit_check([to_counterpart["key"]]) is False
     assert warnings[-1] == ("Path cannot be submitted", kept["stale_reason"])
-    # The row keeps its job's status and says why in its tooltip.
-    (row,) = [row for row in controller._path_rows() if row.key == to_counterpart["key"]]
+    # The row the page shows keeps its job's status and says why in its tooltip.
+    (row,) = [row for row in view.sources[-1] if row.key == to_counterpart["key"]]
     assert row.status != "stale"
     assert kept["stale_reason"] in row.tooltip
     # The flag survives saving, and adding the hops again gives the same rows.
@@ -1546,6 +1557,33 @@ def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpar
     before = [dict(row) for row in _rows(document)]
     controller.generate_paths(site, site, "2.0")
     assert _rows(document) == before
+
+
+def test_adding_hops_keeps_a_legacy_row_of_the_pairs_other_charge_state(tmp_path: Path) -> None:
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.domain.enums import WorkflowStage
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    muonium_job = service.add_job(
+        document,
+        label="muonium relaxation",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("muonium"),
+    )
+    # Saved without a charge state, no job of its own: its endpoint job says muonium.
+    legacy = {
+        key: value
+        for key, value in source.items()
+        if key not in ("charge_state", "reactant_run_id")
+    }
+    legacy.update(key="legacy-muonium", reactant_job_id=str(muonium_job.id))
+    document.ui_state["energy_barriers_form"]["generated_sources"].append(legacy)
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(source["reactant_site_id"], source["product_site_id"], "4.0")
+
+    assert "legacy-muonium" in [row["key"] for row in _rows(document)]
 
 
 def test_regenerating_positive_muon_hops_in_an_antiferromagnet_keeps_every_key(

@@ -693,7 +693,9 @@ def magnetic_counterparts(
     ``catalogue_structures`` lies within ``match_tolerance_ang`` (minimum image) of a
     member; a structure in another cell is not compared. Each muon is taken with its
     cell's rigid host drift removed. Empty when the hop
-    operations are the crystal's, or a symmetry cannot be detected.
+    operations are the crystal's, a symmetry cannot be detected, or the hop
+    operations, kept within the spin tolerance, are not a group and so leave the
+    classes ambiguous.
     """
 
     site = _structure_to_atoms(site_structure, require_muon=True)
@@ -704,7 +706,7 @@ def magnetic_counterparts(
         return ()
     cell = site.cell.array
     muon = _drift_corrected_muon(pristine_structure, site_structure, site)
-    orbit = np.asarray(_symmetry_equivalent_muon_positions(crystal, muon, tol=tol), dtype=float)
+    orbit = _distinct_images(crystal, muon, tol=tol)
     lookup = _PeriodicLookup(orbit, tol=tol)
     parent = list(range(len(orbit)))
 
@@ -732,16 +734,21 @@ def magnetic_counterparts(
     # One orbit of the hop operations at a time: a group's images of a member are its
     # whole orbit, so each member not yet reached starts the next class.
     rotations, translations = (np.asarray(array, dtype=float) for array in symmetry.operations)
-    reached = np.zeros(len(orbit), dtype=bool)
+    block = np.full(len(orbit), -1, dtype=int)
     for index in range(len(orbit)):
-        if reached[index]:
+        if block[index] >= 0:
             continue
         images = lookup.indexes(rotations @ orbit[index] + translations)
         images = images[images >= 0]
-        reached[index] = True
-        reached[images] = True
+        block[index] = index
+        block[images] = index
         for image in images:
             join(index, int(image))
+    # Moments that match only within the spin tolerance can keep operations that are
+    # not a group: some member's images then leave its orbit, the classes are
+    # ambiguous, and no counterpart is reported.
+    if not _operations_keep_blocks(rotations, translations, orbit, block, lookup):
+        return ()
     own = root(int(lookup.indexes(muon.reshape(1, 3))[0]))
     catalogued: list[np.ndarray] = []
     for structure in catalogue_structures:
@@ -774,6 +781,42 @@ def magnetic_counterparts(
             )
         )
     return tuple(sorted(counterparts, key=lambda item: (item.distance_ang, item.position)))
+
+
+def _operations_keep_blocks(
+    rotations: np.ndarray,
+    translations: np.ndarray,
+    orbit: np.ndarray,
+    block: np.ndarray,
+    lookup: _PeriodicLookup,
+    *,
+    chunk: int = 256,
+) -> bool:
+    """Whether every operation maps each member of ``orbit`` into its own ``block``."""
+
+    for start in range(0, len(orbit), chunk):
+        members = np.arange(start, min(start + chunk, len(orbit)))
+        images = np.einsum("oij,mj->moi", rotations, orbit[members]) + translations[None]
+        found = lookup.indexes(images).reshape(len(members), len(rotations))
+        own = np.broadcast_to(block[members][:, None], found.shape)
+        if np.any((found >= 0) & (block[np.maximum(found, 0)] != own)):
+            return False
+    return True
+
+
+def _distinct_images(operations: SymmetryOperations, position: np.ndarray, *, tol: float):
+    """The images of ``position`` under ``operations``, one per position within ``tol``.
+
+    Wrapped fractional coordinates, in operation order. A periodic KD-tree finds the
+    coincident images, so memory grows with the number of operations, not its square.
+    """
+
+    rotations, translations = (np.asarray(array, dtype=float) for array in operations)
+    images = _wrap_unit(rotations @ np.asarray(position, dtype=float) + translations)
+    duplicate = np.zeros(len(images), dtype=bool)
+    for first, second in cKDTree(images, boxsize=1.0).query_pairs(float(tol)):
+        duplicate[max(first, second)] = True
+    return images[~duplicate]
 
 
 def _drift_corrected_muon(pristine_structure: Structure, structure: Structure, atoms: Atoms):
