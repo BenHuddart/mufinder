@@ -19,6 +19,7 @@ from scipy.optimize import linear_sum_assignment, minimize, minimize_scalar
 from scipy.spatial import Delaunay, cKDTree
 
 from mufinder.castep_io.ts_parser import TransitionStateImage
+from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.magnetic_properties import (
     collinear_spins_from_structure,
     has_nonzero_spins,
@@ -55,6 +56,13 @@ from mufinder.science.spglib_compat import (
     symmetry_operations,
     symmetry_orbit,
 )
+from mufinder.science.spin_symmetry import (
+    SPIN_MATCH_RELATIVE_TOLERANCE,
+    SpinSymmetry,
+    SpinSymmetryPolicy,
+    spin_policy_for_charge_state,
+    spin_symmetry,
+)
 from mufinder.science.supercell import build_supercell_structure
 from mufinder.science.supercell_matching import detect_supercell_matrix_from_lattices
 from mufinder.science.uep import UepField, plane_basis_from_normal
@@ -76,13 +84,9 @@ _IDPP_BAND_IMAGES = 7
 # by more than this margin (Angstrom) versus the plain linear midpoint -- a cheap safety net
 # against a misbehaving optimiser, while still using IDPP for ties and improvements.
 _IDPP_CLEARANCE_MARGIN_ANG = 1e-3
-# ``Atoms.info`` key for the pristine supercell's collinear spins; present only when path
-# symmetry respects the magnetic order.
+# ``Atoms.info`` key for the pristine supercell's collinear spins; present only when the
+# host has them, for :func:`_hop_symmetry`.
 _PATH_SYMMETRY_SPINS = "mufinder_path_symmetry_spins"
-# Two spins match when they differ by at most this fraction of the largest spin magnitude:
-# loose enough for spins read from calculated populations (2.97 against -2.96), tight
-# enough to tell sublattices of a ferrimagnet apart.
-_SPIN_MATCH_RELATIVE_TOLERANCE = 0.05
 # Images of one band share a cell, which the `.ts` file repeats digit for digit.
 _BAND_CELL_TOLERANCE_ANG = 1e-6
 # Candidate atom images a periodic-image search tests in one pass (about 6 MB of work arrays).
@@ -117,6 +121,30 @@ class MuonPath:
     start_fractional: tuple[float, float, float]
     end_fractional: tuple[float, float, float]
     length_ang: float
+
+
+@dataclass(frozen=True, slots=True)
+class MagneticCounterpart:
+    """Positions a muon site reaches only by a crystal operation the hop symmetry excludes.
+
+    In a collinear magnet the hop operations (:func:`hop_symmetry_operations`) can be
+    fewer than the crystal's. The crystal orbit of a relaxed site then splits into
+    classes, one per orbit of the hop operations: the site's own class, and its
+    magnetic counterparts. A counterpart is crystallographically the same site but
+    magnetically different, so it is not a copy of the relaxed site and a hop to it
+    needs a muon relaxed there.
+    """
+
+    #: The member of the class nearest the site, as wrapped fractional coordinates of
+    #: the site's cell.
+    position: tuple[float, float, float]
+    #: ``position`` as wrapped fractional coordinates of the host cell.
+    host_position: tuple[float, float, float]
+    #: Distance, in Å, from the site to ``position`` (minimum image).
+    distance_ang: float
+    #: Whether a catalogued site lies within ``SITE_IMAGE_MATCH_TOLERANCE_ANG`` of a
+    #: member of the class.
+    in_catalogue: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -298,6 +326,9 @@ class TransitionStateDiscovery:
     hop_symmetry: HopSymmetry
     #: How many non-identity lifted operations fix or exchange the hop's endpoints.
     hop_operation_count: int = 0
+    #: Which operations the search used (:attr:`SpinSymmetry.label`); empty when the
+    #: host's symmetry could not be detected.
+    symmetry_label: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -385,31 +416,25 @@ def neb_farm_distribution(*, images: int, farms: int) -> NebFarmDistribution:
     )
 
 
-def path_symmetry_uses_magnetic_order(
-    *,
+def hop_symmetry_operations(
     pristine_structure: Structure,
-    reactant_structure: Structure,
+    target_cell_structure: Structure,
+    *,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
     symprec: float = SYMMETRY_TOLERANCE_ANG,
-) -> bool:
-    """Return whether the host's magnetic order lowers the path symmetry.
+) -> SpinSymmetry | None:
+    """Return the operations hops in ``target_cell_structure``'s cell use, and their policy.
 
-    Path symmetry is the group of crystal operations, in the pristine supercell
-    matching ``reactant_structure``'s cell, that keep the host's collinear spin
-    pattern or flip every spin together: the symmetry of a collinear,
-    spin-polarised calculation without spin-orbit coupling. This returns ``True``
-    only when that group is smaller than the crystal group, so some hops that the
-    crystal relates are distinct. Without per-atom ``atomic_spins``, or with
-    non-collinear ``magnetic_structure`` moments, the path symmetry is the crystal
-    symmetry and this returns ``False``.
+    The host is expanded, with its collinear spins and propagation vector, to the
+    supercell of ``target_cell_structure`` (small strain is tolerated), and
+    :func:`mufinder.science.spin_symmetry.spin_symmetry` chooses the operations for a
+    muon in ``charge_state``. Every Energy Barriers calculation that relates muon
+    positions by symmetry uses this set. Returns ``None`` when the host symmetry
+    cannot be detected.
     """
 
-    reactant = _structure_to_atoms(reactant_structure, require_muon=True)
-    pristine_supercell = _pristine_supercell(pristine_structure, reactant)
-    crystal = _crystal_operations(pristine_supercell, symprec=symprec)
-    path = _path_symmetry_operations(pristine_supercell, symprec=symprec)
-    if crystal is None or path is None:
-        return False
-    return len(path[0]) < len(crystal[0])
+    pristine_supercell = _pristine_supercell_for_target(pristine_structure, target_cell_structure)
+    return _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
 
 
 def enumerate_distinct_muon_paths(
@@ -420,6 +445,7 @@ def enumerate_distinct_muon_paths(
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     tol: float = 1e-4,
     max_distance_ang: float | None = None,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> tuple[MuonPath, ...]:
     """Return symmetry-distinct ordered paths from reactant to product muon sites.
 
@@ -428,9 +454,8 @@ def enumerate_distinct_muon_paths(
     start onto the other start and the end onto the other end; when both
     endpoints lie on one orbit, a hop and its reverse are also equivalent. One
     member of each class is returned: the first in length order (all members
-    have the same length). The operations are the path symmetry described in
-    :func:`path_symmetry_uses_magnetic_order`: crystal operations that keep the
-    host's collinear spin pattern or flip it as a whole.
+    have the same length). The operations are those of :func:`hop_symmetry_operations` for a
+    muon in ``charge_state``.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -442,9 +467,10 @@ def enumerate_distinct_muon_paths(
     reactant_muon = _single_muon_position(reactant)
     product_muon = _single_muon_position(product)
 
-    operations = _path_symmetry_operations(pristine_supercell, symprec=symprec)
-    if operations is None:
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    if symmetry is None:
         raise EnergyBarrierError("Could not determine host symmetry for path enumeration.")
+    operations = symmetry.operations
 
     start_positions = _symmetry_equivalent_muon_positions(operations, reactant_muon, tol=tol)
     end_positions = _symmetry_equivalent_muon_positions(operations, product_muon, tol=tol)
@@ -521,15 +547,16 @@ def equivalent_path_indexes(
     hops: Sequence[tuple[Sequence[float], Sequence[float]]],
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     tol: float = 1e-4,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> list[int | None]:
     """Return, for each stored hop, the index in ``paths`` of the path it is equivalent to.
 
     ``paths`` are :func:`enumerate_distinct_muon_paths` results for the same
-    endpoints, and each hop is a (start, end) pair of supercell fractional
-    positions, as a generated path stores them. A hop matches a path when one
-    path-symmetry operation maps its start onto the path's start and its end
-    onto the path's end (or, when both endpoints are one site, onto the end and
-    start), and the two hops have the same nearest-image length. ``None`` marks
+    endpoints and charge state, and each hop is a (start, end) pair of supercell
+    fractional positions, as a generated path stores them. A hop matches a path when
+    one operation of :func:`hop_symmetry_operations` maps its start onto the path's start and
+    its end onto the path's end (or, when both endpoints are one site, onto the end
+    and start), and the two hops have the same nearest-image length. ``None`` marks
     a hop that matches no path.
     """
 
@@ -537,9 +564,10 @@ def equivalent_path_indexes(
     product = _structure_to_atoms(product_structure, require_muon=True)
     _validate_transition_state_cells(reactant, product)
     pristine_supercell = _pristine_supercell(pristine_structure, reactant)
-    operations = _path_symmetry_operations(pristine_supercell, symprec=symprec)
-    if operations is None or not paths:
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    if symmetry is None or not paths:
         return [None] * len(hops)
+    operations = symmetry.operations
     rotations, translations = (np.asarray(array, dtype=float) for array in operations)
     cell = reactant.cell.array
     same_site = _orbits_coincide(
@@ -584,6 +612,141 @@ def equivalent_path_indexes(
         )
         matches.append(int(candidates[0]) if candidates.size else None)
     return matches
+
+
+def hop_endpoints_reachable(
+    *,
+    pristine_structure: Structure,
+    reactant_structure: Structure,
+    product_structure: Structure,
+    hops: Sequence[tuple[Sequence[float], Sequence[float]]],
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    tol: float = 1e-4,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
+) -> list[tuple[bool, bool]]:
+    """Return, for each stored hop, whether its start and its end are images of the relaxed sites.
+
+    A hop's start is reachable when an operation of :func:`hop_symmetry_operations` maps the
+    reactant's muon onto it, and its end likewise from the product's muon. A hop
+    with an unreachable endpoint needs that image relaxed separately. With no
+    detectable symmetry, only the relaxed positions themselves are reachable.
+    """
+
+    reactant = _structure_to_atoms(reactant_structure, require_muon=True)
+    product = _structure_to_atoms(product_structure, require_muon=True)
+    _validate_transition_state_cells(reactant, product)
+    pristine_supercell = _pristine_supercell(pristine_structure, reactant)
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    operations = (
+        symmetry.operations
+        if symmetry is not None
+        else (np.eye(3).reshape(1, 3, 3), np.zeros((1, 3), dtype=float))
+    )
+    lookups = tuple(
+        _PeriodicLookup(
+            np.asarray(
+                _symmetry_equivalent_muon_positions(
+                    operations, _single_muon_position(atoms), tol=tol
+                ),
+                dtype=float,
+            ),
+            tol=tol,
+        )
+        for atoms in (reactant, product)
+    )
+    reachable: list[tuple[bool, bool]] = []
+    for start, end in hops:
+        found = (
+            int(lookup.indexes(np.asarray(position, dtype=float).reshape(1, 3))[0]) >= 0
+            for lookup, position in zip(lookups, (start, end), strict=True)
+        )
+        reachable.append((next(found), next(found)))
+    return reachable
+
+
+def magnetic_counterparts(
+    *,
+    pristine_structure: Structure,
+    site_structure: Structure,
+    catalogue_structures: Sequence[Structure] = (),
+    symprec: float = SYMMETRY_TOLERANCE_ANG,
+    tol: float = 1e-4,
+    match_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
+) -> tuple[MagneticCounterpart, ...]:
+    """Return the magnetic counterparts of ``site_structure``'s muon, nearest first.
+
+    The crystal orbit of the muon in its cell (orbit members closer than ``tol`` in
+    fractional coordinates are one) is split into orbits of
+    :func:`hop_symmetry_operations` for ``charge_state``; members closer than
+    ``match_tolerance_ang`` are one position. Every class other than the site's own
+    is a :class:`MagneticCounterpart`. It is in the catalogue when the muon of one of
+    ``catalogue_structures`` lies within ``match_tolerance_ang`` (minimum image) of a
+    member; a structure in another cell is not compared. Empty when the hop
+    operations are the crystal's, or a symmetry cannot be detected.
+    """
+
+    site = _structure_to_atoms(site_structure, require_muon=True)
+    pristine_supercell = _pristine_supercell(pristine_structure, site)
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    crystal = _crystal_operations(pristine_supercell, symprec=symprec)
+    if symmetry is None or crystal is None or not symmetry.lowers_crystal_symmetry:
+        return ()
+    cell = site.cell.array
+    muon = _single_muon_position(site)
+    orbit = np.asarray(_symmetry_equivalent_muon_positions(crystal, muon, tol=tol), dtype=float)
+    lookup = _PeriodicLookup(orbit, tol=tol)
+    parent = list(range(len(orbit)))
+
+    def root(index: int) -> int:
+        while parent[index] != index:
+            parent[index] = parent[parent[index]]
+            index = parent[index]
+        return index
+
+    def join(first: int, second: int) -> None:
+        parent[root(first)] = root(second)
+
+    lengths = np.linalg.norm(nearest_image_delta_matrix(orbit, orbit, cell) @ cell, axis=-1)
+    for first, second in zip(*np.nonzero(lengths <= match_tolerance_ang), strict=True):
+        join(int(first), int(second))
+    rotations, translations = (np.asarray(array, dtype=float) for array in symmetry.operations)
+    for index, position in enumerate(orbit):
+        for image in lookup.indexes(rotations @ position + translations):
+            if image >= 0:
+                join(index, int(image))
+    own = root(int(lookup.indexes(muon.reshape(1, 3))[0]))
+    catalogued: list[np.ndarray] = []
+    for structure in catalogue_structures:
+        atoms = _structure_to_atoms(structure, require_muon=True)
+        if np.allclose(atoms.cell.array, cell, atol=1e-3):
+            catalogued.append(_single_muon_position(atoms))
+    to_catalogue = (
+        np.linalg.norm(
+            nearest_image_delta_matrix(orbit, np.asarray(catalogued), cell) @ cell, axis=-1
+        ).min(axis=1)
+        if catalogued
+        else np.full(len(orbit), np.inf)
+    )
+    from_site = np.linalg.norm(nearest_image_delta_matrix([muon], orbit, cell)[0] @ cell, axis=-1)
+    host_inverse = np.linalg.inv(np.asarray(pristine_structure.lattice_vectors, dtype=float))
+    classes: dict[int, list[int]] = {}
+    for index in range(len(orbit)):
+        classes.setdefault(root(index), []).append(index)
+    counterparts = []
+    for members in (members for key, members in classes.items() if key != own):
+        nearest = min(members, key=lambda index: (from_site[index], tuple(orbit[index])))
+        wrapped = _wrap_unit(orbit[nearest])
+        in_host = _wrap_unit(wrapped @ cell @ host_inverse)
+        counterparts.append(
+            MagneticCounterpart(
+                position=(float(wrapped[0]), float(wrapped[1]), float(wrapped[2])),
+                host_position=(float(in_host[0]), float(in_host[1]), float(in_host[2])),
+                distance_ang=float(from_site[nearest]),
+                in_catalogue=bool(np.any(to_catalogue[members] <= match_tolerance_ang)),
+            )
+        )
+    return tuple(sorted(counterparts, key=lambda item: (item.distance_ang, item.position)))
 
 
 def _pair_orbit_classes(
@@ -687,17 +850,12 @@ def prepare_transition_state_structures(
     product_anchor_fractional: Sequence[float],
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     tol: float = 1e-4,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> PreparedTransitionState:
     """Align reactant/product structures to one chosen path anchor pair.
 
-    Each endpoint is moved onto its anchor by a path-symmetry operation
-    (:func:`path_symmetry_uses_magnetic_order`). Such an operation keeps the
-    host's collinear spin pattern or, unless ``preserve_muon_spin=True``, flips
-    it as a whole; without spin-orbit coupling a global flip leaves the energy
-    unchanged for diamagnetic muons, whereas open-shell spin-seeded muonium
-    requires ``preserve_muon_spin=True`` so spin-flipping operations are
-    excluded.
+    Each endpoint is moved onto its anchor by an operation of :func:`hop_symmetry_operations`
+    for a muon in ``charge_state``.
     """
 
     reactant = _structure_to_atoms(reactant_structure, require_muon=True)
@@ -717,10 +875,8 @@ def prepare_transition_state_structures(
             "Transition-state anchor positions must contain exactly three fractional coordinates."
         )
 
-    operations = _path_symmetry_operations(
-        pristine_supercell, symprec=symprec, preserve_muon_spin=preserve_muon_spin
-    )
-    if operations is None:
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    if symmetry is None:
         raise EnergyBarrierError(
             "Could not determine a symmetry operation for the selected transition-state path."
         )
@@ -730,10 +886,9 @@ def prepare_transition_state_structures(
             relaxed,
             _single_muon_position(relaxed),
             target,
-            operations=operations,
+            symmetry=symmetry,
             symprec=symprec,
             tol=tol,
-            preserve_muon_spin=preserve_muon_spin,
         )
         for relaxed, target in ((reactant, reactant_target), (product, product_target))
     )
@@ -810,6 +965,7 @@ def site_image_rotation(
     image_cartesian: Sequence[float],
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     tol_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> np.ndarray:
     """Return the Cartesian rotation carrying a calculation of a site onto another image of it.
 
@@ -817,8 +973,8 @@ def site_image_rotation(
     supercell of the host in the host's own orientation. ``image_cartesian`` is, in Å,
     where another structure of the same site holds its muon, such as the site's current
     relaxed cell; that position may be a different symmetry image of the site. The
-    path-symmetry operation ``(R, t)`` (:func:`path_symmetry_uses_magnetic_order`) of
-    ``site_structure``'s cell that brings its muon nearest the image, within
+    operation ``(R, t)`` of :func:`hop_symmetry_operations` for a muon in ``charge_state``, in
+    ``site_structure``'s cell, that brings its muon nearest the image, within
     ``tol_ang``, relates the two. The result is ``C = L^T R L^-T``, with ``L`` the
     cell's lattice vectors as rows: ``C d`` is a vector ``d`` of the calculation as it
     lies at the image. Operations that bring the muon onto the same image differ by one
@@ -831,9 +987,10 @@ def site_image_rotation(
 
     site = _structure_to_atoms(site_structure, require_muon=True)
     pristine_supercell = _pristine_supercell(pristine_structure, site)
-    operations = _path_symmetry_operations(pristine_supercell, symprec=symprec)
-    if operations is None:
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    if symmetry is None:
         raise EnergyBarrierError("Could not determine the host symmetry for the site.")
+    operations = symmetry.operations
     image = np.asarray(tuple(float(value) for value in image_cartesian), dtype=float)
     if image.shape != (3,):
         raise EnergyBarrierError("A muon position needs three Cartesian components.")
@@ -1401,44 +1558,26 @@ def _crystal_operations(structure: Atoms, *, symprec: float) -> SymmetryOperatio
     )
 
 
-def _path_symmetry_operations(
+def _hop_symmetry(
     structure: Atoms,
     *,
     symprec: float,
-    preserve_muon_spin: bool = False,
-) -> SymmetryOperations | None:
-    """Return the operations path symmetry uses for the pristine supercell.
+    charge_state: str | None,
+) -> SpinSymmetry | None:
+    """Return the operations of the pristine supercell ``structure`` for ``charge_state``.
 
-    These are the crystal operations, filtered by the collinear spins that
-    :func:`_pristine_supercell` stores under ``_PATH_SYMMETRY_SPINS``: an
-    operation is kept when it maps every atom onto one with the same spin, or
-    (unless ``preserve_muon_spin=True``) every atom onto one with the opposite
-    spin (a global spin flip). Without stored spins every crystal operation is
-    kept.
+    The spins are those :func:`_pristine_supercell` stores under
+    ``_PATH_SYMMETRY_SPINS``; :func:`mufinder.science.spin_symmetry.spin_symmetry`
+    applies the policy.
     """
 
-    operations = _crystal_operations(structure, symprec=symprec)
     spins = structure.info.get(_PATH_SYMMETRY_SPINS)
-    if operations is None or not isinstance(spins, list) or len(spins) != len(structure):
-        return operations
-    values = np.asarray(spins, dtype=float)
-    atol = _SPIN_MATCH_RELATIVE_TOLERANCE * float(np.max(np.abs(values)))
-    positions = _wrap_unit(structure.get_scaled_positions())
-    tree = cKDTree(positions, boxsize=1.0)
-    rotations, translations = operations
-    keep = []
-    for rotation, translation in zip(rotations, translations, strict=True):
-        # Crystal operations map atoms onto atoms of the same element, so the
-        # nearest atom to each image is its image.
-        _distances, images = tree.query(_wrap_unit(positions @ rotation.T + translation))
-        mapped = values[images]
-        same_spin = bool(np.allclose(mapped, values, rtol=0.0, atol=atol))
-        flip_spin = (not preserve_muon_spin) and bool(
-            np.allclose(mapped, -values, rtol=0.0, atol=atol)
-        )
-        keep.append(same_spin or flip_spin)
-    mask = np.asarray(keep, dtype=bool)
-    return rotations[mask], translations[mask]
+    return spin_symmetry(
+        (structure.cell.array, structure.get_scaled_positions(), structure.numbers),
+        spins if isinstance(spins, list) else None,
+        charge_state=charge_state,
+        symprec=symprec,
+    )
 
 
 def _collinear_host_spins(structure: Structure) -> list[float] | None:
@@ -1457,7 +1596,7 @@ def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
     :func:`mufinder.science.supercell.build_supercell_structure`, the one the
     workflows build their supercells with, so the spins follow the host's
     propagation vector; they are stored under ``_PATH_SYMMETRY_SPINS`` for
-    :func:`_path_symmetry_operations`.
+    :func:`_hop_symmetry`.
     """
 
     pristine = _structure_to_atoms(pristine_structure, require_muon=False)
@@ -1539,28 +1678,6 @@ def _pristine_supercell_for_target(
         return _pristine_supercell(pristine_structure, scaled_target)
 
 
-def pristine_supercell_symmetry_operations(
-    pristine_structure: Structure,
-    target_cell_structure: Structure,
-    *,
-    symprec: float = SYMMETRY_TOLERANCE_ANG,
-    preserve_muon_spin: bool = False,
-) -> SymmetryOperations | None:
-    """Return spin-aware pristine-supercell symmetry operations for ``target_cell_structure``.
-
-    Expands ``pristine_structure`` (including collinear host spins and
-    propagation vector) to match ``target_cell_structure``'s supercell matrix
-    and filters its crystal operations with :func:`_path_symmetry_operations`.
-    """
-
-    pristine_supercell = _pristine_supercell_for_target(pristine_structure, target_cell_structure)
-    return _path_symmetry_operations(
-        pristine_supercell,
-        symprec=symprec,
-        preserve_muon_spin=preserve_muon_spin,
-    )
-
-
 def nearest_symmetry_image(
     pristine_structure: Structure,
     target_cell_structure: Structure,
@@ -1568,15 +1685,13 @@ def nearest_symmetry_image(
     target_fractional: Sequence[float] | np.ndarray,
     *,
     symprec: float = SYMMETRY_TOLERANCE_ANG,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return ``(unwrapped_position, fractional_rotation)`` mapping ``seed_fractional`` nearest ``target_fractional``.
 
-    Uses :func:`_pristine_supercell` and :func:`_path_symmetry_operations` so the
-    operation set is computed on the **pristine** supercell matching
-    ``target_cell_structure`` with full collinear host-spin awareness and
-    charge-state spin-flip rules (``preserve_muon_spin=True`` for muonium,
-    ``False`` for positive muon). Never inspects relaxed/distorted atom
+    The operations are those of :func:`hop_symmetry_operations` for a muon in ``charge_state``,
+    computed on the **pristine** supercell matching ``target_cell_structure``.
+    Never inspects relaxed/distorted atom
     coordinates from ``target_cell_structure``. Ties within ``1e-6`` Å prefer
     pure translations (``R = I``) so eigenvectors are never rotated needlessly.
     """
@@ -1597,15 +1712,11 @@ def nearest_symmetry_image(
     if best_dist <= 1e-4:
         return best_pos, best_rot
 
-    operations = _path_symmetry_operations(
-        pristine_supercell,
-        symprec=symprec,
-        preserve_muon_spin=preserve_muon_spin,
-    )
-    if operations is None:
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    if symmetry is None:
         return best_pos, best_rot
 
-    rotations, translations = operations
+    rotations, translations = symmetry.operations
     best_is_translation = True
     for rotation, translation in zip(rotations, translations, strict=True):
         rot_arr = np.asarray(rotation, dtype=float)
@@ -1630,26 +1741,26 @@ def _transform_structure_by_symmetry(
     current_muon: np.ndarray,
     target_muon: np.ndarray,
     *,
-    operations: SymmetryOperations,
+    symmetry: SpinSymmetry,
     symprec: float,
     tol: float,
-    preserve_muon_spin: bool = False,
 ) -> Atoms:
     current_wrapped = np.mod(current_muon, 1.0)
     target_wrapped = np.mod(target_muon, 1.0)
-    operation = _operation_onto(operations, current_wrapped, target_wrapped, tol=tol)
+    operation = _operation_onto(symmetry.operations, current_wrapped, target_wrapped, tol=tol)
     if operation is None:
-        if preserve_muon_spin:
-            unrestricted_path = _path_symmetry_operations(
-                pristine, symprec=symprec, preserve_muon_spin=False
+        if symmetry.policy is SpinSymmetryPolicy.KEEP_SPINS:
+            # Only to say why: would a positive muon's operations have reached it?
+            with_reversal = _hop_symmetry(
+                pristine, symprec=symprec, charge_state=POSITIVE_MUON_CHARGE_STATE
             )
-            if unrestricted_path is not None and _operation_onto(
-                unrestricted_path, current_wrapped, target_wrapped, tol=tol
+            if with_reversal is not None and _operation_onto(
+                with_reversal.operations, current_wrapped, target_wrapped, tol=tol
             ):
                 raise EnergyBarrierError(
                     "Selected path endpoint is related to the relaxed muon position only by a "
-                    "spin-flipping operation, which is forbidden when preserving the muon spin; "
-                    "relax that site separately and choose it as the endpoint."
+                    "spin-flipping operation, which muonium may not use. Add hops again to list "
+                    "muonium's hops, or relax that site separately and choose it as the endpoint."
                 )
         crystal = _crystal_operations(pristine, symprec=symprec)
         if crystal is not None and _operation_onto(
@@ -2843,7 +2954,7 @@ def enumerate_transition_state_candidates(
     dedup_tolerance_ang: float = 1e-3,
     occupancy_tolerance_ang: float = 0.05,
     corridor_radius_ang: float | None = None,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
     uep_field: UepField | None = None,
 ) -> tuple[TransitionStateCandidate, ...]:
     """The candidates of :func:`discover_transition_state_candidates`, without its hop line.
@@ -2863,7 +2974,7 @@ def enumerate_transition_state_candidates(
         dedup_tolerance_ang=dedup_tolerance_ang,
         occupancy_tolerance_ang=occupancy_tolerance_ang,
         corridor_radius_ang=corridor_radius_ang,
-        preserve_muon_spin=preserve_muon_spin,
+        charge_state=charge_state,
         uep_field=uep_field,
         require_symmetry=True,
     )
@@ -2882,7 +2993,7 @@ def discover_transition_state_candidates(
     dedup_tolerance_ang: float = 1e-3,
     occupancy_tolerance_ang: float = 0.05,
     corridor_radius_ang: float | None = None,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
     uep_field: UepField | None = None,
     require_symmetry: bool = False,
 ) -> TransitionStateDiscovery:
@@ -2890,7 +3001,8 @@ def discover_transition_state_candidates(
 
     Preserves the exact unwrapped periodic endpoint pair ``(f_A, f_B + m)``,
     identifies hop-exchanging operations ``G_{A<->B}`` and hop-stabilising
-    operations ``Stab_G(A, B)`` from collinear-spin-aware path symmetry, each
+    operations ``Stab_G(A, B)`` among the operations of :func:`hop_symmetry_operations` for a
+    muon in ``charge_state``, each
     with the common lattice shift that lifts it onto the segment, projects onto
     0D/1D/2D invariant loci via :func:`project_to_symmetry_locus`, optimises
     free locus coordinates for maximum host clearance inside the hop corridor,
@@ -2940,9 +3052,8 @@ def discover_transition_state_candidates(
         else _default_corridor_radius_ang(hop_len, lattice)
     )
 
-    path_ops = _path_symmetry_operations(
-        pristine_supercell, symprec=symprec, preserve_muon_spin=preserve_muon_spin
-    )
+    symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+    path_ops = symmetry.operations if symmetry is not None else None
     symmetry_determined = path_ops is not None
     if path_ops is None and require_symmetry:
         # Fail before any seed is generated: the caller wants symmetry or nothing.
@@ -2990,7 +3101,7 @@ def discover_transition_state_candidates(
             product_anchor_fractional=_wrap_fractional_clean(f_end),
             symprec=symprec,
             tol=tol,
-            preserve_muon_spin=preserve_muon_spin,
+            charge_state=charge_state,
         )
         aligned_r_atoms = _structure_to_atoms(prepared.reactant, require_muon=True)
         aligned_p_atoms = _align_atom_order_like(
@@ -3338,6 +3449,7 @@ def discover_transition_state_candidates(
         candidates=tuple(labelled),
         hop_symmetry=hop_symmetry,
         hop_operation_count=hop_operation_count,
+        symmetry_label=symmetry.label if symmetry is not None else "",
     )
 
 
@@ -4356,14 +4468,15 @@ def seeded_intermediate_structure(
     end_fractional: Sequence[float] | None = None,
     symprec: float = SYMMETRY_TOLERANCE_ANG,
     site_match_tolerance_ang: float = SITE_IMAGE_MATCH_TOLERANCE_ANG,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None = POSITIVE_MUON_CHARGE_STATE,
 ) -> Structure:
     """Build a NEB intermediate image from a relaxed TS structure or an unrelaxed TS seed.
 
     - When ``relaxed_ts_structure`` is provided, carries it onto ``ts_fractional``
       via the full space-group operation ``(R, t + m)``, permutes host atoms into
       ``reactant``'s exact atom order, enforces collinear host and muon spin
-      correspondence (aligning global spin flips unless ``preserve_muon_spin=True``),
+      correspondence (aligning a reversal of every spin only where the operations of
+      :func:`hop_symmetry_operations` for ``charge_state`` allow one),
       and unwraps every atom by minimum image relative to the prepared endpoints.
     - When ``relaxed_ts_structure`` is ``None`` and ``ts_fractional`` is provided,
       places the central image's muon at ``ts_fractional`` before applying
@@ -4439,19 +4552,23 @@ def seeded_intermediate_structure(
 
         if pristine_structure is not None:
             pristine_supercell = _pristine_supercell(pristine_structure, reactant_atoms)
-            operations = _path_symmetry_operations(
-                pristine_supercell, symprec=symprec, preserve_muon_spin=preserve_muon_spin
-            )
-            if operations is None:
+            symmetry = _hop_symmetry(pristine_supercell, symprec=symprec, charge_state=charge_state)
+            if symmetry is None:
                 raise EnergyBarrierError(
                     "Could not determine host symmetry to align the relaxed transition state."
                 )
+            operations = symmetry.operations
         else:
             operations = (
                 np.eye(3, dtype=float)[None, :, :],
                 np.zeros((1, 3), dtype=float),
             )
 
+        # The structures' own spins, the muon's included, may be reversed together only
+        # for a charge state whose operations may reverse spins; muonium's never are.
+        reversal_allowed = (
+            spin_policy_for_charge_state(charge_state) is not SpinSymmetryPolicy.KEEP_SPINS
+        )
         r_spins = reactant_atoms.info.get("mufinder_atomic_spins")
         ts_spins = ts_atoms.info.get("mufinder_atomic_spins")
         r_spins_arr = (
@@ -4508,7 +4625,7 @@ def seeded_intermediate_structure(
                 host_spin_atol = (
                     max(
                         1e-6,
-                        _SPIN_MATCH_RELATIVE_TOLERANCE
+                        SPIN_MATCH_RELATIVE_TOLERANCE
                         * max(
                             float(np.max(np.abs(r_host_spins))),
                             float(np.max(np.abs(ts_host_spins))),
@@ -4523,7 +4640,7 @@ def seeded_intermediate_structure(
                 muon_spin_atol = (
                     max(
                         1e-6,
-                        _SPIN_MATCH_RELATIVE_TOLERANCE * max(abs(r_muon_spin), abs(ts_muon_spin)),
+                        SPIN_MATCH_RELATIVE_TOLERANCE * max(abs(r_muon_spin), abs(ts_muon_spin)),
                     )
                     if has_muon_spin
                     else 1e-6
@@ -4534,13 +4651,13 @@ def seeded_intermediate_structure(
                 muon_ok_pos = (not has_muon_spin) or (
                     abs(ts_muon_spin - r_muon_spin) <= muon_spin_atol
                 )
-                host_ok_neg = (not preserve_muon_spin) and (
+                host_ok_neg = reversal_allowed and (
                     (not has_magnetic_host)
                     or bool(
                         np.allclose(ts_host_spins, -r_host_spins, rtol=0.0, atol=host_spin_atol)
                     )
                 )
-                muon_ok_neg = (not preserve_muon_spin) and (
+                muon_ok_neg = reversal_allowed and (
                     (not has_muon_spin) or (abs(-ts_muon_spin - r_muon_spin) <= muon_spin_atol)
                 )
                 if host_ok_pos and muon_ok_pos:

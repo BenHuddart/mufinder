@@ -472,38 +472,93 @@ families of 3.32 Å hops pass the nearest fluorine at very different
 distances, and they are generated as two paths. Every hop in a group has the
 same length.
 
-The symmetry respects the host's collinear magnetic order. When the host
-carries per-atom spins (``atomic_spins``) and no non-collinear moments, the
-operations used are the crystal operations in the endpoint supercell that keep
-the spin pattern or flip every spin together. A collinear spin-polarised
-calculation without spin-orbit coupling gives the same energy for a pattern and
-its global flip, so such an operation relates hops with the same barrier. Two
-spins count as equal when they differ by at most 5 % of the largest spin, so
-spins read from calculated populations (2.97 and −2.96) still form one
-pattern. The
-same operations give the symmetry-equivalent muon positions and align the
-endpoints onto the chosen path when the NEB inputs are built. For a
-two-sublattice antiferromagnet such as CoF₂ every crystal operation keeps or
-flips the pattern, so the paths are those of the crystal. Where some operations
-map the spins onto neither pattern (a ferrimagnet with unequal moments, or a
-stripe order), hops that the crystal relates can be distinct, and positions
-that the crystal relates but the magnetic order does not are not endpoints of
-this relaxed site: relax such a site separately and choose it as the other
-endpoint. Building the NEB inputs for a stored path whose endpoint is related to
-the relaxed site only by such an operation stops with a message saying so.
-Without spins, or with non-collinear moments, paths use the crystal
-symmetry.
+Which symmetry is used
+~~~~~~~~~~~~~~~~~~~~~~
 
-Under the endpoints, the ``Add hops`` dialog states which symmetry the hops
-from the selected initial endpoint use: "Hops use the crystal symmetry." or "Hops
-use the magnetic order's symmetry, which is lower than the crystal symmetry."
+One rule chooses the operations for everything on this page that relates muon
+positions by symmetry: listing and grouping hops, matching stored hops when
+hops are added again, aligning the endpoints when NEB inputs are built,
+finding and judging transition-state candidates, placing a saddle seed, and
+turning Hessian modes between site images. The rule depends on the host's
+spins and the muon's charge state:
 
-Adding the hops of a pair again replaces its rows, with two exceptions that
-keep NEB jobs and settings with the hop they were made for. A generated hop
-symmetry-equivalent to a stored one keeps that row's number and key; a stored
-hop no longer generated (for example after a shorter ``Max length``, or after
-the grouping changed) stays when it has an NEB job or saved settings. Newly
-distinct hops take the next path numbers after those kept.
+- **Positive muon, collinear host spins.** The crystal operations of the
+  endpoint supercell that keep the spin pattern or reverse every spin together
+  ("spin-preserving and spin-reversing symmetry"). A collinear spin-polarised
+  calculation without spin-orbit coupling gives a pattern and its global
+  reversal the same energy, so such an operation relates hops with the same
+  barrier.
+- **Muonium, collinear host spins.** Only the operations that keep the spin
+  pattern ("spin-preserving symmetry"). Muonium's electron spin is set
+  relative to the host's, so reversing every host spin gives a different
+  state.
+- **No usable spin data.** Every crystal operation ("crystal symmetry (no
+  usable spin data)"). Spin data is usable when the host carries one
+  collinear spin per atom (``atomic_spins``, initial moments, or a collinear
+  magnetic structure) and at least one of them is nonzero; non-collinear
+  moments are not usable.
+
+Two spins count as equal when they differ by at most 5 % of the largest spin,
+so spins read from calculated populations (2.97 and −2.96) still form one
+pattern. Spins are expanded to the endpoint supercell with the host's
+propagation vector. For a two-sublattice antiferromagnet such as CoF₂ every
+crystal operation keeps or reverses the pattern, so a positive muon's hops are
+those of the crystal while muonium's are fewer. Where some operations map the
+spins onto neither pattern (a ferrimagnet with unequal moments, or a stripe
+order), both charge states lose them. Wyckoff labels always name the crystal's
+positions.
+
+Under the endpoints, the ``Add hops`` dialog states which operations the hops
+from the selected initial endpoint use, for example "Hops use spin-preserving
+symmetry, lower than the crystal symmetry." or "Hops use crystal symmetry (no
+usable spin data)."
+
+Magnetic counterparts
+~~~~~~~~~~~~~~~~~~~~~
+
+When the spins leave fewer operations than the crystal has, a relaxed site has
+positions that only an excluded operation reaches: crystallographically the
+same site, but with the host's spins around it different. Such a position is a
+*magnetic counterpart* of the site. It is not a copy of the relaxed site, so
+the relaxed site's energy and geometry say nothing about it, and hops to it are
+not listed from this site alone. To list hops between a site and its
+counterpart, relax a muon at the counterpart and choose that site as the other
+endpoint.
+
+The ``Add hops`` dialog gives one line for each chosen endpoint site with a
+counterpart that is not in the Site catalogue, for example "Site 1 has 1
+magnetic counterpart that is not in the site catalogue. Relax a muon there to
+list hops between them." The line's tooltip gives each missing counterpart's
+host-cell fractional position and its distance from the site. A counterpart is
+in the catalogue when a relaxed equilibrium site of the same charge state, from
+the same host and in the same supercell, lies within 0.1 Å of it or of an image
+of it under the hop operations. Counterparts are counted as the classes into
+which the hop operations split the site's crystal orbit, other than the site's
+own class; positions within 0.1 Å of each other are one position.
+
+Adding hops again
+~~~~~~~~~~~~~~~~~
+
+Opening a project never changes its hops: stored hop rows, keys, jobs and
+results stay as saved, whatever rule listed them. The rule above applies when
+the hops of a pair are added again. Each stored hop is then matched by its
+ordered start and end positions under the operations of the rule:
+
+- a newly listed hop that a stored hop matches keeps that row's number and key,
+  and only one new hop takes a stored row, so an NEB band is never copied onto
+  two hops;
+- a newly distinct hop takes the next free path number;
+- a stored hop no longer listed (for example after a shorter ``Max length``,
+  or after the grouping changed) stays when it has an NEB job, saved settings
+  or a linked saddle. Its row is marked stale with the reason, and NEB submission
+  is blocked for it. When the reason is that its start or end is no longer an
+  image of the relaxed site under the rule, the row says so: relax that image
+  separately and add the hop from it.
+
+A stored muonium hop listed before this rule applied can end at a position
+that only a spin-reversing operation reaches. Building its NEB inputs, or
+looking for its transition-state candidates, stops with a message that says to
+add the hops again.
 
 If no valid symmetry-distinct hop can be constructed, no row is added and the
 ``Add hops`` dialog says so.
@@ -555,8 +610,8 @@ Transition-state candidates
 The ``Choose transition state`` window looks for candidate transition-state
 positions in a corridor around the straight hop. Four methods find them:
 
-- **Symmetry locus.** The pristine host's operations (respecting its collinear
-  spin pattern, as for the hops) that leave both endpoint muon positions in
+- **Symmetry locus.** The pristine host's operations (those of `Which
+  symmetry is used`_, as for the hops) that leave both endpoint muon positions in
   place, or swap them, are taken onto this hop's own endpoints rather than a
   periodic image of them. MuFinder takes the points, lines and planes they
   leave in place and, on a line or plane, the point of largest clearance from
@@ -575,15 +630,16 @@ the hop, are one candidate, which lists every method that found it in its
 hop, is dropped without adding its method.
 
 A line at the top of the window states the model every verdict rests on:
-``Symmetry predictions use the pristine host and the selected site images.
-Host relaxation can lower this symmetry.`` The ``How candidates are judged``
+``Symmetry predictions use the pristine host's spin-preserving symmetry and
+the selected site images. Host relaxation can lower this symmetry.``, naming
+the operations described in `Which symmetry is used`_. The ``How candidates are judged``
 link at the end of the ``Hop`` row opens the next section.
 
 How candidates are judged
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Each candidate is judged by the operations of the pristine host (the same
-operations, respecting its collinear spin pattern, that find the hops) that
+operations that find the hops, see `Which symmetry is used`_) that
 leave the candidate in place. Each such operation is taken once as the affine
 map that fixes the hop's own unwrapped candidate, and that same map is applied
 to the hop's unwrapped initial and final sites. It then fixes both sites,

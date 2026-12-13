@@ -65,8 +65,16 @@ Compatibility ledger
      - Additive schema-11 fields recording a diffusion path's linked
        transition-state site and flagging unsubmitted rows when an endpoint or
        linked saddle is reclassified between stopping-site and transition-state
-       pools, while leaving completed NEB results untouched. Omitting these keys
-       reads as no linked saddle and no stale flag.
+       pools, while leaving completed NEB results untouched. Adding the hops
+       of a pair again also sets ``stale_reason`` on a stored hop that the
+       spin-aware hop symmetry no longer lists and that keeps an NEB job,
+       saved settings or a linked saddle; the reason says why (other
+       endpoints, not compared, an endpoint that is no longer an image of the
+       relaxed site, not listed, or a second stored hop for one listed hop), and
+       NEB submission is refused for the row. A reason already set by a
+       reclassification is not replaced. Loading a project never sets or clears
+       it, and stored hops are not re-keyed on load. Omitting these keys reads
+       as no linked saddle and no stale flag.
      - Current schema-11 optional fields, not deprecated.
    * - ``PolarisationWidget`` (``mufinder.app.polarisation_widget``),
        standalone ``"polarisation"`` navigator stage, and
@@ -2270,6 +2278,34 @@ unchanged, so projects need no migration.
 - ``generate_paths_requested`` (signal of ``EnergyBarriersWidget``): pass a
   handler to ``set_add_hops_handler`` instead. The ``Add hops`` window calls it
   and stays open when it returns ``False``.
+
+The Energy Barriers symmetry helpers below were removed without a deprecation
+period when one spin-aware symmetry policy
+(``mufinder.science.spin_symmetry``) replaced the per-caller spin filters: a
+caller that kept the old flag would choose its own operations. They were not
+persisted, so projects need no migration; stored hops keep their keys until
+their pair's hops are added again.
+
+- ``path_symmetry_uses_magnetic_order`` and
+  ``pristine_supercell_symmetry_operations``
+  (``mufinder.science.energy_barriers``): call ``hop_symmetry_operations`` with
+  the muon's charge state; its ``SpinSymmetry`` gives the operations,
+  ``lowers_crystal_symmetry`` and the policy's ``label``.
+- ``energy_barrier_path_symmetry_uses_magnetic_order``
+  (``mufinder.services.source_candidates``): call
+  ``energy_barrier_hop_symmetry``.
+- ``PATH_SYMMETRY_CRYSTAL_NOTE`` and ``PATH_SYMMETRY_MAGNETIC_NOTE``
+  (``mufinder.app.workflow_controllers.energy_barriers``): call
+  ``path_symmetry_note_text`` with the ``SpinSymmetry``.
+- The ``preserve_muon_spin`` argument of ``enumerate_distinct_muon_paths``,
+  ``equivalent_path_indexes``, ``prepare_transition_state_structures``,
+  ``site_image_rotation``, ``nearest_symmetry_image``,
+  ``enumerate_transition_state_candidates``,
+  ``discover_transition_state_candidates`` and
+  ``seeded_intermediate_structure`` (``mufinder.science.energy_barriers``):
+  pass ``charge_state`` instead. Passing ``preserve_muon_spin`` raises
+  ``TypeError``. The Muon Sites relaxation helpers keep their own
+  ``preserve_muon_spin`` argument.
 
 The public helper below was removed once its ledger expiry (through 0.7.x)
 had passed. It was deprecated with a ``DeprecationWarning`` in 0.8.0, and its

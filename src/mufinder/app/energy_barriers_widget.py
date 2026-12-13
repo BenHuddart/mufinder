@@ -51,6 +51,7 @@ from mufinder.app.energy_barriers_dialogs import (
     AddHopsEndpoints,
     AddHopsHandler,
     ChooseTransitionStateDialog,
+    CounterpartNote,
 )
 from mufinder.app.energy_barriers_hop_card import (
     NO_HOP_SELECTED_TEXT,
@@ -1182,6 +1183,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             ),
             max_path_length_text=max_path_length_text,
             symmetry_note=self._endpoints.symmetry_note,
+            counterpart_notes=self._endpoints.counterpart_notes,
         )
         self._add_hops_button.setEnabled(bool(has_project))
         if self._add_hops_dialog is not None:
@@ -1190,17 +1192,14 @@ class EnergyBarriersWidget(SourceTableWidget):
     def set_path_symmetry_note(self, text: str) -> None:
         """Say in the Add hops dialog which symmetry groups the hops; empty hides it."""
 
-        endpoints = self._endpoints
-        self._endpoints = AddHopsEndpoints(
-            reactant_key=endpoints.reactant_key,
-            reactant_label=endpoints.reactant_label,
-            product_key=endpoints.product_key,
-            product_label=endpoints.product_label,
-            has_project=endpoints.has_project,
-            has_eligible_endpoints=endpoints.has_eligible_endpoints,
-            max_path_length_text=endpoints.max_path_length_text,
-            symmetry_note=text,
-        )
+        self._endpoints = dataclasses.replace(self._endpoints, symmetry_note=text)
+        if self._add_hops_dialog is not None:
+            self._add_hops_dialog.set_endpoints(self._endpoints, preserve_edits=True)
+
+    def set_magnetic_counterpart_notes(self, notes: Sequence[CounterpartNote]) -> None:
+        """Say in the Add hops dialog which sites have magnetic counterparts not in the catalogue."""
+
+        self._endpoints = dataclasses.replace(self._endpoints, counterpart_notes=tuple(notes))
         if self._add_hops_dialog is not None:
             self._add_hops_dialog.set_endpoints(self._endpoints, preserve_edits=True)
 

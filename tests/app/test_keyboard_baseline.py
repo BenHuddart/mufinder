@@ -817,7 +817,11 @@ def _project_defaults(ctx):
 
 
 def _add_hops(ctx):
-    from mufinder.app.energy_barriers_dialogs import AddHopsDialog, AddHopsEndpoints
+    from mufinder.app.energy_barriers_dialogs import (
+        AddHopsDialog,
+        AddHopsEndpoints,
+        CounterpartNote,
+    )
 
     endpoints = AddHopsEndpoints(
         reactant_key="site-1",
@@ -827,6 +831,12 @@ def _add_hops(ctx):
         has_project=True,
         has_eligible_endpoints=True,
         symmetry_note="Hops related by the host's symmetry are listed once.",
+        counterpart_notes=(
+            CounterpartNote(
+                "Site 1 has 1 magnetic counterpart that is not in the site catalogue.",
+                "Host-cell fractional position (0.000, 0.500, 0.500), 1.59 Å from the site.",
+            ),
+        ),
     )
     return AddHopsDialog(endpoints, lambda _reactant, _product, _length: True)
 

@@ -162,6 +162,19 @@ MODEL_TEXT = (
     "Symmetry predictions use the pristine host and the selected site images. "
     "Host relaxation can lower this symmetry."
 )
+
+
+def model_text(symmetry_label: str) -> str:
+    """The model line, naming which operations the hop's search used once it is known."""
+
+    if not symmetry_label:
+        return MODEL_TEXT
+    return (
+        f"Symmetry predictions use the pristine host's {symmetry_label} and the selected "
+        "site images. Host relaxation can lower this symmetry."
+    )
+
+
 #: The user-guide section that explains the verdicts.
 CANDIDATES_JUDGED_URL = (
     f"{DOCUMENTATION_URL}user_guide/energy_barriers.html#how-candidates-are-judged"
@@ -328,6 +341,8 @@ class ExplorerHopOption:
     uep_field: UepField | None = None
     #: What the hop's symmetry search found, once its candidates are discovered.
     hop_symmetry: HopSymmetry | None = None
+    #: Which operations the search used, once its candidates are discovered.
+    symmetry_label: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -1908,16 +1923,23 @@ class TransitionStateExplorerWidget(QWidget):
         uep_field: UepField | None = None,
         update_uep_field: bool = False,
         hop_symmetry: HopSymmetry | None = None,
+        symmetry_label: str = "",
     ) -> None:
         """Update the candidate loci for ``hop_key`` and refresh if it is currently selected.
 
         ``hop_symmetry`` is what the hop's symmetry search found: the line above the list.
+        ``symmetry_label`` names the operations it used, for the model line.
         """
 
         candidate_tuple = tuple(candidates)
         for index, hop in enumerate(self._hops):
             if hop.key == hop_key:
-                updated_hop = replace(hop, candidates=candidate_tuple, hop_symmetry=hop_symmetry)
+                updated_hop = replace(
+                    hop,
+                    candidates=candidate_tuple,
+                    hop_symmetry=hop_symmetry,
+                    symmetry_label=symmetry_label,
+                )
                 if update_uep_field:
                     updated_hop = replace(updated_hop, uep_field=uep_field)
                 self._hops[index] = updated_hop
@@ -1946,6 +1968,7 @@ class TransitionStateExplorerWidget(QWidget):
                 if update_uep_field and effective_uep is not self._uep_field:
                     self.set_uep_field(uep_field)
                 self._hop_symmetry = hop_symmetry
+                self._model_label.setText(model_text(symmetry_label))
                 self._refresh_empty_states()
                 return
             self.set_candidates(
@@ -1954,6 +1977,7 @@ class TransitionStateExplorerWidget(QWidget):
                 update_uep_field=update_uep_field,
                 selected_index=selected_index,
                 hop_symmetry=hop_symmetry,
+                symmetry_label=symmetry_label,
             )
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
@@ -2011,6 +2035,7 @@ class TransitionStateExplorerWidget(QWidget):
         update_uep_field: bool = False,
         selected_index: int = 0,
         hop_symmetry: HopSymmetry | None = None,
+        symmetry_label: str = "",
     ) -> None:
         """Populate the candidate loci table for the active hop and select ``selected_index``.
 
@@ -2031,6 +2056,7 @@ class TransitionStateExplorerWidget(QWidget):
         self._candidates = _display_order(candidates)
         self._details_start = _details_start(self._candidates)
         self._hop_symmetry = hop_symmetry
+        self._model_label.setText(model_text(symmetry_label))
         self._candidates_heading.setText(
             f"Candidate loci ({len(self._candidates)})" if self._candidates else "Candidate loci"
         )
@@ -2226,7 +2252,9 @@ class TransitionStateExplorerWidget(QWidget):
         self._set_active_endpoints(hop.start_fractional, hop.end_fractional)
         self._update_hop_summary_label(hop)
 
-        self.set_candidates(hop.candidates, hop_symmetry=hop.hop_symmetry)
+        self.set_candidates(
+            hop.candidates, hop_symmetry=hop.hop_symmetry, symmetry_label=hop.symmetry_label
+        )
         if emit_signal and changed:
             self.hop_changed.emit(hop.key)
 

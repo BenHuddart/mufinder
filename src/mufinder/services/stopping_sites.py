@@ -4608,7 +4608,10 @@ def set_stopping_site_kind(
                         charge_state=charge_state,
                     )
                     if uses_endpoint:
-                        source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+                        # A reason already there (a hop regeneration left out) stays, so
+                        # reclassifying the site back cannot clear it.
+                        if not str(source.get("stale_reason") or "").strip():
+                            source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
                         if path_key:
                             marked_stale_rows.append(f"energy_barriers:{path_key}")
                     # If this path linked the site as a saddle and previously marked it stale, clear it.
