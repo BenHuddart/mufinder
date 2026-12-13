@@ -546,3 +546,61 @@ class FakeSaddleRelaxationOwner:
         """The methods asked, in order."""
 
         return [name for name, _args, _kwargs in self.calls]
+
+
+class FakeMuonHessianOwner(FakeSaddleRelaxationOwner):
+    """A stand-in for ``Quantum Corrections`` that records what Energy Barriers asks of it.
+
+    As :class:`FakeSaddleRelaxationOwner`: ``answers[name]`` answers each
+    method. ``run_missing_muon_hessians`` submits every source by default,
+    after asking ``recheck`` about them as the real page does at acceptance;
+    ``site_name`` answers the key quoted, with a charge state, as the page does.
+    """
+
+    def run_missing_muon_hessians(self, source_keys, *, target, recheck=None):
+        from mufinder.services.muon_hessians import MuonHessianSubmission
+
+        def _default(keys, *, target, recheck=None):
+            reasons = recheck(keys) if recheck is not None else {}
+            outcomes = []
+            for key in keys:
+                reason = reasons.get(key, "")
+                outcomes.append(
+                    MuonHessianSubmission(key, "skipped", reason)
+                    if reason
+                    else MuonHessianSubmission(key, "submitted")
+                )
+            return tuple(outcomes)
+
+        return self._answer(
+            "run_missing_muon_hessians",
+            _default,
+            list(source_keys),
+            target=target,
+            recheck=recheck,
+        )
+
+    def show_row(self, key, job_id=None):
+        return self._answer("show_row", True, key, job_id)
+
+    def shows_row(self, key, job_id):
+        return self._answer("shows_row", True, key, job_id)
+
+    def hessian_scope(self, key, job_id=None):
+        # A read the card makes on every refresh, so not recorded in ``calls``; no
+        # Mode by default, so a test names the scope it is about.
+        answer = self.answers.get("hessian_scope", "")
+        return answer(key, job_id) if callable(answer) else answer
+
+    def configure_row(self, key, job_id=None):
+        return self._answer("configure_row", True, key, job_id)
+
+    def run_row(self, key, *, target, job_id=None):
+        return self._answer("run_row", True, key, target=target, job_id=job_id)
+
+    def site_name(self, key):
+        # As the page names a site: in single quotes, with its charge state.
+        return self._answer("site_name", f"'{key}' (positive muon)", key)
+
+    def ensure_and_run_muon_hessian(self, site_key, *, target):
+        return self._answer("ensure_and_run_muon_hessian", True, site_key, target=target)

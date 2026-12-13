@@ -47,7 +47,7 @@ def title_case_words(title: str, *, pages: bool = True, controls: bool = False) 
 
     A word breaks it when it starts with a capital followed by a small letter
     (``Parameters``, the ``Point`` of ``K-Point``), unless it is part of one of
-    ``TITLE_PROPER_NOUNS`` or, with ``pages``, of ``TITLE_PAGE_NAMES``. Pass
+    ``TITLE_PROPER_NOUNS`` (or its plural) or, with ``pages``, of ``TITLE_PAGE_NAMES``. Pass
     ``pages=False`` for a title that names what it works on and never a page,
     such as a parameter dialog's. Pass ``controls=True`` for menu entries,
     buttons and tabs, which strips single-``&`` mnemonics via :func:`shown_text`
@@ -60,7 +60,10 @@ def title_case_words(title: str, *, pages: bool = True, controls: bool = False) 
         text = re.sub(r"\bSetup\s*>", "x >", text)
         for phrase in UI_CONTROL_PHRASES:
             text = re.sub(rf"\b{re.escape(phrase)}\b", "x", text)
-    for phrase in (*TITLE_PROPER_NOUNS, *(TITLE_PAGE_NAMES if pages else ())):
+    for phrase in TITLE_PROPER_NOUNS:
+        # A proper noun keeps its capital in the plural (``Hessians``).
+        text = re.sub(rf"\b{re.escape(phrase)}s?\b", "x", text)
+    for phrase in TITLE_PAGE_NAMES if pages else ():
         text = re.sub(rf"\b{re.escape(phrase)}\b", "x", text)
     words = re.findall(r"[A-Za-z]+|\{\}", text)
     return [word for word in words[1:] if re.fullmatch(r"[A-Z][a-z]\w*", word)]

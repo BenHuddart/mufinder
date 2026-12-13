@@ -28,9 +28,13 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     PREVIOUS_RELAXATION_TEXT,
     STAGED_ON_DEFAULTS_TEXT,
     STAGED_TEXT,
+    HESSIAN_ROW_ACTIONS,
     StagedDefaults,
+    hessian_batch_status,
     hessian_card_line,
+    hessian_role_word,
     hop_card_model,
+    missing_hessian_lines,
     relaxation_card_actions,
     relaxation_differences_text,
     relaxation_status_text,
@@ -890,3 +894,264 @@ def test_the_comparison_lists_several_settings_and_writes_grids_in_whole_numbers
 def test_each_compared_setting_is_worded(difference, disposition, text: str) -> None:
     assert relaxation_differences_text((difference,), disposition=disposition) == text
     assert relaxation_differences_text((), disposition=disposition) == ""
+
+
+# --- the Hessian lines' buttons, by where Quantum Corrections stands on each ---
+
+
+def _bare_linked_hop(tmp_path: Path):
+    """A hop linked to a relaxed saddle, with no muon Hessian anywhere."""
+
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    attach_endpoint_energies_and_zpe(service, document, source)
+    record, job, _structure, _phonon = seed_relaxed_transition_state(service, document)
+    definition.parameters["configuration"].setdefault("row_settings", {})["source-key"] = {
+        "saddle_site_id": str(record.id)
+    }
+    return service, document, definition, source
+
+
+def _bind(service, document, line_id: str, **kwargs):
+    """Bind a muon Hessian on the geometry hop ``source-key``'s ``line_id`` shows."""
+
+    projection, _card_model = _card(document)
+    line = {
+        "hessian": projection.saddle_hessian,
+        "initial_hessian": projection.initial_hessian,
+        "final_hessian": projection.final_hessian,
+    }[line_id]
+    run_id = _relaxation_run_for(document, line.source_key)
+    return bind_muon_hessian(service, document, line.source_key, source_run_id=run_id, **kwargs)
+
+
+def _relaxation_run_for(document, source_key: str):
+    from mufinder.services.source_candidates import phonon_source_candidate_by_key
+
+    candidate = phonon_source_candidate_by_key(document, source_key)
+    run = getattr(candidate, "run", None)
+    return getattr(run, "id", None)
+
+
+def _list_in_quantum_corrections(document, *keys: str) -> None:
+    from mufinder.workflow.quantum import QUANTUM_PHONON_SET_CALC_TYPE
+
+    listed = CalculationDefinition(
+        workflow_stage=WorkflowStage.QUANTUM_CORRECTIONS,
+        calc_type=QUANTUM_PHONON_SET_CALC_TYPE,
+        parameters={"configuration": {"selected_sources": list(keys)}},
+    )
+    document.calculations[listed.id] = listed
+
+
+def _shown_actions(card) -> set[str]:
+    return {action for action, state in card.actions.items() if state.visible}
+
+
+def test_run_missing_hessians_counts_every_hessian_quantum_corrections_lacks(
+    tmp_path: Path,
+) -> None:
+    _service, document, _definition, _source = _bare_linked_hop(tmp_path)
+
+    projection, card = _card(document)
+
+    run = card.actions["run_missing_hessians"]
+    assert (run.visible, run.enabled, run.text) == (True, True, "Run 3 missing Hessians…")
+    assert "saddle, initial site and final site" in run.tooltip
+    assert [line_id for line_id, _line in missing_hessian_lines(projection)] == [
+        "hessian",
+        "initial_hessian",
+        "final_hessian",
+    ]
+    # A missing Hessian has nothing of its own to act on; the old single-site run is gone.
+    assert not _shown_actions(card) & set(HESSIAN_ROW_ACTIONS)
+    assert "run_hessian" not in _shown_actions(card)
+
+
+def test_run_missing_hessians_counts_one_and_is_hidden_at_none(tmp_path: Path) -> None:
+    service, document, _definition, source = _bare_linked_hop(tmp_path)
+    projection, _card_before = _card(document)
+    _bind(service, document, "hessian")
+    _bind(service, document, "initial_hessian", scope="full_cell")
+
+    _projection, card = _card(document)
+    assert card.actions["run_missing_hessians"].text == "Run 1 missing Hessian…"
+    assert "final site, which has none yet" in card.actions["run_missing_hessians"].tooltip
+    assert card.lines["hessian_batch"].visible
+
+    _bind(service, document, "final_hessian")
+    _projection, card = _card(document)
+    # Nothing missing: the button and its row go, rather than stay greyed out.
+    assert not card.actions["run_missing_hessians"].visible
+    assert not card.lines["hessian_batch"].visible
+
+
+@pytest.mark.parametrize(
+    ("status", "shown"),
+    [
+        # A running job is in the Job Dashboard: no link while it runs.
+        (JobStatus.ACTIVE, {"cancel_initial_hessian"}),
+        (JobStatus.ENDED, {"inspect_initial_hessian", "show_initial_hessian"}),
+        (JobStatus.COMPLETED, {"open_initial_modes"}),
+    ],
+)
+def test_each_endpoint_line_offers_what_its_job_allows(
+    tmp_path: Path, status: JobStatus, shown: set[str]
+) -> None:
+    service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _bind(service, document, "initial_hessian", status=status)
+
+    _projection, card = _card(document)
+
+    initial = {action for action in _shown_actions(card) if "initial" in action}
+    assert initial == shown
+
+
+def test_a_staged_hessian_offers_its_rows_configure_and_run_buttons(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _list_in_quantum_corrections(document, projection.final_hessian.source_key)
+
+    _projection, card = _card(document)
+
+    assert {action for action in _shown_actions(card) if "final" in action} == {
+        "configure_final_hessian",
+        "run_final_hessian_local",
+        "run_final_hessian_cluster",
+        "show_final_hessian",
+    }
+    assert card.lines["final_hessian"].status == STAGED_TEXT
+    assert card.actions["run_missing_hessians"].text == "Run 2 missing Hessians…"
+
+
+def test_a_staged_or_running_hessian_names_the_mode_it_runs_with(tmp_path: Path) -> None:
+    service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _bind(service, document, "initial_hessian", status=JobStatus.ACTIVE)
+    _list_in_quantum_corrections(document, projection.final_hessian.source_key)
+    projection, _card_model = _card(document)
+    running = projection.initial_hessian.status
+
+    card = hop_card_model(
+        projection,
+        row_status="ready",
+        hessian_scopes={"final_hessian": "Full cell", "initial_hessian": "Muon only"},
+    )
+
+    # As Quantum Corrections' Mode column words it, so a staged full-cell row reads apart.
+    assert card.lines["final_hessian"].status == "staged · full cell"
+    assert card.lines["initial_hessian"].status == f"{running} · muon only"
+    # Without a Mode, the line says what it said.
+    assert hop_card_model(projection, row_status="ready").lines["final_hessian"].status == (
+        STAGED_TEXT
+    )
+
+
+@pytest.mark.parametrize(
+    ("status", "scope", "rerun"),
+    [
+        (JobStatus.ACTIVE, PHONON_SCOPE_MUON_ONLY, False),
+        (JobStatus.ENDED, PHONON_SCOPE_MUON_ONLY, True),
+        (JobStatus.COMPLETED, PHONON_SCOPE_MUON_ONLY, False),
+        (JobStatus.COMPLETED, PHONON_SCOPE_FULL_CELL, True),
+    ],
+)
+def test_the_saddle_is_run_again_only_through_its_own_button(
+    tmp_path: Path, status: JobStatus, scope: str, rerun: bool
+) -> None:
+    service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _bind(service, document, "hessian", status=status, scope=scope)
+
+    projection, card = _card(document)
+
+    assert ("run_hessian" in _shown_actions(card)) is rerun
+    # Never counted as missing: a result, a job or a different scope is never replaced.
+    assert "hessian" not in dict(missing_hessian_lines(projection))
+
+
+def test_a_full_cell_endpoint_result_is_usable_and_never_counted_missing(tmp_path: Path) -> None:
+    service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    _bind(service, document, "initial_hessian", scope="full_cell")
+
+    projection, card = _card(document)
+
+    assert projection.initial_hessian.disposition is OwnerDisposition.USABLE
+    assert "initial_hessian" not in dict(missing_hessian_lines(projection))
+    assert {action for action in _shown_actions(card) if "initial" in action} == {
+        "open_initial_modes"
+    }
+
+
+def test_a_hop_between_images_of_one_site_counts_its_endpoint_once(tmp_path: Path) -> None:
+    _service, document, definition, source = _bare_linked_hop(tmp_path)
+    same = {
+        **source,
+        **{
+            key.replace("reactant_", "product_"): value
+            for key, value in source.items()
+            if key.startswith("reactant_")
+        },
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [same]
+    definition.parameters["configuration"]["sources"] = [same]
+
+    projection, card = _card(document)
+
+    assert card.actions["run_missing_hessians"].text == "Run 2 missing Hessians…"
+    assert [
+        hessian_role_word(projection, line_id) for line_id, _l in missing_hessian_lines(projection)
+    ] == [
+        "saddle",
+        "endpoint",
+    ]
+    _list_in_quantum_corrections(document, projection.initial_hessian.source_key)
+    _projection, card = _card(document)
+    assert card.actions["configure_initial_hessian"].accessible_name == "Configure endpoint Hessian"
+    assert card.actions["show_initial_hessian"].accessible_name == (
+        "Show endpoint Hessian in Quantum Corrections"
+    )
+
+
+def test_a_stale_hop_runs_nothing(tmp_path: Path) -> None:
+    _service, document, _definition, _source = _bare_linked_hop(tmp_path)
+    projection, _before = _card(document)
+    stale = replace(projection, stale_reason="The hop changed.")
+
+    card = hop_card_model(stale, row_status="ready")
+
+    assert not card.actions["run_missing_hessians"].visible
+    assert missing_hessian_lines(stale) == ()
+
+
+def test_the_batch_status_names_each_left_out_hessian_by_role() -> None:
+    from mufinder.services.muon_hessians import MuonHessianSubmission
+
+    roles = {"ts": "saddle", "a": "initial site", "b": "final site"}
+    assert (
+        hessian_batch_status(
+            (
+                MuonHessianSubmission("ts", "skipped", "not relaxed"),
+                MuonHessianSubmission("a", "submitted"),
+                MuonHessianSubmission("b", "submitted"),
+            ),
+            roles,
+        )
+        == "Submitted 2 muon Hessians; skipped the saddle: not relaxed"
+    )
+    assert (
+        hessian_batch_status((MuonHessianSubmission("a", "submitted"),), roles)
+        == "Submitted 1 muon Hessian"
+    )
+    assert (
+        hessian_batch_status(
+            (
+                MuonHessianSubmission("a", "refused", "not submitted"),
+                MuonHessianSubmission("b", "refused", "not submitted"),
+            ),
+            roles,
+        )
+        == "No muon Hessians submitted"
+    )

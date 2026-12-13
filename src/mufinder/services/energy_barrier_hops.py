@@ -252,6 +252,23 @@ def hops_linking_transition_state(
     return tuple(keys)
 
 
+def hops_through_site(document: ProjectDocument | None, source_key: str) -> tuple[str, ...]:
+    """The keys of the generated hops that start or end at the site under ``source_key``.
+
+    An endpoint's muon Hessian is that site's, so every one of these hops
+    uses it. ``source_key`` is charge-qualified, as Quantum Corrections binds
+    it: the site in its other charge state is another source.
+    """
+
+    if document is None or not source_key:
+        return ()
+    return tuple(
+        candidate.key
+        for candidate in eligible_energy_barrier_source_candidates(document)
+        if source_key in (candidate.reactant.key, candidate.product.key)
+    )
+
+
 def energy_barrier_job_seed_provenance(
     path_definitions: Sequence[CalculationDefinition], job_id: UUID
 ) -> dict[str, object]:
@@ -1371,6 +1388,7 @@ __all__ = [
     "energy_barrier_row_farms",
     "energy_barrier_saddle_link_fields",
     "hops_linking_transition_state",
+    "hops_through_site",
     "resolve_energy_barrier_saddle_link",
     "saved_transition_state_actions",
     "saved_transition_state_readout",

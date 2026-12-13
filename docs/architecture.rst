@@ -3272,7 +3272,36 @@ Controller summary
        ``CompletedRowEditsController``, runs a completed row again with other
        parameters; it names the row's phonon job, the ``TASK`` and
        ``PHONON_METHOD`` it fixes, its farm count and the phonon result the
-       question and notice speak of.
+       question and notice speak of. Another page drives its muon Hessians by
+       source key, each through the page's own submission, dialogs, checks and
+       questions: ``run_missing_muon_hessians`` submits, as one Run to one
+       target, a muon-only Hessian for each source the page neither lists nor
+       binds a job for (``missing_hessian_reason``), never replacing a result;
+       it asks the page's unrelaxed pre-screen question once (whose safe
+       answer leaves the unrelaxed saddle out when others go on), checks the
+       sources again at acceptance (``accept_submission``) against the page's
+       own rule, the caller's recheck (one call for the whole batch) and the
+       geometry each was planned on, and returns a
+       ``MuonHessianSubmission`` (``mufinder.services.muon_hessians``) for each
+       source: ``submitted`` (the runner took its job, which is active),
+       ``skipped`` or ``refused`` with a reason. A finished legacy singlepoint
+       is no Hessian and leaves its source missing; a running one does not. The
+       muon-only scope a batch asks for holds only while it is planned, and is
+       recorded with the job once it is accepted. ``configure_row`` and
+       ``run_row`` act on a listed row as its ``Configure…`` and run buttons
+       do, only while the row holds the job the caller shows (none for a
+       staged row; ``shows_row`` asks); ``cancel_row_job`` and
+       ``inspect_row_failure`` act only while the row still shows that job
+       (inspection through ``inspect_failed_requested``); ``show_row`` shows
+       the page with the row of a given job selected (an earlier definition's
+       result under its own row) and shows nothing for a job without a row,
+       else the source's row;
+       ``site_name`` names
+       a source as the page's questions do, quotes included
+       (``'8g · site 1' (positive muon)``); ``hessian_scope`` gives the Mode
+       (``Muon only`` or ``Full cell``) a listed row or a bound job runs with,
+       which the card's staged and running Hessian lines name; ``ensure_and_run_muon_hessian``
+       adds one source and runs it, asking before it replaces a result.
    * - ``HyperfineCouplingController``
      - One magres job per relaxed-site source, bound through
        ``job_ids_by_label`` and written to ``<output>/<job label>``; row
@@ -3317,7 +3346,8 @@ Controller summary
        delegate through ``EnergyBarriersDeps`` to
        ``MuonRelaxationController``'s row-keyed entry points (the
        ``SaddleRelaxationOwner`` protocol, ``saddle_relaxations``),
-       ``QuantumCorrectionsController.ensure_and_run_muon_hessian``,
+       ``QuantumCorrectionsController``'s source-keyed entry points (the
+       ``MuonHessianOwner`` protocol, ``muon_hessians``),
        ``QuantumPhononAnalysisDialog`` (``open_analysis``), ``SiteCatalogueController``,
        ``nudge_transition_state_off_ridge`` and ``set_stopping_site_kind``;
        ``saved_transition_state_actions`` (``mufinder.services.energy_barrier_hops``)
@@ -3386,6 +3416,27 @@ Controller summary
        cancel and inspect follow
        ``workflow_table_utils.row_status_can_run``, ``row_status_can_cancel``
        and ``row_status_can_inspect``, the rules every row menu uses.
+       The Hessian lines' buttons (``hessian_card_actions``) go through
+       ``run_hessian_action`` on the same terms as the Relaxation line's:
+       ``Run missing Hessians…``, shown only while a line is missing and on a
+       row of its own under the Hessian lines (``hessian_batch``), asks where
+       to run once (when a cluster is set up) and hands every line Quantum Corrections has neither a row nor a
+       job for (``missing_hessian_lines``) to ``run_missing_muon_hessians``,
+       with a recheck that the source is still one of the hop's missing lines,
+       on the geometry it was offered on;
+       the status bar gives each outcome in one sentence
+       (``hessian_batch_status``). A line's own buttons act on its Quantum
+       Corrections row by disposition (its ``Quantum Corrections →`` link is one of
+       ``LINE_LINKS``, left out while the job runs), and cancelling asks first, naming the
+       other hops that use the Hessian (``hops_linking_transition_state`` for
+       the saddle's, ``hops_through_site`` for an endpoint's); a job the row no
+       longer shows is cancelled from the Job Dashboard. The card's
+       ``Nudge off ridge`` needs a current higher-order verdict, the hop's own
+       tangent (no other hop's) and a link it can change, checked again with
+       the Hessian result and geometry after its question; it saves the child
+       and links it to the hop through ``set_path_saddle``, leaving the
+       parent's other links, and when the hop refuses the link the child stays
+       saved and the parent linked.
        Subclasses ``CompletedRowEditsController``, whose ``configure_sources``
        route ``configure_paths`` takes; a completed path's dialog opens
        read-only and its row never reads ``edited``.

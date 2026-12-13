@@ -199,24 +199,26 @@ class CompletedRowEditsController(WorkflowJobController):
 
     # --- Configure ---
 
-    def configure_sources(self, keys: Sequence[str]) -> None:
+    def configure_sources(self, keys: Sequence[str]) -> bool:
         """Run the Configure dialog on the rows ``keys`` name and store what it accepts.
 
         When the accepted parameters would change a completed row from what its
         job ran with, one question asks first (:meth:`confirm_configuration_change`);
         ``Cancel`` keeps every row as it was. Accepting it changes only the rows'
-        stored configuration.
+        stored configuration. Returns whether the dialog was accepted and its
+        answer stored.
         """
 
         request = self.configure_request([str(key) for key in keys])
         if request is None:
-            return
+            return False
         result = self.run_configure_dialog(request)
         if result is None:
-            return
+            return False
         if not self.confirm_configuration_change(request.keys, result, result.extras):
-            return
+            return False
         self.apply_configuration(request.keys, result, result.extras)
+        return True
 
     def confirm_configuration_change(
         self,

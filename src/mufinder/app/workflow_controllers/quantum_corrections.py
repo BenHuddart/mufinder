@@ -88,6 +88,7 @@ from mufinder.domain.text import natural_sort_key, plural
 from mufinder.services.job_artifacts import ParsedJobArtifacts
 from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
+from mufinder.services.muon_hessians import MuonHessianSubmission
 from mufinder.services.job_results import parse_numeric
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.quantum_results import (
@@ -114,6 +115,7 @@ from mufinder.services.source_candidates import (
     PhononZpeSource,
     UnrelaxedTransitionStateSource,
     charge_state_for_job,
+    find_phonon_job_for_source_key,
     job_row_key,
     newest_results_for_calc_type,
     orphan_result_charge_label,
@@ -228,6 +230,9 @@ from mufinder.app.workflow_parameters import (
 from mufinder.app.workflow_submission import (
     CONFIGURABLE_WORKFLOW_ROW_STATUSES,
     EDITED_ROW_STATUS,
+    AcceptedJobs,
+    ClearOutputs,
+    RunAgainPlan,
     effective_row_status,
     workflow_row_state_is_ready,
 )
@@ -627,6 +632,13 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         self._pre_move_input_paths: dict[UUID, tuple[Path, Path] | None] = {}
         #: Per-refresh cache of newest phonon results keyed by job id.
         self._scoped_newest_by_job: Mapping[UUID, Result] | None = None
+        #: The sources a batch of missing Hessians in progress runs muon only, the
+        #: unrelaxed ones among them whose pre-screen it already confirmed, why it
+        #: leaves a source out at acceptance (its recheck) and what it left out.
+        self._batch_muon_only: frozenset[str] = frozenset()
+        self._batch_prescreened: frozenset[str] = frozenset()
+        self._batch_recheck: Callable[[str], str] | None = None
+        self._batch_left_out: dict[str, str] = {}
 
     @contextmanager
     def _using_newest_results(self, newest_by_job: Mapping[UUID, Result]) -> Iterator[None]:
@@ -908,6 +920,9 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         else:
             resolved_candidate = candidate
         if isinstance(resolved_candidate, UnrelaxedTransitionStateSource):
+            return PHONON_SCOPE_MUON_ONLY
+        if key in self._batch_muon_only:
+            # A missing Hessian submitted from another page is a muon-only one.
             return PHONON_SCOPE_MUON_ONLY
         _params, _advanced, extras = workflow_row_configuration(definition, key)
         stored = _normalize_phonon_scope(extras.get("phonon_scope"))
@@ -1631,15 +1646,26 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
         for key in dict.fromkeys(str(value) for value in keys):
             if key in states and not workflow_row_state_is_ready(states, key):
                 continue
+            if key in self._batch_prescreened:
+                # A batch of missing Hessians has asked already.
+                continue
             candidate = by_key.get(key)
             if isinstance(candidate, UnrelaxedTransitionStateSource):
                 ready.append(candidate)
         return ready
 
     def _confirm_unrelaxed_prescreen(
-        self, candidates: Sequence[UnrelaxedTransitionStateSource]
+        self,
+        candidates: Sequence[UnrelaxedTransitionStateSource],
+        *,
+        safe_label: str = "Cancel",
     ) -> bool:
-        """Ask the user to confirm running a muon-only pre-screen on an unrelaxed transition state."""
+        """Ask the user to confirm running a muon-only pre-screen on an unrelaxed transition state.
+
+        ``safe_label`` names the safe answer, which is the default and Escape:
+        ``Cancel`` here, or what leaving the pre-screen out does in a batch
+        that goes on without it.
+        """
 
         names = self.site_names(candidates)
         if len(names) == 1:
@@ -1656,7 +1682,7 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
                 "stationary saddle point. CASTEP may also refuse the phonon run if residual forces "
                 "are too large."
             ),
-            choices=(("run", "Run pre-screen"), ("cancel", "Cancel")),
+            choices=(("run", "Run pre-screen"), ("cancel", safe_label)),
             default="cancel",
             escape="cancel",
         )
@@ -1752,6 +1778,307 @@ class QuantumCorrectionsController(RelaxedSiteSourceController):
 
         self.submit([site_key], target=target, default_cluster_name=default_cluster_name)
         return self._last_submit_dispatched
+
+    # --- one source by its key, for a page that drives it from elsewhere ---
+    #
+    # The Energy Barriers step card submits a hop's missing muon Hessians, and
+    # configures, runs, cancels and inspects one Hessian, through these. Each
+    # acts as this page's own controls do, through its dialogs, checks and
+    # questions, and leaves the row as the page would.
+
+    def missing_hessian_reason(self, key: str) -> str:
+        """Why source ``key`` is not a muon Hessian this page is missing, ``""`` when it is.
+
+        Missing means a site the page can run that it neither lists nor binds a
+        job for, in any definition (a legacy singlepoint included).
+        """
+
+        document = self._context.document()
+        if document is None:
+            return "no project is open"
+        if self.candidate_by_key(key) is None:
+            return "no longer a site Quantum Corrections can run"
+        if key in {row.key for row in self.listed_rows()}:
+            return "already in Quantum Corrections"
+        _definition, job, _result = find_phonon_job_for_source_key(document, key)
+        if job is not None or any(
+            (legacy := self.legacy_singlepoint_job_for_key(definition, key)) is not None
+            and legacy.status == JobStatus.ACTIVE
+            for definition in self.definitions()
+        ):
+            # A finished legacy singlepoint is no Hessian: a phonon job may follow it.
+            return "already has a Hessian job"
+        return ""
+
+    def run_missing_muon_hessians(
+        self,
+        source_keys: Sequence[str],
+        *,
+        target: Literal["local", "cluster"],
+        recheck: Callable[[Sequence[str]], Mapping[str, str]] | None = None,
+    ) -> tuple[MuonHessianSubmission, ...]:
+        """Submit a muon-only Hessian for each of ``source_keys`` this page is missing, as one Run.
+
+        One submission to ``target`` through this page's own :meth:`submit`
+        (its checks, its submission dialog, ``plan_jobs`` and ``on_accepted``),
+        so jobs and folders are made only once it is accepted. A source that is
+        not missing (:meth:`missing_hessian_reason`) or that ``recheck`` (the
+        caller's own check of a list of sources, returning why each it refuses
+        no longer applies) refuses is left out; nothing is ever replaced. An
+        unrelaxed transition state is asked about once, with this page's own
+        pre-screen question; when other sources go on without it, its safe
+        answer leaves it out. Both checks run again at acceptance, with the
+        geometry each was planned on, so a source reclassified, given a job or
+        relaxed again while the dialogs were open is left out then. Returns
+        each source's outcome, in the order given: ``submitted`` once the
+        runner took its job (the job is active).
+        """
+
+        keys = list(dict.fromkeys(str(key).strip() for key in source_keys if str(key).strip()))
+        left_out: dict[str, MuonHessianSubmission] = {}
+
+        def _why_not(batch: Sequence[str]) -> dict[str, str]:
+            reasons = {key: reason for key in batch if (reason := self.missing_hessian_reason(key))}
+            rest = [key for key in batch if key not in reasons]
+            if recheck is not None and rest:
+                reasons.update(
+                    {key: reason for key, reason in recheck(rest).items() if key in rest and reason}
+                )
+            return reasons
+
+        refused = _why_not(keys)
+        going = [key for key in keys if key not in refused]
+        left_out.update(
+            {key: MuonHessianSubmission(key, "skipped", reason) for key, reason in refused.items()}
+        )
+        unrelaxed = [
+            candidate
+            for key in going
+            if isinstance(candidate := self.candidate_by_key(key), UnrelaxedTransitionStateSource)
+        ]
+        if unrelaxed:
+            others = len(going) > len(unrelaxed)
+            confirmed = self._confirm_unrelaxed_prescreen(
+                unrelaxed, safe_label="Skip pre-screen" if others else "Cancel"
+            )
+            if not confirmed:
+                for candidate in unrelaxed:
+                    left_out[candidate.key] = MuonHessianSubmission(
+                        candidate.key, "skipped", "not relaxed"
+                    )
+                going = [key for key in going if key not in left_out]
+        dispatched: dict[str, MuonHessianSubmission] = {}
+        if going:
+            document = self._context.document()
+            jobs_before = set(document.jobs) if document is not None else set()
+            self._batch_muon_only = frozenset(going)
+            self._batch_prescreened = frozenset(candidate.key for candidate in unrelaxed)
+            self._batch_recheck = _why_not
+            self._batch_left_out = {}
+            try:
+                self.submit(going, target=target)
+            finally:
+                at_acceptance = self._batch_left_out
+                self._batch_muon_only = frozenset()
+                self._batch_prescreened = frozenset()
+                self._batch_recheck = None
+                self._batch_left_out = {}
+            for key in going:
+                job = (
+                    find_phonon_job_for_source_key(document, key)[1]
+                    if document is not None
+                    else None
+                )
+                if key in at_acceptance:
+                    dispatched[key] = MuonHessianSubmission(key, "skipped", at_acceptance[key])
+                elif job is None or job.id in jobs_before:
+                    dispatched[key] = MuonHessianSubmission(key, "refused", "not submitted")
+                elif job.status != JobStatus.ACTIVE:
+                    # Created on acceptance, but the runner did not take it: a job it
+                    # takes is active (submitting) before the submission returns.
+                    dispatched[key] = MuonHessianSubmission(key, "refused", "did not start")
+                else:
+                    dispatched[key] = MuonHessianSubmission(key, "submitted")
+        return tuple(left_out.get(key) or dispatched[key] for key in keys)
+
+    def accept_submission(
+        self,
+        keys: Sequence[object],
+        run_again: RunAgainPlan | None,
+        jobs: Sequence[Job],
+        start_again_ids: Collection[UUID],
+        clear_outputs: ClearOutputs,
+    ) -> AcceptedJobs | None:
+        """Accept as the shared step does; a batch of missing Hessians first checks each again.
+
+        See :meth:`~mufinder.app.workflow_controllers.base.WorkflowJobController.accept_submission`.
+        In a batch (:meth:`run_missing_muon_hessians`), a source that is no
+        longer missing, that the caller's recheck now refuses, or whose
+        geometry changed since its job was planned, does not go ahead and
+        nothing is written for it.
+        """
+
+        recheck = self._batch_recheck
+        if recheck is not None:
+            planned_by_job = {job.id: self.planned_job(job.id) for job in jobs}
+            job_keys = {
+                job.id: planned.key
+                if (planned := planned_by_job[job.id]) is not None
+                else str(self.key_for_job(job.id) or "")
+                for job in jobs
+            }
+            reasons = recheck([key for key in job_keys.values() if key])
+            kept: list[Job] = []
+            for job in jobs:
+                key = job_keys[job.id]
+                planned = planned_by_job[job.id]
+                reason = reasons.get(key, "") if key else "no longer missing"
+                if not reason and planned is not None and self._planned_geometry_moved(planned):
+                    reason = "its geometry changed"
+                if reason:
+                    self._batch_left_out[key] = reason
+                else:
+                    kept.append(job)
+            if not kept:
+                return AcceptedJobs(jobs=[])
+            jobs = kept
+        return super().accept_submission(keys, run_again, jobs, start_again_ids, clear_outputs)
+
+    def _planned_geometry_moved(self, planned: PlannedJob) -> bool:
+        """Whether row ``planned.key`` now describes another source run or geometry than its plan."""
+
+        described = self.describe_rows([planned.key])
+        if described is None:
+            return True
+        spec = next((spec for key, spec, _job in described[2] if key == planned.key), None)
+        if spec is None:
+            return True
+        stamps = ("source_relaxation_run_id", "source_geometry_fingerprint")
+        return any(
+            spec.provenance.get(name) != planned.spec.provenance.get(name) for name in stamps
+        )
+
+    def site_name(self, key: str) -> str:
+        """How this page names the site of source ``key`` in its questions, quotes included.
+
+        ``'8g · site 1' (positive muon)``, as :meth:`site_names` gives it; ``'key'``
+        for a source the page has no site for.
+        """
+
+        candidate = self.candidate_by_key(key)
+        return self.site_names([candidate])[0] if candidate is not None else f"'{key}'"
+
+    def hessian_scope(self, key: str, job_id: UUID | None = None) -> str:
+        """The Mode this page gives source ``key``'s Hessian: ``Muon only`` or ``Full cell``.
+
+        With ``job_id``, the scope that job runs with, while it is the job the
+        page binds for the source; without, the scope the page's listed row
+        would run with. ``""`` for neither.
+        """
+
+        document = self._context.document()
+        if document is None:
+            return ""
+        if job_id is not None:
+            definition, job, _result = find_phonon_job_for_source_key(document, key)
+            if job is None or job.id != job_id:
+                return ""
+            return _phonon_scope_display_label(self._job_phonon_scope(definition, key, job))
+        if key not in {row.key for row in self.listed_rows()}:
+            return ""
+        return _phonon_scope_display_label(
+            self.effective_phonon_scope(self.active_definition(), key)
+        )
+
+    def shows_row(self, key: str, job_id: UUID | None) -> bool:
+        """Whether the page lists row ``key`` holding job ``job_id`` (``None``: holding none)."""
+
+        if key not in {row.key for row in self.listed_rows()}:
+            return False
+        return [job.id for job in self.jobs_for_keys([key])] == ([job_id] if job_id else [])
+
+    def configure_row(self, key: str, job_id: UUID | None = None) -> bool:
+        """Open row ``key``'s ``Configure…`` dialog over the window, as the row's own button does.
+
+        Accepting stores the row's parameters and saves; dismissing changes
+        nothing. Returns whether it was accepted; ``False`` for a source the
+        page does not list, or whose row holds another job than ``job_id``.
+        """
+
+        if not self.shows_row(key, job_id):
+            return False
+        return self.configure_sources([key])
+
+    def run_row(
+        self, key: str, *, target: Literal["local", "cluster"], job_id: UUID | None = None
+    ) -> bool:
+        """Run row ``key`` on ``target`` as the page's ``Run local`` / ``Run on cluster`` does.
+
+        :meth:`submit` for that row alone, with its checks and questions and
+        the submission dialog the target shows. Returns whether anything was
+        submitted; ``False`` for a source the page does not list, or whose
+        row holds another job than ``job_id``.
+        """
+
+        if not self.shows_row(key, job_id):
+            return False
+        self.submit([key], target=target)
+        return self._last_submit_dispatched
+
+    def _row_job_now(self, key: str, job_id: UUID) -> Job | None:
+        """Job ``job_id`` while it is still the job the page's row ``key`` shows, else ``None``."""
+
+        document = self._context.document()
+        job = document.jobs.get(job_id) if document is not None else None
+        if job is None or [item.id for item in self.jobs_for_keys([key])] != [job.id]:
+            return None
+        return job
+
+    def cancel_row_job(self, key: str, job_id: UUID) -> bool:
+        """Cancel job ``job_id`` while row ``key`` shows it and it is queued or running.
+
+        Through the window's cancellation, as the row menu's ``Cancel`` once
+        confirmed; the caller confirms. Returns whether cancellation was asked
+        for; ``False`` for a job that ended or a row showing another job.
+        """
+
+        job = self._row_job_now(key, job_id)
+        if job is None or job.status != JobStatus.ACTIVE:
+            return False
+        self._context.cancel_jobs([job])
+        return True
+
+    def inspect_row_failure(self, key: str, job_id: UUID) -> bool:
+        """Show why job ``job_id`` of row ``key`` failed, through the row menu's ``Inspect failure``.
+
+        Returns ``False`` without showing anything for a job that has not
+        ended, or that the page's row ``key`` does not show.
+        """
+
+        job = self._row_job_now(key, job_id)
+        if job is None or job.status != JobStatus.ENDED:
+            return False
+        self._view.inspect_failed_requested.emit([key])
+        return True
+
+    def show_row(self, key: str, job_id: UUID | None = None) -> bool:
+        """Show this page with the row of job ``job_id`` selected, else row ``key``.
+
+        A job an earlier definition binds shows under its own row (a
+        completed result's ``result:<id>``), so it is found by the job. Returns
+        whether the page lists the row.
+        """
+
+        if job_id is not None:
+            row_key = self.key_for_job(job_id)
+            if row_key is None:
+                # The job has no row on this page: show no other row in its place.
+                return False
+            key = str(row_key)
+        route = self.route
+        if route is not None:
+            self._deps.show_page(route)
+        return self._view.select_rows_for_keys([key])
 
     def _rows_with_active_legacy_singlepoint(self, keys: list[object]) -> list[tuple[str, str]]:
         """Return ``(label, status)`` for selected rows whose legacy singlepoint is active."""

@@ -22,6 +22,7 @@ from mufinder.services.energy_barrier_hops import (
     energy_barrier_neb_line,
     energy_barrier_row_farms,
     hops_linking_transition_state,
+    hops_through_site,
     saved_transition_state_actions,
 )
 from mufinder.services.energy_barrier_names import energy_barrier_hop_names
@@ -851,3 +852,27 @@ def test_the_hops_linking_a_transition_state_are_listed(tmp_path: Path) -> None:
     assert hops_linking_transition_state(document, definition, [definition], linked.id) == (
         "source-key-3",
     )
+
+
+def test_hops_through_a_site_are_those_starting_or_ending_there_in_its_charge_state(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path, paths=2)
+    site = document.sites[UUID(source["reactant_site_id"])]
+    _job, muonium_key = add_second_charge_state_relaxation(
+        document, site, charge_state="muonium", species=("Si", "Si", "H:mu")
+    )
+
+    assert hops_through_site(document, source["reactant_site_id"]) == (
+        "source-key",
+        "source-key-2",
+    )
+    assert hops_through_site(document, source["product_site_id"]) == (
+        "source-key",
+        "source-key-2",
+    )
+    # The site's muonium relaxation is another source, which no hop uses.
+    assert hops_through_site(document, muonium_key) == ()
+    assert hops_through_site(document, "") == ()
+    assert hops_through_site(None, source["reactant_site_id"]) == ()

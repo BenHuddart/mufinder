@@ -64,12 +64,74 @@ DIRECT_LINES: tuple[tuple[str, str], ...] = (
     ("hessian", "Saddle Hessian"),
     ("initial_hessian", "Initial Hessian"),
     ("final_hessian", "Final Hessian"),
+    # ``Run missing Hessians…`` on a row of its own under the Hessian lines: what a
+    # submission puts on those lines (``Cancel``) never takes its place.
+    ("hessian_batch", ""),
     ("result", "Result"),
 )
 NEB_LINES: tuple[tuple[str, str], ...] = (
     ("seed", "Seed"),
     ("band", "Band"),
 )
+
+#: What each Hessian line calls its site in the ids and accessible names of its actions.
+HESSIAN_LINE_ROLES: dict[str, str] = {
+    "hessian": "saddle",
+    "initial_hessian": "initial",
+    "final_hessian": "final",
+}
+
+
+def hessian_action_id(verb: str, role: str) -> str:
+    """The id of a Hessian line's action: ``configure``, ``run_local``, ``run_cluster``,
+    ``cancel``, ``inspect`` or ``show`` for the ``saddle``, ``initial`` or ``final`` line."""
+
+    if verb in ("run_local", "run_cluster"):
+        return f"run_{role}_hessian_{verb.removeprefix('run_')}"
+    return f"{verb}_{role}_hessian"
+
+
+_HESSIAN_ACTION_NAMES = {
+    "configure": "Configure {} Hessian",
+    "run_local": "Run {} Hessian locally",
+    "run_cluster": "Run {} Hessian on cluster",
+    "cancel": "Cancel {} Hessian",
+    "inspect": "Inspect {} Hessian failure",
+    "show": "Show {} Hessian in Quantum Corrections",
+}
+
+
+def hessian_action_name(verb: str, site: str) -> str:
+    """The accessible name of a Hessian line's action for its ``site`` (``saddle``, ``endpoint``…)."""
+
+    return _HESSIAN_ACTION_NAMES[verb].format(site)
+
+
+def _hessian_link(role: str) -> tuple[str, str, str]:
+    """A Hessian line's ``Quantum Corrections →`` link."""
+
+    return (
+        hessian_action_id("show", role),
+        "Quantum Corrections →",
+        hessian_action_name("show", role),
+    )
+
+
+def _hessian_row_actions(role: str) -> tuple[tuple[str, str, str], ...]:
+    """A Hessian line's actions on its Quantum Corrections row, in the order they show."""
+
+    texts = {
+        "configure": "Configure…",
+        "run_local": "Run local",
+        "run_cluster": "Run on cluster",
+        "cancel": "Cancel",
+        "inspect": "Inspect failure",
+    }
+    return tuple(
+        (hessian_action_id(verb, role), text, hessian_action_name(verb, role))
+        for verb, text in texts.items()
+    )
+
 
 #: Each line's actions: id, button text and accessible name, in the order they show.
 LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
@@ -87,11 +149,21 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
         ("inspect_relaxation", "Inspect failure", "Inspect transition-state relaxation failure"),
     ),
     "hessian": (
+        *_hessian_row_actions("saddle"),
         ("run_hessian", "Run muon Hessian…", "Run muon Hessian"),
         ("open_modes", "Open modes", "Open Hessian modes"),
     ),
-    "initial_hessian": (("open_initial_modes", "Open modes", "Open initial Hessian modes"),),
-    "final_hessian": (("open_final_modes", "Open modes", "Open final Hessian modes"),),
+    "initial_hessian": (
+        *_hessian_row_actions("initial"),
+        ("open_initial_modes", "Open modes", "Open initial Hessian modes"),
+    ),
+    "final_hessian": (
+        *_hessian_row_actions("final"),
+        ("open_final_modes", "Open modes", "Open final Hessian modes"),
+    ),
+    "hessian_batch": (
+        ("run_missing_hessians", "Run missing Hessians…", "Run missing muon Hessians"),
+    ),
     "result": (
         ("nudge", "Nudge off ridge…", "Nudge transition state off ridge"),
         ("mark_stopping", "Mark as stopping site", "Mark transition state as stopping site"),
@@ -120,6 +192,7 @@ LINE_LINKS: dict[str, tuple[str, str, str]] = {
         "Muon Sites →",
         "Show transition-state relaxation in Muon Sites",
     ),
+    **{line_id: _hessian_link(role) for line_id, role in HESSIAN_LINE_ROLES.items()},
 }
 
 #: What the card says while the page has hops but none is current.
@@ -132,7 +205,14 @@ ROUTES_TOOLTIP = (
     "Either can be run on its own, or both, to compare them."
 )
 #: Pairs of a line's actions that sit on one row: beside the status or below, together.
-_KEPT_TOGETHER = (("run_local", "run_cluster"), ("run_relaxation_local", "run_relaxation_cluster"))
+_KEPT_TOGETHER = (
+    ("run_local", "run_cluster"),
+    ("run_relaxation_local", "run_relaxation_cluster"),
+    *(
+        (hessian_action_id("run_local", role), hessian_action_id("run_cluster", role))
+        for role in HESSIAN_LINE_ROLES.values()
+    ),
+)
 #: Lines whose buttons stay together: all beside the status where they fit, else all below.
 _BUTTONS_AS_ONE = frozenset({"relaxation"})
 #: The one line under the heading that says so where it is always seen.
@@ -225,6 +305,9 @@ class _CardLine:
         self.status.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.status.setAccessibleName(f"{caption} status")
         top.addWidget(self.status, 1, Qt.AlignmentFlag.AlignVCenter)
+        # A line with no caption is a row of buttons alone, from the line's start.
+        self.caption.setVisible(bool(caption))
+        self.status.setVisible(bool(caption))
         # The buttons beside the status, and those that do not fit there, under the details.
         self.inline_row = QWidget(self.container)
         style_inline_group(self.inline_row)
@@ -325,7 +408,11 @@ class _CardLine:
                 unit.setVisible(any(not member.isHidden() for member in members))
         shown = [unit for unit in self._units if not unit.isHidden()]
         status = self.status.fontMetrics().horizontalAdvance(self.status.text())
-        caption = self.caption.minimumWidth() or self.caption.sizeHint().width()
+        caption = (
+            (self.caption.minimumWidth() or self.caption.sizeHint().width())
+            if not self.caption.isHidden()
+            else -form_spacing()
+        )
         used = caption + form_spacing() + status
         count = 0
         for unit in shown:

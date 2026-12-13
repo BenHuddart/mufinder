@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from mufinder.domain.cluster import ClusterConfig
-from mufinder.domain.enums import JobStatus, WorkflowStage
+from mufinder.domain.enums import JobActivity, JobStatus, WorkflowStage
 from mufinder.domain.models import CalculationRun, Job, MuonSite, Result, Structure
 from mufinder.services.project_service import ProjectDocument, ProjectService
 from mufinder.workflow.quantum import QUANTUM_SINGLEPOINT_CALC_TYPE
@@ -425,14 +425,19 @@ class _FakeLocalSubmissionDialog:
 
 
 def fake_local_submission(
-    window: MainWindow, monkeypatch: pytest.MonkeyPatch, *, accept: bool = True
+    window: MainWindow,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    accept: bool = True,
+    start: bool = False,
 ) -> list[list[Job]]:
     """Answer the local submission dialog with ``accept``, and record what it submits.
 
     Everything up to the runner runs for real: the dialog's answer, the
     previous output cleared for a start-again, the run-again plan applied and
     the inputs rebuilt. The local runner is replaced by a recorder, which
-    returns the jobs each submission handed it.
+    returns the jobs each submission handed it; with ``start`` it also puts
+    them in ``submitting``, as a runner starting them does.
     """
 
     from mufinder.app import jobs_controller as jobs_controller_module
@@ -452,6 +457,10 @@ def fake_local_submission(
     submitted: list[list[Job]] = []
 
     def submit_local_jobs(jobs, **_kwargs):
+        if start:
+            for job in jobs:
+                job.status = JobStatus.ACTIVE
+                job.activity = JobActivity.SUBMITTING
         submitted.append(list(jobs))
         return SubmissionOutcome(submitted_jobs=tuple(jobs))
 
