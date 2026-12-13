@@ -718,7 +718,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     viewer = widget._preview_viewer
     assert viewer is not None
     column = widget._viewer_column.layout()
-    assert widget._popout_viewer_button.text() == "Pop out viewer"
+    assert widget._popout_viewer_button.text() == "Pop out"
 
     widget._popout_viewer_button.click()
 
@@ -748,7 +748,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     assert widget._viewer_popout_window is None
     assert widget._viewer_popout_placeholder is None
     assert column.itemAt(0).widget() is viewer
-    assert widget._popout_viewer_button.text() == "Pop out viewer"
+    assert widget._popout_viewer_button.text() == "Pop out"
     assert widget.isAncestorOf(widget._preview_next_button)
     widget.close()
 
@@ -3492,7 +3492,7 @@ def test_clip_to_hop_is_on_by_default_and_keeps_the_atoms_near_the_hop(qapp) -> 
 
     widget = EnergyBarriersWidget()
     check = widget._clip_to_hop_check
-    assert check.text() == "Clip to hop"
+    assert check.text() == "Clip"
     assert check.accessibleName() == "Clip to hop"
     assert check.isChecked()
     # Nothing shown yet: the control says why it cannot clip.
@@ -3518,7 +3518,7 @@ def test_clip_to_hop_is_on_by_default_and_keeps_the_atoms_near_the_hop(qapp) -> 
     assert len(viewer._pyvista_ghost_indices) > 0
     assert check.isEnabled()
     assert check.toolTip() == "Show only the atoms within 4 Å of the hop; the rest are ghosted."
-    # The control is in the viewer's own control row, before Pop out viewer.
+    # The control is in the viewer's own control row, before Pop out.
     assert check.parentWidget() is viewer._controls_layout.parentWidget()
     widget.close()
 
@@ -3752,3 +3752,33 @@ def test_clip_to_hop_finds_the_band_atoms_only_once_ticked(qapp, monkeypatch) ->
     assert calls == [1]
     assert widget._preview_viewer.atom_focus()
     widget.close()
+
+
+def test_the_viewer_controls_share_one_row_at_the_smallest_window(qapp) -> None:
+    previous_mode = current_palette().mode
+    apply_theme(qapp, THEME_LIGHT)
+    widget = EnergyBarriersWidget()
+    try:
+        widget.set_path_preview(
+            structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+        )
+        widget.show()
+        qapp.processEvents()
+        viewer = widget._preview_viewer
+        # The viewer's width in a 1160 × 776 window with the job dashboard open.
+        viewer.setFixedWidth(565)
+        qapp.processEvents()
+
+        rows = {
+            control.mapTo(viewer, control.rect().center()).y() // 20
+            for control in (
+                viewer._reset_view_button,
+                widget._clip_to_hop_check,
+                widget._popout_viewer_button,
+            )
+        }
+
+        assert len(rows) == 1
+    finally:
+        widget.close()
+        apply_theme(qapp, previous_mode)

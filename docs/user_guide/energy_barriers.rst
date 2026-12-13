@@ -204,7 +204,7 @@ The viewer
   Shows the current hop: before its band, the pristine supercell framed on the
   hop (see `A hop before its band`_); with a finished band, the selected image
   of the band, with the ``◀ Image n / N ▶`` stepper at the end of the viewer's
-  controls, beside ``Pop out viewer`` where the row has room and on a row of its
+  controls, beside ``Pop out`` where the row has room and on a row of its
   own otherwise. Either way the camera looks across the hop, with the hop
   running left to right across the middle of the view with its own length,
   and never less than 1.5 Å, of host on each side, so a hop of 1.5 Å or more spans
@@ -213,7 +213,7 @@ The viewer
   markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
   the viewer is blank and only the card speaks.
 
-  ``Clip to hop``, ticked when the page opens, shows at full strength only the
+  ``Clip`` (Clip to hop), ticked when the page opens, shows at full strength only the
   atoms within 4 Å of the hop: of the straight hop, of the hop through its linked
   saddle, or of the band's muon track. Periodic images count, so an atom of the
   next cell near a hop that crosses the cell's boundary is drawn there, outside
@@ -745,7 +745,7 @@ Bohr and Hartree/Bohr); the parser converts every image to eV, Å and eV/Å on r
 so the viewer shows each image's cell and atoms at the same scale as every other
 structure in the project.
 
-``Pop out viewer`` moves the structure viewer into its own resizable window,
+``Pop out`` moves the structure viewer into its own resizable window,
 ``Energy Barriers - Structure viewer``, while it
 stays linked to the page, which is useful for larger supercells on small screens.
 The window floats above the main window and takes the image stepper with it, so the

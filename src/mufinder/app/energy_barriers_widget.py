@@ -152,7 +152,7 @@ _MINIMUM_VIEWER_WIDTH_CHARS = 48
 _VIEWER_KEPT_WIDTH = 560
 
 _SELECT_A_HOP_HINT = "Select a hop to see it, or its band once it has run."
-#: While ``Clip to hop`` is ticked, the atoms within this distance of the hop show at
+#: While ``Clip`` is ticked, the atoms within this distance of the hop show at
 #: full strength and the rest are ghosted, in Å.
 CLIP_RADIUS_ANG = 4.0
 _CLIP_TO_HOP_TOOLTIP = (
@@ -1059,7 +1059,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         style_hint_text(self._preview_viewer_placeholder)
         column_layout.addWidget(self._preview_viewer_placeholder, 1)
 
-        self._popout_viewer_button = QPushButton("Pop out viewer")
+        self._popout_viewer_button = QPushButton("Pop out")
         self._popout_viewer_button.setToolTip(
             "Open the structure viewer in its own resizable window. It stays linked to this page."
         )
@@ -1068,7 +1068,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         # Joins the viewer's control row, so the pop-out window carries it too. A
         # session choice: it stays as the user left it while the page lives.
         # No parent until the viewer's control row takes it, so it never shows alone.
-        self._clip_to_hop_check = QCheckBox("Clip to hop")
+        # Short labels keep the row, with Pop out, on one line at the smallest window.
+        self._clip_to_hop_check = QCheckBox("Clip")
         self._clip_to_hop_check.setAccessibleName("Clip to hop")
         self._clip_to_hop_check.setChecked(True)
         self._clip_to_hop_check.toggled.connect(self._apply_clip)
@@ -1447,7 +1448,7 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         The endpoints are marked, an arrow runs between them (through the linked
         saddle's diamond when there is one), and the camera frames the unwrapped
-        hop. While ``Clip to hop`` is ticked only the atoms near the hop show at
+        hop. While ``Clip`` is ticked only the atoms near the hop show at
         full strength. ``Reset view`` frames the whole cell.
         """
 
@@ -1553,7 +1554,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     ) -> None:
         """Hold what finds the atom images near what the viewer shows; ``None`` says why not.
 
-        The images are found the first time ``Clip to hop`` needs them, so an
+        The images are found the first time ``Clip`` needs them, so an
         unticked box costs nothing.
         """
 
@@ -1896,7 +1897,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             column_layout.setStretchFactor(viewer, 3)
             placeholder.deleteLater()
             viewer.show()
-        self._popout_viewer_button.setText("Pop out viewer")
+        self._popout_viewer_button.setText("Pop out")
         self._popout_viewer_button.setEnabled(viewer is not None and viewer.has_structure())
         window.deleteLater()
         if self.isVisible():
@@ -2069,7 +2070,7 @@ def _band_with_muon_track(
     the image before, so no atom jumps across the cell between images. The viewer
     draws each image's muon where the track puts it, so the muon, its highlight and
     its on-top marker stay together where the band crosses a cell boundary, and an
-    atom ``Clip to hop`` keeps at an image across the boundary stays there as the
+    atom ``Clip`` keeps at an image across the boundary stays there as the
     band steps. The images come back unchanged, with no track, unless each has one
     muon and the band shares one cell and one list of atoms.
     """

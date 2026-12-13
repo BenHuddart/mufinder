@@ -2951,7 +2951,7 @@ structure again from the current side, and ``keep_in_view(points)`` does so only
 when one of ``points`` is off the canvas. A view that moves to another subject
 calls one of them: the transition state chooser fits the structure again when its
 hop changes, and Muon Sites generation keeps its marked sites in view. Energy Barriers'
-``Clip to hop`` sets it to the images
+``Clip`` sets it to the images
 ``science.energy_barriers.periodic_images_near_path`` finds within 4 Å of the hop,
 or ``periodic_images_near_band`` over all the images of a band, whose atoms the
 page first unwraps along the band (``unwrapped_frames``) so one translation names
