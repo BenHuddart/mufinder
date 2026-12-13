@@ -1804,3 +1804,179 @@ def test_cluster_setup_dialog_keeps_node_memory_exactly(qapp) -> None:
     saved = next(config for config in load_cluster_configs(settings) if config.name == "PSI")
     assert saved.node_groups[0] == ClusterNodeGroup(count=388, processes=64, memory_gb=1234.565)
     dialog.close()
+
+
+# ------------------------------------------------- built-in profile defaults
+
+
+def _old_scarf_settings() -> _FakeSettings:
+    """Saved SCARF and Redwood profiles; SCARF still has its old cores and no nodes."""
+
+    settings = _FakeSettings()
+    defaults = {config.name: config for config in load_cluster_configs(_FakeSettings())}
+    save_cluster_configs(
+        settings,
+        [
+            replace(
+                defaults["SCARF"],
+                cores_per_node=24,
+                node_groups=(),
+                username="alice",
+                default_working_directory="/work4/isis/alice",
+                default_walltime="2-00:00:00",
+            ),
+            defaults["Redwood"],
+        ],
+    )
+    return settings
+
+
+def _notice_lines(dialog: ClusterSetupDialog) -> list[str]:
+    if dialog._defaults_notice.isHidden():
+        return []
+    return dialog._defaults_list.text().splitlines()
+
+
+def test_an_old_built_in_profile_shows_how_it_differs_from_the_defaults(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog.show()
+    qapp.processEvents()
+
+    assert dialog._name_edit.text() == "SCARF"
+    assert dialog._defaults_notice.isVisible()
+    assert (
+        dialog._defaults_heading.text()
+        == "This profile differs from MuFinder's current defaults for SCARF:"
+    )
+    assert _notice_lines(dialog) == [
+        "Cores per node: 24 (default 64)",
+        "Node groups: none (default 2 groups with memory per node)",
+    ]
+    # Read out with the button, for a screen reader reaching it by Tab.
+    assert "Cores per node: 24 (default 64)" in (
+        dialog._update_defaults_button.accessibleDescription()
+    )
+
+    # Redwood matches its preset, and a custom profile is never compared.
+    dialog._select_cluster("Redwood")
+    assert _notice_lines(dialog) == []
+    dialog._add_button.click()
+    assert dialog._name_edit.text() == "Cluster 1"
+    assert _notice_lines(dialog) == []
+    dialog.close()
+
+
+def test_the_defaults_notice_follows_edits_to_the_form(qapp) -> None:
+    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+
+    dialog._cores_per_node_spin.setValue(64)
+    assert _notice_lines(dialog) == ["Node groups: none (default 2 groups with memory per node)"]
+
+    dialog._hostname_edit.setText("old.example.org")
+    assert _notice_lines(dialog)[0] == "Host name: old.example.org (default ui1.scarf.rl.ac.uk)"
+    dialog._hostname_edit.setText("ui1.scarf.rl.ac.uk")
+
+    dialog._add_node_group_button.click()
+    assert _notice_lines(dialog) == [
+        "Node groups: 1 group without memory per node (default 2 groups with memory per node)"
+    ]
+    dialog._remove_node_group_button.click()
+    assert _notice_lines(dialog) == ["Node groups: none (default 2 groups with memory per node)"]
+
+    # User settings never count.
+    dialog._username_edit.setText("bob")
+    dialog._walltime_edit.setText("12:00:00")
+    assert len(_notice_lines(dialog)) == 1
+
+    # Renamed, the profile is no longer the built-in one.
+    dialog._name_edit.setText("My SCARF")
+    assert _notice_lines(dialog) == []
+    dialog._name_edit.setText("SCARF")
+    assert len(_notice_lines(dialog)) == 1
+    dialog.close()
+
+
+def test_update_to_defaults_asks_first_and_keeps_the_user_settings(
+    qapp, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = _old_scarf_settings()
+    dialog = ClusterSetupDialog(settings=settings)
+    prompts: list[tuple[str, str, str]] = []
+
+    def decline(_parent, title, text, _detail="", accept_label="Remove", *_a, **_k):  # noqa: ANN001
+        prompts.append((title, text, accept_label))
+        return False
+
+    monkeypatch.setattr(dialog_module.workflow_table_utils, "confirm_destructive", decline)
+    dialog._update_defaults_button.click()
+
+    assert prompts == [
+        (
+            "Update to defaults",
+            "Update this profile to MuFinder's current defaults for SCARF?",
+            "Update to defaults",
+        )
+    ]
+    assert dialog._cores_per_node_spin.value() == 24
+    assert dialog._node_table.rowCount() == 0
+
+    monkeypatch.setattr(
+        dialog_module.workflow_table_utils, "confirm_destructive", lambda *_a, **_k: True
+    )
+    dialog._update_defaults_button.click()
+
+    assert dialog._cores_per_node_spin.value() == 64
+    assert dialog._node_table.rowCount() == 2
+    assert _notice_lines(dialog) == []
+    assert dialog._username_edit.text() == "alice"
+    assert dialog._working_dir_edit.text() == "/work4/isis/alice"
+    assert dialog._walltime_edit.text() == "2-00:00:00"
+    # Nothing is saved before OK.
+    assert load_cluster_config(settings, "SCARF").cores_per_node == 24
+
+    dialog._accept_and_save()
+
+    saved = load_cluster_config(settings, "SCARF")
+    assert saved.cores_per_node == 64
+    assert len(saved.node_groups) == 2
+    assert saved.username == "alice"
+    assert saved.default_walltime == "2-00:00:00"
+
+
+def test_update_to_defaults_is_dropped_on_cancel(qapp) -> None:
+    settings = _old_scarf_settings()
+    dialog = ClusterSetupDialog(settings=settings)
+
+    dialog._update_defaults_button.click()
+    assert dialog._cores_per_node_spin.value() == 64
+    dialog._button_box.button(QDialogButtonBox.StandardButton.Cancel).click()
+
+    assert load_cluster_config(settings, "SCARF").cores_per_node == 24
+    assert load_cluster_config(settings, "SCARF").node_groups == ()
+
+
+def test_update_to_defaults_is_reached_and_pressed_from_the_keyboard(qapp) -> None:
+    from PySide6.QtWidgets import QPushButton
+
+    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    open_and_take_focus(dialog)
+    dialog._cluster_list.setFocus(Qt.FocusReason.TabFocusReason)
+    QApplication.processEvents()
+
+    reached = []
+    for _ in range(8):
+        reached.append(press_key(Qt.Key.Key_Tab))
+        if reached[-1] is dialog._update_defaults_button:
+            break
+    assert reached[-1] is dialog._update_defaults_button
+    # The buttons below the cluster list come first, then the notice.
+    assert [w.text() for w in reached if isinstance(w, QPushButton)][:3] == [
+        "Add",
+        "Duplicate",
+        "Remove",
+    ]
+    press_key(Qt.Key.Key_Space)
+
+    assert dialog._cores_per_node_spin.value() == 64
+    assert _notice_lines(dialog) == []
+    dialog.close()

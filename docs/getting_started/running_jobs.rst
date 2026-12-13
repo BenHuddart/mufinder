@@ -1268,6 +1268,40 @@ stored globally, including built-in SCARF and Redwood presets.
   limit; the limits are the node list on the ``Nodes`` tab (see `Cluster
   nodes`_).
 
+Built-in profiles and MuFinder's defaults
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A saved profile keeps the values it was saved with, so a SCARF or Redwood
+profile saved by an earlier MuFinder can hold settings that MuFinder's built-in
+presets have since changed. A profile counts as built-in when its name is
+``SCARF`` or ``Redwood`` (in any letter case); a renamed copy is a custom
+profile and is never compared.
+
+A built-in profile's settings fall into two kinds:
+
+- **Cluster properties**, the same for every user of the cluster: host name and
+  port; whether a jump host is used, with its host name and port; queue system;
+  template script; CASTEP executable; cores per node; keyword shell init; the
+  four scheduler command paths; the default queue and the queue list; and the
+  node groups on the ``Nodes`` tab.
+- **Your own settings**, never compared and never changed: the cluster name,
+  usernames, authentication methods, SSH key paths, password keyring use, the
+  default remote working directory, default walltime, default memory requests
+  and ``Generate keywords using``.
+
+When a built-in profile's cluster properties differ from the current preset,
+the dialog shows *This profile differs from MuFinder's current defaults for
+SCARF:* above the tabs, with one line per difference, such as ``Cores per node:
+24 (default 64)``. The list scrolls past three lines. It is worked out again as
+you edit: setting a value back to the default removes its line. The warning
+does not stop you saving a profile that differs.
+
+``Update to defaults`` asks first, then gives every cluster property its default
+value in the dialog and leaves your own settings as they are. Like any other
+edit, the change is saved when you press ``OK`` and dropped by ``Cancel``. When
+it changes the host or jump host, passwords typed in a submission dialog are
+asked for again, as after any other host edit.
+
 Job script templates
 ^^^^^^^^^^^^^^^^^^^^
 
@@ -1659,8 +1693,10 @@ The presets record the nodes their schedulers listed on 12 December 2026:
 A saved profile keeps the node list and ``Cores per node`` it was saved with,
 including a list with no memory figures, which the memory check skips. A SCARF
 or Redwood profile on the preset's host saved without any node list takes the
-preset's (see :doc:`/compatibility_policy`). Enter the figures above on the
-``Nodes`` tab to have an older saved profile checked against them.
+preset's (see :doc:`/compatibility_policy`). An older saved SCARF or Redwood
+profile lists its node groups as a difference from the defaults, and ``Update to
+defaults`` puts the figures above in (see `Built-in profiles and MuFinder's
+defaults`_).
 
 Monitoring and retrieval
 ~~~~~~~~~~~~~~~~~~~~~~~~

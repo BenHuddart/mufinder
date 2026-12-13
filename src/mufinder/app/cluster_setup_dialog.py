@@ -42,15 +42,25 @@ from mufinder.app.cluster_ui_utils import (
 from mufinder.app.decimal_input import DecimalLineEdit
 from mufinder.app.template_editor_dialog import TemplateEditorDialog
 from mufinder.app.theme import (
+    SPACING,
     page_margins,
+    reading_scroll_area,
     style_help_button,
     style_hint_text,
     style_inline_group,
     style_tab_widget,
+    style_transparent_surface,
+    style_warning_text,
     track_item_view_corners,
 )
 from mufinder.app.workflow_table_utils import bind_delete_shortcuts
-from mufinder.cluster_setup import load_cluster_configs, save_cluster_configs
+from mufinder.cluster_setup import (
+    builtin_cluster,
+    builtin_profile_differences,
+    load_cluster_configs,
+    save_cluster_configs,
+    with_builtin_cluster_properties,
+)
 from mufinder.domain.cluster import ClusterConfig, ClusterNodeGroup, ClusterQueue
 from mufinder.services.cluster_queues import node_group_issues, queue_issues, walltime_issue
 from mufinder.services.script_template import (
@@ -100,6 +110,10 @@ _NODE_PROCESSES_COLUMN = 1
 _NODE_MEMORY_COLUMN = 2
 _NODE_HEADERS = ("Nodes", "Processes per node", "Memory per node (GB)")
 
+# The list of differences from a built-in preset shows this many lines and
+# scrolls beyond them, so the dialog stays short enough for a small screen.
+_DEFAULTS_LIST_LINES = 3
+
 
 def _plain_number(value: float) -> str:
     """``value`` as typed: ``257`` for a whole number, otherwise its shortest exact form."""
@@ -144,6 +158,9 @@ class ClusterSetupDialog(QDialog):
         # the shown cluster's, and every cluster's seen with one, by name.
         self._builtin_template = ""
         self._builtin_templates: dict[str, str] = {}
+        # Set while a cluster's values are put into the form, so the defaults
+        # notice is worked out once, from the whole cluster.
+        self._loading_form = False
 
         self.setWindowTitle("Remote cluster connections")
         self.resize(1000, 580)
@@ -155,13 +172,18 @@ class ClusterSetupDialog(QDialog):
 
         body.addWidget(self._build_cluster_list_panel())
 
+        editor = QVBoxLayout()
+        editor.setContentsMargins(0, 0, 0, 0)
+        editor.setSpacing(SPACING.sm)
+        editor.addWidget(self._build_defaults_notice())
         self._tabs = QTabWidget(self)
         style_tab_widget(self._tabs)
         self._tabs.addTab(self._build_connection_tab(), "Connection")
         self._tabs.addTab(self._build_scheduler_tab(), "Scheduler")
         self._tabs.addTab(self._build_queues_tab(), "Queues")
         self._tabs.addTab(self._build_nodes_tab(), "Nodes")
-        body.addWidget(self._tabs, 1)
+        editor.addWidget(self._tabs, 1)
+        body.addLayout(editor, 1)
 
         bottom_row = QHBoxLayout()
         self._test_button = QPushButton("Test connection", self)
@@ -216,6 +238,39 @@ class ClusterSetupDialog(QDialog):
             buttons.addWidget(button)
         panel_layout.addLayout(buttons)
         return panel
+
+    def _build_defaults_notice(self) -> QWidget:
+        """The warning a built-in profile shows when it differs from its preset."""
+
+        notice = QWidget(self)
+        style_inline_group(notice)
+        notice_layout = QHBoxLayout(notice)
+        notice_layout.setContentsMargins(0, 0, 0, 0)
+        text_column = QVBoxLayout()
+        text_column.setSpacing(SPACING.xs)
+        self._defaults_heading = QLabel(notice)
+        self._defaults_heading.setTextFormat(Qt.TextFormat.PlainText)
+        self._defaults_heading.setWordWrap(True)
+        style_warning_text(self._defaults_heading)
+        text_column.addWidget(self._defaults_heading)
+        self._defaults_list = QLabel(notice)
+        self._defaults_list.setTextFormat(Qt.TextFormat.PlainText)
+        self._defaults_list.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+        self._defaults_scroll = reading_scroll_area(notice)
+        self._defaults_scroll.setAccessibleName("Differences from the defaults")
+        style_transparent_surface(self._defaults_scroll.viewport())
+        self._defaults_scroll.setWidget(self._defaults_list)
+        text_column.addWidget(self._defaults_scroll)
+        notice_layout.addLayout(text_column, 1)
+        self._update_defaults_button = QPushButton("Update to defaults", notice)
+        self._update_defaults_button.setToolTip(
+            "Give the settings listed MuFinder's current values for this cluster. Usernames, "
+            "sign-in, the working directory, walltime and memory are kept."
+        )
+        notice_layout.addWidget(self._update_defaults_button, 0, Qt.AlignmentFlag.AlignTop)
+        self._defaults_notice = notice
+        notice.setVisible(False)
+        return notice
 
     @staticmethod
     def _new_form() -> QFormLayout:
@@ -617,9 +672,38 @@ class ClusterSetupDialog(QDialog):
         self._node_table.itemSelectionChanged.connect(self._refresh_node_buttons)
         self._edit_queue_template_button.clicked.connect(lambda: self._edit_queue_template())
         self._clear_queue_template_button.clicked.connect(self._clear_queue_template)
+        self._update_defaults_button.clicked.connect(self._update_to_defaults)
+        self._connect_defaults_notice()
         self._test_button.clicked.connect(self._test_connection)
         self._button_box.accepted.connect(self._accept_and_save)
         self._button_box.rejected.connect(self.reject)
+
+    def _connect_defaults_notice(self) -> None:
+        """Work the defaults notice out again whenever a cluster property is edited."""
+
+        def refresh(*_args: object) -> None:
+            self._refresh_defaults_notice()
+
+        for edit in (
+            self._hostname_edit,
+            self._jump_hostname_edit,
+            self._castep_exec_edit,
+            self._keyword_shell_init_edit,
+            self._submit_command_edit,
+            self._queue_check_command_edit,
+            self._cancel_command_edit,
+            self._accounting_command_edit,
+        ):
+            edit.textChanged.connect(refresh)
+        for spin in (self._port_spin, self._jump_port_spin, self._cores_per_node_spin):
+            spin.valueChanged.connect(refresh)
+        self._jump_enabled_check.toggled.connect(refresh)
+        self._queue_system_combo.currentTextChanged.connect(refresh)
+        self._default_queue_combo.currentTextChanged.connect(refresh)
+        for table in (self._queue_table, self._node_table):
+            table.itemChanged.connect(refresh)
+            table.model().rowsInserted.connect(refresh)
+            table.model().rowsRemoved.connect(refresh)
 
     # ---------------------------------------------------------- cluster list
 
@@ -776,6 +860,14 @@ class ClusterSetupDialog(QDialog):
     # ------------------------------------------------------------- form state
 
     def _load_selected_config(self) -> None:
+        self._loading_form = True
+        try:
+            self._put_selected_config_in_form()
+        finally:
+            self._loading_form = False
+        self._refresh_defaults_notice()
+
+    def _put_selected_config_in_form(self) -> None:
         config = self._selected_config()
         self._loaded_index = self._selected_index() if config is not None else -1
         if config is None:
@@ -919,6 +1011,63 @@ class ClusterSetupDialog(QDialog):
         )
         self._template_builtin_button.setEnabled(custom_file or bool(text.strip()))
         self._template_file_button.setVisible(custom_file and bool(text.strip()))
+        # The name decides whether the profile is a built-in one.
+        self._refresh_defaults_notice()
+
+    def _refresh_defaults_notice(self) -> None:
+        """Show how a built-in profile, as the form shows it, differs from its preset."""
+
+        if self._loading_form:
+            return
+        config = self._config_from_form(self._selected_config() or _new_cluster_config(""))
+        differences = builtin_profile_differences(config)
+        preset = builtin_cluster(config.name)
+        if not differences or preset is None:
+            self._defaults_notice.setVisible(False)
+            return
+        heading = f"This profile differs from MuFinder's current defaults for {preset.name}:"
+        lines = [difference.text() for difference in differences]
+        self._defaults_heading.setText(heading)
+        self._defaults_list.setText("\n".join(lines))
+        self._update_defaults_button.setAccessibleDescription(" ".join([heading, *lines]))
+        self._defaults_scroll.setFixedHeight(self._defaults_list_height(len(lines)))
+        self._defaults_notice.setVisible(True)
+
+    def _defaults_list_height(self, line_count: int) -> int:
+        """Fit up to ``_DEFAULTS_LIST_LINES`` lines; a longer list scrolls."""
+
+        shown = min(line_count, _DEFAULTS_LIST_LINES)
+        content = self._defaults_list.fontMetrics().lineSpacing() * shown
+        margins = self._defaults_scroll.viewportMargins()
+        frame = 2 * self._defaults_scroll.frameWidth()
+        return content + margins.top() + margins.bottom() + frame
+
+    def _update_to_defaults(self) -> None:
+        """Give the shown built-in profile its preset's cluster properties, once confirmed.
+
+        The form changes, as for any other edit: OK saves it and Cancel drops it.
+        """
+
+        index = self._selected_index()
+        if not 0 <= index < len(self._configs):
+            return
+        config = self._config_from_form(self._configs[index])
+        preset = builtin_cluster(config.name)
+        if preset is None or not builtin_profile_differences(config):
+            return
+        if not workflow_table_utils.confirm_destructive(
+            self,
+            "Update to defaults",
+            f"Update this profile to MuFinder's current defaults for {preset.name}?",
+            "The settings listed take the default values, which are saved when you press OK. "
+            "Usernames, sign-in methods, key paths, the working directory, walltime, memory "
+            "and keyword generation are kept.",
+            accept_label="Update to defaults",
+        ):
+            return
+        self._configs[index] = with_builtin_cluster_properties(config)
+        self._load_selected_config()
+        self._tabs.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def _set_keyword_mode(self, mode: str) -> None:
         index = self._keyword_mode_combo.findData(mode.strip().lower())
@@ -1087,6 +1236,7 @@ class ClusterSetupDialog(QDialog):
             template_item.setToolTip("")
         self._queue_table.blockSignals(blocked)
         self._refresh_queue_buttons()
+        self._refresh_defaults_notice()
 
     def _selected_queue_row(self) -> int:
         rows = sorted({index.row() for index in self._queue_table.selectionModel().selectedRows()})

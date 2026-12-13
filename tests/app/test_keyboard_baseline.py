@@ -222,9 +222,10 @@ def _parameter_tall(ctx):
 
 def _cluster_setup(ctx):
     from mufinder.app.cluster_setup_dialog import ClusterSetupDialog
-    from tests.app.test_cluster_setup_dialog import _FakeSettings
+    from tests.app.test_cluster_setup_dialog import _old_scarf_settings
 
-    return ClusterSetupDialog(settings=_FakeSettings())
+    # An old saved SCARF profile, so the notice of its differences shows.
+    return ClusterSetupDialog(settings=_old_scarf_settings())
 
 
 def _template_editor(ctx):

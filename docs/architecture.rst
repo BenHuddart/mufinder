@@ -114,7 +114,11 @@ it before NumPy and the local runner reads which variables it set; see
 :doc:`/quality_and_automation`, Native thread pools), ``mufinder.castep_setup`` (saved CASTEP setup and
 keyword-catalog management, used by the app), and ``mufinder.cluster_setup``
 (the built-in cluster presets and the ``QSettings`` persistence of cluster
-configurations, used by the app). ``castep_setup`` and ``cluster_setup``
+configurations, used by the app; it also holds the one split of ``ClusterConfig``
+fields into cluster properties and user settings, ``CLUSTER_PROPERTY_FIELDS`` and
+``USER_SETTING_FIELDS``, with ``builtin_profile_differences`` and
+``with_builtin_cluster_properties``, which compare a saved built-in profile with its
+preset and update it). ``castep_setup`` and ``cluster_setup``
 depend on ``PySide6.QtCore`` but not on widgets, so no layer package imports
 them; the ``ClusterConfig`` record that services consume lives in
 ``mufinder.domain.cluster``. Keep new code out of this top level unless it is
