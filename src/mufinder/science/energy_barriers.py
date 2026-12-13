@@ -157,16 +157,29 @@ _VERDICT_RANK = {
 class HopSymmetry(StrEnum):
     """What the site symmetry of a hop's sampled positions found, for the line above them.
 
-    ``CONSTRAINED``: at least one sampled position has zero force along the straight
-    hop by symmetry. ``IDENTITY_ONLY``: every sampled position's site symmetry is
-    verified to be the identity alone. ``UNDETERMINED``: the host's symmetry could not
-    be detected. ``MIXED``: anything else, which has no line.
+    ``CONSTRAINED``: at least one sampled position is judged an exchange point or a
+    point on a line or plane through both sites (:data:`CONSTRAINING_VERDICTS`).
+    ``IDENTITY_ONLY``: every sampled position's site symmetry is verified to be the
+    identity alone. ``UNDETERMINED``: the host's symmetry could not be detected.
+    ``MIXED``: anything else, which has no line.
     """
 
     CONSTRAINED = "constrained"
     IDENTITY_ONLY = "identity_only"
     UNDETERMINED = "undetermined"
     MIXED = "mixed"
+
+
+#: Verdicts that make the force along the straight hop zero by symmetry.
+ZERO_ALONG_HOP_VERDICTS = frozenset(
+    {SiteVerdict.ZERO_FORCE_AT_MIDPOINT, SiteVerdict.EXCHANGE_AXIS, SiteVerdict.EXCHANGE_PLANE}
+)
+#: Verdicts that put both sites on the candidate's line or plane.
+THROUGH_BOTH_VERDICTS = frozenset(
+    {SiteVerdict.LINE_THROUGH_BOTH_SITES, SiteVerdict.PLANE_THROUGH_BOTH_SITES}
+)
+#: Verdicts that constrain the hop: a ``CONSTRAINED`` hop has a row with one of them.
+CONSTRAINING_VERDICTS = ZERO_ALONG_HOP_VERDICTS | THROUGH_BOTH_VERDICTS
 
 
 @dataclass(frozen=True, slots=True)
@@ -3290,7 +3303,7 @@ def discover_transition_state_candidates(
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
     if not symmetry_determined:
         hop_symmetry = HopSymmetry.UNDETERMINED
-    elif any(cand.site is not None and cand.site.along_hop_force_zero for cand in labelled):
+    elif any(cand.verdict in CONSTRAINING_VERDICTS for cand in labelled):
         hop_symmetry = HopSymmetry.CONSTRAINED
     elif labelled and all(
         cand.site is not None and cand.site.operation_count == 1 for cand in labelled

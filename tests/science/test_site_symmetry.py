@@ -395,6 +395,48 @@ def test_translated_images_are_judged_with_their_own_lift() -> None:
     assert judgement.verdict is SiteVerdict.EXCHANGE_PLANE
 
 
+# A strongly sheared, unreduced cell: b leans more than a whole a along x, and c is tilted.
+SHEARED = np.array([[4.0, 0.0, 0.0], [6.5, 1.2, 0.0], [1.1, -0.7, 3.0]])
+
+
+@pytest.mark.parametrize("shift", [(0, 0, 0), (2, -3, 1), (-4, 5, -2)])
+def test_a_sheared_cell_finds_each_site_operation_s_lift_in_any_image(shift) -> None:
+    # Inversion is a symmetry of every lattice. Its operation through p0 is given with a
+    # translation several cells away, and p is a translated image of p0, so the lattice
+    # shift fixing p is far from zero and must be found in the lattice metric.
+    p0 = np.array([0.3, 0.2, 0.4])
+    point = p0 + np.asarray(shift, dtype=float)
+    rotations = np.array([np.eye(3), -np.eye(3)])
+    translations = np.array([[0.0, 0.0, 0.0], 2.0 * p0 + np.array([3.0, -7.0, 2.0])])
+    across = np.array([0.4, 0.3, 0.2]) @ np.linalg.inv(SHEARED)  # 0.54 Å, Cartesian
+    noise = np.array([2e-5, -1e-5, 1.5e-5])  # well inside the tolerance
+
+    action, judgement = _judge(
+        rotations,
+        point - across + noise,
+        point + across,
+        point=point,
+        translations=translations,
+        lattice=SHEARED,
+    )
+
+    assert action.determined
+    assert [op.action for op in action.operations] == [PairAction.FIXES_BOTH, PairAction.SWAPS]
+    assert judgement.verdict is SiteVerdict.ZERO_FORCE_AT_MIDPOINT
+
+    # Off the midpoint the same lift sends the pair to a different pair.
+    _action, off = _judge(
+        rotations,
+        point - across,
+        point + 2.0 * across,
+        point=point,
+        translations=translations,
+        lattice=SHEARED,
+    )
+    assert off.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE
+    assert off.moving_operation == (OperationKind.INVERSION, 1)
+
+
 def test_one_lift_per_operation_never_invents_an_exchange() -> None:
     # A mirror x -> -x. At x = 1/2 its lift is x -> 1 - x, which sends sites at
     # x = -0.2 and 0.2 elsewhere; only the lift x -> -x swaps them, and it does not

@@ -327,8 +327,13 @@ def test_along_110_the_off_hop_2b_point_is_not_a_direct_saddle(cof2_discoveries)
 
 def test_only_identity_voronoi_and_wyckoff_seeds_are_geometric_extras(cof2_discoveries) -> None:
     generic = cof2_discoveries["generic to 4c"]
-    # Two special points off this generic hop have no force at all, so the line counts them.
-    assert generic.hop_symmetry is HopSymmetry.CONSTRAINED
+    # Special points off this generic hop all move the pair: excluded rows do not make a
+    # constrained hop, whatever their force, so the hop is mixed and has no line.
+    assert generic.hop_symmetry is HopSymmetry.MIXED
+    assert any(
+        cand.verdict is SiteVerdict.NOT_A_DIRECT_SADDLE and cand.site.along_hop_force_zero
+        for cand in generic.candidates
+    )
     assert generic.hop_operation_count == 0
     assert generic.candidates[0].source == "idpp_midpoint"
     assert generic.candidates[0].verdict is SiteVerdict.GEOMETRIC_SEED

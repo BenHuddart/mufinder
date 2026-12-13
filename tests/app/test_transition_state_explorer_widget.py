@@ -31,6 +31,7 @@ from mufinder.app.transition_state_explorer_widget import (
     RANKED_LAST_TEXT,
     TOO_CLOSE_TEXT,
     VERDICT_SENTENCE,
+    hop_symmetry_text,
     ExplorerCandidateState,
     ExplorerHopOption,
     SavedTransitionStateRow,
@@ -1849,7 +1850,8 @@ def test_candidates_show_their_verdict_distance_and_every_method(explorer, qapp)
     # The hop line counts the sampled positions with zero force along the hop.
     assert explorer._hop_symmetry_label.isVisible()
     assert explorer._hop_symmetry_label.text() == (
-        "1 sampled position has zero force along the straight hop by symmetry."
+        "1 sampled position has zero force along the straight hop by symmetry. "
+        "1 sampled position lies on a line or plane through both sites."
     )
 
 
@@ -2062,6 +2064,31 @@ def test_clear_seeds_are_listed_ahead_of_an_occupied_idpp_seed(explorer, qapp) -
     assert _column(table, 1)[0] == "Geometric seed"
     assert table.item(0, 1).toolTip().endswith("Found by Voronoi aperture.")
     assert explorer.active_candidate_state().candidate_index == 0
+
+
+@pytest.mark.parametrize(
+    ("sites", "line"),
+    [
+        # Only exchange verdicts count as zero force along the hop.
+        (
+            (_EXCHANGE_AXIS, _EXCHANGE_AXIS, _SEED),
+            "2 sampled positions have zero force along the straight hop by symmetry.",
+        ),
+        ((_LINE, _SEED), "1 sampled position lies on a line or plane through both sites."),
+        # An excluded row is not counted, even with zero force along the hop.
+        (
+            (_MOVED_BY_INVERSION, _LINE),
+            "1 sampled position lies on a line or plane through both sites.",
+        ),
+        ((_MOVED_BY_INVERSION, _SEED), ""),
+    ],
+)
+def test_the_hop_line_counts_only_rows_whose_verdict_constrains_the_hop(sites, line) -> None:
+    exchange, *_rest = _evidence_candidates()
+    candidates = [replace(exchange, site=site) for site in sites]
+
+    assert hop_symmetry_text(HopSymmetry.CONSTRAINED, candidates) == line
+    assert hop_symmetry_text(HopSymmetry.MIXED, candidates) == ""
 
 
 @pytest.mark.parametrize("hop_symmetry", [HopSymmetry.IDENTITY_ONLY, HopSymmetry.UNDETERMINED])

@@ -625,9 +625,9 @@ Energy barriers
   0.8 Å from every host atom; closer candidates rank last but stay listed),
   then by verdict, then by distance to the finite hop segment. Geometric
   Voronoi and Wyckoff seeds sit under a collapsed ``Details`` toggle, and a
-  line above the list counts the sampled positions with zero force along the
-  hop, or says only the identity was found or the symmetry could not be
-  determined.
+  line above the list counts the sampled positions judged an exchange point
+  (zero force along the hop) and those on a line or plane through both sites,
+  or says only the identity was found or the symmetry could not be determined.
 - Each ``Hops`` row shows ``Hop`` (name and length), ``Status``, signed
   ``Forward``, ``Fwd + ΔZPE`` and ``Reverse``, ``Method`` (``NEB`` or
   ``direct``), per-row ``Configure…`` and per-row ``x`` removal (plus

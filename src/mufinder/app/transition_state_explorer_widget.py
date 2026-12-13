@@ -81,6 +81,8 @@ from mufinder.science.energy_barriers import (
     LocusEvaluation,
     PositionSymmetry,
     TransitionStateCandidate,
+    THROUGH_BOTH_VERDICTS,
+    ZERO_ALONG_HOP_VERDICTS,
     clip_plane_to_cell_mesh,
     distance_to_hop_segment_ang,
     evaluate_locus_position,
@@ -230,9 +232,11 @@ HOP_SYMMETRY_TEXT = {
     HopSymmetry.UNDETERMINED: "Symmetry could not be determined.",
 }
 ZERO_ALONG_HOP_COUNT_TEXT = "{count} zero force along the straight hop by symmetry."
+THROUGH_BOTH_COUNT_TEXT = "{count} on a line or plane through both sites."
 _HOP_SYMMETRY_TOOLTIP = {
     HopSymmetry.CONSTRAINED: (
-        "Counted over the positions MuFinder sampled for this hop, in the pristine host."
+        "Counted over the positions MuFinder sampled for this hop, in the pristine host. "
+        "Positions that cannot be a direct saddle are not counted."
     ),
     HopSymmetry.IDENTITY_ONLY: (
         "No operation of the pristine host other than the identity fixes any position "
@@ -662,14 +666,24 @@ def hop_symmetry_text(
     """The line above a hop's candidates; empty when there is none."""
 
     if hop_symmetry is HopSymmetry.CONSTRAINED:
-        count = sum(
-            1 for cand in candidates if cand.site is not None and cand.site.along_hop_force_zero
-        )
-        if count:
-            return ZERO_ALONG_HOP_COUNT_TEXT.format(
-                count=plural(count, "sampled position has", "sampled positions have")
+        # Only the verdicts count: a position excluded as a direct saddle is not counted,
+        # whatever its force sentence says.
+        exchange = sum(1 for cand in candidates if cand.verdict in ZERO_ALONG_HOP_VERDICTS)
+        through_both = sum(1 for cand in candidates if cand.verdict in THROUGH_BOTH_VERDICTS)
+        sentences = []
+        if exchange:
+            sentences.append(
+                ZERO_ALONG_HOP_COUNT_TEXT.format(
+                    count=plural(exchange, "sampled position has", "sampled positions have")
+                )
             )
-        return ""
+        if through_both:
+            sentences.append(
+                THROUGH_BOTH_COUNT_TEXT.format(
+                    count=plural(through_both, "sampled position lies", "sampled positions lie")
+                )
+            )
+        return " ".join(sentences)
     return HOP_SYMMETRY_TEXT.get(hop_symmetry, "") if hop_symmetry is not None else ""
 
 

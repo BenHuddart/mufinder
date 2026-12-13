@@ -704,8 +704,11 @@ line``, ``2D plane`` or ``3D general``, with its site symmetry) is in the
 A line above the list counts what the sampled positions show:
 
 - ``N sampled positions have zero force along the straight hop by
-  symmetry.``: the candidates whose operations make the force along the
-  straight hop zero, excluded ones included;
+  symmetry.``: the candidates judged ``Zero force at midpoint``, ``Exchange
+  axis`` or ``Exchange plane``;
+- ``N sampled positions lie on a line or plane through both sites.``: the
+  candidates judged ``Line through both sites`` or ``Plane through both
+  sites``. When both kinds are present, both sentences are shown;
 - ``Only the identity was found at the sampled positions.``: every candidate
   is a geometric seed;
 - ``Symmetry could not be determined.``: the host's symmetry could not be
@@ -715,9 +718,11 @@ A line above the list counts what the sampled positions show:
   relaxed site needs the symmetry to map its endpoints onto the hop, so there
   the chooser shows the failure with ``Retry`` instead.
 
-A hop with some operations found but none making the force along the hop zero
-shows no line. The positions counted are only those MuFinder sampled: a point
-it did not try is not ruled out.
+Only verdicts are counted: a ``Not a direct saddle`` candidate is not, even
+when its sentence says the force along the hop is zero there. A hop with none
+of these verdicts that is not identity-only shows no line. The positions
+counted are only those MuFinder sampled: a point it did not try is not ruled
+out.
 
 A hop before its band
 ---------------------
