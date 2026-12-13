@@ -2805,3 +2805,32 @@ def test_unwrapped_frames_keeps_every_atom_on_its_side_of_the_cell_boundary() ->
         ],
     )
     assert unwrapped_frames([], lattice) == []
+
+
+@pytest.mark.parametrize("pass_size", [1, 7, 1 << 16])
+def test_periodic_images_search_gives_one_answer_whatever_its_pass_size(
+    monkeypatch, pass_size
+) -> None:
+    from mufinder.science.energy_barriers import (
+        periodic_images_near_band,
+        periodic_images_near_path,
+    )
+
+    monkeypatch.setattr(eb, "_IMAGE_SEARCH_PASS", pass_size)
+    lattice = np.array([[4.0, 0.0, 0.0], [2.9, 3.1, 0.0], [1.2, -0.8, 3.6]])
+    rng = np.random.default_rng(11)
+    frames = [rng.uniform(-0.1, 1.1, size=(9, 3)) for _ in range(3)]
+    track = np.array([[0.2, 0.1, 0.3], [2.6, 1.9, 1.4], [5.1, 2.2, 3.9]])
+
+    expected_band = sorted(
+        {
+            image
+            for frame in frames
+            for image in _images_near_path_by_brute_force(frame, lattice, track, 3.0)
+        }
+    )
+
+    assert periodic_images_near_path(frames[0], lattice, track, 3.0) == (
+        _images_near_path_by_brute_force(frames[0], lattice, track, 3.0)
+    )
+    assert periodic_images_near_band(frames, lattice, track, 3.0) == expected_band

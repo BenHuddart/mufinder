@@ -158,6 +158,10 @@ CLIP_RADIUS_ANG = 4.0
 _CLIP_TO_HOP_TOOLTIP = (
     f"Show only the atoms within {CLIP_RADIUS_ANG:g} Å of the hop; the rest are ghosted."
 )
+_POP_OUT_TOOLTIP = (
+    "Open the structure viewer in its own resizable window. It stays linked to this page."
+)
+_RESTORE_VIEWER_TOOLTIP = "Put the structure viewer back on this page and close its window."
 _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP = "Available when the viewer shows a hop."
 _EXPORT_PROFILE_TEXT = "Export profile…"
 _EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a hop whose band has finished to export its profile."
@@ -1060,9 +1064,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         column_layout.addWidget(self._preview_viewer_placeholder, 1)
 
         self._popout_viewer_button = QPushButton("Pop out")
-        self._popout_viewer_button.setToolTip(
-            "Open the structure viewer in its own resizable window. It stays linked to this page."
-        )
+        self._popout_viewer_button.setAccessibleName("Pop out viewer")
+        self._popout_viewer_button.setToolTip(_POP_OUT_TOOLTIP)
         self._popout_viewer_button.clicked.connect(self._toggle_viewer_popout)
 
         # Joins the viewer's control row, so the pop-out window carries it too. A
@@ -1879,6 +1882,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         window.show()
         self._viewer_popout_window = window
         self._popout_viewer_button.setText("Restore viewer")
+        self._popout_viewer_button.setAccessibleName("Restore viewer")
+        self._popout_viewer_button.setToolTip(_RESTORE_VIEWER_TOOLTIP)
 
     def _restore_viewer_from_popout(self) -> None:
         window = self._viewer_popout_window
@@ -1898,6 +1903,8 @@ class EnergyBarriersWidget(SourceTableWidget):
             placeholder.deleteLater()
             viewer.show()
         self._popout_viewer_button.setText("Pop out")
+        self._popout_viewer_button.setAccessibleName("Pop out viewer")
+        self._popout_viewer_button.setToolTip(_POP_OUT_TOOLTIP)
         self._popout_viewer_button.setEnabled(viewer is not None and viewer.has_structure())
         window.deleteLater()
         if self.isVisible():

@@ -77,6 +77,8 @@ _PATH_SYMMETRY_SPINS = "mufinder_path_symmetry_spins"
 _SPIN_MATCH_RELATIVE_TOLERANCE = 0.05
 # Images of one band share a cell, which the `.ts` file repeats digit for digit.
 _BAND_CELL_TOLERANCE_ANG = 1e-6
+# Candidate atom images a periodic-image search tests in one pass (about 6 MB of work arrays).
+_IMAGE_SEARCH_PASS = 1 << 16
 #: How far, in Å, a muon may sit from the image of a site calculation's muon that
 #: :func:`site_image_rotation` matches it to. It admits a calculation run on a slightly
 #: different relaxation of the site (0.03 Å for the GdRu2Si2 phonons of site 2) and is
@@ -773,6 +775,24 @@ def periodic_images_near_path(
     radius = float(radius_ang)
     lattice = lattice_matrix(lattice_vectors, error=EnergyBarrierError)
     fractional = np.asarray(fractional_positions, dtype=float).reshape(-1, 3)
+    found = _images_near_path(fractional, lattice, path_cartesian, radius)
+    return sorted((int(row), translation) for row, translation in found)
+
+
+def _images_near_path(
+    fractional: np.ndarray,
+    lattice: np.ndarray,
+    path_cartesian: Sequence[Sequence[float]],
+    radius: float,
+) -> list[tuple[int, tuple[int, int, int]]]:
+    """The ``(row, translation)`` images of ``fractional`` within ``radius`` of the path.
+
+    Rows and translations are searched in passes of at most
+    ``_IMAGE_SEARCH_PASS`` candidate images, so the memory held stays bounded in
+    any cell however skew, and only candidates inside the path's box grown by the
+    radius reach the exact distance.
+    """
+
     path = np.asarray(path_cartesian, dtype=float).reshape(-1, 3)
     if (
         not len(fractional)
@@ -798,21 +818,30 @@ def periodic_images_near_path(
     spans = np.maximum(last - first + 1, 0).max(axis=0)
     if np.any(spans <= 0):
         return []
-    steps = np.stack(
-        np.meshgrid(*(np.arange(span) for span in spans), indexing="ij"), axis=-1
-    ).reshape(-1, 3)
+    step_count = int(np.prod(spans))
+    steps_per_pass = min(step_count, _IMAGE_SEARCH_PASS)
+    rows_per_pass = max(1, _IMAGE_SEARCH_PASS // steps_per_pass)
     found: list[tuple[int, tuple[int, int, int]]] = []
-    # One atom at a time, so the memory held is the box's translations, not that
-    # times the number of atoms.
-    for atom in range(len(fractional)):
-        translations = first[atom] + steps
-        translations = translations[np.all(translations <= last[atom], axis=-1)]
-        if not len(translations):
-            continue
-        points = (fractional[atom] + translations) @ lattice
-        near = translations[_distances_to_polyline(points, path) <= radius + 1e-9]
-        found.extend((atom, (int(t[0]), int(t[1]), int(t[2]))) for t in near)
-    return sorted(found)
+    for step_start in range(0, step_count, steps_per_pass):
+        indexes = np.arange(step_start, min(step_start + steps_per_pass, step_count))
+        steps = np.stack(np.unravel_index(indexes, tuple(int(span) for span in spans)), axis=-1)
+        for row_start in range(0, len(fractional), rows_per_pass):
+            block = slice(row_start, row_start + rows_per_pass)
+            translations = first[block, None, :] + steps[None, :, :]
+            rows, columns = np.nonzero(np.all(translations <= last[block, None, :], axis=-1))
+            if not len(rows):
+                continue
+            images = translations[rows, columns]
+            rows = rows + row_start
+            points = (fractional[rows] + images) @ lattice
+            boxed = np.all((points >= low) & (points <= high), axis=1)
+            rows, images, points = rows[boxed], images[boxed], points[boxed]
+            near = _distances_to_polyline(points, path) <= radius + 1e-9
+            found.extend(
+                (row, (t[0], t[1], t[2]))
+                for row, t in zip(rows[near].tolist(), images[near].tolist(), strict=True)
+            )
+    return found
 
 
 def periodic_images_near_band(
@@ -828,10 +857,21 @@ def periodic_images_near_band(
     of the path in at least one frame, so stepping the band keeps one set of atoms.
     """
 
-    found: set[tuple[int, tuple[int, int, int]]] = set()
-    for frame in frames:
-        found.update(periodic_images_near_path(frame, lattice_vectors, path_cartesian, radius_ang))
-    return sorted(found)
+    stacked = [np.asarray(frame, dtype=float).reshape(-1, 3) for frame in frames]
+    if not stacked:
+        return []
+    count = len(stacked[0])
+    if any(len(frame) != count for frame in stacked):
+        found: set[tuple[int, tuple[int, int, int]]] = set()
+        for frame in stacked:
+            found.update(
+                periodic_images_near_path(frame, lattice_vectors, path_cartesian, radius_ang)
+            )
+        return sorted(found)
+    # Every frame's atoms searched together, each row standing for atom row % count.
+    lattice = lattice_matrix(lattice_vectors, error=EnergyBarrierError)
+    rows = _images_near_path(np.concatenate(stacked), lattice, path_cartesian, float(radius_ang))
+    return sorted({(row % count, translation) for row, translation in rows})
 
 
 def _distances_to_polyline(points: np.ndarray, path: np.ndarray) -> np.ndarray:

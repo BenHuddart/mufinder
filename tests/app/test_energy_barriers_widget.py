@@ -719,6 +719,8 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     assert viewer is not None
     column = widget._viewer_column.layout()
     assert widget._popout_viewer_button.text() == "Pop out"
+    assert widget._popout_viewer_button.accessibleName() == "Pop out viewer"
+    assert widget._popout_viewer_button.toolTip().startswith("Open the structure viewer")
 
     widget._popout_viewer_button.click()
 
@@ -732,6 +734,10 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     assert window.windowFlags() & Qt.WindowType.Tool
     assert column.itemAt(0).widget() is widget._viewer_popout_placeholder
     assert widget._popout_viewer_button.text() == "Restore viewer"
+    assert widget._popout_viewer_button.accessibleName() == "Restore viewer"
+    assert widget._popout_viewer_button.toolTip() == (
+        "Put the structure viewer back on this page and close its window."
+    )
     # The stepper goes with the viewer, in its control row.
     assert window.isAncestorOf(widget._preview_next_button)
 
@@ -749,6 +755,7 @@ def test_energy_barriers_widget_viewer_popout_and_restore(qapp) -> None:
     assert widget._viewer_popout_placeholder is None
     assert column.itemAt(0).widget() is viewer
     assert widget._popout_viewer_button.text() == "Pop out"
+    assert widget._popout_viewer_button.accessibleName() == "Pop out viewer"
     assert widget.isAncestorOf(widget._preview_next_button)
     widget.close()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
@@ -1826,4 +1827,50 @@ def test_selecting_a_site_off_the_zoomed_view_fits_the_host_again(qapp) -> None:
     qapp.processEvents()
     assert camera.parallel_scale > 0.9 * fitted
     assert viewer._points_on_canvas([[9.5, 9.5, 9.5]])
+    widget.close()
+
+
+def test_retyping_a_manual_coordinate_refits_only_once_it_is_entered(qapp) -> None:
+    from PySide6.QtTest import QTest
+
+    widget = MuonGenerationWidget()
+    widget.show()
+    widget.set_host_structure(host_structure(lattice=10.0))
+    widget._set_current_method("manual")
+    widget._manual_coord_system.setCurrentText("fractional")
+    for edit, value in ((widget._manual_x, 0.3), (widget._manual_y, 0.5), (widget._manual_z, 0.5)):
+        edit.setValue(value)
+        edit.editingFinished.emit()
+    qapp.processEvents()
+    viewer = widget._viewer
+    camera = viewer._canvas.plotter.camera
+    fitted = camera.parallel_scale
+    # Zoom right in on the marker at x = 3 Å.
+    offset = np.asarray(camera.position, dtype=float) - np.asarray(camera.focal_point, dtype=float)
+    camera.focal_point = (3.0, 5.0, 5.0)
+    camera.position = tuple(np.array([3.0, 5.0, 5.0]) + offset)
+    camera.parallel_scale = 0.2 * fitted
+    viewer._poll_pyvista_camera()
+    zoomed = camera.parallel_scale
+
+    # Retype x as 0.29: the marker follows each keystroke, through x = 0 Å off the
+    # zoomed view, and the camera stays.
+    widget._manual_x.setFocus()
+    widget._manual_x.selectAll()
+    QTest.keyClicks(widget._manual_x, "0")
+    qapp.processEvents()
+    assert viewer._point_overlay_specs[0].positions[0][0] == pytest.approx(0.0)
+    assert camera.parallel_scale == pytest.approx(zoomed)
+    QTest.keyClicks(widget._manual_x, ".29")
+    QTest.keyClick(widget._manual_x, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert viewer._point_overlay_specs[0].positions[0][0] == pytest.approx(2.9)
+    assert camera.parallel_scale == pytest.approx(zoomed)
+
+    # A coordinate entered off the view refits the host.
+    widget._manual_x.selectAll()
+    QTest.keyClicks(widget._manual_x, "0.95")
+    QTest.keyClick(widget._manual_x, Qt.Key.Key_Return)
+    qapp.processEvents()
+    assert camera.parallel_scale > 0.9 * fitted
     widget.close()
