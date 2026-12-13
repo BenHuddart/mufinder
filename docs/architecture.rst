@@ -2945,7 +2945,12 @@ them (across cell boundaries too), spin arrows, picking and the selection
 highlight follow them, and every other atom is one faint, unpickable ghost actor
 (no image ghosts every atom). A geometry update moves the focused images and the
 ghosts in place; loading a structure, view-preserving or not, clears the focus,
-and no other page sets one. A rebuild keeps the camera's zoom. Energy Barriers'
+and no other page sets one. A rebuild of the scene and an in-place move of the
+atoms keep the camera's zoom and pan; ``frame_structure()`` fits the whole
+structure again from the current side, and ``keep_in_view(points)`` does so only
+when one of ``points`` is off the canvas. A view that moves to another subject
+calls one of them: the transition state chooser fits the structure again when its
+hop changes, and Muon Sites generation keeps its marked sites in view. Energy Barriers'
 ``Clip to hop`` sets it to the images
 ``science.energy_barriers.periodic_images_near_path`` finds within 4 Å of the hop,
 or ``periodic_images_near_band`` over all the images of a band, whose atoms the

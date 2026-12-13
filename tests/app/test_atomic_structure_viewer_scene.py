@@ -6,6 +6,7 @@ point, selection, bond and spin overlays that update without a full re-render.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import dataclasses
 from types import SimpleNamespace
 
@@ -1687,5 +1688,87 @@ def test_a_scene_rebuild_keeps_the_zoom_the_user_set(qapp) -> None:
         viewer._show_cell.setChecked(False)
 
         assert camera.parallel_scale == pytest.approx(zoomed)
+    finally:
+        viewer.close()
+
+
+def _zoom_and_pan(viewer: AtomicStructureViewer, *, zoom: float, pan: Sequence[float]) -> None:
+    """Zoom and pan the live camera as a mouse would, then let the viewer notice."""
+
+    camera = viewer._canvas.plotter.camera
+    shift = np.asarray(pan, dtype=float)
+    camera.focal_point = tuple(np.asarray(camera.focal_point, dtype=float) + shift)
+    camera.position = tuple(np.asarray(camera.position, dtype=float) + shift)
+    camera.parallel_scale = zoom * camera.parallel_scale
+    viewer._poll_pyvista_camera()
+
+
+@pytest.mark.parametrize("with_focus", [False, True])
+def test_moving_the_atoms_in_place_keeps_the_zoom_the_user_set(qapp, with_focus) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        if with_focus:
+            viewer.set_atom_focus(_FOCUS)
+        _zoom_and_pan(viewer, zoom=0.4, pan=(0.0, 0.5, 0.0))
+        camera = viewer._canvas.plotter.camera
+        zoomed = camera.parallel_scale
+        focal = tuple(camera.focal_point)
+        actor = viewer._pyvista_atom_actor
+
+        viewer.update_structure_geometry_preserving_view(
+            dataclasses.replace(
+                structure,
+                fractional_positions=[[0.06, 0.5, 0.5], [0.81, 0.5, 0.5], [0.5, 0.12, 0.5]],
+            )
+        )
+
+        assert viewer._pyvista_atom_actor is actor  # moved in place, not rebuilt
+        assert camera.parallel_scale == pytest.approx(zoomed)
+        assert tuple(camera.focal_point) == pytest.approx(focal)
+    finally:
+        viewer.close()
+
+
+def test_frame_structure_fits_everything_again_from_the_same_side(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        fitted_scale = camera.parallel_scale
+        fitted_focal = tuple(camera.focal_point)
+        viewer._axis.view_init(elev=20.0, azim=40.0)
+        viewer._store_view()
+        direction = viewer.current_view_direction()
+        _zoom_and_pan(viewer, zoom=0.3, pan=(1.5, -1.0, 0.0))
+
+        viewer.frame_structure()
+
+        assert camera.parallel_scale == pytest.approx(fitted_scale)
+        assert tuple(camera.focal_point) == pytest.approx(fitted_focal)
+        assert viewer.current_view_direction() == pytest.approx(direction, abs=1e-6)
+    finally:
+        viewer.close()
+
+
+def test_keep_in_view_refits_only_when_a_point_is_off_the_canvas(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        fitted_scale = camera.parallel_scale
+        _zoom_and_pan(viewer, zoom=0.25, pan=(0.0, 0.0, 0.0))
+        zoomed = camera.parallel_scale
+        focal = np.asarray(camera.focal_point, dtype=float)
+
+        viewer.keep_in_view([focal])
+        assert camera.parallel_scale == pytest.approx(zoomed)
+
+        viewer.keep_in_view([focal, focal + 4.0 * np.asarray(camera.up, dtype=float)])
+        assert camera.parallel_scale == pytest.approx(fitted_scale)
     finally:
         viewer.close()

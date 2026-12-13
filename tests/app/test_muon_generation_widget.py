@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from PySide6.QtCore import QEvent, QPointF, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QAbstractItemView, QDialog, QLabel, QSizePolicy, QWidget
@@ -1774,4 +1775,61 @@ def test_widget_bulk_staging_disabled_without_active_host(qapp) -> None:
     assert widget._active_host is None
     assert widget._create_jobs_btn.text() == "Create relaxation jobs…"
     assert not widget._create_jobs_btn.isEnabled()
+    widget.close()
+
+
+def test_selecting_a_site_off_the_zoomed_view_fits_the_host_again(qapp) -> None:
+    widget = MuonGenerationWidget()
+    widget.show()
+    widget.set_host_structure(
+        Structure(
+            label="Host",
+            lattice_vectors=[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
+            species=["Si", "Si"],
+            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
+        )
+    )
+    widget.set_sites(
+        [
+            {
+                "id": "a",
+                "label": "Site A",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.5, 0.5, 0.5],
+            },
+            {
+                "id": "b",
+                "label": "Site B",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.52, 0.5, 0.5],
+            },
+            {
+                "id": "c",
+                "label": "Site C",
+                "method": "random",
+                "status": "generated",
+                "fractional": [0.95, 0.95, 0.95],
+            },
+        ]
+    )
+    qapp.processEvents()
+    viewer = widget._viewer
+    widget._site_table.selectRow(0)
+    qapp.processEvents()
+    camera = viewer._canvas.plotter.camera
+    fitted = camera.parallel_scale
+    # Zoom right in on site A, at the cell's centre.
+    camera.parallel_scale = 0.2 * fitted
+    viewer._poll_pyvista_camera()
+
+    widget._site_table.selectRow(1)  # next to A: the zoom stays
+    qapp.processEvents()
+    assert camera.parallel_scale == pytest.approx(0.2 * fitted)
+
+    widget._site_table.selectRow(2)  # in the far corner: the host is fitted again
+    qapp.processEvents()
+    assert camera.parallel_scale > 0.9 * fitted
+    assert viewer._points_on_canvas([[9.5, 9.5, 9.5]])
     widget.close()

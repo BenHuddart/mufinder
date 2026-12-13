@@ -1550,3 +1550,5 @@ class MuonGenerationWidget(QWidget):
                 }
             ]
         )
+        # A zoom or pan the user made stays while it shows every marked site.
+        self._viewer.keep_in_view(positions)

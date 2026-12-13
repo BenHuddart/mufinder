@@ -3586,7 +3586,7 @@ def test_clip_to_hop_follows_the_hop_shown_and_stays_off_once_unticked(qapp) -> 
     widget.close()
 
 
-def test_clip_to_hop_keeps_one_set_of_atoms_while_the_band_steps(qapp) -> None:
+def test_clip_to_hop_keeps_one_set_of_atoms_and_the_zoom_while_the_band_steps(qapp) -> None:
     widget = EnergyBarriersWidget()
     # The muon crosses the a boundary; the first Si moves 1 Å towards it by the last image.
     muons = [(11.0 / 12.0, 0.5, 0.5), (1.0 / 24.0, 0.5, 0.5), (1.0 / 12.0, 0.5, 0.5)]
@@ -3602,10 +3602,16 @@ def test_clip_to_hop_keeps_one_set_of_atoms_while_the_band_steps(qapp) -> None:
     muon = len(structures[0].species) - 1
     assert (muon, (0, 0, 0)) in kept
     first_si = viewer._pyvista_all_atom_positions[0].copy()
+    camera = viewer._canvas.plotter.camera
+    camera.parallel_scale = 0.5 * camera.parallel_scale
+    viewer._poll_pyvista_camera()
+    zoomed = camera.parallel_scale
 
     for _step in range(2):
         widget._preview_next_button.click()
         assert viewer.atom_focus() == kept
+        # A zoom the user made stays while the band steps.
+        assert camera.parallel_scale == pytest.approx(zoomed)
 
     # The host still moves frame to frame.
     np.testing.assert_allclose(

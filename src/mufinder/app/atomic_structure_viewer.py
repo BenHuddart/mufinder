@@ -2485,6 +2485,56 @@ class AtomicStructureViewer(QWidget):
         # The camera never stands nearer than 1 Å (_apply_pyvista_camera).
         return max(height / (2.0 * _PARALLEL_SCALE_PER_SPAN), 1.0 / _FIT_DISTANCE_PER_SPAN)
 
+    def frame_structure(self) -> None:
+        """Fit the whole structure again, looking from the side the camera looks from now.
+
+        A zoom or pan the user made is dropped. Call it when the viewer moves to
+        another subject (another hop, another site) whose markers the kept view
+        could leave off the canvas.
+        """
+
+        self._store_view()
+        self._limits = None
+        self._auto_fit = None
+        self._pyvista_camera_snapshot = None
+        self._render()
+        self.view_state_changed.emit()
+
+    def keep_in_view(self, points: Sequence[Sequence[float]]) -> None:
+        """Keep the user's view while ``points`` (Cartesian, Å) are all on the canvas; else refit.
+
+        The refit is :meth:`frame_structure`'s.
+        """
+
+        array = np.asarray(points, dtype=float).reshape(-1, 3)
+        if not len(array) or not np.all(np.isfinite(array)):
+            return
+        if not self._points_on_canvas(array):
+            self.frame_structure()
+
+    def _points_on_canvas(self, points: np.ndarray) -> bool:
+        """Whether the camera, as it stands, shows every one of ``points``.
+
+        True while no camera is placed yet: the next fit frames the whole scene.
+        """
+
+        snapshot = self._current_pyvista_camera_snapshot()
+        if snapshot is None or self._limits is None:
+            return True
+        position, focal_point, up, parallel_scale = snapshot
+        forward = _normalized_vector(focal_point - position, np.array([0.0, 0.0, -1.0]))
+        up = _normalized_vector(
+            up - float(np.dot(up, forward)) * forward, np.array([0.0, 1.0, 0.0])
+        )
+        right = np.cross(forward, up)
+        offsets = np.asarray(points, dtype=float) - focal_point
+        half_height = float(parallel_scale)
+        half_width = half_height * self._canvas_aspect()
+        return bool(
+            np.all(np.abs(offsets @ right) <= half_width)
+            and np.all(np.abs(offsets @ up) <= half_height)
+        )
+
     def visible_extent_ang(self) -> tuple[float, float] | None:
         """How wide and tall the view is at the framed centre, in Å; ``None`` before framing."""
 
@@ -4250,12 +4300,26 @@ class AtomicStructureViewer(QWidget):
         *,
         focal_point: np.ndarray | tuple[float, float, float] = (0.0, 0.0, 0.0),
     ) -> None:
+        """Light the scene, keeping the zoom of a camera already in parallel projection.
+
+        Turning parallel projection on sets the scale from the camera distance,
+        which would drop a zoom the user made.
+        """
+
+        camera = getattr(plotter, "camera", None)
+        kept_scale = (
+            float(camera.parallel_scale)
+            if camera is not None and bool(getattr(camera, "parallel_projection", False))
+            else None
+        )
         _configure_pyvista_vesta_style(
             plotter,
             pv,
             light_direction=self._pyvista_light_direction,
             focal_point=focal_point,
         )
+        if kept_scale is not None:
+            camera.parallel_scale = kept_scale
 
     def _pyvista_camera_signature(self) -> tuple[float, ...] | None:
         if self._backend_name != "pyvista":
