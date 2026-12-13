@@ -249,9 +249,11 @@ class ClusterSetupDialog(QDialog):
         notice_layout.setContentsMargins(0, 0, 0, 0)
         text_column = QVBoxLayout()
         text_column.setSpacing(SPACING.xs)
+        self._defaults_text_column = text_column
         self._defaults_heading = QLabel(notice)
         self._defaults_heading.setTextFormat(Qt.TextFormat.PlainText)
-        self._defaults_heading.setWordWrap(True)
+        # One line: a wrapping label is measured narrow before the first layout,
+        # which would open the dialog taller than it needs to be.
         style_warning_text(self._defaults_heading)
         text_column.addWidget(self._defaults_heading)
         self._defaults_list = QLabel(notice)
@@ -865,13 +867,6 @@ class ClusterSetupDialog(QDialog):
 
     def _load_selected_config(self) -> None:
         self._loading_form = True
-        try:
-            self._put_selected_config_in_form()
-        finally:
-            self._loading_form = False
-        self._refresh_defaults_notice()
-
-    def _put_selected_config_in_form(self) -> None:
         config = self._selected_config()
         self._loaded_index = self._selected_index() if config is not None else -1
         if config is None:
@@ -916,6 +911,8 @@ class ClusterSetupDialog(QDialog):
         self._refresh_jump_host_controls()
         self._refresh_keychain_controls()
         self._refresh_scheduler_controls()
+        self._loading_form = False
+        self._refresh_defaults_notice()
 
     def _set_template_path(self, path: str) -> None:
         self._template_path = path.strip()
@@ -1042,9 +1039,12 @@ class ClusterSetupDialog(QDialog):
 
         if self._defaults_notice.isHidden():
             return
-        viewport = self._defaults_scroll.viewport().width()
-        # Before the first layout the viewport has no width; the tabs below it do.
-        width = viewport if viewport > 1 else max(self._tabs.width(), self._tabs.sizeHint().width())
+        # Until the dialog is shown its layout has not run, so the viewport's
+        # width means nothing yet; the tabs below it ask for their width.
+        if self.isVisible():
+            width = self._defaults_scroll.viewport().width()
+        else:
+            width = self._tabs.sizeHint().width()
         content = self._defaults_list.heightForWidth(width)
         if content <= 0:
             content = self._defaults_list.sizeHint().height()
@@ -1054,6 +1054,9 @@ class ClusterSetupDialog(QDialog):
         self._defaults_scroll.setFixedHeight(
             min(content, cap) + margins.top() + margins.bottom() + frame
         )
+        # Measured again now, not from a size cached before this height was set,
+        # so the dialog does not open taller than it needs.
+        self._defaults_text_column.invalidate()
 
     def resizeEvent(self, event) -> None:  # noqa: ANN001, N802
         super().resizeEvent(event)
@@ -1084,10 +1087,11 @@ class ClusterSetupDialog(QDialog):
                 "and keyword generation are kept."
             )
         else:
-            # Walltime and memory defaults take the other scheduler's form.
+            # The memory amount moves to the field the new scheduler reads.
             kept = (
-                f"The queue system changes from {change[0]} to {change[1]}, so the default "
-                f"walltime and memory request take {change[1]}'s form. Usernames, sign-in "
+                f"The queue system changes from {change[0]} to {change[1]}: the default "
+                f"memory request keeps its amount in {change[1]}'s form, and a SLURM profile "
+                "needs a default walltime (01:00:00 if none is set). Usernames, sign-in "
                 "methods, key paths, the working directory and keyword generation are kept."
             )
         if not workflow_table_utils.confirm_destructive(

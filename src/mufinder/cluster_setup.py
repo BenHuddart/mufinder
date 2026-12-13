@@ -908,7 +908,19 @@ def _effective_queues(config: ClusterConfig) -> tuple[ClusterQueue, ...]:
 
 
 def _queue_list_text(queues: tuple[ClusterQueue, ...]) -> str:
-    return ", ".join(queue.name for queue in queues) or "none"
+    return _text_or(", ".join(queue.name for queue in queues), "none")
+
+
+def _without_unused_templates(
+    queues: tuple[ClusterQueue, ...], *, uses_template: bool
+) -> tuple[ClusterQueue, ...]:
+    """``queues`` with their templates blanked where no job script is used."""
+
+    if uses_template:
+        return queues
+    return tuple(
+        replace(queue, template_script_path="", template_script_text="") for queue in queues
+    )
 
 
 def _node_groups_summary(groups: tuple[ClusterNodeGroup, ...]) -> str:
@@ -1019,8 +1031,11 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
         if saved_path != default_path:
             add(label, _text_or(saved_path, "not set"), _text_or(default_path, "not set"))
 
-    saved_queues = _effective_queues(config)
-    default_queues = _effective_queues(preset)
+    uses_template = _uses_template(config, preset)
+    saved_queues = _without_unused_templates(_effective_queues(config), uses_template=uses_template)
+    default_queues = _without_unused_templates(
+        _effective_queues(preset), uses_template=uses_template
+    )
     saved_default_queue = _resolve_default_queue_name(config.default_queue_name, saved_queues)
     default_default_queue = _resolve_default_queue_name(preset.default_queue_name, default_queues)
     if saved_default_queue != default_default_queue:
@@ -1051,19 +1066,48 @@ def builtin_profile_differences(config: ClusterConfig) -> tuple[BuiltinProfileDi
 def with_builtin_cluster_properties(config: ClusterConfig) -> ClusterConfig:
     """Return ``config`` with its cluster properties taken from its built-in preset.
 
-    Every field in ``USER_SETTING_FIELDS`` keeps the profile's value, and so
-    does the template where neither the profile nor the preset uses SLURM:
-    it is not compared there, so it is not replaced either. A profile that is
-    not a built-in one is returned unchanged.
+    Every field in ``USER_SETTING_FIELDS`` keeps the profile's value. What is
+    not compared is not replaced either: the templates, the profile's and its
+    queues', where neither the profile nor the preset uses SLURM, and the jump
+    host's name and port where neither uses a jump host. When the queue
+    system changes, the default memory request keeps its amount and moves to
+    the field the new scheduler reads (per core for addqueue, per CPU for
+    SLURM). A profile that is not a built-in one is returned unchanged.
     """
 
     preset = builtin_cluster(config.name)
     if preset is None:
         return config
     names = set(CLUSTER_PROPERTY_FIELDS)
-    if not _uses_template(config, preset):
+    uses_template = _uses_template(config, preset)
+    if not uses_template:
         names -= {"template_script_path", "template_script_text"}
-    return replace(config, **{name: getattr(preset, name) for name in sorted(names)})
+    if not (config.jump_host_enabled or preset.jump_host_enabled):
+        names -= {"jump_hostname", "jump_port"}
+    updated = replace(config, **{name: getattr(preset, name) for name in sorted(names)})
+    if not uses_template:
+        updated = _keep_queue_template_text(config, updated)
+    change = queue_system_change(config)
+    if change is not None:
+        memory = config.default_mem_per_cpu_gb if change[0] == "SLURM" else config.default_memory_gb
+        if change[1] == "SLURM":
+            updated = replace(updated, default_mem_per_cpu_gb=memory)
+        elif memory is not None:
+            updated = replace(updated, default_memory_gb=memory)
+    return updated
+
+
+def _keep_queue_template_text(old: ClusterConfig, updated: ClusterConfig) -> ClusterConfig:
+    """Keep the unused template text of each queue the update keeps by name."""
+
+    texts = {queue.name: queue.template_script_text for queue in _effective_queues(old)}
+    if not any(texts.get(queue.name) for queue in _effective_queues(updated)):
+        return updated
+    queues = tuple(
+        replace(queue, template_script_text=texts.get(queue.name, "") or queue.template_script_text)
+        for queue in _effective_queues(updated)
+    )
+    return replace(updated, queues=queues)
 
 
 def queue_system_change(config: ClusterConfig) -> tuple[str, str] | None:

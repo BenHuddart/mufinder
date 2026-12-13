@@ -1035,8 +1035,10 @@ def test_updating_replaces_only_the_cluster_properties() -> None:
 
     for name in CLUSTER_PROPERTY_FIELDS:
         assert getattr(updated, name) == getattr(preset, name), name
-    for name in USER_SETTING_FIELDS:
+    # SLURM to addqueue: the per-CPU request's amount becomes the per-core default.
+    for name in USER_SETTING_FIELDS - {"default_memory_gb"}:
         assert getattr(updated, name) == getattr(old, name), name
+    assert updated.default_memory_gb == old.default_mem_per_cpu_gb
     assert builtin_profile_differences(updated) == ()
 
 
@@ -1066,3 +1068,58 @@ def test_a_long_value_is_cut_short_in_its_difference() -> None:
 
     saved = line.removeprefix("Keyword shell init: ").split(" (default ")[0]
     assert saved.endswith("…") and len(saved) == 48
+
+
+def test_an_unused_queue_template_is_neither_compared_nor_dropped() -> None:
+    redwood = _preset("Redwood")
+    old = replace(
+        redwood,
+        cores_per_node=16,
+        queues=(ClusterQueue(name="redwood", template_script_text="#!/bin/bash\n"),),
+    )
+
+    assert _differences(old) == ["Cores per node: 16 (default 32)"]
+    updated = with_builtin_cluster_properties(old)
+    assert [queue.template_script_text for queue in updated.queues] == ["#!/bin/bash\n"]
+    assert updated.default_queue_name == "redwood"
+
+
+def test_unused_jump_host_details_are_neither_compared_nor_dropped() -> None:
+    old = replace(
+        _preset("SCARF"), cores_per_node=24, jump_hostname="gateway.example.org", jump_port=2200
+    )
+
+    assert _differences(old) == ["Cores per node: 24 (default 64)"]
+    updated = with_builtin_cluster_properties(old)
+    assert (updated.jump_hostname, updated.jump_port) == ("gateway.example.org", 2200)
+
+
+@pytest.mark.parametrize(
+    ("name", "queue_system", "memory", "expected"),
+    [
+        # A SLURM per-CPU request becomes addqueue's per-core default.
+        ("Redwood", "SLURM", {"default_mem_per_cpu_gb": 20.0}, {"default_memory_gb": 20.0}),
+        # An addqueue per-core default becomes SLURM's per-CPU request.
+        ("SCARF", "ADDQUEUE", {"default_memory_gb": 9.0}, {"default_mem_per_cpu_gb": 9.0}),
+    ],
+)
+def test_a_changed_queue_system_keeps_the_memory_amount(
+    name: str, queue_system: str, memory: dict, expected: dict
+) -> None:
+    old = replace(_preset(name), queue_system=queue_system, **memory)
+
+    updated = with_builtin_cluster_properties(old)
+
+    assert updated.queue_system == _preset(name).queue_system
+    saved = _saved(updated)
+    for field_name, value in expected.items():
+        assert getattr(saved, field_name) == value
+
+
+def test_a_long_queue_list_is_cut_short() -> None:
+    names = [f"partition-with-a-long-name-{index}" for index in range(4)]
+    old = replace(_preset("SCARF"), queues=tuple(ClusterQueue(name=name) for name in names))
+
+    [line] = [line for line in _differences(old) if line.startswith("Queues: ")]
+    assert line.startswith("Queues: partition-with-a-long-name-0")
+    assert "…" in line and len(line) < 100

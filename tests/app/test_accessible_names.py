@@ -416,10 +416,10 @@ def test_the_cluster_setup_dialog_and_template_editor_name_every_control(qapp, t
         editor.hide()
         editor.deleteLater()
 
-    from tests.app.test_cluster_setup_dialog import _old_scarf_settings
+    from tests.support.cluster_profiles import old_scarf_settings
 
     # An old saved SCARF profile shows the notice of its differences.
-    setup = ClusterSetupDialog(settings=_old_scarf_settings())
+    setup = ClusterSetupDialog(settings=old_scarf_settings())
     setup.show()
     qapp.processEvents()
     try:

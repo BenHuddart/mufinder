@@ -1,8 +1,49 @@
-"""A cluster profile for tests of job script templates and their preview."""
+"""Cluster profiles for tests: job script templates, and saved built-in profiles."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
+from mufinder.cluster_setup import load_cluster_configs, save_cluster_configs
 from mufinder.domain.cluster import ClusterConfig, ClusterQueue
+
+
+class MemorySettings:
+    """A ``QSettings`` stand-in that keeps the values in a dictionary."""
+
+    def __init__(self) -> None:
+        self._values: dict[str, object] = {}
+
+    def value(self, key: str, default=None, value_type=None):  # noqa: ANN001
+        value = self._values.get(key, default)
+        if value_type is str:
+            return str(value)
+        return value
+
+    def setValue(self, key: str, value) -> None:  # noqa: N802, ANN001
+        self._values[key] = value
+
+
+def old_scarf_settings() -> MemorySettings:
+    """Saved SCARF and Redwood profiles; SCARF still has its old cores and no nodes."""
+
+    settings = MemorySettings()
+    defaults = {config.name: config for config in load_cluster_configs(MemorySettings())}
+    save_cluster_configs(
+        settings,
+        [
+            replace(
+                defaults["SCARF"],
+                cores_per_node=24,
+                node_groups=(),
+                username="alice",
+                default_working_directory="/work4/isis/alice",
+                default_walltime="2-00:00:00",
+            ),
+            defaults["Redwood"],
+        ],
+    )
+    return settings
 
 
 def template_profile(**fields) -> ClusterConfig:  # noqa: ANN003

@@ -20,6 +20,7 @@ from mufinder.services.script_template import builtin_template_text
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialogButtonBox
 from mufinder.services.ssh_client import SSHCredentials, SSHUnknownHostKeyError
+from tests.support.cluster_profiles import MemorySettings, old_scarf_settings
 from tests.support.qt import (
     open_and_take_focus,
     press_key,
@@ -29,18 +30,7 @@ from tests.support.qt import (
 )
 
 
-class _FakeSettings:
-    def __init__(self) -> None:
-        self._values: dict[str, object] = {}
-
-    def value(self, key: str, default=None, value_type=None):  # noqa: ANN001
-        value = self._values.get(key, default)
-        if value_type is str:
-            return str(value)
-        return value
-
-    def setValue(self, key: str, value) -> None:  # noqa: N802, ANN001
-        self._values[key] = value
+_FakeSettings = MemorySettings
 
 
 @pytest.fixture(autouse=True)
@@ -1809,28 +1799,6 @@ def test_cluster_setup_dialog_keeps_node_memory_exactly(qapp) -> None:
 # ------------------------------------------------- built-in profile defaults
 
 
-def _old_scarf_settings() -> _FakeSettings:
-    """Saved SCARF and Redwood profiles; SCARF still has its old cores and no nodes."""
-
-    settings = _FakeSettings()
-    defaults = {config.name: config for config in load_cluster_configs(_FakeSettings())}
-    save_cluster_configs(
-        settings,
-        [
-            replace(
-                defaults["SCARF"],
-                cores_per_node=24,
-                node_groups=(),
-                username="alice",
-                default_working_directory="/work4/isis/alice",
-                default_walltime="2-00:00:00",
-            ),
-            defaults["Redwood"],
-        ],
-    )
-    return settings
-
-
 def _notice_lines(dialog: ClusterSetupDialog) -> list[str]:
     if dialog._defaults_notice.isHidden():
         return []
@@ -1838,7 +1806,7 @@ def _notice_lines(dialog: ClusterSetupDialog) -> list[str]:
 
 
 def test_an_old_built_in_profile_shows_how_it_differs_from_the_defaults(qapp) -> None:
-    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
     dialog.show()
     qapp.processEvents()
 
@@ -1867,7 +1835,7 @@ def test_an_old_built_in_profile_shows_how_it_differs_from_the_defaults(qapp) ->
 
 
 def test_the_defaults_notice_follows_edits_to_the_form(qapp) -> None:
-    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
 
     dialog._cores_per_node_spin.setValue(64)
     assert _notice_lines(dialog) == ["Node groups: none (default 2 groups with memory per node)"]
@@ -1899,7 +1867,7 @@ def test_the_defaults_notice_follows_edits_to_the_form(qapp) -> None:
 def test_update_to_defaults_asks_first_and_keeps_the_user_settings(
     qapp, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    settings = _old_scarf_settings()
+    settings = old_scarf_settings()
     dialog = ClusterSetupDialog(settings=settings)
     prompts: list[tuple[str, str, str]] = []
 
@@ -1944,7 +1912,7 @@ def test_update_to_defaults_asks_first_and_keeps_the_user_settings(
 
 
 def test_update_to_defaults_is_dropped_on_cancel(qapp) -> None:
-    settings = _old_scarf_settings()
+    settings = old_scarf_settings()
     dialog = ClusterSetupDialog(settings=settings)
 
     dialog._update_defaults_button.click()
@@ -1958,7 +1926,7 @@ def test_update_to_defaults_is_dropped_on_cancel(qapp) -> None:
 def test_update_to_defaults_is_reached_and_pressed_from_the_keyboard(qapp) -> None:
     from PySide6.QtWidgets import QPushButton
 
-    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
     open_and_take_focus(dialog)
     dialog._cluster_list.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.processEvents()
@@ -1985,7 +1953,7 @@ def test_update_to_defaults_is_reached_and_pressed_from_the_keyboard(qapp) -> No
 def test_update_to_defaults_says_when_the_queue_system_changes(
     qapp, confirmed_destructive_actions: list[dict[str, str]]
 ) -> None:
-    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
     dialog._queue_system_combo.setCurrentText("ADDQUEUE")
     assert "Queue system: ADDQUEUE (default SLURM)" in _notice_lines(dialog)
 
@@ -1997,7 +1965,7 @@ def test_update_to_defaults_says_when_the_queue_system_changes(
 
 
 def test_a_long_difference_wraps_inside_the_notice(qapp) -> None:
-    dialog = ClusterSetupDialog(settings=_old_scarf_settings())
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
     dialog.show()
     dialog._cores_per_node_spin.setValue(64)
     dialog._node_table.setRowCount(0)
@@ -2013,4 +1981,20 @@ def test_a_long_difference_wraps_inside_the_notice(qapp) -> None:
     viewport = dialog._defaults_scroll.viewport()
     assert viewport.height() >= dialog._defaults_list.fontMetrics().lineSpacing()
     assert dialog._defaults_list.width() <= viewport.width()
+    dialog.close()
+
+
+def test_the_dialog_opens_no_taller_than_the_notice_needs(qapp) -> None:
+    plain = ClusterSetupDialog(settings=_FakeSettings())
+    plain.show()
+    qapp.processEvents()
+    dialog = ClusterSetupDialog(settings=old_scarf_settings())
+    dialog.show()
+    qapp.processEvents()
+
+    assert dialog._defaults_notice.isVisible()
+    assert dialog.height() == dialog.minimumSizeHint().height()
+    # Two short lines and the button add less than a sixth to the dialog's height.
+    assert dialog.height() - plain.height() < plain.height() / 6
+    plain.close()
     dialog.close()
