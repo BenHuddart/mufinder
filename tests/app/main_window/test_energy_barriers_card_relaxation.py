@@ -146,6 +146,16 @@ def _open_card_page(
                 _observed(by_job[str(job.id)]) if str(job.id) in by_job else None
             ),
         )
+
+        def _files_found(_document, job, _directory):
+            # An endpoint with settings has its .cell; its .param only while it gives
+            # a cut-off or a basis precision.
+            if str(job.id) not in by_job:
+                return False, False
+            settings = by_job[str(job.id)]
+            return any(name in settings for name in ("cut_off_energy", "basis_precision")), True
+
+        monkeypatch.setattr(energy_barriers_module, "relaxation_input_files_found", _files_found)
     select_route(window, "energy_barriers")
     controller = window._energy_barriers_controller
     assert controller.set_path_saddle(["source-key", "source-key-2"], ts.id)
@@ -263,7 +273,9 @@ def test_configure_opens_the_rows_own_dialog_over_the_window(
         assert stored["parameter_values"]["geom_max_iter"] == 77
     else:
         assert params == before
-    assert window.focusWidget() is view.hop_card.button("run_relaxation_local")
+    # Accepted, the focus moves on to the next step; dismissed, it stays on Configure….
+    following = "run_relaxation_local" if accept else "configure_relaxation"
+    assert window.focusWidget() is view.hop_card.button(following)
     assert view.current_hop_key() == "source-key"
     assert window._muon_relaxation_view.has_row(key)
 
@@ -446,7 +458,7 @@ def test_show_in_muon_sites_selects_the_row(card_page) -> None:
     link = view.hop_card.button("show_relaxation")
     # A link beside or under the status that says where the row is, not one of the
     # line's buttons; its tooltip names the page.
-    assert link.text() == "In Muon Sites"
+    assert link.text() == "Muon Sites →"
     assert link.toolTip() == "Show the relaxation's row in Muon Sites > Relaxations."
     assert link.accessibleName() == "Show transition-state relaxation in Muon Sites"
     assert link.focusPolicy() & Qt.FocusPolicy.TabFocus
@@ -568,7 +580,8 @@ def test_escape_dismisses_the_dialog_the_card_opens(card_page) -> None:
 
     assert seen["default"] == "OK"
     assert _muon_rows(window, ts.representative_site_id) == before
-    assert window.focusWidget() is view.hop_card.button("run_relaxation_local")
+    # Dismissed, so the focus stays on Configure…, not on the step after it.
+    assert window.focusWidget() is view.hop_card.button("configure_relaxation")
 
 
 def test_a_page_row_of_another_site_under_the_key_is_not_touched(
@@ -737,6 +750,24 @@ def test_staging_without_the_initial_sites_inputs_says_it_used_the_defaults(
 
     assert view.hop_card.line_warnings("relaxation") == (
         "Staged with the project's default settings: the initial site's input files were not found."
+    )
+
+
+def test_staging_without_the_initial_sites_parameter_file_names_the_settings_it_defaulted(
+    shown_main_window, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The endpoint's .cell still gives its k-points; only its .param is missing.
+    window, doc, ts, controller, view = _open_card_page(
+        shown_main_window,
+        tmp_path,
+        monkeypatch,
+        settings_by_side={"reactant": {"kpoint_mp_grid": (5, 5, 5)}},
+    )
+    view.hop_card.button("stage_relaxation").click()
+
+    assert view.hop_card.line_warnings("relaxation") == (
+        "Staged with the project's default cut-off and basis precision: "
+        "the initial site's parameter file was not found."
     )
 
 

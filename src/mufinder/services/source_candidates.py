@@ -3054,6 +3054,15 @@ def observed_input_settings(
     return {**observed.param_values, **observed.cell_values}
 
 
+def observed_input_files(
+    job: Job, output_directory: Callable[[Job], Path | None]
+) -> tuple[bool, bool]:
+    """Whether ``job``'s own ``.param`` and ``.cell`` were found and could be read."""
+
+    observed = _observed_comparability_parameters(job, output_directory)
+    return observed.parsed_param, observed.parsed_cell
+
+
 def _observed_comparability_parameters(
     job: Job,
     output_directory: Callable[[Job], Path | None],
@@ -4547,6 +4556,7 @@ __all__ = [
     "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",
     "newest_phonon_results",
+    "observed_input_files",
     "observed_input_settings",
     "newest_results_for_calc_type",
     "orphan_result_charge_label",

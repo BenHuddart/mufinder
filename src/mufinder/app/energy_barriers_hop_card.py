@@ -117,7 +117,7 @@ LINE_ACTIONS: dict[str, tuple[tuple[str, str, str], ...]] = {
 LINE_LINKS: dict[str, tuple[str, str, str]] = {
     "relaxation": (
         "show_relaxation",
-        "In Muon Sites",
+        "Muon Sites →",
         "Show transition-state relaxation in Muon Sites",
     ),
 }

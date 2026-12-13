@@ -160,6 +160,7 @@ from mufinder.services.source_candidates import (
     host_muon_position_from_relaxed_structure,
     job_row_key,
     muon_relaxation_rows_by_job,
+    observed_input_files,
     observed_input_settings,
     newest_results_for_calc_type,
     phonon_source_candidate_by_key,
@@ -3634,6 +3635,23 @@ def observed_relaxation_settings(
     return {name: settings[name] for name in names if name in settings}
 
 
+def relaxation_input_files_found(
+    document: ProjectDocument, job: Job, output_directory: Callable[[Job], Path | None]
+) -> tuple[bool, bool]:
+    """Whether relaxation ``job``'s own ``.param`` and ``.cell`` can be read.
+
+    Both are ``False`` once a newer job has written the same seed in its folder,
+    as for :func:`observed_relaxation_settings`.
+    """
+
+    if not _inputs_are_the_jobs(document, job, output_directory):
+        return False, False
+    try:
+        return observed_input_files(job, output_directory)
+    except OSError:
+        return False, False
+
+
 def _inputs_are_the_jobs(
     document: ProjectDocument, job: Job, output_directory: Callable[[Job], Path | None]
 ) -> bool:
@@ -5371,6 +5389,7 @@ __all__ = [
     "site_catalogue_sort_key",
     "site_catalogue_survey_layer",
     "observed_relaxation_settings",
+    "relaxation_input_files_found",
     "site_relaxed_with_text",
     "site_usage",
     "site_use_link_text",

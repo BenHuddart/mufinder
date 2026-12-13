@@ -80,6 +80,7 @@ from mufinder.services.stopping_sites import (
     site_record_names,
     site_selection_reason,
     observed_relaxation_settings,
+    relaxation_input_files_found,
     site_relaxed_with_text,
     site_usage,
     site_use_link_text,
@@ -1110,11 +1111,18 @@ def test_observed_relaxation_settings_read_the_job_s_own_files(project, tmp_path
     assert settings["kpoint_mp_grid"] == (4, 4, 4)
     assert str(settings["basis_precision"]).casefold() == "fine"
     assert observed_relaxation_settings(doc, job, lambda _job: None) is None
+    own = lambda candidate: folder if candidate.id == job.id else None  # noqa: E731
+    assert relaxation_input_files_found(doc, job, own) == (True, True)
+    (folder / f"{job.label}.param").unlink()
+    assert relaxation_input_files_found(doc, job, own) == (False, True)
+    assert relaxation_input_files_found(doc, job, lambda _job: None) == (False, False)
+    (folder / f"{job.label}.param").write_text("cut_off_energy : 700 eV\n", encoding="utf-8")
     # A newer job that wrote the same seed in that folder owns the files now.
     newer = replace(job, id=uuid4(), created_at=job.created_at + timedelta(hours=1))
     doc.jobs[newer.id] = newer
     shared = lambda candidate: folder if candidate.id in {job.id, newer.id} else None  # noqa: E731
     assert observed_relaxation_settings(doc, job, shared) is None
+    assert relaxation_input_files_found(doc, job, shared) == (False, False)
 
 
 @pytest.mark.parametrize(

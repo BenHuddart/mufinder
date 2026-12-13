@@ -20,7 +20,7 @@ Choose transition state window's saved table alike.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from mufinder.app.energy_barriers_hop_card import HopCardAction, HopCardLine, HopCardModel
 from mufinder.app.workflow_table_utils import (
@@ -33,6 +33,7 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.charge_states import muon_charge_state_label
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.enums import JobStatus
+from mufinder.domain.text import listed
 from mufinder.services.energy_barrier_hops import EnergyBarrierHopProjection, HopBarrierEnergies
 from mufinder.services.job_monitoring import OwnerDisposition
 from mufinder.services.muon_hessians import HessianRole, MuonHessianLine
@@ -139,7 +140,7 @@ def hop_card_model(
     hessian_notes: tuple[str, ...] = (),
     band_notes: tuple[str, ...] = (),
     relaxation_differences: tuple[RelaxationSettingDifference, ...] = (),
-    relaxation_on_defaults: bool = False,
+    relaxation_defaults: StagedDefaults | None = None,
 ) -> HopCardModel:
     """Build the step card for ``projection``.
 
@@ -150,9 +151,9 @@ def hop_card_model(
     ``relaxation_differences`` are the settings the transition state's
     relaxation row was staged with that this hop's initial endpoint did not
     use (:func:`~mufinder.services.site_relaxations.relaxation_row_differences`),
-    which the Relaxation line names. ``relaxation_on_defaults`` says the staged
-    row holds the project's default settings because the initial site's input
-    files were not found, which the line says too.
+    which the Relaxation line names. ``relaxation_defaults`` are the settings
+    the staged row was left to the project's defaults for, which the line names
+    too (:func:`staged_defaults_text`).
     """
 
     p = projection
@@ -166,7 +167,7 @@ def hop_card_model(
         p,
         frozen,
         hessian_notes,
-        (relaxation_differences, relaxation_on_defaults),
+        (relaxation_differences, relaxation_defaults or StagedDefaults()),
         lines,
         actions,
         shown,
@@ -198,7 +199,7 @@ def _direct_route(
     p: EnergyBarrierHopProjection,
     frozen: bool,
     hessian_notes: tuple[str, ...],
-    relaxation_comparison: tuple[tuple[RelaxationSettingDifference, ...], bool],
+    relaxation_comparison: tuple[tuple[RelaxationSettingDifference, ...], StagedDefaults],
     lines: dict[str, HopCardLine],
     actions: dict[str, HopCardAction],
     shown: set[str],
@@ -308,7 +309,7 @@ def relaxation_card_actions(p: EnergyBarrierHopProjection) -> dict[str, HopCardA
     staged row; ``Cancel`` for a queued or running job; for a job that
     failed, stopped or was cancelled, ``Inspect failure`` where the row menu
     offers it and the staged row's actions where the page runs it again; and
-    the ``In Muon Sites`` link for any row. A completed relaxation is not run again
+    the ``Muon Sites →`` link for any row. A completed relaxation is not run again
     from here, as the page does not run a completed row again. A stale or
     result-only hop offers none. The Energy Barriers controller checks an
     action against these again when it is invoked.
@@ -390,7 +391,16 @@ def _settings_text(setting: str, value: object) -> str:
     if setting == "basis_precision":
         return f"{str(value).upper()} basis precision"
     grid = value.split() if isinstance(value, str) else value
-    return f"a {'×'.join(str(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
+    return f"a {'×'.join(_whole(part) for part in grid)} k-point grid"  # type: ignore[union-attr]
+
+
+def _whole(part: object) -> str:
+    """A k-point grid's division as written: ``5``, not the ``5.0`` it may be stored as."""
+
+    try:
+        return f"{float(part):g}"  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(part)
 
 
 #: How the comparison starts, by where the relaxation's row stands.
@@ -402,6 +412,54 @@ _DIFFERENCES_LEAD = {
 STAGED_ON_DEFAULTS_TEXT = (
     "Staged with the project's default settings: the initial site's input files were not found."
 )
+#: The settings a staged row may be left to the project's defaults for, in the
+#: order the line names them: its words and the input file that gives it.
+_DEFAULTED_SETTINGS = {
+    "cut_off_energy": ("cut-off", "param"),
+    "basis_precision": ("basis precision", "param"),
+    "kpoints": ("k-points", "cell"),
+}
+_INPUT_FILE_WORDS = {"param": "parameter file", "cell": "cell file"}
+
+
+@dataclass(frozen=True, slots=True)
+class StagedDefaults:
+    """What a staged relaxation row was left to the project's defaults for.
+
+    ``settings`` are among ``cut_off_energy``, ``basis_precision`` and
+    ``kpoints``: those the row holds no value of its own for because the initial
+    site's input file that gives them was not found. ``missing_files`` are those
+    files (``param``, ``cell``).
+    """
+
+    settings: tuple[str, ...] = ()
+    missing_files: tuple[str, ...] = ()
+
+
+def staged_defaults_text(defaults: StagedDefaults) -> str:
+    """Say which settings a staged row took from the project's defaults, and why.
+
+    ``Staged with the project's default cut-off and basis precision: the
+    initial site's parameter file was not found.`` With every setting
+    defaulted and neither file found, :data:`STAGED_ON_DEFAULTS_TEXT`.
+    """
+
+    settings = [name for name in _DEFAULTED_SETTINGS if name in defaults.settings]
+    if not settings:
+        return ""
+    if len(settings) == len(_DEFAULTED_SETTINGS) and set(defaults.missing_files) >= {
+        "param",
+        "cell",
+    }:
+        return STAGED_ON_DEFAULTS_TEXT
+    files = list(dict.fromkeys(_DEFAULTED_SETTINGS[name][1] for name in settings))
+    reason = (
+        f"{_INPUT_FILE_WORDS[files[0]]} was not found"
+        if len(files) == 1
+        else "input files were not found"
+    )
+    names = listed([_DEFAULTED_SETTINGS[name][0] for name in settings])
+    return f"Staged with the project's default {names}: the initial site's {reason}."
 
 
 def relaxation_differences_text(
@@ -417,10 +475,8 @@ def relaxation_differences_text(
 
     if not differences:
         return ""
-    row = " and ".join(_settings_text(item.setting, item.row_value) for item in differences)
-    reference = " and ".join(
-        _settings_text(item.setting, item.reference_value) for item in differences
-    )
+    row = listed([_settings_text(item.setting, item.row_value) for item in differences])
+    reference = listed([_settings_text(item.setting, item.reference_value) for item in differences])
     lead = _DIFFERENCES_LEAD.get(disposition, "Ran with")
     return f"{lead} {row}; this hop's endpoints use {reference}: energies will not be comparable."
 
@@ -428,7 +484,7 @@ def relaxation_differences_text(
 def _relaxation_line(
     p: EnergyBarrierHopProjection,
     differences: tuple[RelaxationSettingDifference, ...] = (),
-    on_defaults: bool = False,
+    defaults: StagedDefaults | None = None,
 ) -> HopCardLine:
     readout = p.saddle
     assert readout is not None
@@ -459,8 +515,9 @@ def _relaxation_line(
         # Another job decides the status: the force is the finished relaxation's.
         details = [f"{PREVIOUS_RELAXATION_TEXT}: {details[0][0].lower()}{details[0][1:]}"]
     warnings: list[str] = []
-    if on_defaults and disposition is OwnerDisposition.STAGED:
-        warnings.append(STAGED_ON_DEFAULTS_TEXT)
+    defaulted = staged_defaults_text(defaults) if defaults is not None else ""
+    if defaulted and disposition is OwnerDisposition.STAGED:
+        warnings.append(defaulted)
     conflict = relaxation_differences_text(differences, disposition=disposition)
     if conflict:
         warnings.append(conflict)

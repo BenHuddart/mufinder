@@ -153,7 +153,6 @@ from mufinder.services.job_file_cleanup import JobCleanupItem
 from mufinder.services.job_monitoring import job_status_word
 from mufinder.services.project_service import ProjectDocument
 from mufinder.services.site_relaxations import (
-    COMPARED_RELAXATION_SETTINGS,
     integer_supercell_matrix,
     relaxation_row_differences,
 )
@@ -213,6 +212,7 @@ from mufinder.services.source_candidates import (
 from mufinder.services.stopping_sites import (
     SiteSelectionRequest,
     observed_relaxation_settings,
+    relaxation_input_files_found,
     create_transition_state_site,
     nudge_transition_state_off_ridge,
     preview_stopping_site_kind_change,
@@ -284,6 +284,7 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     HELD_BY_RUNNING_NEB_TOOLTIP,
     farm_count_label,
     RELAXATION_ROW_ACTIONS,
+    StagedDefaults,
     hop_card_model,
     relaxation_card_actions,
     relaxation_status_text,
@@ -360,6 +361,38 @@ PATH_SYMMETRY_MAGNETIC_NOTE = (
 )
 _SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
 _AUTO_IDPP_LABEL = "Auto (IDPP)"
+
+
+def _staged_defaults(
+    own: Mapping[str, object],
+    endpoint: Mapping[str, object] | None,
+    files_found: tuple[bool, bool],
+) -> StagedDefaults:
+    """The settings a staged row takes from the project's defaults because the initial
+    endpoint's file that gives them was not found: from what the row holds (``own``),
+    what the endpoint's inputs give and which of its ``.param`` and ``.cell`` were found.
+
+    A file that was found but leaves a setting out (no basis precision, say) is
+    not reported: CASTEP's own default is then what the endpoint ran with too.
+    """
+
+    given = {**(endpoint or {}), **own}
+    groups = {
+        "cut_off_energy": (("cut_off_energy",), "param"),
+        "basis_precision": (("basis_precision",), "param"),
+        "kpoints": (("kpoint_mp_grid", "kpoint_mp_spacing"), "cell"),
+    }
+    missing = tuple(
+        kind for kind, found in zip(("param", "cell"), files_found, strict=True) if not found
+    )
+    return StagedDefaults(
+        settings=tuple(
+            setting
+            for setting, (names, kind) in groups.items()
+            if kind in missing and not any(name in given for name in names)
+        ),
+        missing_files=missing,
+    )
 
 
 class SaddleRelaxationOwner(Protocol):
@@ -1256,12 +1289,13 @@ class EnergyBarriersController(CompletedRowEditsController):
         run with (:meth:`SaddleRelaxationOwner.row_run_settings`), so the
         comparison does not depend on which hop staged it. The endpoint's
         settings are read from its own inputs while no newer job has written
-        over them. ``relaxation_on_defaults``: the row holds none of those
-        settings of its own and the endpoint's inputs were not found, so it
-        stages the project's defaults.
+        over them. ``relaxation_defaults``: each of the cut-off, basis precision
+        and k-points that the row holds no value of its own for and the
+        endpoint's inputs do not give, so it takes the project's default, with
+        the endpoint's input files that were not found.
         """
 
-        none: dict[str, Any] = {"relaxation_differences": (), "relaxation_on_defaults": False}
+        none: dict[str, Any] = {"relaxation_differences": ()}
         document = self._context.document()
         line = projection.saddle_relaxation
         site_id = projection.link.site_id
@@ -1275,9 +1309,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         _charge, _cell, reference, reference_supercell = self._relaxation_reference(
             document, record, muon_site, key
         )
-        own_settings = any(name in row.parameter_values for name in COMPARED_RELAXATION_SETTINGS)
+        own = row.parameter_values
         if reference is None:
-            return {**none, "relaxation_on_defaults": not own_settings}
+            return {**none, "relaxation_defaults": _staged_defaults(own, None, (False, False))}
         saddle_job = document.jobs.get(row.job_id) if row.job_id is not None else None
         if saddle_job is not None and saddle_job.status != JobStatus.DEFINED:
             # A submitted row is compared by what its job ran with, read from its inputs.
@@ -1305,11 +1339,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             ),
             reference_parameters=settings or {},
         )
-        # What can be checked now: the row names none of those settings and the
-        # endpoint's inputs give none of them.
+        found = relaxation_input_files_found(
+            document, reference.job, self._context.job_output_directory
+        )
         return {
             "relaxation_differences": differences,
-            "relaxation_on_defaults": not settings and not own_settings,
+            "relaxation_defaults": _staged_defaults(own, settings, found),
         }
 
     def run_transition_state_hessian(self, site_id_str: str) -> bool:
@@ -2304,7 +2339,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         row and job the card showed, so a job that finished or a row that
         changed meanwhile is left alone and the card is shown afresh. The card
         stays on the hop, and the keyboard focus goes to the line's next
-        button. Returns whether the action was carried out.
+        button; an action that was dismissed (``Configure…`` closed with
+        Escape, say) keeps it on its own button. Returns whether the action was
+        carried out.
         """
 
         if self._relaxation_action_busy:
@@ -2320,7 +2357,10 @@ class EnergyBarriersController(CompletedRowEditsController):
         view = self._view_getter()
         if view is not None and view.current_hop_key() == key:
             card = view.hop_card
-            if not card.focus_line_action("relaxation", _RELAXATION_NEXT_FOCUS.get(action, ())):
+            following = _RELAXATION_NEXT_FOCUS.get(action, ())
+            if not card.focus_line_action(
+                "relaxation", following if done else (action, *following)
+            ):
                 card.scroll_area().setFocus()
         return done
 

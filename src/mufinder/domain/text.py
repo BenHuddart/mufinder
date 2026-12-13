@@ -128,12 +128,19 @@ def natural_sort_key(label: str) -> tuple[tuple[int, object], ...]:
     return tuple(parts)
 
 
+def listed(items: Sequence[str]) -> str:
+    """Join ``items`` as a sentence lists them: ``a``, ``a and b``, ``a, b and c``."""
+
+    if len(items) <= 1:
+        return "".join(items)
+    return f"{', '.join(items[:-1])} and {items[-1]}"
+
+
 def folder_phrase(verb: str, names: Sequence[str]) -> str:
     """Return what happened to named folders, in order: ``deleted folders 'a' and 'b'``."""
 
     quoted = [f"'{name}'" for name in sorted(names, key=natural_sort_key)]
-    listed = quoted[0] if len(quoted) == 1 else f"{', '.join(quoted[:-1])} and {quoted[-1]}"
-    return f"{verb} {'folder' if len(names) == 1 else 'folders'} {listed}"
+    return f"{verb} {'folder' if len(names) == 1 else 'folders'} {listed(quoted)}"
 
 
 class KeptFolder(NamedTuple):

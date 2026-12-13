@@ -7,6 +7,7 @@ from mufinder.domain.text import (
     file_stem,
     folder_outcome_status,
     folder_phrase,
+    listed,
     kept_folders_message,
     natural_sort_key,
     plural,
@@ -69,6 +70,13 @@ def test_plain_error_drops_the_errno_and_the_path() -> None:
         "no space left on device"
     )
     assert plain_error(ValueError("Unknown block FOO.")) == "Unknown block FOO"
+
+
+def test_listed_joins_items_as_a_sentence_lists_them() -> None:
+    assert listed([]) == ""
+    assert listed(["a"]) == "a"
+    assert listed(["a", "b"]) == "a and b"
+    assert listed(["a", "b", "c"]) == "a, b and c"
 
 
 def test_folder_phrase_agrees_with_the_number_of_folders_and_sorts_them() -> None:

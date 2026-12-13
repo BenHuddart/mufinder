@@ -28,11 +28,13 @@ from mufinder.app.workflow_controllers.energy_barrier_card import (
     PREVIOUS_RELAXATION_TEXT,
     STAGED_ON_DEFAULTS_TEXT,
     STAGED_TEXT,
+    StagedDefaults,
     hessian_card_line,
     hop_card_model,
     relaxation_card_actions,
     relaxation_differences_text,
     relaxation_status_text,
+    staged_defaults_text,
 )
 from mufinder.domain.charge_states import charge_qualified_row_key
 from mufinder.domain.enums import JobStatus, WorkflowStage
@@ -792,9 +794,58 @@ def test_a_row_staged_on_the_project_defaults_says_so(
         _relaxation(disposition, row_key="positivemuon:ts", job_id=None, status="running"),
     )
 
-    card = hop_card_model(staged, row_status="ready", relaxation_on_defaults=True)
+    card = hop_card_model(
+        staged,
+        row_status="ready",
+        relaxation_defaults=StagedDefaults(
+            ("cut_off_energy", "basis_precision", "kpoints"), ("param", "cell")
+        ),
+    )
 
     assert (STAGED_ON_DEFAULTS_TEXT in card.lines["relaxation"].warnings) is said
+
+
+@pytest.mark.parametrize(
+    ("defaults", "text"),
+    [
+        pytest.param(StagedDefaults(), "", id="none"),
+        pytest.param(
+            StagedDefaults(("cut_off_energy", "basis_precision"), ("param",)),
+            "Staged with the project's default cut-off and basis precision: "
+            "the initial site's parameter file was not found.",
+            id="param-missing",
+        ),
+        pytest.param(
+            StagedDefaults(("kpoints",), ("cell",)),
+            "Staged with the project's default k-points: "
+            "the initial site's cell file was not found.",
+            id="cell-missing",
+        ),
+        pytest.param(
+            StagedDefaults(("cut_off_energy", "basis_precision", "kpoints"), ("param", "cell")),
+            STAGED_ON_DEFAULTS_TEXT,
+            id="all-missing",
+        ),
+    ],
+)
+def test_the_defaults_line_names_each_setting_left_to_the_defaults(defaults, text: str) -> None:
+    assert staged_defaults_text(defaults) == text
+
+
+def test_the_comparison_lists_several_settings_and_writes_grids_in_whole_numbers() -> None:
+    differences = (
+        RelaxationSettingDifference(
+            "supercell", ((2, 0, 0), (0, 2, 0), (0, 0, 2)), ((1, 0, 0), (0, 1, 0), (0, 0, 1))
+        ),
+        RelaxationSettingDifference("cut_off_energy", (1000.0, "ev"), (400.0, "ev")),
+        RelaxationSettingDifference("kpoint_mp_grid", (5.0, 5.0, 3.0), (2.0, 2.0, 2.0)),
+    )
+
+    assert relaxation_differences_text(differences, disposition=OwnerDisposition.STAGED) == (
+        "Staged with a 2×2×2 supercell, a cut-off of 1000 eV and a 5×5×3 k-point grid; "
+        "this hop's endpoints use the unit cell, a cut-off of 400 eV and a 2×2×2 k-point "
+        "grid: energies will not be comparable."
+    )
 
 
 @pytest.mark.parametrize(

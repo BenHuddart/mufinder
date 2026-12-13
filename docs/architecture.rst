@@ -3368,14 +3368,18 @@ Controller summary
        time, asks before cancelling (naming the other hops that link the
        transition state, ``hops_linking_transition_state``), acts on a page
        row only while ``row_site`` says it is the transition state's, and
-       leaves the keyboard focus on the line's next button. The line names,
+       leaves the keyboard focus on the line's next button (on its own button
+       when the action was dismissed). The line names,
        as a warning, the settings the deciding row
        (``SiteRelaxationLine.staged_row``) does not share with the hop's
        initial endpoint: a staged row by ``row_run_settings``, a submitted one
        by what its job ran with, and the endpoint by its own inputs, each job's
        read while they are still its own (``observed_relaxation_settings``,
        ``mufinder.services.stopping_sites``), which staging also requires
-       before it copies the endpoint's settings. ``refresh_job_states``
+       before it copies the endpoint's settings. A staged row also names the
+       settings it took from the project's defaults because the endpoint's
+       ``.param`` or ``.cell`` was not found (``relaxation_input_files_found``
+       in the same module). ``refresh_job_states``
        refreshes the Hops table's statuses and the card on every Job Dashboard
        sync while the page is shown, so the card's job lines follow other
        workflows' jobs as they start; a hidden page catches up when shown. The band's run,

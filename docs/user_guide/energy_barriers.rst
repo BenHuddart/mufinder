@@ -242,7 +242,7 @@ The step card
     failed, stopped or was cancelled, ``Inspect failure`` (failed or stopped)
     with ``Configure…``, ``Run local`` and ``Run on cluster`` to run it again.
     A completed relaxation is not run again from the card. Whenever the
-    transition state has a row, the link ``In Muon Sites`` says where it is and
+    transition state has a row, the link ``Muon Sites →`` says where it is and
     opens the row on Muon Sites > Relaxations, which its tooltip names. It sits
     at the right end of the status's row when it fits there beside the status
     and any buttons, and otherwise on its own row under the status. While the
@@ -259,9 +259,17 @@ The step card
     and ``Ran with …`` once it is submitted) and the row is left as it is. A
     staged row is compared by what it would run with (its own values over the
     page's and the project's defaults), whichever hop staged it, and a
-    submitted one by what its job ran with. A row staged without the initial
-    site's settings says so: ``Staged with the project's default settings: the
-    initial site's input files were not found.`` A button that acts on the
+    submitted one by what its job ran with. Several settings are listed
+    (``a 2×2×2 supercell, a cut-off of 1000 eV and a 5×5×3 k-point grid``). A
+    row that took a setting from the project's defaults because the initial
+    site's input file that gives it was not found names those settings and the
+    file: ``Staged with the project's default cut-off and basis precision: the
+    initial site's parameter file was not found.``, or ``Staged with the
+    project's default settings: the initial site's input files were not
+    found.`` when neither file was found. After a card button's action the
+    keyboard focus moves to the line's next button; after a dismissed dialog
+    (``Configure…`` closed with Escape or ``Cancel``) it stays on the button
+    that opened it. A button that acts on the
     page's row does nothing, and says so in the status bar, when the page does
     not list this transition state's row under that name (another site's row
     took it, or the row is in an earlier configuration); ``Remove row`` also
