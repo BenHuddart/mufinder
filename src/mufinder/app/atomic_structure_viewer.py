@@ -2493,6 +2493,8 @@ class AtomicStructureViewer(QWidget):
         could leave off the canvas.
         """
 
+        # The side the camera looks from now, even if turned since the last poll.
+        self._poll_pyvista_camera()
         self._store_view()
         self._limits = None
         self._auto_fit = None

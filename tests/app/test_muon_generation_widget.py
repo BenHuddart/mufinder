@@ -12,6 +12,7 @@ from mufinder.app import muon_generation_widget as widget_module
 from mufinder.app.muon_generation_widget import MuonGenerationWidget, _ClusterPositionsDialog
 from mufinder.domain.models import Structure
 from tests.support.row_menu import install_fake_menu
+from tests.support.structures import host_structure
 
 
 def test_widget_state_roundtrip_and_table_render(qapp) -> None:
@@ -1781,14 +1782,7 @@ def test_widget_bulk_staging_disabled_without_active_host(qapp) -> None:
 def test_selecting_a_site_off_the_zoomed_view_fits_the_host_again(qapp) -> None:
     widget = MuonGenerationWidget()
     widget.show()
-    widget.set_host_structure(
-        Structure(
-            label="Host",
-            lattice_vectors=[[10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]],
-            species=["Si", "Si"],
-            fractional_positions=[[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]],
-        )
-    )
+    widget.set_host_structure(host_structure(lattice=10.0))
     widget.set_sites(
         [
             {

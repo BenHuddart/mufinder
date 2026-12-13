@@ -2084,6 +2084,7 @@ def _band_with_muon_track(
     count = len(structures[0].fractional_positions)
     if any(
         len(structure.fractional_positions) != count
+        or list(structure.species) != list(structures[0].species)
         # The tolerance band_distances_ang accepts a band's cell with.
         or not np.allclose(
             np.asarray(structure.lattice_vectors, dtype=float), lattice, rtol=0.0, atol=1e-6

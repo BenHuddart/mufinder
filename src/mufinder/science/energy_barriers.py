@@ -801,20 +801,18 @@ def periodic_images_near_path(
     steps = np.stack(
         np.meshgrid(*(np.arange(span) for span in spans), indexing="ij"), axis=-1
     ).reshape(-1, 3)
-    translations = first[:, None, :] + steps[None, :, :]
-    inside = np.all(translations <= last[:, None, :], axis=-1)
-    atoms, rows = np.nonzero(inside)
-    if not len(atoms):
-        return []
-    images = translations[atoms, rows]
-    points = (fractional[atoms] + images) @ lattice
-    distances = _distances_to_polyline(points, path)
-    kept = np.flatnonzero(distances <= radius + 1e-9)
-    found = sorted(
-        (int(atoms[row]), (int(images[row, 0]), int(images[row, 1]), int(images[row, 2])))
-        for row in kept
-    )
-    return found
+    found: list[tuple[int, tuple[int, int, int]]] = []
+    # One atom at a time, so the memory held is the box's translations, not that
+    # times the number of atoms.
+    for atom in range(len(fractional)):
+        translations = first[atom] + steps
+        translations = translations[np.all(translations <= last[atom], axis=-1)]
+        if not len(translations):
+            continue
+        points = (fractional[atom] + translations) @ lattice
+        near = translations[_distances_to_polyline(points, path) <= radius + 1e-9]
+        found.extend((atom, (int(t[0]), int(t[1]), int(t[2]))) for t in near)
+    return sorted(found)
 
 
 def periodic_images_near_band(

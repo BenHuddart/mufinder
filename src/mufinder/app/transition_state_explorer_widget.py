@@ -1622,8 +1622,6 @@ class TransitionStateExplorerWidget(QWidget):
     def _on_hop_combo_changed(self, index: int) -> None:
         if 0 <= index < len(self._hops):
             self._apply_selected_hop(self._hops[index], emit_signal=True)
-            # Another hop: fit the whole structure again, as opening the window does.
-            self._viewer.frame_structure()
 
     def _apply_selected_hop(self, hop: ExplorerHopOption, *, emit_signal: bool) -> None:
         self._cancel_pending_uep_snap()
@@ -1631,6 +1629,9 @@ class TransitionStateExplorerWidget(QWidget):
         changed = hop.key != self._active_hop_key
         self._active_hop_key = hop.key
         self._hop_combo.setToolTip(hop.label)
+        if changed:
+            # Another hop: fit the whole structure again, as opening the window does.
+            self._viewer.frame_structure()
 
         self._structure = self._resolve_hop_structure(hop)
         self._uep_field = self._resolve_hop_uep_field(hop)

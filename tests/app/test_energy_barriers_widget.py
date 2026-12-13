@@ -3754,31 +3754,48 @@ def test_clip_to_hop_finds_the_band_atoms_only_once_ticked(qapp, monkeypatch) ->
     widget.close()
 
 
-def test_the_viewer_controls_share_one_row_at_the_smallest_window(qapp) -> None:
-    previous_mode = current_palette().mode
-    apply_theme(qapp, THEME_LIGHT)
+@pytest.mark.parametrize("light_theme_at_text_scale", [1.0], indirect=True)
+def test_the_viewer_controls_share_one_row_at_the_smallest_window(
+    qapp, light_theme_at_text_scale
+) -> None:
     widget = EnergyBarriersWidget()
-    try:
-        widget.set_path_preview(
-            structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    widget.set_path_preview(
+        structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    widget.show()
+    qapp.processEvents()
+    viewer = widget._preview_viewer
+    # The viewer's width in a 1160 × 776 window with the job dashboard open.
+    viewer.setFixedWidth(565)
+    qapp.processEvents()
+
+    spans = [
+        (control.mapTo(viewer, control.rect().topLeft()).y(), control.height())
+        for control in (
+            viewer._show_cell,
+            viewer._reset_view_button,
+            widget._clip_to_hop_check,
+            widget._popout_viewer_button,
         )
-        widget.show()
-        qapp.processEvents()
-        viewer = widget._preview_viewer
-        # The viewer's width in a 1160 × 776 window with the job dashboard open.
-        viewer.setFixedWidth(565)
-        qapp.processEvents()
+    ]
 
-        rows = {
-            control.mapTo(viewer, control.rect().center()).y() // 20
-            for control in (
-                viewer._reset_view_button,
-                widget._clip_to_hop_check,
-                widget._popout_viewer_button,
-            )
-        }
+    # Every control's vertical extent overlaps every other's: one row.
+    assert max(top for top, _height in spans) < min(top + height for top, height in spans)
+    widget.close()
 
-        assert len(rows) == 1
-    finally:
-        widget.close()
-        apply_theme(qapp, previous_mode)
+
+def test_a_band_whose_atoms_change_order_gets_no_clip_or_track(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    first = _grid_structure((10.0 / 12.0, 0.5, 0.5))
+    # The same atoms in another order: the rows no longer follow one atom each.
+    reordered = replace(
+        first,
+        species=[first.species[-1], *first.species[:-1]],
+        fractional_positions=[first.fractional_positions[-1], *first.fractional_positions[:-1]],
+    )
+
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=[first, reordered])
+
+    assert widget._preview_trail == []
+    assert not widget._clip_to_hop_check.isEnabled()
+    widget.close()
