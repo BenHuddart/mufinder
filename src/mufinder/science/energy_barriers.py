@@ -8,7 +8,7 @@ from enum import StrEnum
 from itertools import combinations
 import logging
 import math
-from typing import Literal, Sequence
+from typing import Literal, Mapping, Sequence
 
 from ase import Atoms
 from ase.build import make_supercell
@@ -23,6 +23,7 @@ from mufinder.domain.charge_states import POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.magnetic_properties import (
     collinear_spins_from_structure,
     has_nonzero_spins,
+    magnetic_moments_are_collinear,
     propagation_vector_from_structure,
 )
 from mufinder.domain.models import Structure
@@ -58,6 +59,7 @@ from mufinder.science.spglib_compat import (
     symmetry_orbit,
 )
 from mufinder.science.spin_symmetry import (
+    NON_COLLINEAR_SPINS,
     SPIN_MATCH_RELATIVE_TOLERANCE,
     SpinSymmetry,
     SpinSymmetryPolicy,
@@ -88,6 +90,8 @@ _IDPP_CLEARANCE_MARGIN_ANG = 1e-3
 # ``Atoms.info`` key for the pristine supercell's collinear spins; present only when the
 # host has them, for :func:`_hop_symmetry`.
 _PATH_SYMMETRY_SPINS = "mufinder_path_symmetry_spins"
+#: Why the host's spins cannot be used, when it has spins that cannot.
+_PATH_SYMMETRY_UNUSABLE_SPINS = "mufinder_path_symmetry_unusable_spins"
 # Images of one band share a cell, which the `.ts` file repeats digit for digit.
 _BAND_CELL_TOLERANCE_ANG = 1e-6
 # Candidate atom images a periodic-image search tests in one pass (about 6 MB of work arrays).
@@ -1651,6 +1655,7 @@ def _hop_symmetry(
         spins if isinstance(spins, list) else None,
         charge_state=charge_state,
         symprec=symprec,
+        unusable_spins=str(structure.info.get(_PATH_SYMMETRY_UNUSABLE_SPINS, "")),
     )
 
 
@@ -1676,7 +1681,11 @@ def _pristine_supercell(pristine_structure: Structure, target: Atoms) -> Atoms:
     pristine = _structure_to_atoms(pristine_structure, require_muon=False)
     spins = _collinear_host_spins(pristine_structure)
     if spins is None:
-        return _make_supercell_like(pristine, target)
+        supercell = _make_supercell_like(pristine, target)
+        magnetic = pristine_structure.properties.get("magnetic_structure")
+        if isinstance(magnetic, Mapping) and not magnetic_moments_are_collinear(magnetic):
+            supercell.info[_PATH_SYMMETRY_UNUSABLE_SPINS] = NON_COLLINEAR_SPINS
+        return supercell
     element_host = Structure(
         label=pristine_structure.label,
         lattice_vectors=pristine.cell.array.tolist(),

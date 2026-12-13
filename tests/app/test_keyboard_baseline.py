@@ -833,8 +833,8 @@ def _add_hops(ctx):
         symmetry_note="Hops related by the host's symmetry are listed once.",
         counterpart_notes=(
             CounterpartNote(
-                "Site 1 has 1 magnetic counterpart that is not in the site catalogue.",
-                "Host-cell fractional position (0.000, 0.500, 0.500), 1.59 Å from the site.",
+                "Site 1 has 1 magnetic counterpart at (0, 0.5, 0.5) that is not in the site catalogue.",
+                "Host-cell fractional position (0, 0.5, 0.5), 1.59 Å from the site.",
             ),
         ),
     )

@@ -10,7 +10,8 @@ that relate states of equal energy depend on the muon's charge state:
   energy;
 - muonium carries an unpaired electron whose spin is set relative to the host's,
   so only the operations that keep the host's spin pattern are used;
-- without usable collinear spins every crystal operation is used.
+- without usable collinear spins every crystal operation is used; the label says
+  why when the host has spins that cannot be used.
 
 :func:`spin_symmetry` is the one place that applies this policy. Its callers pass
 the charge state and use the operations and the label it returns; none of them
@@ -49,12 +50,16 @@ class SpinSymmetryPolicy(StrEnum):
     CRYSTAL = "crystal"
 
 
-#: The label of each policy, to be read inside a sentence.
+#: The label of each policy, to be read inside a sentence. A host with spins that
+#: cannot be used adds why to the crystal label (:attr:`SpinSymmetry.label`).
 SPIN_SYMMETRY_LABELS = {
     SpinSymmetryPolicy.KEEP_OR_REVERSE_SPINS: "spin-preserving and spin-reversing symmetry",
     SpinSymmetryPolicy.KEEP_SPINS: "spin-preserving symmetry",
-    SpinSymmetryPolicy.CRYSTAL: "crystal symmetry (no usable spin data)",
+    SpinSymmetryPolicy.CRYSTAL: "crystal symmetry",
 }
+#: Why a host's spins cannot be used, for :attr:`SpinSymmetry.unusable_spins`.
+NON_COLLINEAR_SPINS = "host spins are not collinear"
+MISMATCHED_SPINS = "host spins do not match its atoms"
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -65,6 +70,8 @@ class SpinSymmetry:
     translations: np.ndarray
     policy: SpinSymmetryPolicy
     crystal_operation_count: int
+    #: Why the host's spins could not be used, when it has spins; empty otherwise.
+    unusable_spins: str = ""
 
     @property
     def operations(self) -> SymmetryOperations:
@@ -74,9 +81,14 @@ class SpinSymmetry:
 
     @property
     def label(self) -> str:
-        """Which policy applied, for a sentence such as "Hops use …"."""
+        """Which policy applied, for a sentence such as "Hops use …".
 
-        return SPIN_SYMMETRY_LABELS[self.policy]
+        Crystal symmetry chosen because the host's spins cannot be used says why:
+        "crystal symmetry (host spins are not collinear)".
+        """
+
+        label = SPIN_SYMMETRY_LABELS[self.policy]
+        return f"{label} ({self.unusable_spins})" if self.unusable_spins else label
 
     @property
     def lowers_crystal_symmetry(self) -> bool:
@@ -109,6 +121,7 @@ def spin_symmetry(
     *,
     charge_state: str | None,
     symprec: float,
+    unusable_spins: str = "",
 ) -> SpinSymmetry | None:
     """Return the operations of ``cell`` that a muon in ``charge_state`` may use.
 
@@ -116,8 +129,11 @@ def spin_symmetry(
     moment), or ``None`` when the host has none or non-collinear moments. With
     usable spins (:func:`usable_collinear_spins`) an operation is kept when it maps
     every atom onto one with the same spin, or, for a positive muon, every atom onto
-    one with the opposite spin. Otherwise every crystal operation is kept. Returns
-    ``None`` when the crystal symmetry cannot be detected.
+    one with the opposite spin. Otherwise every crystal operation is kept, and the
+    result's :attr:`SpinSymmetry.unusable_spins` is ``unusable_spins`` (the caller's
+    reason, such as :data:`NON_COLLINEAR_SPINS`), or :data:`MISMATCHED_SPINS` for
+    nonzero spins of the wrong length. Returns ``None`` when the crystal symmetry
+    cannot be detected.
     """
 
     operations = symmetry_operations(cell, symprec=float(symprec))
@@ -127,7 +143,11 @@ def spin_symmetry(
     count = len(rotations)
     positions = np.asarray(cell[1], dtype=float)
     if not usable_collinear_spins(spins, len(positions)):
-        return SpinSymmetry(rotations, translations, SpinSymmetryPolicy.CRYSTAL, count)
+        if not unusable_spins and spins is not None and has_nonzero_spins(spins):
+            unusable_spins = MISMATCHED_SPINS
+        return SpinSymmetry(
+            rotations, translations, SpinSymmetryPolicy.CRYSTAL, count, unusable_spins
+        )
     policy = spin_policy_for_charge_state(charge_state)
     values = np.asarray(spins, dtype=float)
     atol = SPIN_MATCH_RELATIVE_TOLERANCE * float(np.max(np.abs(values)))
@@ -149,6 +169,8 @@ def spin_symmetry(
 
 
 __all__ = [
+    "MISMATCHED_SPINS",
+    "NON_COLLINEAR_SPINS",
     "SPIN_MATCH_RELATIVE_TOLERANCE",
     "SPIN_SYMMETRY_LABELS",
     "SpinSymmetry",

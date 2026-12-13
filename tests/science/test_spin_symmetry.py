@@ -61,16 +61,17 @@ def _cell() -> tuple:
             48,
             "spin-preserving symmetry",
         ),
-        # No spins, all-zero spins and spins of the wrong length are no usable spin data.
+        # No spins and all-zero spins: crystal symmetry, with nothing missing.
+        (None, MUONIUM_CHARGE_STATE, SpinSymmetryPolicy.CRYSTAL, 96, "crystal symmetry"),
+        ([0.0, 0.0], MUONIUM_CHARGE_STATE, SpinSymmetryPolicy.CRYSTAL, 96, "crystal symmetry"),
+        # Spins of the wrong length cannot be used, and the label says so.
         (
-            None,
+            [2.0],
             MUONIUM_CHARGE_STATE,
             SpinSymmetryPolicy.CRYSTAL,
             96,
-            "crystal symmetry (no usable spin data)",
+            "crystal symmetry (host spins do not match its atoms)",
         ),
-        ([0.0, 0.0], MUONIUM_CHARGE_STATE, SpinSymmetryPolicy.CRYSTAL, 96, None),
-        ([2.0], MUONIUM_CHARGE_STATE, SpinSymmetryPolicy.CRYSTAL, 96, None),
     ],
 )
 def test_the_policy_keeps_the_operations_its_charge_state_allows(
@@ -114,6 +115,7 @@ def test_non_collinear_moments_are_no_usable_spin_data() -> None:
     assert symmetry is not None
     assert symmetry.policy is SpinSymmetryPolicy.CRYSTAL
     assert not symmetry.lowers_crystal_symmetry
+    assert symmetry.label == "crystal symmetry (host spins are not collinear)"
 
 
 @pytest.mark.parametrize(

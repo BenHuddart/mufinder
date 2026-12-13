@@ -203,8 +203,9 @@ from mufinder.services.source_candidates import (
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
-    UNMATCHED_HOP_REASON_PREFIX,
-    mark_unmatched_hops,
+    INVALID_HOP_REASON_PREFIX,
+    invalid_hop_explanation,
+    mark_invalid_hops,
     stored_hop_charge_state,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
@@ -428,37 +429,65 @@ def _host_symmetry_signature(host: Structure | None) -> str:
     )
 
 
+#: How many counterpart positions a counterpart line names before "and N more".
+COUNTERPART_POSITIONS_SHOWN = 3
+
+
+def _short_fractional(values: Sequence[float]) -> str:
+    """``(0, 0.5, 0.25)``: up to three decimals, trailing zeros dropped, 1 as 0."""
+
+    parts = []
+    for value in values:
+        rounded = round(float(value), 3)
+        text = "0" if rounded in (0.0, 1.0) else f"{rounded:.3f}".rstrip("0").rstrip(".")
+        parts.append(text)
+    return f"({', '.join(parts)})"
+
+
 def magnetic_counterpart_note(
     site_name: str, counterparts: Sequence[MagneticCounterpart], endpoint: str = COUNTERPART_INITIAL
 ) -> CounterpartNote | None:
     """Say that ``site_name``, the ``endpoint`` site, has magnetic counterparts not in the
-    catalogue, or ``None``."""
+    catalogue, or ``None``.
+
+    The line names each counterpart's host-cell fractional position, up to
+    :data:`COUNTERPART_POSITIONS_SHOWN` and then how many more; the tooltip gives
+    every one with its supercell position and distance, and the accessible
+    description the whole note.
+    """
 
     missing = [counterpart for counterpart in counterparts if not counterpart.in_catalogue]
     if not missing:
         return None
+    positions = [_short_fractional(counterpart.host_position) for counterpart in missing]
     if len(missing) == 1:
         text = (
-            f"{site_name} has 1 magnetic counterpart that is not in the site catalogue. "
-            "Relax a muon there to list hops between them."
+            f"{site_name} has 1 magnetic counterpart at {positions[0]} that is not in the "
+            "site catalogue. Relax a muon there to list hops between them."
         )
     else:
+        shown = positions[:COUNTERPART_POSITIONS_SHOWN]
+        more = len(positions) - len(shown)
+        listed = (
+            f"{', '.join(shown)} and {more} more"
+            if more
+            else f"{', '.join(shown[:-1])} and {shown[-1]}"
+        )
         text = (
-            f"{site_name} has {len(missing)} magnetic counterparts that are not in the "
-            "site catalogue. Relax a muon at each to list hops to them."
+            f"{site_name} has {len(missing)} magnetic counterparts, at {listed}, that are "
+            "not in the site catalogue. Relax a muon at each to list hops to them."
         )
     lines = [MAGNETIC_COUNTERPART_TOOLTIP]
-    for counterpart in missing:
-        position = ", ".join(
-            f"{0.0 if round(value, 3) in (0.0, 1.0) else value:.3f}"
-            for value in counterpart.host_position
-        )
+    for counterpart, position in zip(missing, positions, strict=True):
         image = ", ".join(f"{value:.3f}" for value in counterpart.position)
         lines.append(
-            f"Host-cell fractional position ({position}); in the site's supercell "
+            f"Host-cell fractional position {position}; in the site's supercell "
             f"({image}), {counterpart.distance_ang:.2f} Å from the site."
         )
-    return CounterpartNote(text=text, tooltip="\n".join(lines), endpoint=endpoint)
+    description = " ".join([text, *lines])
+    return CounterpartNote(
+        text=text, tooltip="\n".join(lines), endpoint=endpoint, description=description
+    )
 
 
 def _staged_defaults(
@@ -1200,10 +1229,10 @@ class EnergyBarriersController(CompletedRowEditsController):
             keep_keys=durable_keys | other_charge_keys,
         )
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
-        mark_unmatched_hops(
+        mark_invalid_hops(
             document,
-            regenerated.unmatched_reasons,
-            [candidate.key for candidate in regenerated.candidates],
+            regenerated.invalid_reasons,
+            {candidate.key for candidate in regenerated.candidates} | regenerated.valid_keys,
         )
         self.refresh_view()
         self._context.persist_ui_state(
@@ -4291,7 +4320,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             run_spec = replace(spec, uep_field=loaded_uep, needs_uep_load=False)
             discovered, failure = self._discover_hop_candidates_sync(run_spec)
             if failure or discovered is None:
-                explorer.set_hop_discovery_failed(hop_key, failure)
+                explorer.set_hop_discovery_failed(hop_key, self._hop_failure_text(hop_key, failure))
                 self._applied_explorer_hop_state = None
                 self._failed_discovery = (hop_key, spec.cache_key)
                 return
@@ -4367,6 +4396,19 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._ts_discovery_thread = worker
         worker.start()
 
+    def _hop_failure_text(self, hop_key: str, failure: str) -> str:
+        """Say why a hop's loci cannot be found: a hop Add hops found invalid says so."""
+
+        document = self._context.document()
+        if document is not None:
+            for source in energy_barrier_generated_sources(document):
+                if str(source.get("key", "")).strip() == hop_key:
+                    explanation = invalid_hop_explanation(str(source.get("stale_reason") or ""))
+                    if explanation:
+                        return explanation
+                    break
+        return failure
+
     def _poll_ts_discovery_mailbox(self) -> None:
         items = self._ts_discovery_mailbox.drain()
         if not items:
@@ -4389,7 +4431,9 @@ class EnergyBarriersController(CompletedRowEditsController):
             if item.failure or item.discovery is None:
                 # A failure is not an empty answer: nothing is cached, and Retry asks again.
                 if item.generation == self._ts_discovery_generation and explorer is not None:
-                    explorer.set_hop_discovery_failed(item.hop_key, item.failure)
+                    explorer.set_hop_discovery_failed(
+                        item.hop_key, self._hop_failure_text(item.hop_key, item.failure)
+                    )
                     self._applied_explorer_hop_state = None
                     self._failed_discovery = (item.hop_key, item.cache_key)
                 continue
@@ -4643,12 +4687,12 @@ class EnergyBarriersController(CompletedRowEditsController):
             job = self.job_for_neb_source_key(definition, candidate.key)
             if job is not None:
                 endpoint_stale = ""
-            # A hop with a job or band keeps its status, but still says why adding the
-            # hops again left it out, since that is why it cannot be submitted again.
+            # A hop with a job or band keeps its status, but still says why Add hops
+            # found it is not a hop, since that is why it cannot be submitted again.
             stored_reason = str(raw_source.get("stale_reason") or "")
-            regeneration_note = (
+            invalid_note = (
                 stored_reason
-                if not endpoint_stale and stored_reason.startswith(UNMATCHED_HOP_REASON_PREFIX)
+                if not endpoint_stale and stored_reason.startswith(INVALID_HOP_REASON_PREFIX)
                 else ""
             )
             base_status = getattr(states.get(candidate.key), "status", "ready") or "ready"
@@ -4664,7 +4708,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     band=band,
                     endpoint_stale_reason=endpoint_stale,
                     has_job=job is not None or band is not None,
-                    regeneration_note=regeneration_note,
+                    invalid_note=invalid_note,
                 )
             )
         result_only: list[EnergyBarrierSourceRow] = []
@@ -4719,7 +4763,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         band: EnergyBarrierCompletedNebCandidate | None,
         endpoint_stale_reason: str,
         has_job: bool,
-        regeneration_note: str = "",
+        invalid_note: str = "",
     ) -> EnergyBarrierSourceRow:
         """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
@@ -4792,8 +4836,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         status_text = row_state.status
         if endpoint_stale_reason:
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
-        elif regeneration_note:
-            tooltip_lines.append(regeneration_note)
+        elif invalid_note:
+            tooltip_lines.append(invalid_note)
         elif saddle_stale_reason and band is None:
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
