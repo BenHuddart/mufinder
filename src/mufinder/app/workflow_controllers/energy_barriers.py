@@ -879,6 +879,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._annotated_ts_candidates: dict[
             tuple[object, ...], tuple[tuple[object, ...], tuple[TransitionStateCandidate, ...]]
         ] = {}
+        #: Each discovery's position matches with the catalogue, by discovery and sites.
+        self._catalogue_geometry_cache: dict[object, tuple[tuple[object, ...], ...]] = {}
         self._applied_explorer_hop_state: tuple[str, tuple[object, ...], object] | None = None
         # The (hop, inputs) whose discovery last failed: a refresh does not try it again,
         # only Retry, reopening the dialog, choosing the hop again or changed inputs.
@@ -4363,15 +4365,18 @@ class EnergyBarriersController(CompletedRowEditsController):
         explorer = view.transition_state_explorer
         uep_cached, cached_uep = self._cached_uep_field(spec.uep_spec)
         cached = self._ts_candidates_cache.get(spec.cache_key)
-        if self._failed_discovery == (hop_key, spec.cache_key):
-            # The explorer still says why; asking again waits for Retry.
-            return
         flagged = self._hop_failure_text(hop_key, "")
         if flagged:
             # Add hops found this hop invalid: no transition state is offered for it,
-            # which is a state of the hop, not a search that failed.
+            # which is a state of the hop, not a search that failed. It takes the place
+            # of a failure or a search under way.
+            if self._failed_discovery is not None and self._failed_discovery[0] == hop_key:
+                self._failed_discovery = None
             explorer.set_hop_unavailable(hop_key, flagged)
             self._applied_explorer_hop_state = None
+            return
+        if self._failed_discovery == (hop_key, spec.cache_key):
+            # The explorer still says why; asking again waits for Retry.
             return
         if cached is not None and uep_cached:
             # The catalogue matches are made afresh: the catalogue changes on its own.
@@ -4520,6 +4525,16 @@ class EnergyBarriersController(CompletedRowEditsController):
             self._ts_discovery_active_key = None
             if item.uep_loaded and item.uep_sig is not None:
                 self._remember_uep_field(item.uep_sig, item.uep_field)
+            flagged = self._hop_failure_text(item.hop_key, "")
+            if flagged:
+                # Add hops flagged the hop while it was searched: its state wins over
+                # whatever the search found or why it failed.
+                if item.discovery is not None and not item.failure:
+                    self._remember_ts_candidates(item.cache_key, item.discovery)
+                if explorer is not None:
+                    explorer.set_hop_unavailable(item.hop_key, flagged)
+                    self._applied_explorer_hop_state = None
+                continue
             if item.failure or item.discovery is None:
                 # A failure is not an empty answer: nothing is cached, and Retry asks again.
                 if item.generation == self._ts_discovery_generation and explorer is not None:
@@ -5670,6 +5685,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if len(self._ts_candidates_cache) >= _CACHE_MAX_SIZE:
             self._ts_candidates_cache.clear()
             self._annotated_ts_candidates.clear()
+            self._catalogue_geometry_cache.clear()
         self._ts_candidates_cache[cache_key] = discovered
 
     def _catalogue_annotated(
@@ -5691,7 +5707,12 @@ class EnergyBarriersController(CompletedRowEditsController):
         if document is None or hop is None:
             return discovery.candidates, {}, ()
         matched = transition_state_catalogue_matches(
-            document, hop, discovery, output_directory=self._context.job_output_directory
+            document,
+            hop,
+            discovery,
+            output_directory=self._context.job_output_directory,
+            geometry_cache=self._catalogue_geometry_cache,
+            cache_key=cache_key,
         )
         matches = tuple(candidate.catalogue_matches for candidate in matched.candidates)
         previous = self._annotated_ts_candidates.get(cache_key)

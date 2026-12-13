@@ -2386,6 +2386,36 @@ def test_new_catalogue_matches_keep_the_selection_and_the_edit(explorer, qapp) -
     assert explorer.active_candidate_state() == edited
 
 
+def test_a_new_match_that_lifts_a_seed_out_of_details_keeps_the_edit(explorer, qapp) -> None:
+    candidates = _evidence_candidates()
+    _show_candidates(explorer, qapp, candidates)
+    explorer._candidates_table.selectRow(1)
+    qapp.processEvents()
+    explorer._u_edit.setValue(0.5)
+    explorer._u_edit.editingFinished.emit()
+    qapp.processEvents()
+    edited = explorer.active_candidate_state()
+    assert edited is not None
+
+    # A site relaxed meanwhile matches the Wyckoff seed: new candidate objects, the
+    # seed leaves Details, and the edited line candidate stays as the user left it.
+    exchange, line, idpp, voronoi, wyckoff = candidates
+    matched = replace(wyckoff, catalogue_matches=(CatalogueMatch("site-b", 0.02, False),))
+    explorer.set_hop_candidates(
+        "hop-evidence",
+        (exchange, line, idpp, voronoi, matched),
+        hop_symmetry=HopSymmetry.CONSTRAINED,
+        catalogue_sites=_catalogue_sites(),
+    )
+    qapp.processEvents()
+
+    state = explorer.active_candidate_state()
+    assert state is not None
+    assert state.candidate is line
+    assert state.cartesian_position_ang == pytest.approx(edited.cartesian_position_ang)
+    assert explorer._details_toggle.text() == "Details (1 geometric candidate)"
+
+
 def test_switching_hops_shows_every_main_candidate_of_the_new_hop(explorer, qapp) -> None:
     # One main candidate and four collapsed extras, then a hop with three main ones:
     # the rows the first hop hid must not stay hidden.

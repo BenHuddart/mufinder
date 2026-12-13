@@ -794,6 +794,16 @@ def _state_below_floor(state: ExplorerCandidateState) -> bool | None:
     return state.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
 
 
+def _same_positions(
+    old: Sequence[TransitionStateCandidate], new: Sequence[TransitionStateCandidate]
+) -> bool:
+    """Whether two candidate lists hold the same positions, in any order."""
+
+    return len(old) == len(new) and sorted(c.fractional_position for c in old) == sorted(
+        c.fractional_position for c in new
+    )
+
+
 def _state_moved(state: ExplorerCandidateState) -> bool:
     """Whether the selected position is not where discovery found the candidate."""
 
@@ -2132,6 +2142,22 @@ class TransitionStateExplorerWidget(QWidget):
                     self._refresh_catalogue_notes()
                 self._refresh_empty_states()
                 return
+            # The same positions with other catalogue matches (which can move a row
+            # out of Details): keep the selected candidate and where it was moved to.
+            kept: tuple[int, tuple[float, ...]] | None = None
+            state = self._active_state
+            if (
+                state is not None
+                and selected_index == 0
+                and _same_positions(self._candidates, displayed)
+            ):
+                position = state.candidate.fractional_position
+                index = next(
+                    (i for i, c in enumerate(displayed) if c.fractional_position == position), -1
+                )
+                if index >= 0:
+                    kept = (index, self._active_coords_ang)
+                    selected_index = index
             self.set_candidates(
                 candidate_tuple,
                 uep_field=uep_field,
@@ -2141,6 +2167,9 @@ class TransitionStateExplorerWidget(QWidget):
                 symmetry_label=symmetry_label,
                 catalogue_sites=sites,
             )
+            if kept is not None and any(kept[1]) and self._active_candidate_index == kept[0]:
+                self._active_coords_ang = kept[1]
+                self._select_candidate_index(kept[0], preserve_coords=True)
 
     def set_hop_discovering(self, hop_key: str, discovering: bool) -> None:
         """Show or clear the in-progress candidate-discovery indicator for ``hop_key``."""

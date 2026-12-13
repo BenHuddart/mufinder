@@ -3617,7 +3617,7 @@ def test_the_chooser_notes_catalogued_sites_at_candidates_as_the_catalogue_chang
     controller.refresh_view()
     explorer = view.transition_state_explorer
     view.choose_open = True
-    controller._on_choose_dialog_opened()
+    controller.refresh_view()
     assert discoveries == [1]
     assert explorer.catalogue_sites["source-key"] == {}
     _hop, plain = explorer.hop_candidates_calls[-1]
@@ -3644,6 +3644,37 @@ def test_the_chooser_notes_catalogued_sites_at_candidates_as_the_catalogue_chang
     calls = len(explorer.hop_candidates_calls)
     controller.refresh_view()
     assert len(explorer.hop_candidates_calls) == calls
+
+
+def test_a_hop_flagged_after_its_search_failed_shows_its_state_not_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+
+    def _fails(**_kwargs):
+        raise ValueError("The hop's endpoints coincide.")
+
+    monkeypatch.setattr(
+        energy_barriers_controller_module, "discover_transition_state_candidates", _fails
+    )
+    view = _FakeEnergyBarriersView(choose_open=True)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    explorer = view.transition_state_explorer
+    assert explorer.failures == {"source-key": "The hop's endpoints coincide."}
+
+    # Add hops then flags the hop with the same key and positions.
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY]["generated_sources"][0]["stale_reason"] = (
+        reason
+    )
+    controller.refresh_view()
+
+    assert explorer.unavailable["source-key"].startswith("This hop is not valid under")
 
 
 def test_path_rows_skips_evaluate_path_barriers_for_unlinked_ready_paths(

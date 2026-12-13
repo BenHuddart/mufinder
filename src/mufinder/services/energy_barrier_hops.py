@@ -27,7 +27,7 @@ imports Qt.
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Hashable, Mapping, MutableMapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Literal
@@ -52,6 +52,7 @@ from mufinder.domain.models import (
 from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.energy_barriers import (
     SITE_IMAGE_MATCH_TOLERANCE_ANG,
+    CatalogueMatch,
     TransitionStateCandidate,
     TransitionStateDiscovery,
     catalogue_site_matches,
@@ -106,7 +107,6 @@ from mufinder.services.source_candidates import (
     eligible_quantum_source_candidates,
     evaluate_path_barriers,
     invalid_hop_explanation,
-    is_add_hops_reason,
     float_from_source,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
@@ -120,6 +120,7 @@ from mufinder.services.stopping_sites import (
     preview_stopping_site_kind_change,
     site_record_names,
     stopping_site_by_key,
+    stopping_sites_by_key,
 )
 from mufinder.workflow.energy_barriers import NUDGED_ELASTIC_BAND_CALC_TYPE
 
@@ -815,7 +816,7 @@ def energy_barrier_hop_row_state(
         return HopRowState(status)
     if endpoint_stale_reason:
         # Add hops flagged the hop itself: its endpoints are as they were.
-        if is_add_hops_reason(endpoint_stale_reason):
+        if invalid_hop_explanation(endpoint_stale_reason):
             return HopRowState(INVALID_HOP_STATUS, stale=True)
         return HopRowState("stale endpoint", stale=True)
     if saddle_stale_reason and not has_band:
@@ -1201,6 +1202,8 @@ def energy_barrier_hop_projection(
             document, key, definition=definition, definitions=definitions, band=band
         )
         path_key = (str(snapshot.get("key", "")).strip() if snapshot else "") or key
+        # A band's hop held only by its NEB definition keeps the Add hops flag there.
+        raw_source = raw_source or source or snapshot
     else:
         return None
 
@@ -1418,11 +1421,14 @@ def transition_state_catalogue_matches(
     discovery: TransitionStateDiscovery,
     *,
     output_directory: Callable[[Job], Path | None] | None = None,
+    geometry_cache: MutableMapping[Hashable, tuple[tuple[CatalogueMatch, ...], ...]] | None = None,
+    cache_key: Hashable = None,
 ) -> CatalogueMatchedCandidates:
     """Match ``hop``'s transition-state candidates against the Site catalogue.
 
-    The catalogue is every relaxed site of the project (stopping sites and relaxed
-    transition states) relaxed from the host in the hop's charge state; a candidate
+    The catalogue is every relaxed site the Site catalogue lists (live stopping-site
+    and relaxed transition-state records, by their representative relaxation, and
+    the hop's own sites) relaxed from the host in the hop's charge state; a candidate
     matches one when the site's muon or an image of it under the hop's operations
     lies within
     :data:`~mufinder.science.energy_barriers.SITE_IMAGE_MATCH_TOLERANCE_ANG`
@@ -1431,6 +1437,10 @@ def transition_state_catalogue_matches(
     is at the hop's own end, whichever image of the site that is. A match records a
     position only: nothing about a barrier follows from it, and nothing is changed.
     Only reads.
+
+    ``geometry_cache``, keyed by ``cache_key`` (which names ``discovery``) and the
+    catalogue's sites and relaxations, keeps the position matches; the readouts are
+    read afresh each call.
     """
 
     host_id = document.project.host_structure_id
@@ -1438,25 +1448,40 @@ def transition_state_catalogue_matches(
     if host is None or not discovery.candidates:
         return CatalogueMatchedCandidates(discovery.candidates, {})
     charge_state = charge_state_for_job(hop.reactant.job)
+    # The sites the Site catalogue shows: a grouped relaxation only through its
+    # record's representative, so one site is never counted or named twice.
+    records = stopping_sites_by_key(document)
+    listed = {key for key, record in records.items() if not record.stale_reason}
+    listed.update((hop.reactant.key, hop.product.key))
     catalogue = [
         candidate
         for candidate in eligible_quantum_source_candidates(document)
-        if candidate.structure.parent_structure_id == host.id
+        if candidate.key in listed
+        and candidate.structure.parent_structure_id == host.id
         and charge_state_for_job(candidate.job) == charge_state
     ]
-    try:
-        matches = catalogue_site_matches(
-            pristine_structure=host,
-            cell_structure=hop.reactant.structure,
-            positions=[candidate.fractional_position for candidate in discovery.candidates],
-            catalogue=[(candidate.key, candidate.structure) for candidate in catalogue],
-            operations=discovery.operations,
-        )
-    except ValueError:  # EnergyBarrierError, or a malformed cell
-        return CatalogueMatchedCandidates(discovery.candidates, {})
+    geometry_key = (
+        cache_key,
+        tuple((candidate.key, candidate.structure.id, candidate.run.id) for candidate in catalogue),
+    )
+    matches = geometry_cache.get(geometry_key) if geometry_cache is not None else None
+    if matches is None:
+        try:
+            matches = catalogue_site_matches(
+                pristine_structure=host,
+                cell_structure=hop.reactant.structure,
+                positions=[candidate.fractional_position for candidate in discovery.candidates],
+                catalogue=[(candidate.key, candidate.structure) for candidate in catalogue],
+                operations=discovery.operations,
+            )
+        except ValueError:  # EnergyBarrierError, or a malformed cell
+            matches = tuple(() for _candidate in discovery.candidates)
+        if geometry_cache is not None and cache_key is not None:
+            geometry_cache[geometry_key] = matches
     lattice = hop.reactant.structure.lattice_vectors
-    ends = {hop.reactant.key: [hop.path.start_fractional], hop.product.key: []}
-    ends[hop.product.key].append(hop.path.end_fractional)
+    ends: dict[str, list[Sequence[float]]] = {}
+    ends.setdefault(hop.reactant.key, []).append(hop.path.start_fractional)
+    ends.setdefault(hop.product.key, []).append(hop.path.end_fractional)
     annotated: list[TransitionStateCandidate] = []
     matched_keys: set[str] = set()
     for candidate, found in zip(discovery.candidates, matches, strict=True):
@@ -1519,6 +1544,8 @@ def _catalogue_site_readouts(
         relative: float | None = None
         if (
             site.key != initial.key
+            # The initial site's energy must be its hop's own run's.
+            and _endpoint_energy_run_id(document, initial) == initial.run.id
             and site.total_energy_eV is not None
             and initial.total_energy_eV is not None
             and math.isfinite(float(site.total_energy_eV))

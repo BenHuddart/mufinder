@@ -834,7 +834,8 @@ Catalogued sites at a candidate
 
 A candidate whose position is within 0.1 Å of a relaxed site in the Site
 catalogue, or of a symmetry copy of one under the operations the hop's search
-used, says so. Only sites relaxed from the same host in the hop's charge state,
+used, says so. A grouped site is compared through its representative
+relaxation, as the catalogue lists it. Only sites relaxed from the same host in the hop's charge state,
 in the same supercell, are compared, using the relaxed muon position; stopping
 sites and relaxed transition states alike, the hop's own sites included. A
 match is a note under the verdict on the card, after the verdict's sentence:
@@ -852,8 +853,9 @@ The ``Symmetry`` cell's tooltip lists every matched site with how close it is,
 whether it is the site's own position or a symmetry copy, its kind and charge
 state, the relaxation and whether it fixed the muon or held it by symmetry, its
 muon Hessian as the step card words it and, when the relaxations are
-comparable (see `Outputs and interpretation`_), its energy against the hop's
-initial site (``ΔE +50 meV from the initial site``).
+comparable (see `Outputs and interpretation`_) and the initial site has not been
+relaxed again since the hop was added, its energy against the hop's initial
+site (``ΔE +50 meV from the initial site``).
 
 A match records a position only. The verdict, its title, its colour and the
 candidate's place in the list stay as the symmetry gives them; no barrier is

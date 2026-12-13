@@ -1027,3 +1027,94 @@ def test_a_hop_add_hops_found_invalid_says_so_with_a_job_or_without(tmp_path: Pa
     bound = _projection(document, "source-key")
     assert bound is not None
     assert bound.invalid_reason == bare.invalid_reason
+
+
+def test_only_sites_the_catalogue_lists_are_matched(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, _source, _root = seed_energy_barriers_document(service, tmp_path)
+    record, _job, _structure, _phonon = seed_relaxed_transition_state(service, document)
+    hop, discovery = _hop_discovery(document)
+    assert transition_state_catalogue_matches(document, hop, discovery).sites
+
+    # A record that no longer stands for its site is not in the catalogue.
+    record.stale_reason = "Its relaxation was removed."
+    result = transition_state_catalogue_matches(document, hop, discovery)
+
+    assert result.sites == {}
+    assert _matched(result) == []
+
+
+def test_no_energy_is_given_once_the_initial_site_is_relaxed_again(tmp_path: Path) -> None:
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, _definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    _comparable_endpoints_and_saddle(service, document, source)
+    hop, discovery = _hop_discovery(document)
+    assert transition_state_catalogue_matches(document, hop, discovery).sites
+
+    # The initial site now follows a newer run than the one its hop was made from.
+    document.sites[UUID(source["reactant_site_id"])].relaxation_run_id = uuid4()
+    hop, _discovery = _hop_discovery(document)
+    (readout,) = transition_state_catalogue_matches(document, hop, discovery).sites.values()
+
+    assert readout.relative_energy_eV is None
+
+
+def test_a_hop_between_images_of_one_site_matches_it_at_both_ends(tmp_path: Path) -> None:
+    import numpy as np
+
+    from mufinder.services.energy_barrier_hops import transition_state_catalogue_matches
+
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    same = {
+        **source,
+        **{
+            key.replace("reactant_", "product_"): value
+            for key, value in source.items()
+            if key.startswith("reactant_")
+        },
+        "path_end_fractional": [1.25, 0.25, 0.25],
+    }
+    document.ui_state["energy_barriers_form"]["generated_sources"] = [same]
+    definition.parameters["configuration"]["sources"] = [same]
+    hop, discovery = _hop_discovery(document)
+    start = tuple(float(v) for v in np.asarray(hop.path.start_fractional) % 1.0)
+    first, *rest = discovery.candidates
+    moved = replace(discovery, candidates=(replace(first, fractional_position=start), *rest))
+
+    result = transition_state_catalogue_matches(document, hop, moved)
+
+    (match,) = [m for m in result.candidates[0].catalogue_matches if m.key == hop.reactant.key]
+    assert not match.symmetry_copy
+    assert result.sites[hop.reactant.key].endpoint == "both"
+
+
+def test_a_band_held_only_by_its_definition_keeps_the_invalid_hop_warning(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, definition, source, _root = seed_energy_barriers_document(service, tmp_path)
+    reason = (
+        "Not listed by Add hops: this hop is not valid under spin-preserving symmetry. "
+        "Relax a muon at that position separately and add the hop to it."
+    )
+    definition.parameters["configuration"]["sources"][0]["stale_reason"] = reason
+    job, result = add_band(service, document)
+    _bind(definition, "source-key", job.id)
+    # The hop is no longer in the page's own list: only its NEB definition holds it.
+    document.ui_state["energy_barriers_form"]["generated_sources"] = []
+
+    projection = _projection(document, str(result.id))
+
+    assert projection is not None and projection.is_result_only
+    assert projection.invalid_reason.startswith("This hop is not valid under")
+
+
+def test_a_legacy_add_hops_reason_reads_as_a_stale_endpoint() -> None:
+    assert energy_barrier_hop_row_state(
+        "ready", endpoint_stale_reason="Not regenerated: the endpoints were relaxed again."
+    ) == HopRowState("stale endpoint", stale=True)
