@@ -596,18 +596,24 @@ a candidate has been moved its tooltip says which methods it started from:
 The operations are those of the undistorted host; a relaxed saddle, with its
 host atoms displaced, can keep fewer of them.
 
-Candidates are listed clear of the host first (only the IDPP seed can sit on
-a host atom), then by evidence in the order above, then by ``To hop (Å)``, the
+Candidates are listed clear of the host first, then by evidence in the order above, then by ``To hop (Å)``, the
 distance from the candidate to the straight hop between the unwrapped
 endpoints (to the nearer endpoint beyond either end), then by position. The
 distance is compared to 0.0001 Å and the fractional position to 1e-6, so
-rounding noise never decides between two equal-looking candidates.
+rounding noise never decides between two equal-looking candidates. Clear
+means at least 0.8 Å from every host atom: below typical muon–anion bond
+lengths of about 1.0 Å, so a candidate bonded to an anion is not demoted. A
+candidate closer than that, or on a host atom (only the IDPP seed can be),
+ranks last; its ``Clearance (Å)`` and ``Evidence`` tooltips say
+``Closer than 0.8 Å to a host atom: ranked last.``, and it can still be
+selected. The floor only orders the list: no candidate is removed.
 ``Clearance (Å)``, the distance to the nearest host atom, measures collisions,
 not energy, and the order is not an energy ranking. Voronoi apertures and
 Wyckoff positions that no operation of the hop leaves in place wait under a
 collapsed ``Details (N geometric candidates)`` toggle below the list; one that
 lies on a symmetry element stays in the list with its evidence. When they are
-all there is, or every other candidate lies on a host atom, they are listed
+all there is, or every other candidate is closer than 0.8 Å to a host atom,
+they are listed
 in order with no ``Details`` toggle. The
 candidate's locus (``0D point``, ``1D line``, ``2D plane`` or ``3D general``,
 with its site symmetry) is in the ``Candidate`` tooltip.
@@ -620,12 +626,13 @@ A line above the list explains a hop whose list has no symmetry evidence:
 - ``Symmetry could not be determined.``: the host's symmetry could not be
   detected, and the candidates are geometric seeds. This needs both relaxed
   endpoint muons already on the hop's ends (within ten times the symmetry
-  tolerance, 0.01 Å by default). A hop to a symmetry image of a relaxed site needs the
-  symmetry to map its endpoints onto the hop, so there the chooser shows the
-  failure with ``Retry`` instead;
+  tolerance, 0.01 Å by default). A hop to a symmetry image of a relaxed site
+  needs the symmetry to map its endpoints onto the hop, so there the chooser
+  shows the failure with ``Retry`` instead;
 - ``Symmetry elements found, but no candidate on them is clear of the host.``:
   the hop has operations, but every candidate MuFinder generated on their
-  fixed sets lies on a host atom. Points it did not try are not ruled out.
+  fixed sets is closer than 0.8 Å to a host atom. Points it did not try are
+  not ruled out.
 
 A hop with a candidate on one of its symmetry elements shows no line.
 

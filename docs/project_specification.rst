@@ -616,8 +616,9 @@ Energy barriers
   that found it and the hop operations, tested on the hop's unwrapped endpoints
   and the unwrapped candidate, that leave it in place; it is labelled by that
   evidence (endpoint-exchange element, line or plane through both endpoints, or
-  geometric seed) and ordered clear of the host first, then by evidence, then
-  by distance to the finite hop segment. Unconstrained Voronoi and Wyckoff
+  geometric seed) and ordered clear of the host first (at least 0.8 Å from
+  every host atom; closer candidates rank last but stay listed), then by
+  evidence, then by distance to the finite hop segment. Unconstrained Voronoi and Wyckoff
   seeds sit under a collapsed ``Details`` toggle, and a line above the list
   says when the hop has no symmetry constraint, its symmetry could not be
   determined, or no candidate on its symmetry elements is clear of the host.

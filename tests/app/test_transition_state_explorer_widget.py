@@ -1856,7 +1856,7 @@ def test_clear_seeds_are_listed_ahead_of_an_occupied_idpp_seed(explorer, qapp) -
     # Every main candidate is on a host atom: the clear extras are not hidden behind it,
     # and the first of them, ranked first by the science, is selected.
     _exchange, _line, idpp, voronoi, wyckoff = _evidence_candidates()
-    occupied = replace(idpp, clear_of_host=False, clearance_ang=0.0)
+    occupied = replace(idpp, clearance_ang=0.0)
     ranked = (voronoi, wyckoff, occupied)
     explorer.set_hops(
         [
@@ -2028,3 +2028,32 @@ def test_a_moved_candidate_s_tooltip_says_where_it_started(explorer, qapp) -> No
     qapp.processEvents()
 
     assert table.item(1, 1).toolTip().endswith("Started from Wyckoff position.")
+
+
+def test_a_candidate_under_the_clearance_floor_says_so_and_stays_selectable(explorer, qapp) -> None:
+    exchange, line, idpp, voronoi, wyckoff = _evidence_candidates()
+    too_close = replace(exchange, clearance_ang=0.6)
+    explorer.set_hops(
+        [
+            ExplorerHopOption(
+                key="hop-close",
+                label="hop",
+                start_fractional=(0.5, 0.25, 0.25),
+                end_fractional=(0.5, 0.75, 0.25),
+                structure=_cubic_host(),
+                candidates=(line, idpp, voronoi, wyckoff, too_close),
+                hop_symmetry=HopSymmetry.CONSTRAINED,
+            )
+        ]
+    )
+    qapp.processEvents()
+    table = explorer._candidates_table
+    row = explorer._candidates.index(too_close)
+
+    assert table.item(row, 3).toolTip() == "Closer than 0.8 Å to a host atom: ranked last."
+    assert table.item(row, 1).toolTip().endswith("Closer than 0.8 Å to a host atom: ranked last.")
+    assert table.item(0, 3).toolTip() == ""
+    assert not table.isRowHidden(row)
+    table.selectRow(row)
+    qapp.processEvents()
+    assert explorer.active_candidate_state().candidate_index == row

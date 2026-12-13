@@ -74,6 +74,7 @@ from mufinder.science.energy_barriers import (
     CandidateEvidence,
     EnergyBarrierError,
     HopProfile,
+    TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
     HopSymmetry,
     LocusEvaluation,
     TransitionStateCandidate,
@@ -162,11 +163,15 @@ _HOP_SYMMETRY_TOOLTIP = {
     ),
     HopSymmetry.NONE_CLEAR: (
         "Symmetry operations fix or swap this hop's endpoints, but every candidate MuFinder "
-        "generated on their fixed points, lines or planes lies on a host atom. Points it did "
-        "not try are not ruled out."
+        f"generated on their fixed points, lines or planes is closer than "
+        f"{TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom. Points it did not try are not "
+        "ruled out."
     ),
 }
 DETAILS_TOGGLE_TEXT = "Details ({count})"
+#: A candidate under the clearance floor: its Clearance cell's tooltip and its
+#: Evidence tooltip's last sentence. It stays in the list and can be selected.
+TOO_CLOSE_TEXT = f"Closer than {TS_CANDIDATE_CLEARANCE_FLOOR_ANG:g} Å to a host atom: ranked last."
 _METHOD_WORDS = {
     "symmetry_locus": "symmetry locus",
     "wyckoff": "Wyckoff position",
@@ -399,13 +404,15 @@ def _display_order(
 ) -> list[TransitionStateCandidate]:
     """The main list in its ranked order, then the geometric extras under Details.
 
-    When every main candidate is on a host atom and an extra is clear, nothing waits
-    under Details: the ranked order, clear candidates first, is the list.
+    When every main candidate is under the clearance floor and an extra is clear,
+    nothing waits under Details: the ranked order, clear candidates first, is the list.
     """
 
     main = [cand for cand in candidates if not cand.is_geometric_extra]
     extras = [cand for cand in candidates if cand.is_geometric_extra]
-    if not any(cand.clear_of_host for cand in main) and any(cand.clear_of_host for cand in extras):
+    if all(cand.below_clearance_floor for cand in main) and not all(
+        cand.below_clearance_floor for cand in extras
+    ):
         return list(candidates)
     return [*main, *extras]
 
@@ -414,7 +421,7 @@ def _details_start(displayed: Sequence[TransitionStateCandidate]) -> int:
     """The first row under Details: the end of the list when nothing waits there.
 
     Nothing does when the extras are all there is, or when they rank among the main
-    candidates because every main candidate is on a host atom.
+    candidates because every main candidate is under the clearance floor.
     """
 
     main = sum(1 for cand in displayed if not cand.is_geometric_extra)
@@ -453,7 +460,10 @@ def candidate_evidence_tooltip(candidate: TransitionStateCandidate, *, moved: bo
             "No symmetry operation of this hop was verified to fix this point: "
             "it is a starting geometry."
         ]
-    return " ".join([f"{candidate_evidence_text(candidate, full=True)}.", *lines, found_by])
+    closing = [TOO_CLOSE_TEXT] if candidate.below_clearance_floor else []
+    return " ".join(
+        [f"{candidate_evidence_text(candidate, full=True)}.", *lines, found_by, *closing]
+    )
 
 
 def _hop_bend_angle_deg(
@@ -1967,6 +1977,10 @@ class TransitionStateExplorerWidget(QWidget):
                 evidence_item = self._candidates_table.item(row_index, 1)
                 if evidence_item is not None:
                     evidence_item.setToolTip(candidate_evidence_tooltip(cand))
+                # Rows are reused across hops: set the tooltip either way.
+                clearance_item = self._candidates_table.item(row_index, _CLEARANCE_COLUMN)
+                if clearance_item is not None:
+                    clearance_item.setToolTip(TOO_CLOSE_TEXT if cand.below_clearance_floor else "")
             self._candidates_table.resizeRowsToContents()
         self._sync_details_rows()
         self._sync_candidates_pane_minimum_width()

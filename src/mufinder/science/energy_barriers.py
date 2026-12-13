@@ -125,6 +125,11 @@ class PreparedTransitionState:
 CANDIDATE_METHODS = ("symmetry_locus", "wyckoff", "voronoi_aperture", "idpp_midpoint")
 #: Generators whose candidates with no verified hop operation are geometric extras.
 GEOMETRIC_EXTRA_METHODS = frozenset({"wyckoff", "voronoi_aperture"})
+#: Candidates closer than this to a host atom rank last, with those on an atom. It sits
+#: below typical muon–anion bond lengths of about 1.0 Å, so a candidate bonded to an
+#: anion is not demoted. It ranks only: no candidate is removed, and generation,
+#: positions and saved records do not depend on it.
+TS_CANDIDATE_CLEARANCE_FLOOR_ANG = 0.8
 
 
 class CandidateEvidence(StrEnum):
@@ -155,7 +160,7 @@ class HopSymmetry(StrEnum):
     set. ``IDENTITY_ONLY``: only the identity fixes or exchanges the hop.
     ``UNDETERMINED``: the host's symmetry could not be detected; the candidates
     are geometric. ``NONE_CLEAR``: the hop has operations, but no candidate on
-    their fixed sets is clear of the host.
+    their fixed sets is clear of the host (by the clearance floor).
     """
 
     CONSTRAINED = "constrained"
@@ -226,8 +231,12 @@ class TransitionStateCandidate:
     hop_distance_ang: float | None = None
     #: Whether the IDPP seed fell back to the linear midpoint (``idpp_midpoint`` only).
     idpp_linear_fallback: bool = False
-    #: Whether the position is clear of every host atom (only the IDPP seed can be on one).
-    clear_of_host: bool = True
+
+    @property
+    def below_clearance_floor(self) -> bool:
+        """Closer than :data:`TS_CANDIDATE_CLEARANCE_FLOOR_ANG` to a host atom: ranked last."""
+
+        return self.clearance_ang < TS_CANDIDATE_CLEARANCE_FLOOR_ANG
 
     @property
     def evidence(self) -> CandidateEvidence:
@@ -2615,6 +2624,25 @@ def _make_ts_candidate(
     )
 
 
+def transition_state_candidate_rank_key(
+    candidate: TransitionStateCandidate,
+) -> tuple[bool, int, float, tuple[float, ...]]:
+    """The candidates' order: the chooser lists them by this key.
+
+    Clear of the host first (at least :data:`TS_CANDIDATE_CLEARANCE_FLOOR_ANG` from
+    every host atom); then the evidence class; then the distance to the finite
+    unwrapped hop segment (to 1e-4 Å); then the fractional position (to 1e-6), so
+    floating-point noise never decides between equal-looking candidates.
+    """
+
+    return (
+        candidate.below_clearance_floor,
+        _EVIDENCE_RANK[candidate.evidence],
+        round(float(candidate.hop_distance_ang or 0.0), 4),
+        tuple(round(float(value), 6) for value in candidate.fractional_position),
+    )
+
+
 def _method_rank(method: str) -> int:
     try:
         return CANDIDATE_METHODS.index(method)
@@ -3104,17 +3132,7 @@ def discover_transition_state_candidates(
         # Otherwise the duplicate is a periodic image of the kept point, a cell away
         # along the hop: it is dropped, and its methods do not describe the kept point.
 
-    # Order: clear of the host first; then the evidence class; then the distance to
-    # the finite unwrapped hop segment (to 1e-4 Å); then the fractional position (to
-    # 1e-6), so floating-point noise never decides between equal-looking candidates.
-    deduplicated.sort(
-        key=lambda cand: (
-            cand.clearance_ang <= occupancy_tolerance_ang,
-            _EVIDENCE_RANK[cand.evidence],
-            round(float(cand.hop_distance_ang or 0.0), 4),
-            tuple(round(float(value), 6) for value in cand.fractional_position),
-        )
-    )
+    deduplicated.sort(key=transition_state_candidate_rank_key)
 
     # Attach host-cell Wyckoff labels to deduplicated survivors.
     labelled: list[TransitionStateCandidate] = []
@@ -3133,7 +3151,6 @@ def discover_transition_state_candidates(
                 cand,
                 wyckoff_label=match.label if match.matched else "",
                 site_symmetry_symbol=match.site_symmetry_symbol if match.matched else None,
-                clear_of_host=cand.clearance_ang > occupancy_tolerance_ang,
             )
         )
     hop_operation_count = len(exchanging_hop_ops) + len(fixing_hop_ops)
@@ -3142,8 +3159,7 @@ def discover_transition_state_candidates(
     elif not hop_operation_count:
         hop_symmetry = HopSymmetry.IDENTITY_ONLY
     elif any(
-        cand.evidence is not CandidateEvidence.GEOMETRIC
-        and cand.clearance_ang > occupancy_tolerance_ang
+        cand.evidence is not CandidateEvidence.GEOMETRIC and not cand.below_clearance_floor
         for cand in labelled
     ):
         hop_symmetry = HopSymmetry.CONSTRAINED

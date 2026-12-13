@@ -7,6 +7,7 @@ undisplaced supercells, with hop endpoints in supercell-fractional coordinates.
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -204,7 +205,7 @@ def test_candidates_are_ordered_by_collision_evidence_then_distance(cof2_discove
     for discovery in cof2_discoveries.values():
         keys = [
             (
-                cand.clearance_ang <= 0.05,
+                cand.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG,
                 rank.index(cand.evidence),
                 round(float(cand.hop_distance_ang), 4),
                 cand.fractional_position,
@@ -228,7 +229,7 @@ def test_equal_looking_candidates_are_ordered_by_position_not_rounding_noise() -
     rank = list(CandidateEvidence)
     keys = [
         (
-            not cand.clear_of_host,
+            cand.below_clearance_floor,
             rank.index(cand.evidence),
             round(float(cand.hop_distance_ang), 4),
             tuple(round(value, 6) for value in cand.fractional_position),
@@ -236,6 +237,41 @@ def test_equal_looking_candidates_are_ordered_by_position_not_rounding_noise() -
         for cand in candidates
     ]
     assert keys == sorted(keys)
+
+
+def test_a_candidate_closer_than_the_clearance_floor_ranks_last(cof2_discoveries) -> None:
+    # An exchange candidate 0.7 Å from a host atom ranks below an on-hop geometric seed;
+    # one 0.9 Å away keeps its place by evidence.
+    along_c = cof2_discoveries["along c"].candidates
+    exchange = next(c for c in along_c if c.evidence is CandidateEvidence.ENDPOINT_EXCHANGE)
+    seed = replace(
+        next(c for c in along_c if c.evidence is CandidateEvidence.GEOMETRIC),
+        hop_distance_ang=0.0,
+    )
+    too_close = replace(exchange, clearance_ang=0.7)
+    near_but_clear = replace(exchange, clearance_ang=0.9)
+
+    assert eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG == pytest.approx(0.8)
+    assert too_close.below_clearance_floor and not near_but_clear.below_clearance_floor
+    assert sorted([too_close, seed], key=eb.transition_state_candidate_rank_key) == [
+        seed,
+        too_close,
+    ]
+    assert sorted([seed, near_but_clear], key=eb.transition_state_candidate_rank_key) == [
+        near_but_clear,
+        seed,
+    ]
+
+
+def test_discovery_ranks_every_candidate_under_the_floor_last(cof2_discoveries) -> None:
+    for discovery in cof2_discoveries.values():
+        below = [
+            c.clearance_ang < eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG for c in discovery.candidates
+        ]
+        assert below == sorted(below)
+        assert list(discovery.candidates) == sorted(
+            discovery.candidates, key=eb.transition_state_candidate_rank_key
+        )
 
 
 def test_along_110_a_nearer_exchange_candidate_ranks_above_the_off_axis_2b_point(
@@ -320,9 +356,10 @@ def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypat
         )
 
 
-def test_symmetry_with_no_clear_candidate_says_so() -> None:
-    # Every point this generous an occupancy test can see is "on the host".
-    discovery = _discover("along c", occupancy_tolerance_ang=10.0)
+def test_symmetry_with_no_clear_candidate_says_so(monkeypatch) -> None:
+    # With a floor this high, no candidate on a symmetry element is clear of the host.
+    monkeypatch.setattr(eb, "TS_CANDIDATE_CLEARANCE_FLOOR_ANG", 10.0)
+    discovery = _discover("along c")
 
     assert discovery.hop_symmetry is HopSymmetry.NONE_CLEAR
     assert discovery.hop_operation_count > 0

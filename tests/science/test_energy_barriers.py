@@ -1753,13 +1753,15 @@ def test_enumerate_ts_candidates_sorts_occupied_idpp_fallback_below_unoccupied_s
         occupancy_tolerance_ang=0.05,
     )
 
+    # The occupied fallback ranks last with every candidate under the clearance floor.
+    floor = eb.TS_CANDIDATE_CLEARANCE_FLOOR_ANG
     assert len(candidates) >= 2
-    assert candidates[0].clearance_ang > 0.05
+    assert candidates[0].clearance_ang >= floor
     occupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang <= 0.05]
-    unoccupied_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang > 0.05]
-    assert unoccupied_indices
-    if occupied_indices:
-        assert max(unoccupied_indices) < min(occupied_indices)
+    clear_indices = [idx for idx, c in enumerate(candidates) if c.clearance_ang >= floor]
+    assert clear_indices
+    assert occupied_indices
+    assert max(clear_indices) < min(occupied_indices)
 
 
 def test_idpp_intermediate_preserves_unwrapped_endpoint_coordinates_without_overrides() -> None:
