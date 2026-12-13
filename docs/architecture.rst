@@ -1113,7 +1113,9 @@ defined by two of these modules, and a pinned count may only fall.
        drawn over a 3D structure are ``STRUCTURE_OVERLAY_COLOURS``. Labels,
        checkboxes and radio buttons are transparent through one rule of the
        application stylesheet and need no stylesheet of their own; a container
-       drawn over another surface uses ``style_transparent_surface``.
+       drawn over another surface uses ``style_transparent_surface``. A
+       horizontal ``QSlider`` takes the themed accent groove and round handle
+       through ``style_slider``.
    * - ``mufinder.app.plot_canvas``
      - Embedded matplotlib plots (``create_plot_canvas``, ``PlotFrame``,
        ``add_hover_annotation``, ``nearest_point_on_screen``; see Plot canvas policy).
@@ -4323,7 +4325,7 @@ each platform's native look:
   checkboxes.
 - Keyboard focus shows as a 2 px ring in the accent colour (red in light, amber
   in dark) on push buttons, tool buttons, combo boxes, line edits, text edits,
-  spin boxes, scroll areas, tab bars (around the current tab), item views and
+  spin boxes, sliders, scroll areas, tab bars (around the current tab), item views and
   checkbox and radio indicators, in ``mufinder.app.theme``. A 1 px surface-coloured
   keyline keeps the ring visible on an accent fill: along its inner edge everywhere,
   and along its outer edge too for a control in an item view, whose row may be
@@ -4336,7 +4338,7 @@ each platform's native look:
   mouse click that moves focus shows no ring, and a click on the ringed control
   removes it. Fusion's own focus tint is switched off where the ring replaces it
   and stays on the current cell or row of an item view, on tabs and on plain tool
-  buttons. Sliders keep Fusion's focus highlight. Controls that draw their own
+  buttons. Controls that draw their own
   focus state, such as the project home chart and journal entry cards, do not get
   the ring.
 - Every scroll area comes from one of two helpers in ``mufinder.app.theme``.

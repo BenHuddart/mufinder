@@ -35,6 +35,7 @@ from mufinder.app.theme import (
     style_hint_text,
     style_section_subtitle,
     style_section_title,
+    style_slider,
     type_scale,
 )
 from mufinder.domain.text import plural
@@ -285,6 +286,7 @@ class SamplePhotoDialog(QDialog):
         self._choose_button.clicked.connect(self._choose_photo)
 
         self._threshold_slider = QSlider(Qt.Orientation.Horizontal, self)
+        style_slider(self._threshold_slider)
         self._threshold_slider.setRange(0, 255)
         self._threshold_slider.setAccessibleName("Threshold")
         self._threshold_value = QLabel("", self)

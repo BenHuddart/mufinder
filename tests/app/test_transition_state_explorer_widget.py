@@ -329,6 +329,23 @@ def test_dimension_switching_controls_overlays_and_tab_order(explorer, qapp) -> 
     assert not explorer._fixed_readout_label.isVisible()
     assert explorer._u_group.isVisible()
     assert explorer._v_group.isVisible()
+    for slider in (explorer._u_slider, explorer._v_slider):
+        assert slider.objectName() == "mufinderSlider"
+        assert slider.isEnabled()
+        assert slider.minimumWidth() == 110
+        assert slider.height() >= slider.minimumSizeHint().height()
+    # The keyboard still moves the themed slider and the offset edit follows it.
+    u_slider = explorer._u_slider
+    u_slider.setValue(0)
+    for key, expected in (
+        (Qt.Key.Key_Right, u_slider.singleStep()),
+        (Qt.Key.Key_PageUp, u_slider.singleStep() + u_slider.pageStep()),
+        (Qt.Key.Key_End, u_slider.maximum()),
+        (Qt.Key.Key_Home, u_slider.minimum()),
+    ):
+        QTest.keyClick(u_slider, key)
+        assert u_slider.value() == expected
+        assert explorer._u_edit.value() == pytest.approx(expected / 1000, abs=1e-4)
     assert explorer._frac_group.isVisible()
     assert len(explorer.viewer._isosurface_specs) == 1
     assert explorer.viewer._isosurface_specs[0].color == structure_overlay_colours().symmetry_plane

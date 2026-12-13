@@ -91,6 +91,7 @@ from mufinder.app.theme import (
     style_plot_axes,
     style_section_subtitle,
     style_section_title,
+    style_slider,
     style_transparent_surface,
     style_warning_text,
     uep_analysis_tabs_stylesheet,
@@ -2145,7 +2146,7 @@ class UepAnalysisDialog(QDialog):
         self._apply_isosurface_layer_button_style()
 
         self._isosurface_slider = QSlider(Qt.Orientation.Horizontal, card)
-        self._isosurface_slider.setObjectName("uepIsosurfaceSlider")
+        style_slider(self._isosurface_slider)
         self._isosurface_slider.setAccessibleName("Isosurface level")
         self._isosurface_slider.setToolTip(_POTENTIAL_LEVEL_TOOLTIP)
         self._isosurface_slider.setRange(0, 10000)

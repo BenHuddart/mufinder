@@ -33,8 +33,10 @@ from PySide6.QtWidgets import (
     QPushButton,
     QRadioButton,
     QScrollArea,
+    QSlider,
     QSpinBox,
     QStyle,
+    QStyleOptionSlider,
     QTabBar,
     QTabWidget,
     QTableWidget,
@@ -1130,7 +1132,7 @@ def test_stylesheet_round_radii_are_half_the_shape(qapp) -> None:
     # 16 px and a 1 px border each side.
     assert f"border-radius: {round_radius.radio_indicator}px" in rules["QRadioButton::indicator"]
     assert round_radius.radio_indicator == (16 + 2) // 2
-    handle = rules["QSlider#uepIsosurfaceSlider::handle:horizontal"]
+    handle = rules["QSlider#mufinderSlider::handle:horizontal"]
     assert "width: 26px" in handle
     assert f"border-radius: {round_radius.slider_handle}px" in handle
     assert round_radius.slider_handle == 26 // 2
@@ -1142,10 +1144,86 @@ def test_stylesheet_round_radii_are_half_the_shape(qapp) -> None:
     assert "min-width: 24px" in help_button
     assert f"border-radius: {round_radius.help_button}px" in help_button
     assert round_radius.help_button == 24 // 2
-    groove = rules["QSlider#uepIsosurfaceSlider::groove:horizontal"]
+    groove = rules["QSlider#mufinderSlider::groove:horizontal"]
     assert "height: 14px" in groove
     assert f"border-radius: {round_radius.slider_groove}px" in groove
     assert round_radius.slider_groove == 14 // 2
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_style_slider_opts_into_the_shared_themed_slider_rules(qapp, mode: str) -> None:
+    palette = (
+        theme_module.light_palette()
+        if mode == theme_module.THEME_LIGHT
+        else theme_module.dark_palette()
+    )
+    rules = dict(_stylesheet_rules(theme_module._build_stylesheet(palette)))
+    slider = QSlider(Qt.Orientation.Horizontal)
+
+    theme_module.style_slider(slider)
+
+    assert slider.objectName() == "mufinderSlider"
+    for part in ("groove", "sub-page", "add-page", "handle"):
+        assert f"QSlider#mufinderSlider::{part}:horizontal" in rules
+        # Qt reads a state only after the sub-control; written before it, the
+        # disabled look applies to the whole slider whatever its state.
+        assert f"QSlider#mufinderSlider:disabled::{part}:horizontal" not in rules
+    assert palette.seal_gold in rules["QSlider#mufinderSlider::handle:horizontal"]
+    assert palette.accent in rules["QSlider#mufinderSlider::handle:horizontal:hover"]
+    assert palette.border in rules["QSlider#mufinderSlider::handle:horizontal:disabled"]
+    assert "background: transparent" in rules["QSlider#mufinderSlider"]
+
+
+@pytest.mark.parametrize("mode", [theme_module.THEME_LIGHT, theme_module.THEME_DARK])
+def test_themed_slider_shows_its_parent_and_a_distinct_disabled_handle(
+    restore_app_theme, mode: str
+) -> None:
+    qapp = restore_app_theme
+    theme_module.apply_theme(qapp, mode)
+    palette = theme_module.current_palette()
+    window = QWidget()
+    layout = QVBoxLayout(window)
+    # A card and the window behind it differ in colour, so an opaque slider
+    # cannot match both.
+    card = QFrame(window)
+    card.setObjectName("analysisSliderPanel")
+    card_layout = QVBoxLayout(card)
+    on_card, on_window, disabled = _themed_slider(), _themed_slider(), _themed_slider()
+    disabled.setEnabled(False)
+    card_layout.addWidget(on_card)
+    layout.addWidget(card)
+    layout.addWidget(on_window)
+    layout.addWidget(disabled)
+    window.resize(320, 200)
+    window.show()
+    QApplication.processEvents()
+    try:
+        image = window.grab().toImage()
+        ratio = window.devicePixelRatioF()
+
+        def pixel(slider: QSlider, point: QPoint) -> QColor:
+            at = slider.mapTo(window, point)
+            return image.pixelColor(int(at.x() * ratio), int(at.y() * ratio))
+
+        # The top row beside the handle is whatever lies behind the slider.
+        assert pixel(on_card, QPoint(4, 0)).name() == QColor(palette.bg_surface).name()
+        assert pixel(on_window, QPoint(4, 0)).name() == QColor(palette.bg_primary).name()
+        handle = on_window.style().subControlRect(
+            QStyle.ComplexControl.CC_Slider,
+            _slider_option(on_window),
+            QStyle.SubControl.SC_SliderHandle,
+            on_window,
+        )
+        assert pixel(on_window, handle.center()) != pixel(disabled, handle.center())
+    finally:
+        window.close()
+        window.deleteLater()
+
+
+def _slider_option(slider: QSlider) -> QStyleOptionSlider:
+    option = QStyleOptionSlider()
+    slider.initStyleOption(option)
+    return option
 
 
 def test_layout_helpers_take_their_values_from_the_spacing_scale(qapp) -> None:
@@ -1349,6 +1427,14 @@ def _list_widget() -> QListWidget:
     return widget
 
 
+def _themed_slider() -> QSlider:
+    slider = QSlider(Qt.Orientation.Horizontal)
+    theme_module.style_slider(slider)
+    slider.setRange(0, 100)
+    slider.setValue(60)
+    return slider
+
+
 _FOCUS_RING_KINDS = {
     "push button": lambda: QPushButton("Run"),
     "tool button": _focusable_tool_button,
@@ -1366,6 +1452,7 @@ _FOCUS_RING_KINDS = {
     "list": _list_widget,
     "text edit": lambda: QPlainTextEdit("notes"),
     "scroll area": lambda: _scroll_area(),
+    "themed slider": lambda: _themed_slider(),
 }
 
 

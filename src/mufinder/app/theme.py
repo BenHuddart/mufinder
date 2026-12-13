@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
     QRadioButton,
     QScrollArea,
     QScrollBar,
+    QSlider,
     QStyle,
     QStyleOptionButton,
     QTabBar,
@@ -926,6 +927,7 @@ _FOCUS_RING_CONTROLS = (
     QAbstractSpinBox,
     QComboBox,
     QLineEdit,
+    QSlider,
     QTabBar,
 )
 # Events on a ringed control that can change where its ring belongs.
@@ -1738,6 +1740,15 @@ def style_transparent_surface(widget: QWidget) -> None:
     widget.setStyleSheet("background: transparent;")
 
 
+def style_slider(slider: QSlider) -> None:
+    """Give a horizontal slider the themed accent groove and round gold handle.
+
+    The keyboard focus ring marks the slider like any other control.
+    """
+
+    slider.setObjectName("mufinderSlider")
+
+
 def style_option_card(card: QWidget) -> None:
     """Tag a frame-like widget as a selectable feature option card."""
 
@@ -2385,10 +2396,13 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
         width: 12px;
         height: 12px;
     }}
-    QSlider#uepIsosurfaceSlider {{
+    QSlider#mufinderSlider {{
         min-height: 34px;
+        background: transparent;
+        /* The focus ring (_FocusRing) marks a focused slider. */
+        outline: none;
     }}
-    QSlider#uepIsosurfaceSlider::groove:horizontal {{
+    QSlider#mufinderSlider::groove:horizontal {{
         height: 14px;
         border: 1px solid {p.border};
         border-radius: {ROUND_RADIUS.slider_groove}px;
@@ -2398,7 +2412,7 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
             stop: 1 {p.bg_primary}
         );
     }}
-    QSlider#uepIsosurfaceSlider::sub-page:horizontal {{
+    QSlider#mufinderSlider::sub-page:horizontal {{
         border-radius: {ROUND_RADIUS.slider_groove}px;
         background: qlineargradient(
             x1: 0, y1: 0, x2: 1, y2: 0,
@@ -2406,30 +2420,30 @@ def _input_control_styles(p: MuFinderPalette, arrow_up: str, arrow_down: str) ->
             stop: 1 {p.seal_gold}
         );
     }}
-    QSlider#uepIsosurfaceSlider::add-page:horizontal {{
+    QSlider#mufinderSlider::add-page:horizontal {{
         border-radius: {ROUND_RADIUS.slider_groove}px;
         background: {p.bg_surface_alt};
     }}
-    QSlider#uepIsosurfaceSlider::handle:horizontal {{
+    QSlider#mufinderSlider::handle:horizontal {{
         width: 26px;
         margin: -9px 0;
         border: 2px solid {p.bg_surface};
         border-radius: {ROUND_RADIUS.slider_handle}px;
         background: {p.seal_gold};
     }}
-    QSlider#uepIsosurfaceSlider::handle:horizontal:hover {{
+    QSlider#mufinderSlider::handle:horizontal:hover {{
         background: {p.accent};
     }}
-    QSlider#uepIsosurfaceSlider::handle:horizontal:pressed {{
+    QSlider#mufinderSlider::handle:horizontal:pressed {{
         background: {p.accent_hover};
     }}
-    QSlider#uepIsosurfaceSlider:disabled::groove:horizontal {{
+    QSlider#mufinderSlider::groove:horizontal:disabled {{
         background: {p.bg_surface_alt};
     }}
-    QSlider#uepIsosurfaceSlider:disabled::sub-page:horizontal {{
+    QSlider#mufinderSlider::sub-page:horizontal:disabled {{
         background: {p.border};
     }}
-    QSlider#uepIsosurfaceSlider:disabled::handle:horizontal {{
+    QSlider#mufinderSlider::handle:horizontal:disabled {{
         background: {p.bg_surface};
         border-color: {p.border};
     }}
