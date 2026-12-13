@@ -65,12 +65,15 @@ from mufinder.persistence.codec import float_triplet_or_none, uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
+    MagneticCounterpart,
     MuonPath,
     enumerate_distinct_muon_paths,
     equivalent_path_indexes,
-    path_symmetry_uses_magnetic_order,
-    pristine_supercell_symmetry_operations,
+    hop_endpoints_reachable,
+    hop_symmetry_operations,
+    magnetic_counterparts,
 )
+from mufinder.science.spin_symmetry import SpinSymmetry
 from mufinder.science.lattice import (
     lattice_frac_to_cart,
     nearest_image_distance_matrix,
@@ -633,9 +636,9 @@ def _structures_match_by_host_symmetry(
     *,
     lattice_tol_ang: float = 1e-3,
     position_tol_ang: float = 1e-3,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None,
 ) -> bool:
-    """Return whether a spin-aware host-supercell symmetry operation maps ``candidate_struct`` onto ``band_struct``."""
+    """Return whether an operation of the hop symmetry for ``charge_state`` maps ``candidate_struct`` onto ``band_struct``."""
 
     if host is None or not host.lattice_vectors or not host.species:
         return False
@@ -659,17 +662,17 @@ def _structures_match_by_host_symmetry(
         return False
 
     try:
-        ops = pristine_supercell_symmetry_operations(
+        symmetry = hop_symmetry_operations(
             host,
             candidate_struct,
             symprec=SYMMETRY_TOLERANCE_ANG,
-            preserve_muon_spin=preserve_muon_spin,
+            charge_state=charge_state,
         )
     except Exception:  # noqa: BLE001
         return False
-    if ops is None:
+    if symmetry is None:
         return False
-    rotations, translations = ops
+    rotations, translations = symmetry.operations
     if len(rotations) == 0:
         return False
 
@@ -2209,6 +2212,37 @@ def energy_barrier_generated_sources(document: ProjectDocument | None) -> list[d
     return sources
 
 
+def energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[dict]]:
+    """Return every stored list of hop sources, in place, for a change to reach each copy.
+
+    The form state's ``generated_sources`` and the ``sources`` of each Energy Barriers
+    set definition's configuration.
+    """
+
+    lists: list[list[dict]] = []
+    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
+    if isinstance(form_state, dict):
+        raw = form_state.get("generated_sources")
+        if isinstance(raw, list):
+            lists.append(raw)
+    for definition in document.calculations.values():
+        if (
+            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
+            or definition.calc_type
+            not in (
+                NUDGED_ELASTIC_BAND_SET_CALC_TYPE,
+                TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+            )
+        ):
+            continue
+        config = definition.parameters.get("configuration")
+        if isinstance(config, dict):
+            raw = config.get("sources")
+            if isinstance(raw, list):
+                lists.append(raw)
+    return lists
+
+
 def energy_barrier_form_state(document: ProjectDocument | None) -> dict[str, object]:
     """Return a copy of the Energy Barriers form state, or ``{}``."""
 
@@ -2404,6 +2438,7 @@ def enumerate_energy_barrier_source_candidates(
             reactant_structure=reactant.structure,
             product_structure=product.structure,
             max_distance_ang=max_distance_ang,
+            charge_state=charge_state_for_job(reactant.job),
         )
     except EnergyBarrierError:
         return []
@@ -2419,8 +2454,52 @@ def enumerate_energy_barrier_source_candidates(
     ]
 
 
+def stored_hop_charge_state(
+    document: ProjectDocument | None, source: Mapping[str, object]
+) -> str | None:
+    """Return a stored hop's canonical charge state, deriving a legacy row's from its endpoint job.
+
+    A row saved without ``charge_state`` takes the charge state of its initial, then
+    its final, endpoint's job (found directly or through its run); ``None`` when
+    neither says.
+    """
+
+    raw = canonical_charge_state(str(source.get("charge_state") or ""))
+    if raw:
+        return raw
+    if document is None:
+        return None
+    for job_field, run_field in (
+        ("reactant_job_id", "reactant_run_id"),
+        ("product_job_id", "product_run_id"),
+    ):
+        job_id = uuid_from_source(source, job_field)
+        job = document.jobs.get(job_id) if job_id is not None else None
+        if job is None:
+            run_id = uuid_from_source(source, run_field)
+            run = document.runs.get(run_id) if run_id is not None else None
+            if run is not None and run.job_id is not None:
+                job = document.jobs.get(run.job_id)
+        if job is not None:
+            derived = charge_state_for_job(job)
+            if derived:
+                return derived
+    return None
+
+
 def _path_key(reactant_key: str, product_key: str, path_index: int) -> str:
     return f"{reactant_key}:{product_key}:{path_index}"
+
+
+@dataclass(frozen=True, slots=True)
+class RegeneratedHops:
+    """Regenerated hops with the keys of the stored hops they repeat, from :func:`keep_stored_path_keys`."""
+
+    candidates: list[EnergyBarrierSourceCandidate]
+    #: Why each stored hop of the pair that keeps its row (a key in ``durable_keys``)
+    #: was not regenerated, by key. These rows stay for inspection and cannot be
+    #: submitted.
+    unmatched_reasons: dict[str, str] = dataclass_field(default_factory=dict)
 
 
 def keep_stored_path_keys(
@@ -2429,24 +2508,30 @@ def keep_stored_path_keys(
     stored_sources: object,
     *,
     durable_keys: Collection[str] = (),
-) -> list[EnergyBarrierSourceCandidate]:
-    """Give regenerated paths the keys of the stored paths they repeat.
+) -> RegeneratedHops:
+    """Give regenerated hops the keys of the stored hops they repeat.
 
-    A key binds a path to its NEB job and settings, so a path generated again
-    must keep its key, and a new path must not take the key of a stored path
-    that keeps its row. A candidate symmetry-equivalent to a stored path of the
-    same pair, charge state and endpoint structures
-    (:func:`~mufinder.science.energy_barriers.equivalent_path_indexes`) takes
-    that path's index and key, preferring a stored path whose key is in
-    ``durable_keys`` (one with a job or saved settings, which stays although no
-    longer generated). Every other candidate takes the next index above the
-    matched and durable paths whose key no kept path holds. With nothing stored
-    the candidates are returned unchanged.
+    A key binds a hop to its NEB job, band and settings, so a hop generated again
+    keeps its key, and a new hop does not take the key of a stored hop that keeps
+    its row. A stored hop of the same pair, charge state and endpoint structures is
+    matched by its ordered endpoint images: it repeats the candidate whose start and
+    end an operation of the hop symmetry for that charge state
+    (:func:`~mufinder.science.energy_barriers.hop_symmetry_operations`) maps its
+    start and end onto (or end and start, for a hop between images of one site),
+    by :func:`~mufinder.science.energy_barriers.equivalent_path_indexes`. Each
+    candidate takes the key of at most one stored hop, preferring one whose key is
+    in ``durable_keys`` (one with a job, result or saved settings); a stored hop
+    never gives its key to two candidates. Every other candidate takes the next
+    index above the matched and durable hops whose key no kept hop holds. Each
+    durable stored hop of the pair that no candidate repeats gets a reason in
+    :attr:`RegeneratedHops.unmatched_reasons`. With nothing stored the candidates
+    are returned unchanged.
     """
 
     if not candidates:
-        return []
+        return RegeneratedHops([])
     first = candidates[0]
+    charge_state = charge_state_for_job(first.reactant.job)
     pair = [
         source
         for source in (stored_sources if isinstance(stored_sources, list) else ())
@@ -2455,16 +2540,17 @@ def keep_stored_path_keys(
             source,
             reactant_site_id=str(first.reactant.site.id),
             product_site_id=str(first.product.site.id),
-            charge_state=charge_state_for_job(first.reactant.job),
+            charge_state=charge_state,
         )
+        and stored_hop_charge_state(document, source) in (None, charge_state)
     ]
     if not pair:
-        return list(candidates)
+        return RegeneratedHops(list(candidates))
 
     def stored_key(source: Mapping[str, object]) -> str:
         return str(source.get("key", "")).strip()
 
-    # Only paths stored for these endpoint structures share their cell, so only
+    # Only hops stored for these endpoint structures share their cell, so only
     # their positions can be compared with the candidates'.
     same_cell = [
         source
@@ -2490,15 +2576,25 @@ def keep_stored_path_keys(
     host_id = document.project.host_structure_id if document is not None else None
     host = document.structures.get(host_id) if document is not None and host_id else None
     indexes: list[int | None] = [None] * len(hops)
+    reachable: list[tuple[bool, bool]] = [(True, True)] * len(hops)
+    label = ""
     if host is not None and hops:
         try:
+            endpoints = {
+                "pristine_structure": host,
+                "reactant_structure": first.reactant.structure,
+                "product_structure": first.product.structure,
+                "hops": hops,
+                "charge_state": charge_state,
+            }
             indexes = equivalent_path_indexes(
-                pristine_structure=host,
-                reactant_structure=first.reactant.structure,
-                product_structure=first.product.structure,
-                paths=[candidate.path for candidate in candidates],
-                hops=hops,
+                paths=[candidate.path for candidate in candidates], **endpoints
             )
+            reachable = hop_endpoints_reachable(**endpoints)
+            symmetry = hop_symmetry_operations(
+                host, first.reactant.structure, charge_state=charge_state, tolerate_strain=False
+            )
+            label = symmetry.label if symmetry is not None else ""
         except ValueError:
             pass
     matched: dict[int, Mapping[str, object]] = {}
@@ -2533,7 +2629,106 @@ def keep_stored_path_keys(
         kept.append(replace(candidate, key=key, path_index=next_index))
         taken_keys.add(key)
         next_index += 1
-    return kept
+
+    outcome = {
+        id(source): (index, ends)
+        for source, index, ends in zip(readable, indexes, reachable, strict=True)
+    }
+    matched_ids = {id(source) for source in matched.values()}
+    reasons: dict[str, str] = {}
+    for source in pair:
+        key = stored_key(source)
+        if not key or key not in durable_keys or id(source) in matched_ids:
+            continue
+        result = outcome.get(id(source))
+        if result is None:
+            same_endpoints = str(source.get("reactant_structure_id", "")) == str(
+                first.reactant.structure.id
+            ) and str(source.get("product_structure_id", "")) == str(first.product.structure.id)
+            reasons[key] = (
+                UNMATCHED_HOP_NOT_COMPARED_REASON
+                if same_endpoints
+                else UNMATCHED_HOP_OTHER_ENDPOINTS_REASON
+            )
+            continue
+        reasons[key] = _unmatched_hop_reason(result, label)
+    return RegeneratedHops(kept, reasons)
+
+
+#: How every reason below starts, so a later regeneration can replace its own reason
+#: but never one a reclassification set.
+UNMATCHED_HOP_REASON_PREFIX = "Not regenerated:"
+#: Why a stored hop that keeps its row for its job, result or settings is not one of
+#: the regenerated hops. ``{symmetry}`` is the label of the operations used.
+UNMATCHED_HOP_OTHER_ENDPOINTS_REASON = (
+    "Not regenerated: the hops were regenerated from other relaxations of these sites."
+)
+UNMATCHED_HOP_NOT_COMPARED_REASON = (
+    "Not regenerated: it was stored without a hop number or position, so it was not "
+    "compared with the regenerated hops."
+)
+UNMATCHED_HOP_UNREACHABLE_REASON = (
+    "Not regenerated: under {symmetry}, its {ends} not a symmetry image of the relaxed "
+    "{sites}. Relax that image separately and add the hop from it."
+)
+UNMATCHED_HOP_NOT_GENERATED_REASON = (
+    "Not regenerated: under {symmetry}, regeneration gave no hop equivalent to this one."
+)
+UNMATCHED_HOP_DUPLICATE_REASON = (
+    "Not regenerated: under {symmetry}, this hop is equivalent to another row's hop, "
+    "which keeps the key."
+)
+
+
+def mark_unmatched_hops(
+    document: ProjectDocument,
+    reasons: Mapping[str, str],
+    regenerated_keys: Collection[str] = (),
+) -> None:
+    """Record on each stored hop in ``reasons`` why regeneration left it out.
+
+    The reason is the hop's ``stale_reason`` in every stored copy of the hop
+    (:func:`energy_barrier_mutable_source_lists`), so the row stays for inspection
+    and cannot be submitted (:func:`energy_barrier_source_stale_reason`). A hop in
+    ``regenerated_keys`` was generated again, so a reason an earlier regeneration
+    left on any copy of it is cleared. A reason an endpoint's reclassification set
+    stays: it says what to resolve first.
+    """
+
+    regenerated = set(regenerated_keys)
+    for sources in energy_barrier_mutable_source_lists(document):
+        for source in sources:
+            if not isinstance(source, dict):
+                continue
+            key = str(source.get("key", "")).strip()
+            existing = str(source.get("stale_reason") or "")
+            ours = not existing or existing.startswith(UNMATCHED_HOP_REASON_PREFIX)
+            reason = reasons.get(key)
+            if reason and ours:
+                source["stale_reason"] = reason
+            elif key in regenerated and existing and ours:
+                source.pop("stale_reason", None)
+
+
+def _unmatched_hop_reason(
+    outcome: tuple[int | None, tuple[bool, bool]], symmetry_label: str
+) -> str:
+    """Say why a compared durable stored hop was not regenerated, from its match and ends."""
+
+    symmetry = symmetry_label or "the host's symmetry"
+    index, (start_reachable, end_reachable) = outcome
+    if not (start_reachable and end_reachable):
+        ends, sites = (
+            ("initial and final positions are", "sites")
+            if not (start_reachable or end_reachable)
+            else ("initial position is", "initial site")
+            if not start_reachable
+            else ("final position is", "final site")
+        )
+        return UNMATCHED_HOP_UNREACHABLE_REASON.format(symmetry=symmetry, ends=ends, sites=sites)
+    if index is None:
+        return UNMATCHED_HOP_NOT_GENERATED_REASON.format(symmetry=symmetry)
+    return UNMATCHED_HOP_DUPLICATE_REASON.format(symmetry=symmetry)
 
 
 def _stored_path_index(source: Mapping[str, object]) -> int:
@@ -2541,16 +2736,15 @@ def _stored_path_index(source: Mapping[str, object]) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
-def energy_barrier_path_symmetry_uses_magnetic_order(
+def energy_barrier_hop_symmetry(
     document: ProjectDocument | None, reactant_key: str
-) -> bool | None:
-    """Return whether paths from ``reactant_key`` use the host's magnetic order symmetry.
+) -> SpinSymmetry | None:
+    """Return the operations hops from ``reactant_key`` use, and which policy chose them.
 
-    ``True`` when the host's collinear spin pattern removes crystal operations
-    in the reactant's supercell (see
-    :func:`mufinder.science.energy_barriers.path_symmetry_uses_magnetic_order`),
-    ``False`` when paths use the crystal symmetry, and ``None`` when there is no
-    host or no eligible reactant, or the reactant does not descend from the host.
+    The set is :func:`~mufinder.science.energy_barriers.hop_symmetry_operations` for
+    the reactant's relaxed cell and charge state. ``None`` when there is no host or
+    no eligible reactant, the reactant does not descend from the host, or the
+    symmetry cannot be determined.
     """
 
     if document is None:
@@ -2561,11 +2755,55 @@ def energy_barrier_path_symmetry_uses_magnetic_order(
     if host is None or reactant is None or reactant.structure.parent_structure_id != host.id:
         return None
     try:
-        return path_symmetry_uses_magnetic_order(
-            pristine_structure=host, reactant_structure=reactant.structure
+        # The cell rule hop enumeration applies, so the note never describes hops
+        # that cannot be listed.
+        return hop_symmetry_operations(
+            host,
+            reactant.structure,
+            charge_state=charge_state_for_job(reactant.job),
+            tolerate_strain=False,
         )
     except ValueError:  # EnergyBarrierError, or a malformed host or endpoint cell
         return None
+
+
+def energy_barrier_magnetic_counterparts(
+    document: ProjectDocument | None,
+    site_key: str,
+    catalogue: Sequence[QuantumSourceCandidate],
+) -> tuple[MagneticCounterpart, ...]:
+    """Return the magnetic counterparts of the relaxed site ``site_key``.
+
+    :func:`~mufinder.science.energy_barriers.magnetic_counterparts` for the site's cell
+    and charge state; a counterpart is in the catalogue when a ``catalogue`` site of
+    the same charge state, relaxed from the same host in the same cell, is at it.
+    Empty when there is no host or no such site, or the symmetry cannot be determined.
+    """
+
+    if document is None or not site_key:
+        return ()
+    host_id = document.project.host_structure_id
+    host = document.structures.get(host_id) if host_id is not None else None
+    site = quantum_source_candidate_by_key(document, site_key)
+    if host is None or site is None or site.structure.parent_structure_id != host.id:
+        return ()
+    charge_state = charge_state_for_job(site.job)
+    catalogued = [
+        candidate.structure
+        for candidate in catalogue
+        if candidate.key != site.key
+        and candidate.structure.parent_structure_id == host.id
+        and charge_state_for_job(candidate.job) == charge_state
+    ]
+    try:
+        return magnetic_counterparts(
+            pristine_structure=host,
+            site_structure=site.structure,
+            catalogue_structures=catalogued,
+            charge_state=charge_state,
+        )
+    except ValueError:  # EnergyBarrierError, or a malformed host or site cell
+        return ()
 
 
 _ENDPOINT_FIELDS = ("site", "run", "job", "structure")
@@ -3849,7 +4087,7 @@ def _neb_endpoint_revision_matches(
     neb_source: Mapping[str, object] | None,
     band_image: TransitionStateImage | None,
     host: Structure | None = None,
-    preserve_muon_spin: bool = False,
+    charge_state: str | None,
 ) -> tuple[bool, str]:
     """Check whether ``candidate``'s relaxation revision matches the endpoint used by the NEB band."""
 
@@ -3917,7 +4155,7 @@ def _neb_endpoint_revision_matches(
                 host,
                 candidate.structure,
                 band_struct,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=charge_state,
             ):
                 return True, ""
         except ValueError:
@@ -4160,7 +4398,6 @@ def evaluate_path_barriers(
             applicable_verdict: HessianSaddleVerdict | None = None
             neb_uses_unrelaxed = False
             endpoint_charge = charge_state_for_job(reactant.job)
-            preserve_muon_spin = endpoint_charge == MUONIUM_CHARGE_STATE
             host_id = (
                 reactant.structure.parent_structure_id
                 or reactant.site.source_structure_id
@@ -4185,7 +4422,7 @@ def evaluate_path_barriers(
                         host,
                         saddle.structure,
                         peak_structure,
-                        preserve_muon_spin=preserve_muon_spin,
+                        charge_state=endpoint_charge,
                     )
                 ):
                     geometries_differ = True
@@ -4217,7 +4454,7 @@ def evaluate_path_barriers(
                 if neb_images is not None and len(neb_images) >= 2
                 else None,
                 host=host,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=endpoint_charge,
             )
             product_ok, product_note = _neb_endpoint_revision_matches(
                 side="product",
@@ -4229,7 +4466,7 @@ def evaluate_path_barriers(
                 if neb_images is not None and len(neb_images) >= 2
                 else None,
                 host=host,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=endpoint_charge,
             )
             empty_zpe = _ResolvedZpe(None, None, None, None, False)
             neb_reactant_zpe = reactant_zpe if reactant_ok else empty_zpe
@@ -4540,7 +4777,8 @@ __all__ = [
     "energy_barrier_neb_source_candidates",
     "energy_barrier_neb_sources_by_job_id",
     "energy_barrier_path_preview_structure",
-    "energy_barrier_path_symmetry_uses_magnetic_order",
+    "energy_barrier_hop_symmetry",
+    "energy_barrier_magnetic_counterparts",
     "energy_barrier_source_label",
     "energy_barrier_source_stale_reason",
     "enumerate_energy_barrier_source_candidates",
@@ -4552,6 +4790,10 @@ __all__ = [
     "host_muon_position_from_relaxed_structure",
     "fractional_triplet_from_source",
     "keep_stored_path_keys",
+    "mark_unmatched_hops",
+    "stored_hop_charge_state",
+    "energy_barrier_mutable_source_lists",
+    "RegeneratedHops",
     "mixes_calculations",
     "muon_relaxation_rows_by_job",
     "newest_completed_structure_id",

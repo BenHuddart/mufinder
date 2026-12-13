@@ -58,7 +58,6 @@ from mufinder.castep_io.ts_parser import (
 )
 from mufinder.castep_io.types import AtomicPosition, PositionBlock, ValueWithUnit
 from mufinder.domain.charge_states import (
-    MUONIUM_CHARGE_STATE,
     POSITIVE_MUON_CHARGE_STATE,
     canonical_charge_state,
     muon_charge_state_label,
@@ -88,6 +87,7 @@ from mufinder.persistence.codec import uuid_or_none
 from mufinder.science.ase_bridge import is_muon_label
 from mufinder.science.energy_barriers import (
     EnergyBarrierError,
+    MagneticCounterpart,
     TransitionStateDiscovery,
     band_distances_ang,
     discover_transition_state_candidates,
@@ -99,6 +99,11 @@ from mufinder.science.energy_barriers import (
     unwrapped_hop_endpoints,
 )
 from mufinder.science.lattice import lattice_matrix, nearest_image_delta, wrap_fractional
+from mufinder.science.spin_symmetry import (
+    SpinSymmetry,
+    SpinSymmetryPolicy,
+    spin_policy_for_charge_state,
+)
 from mufinder.science.muon_distortion import (
     MuonDistortionError,
     host_frame_muon_fractional,
@@ -186,7 +191,8 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_source_candidates,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_path_preview_structure,
-    energy_barrier_path_symmetry_uses_magnetic_order,
+    energy_barrier_hop_symmetry,
+    energy_barrier_magnetic_counterparts,
     energy_barrier_source_site_labels,
     energy_barrier_source_stale_reason,
     eligible_phonon_source_candidates,
@@ -197,6 +203,9 @@ from mufinder.services.source_candidates import (
     float_from_source,
     fractional_triplet_from_source,
     keep_stored_path_keys,
+    UNMATCHED_HOP_REASON_PREFIX,
+    mark_unmatched_hops,
+    stored_hop_charge_state,
     muon_relaxation_rows_by_job,
     neb_barrier_energies,
     newest_phonon_results,
@@ -252,6 +261,11 @@ from mufinder.app.adapter_common import (
     build_workflow_settings_template,
     coerce_supercell_matrix,
     project_convergence_parameter_values,
+)
+from mufinder.app.energy_barriers_dialogs import (
+    COUNTERPART_FINAL,
+    COUNTERPART_INITIAL,
+    CounterpartNote,
 )
 from mufinder.app.energy_barriers_hop_card import HopCardModel
 from mufinder.app.energy_barriers_widget import (
@@ -366,12 +380,85 @@ NO_HOPS_FOUND_TEXT = (
 )
 #: Card notes just worked out by show_path, for the Hessian the hop has now.
 _NOTES_FRESH = object()
-PATH_SYMMETRY_CRYSTAL_NOTE = "Hops use the crystal symmetry."
-PATH_SYMMETRY_MAGNETIC_NOTE = (
-    "Hops use the magnetic order's symmetry, which is lower than the crystal symmetry."
-)
 _SADDLE_EXTRA_KEYS = SADDLE_LINK_FIELDS
 _AUTO_IDPP_LABEL = "Auto (IDPP)"
+
+
+def path_symmetry_note_text(symmetry: SpinSymmetry) -> str:
+    """Say which operations hops use, for the Add hops dialog."""
+
+    if symmetry.lowers_crystal_symmetry:
+        relation = ", lower than the crystal symmetry"
+    elif symmetry.policy is not SpinSymmetryPolicy.CRYSTAL:
+        relation = ", the same as the crystal symmetry"
+    else:
+        relation = ""
+    return f"Hops use {symmetry.label}{relation}."
+
+
+#: What a magnetic counterpart is, under every counterpart note's positions.
+MAGNETIC_COUNTERPART_TOOLTIP = (
+    "A magnetic counterpart is crystallographically the same site, but the host's "
+    "spins around it differ, so it is not a copy of the relaxed site."
+)
+
+
+#: The host properties that decide which operations relate muon positions.
+_HOST_SYMMETRY_PROPERTIES = (
+    "atomic_spins",
+    "initial_magnetic_moments",
+    "magnetic_structure",
+    "propagation_vector",
+)
+
+
+def _host_symmetry_signature(host: Structure | None) -> str:
+    """What a result computed from ``host``'s symmetry depends on, edited in place or not."""
+
+    if host is None:
+        return ""
+    return repr(
+        (
+            host.id,
+            host.lattice_vectors,
+            host.species,
+            host.fractional_positions,
+            *(host.properties.get(name) for name in _HOST_SYMMETRY_PROPERTIES),
+        )
+    )
+
+
+def magnetic_counterpart_note(
+    site_name: str, counterparts: Sequence[MagneticCounterpart], endpoint: str = COUNTERPART_INITIAL
+) -> CounterpartNote | None:
+    """Say that ``site_name``, the ``endpoint`` site, has magnetic counterparts not in the
+    catalogue, or ``None``."""
+
+    missing = [counterpart for counterpart in counterparts if not counterpart.in_catalogue]
+    if not missing:
+        return None
+    if len(missing) == 1:
+        text = (
+            f"{site_name} has 1 magnetic counterpart that is not in the site catalogue. "
+            "Relax a muon there to list hops between them."
+        )
+    else:
+        text = (
+            f"{site_name} has {len(missing)} magnetic counterparts that are not in the "
+            "site catalogue. Relax a muon at each to list hops to them."
+        )
+    lines = [MAGNETIC_COUNTERPART_TOOLTIP]
+    for counterpart in missing:
+        position = ", ".join(
+            f"{0.0 if round(value, 3) in (0.0, 1.0) else value:.3f}"
+            for value in counterpart.host_position
+        )
+        image = ", ".join(f"{value:.3f}" for value in counterpart.position)
+        lines.append(
+            f"Host-cell fractional position ({position}); in the site's supercell "
+            f"({image}), {counterpart.distance_ang:.2f} Å from the site."
+        )
+    return CounterpartNote(text=text, tooltip="\n".join(lines), endpoint=endpoint)
 
 
 def _staged_defaults(
@@ -569,7 +656,7 @@ class _ExplorerHopDiscoverySpec:
     product: Structure
     start_fractional: tuple[float, float, float]
     end_fractional: tuple[float, float, float]
-    preserve_muon_spin: bool
+    charge_state: str | None
     uep_spec: _UepSourceSpec | None = None
     uep_field: UepField | None = None
     needs_uep_load: bool = False
@@ -672,7 +759,7 @@ def _enumerate_hop_candidates(
         product_structure=spec.product,
         start_fractional=spec.start_fractional,
         end_fractional=spec.end_fractional,
-        preserve_muon_spin=spec.preserve_muon_spin,
+        charge_state=spec.charge_state,
         uep_field=uep_field,
     )
 
@@ -733,6 +820,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         self._deps = deps
         self._view_getter = view_getter
         self._path_symmetry_notes: dict[str, str] = {}
+        self._counterparts: dict[str, tuple[MagneticCounterpart, ...]] = {}
         self._ts_file_cache: dict[tuple[str, int, int], list[TransitionStateImage]] = {}
         self._phonon_cache: dict[tuple[str, int, int], PhononCalculation] = {}
         self._ts_candidates_cache: dict[tuple[object, ...], TransitionStateDiscovery] = {}
@@ -902,12 +990,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         if not candidates:
             return []
         relative = quantum_source_relative_energies(candidates)
-        record_names = site_record_names(document, candidates)
-        show_charge = more_than_one_charge_state(candidates)
-        names = {
-            candidate.key: charged_label(record_names[candidate.key], candidate.job, show_charge)
-            for candidate in candidates
-        }
+        names = self._endpoint_names(document, candidates)
         name_counts = Counter(names.values())
         rows: list[EnergyBarrierEndpointRow] = []
         for candidate in candidates:
@@ -921,6 +1004,21 @@ class EnergyBarriersController(CompletedRowEditsController):
                 )
             )
         return rows
+
+    @staticmethod
+    def _endpoint_names(
+        document: ProjectDocument | None, candidates: Sequence[QuantumSourceCandidate]
+    ) -> dict[str, str]:
+        """Name each endpoint candidate as the Site catalogue does, with its charge when mixed."""
+
+        if document is None or not candidates:
+            return {}
+        record_names = site_record_names(document, candidates)
+        show_charge = more_than_one_charge_state(candidates)
+        return {
+            candidate.key: charged_label(record_names[candidate.key], candidate.job, show_charge)
+            for candidate in candidates
+        }
 
     def choose_endpoint(self, side: Literal["reactant", "product"]) -> None:
         """Open the Site catalogue in single-select equilibrium mode to pick an endpoint."""
@@ -1073,8 +1171,18 @@ class EnergyBarriersController(CompletedRowEditsController):
                 or any(self._persisted_saddle_fields(document, None, key))
             )
         }
-        candidates = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
-        new_sources = serialize_energy_barrier_source_candidates(candidates)
+        # A row saved without a charge state that belongs to the pair's other charge
+        # state is not this regeneration's to replace.
+        charge_state = charge_state_for_job(reactant.job)
+        other_charge_keys = {
+            str(source.get("key", "")).strip()
+            for source in (stored if isinstance(stored, list) else ())
+            if isinstance(source, dict)
+            and not source.get("charge_state")
+            and stored_hop_charge_state(document, source) not in (None, charge_state)
+        }
+        regenerated = keep_stored_path_keys(document, candidates, stored, durable_keys=durable_keys)
+        new_sources = serialize_energy_barrier_source_candidates(regenerated.candidates)
         for entry in new_sources:
             key = str(entry.get("key", "")).strip()
             prior = stored_by_key.get(key)
@@ -1088,10 +1196,15 @@ class EnergyBarriersController(CompletedRowEditsController):
             reactant_site_id=str(reactant.site.id),
             product_site_id=str(product.site.id),
             new_sources=new_sources,
-            charge_state=charge_state_for_job(reactant.job),
-            keep_keys=durable_keys,
+            charge_state=charge_state,
+            keep_keys=durable_keys | other_charge_keys,
         )
         document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = state
+        mark_unmatched_hops(
+            document,
+            regenerated.unmatched_reasons,
+            [candidate.key for candidate in regenerated.candidates],
+        )
         self.refresh_view()
         self._context.persist_ui_state(
             failure_message="Energy Barriers paths were generated, but autosave failed."
@@ -1111,31 +1224,68 @@ class EnergyBarriersController(CompletedRowEditsController):
             (
                 id(document),
                 reactant.structure.id,
-                host.id,
-                host.lattice_vectors,
-                host.species,
-                host.fractional_positions,
-                *(
-                    host.properties.get(name)
-                    for name in ("atomic_spins", "magnetic_structure", "propagation_vector")
-                ),
+                charge_state_for_job(reactant.job),
+                _host_symmetry_signature(host),
             )
         )
         note = self._path_symmetry_notes.get(cache_key)
         if note is None:
-            uses_magnetic_order = energy_barrier_path_symmetry_uses_magnetic_order(
-                document, reactant_key
-            )
-            if uses_magnetic_order is None:
-                note = ""
-            elif uses_magnetic_order:
-                note = PATH_SYMMETRY_MAGNETIC_NOTE
-            else:
-                note = PATH_SYMMETRY_CRYSTAL_NOTE
+            symmetry = energy_barrier_hop_symmetry(document, reactant_key)
+            note = "" if symmetry is None else path_symmetry_note_text(symmetry)
             if len(self._path_symmetry_notes) >= _PATH_SYMMETRY_NOTE_CACHE_SIZE:
                 self._path_symmetry_notes.clear()
             self._path_symmetry_notes[cache_key] = note
         return note
+
+    def magnetic_counterpart_notes(
+        self, reactant_key: str, product_key: str
+    ) -> tuple[CounterpartNote, ...]:
+        """Return a note for each endpoint site with a magnetic counterpart not in the catalogue.
+
+        The counterparts are cached; the notes name the sites as the catalogue names
+        them now.
+        """
+
+        document = self._context.document()
+        host_id = document.project.host_structure_id if document is not None else None
+        host = document.structures.get(host_id) if document is not None and host_id else None
+        if host is None:
+            return ()
+        endpoints = [(COUNTERPART_INITIAL, reactant_key)]
+        if product_key != reactant_key:
+            endpoints.append((COUNTERPART_FINAL, product_key))
+        endpoints = [(endpoint, key) for endpoint, key in endpoints if key]
+        if not endpoints:
+            return ()
+        catalogue = self._picker_endpoint_candidates(document)
+        signature = (
+            id(document),
+            # A continued relaxation moves its muon under the same structure id.
+            tuple(
+                (
+                    candidate.key,
+                    candidate.structure.id,
+                    repr(candidate.structure.lattice_vectors),
+                    repr(candidate.structure.fractional_positions),
+                )
+                for candidate in catalogue
+            ),
+            _host_symmetry_signature(host),
+        )
+        names = self._endpoint_names(document, catalogue)
+        notes = []
+        for endpoint, key in endpoints:
+            cache_key = repr((key, *signature))
+            counterparts = self._counterparts.get(cache_key)
+            if counterparts is None:
+                counterparts = energy_barrier_magnetic_counterparts(document, key, catalogue)
+                if len(self._counterparts) >= _PATH_SYMMETRY_NOTE_CACHE_SIZE:
+                    self._counterparts.clear()
+                self._counterparts[cache_key] = counterparts
+            note = magnetic_counterpart_note(names.get(key, "The site"), counterparts, endpoint)
+            if note is not None:
+                notes.append(note)
+        return tuple(notes)
 
     # --- Choose transition state actions ---
 
@@ -1590,7 +1740,6 @@ class EnergyBarriersController(CompletedRowEditsController):
         if host is not None and candidate is not None:
             target_muon = _structure_muon_supercell_fractional(host, candidate.structure)
             if target_muon is not None:
-                preserve_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
                 try:
                     imag_vectors = [
                         self._rotate_mode_to_target(
@@ -1600,7 +1749,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                             candidate,
                             vec,
                             target_muon,
-                            preserve_muon_spin=preserve_spin,
+                            charge_state=record.charge_state,
                             phonon=phonon,
                         )
                         for vec in imag_vectors
@@ -2133,7 +2282,7 @@ class EnergyBarriersController(CompletedRowEditsController):
             document, definition, key
         )
         saddle_cart: tuple[float, float, float] | None = None
-        preserve_muon_spin = charge_state_for_job(candidate.reactant.job) == MUONIUM_CHARGE_STATE
+        charge_state = charge_state_for_job(candidate.reactant.job)
         if saddle_record is not None and not saddle_stale_reason:
             target_super = self._target_saddle_supercell_fractional(
                 document,
@@ -2142,7 +2291,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 candidate.path.end_fractional,
                 saddle_record,
                 saddle_candidate,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=charge_state,
             )
             if target_super is not None:
                 cart = lattice_frac_to_cart(target_super, structure.lattice_vectors)
@@ -2192,7 +2341,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     candidate.path.end_fractional,
                     saddle_record,
                     saddle_candidate,
-                    preserve_muon_spin=preserve_muon_spin,
+                    charge_state=charge_state,
                 )
                 if (
                     direct is not None
@@ -2347,9 +2496,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         images,
                         saddle_record,
                         saddle_candidate,
-                        preserve_muon_spin=(
-                            charge_state_for_job(candidate.reactant.job) == MUONIUM_CHARGE_STATE
-                        ),
+                        charge_state=charge_state_for_job(candidate.reactant.job),
                     )
                     if angle_deg is not None:
                         band_notes.append(f"Imaginary mode {angle_deg:.1f}° from the band")
@@ -3430,17 +3577,30 @@ class EnergyBarriersController(CompletedRowEditsController):
         if document is None:
             return True
         states = self.build_states()
+        candidates_by_key = {candidate.key: candidate for candidate in self.neb_candidates()}
+        sources_by_key = {
+            candidate.key: candidate.source
+            for candidate in energy_barrier_neb_source_candidates(document, include_stale=True)
+        }
         for key in keys:
             key_str = str(key).strip()
             state = states.get(key_str)
-            if state is not None and state.status == "stale":
+            # A row with a job reads its job's state, so its own reason is checked too.
+            source = sources_by_key.get(key_str)
+            reason = (
+                state.error_message
+                if state is not None and state.status == "stale"
+                else energy_barrier_source_stale_reason(document, source)
+                if source is not None
+                else ""
+            )
+            if reason or (state is not None and state.status == "stale"):
                 self._deps.show_warning(
                     "Path cannot be submitted",
-                    state.error_message
+                    reason
                     or "One or more selected paths have stale endpoints or a stale linked saddle.",
                 )
                 return False
-        candidates_by_key = {candidate.key: candidate for candidate in self.neb_candidates()}
         selected = [
             candidate
             for key in keys
@@ -3612,7 +3772,6 @@ class EnergyBarriersController(CompletedRowEditsController):
                 continue
 
             charge_state = energy_barrier_path_charge_state(document, candidate.source)
-            preserve_muon_spin = charge_state == MUONIUM_CHARGE_STATE
             start_frac = fractional_triplet_from_source(candidate.source, "path_start_fractional")
             end_frac = fractional_triplet_from_source(candidate.source, "path_end_fractional")
 
@@ -3623,7 +3782,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     product_structure=product_structure,
                     reactant_anchor_fractional=start_frac,
                     product_anchor_fractional=end_frac,
-                    preserve_muon_spin=preserve_muon_spin,
+                    charge_state=charge_state,
                 )
                 reactant_spec = structure_to_spec(prepared.reactant)
                 product_block = _fractional_position_block(prepared.product)
@@ -3649,7 +3808,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         end_frac,
                         saddle_record,
                         saddle_candidate,
-                        preserve_muon_spin=preserve_muon_spin,
+                        charge_state=charge_state,
                     )
                     relaxed_ts: Structure | None = None
                     if isinstance(
@@ -3668,7 +3827,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         pristine_structure=host,
                         start_fractional=start_frac,
                         end_fractional=end_frac,
-                        preserve_muon_spin=preserve_muon_spin,
+                        charge_state=charge_state,
                     )
                 else:
                     intermediate_structure = seeded_intermediate_structure(
@@ -3876,6 +4035,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 has_eligible_endpoints=False,
             )
             view.set_path_symmetry_note("")
+            view.set_magnetic_counterpart_notes(())
             view.set_sources([])
             view.set_hop_card(HopCardModel())
             view.transition_state_explorer.clear()
@@ -3905,6 +4065,9 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         self._endpoint_document = document
         view.set_path_symmetry_note(self.path_symmetry_note(reactant_key))
+        view.set_magnetic_counterpart_notes(
+            self.magnetic_counterpart_notes(reactant_key, product_key)
+        )
 
         self._card_shown = False
         view.set_sources(self._path_rows())
@@ -3945,7 +4108,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         hop_names = self._hop_names()
         hop_signature = (
             id(document),
-            host_id,
+            _host_symmetry_signature(host),
             uep_sig,
             tuple(
                 (
@@ -3969,7 +4132,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     preview_structure = energy_barrier_path_preview_structure(document, cand)
                 except ValueError:
                     preview_structure = None
-                preserve_muon_spin = charge_state_for_job(cand.reactant.job) == MUONIUM_CHARGE_STATE
+                charge_state = charge_state_for_job(cand.reactant.job)
                 cached_discovery: TransitionStateDiscovery | None = None
                 if host is not None and preview_structure is not None:
                     cache_key = self._ts_candidates_cache_key(
@@ -3978,7 +4141,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         product=cand.product.structure,
                         start_fractional=cand.path.start_fractional,
                         end_fractional=cand.path.end_fractional,
-                        preserve_muon_spin=preserve_muon_spin,
+                        charge_state=charge_state,
                         uep_sig=uep_sig,
                     )
                     self._explorer_hop_specs[cand.key] = _ExplorerHopDiscoverySpec(
@@ -3989,7 +4152,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                         product=cand.product.structure,
                         start_fractional=cand.path.start_fractional,
                         end_fractional=cand.path.end_fractional,
-                        preserve_muon_spin=preserve_muon_spin,
+                        charge_state=charge_state,
                         uep_spec=uep_spec,
                         uep_field=cached_uep if uep_cached else None,
                     )
@@ -4008,6 +4171,9 @@ class EnergyBarriersController(CompletedRowEditsController):
                         ),
                         hop_symmetry=(
                             cached_discovery.hop_symmetry if cached_discovery is not None else None
+                        ),
+                        symmetry_label=(
+                            cached_discovery.symmetry_label if cached_discovery is not None else ""
                         ),
                         uep_field=cached_uep if uep_cached else None,
                     )
@@ -4109,6 +4275,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     hop_key,
                     cached.candidates,
                     hop_symmetry=cached.hop_symmetry,
+                    symmetry_label=cached.symmetry_label,
                     uep_field=cached_uep,
                     update_uep_field=True,
                 )
@@ -4133,6 +4300,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     hop_key,
                     discovered.candidates,
                     hop_symmetry=discovered.hop_symmetry,
+                    symmetry_label=discovered.symmetry_label,
                     uep_field=loaded_uep,
                     update_uep_field=True,
                 )
@@ -4235,6 +4403,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     item.hop_key,
                     item.discovery.candidates,
                     hop_symmetry=item.discovery.hop_symmetry,
+                    symmetry_label=item.discovery.symmetry_label,
                     uep_field=item.uep_field,
                     update_uep_field=True,
                 )
@@ -4474,6 +4643,14 @@ class EnergyBarriersController(CompletedRowEditsController):
             job = self.job_for_neb_source_key(definition, candidate.key)
             if job is not None:
                 endpoint_stale = ""
+            # A hop with a job or band keeps its status, but still says why adding the
+            # hops again left it out, since that is why it cannot be submitted again.
+            stored_reason = str(raw_source.get("stale_reason") or "")
+            regeneration_note = (
+                stored_reason
+                if not endpoint_stale and stored_reason.startswith(UNMATCHED_HOP_REASON_PREFIX)
+                else ""
+            )
             base_status = getattr(states.get(candidate.key), "status", "ready") or "ready"
             rows.append(
                 self._build_path_row(
@@ -4487,6 +4664,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                     band=band,
                     endpoint_stale_reason=endpoint_stale,
                     has_job=job is not None or band is not None,
+                    regeneration_note=regeneration_note,
                 )
             )
         result_only: list[EnergyBarrierSourceRow] = []
@@ -4541,6 +4719,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         band: EnergyBarrierCompletedNebCandidate | None,
         endpoint_stale_reason: str,
         has_job: bool,
+        regeneration_note: str = "",
     ) -> EnergyBarrierSourceRow:
         """Assemble one ``Paths`` table row with saddle link, direct/NEB barriers, and tooltips."""
 
@@ -4613,6 +4792,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         status_text = row_state.status
         if endpoint_stale_reason:
             tooltip_lines.append(f"Stale path: {endpoint_stale_reason}")
+        elif regeneration_note:
+            tooltip_lines.append(regeneration_note)
         elif saddle_stale_reason and band is None:
             tooltip_lines.append(f"Linked saddle is stale: {saddle_stale_reason}")
         inspector_rev_parts.extend([status_text, endpoint_stale_reason, saddle_stale_reason])
@@ -5019,7 +5200,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         record: StoppingSite,
         saddle_candidate: PhononSourceCandidate | None,
         *,
-        preserve_muon_spin: bool | None = None,
+        charge_state: str | None = None,
     ) -> tuple[float, float, float] | None:
         """Find the spin-aware pristine-symmetry image of ``record`` nearest the hop."""
 
@@ -5036,8 +5217,8 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         if seed_super is None:
             return None
-        if preserve_muon_spin is None:
-            preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+        if charge_state is None:
+            charge_state = record.charge_state
         try:
             super_lat = lattice_matrix(
                 supercell_structure.lattice_vectors, error=EnergyBarrierError
@@ -5049,7 +5230,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 supercell_structure,
                 seed_super,
                 mid_super,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=charge_state,
             )
         except EnergyBarrierError:
             return None
@@ -5064,7 +5245,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         record: StoppingSite,
         saddle_candidate: PhononSourceCandidate | None,
         *,
-        preserve_muon_spin: bool | None = None,
+        charge_state: str | None = None,
     ) -> float | None:
         """Angle in [0, 90]° between the linked TS's leading imaginary mode and the hop chord."""
 
@@ -5091,7 +5272,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 saddle_candidate,
                 imag_vectors[0],
                 mid_super,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=charge_state,
                 phonon=phonon,
             )
             return imaginary_mode_tangent_angle_deg(rotated, hop_vec)
@@ -5105,7 +5286,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         record: StoppingSite,
         saddle_candidate: PhononSourceCandidate | None,
         *,
-        preserve_muon_spin: bool | None = None,
+        charge_state: str | None = None,
     ) -> float | None:
         """Angle in [0, 90]° between the linked TS's leading imaginary mode and the NEB peak tangent."""
 
@@ -5157,7 +5338,7 @@ class EnergyBarriersController(CompletedRowEditsController):
                 saddle_candidate,
                 imag_vectors[0],
                 peak_frac,
-                preserve_muon_spin=preserve_muon_spin,
+                charge_state=charge_state,
                 phonon=phonon,
             )
             return imaginary_mode_tangent_angle_deg(rotated, band_tangent)
@@ -5173,7 +5354,7 @@ class EnergyBarriersController(CompletedRowEditsController):
         mode_cart: np.ndarray,
         target_frac: np.ndarray,
         *,
-        preserve_muon_spin: bool | None = None,
+        charge_state: str | None = None,
         phonon: PhononCalculation | None = None,
     ) -> np.ndarray:
         """Rotate ``mode_cart`` by the spin-aware symmetry operation mapping the TS onto ``target_frac``.
@@ -5199,15 +5380,15 @@ class EnergyBarriersController(CompletedRowEditsController):
         )
         if seed_super is None:
             return mode_cart
-        if preserve_muon_spin is None:
-            preserve_muon_spin = canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
+        if charge_state is None:
+            charge_state = record.charge_state
         lattice = lattice_matrix(target_structure.lattice_vectors, error=EnergyBarrierError)
         _pos, rotation = nearest_symmetry_image(
             host,
             target_structure,
             seed_super,
             target_frac,
-            preserve_muon_spin=preserve_muon_spin,
+            charge_state=charge_state,
         )
         if np.allclose(rotation, np.eye(3), atol=1e-6):
             return mode_cart
@@ -5273,15 +5454,12 @@ class EnergyBarriersController(CompletedRowEditsController):
                         document, host, structure, record, candidate
                     )
                     if seed_super is not None:
-                        preserve_muon_spin = (
-                            canonical_charge_state(record.charge_state) == MUONIUM_CHARGE_STATE
-                        )
                         _pos, rotation = nearest_symmetry_image(
                             host,
                             structure,
                             seed_super,
                             mid_super,
-                            preserve_muon_spin=preserve_muon_spin,
+                            charge_state=record.charge_state,
                         )
                         if not np.allclose(rotation, np.eye(3), atol=1e-6):
                             r_cart = np.linalg.inv(lattice) @ rotation.T @ lattice
@@ -5332,16 +5510,16 @@ class EnergyBarriersController(CompletedRowEditsController):
         product: Structure,
         start_fractional: tuple[float, float, float],
         end_fractional: tuple[float, float, float],
-        preserve_muon_spin: bool,
+        charge_state: str | None,
         uep_sig: object,
     ) -> tuple[object, ...]:
         return (
-            host.id,
+            _host_symmetry_signature(host),
             reactant.id,
             product.id,
             tuple(round(float(c), 8) for c in start_fractional),
             tuple(round(float(c), 8) for c in end_fractional),
-            preserve_muon_spin,
+            spin_policy_for_charge_state(charge_state),
             uep_sig,
         )
 
@@ -5899,7 +6077,8 @@ __all__ = [
     "EnergyBarriersController",
     "EnergyBarriersDeps",
     "NEB_SEED_PROVENANCE_MAPPING",
-    "PATH_SYMMETRY_CRYSTAL_NOTE",
-    "PATH_SYMMETRY_MAGNETIC_NOTE",
+    "MAGNETIC_COUNTERPART_TOOLTIP",
+    "magnetic_counterpart_note",
+    "path_symmetry_note_text",
     "PathPreview",
 ]

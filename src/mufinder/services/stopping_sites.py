@@ -146,6 +146,7 @@ from mufinder.services.project_summary import (
 )
 from mufinder.services.source_candidates import (
     ENERGY_BARRIERS_FORM_STATE_KEY,
+    energy_barrier_mutable_source_lists,
     SITE_KEY_CHARGE_STATE_PROPERTY,
     CompletedRelaxationAnalysisSource,
     PhononSourceCandidate,
@@ -4133,27 +4134,6 @@ def _energy_barrier_submitted_path_keys(document: ProjectDocument) -> set[str]:
     return submitted
 
 
-def _energy_barrier_mutable_source_lists(document: ProjectDocument) -> list[list[dict[str, Any]]]:
-    lists: list[list[dict[str, Any]]] = []
-    form_state = document.ui_state.get(ENERGY_BARRIERS_FORM_STATE_KEY)
-    if isinstance(form_state, dict):
-        raw = form_state.get("generated_sources")
-        if isinstance(raw, list):
-            lists.append(raw)
-    for definition in document.calculations.values():
-        if (
-            definition.workflow_stage != WorkflowStage.ENERGY_BARRIERS
-            or definition.calc_type not in _ENERGY_BARRIER_SET_CALC_TYPES
-        ):
-            continue
-        config = definition.parameters.get("configuration")
-        if isinstance(config, dict):
-            raw = config.get("sources")
-            if isinstance(raw, list):
-                lists.append(raw)
-    return lists
-
-
 def _magnetic_row_has_completed_result(document: ProjectDocument, row_id: UUID) -> bool:
     owner = magnetic_field_row_owner(row_id)
     for result in document.results.values():
@@ -4392,7 +4372,7 @@ def preview_stopping_site_kind_change(
                 continue
             affected_rows.append(f"magnetic_fields:{row.id}")
 
-        for source_list in _energy_barrier_mutable_source_lists(document):
+        for source_list in energy_barrier_mutable_source_lists(document):
             for source in source_list:
                 if not isinstance(source, dict):
                     continue
@@ -4408,7 +4388,7 @@ def preview_stopping_site_kind_change(
                     if path_key:
                         affected_rows.append(f"energy_barriers:{path_key}")
     else:
-        for source_list in _energy_barrier_mutable_source_lists(document):
+        for source_list in energy_barrier_mutable_source_lists(document):
             for source in source_list:
                 if not isinstance(source, dict):
                     continue
@@ -4594,7 +4574,7 @@ def set_stopping_site_kind(
                 marked_stale_rows.append(f"magnetic_fields:{row.id}")
 
             # Mark incompatible unsubmitted Energy Barriers endpoint rows while preserving completed NEB.
-            for source_list in _energy_barrier_mutable_source_lists(document):
+            for source_list in energy_barrier_mutable_source_lists(document):
                 for source in source_list:
                     if not isinstance(source, dict):
                         continue
@@ -4608,7 +4588,10 @@ def set_stopping_site_kind(
                         charge_state=charge_state,
                     )
                     if uses_endpoint:
-                        source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
+                        # A reason already there (a hop regeneration left out) stays, so
+                        # reclassifying the site back cannot clear it.
+                        if not str(source.get("stale_reason") or "").strip():
+                            source["stale_reason"] = STALE_RECLASSIFIED_TO_TRANSITION_STATE_REASON
                         if path_key:
                             marked_stale_rows.append(f"energy_barriers:{path_key}")
                     # If this path linked the site as a saddle and previously marked it stale, clear it.
@@ -4644,7 +4627,7 @@ def set_stopping_site_kind(
             record.source_key = relaxed_candidate.key
 
             # Mark incompatible unsubmitted Energy Barriers saddle links stale.
-            for source_list in _energy_barrier_mutable_source_lists(document):
+            for source_list in energy_barrier_mutable_source_lists(document):
                 for source in source_list:
                     if not isinstance(source, dict):
                         continue

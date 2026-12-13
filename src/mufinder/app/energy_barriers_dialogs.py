@@ -63,6 +63,21 @@ LINK_HINT = (
 )
 
 
+#: Which endpoint site a :class:`CounterpartNote` is about.
+COUNTERPART_INITIAL = "initial"
+COUNTERPART_FINAL = "final"
+
+
+@dataclass(frozen=True, slots=True)
+class CounterpartNote:
+    """One line of the Add hops dialog about an endpoint site's magnetic counterparts."""
+
+    text: str
+    tooltip: str
+    #: ``COUNTERPART_INITIAL`` or ``COUNTERPART_FINAL``: the line's place and name.
+    endpoint: str = COUNTERPART_INITIAL
+
+
 @dataclass(frozen=True, slots=True)
 class AddHopsEndpoints:
     """The endpoints the Add hops dialog shows, as the page last heard them."""
@@ -75,6 +90,8 @@ class AddHopsEndpoints:
     has_eligible_endpoints: bool = False
     max_path_length_text: str = ""
     symmetry_note: str = ""
+    #: One line per endpoint site with a magnetic counterpart not in the catalogue.
+    counterpart_notes: tuple[CounterpartNote, ...] = ()
 
 
 #: Adds the hops between two endpoint keys, up to a length; returns whether it did.
@@ -148,6 +165,17 @@ class AddHopsDialog(QDialog):
         self._symmetry_note.setAccessibleName("Hop symmetry")
         style_hint_text(self._symmetry_note)
         layout.addWidget(self._symmetry_note)
+        self._counterpart_notes: dict[str, QLabel] = {}
+        for endpoint, name in (
+            (COUNTERPART_INITIAL, "Initial site magnetic counterparts"),
+            (COUNTERPART_FINAL, "Final site magnetic counterparts"),
+        ):
+            label = QLabel("", self)
+            label.setWordWrap(True)
+            label.setAccessibleName(name)
+            style_hint_text(label)
+            layout.addWidget(label)
+            self._counterpart_notes[endpoint] = label
         hint = QLabel(ADD_HOPS_HINT, self)
         hint.setWordWrap(True)
         style_hint_text(hint)
@@ -215,6 +243,12 @@ class AddHopsDialog(QDialog):
         )
         self._symmetry_note.setText(endpoints.symmetry_note)
         self._symmetry_note.setVisible(bool(endpoints.symmetry_note))
+        notes = {note.endpoint: note for note in endpoints.counterpart_notes}
+        for endpoint, label in self._counterpart_notes.items():
+            note = notes.get(endpoint, CounterpartNote("", ""))
+            label.setText(note.text)
+            label.setToolTip(note.tooltip)
+            label.setVisible(bool(note.text))
         self._change_reactant_button.setEnabled(endpoints.has_project)
         self._change_product_button.setEnabled(endpoints.has_project)
         can_add = bool(endpoints.reactant_key and endpoints.product_key)

@@ -49,7 +49,7 @@ from mufinder.services.source_candidates import (
     energy_barrier_neb_source_candidates,
     energy_barrier_neb_sources_by_job_id,
     energy_barrier_path_preview_structure,
-    energy_barrier_path_symmetry_uses_magnetic_order,
+    energy_barrier_hop_symmetry,
     energy_barrier_source_label,
     enumerate_energy_barrier_source_candidates,
     float_from_source,
@@ -703,7 +703,7 @@ def test_regenerated_paths_keep_the_keys_of_equivalent_stored_paths(
     stored.update(key="kept-key", path_index=7)
     stale = dict(stored, key="stale", path_index=9, path_end_fractional=[0.25, 0.75, 0.6])
 
-    kept = keep_stored_path_keys(document, candidates, [stored, stale])
+    kept = keep_stored_path_keys(document, candidates, [stored, stale]).candidates
 
     assert (kept[0].key, kept[0].path_index) == ("kept-key", 7)
     # The stale path is replaced, so new paths number on from the matched one.
@@ -712,10 +712,10 @@ def test_regenerated_paths_keep_the_keys_of_equivalent_stored_paths(
         candidate.path_index
         for candidate in keep_stored_path_keys(
             document, candidates, [stored, stale], durable_keys={"stale"}
-        )[1:]
+        ).candidates[1:]
     ] == list(range(10, 9 + len(kept)))
-    assert keep_stored_path_keys(document, candidates, []) == candidates
-    assert keep_stored_path_keys(document, [], [stored]) == []
+    assert keep_stored_path_keys(document, candidates, []).candidates == candidates
+    assert keep_stored_path_keys(document, [], [stored]).candidates == []
 
 
 def test_regenerated_paths_prefer_durable_matches_and_avoid_kept_keys(
@@ -735,12 +735,13 @@ def test_regenerated_paths_prefer_durable_matches_and_avoid_kept_keys(
     # A path stored for another relaxed cell is never compared by position.
     other_cell = dict(first, key="other-cell", path_index=4, reactant_structure_id="elsewhere")
 
-    kept = keep_stored_path_keys(
+    regenerated = keep_stored_path_keys(
         document,
         candidates,
         [plain, with_job, legacy, other_cell],
         durable_keys={"with-job", legacy["key"], "other-cell"},
     )
+    kept = regenerated.candidates
 
     assert kept[0].key == "with-job"
     new_keys = [candidate.key for candidate in kept[1:]]
@@ -749,16 +750,54 @@ def test_regenerated_paths_prefer_durable_matches_and_avoid_kept_keys(
     assert len(set(new_keys)) == len(new_keys)
 
 
-def test_path_symmetry_follows_the_host_spins(document: ProjectDocument) -> None:
+def test_regeneration_leaves_a_legacy_hop_of_the_other_charge_state_alone(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.services.source_candidates import quantum_source_candidate_by_key
+
     reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    product = _add_relaxed_source(document, "B", energy=-9.0, muon=(0.75, 0.25, 0.25))
+    muonium = _add_relaxed_source(document, "M", energy=-9.0, charge_state=MUONIUM_CHARGE_STATE)
+    muonium_job = quantum_source_candidate_by_key(document, str(muonium.id)).job
+    candidates = enumerate_energy_barrier_source_candidates(
+        document, str(reactant.id), str(product.id), max_distance_ang=4.0
+    )
+    first = serialize_energy_barrier_source_candidates(candidates[:1])[0]
+    unmatched = dict(first, path_end_fractional=[0.5, 0.5, 0.9])
+    del unmatched["charge_state"]
+    # Saved without a charge state: its endpoint job says which charge state it is.
+    positive = dict(unmatched, key="positive", path_index=5)
+    other = dict(unmatched, key="muonium", path_index=6, reactant_job_id=str(muonium_job.id))
+
+    regenerated = keep_stored_path_keys(
+        document, candidates, [positive, other], durable_keys={"positive", "muonium"}
+    )
+
+    assert set(regenerated.unmatched_reasons) == {"positive"}
+
+
+def test_hop_symmetry_follows_the_host_spins_and_charge_state(document: ProjectDocument) -> None:
+    reactant = _add_relaxed_source(document, "A", energy=-10.0)
+    muonium = _add_relaxed_source(document, "M", energy=-9.0, charge_state=MUONIUM_CHARGE_STATE)
     host = _host(document)
 
-    assert energy_barrier_path_symmetry_uses_magnetic_order(document, str(reactant.id)) is False
-    host.properties["atomic_spins"] = [2.0, -1.0]
-    assert energy_barrier_path_symmetry_uses_magnetic_order(document, str(reactant.id)) is True
-    assert energy_barrier_path_symmetry_uses_magnetic_order(document, "missing") is None
-    assert energy_barrier_path_symmetry_uses_magnetic_order(document, "") is None
-    assert energy_barrier_path_symmetry_uses_magnetic_order(None, str(reactant.id)) is None
+    plain = energy_barrier_hop_symmetry(document, str(reactant.id))
+    assert plain is not None and plain.label == "crystal symmetry (no usable spin data)"
+    host.properties["atomic_spins"] = [2.0, -2.0]
+    positive = energy_barrier_hop_symmetry(document, str(reactant.id))
+    neutral = energy_barrier_hop_symmetry(document, str(muonium.id))
+    assert positive is not None and not positive.lowers_crystal_symmetry
+    assert neutral is not None and neutral.lowers_crystal_symmetry
+    assert neutral.label == "spin-preserving symmetry"
+    # A strained cell, which hop enumeration refuses, gets no symmetry note either.
+    from mufinder.services.source_candidates import quantum_source_candidate_by_key
+
+    strained = quantum_source_candidate_by_key(document, str(reactant.id)).structure
+    strained.lattice_vectors = [[value * 1.01 for value in row] for row in strained.lattice_vectors]
+    assert energy_barrier_hop_symmetry(document, str(reactant.id)) is None
+    assert energy_barrier_hop_symmetry(document, "missing") is None
+    assert energy_barrier_hop_symmetry(document, "") is None
+    assert energy_barrier_hop_symmetry(None, str(reactant.id)) is None
 
 
 def test_energy_barrier_form_state_readers(document: ProjectDocument) -> None:
@@ -4553,3 +4592,59 @@ def test_evaluate_path_barriers_matches_symmetry_equivalent_neb_peak_and_respect
     assert summary_opp_spin_pos.geometries_differ is False
     assert summary_opp_spin_pos.neb_peak is not None
     assert summary_opp_spin_pos.neb_peak.quantum_forward_eV == pytest.approx(0.20)
+
+
+def test_marking_unmatched_hops_replaces_only_a_regeneration_reason(
+    document: ProjectDocument,
+) -> None:
+    from mufinder.domain.enums import WorkflowStage
+    from mufinder.domain.models import CalculationDefinition
+    from mufinder.services.source_candidates import (
+        ENERGY_BARRIERS_FORM_STATE_KEY,
+        UNMATCHED_HOP_NOT_GENERATED_REASON,
+        mark_unmatched_hops,
+    )
+    from mufinder.workflow.energy_barriers import TRANSITION_STATE_SEARCH_SET_CALC_TYPE
+
+    reclassified = "The initial endpoint was reclassified as a transition state."
+    sources = [
+        {"key": "a"},
+        {"key": "b", "stale_reason": "Not regenerated: an earlier reason."},
+        {"key": "c", "stale_reason": reclassified},
+        {"key": "d"},
+        "not a row",
+    ]
+    document.ui_state[ENERGY_BARRIERS_FORM_STATE_KEY] = {"generated_sources": sources}
+    # A copy of the hop in a stored transition-state-search definition is marked too, so
+    # reading the merged sources back cannot lose the reason.
+    copy = {"key": "a"}
+    definition = CalculationDefinition(
+        workflow_stage=WorkflowStage.ENERGY_BARRIERS,
+        calc_type=TRANSITION_STATE_SEARCH_SET_CALC_TYPE,
+        parameters={"configuration": {"sources": [copy]}},
+    )
+    document.calculations[definition.id] = definition
+    reason = UNMATCHED_HOP_NOT_GENERATED_REASON.format(symmetry="spin-preserving symmetry")
+
+    mark_unmatched_hops(document, {"a": reason, "b": reason, "c": reason})
+
+    assert [source.get("stale_reason") for source in sources[:4]] == [
+        reason,
+        reason,
+        reclassified,
+        None,
+    ]
+    assert copy["stale_reason"] == reason
+
+    assert (
+        next(
+            source for source in energy_barrier_generated_sources(document) if source["key"] == "a"
+        )["stale_reason"]
+        == reason
+    )
+
+    # Generated again, the hop's flag goes from every copy; a reclassification's stays.
+    mark_unmatched_hops(document, {}, ["a", "c"])
+    assert "stale_reason" not in sources[0]
+    assert "stale_reason" not in copy
+    assert sources[2]["stale_reason"] == reclassified

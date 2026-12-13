@@ -41,6 +41,11 @@ from mufinder.app.theme import (
     status_brush,
     structure_overlay_colours,
 )
+from mufinder.app.energy_barriers_dialogs import (
+    COUNTERPART_FINAL,
+    COUNTERPART_INITIAL,
+    CounterpartNote,
+)
 from mufinder.app.energy_barriers_widget import (
     _BandProfilePlot,
     EnergyBarrierEndpointRow,
@@ -280,6 +285,40 @@ def test_add_hops_dialog_shows_the_path_symmetry_note_only_when_set(qapp) -> Non
     assert dialog._symmetry_note.text() == "Hops use the crystal symmetry."
     widget.set_path_symmetry_note("")
     assert dialog._symmetry_note.isHidden()
+    dialog.reject()
+    widget.close()
+
+
+def test_add_hops_dialog_shows_one_line_per_site_with_a_magnetic_counterpart(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    _endpoints(widget)
+    widget.open_add_hops_dialog()
+    dialog = widget.add_hops_dialog()
+    initial = dialog._counterpart_notes[COUNTERPART_INITIAL]
+    final = dialog._counterpart_notes[COUNTERPART_FINAL]
+
+    assert initial.isHidden() and final.isHidden()
+    assert initial.accessibleName() == "Initial site magnetic counterparts"
+    assert final.accessibleName() == "Final site magnetic counterparts"
+    # A note for the final site alone goes in the final site's line.
+    widget.set_magnetic_counterpart_notes(
+        [
+            CounterpartNote(
+                "B has 1 magnetic counterpart.",
+                "Host-cell fractional position.",
+                endpoint=COUNTERPART_FINAL,
+            )
+        ]
+    )
+    assert initial.isHidden()
+    assert not final.isHidden()
+    assert final.text() == "B has 1 magnetic counterpart."
+    assert final.toolTip() == "Host-cell fractional position."
+    # A new endpoint keeps the notes until the controller sends new ones.
+    _endpoints(widget, preserve_edits=True)
+    assert final.text() == "B has 1 magnetic counterpart."
+    widget.set_magnetic_counterpart_notes([])
+    assert initial.isHidden() and final.isHidden()
     dialog.reject()
     widget.close()
 

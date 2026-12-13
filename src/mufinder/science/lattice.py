@@ -278,6 +278,18 @@ def wrap_fractional(
     return [0.0 if value >= limit else value for value in wrapped]
 
 
+def wrap_fractional_array(positions: np.ndarray | Sequence[Sequence[float]]) -> np.ndarray:
+    """Wrap an array of fractional coordinates into ``[0, 1)``.
+
+    ``np.mod`` can round a tiny negative component to exactly 1, which a periodic
+    KD-tree refuses, so such a component becomes 0.
+    """
+
+    wrapped = np.mod(np.asarray(positions, dtype=float), 1.0)
+    wrapped[wrapped >= 1.0] = 0.0
+    return wrapped
+
+
 def minimum_image_delta(a: Sequence[float], b: Sequence[float]) -> list[float]:
     """Return the fractional displacement ``a - b`` folded into ``[-0.5, 0.5]`` per component.
 
@@ -750,6 +762,7 @@ def deduplicate_periodic_positions(
 
 
 __all__ = [
+    "wrap_fractional_array",
     "LatticeError",
     "MUON_FRACTIONAL_SNAP_TOLERANCE",
     "NEAR_TIE_RTOL",

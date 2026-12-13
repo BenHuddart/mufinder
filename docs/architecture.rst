@@ -143,7 +143,9 @@ policy, move the reusable part into the appropriate shared layer:
   periodic deduplication) belongs in ``mufinder.science.lattice``, symmetry
   plumbing (spglib cells, the symmetry tolerance, cached symmetry operations,
   orbits) in
-  ``mufinder.science.spglib_compat``, conversion to ASE ``Atoms`` in
+  ``mufinder.science.spglib_compat``, which operations of a collinear magnet
+  relate muon states of equal energy for a charge state in
+  ``mufinder.science.spin_symmetry``, conversion to ASE ``Atoms`` in
   ``mufinder.science.ase_bridge``, the UEP field in ``mufinder.science.uep``,
   symmetry-orbit distance grouping of its optimized minima into sites in
   ``mufinder.science.uep_clustering``, hierarchical and k-means clustering of
@@ -2062,6 +2064,20 @@ defined by two of these modules, and a pinned count may only fall.
        (``symmetry_detection_warning``), cached symmetry operations
        (``symmetry_operations``) and symmetry orbits (``symmetry_orbit``), with
        deduplication tolerances passed by each caller.
+   * - ``mufinder.science.spin_symmetry``
+     - The spin-aware symmetry policy: which crystal operations a muon in a
+       given charge state may use in a host with collinear spins
+       (``spin_symmetry``, returning a ``SpinSymmetry`` with its operations,
+       ``SpinSymmetryPolicy`` and label), the charge-state rule
+       (``spin_policy_for_charge_state``), when spins are usable
+       (``usable_collinear_spins``) and the spin-match tolerance. Energy
+       Barriers reaches it only through ``hop_symmetry_operations`` in
+       ``mufinder.science.energy_barriers`` (and the private helper behind it),
+       so hop listing, stored-hop matching, NEB
+       endpoint alignment, transition-state candidates, saddle seeds, mode
+       rotation, the Quantum Corrections principal axes and magnetic
+       counterparts (``magnetic_counterparts``) use one set; ``tests/science/test_spin_symmetry.py`` fails if a caller filters
+       operations by spin itself.
    * - ``mufinder.science.ase_bridge``
      - Structure to ASE ``Atoms`` (``structure_to_ase_atoms`` with
        ``skip_muon``, ``sanitize_symbols`` and ``record_species_labels``),

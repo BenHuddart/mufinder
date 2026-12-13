@@ -142,7 +142,7 @@ def test_a_method_is_credited_only_to_the_point_it_found_not_a_periodic_image() 
 
 
 def test_the_tuple_api_still_fails_when_symmetry_cannot_be_determined(monkeypatch) -> None:
-    monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(eb, "_hop_symmetry", lambda *_args, **_kwargs: None)
 
     # It fails before any seed is generated or endpoint aligned.
     def _no_generation(*_args, **_kwargs):
@@ -403,7 +403,7 @@ def test_distance_to_the_hop_is_to_the_finite_unwrapped_segment() -> None:
 def test_undetected_symmetry_leaves_every_candidate_undetermined(monkeypatch) -> None:
     # Detection failure never falls back to the identity: no candidate is called a
     # geometric seed, and none moves out of sight under Details for being one.
-    monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(eb, "_hop_symmetry", lambda *_args, **_kwargs: None)
 
     discovery = _discover("along c")
 
@@ -424,7 +424,7 @@ def test_distinct_special_points_with_the_same_operations_keep_their_own_labels(
 
     host = host_structure(lattice=4.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
     atoms = Atoms("Si", scaled_positions=[(0.0, 0.0, 0.0)], cell=np.diag([4.0] * 3), pbc=True)
-    rotations, translations = eb._path_symmetry_operations(atoms, symprec=1e-3)
+    rotations, translations = eb._hop_symmetry(atoms, symprec=1e-3, charge_state=None).operations
     judge = eb.CandidateSiteJudge(
         rotations=np.asarray(rotations, dtype=float),
         translations=np.asarray(translations, dtype=float),
@@ -461,7 +461,9 @@ def test_a_label_is_the_host_s_whatever_the_supercell_operations_are() -> None:
         cell=np.diag([8.0, 4.0, 4.0]),
         pbc=True,
     )
-    rotations, translations = eb._path_symmetry_operations(supercell, symprec=1e-3)
+    rotations, translations = eb._hop_symmetry(
+        supercell, symprec=1e-3, charge_state=None
+    ).operations
     judge = eb.CandidateSiteJudge(
         rotations=np.asarray(rotations, dtype=float),
         translations=np.asarray(translations, dtype=float),
@@ -500,7 +502,7 @@ def test_endpoint_coincidence_does_not_follow_the_occupancy_setting() -> None:
 def test_undetected_symmetry_cannot_map_endpoints_that_are_off_the_hop(monkeypatch) -> None:
     # The relaxed muons sit on (0, 1/4, 0) and (0, 1/4, 1/4); mapping them onto a hop
     # elsewhere in the supercell needs the host's symmetry, so this is a failure.
-    monkeypatch.setattr(eb, "_path_symmetry_operations", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(eb, "_hop_symmetry", lambda *_args, **_kwargs: None)
     host = cof2_host()
 
     with pytest.raises(eb.EnergyBarrierError, match="map the relaxed endpoints"):

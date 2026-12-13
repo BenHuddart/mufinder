@@ -51,6 +51,7 @@ import mufinder.app.workflow_controllers.energy_barriers as energy_barriers_cont
 from mufinder.app.workflow_controllers.energy_barriers import (
     EnergyBarriersController,
     EnergyBarriersDeps,
+    MAGNETIC_COUNTERPART_TOOLTIP,
 )
 
 from tests.support.jobs import set_job_state
@@ -166,6 +167,7 @@ class _FakeEnergyBarriersView:
         self.path_previews: list[dict] = []
         self.cleared_previews: list[str | None] = []
         self.path_symmetry_notes: list[str] = []
+        self.counterpart_notes: list[tuple] = []
         self.cards: list[object] = []
         self.transition_state_explorer = _FakeExplorerView()
         self.choose_open = choose_open
@@ -198,6 +200,9 @@ class _FakeEnergyBarriersView:
 
     def set_path_symmetry_note(self, text: str) -> None:
         self.path_symmetry_notes.append(text)
+
+    def set_magnetic_counterpart_notes(self, notes) -> None:
+        self.counterpart_notes.append(tuple(notes))
 
     def set_endpoints(self, **kwargs) -> None:
         self.endpoint_calls.append(kwargs)
@@ -799,27 +804,45 @@ def test_energy_barriers_path_removal_without_a_job_just_drops_the_path(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("host_spins", "note"),
+    ("host_spins", "charge_state", "note"),
     [
-        (None, "Hops use the crystal symmetry."),
+        (None, "positive_muon", "Hops use crystal symmetry (no usable spin data)."),
+        ([0.0, 0.0], "muonium", "Hops use crystal symmetry (no usable spin data)."),
         # The body-centre translation swaps the two Si; with equal and opposite
-        # spins that is a global flip, so the crystal symmetry still holds.
-        ([1.0, -1.0], "Hops use the crystal symmetry."),
+        # spins it reverses every spin, which a positive muon's hops may use.
+        (
+            [1.0, -1.0],
+            "positive_muon",
+            "Hops use spin-preserving and spin-reversing symmetry, the same as the crystal "
+            "symmetry.",
+        ),
+        # Muonium's hops keep the host's spins, so the swap is not used.
+        (
+            [1.0, -1.0],
+            "muonium",
+            "Hops use spin-preserving symmetry, lower than the crystal symmetry.",
+        ),
         # Unequal moments: the swap maps the spins onto neither pattern.
         (
             [2.0, -1.0],
-            "Hops use the magnetic order's symmetry, which is lower than the crystal symmetry.",
+            "positive_muon",
+            "Hops use spin-preserving and spin-reversing symmetry, lower than the crystal "
+            "symmetry.",
         ),
     ],
 )
 def test_energy_barriers_controller_refresh_view_states_the_path_symmetry(
-    tmp_path: Path, host_spins: list[float] | None, note: str
+    tmp_path: Path, host_spins: list[float] | None, charge_state: str, note: str
 ) -> None:
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+
     service = ProjectService()
-    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
     host = document.structures[document.project.host_structure_id]
     if host_spins is not None:
         host.properties["atomic_spins"] = host_spins
+    for job_field in ("reactant_job_id", "product_job_id"):
+        document.jobs[UUID(source[job_field])].calc_type = muon_relaxation_calc_type(charge_state)
     view = _FakeEnergyBarriersView()
     controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
 
@@ -828,6 +851,95 @@ def test_energy_barriers_controller_refresh_view_states_the_path_symmetry(
     assert view.path_symmetry_notes[-1] == note
     assert controller.path_symmetry_note("") == ""
     assert controller.path_symmetry_note("not-a-site") == ""
+
+
+@pytest.mark.parametrize(
+    ("host_spins", "charge_state", "product_muon", "expected"),
+    [
+        # Crystal symmetry, and a positive muon whose hops may reverse every spin: the
+        # crystal orbit of the octahedral site is one class.
+        (None, "muonium", (0.0, 0.5, 0.0), 0),
+        ([1.0, -1.0], "positive_muon", (0.0, 0.5, 0.0), 0),
+        # Muonium keeps the spins, so the body-centre swap no longer relates the face
+        # centres to the edge centres: each site has one counterpart, not catalogued.
+        ([1.0, -1.0], "muonium", (0.0, 0.5, 0.0), 2),
+        # The final site sits at the initial site's counterpart, and the reverse.
+        ([1.0, -1.0], "muonium", (0.5, 0.5, 0.0), 0),
+    ],
+)
+def test_energy_barriers_controller_reports_magnetic_counterparts_not_in_the_catalogue(
+    tmp_path: Path,
+    host_spins: list[float] | None,
+    charge_state: str,
+    product_muon: tuple[float, float, float],
+    expected: int,
+) -> None:
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    host = document.structures[document.project.host_structure_id]
+    if host_spins is not None:
+        host.properties["atomic_spins"] = host_spins
+    for side, muon in (("reactant", (0.5, 0.0, 0.0)), ("product", product_muon)):
+        document.jobs[UUID(source[f"{side}_job_id"])].calc_type = muon_relaxation_calc_type(
+            charge_state
+        )
+        document.structures[UUID(source[f"{side}_structure_id"])].fractional_positions[-1] = list(
+            muon
+        )
+    view = _FakeEnergyBarriersView()
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+
+    controller.refresh_view()
+
+    notes = view.counterpart_notes[-1]
+    assert len(notes) == expected
+    for note in notes:
+        assert note.text.endswith(
+            "has 1 magnetic counterpart that is not in the site catalogue. Relax a muon "
+            "there to list hops between them."
+        )
+        assert note.tooltip.startswith(MAGNETIC_COUNTERPART_TOOLTIP)
+        assert "2.50 Å from the site." in note.tooltip
+    assert [note.endpoint for note in notes] == ["initial", "final"][:expected]
+    if expected:
+        # The notes name the sites as the catalogue does now.
+        document.sites[UUID(source["reactant_site_id"])].label = "renamed"
+        controller.refresh_view()
+        assert view.counterpart_notes[-1][0].text.startswith("renamed has 1")
+        # The final site's relaxation moves onto the initial site's counterpart, under
+        # the same structure: each site now covers the other's counterpart.
+        document.structures[UUID(source["product_structure_id"])].fractional_positions[-1] = [
+            0.5,
+            0.5,
+            0.0,
+        ]
+        controller.refresh_view()
+        assert view.counterpart_notes[-1] == ()
+
+
+def test_editing_host_spins_drops_the_chooser_hops_found_under_the_old_spins(
+    tmp_path: Path,
+) -> None:
+    service = ProjectService()
+    document, _definition, _source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(service, document, output_root, view_getter=lambda: view)
+    controller.refresh_view()
+    calls = len(view.transition_state_explorer.hops_calls)
+    controller.refresh_view()
+    assert len(view.transition_state_explorer.hops_calls) == calls
+
+    # The host is edited in place: same structure, new spins. The chooser is given its
+    # hops again, so no candidate found under the old spins is shown.
+    document.structures[document.project.host_structure_id].properties["atomic_spins"] = [
+        2.0,
+        -1.0,
+    ]
+    controller.refresh_view()
+
+    assert len(view.transition_state_explorer.hops_calls) == calls + 1
 
 
 def test_energy_barriers_controller_path_symmetry_note_follows_host_spin_edits(
@@ -839,11 +951,11 @@ def test_energy_barriers_controller_path_symmetry_note_follows_host_spin_edits(
     host = document.structures[document.project.host_structure_id]
     reactant = source["reactant_site_id"]
 
-    assert controller.path_symmetry_note(reactant) == "Hops use the crystal symmetry."
-    host.properties["atomic_spins"] = [2.0, -1.0]
-    assert controller.path_symmetry_note(reactant).startswith(
-        "Hops use the magnetic order's symmetry"
+    assert controller.path_symmetry_note(reactant) == (
+        "Hops use crystal symmetry (no usable spin data)."
     )
+    host.properties["atomic_spins"] = [2.0, -1.0]
+    assert controller.path_symmetry_note(reactant).endswith("lower than the crystal symmetry.")
 
 
 def test_energy_barriers_controller_build_result_ts_payload(tmp_path: Path) -> None:
@@ -1270,7 +1382,12 @@ def test_energy_barriers_controller_regeneration_keeps_paths_with_jobs(tmp_path:
     controller.generate_paths(reactant, product, "4.0")
 
     generated = document.ui_state["energy_barriers_form"]["generated_sources"]
-    assert generated[0] == stored
+    # The row stays as stored, with why it was left out: (0.6, 0.25, 0.25) is no image
+    # of the relaxed final site.
+    kept_row = dict(generated[0])
+    reason = kept_row.pop("stale_reason")
+    assert kept_row == stored
+    assert "final position is not a symmetry image of the relaxed final site" in reason
     assert [entry["path_index"] for entry in generated] == list(range(1, len(generated) + 1))
     assert len({entry["key"] for entry in generated}) == len(generated)
 
@@ -1282,6 +1399,211 @@ def test_energy_barriers_controller_regeneration_keeps_paths_with_jobs(tmp_path:
     assert stored["path_end_fractional"] not in [
         entry["path_end_fractional"] for entry in generated
     ]
+
+
+def _magnetic_same_site_document(
+    service: ProjectService,
+    tmp_path: Path,
+    muon: tuple[float, float, float],
+    charge_state: str,
+    max_length: float = 2.0,
+):
+    """The seeded project with equal and opposite spins on the two Si, ``siteA``'s muon at
+    ``muon`` and ``siteA`` as both endpoints, its stored hops listed as the positive
+    muon's were (keep or reverse every spin), which is how hops of either charge state
+    were listed before one policy applied."""
+
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.science.energy_barriers import enumerate_distinct_muon_paths
+
+    document, definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    host = document.structures[document.project.host_structure_id]
+    host.properties["atomic_spins"] = [1.0, -1.0]
+    relaxed = document.structures[UUID(source["reactant_structure_id"])]
+    relaxed.fractional_positions[-1] = list(muon)
+    document.jobs[UUID(source["reactant_job_id"])].calc_type = muon_relaxation_calc_type(
+        charge_state
+    )
+    site = source["reactant_site_id"]
+    paths = enumerate_distinct_muon_paths(
+        pristine_structure=host,
+        reactant_structure=relaxed,
+        product_structure=relaxed,
+        max_distance_ang=max_length,
+        charge_state="positive_muon",
+    )
+    stored = [
+        {
+            **source,
+            "key": f"{site}:{site}:{index}",
+            "label": f"siteA_to_siteA_path{index}",
+            "path_index": index,
+            "product_site_id": source["reactant_site_id"],
+            "product_run_id": source["reactant_run_id"],
+            "product_job_id": source["reactant_job_id"],
+            "product_structure_id": source["reactant_structure_id"],
+            "path_start_fractional": list(path.start_fractional),
+            "path_end_fractional": list(path.end_fractional),
+            "path_length_ang": path.length_ang,
+            "charge_state": charge_state,
+        }
+        for index, path in enumerate(paths, start=1)
+    ]
+    document.ui_state["energy_barriers_form"] = {"generated_sources": stored}
+    definition.parameters["configuration"]["sources"] = [dict(entry) for entry in stored]
+    return document, definition, output_root, site, stored
+
+
+def _bind_band(service, document, definition, key: str) -> None:
+    job = _neb_job(service, document, f"band_{key}", NUDGED_ELASTIC_BAND_CALC_TYPE)
+    definition.parameters["job_ids_by_label"][key] = str(job.id)
+
+
+def _rows(document) -> list[dict]:
+    return document.ui_state["energy_barriers_form"]["generated_sources"]
+
+
+def test_regenerating_muonium_hops_splits_a_family_without_copying_its_band(
+    tmp_path: Path,
+) -> None:
+    # Muonium at (1/4, 0, 1/2): an operation that reverses every spin fixes the site, so
+    # the 1.77 Å family the positive muon's operations gave is two families of muonium.
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.25, 0.0, 0.5), "muonium", max_length=3.0
+    )
+    (family,) = [row for row in stored if round(row["path_length_ang"], 3) == 1.768]
+    _bind_band(service, document, definition, family["key"])
+    # A same-site hop stored end to start is the same hop.
+    reversed_row = next(row for row in stored if row is not family)
+    reversed_row["path_start_fractional"], reversed_row["path_end_fractional"] = (
+        reversed_row["path_end_fractional"],
+        reversed_row["path_start_fractional"],
+    )
+    _bind_band(service, document, definition, reversed_row["key"])
+
+    # Loading changes nothing: the stored rows come back as saved.
+    service.save_project(document)
+    document = service.load_project(document.project_root)
+    definition = next(iter(document.calculations.values()))
+    assert _rows(document) == stored
+
+    controller = _neb_controller(service, document, output_root)
+    assert controller.generate_paths(site, site, "3.0")
+
+    rows = _rows(document)
+    children = [row for row in rows if round(row["path_length_ang"], 3) == 1.768]
+    assert len(children) == 2
+    # One child keeps the stored key, so the band stays with exactly one hop.
+    assert [row["key"] for row in children].count(family["key"]) == 1
+    assert sum(row["key"] in definition.parameters["job_ids_by_label"] for row in children) == 1
+    assert reversed_row["key"] in [row["key"] for row in rows]
+    assert not any(row.get("stale_reason") for row in rows)
+    assert len({row["key"] for row in rows}) == len(rows)
+
+    # Adding the hops again changes nothing more.
+    controller.generate_paths(site, site, "3.0")
+    assert _rows(document) == rows
+
+
+@pytest.mark.parametrize("with_band", [True, False])
+def test_regenerating_muonium_hops_drops_or_flags_a_hop_to_a_magnetic_counterpart(
+    tmp_path: Path, with_band: bool
+) -> None:
+    # Muonium at (0.2, 0.2, 0.2): the 0.87 Å hop ends where only an operation that
+    # reverses every spin takes the relaxed site, its magnetic counterpart.
+    service = ProjectService()
+    document, definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "muonium"
+    )
+    (to_counterpart,) = [row for row in stored if round(row["path_length_ang"], 3) == 0.866]
+    if with_band:
+        _bind_band(service, document, definition, to_counterpart["key"])
+    warnings: list[tuple[str, str]] = []
+    view = _FakeEnergyBarriersView(choose_open=False)
+    controller = _neb_controller(
+        service,
+        document,
+        output_root,
+        view_getter=lambda: view,
+        deps=_stub_energy_barriers_deps(
+            show_warning=lambda title, text: warnings.append((title, text))
+        ),
+    )
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    rows = {row["key"]: row for row in _rows(document)}
+    if not with_band:
+        assert to_counterpart["key"] not in rows
+        return
+    kept = rows[to_counterpart["key"]]
+    assert kept["path_end_fractional"] == to_counterpart["path_end_fractional"]
+    assert kept["stale_reason"] == (
+        "Not regenerated: under spin-preserving symmetry, its final position is not a "
+        "symmetry image of the relaxed final site. Relax that image separately and add "
+        "the hop from it."
+    )
+    assert controller.pre_submit_check([to_counterpart["key"]]) is False
+    assert warnings[-1] == ("Path cannot be submitted", kept["stale_reason"])
+    # The row the page shows keeps its job's status and says why in its tooltip.
+    (row,) = [row for row in view.sources[-1] if row.key == to_counterpart["key"]]
+    assert row.status != "stale"
+    assert kept["stale_reason"] in row.tooltip
+    # The flag survives saving, and adding the hops again gives the same rows.
+    service.save_project(document)
+    reopened = service.load_project(document.project_root)
+    assert _rows(reopened) == _rows(document)
+    before = [dict(row) for row in _rows(document)]
+    controller.generate_paths(site, site, "2.0")
+    assert _rows(document) == before
+
+
+def test_adding_hops_keeps_a_legacy_row_of_the_pairs_other_charge_state(tmp_path: Path) -> None:
+    from mufinder.domain.charge_states import muon_relaxation_calc_type
+    from mufinder.domain.enums import WorkflowStage
+
+    service = ProjectService()
+    document, _definition, source, output_root = _seed_energy_barriers_document(service, tmp_path)
+    muonium_job = service.add_job(
+        document,
+        label="muonium relaxation",
+        workflow_stage=WorkflowStage.MUON_RELAXATION,
+        calc_type=muon_relaxation_calc_type("muonium"),
+    )
+    # Saved without a charge state, no job of its own: its endpoint job says muonium.
+    legacy = {
+        key: value
+        for key, value in source.items()
+        if key not in ("charge_state", "reactant_run_id")
+    }
+    legacy.update(key="legacy-muonium", reactant_job_id=str(muonium_job.id))
+    document.ui_state["energy_barriers_form"]["generated_sources"].append(legacy)
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(source["reactant_site_id"], source["product_site_id"], "4.0")
+
+    assert "legacy-muonium" in [row["key"] for row in _rows(document)]
+
+
+def test_regenerating_positive_muon_hops_in_an_antiferromagnet_keeps_every_key(
+    tmp_path: Path,
+) -> None:
+    # The positive muon's operations are the ones its hops were listed with.
+    service = ProjectService()
+    document, _definition, output_root, site, stored = _magnetic_same_site_document(
+        service, tmp_path, (0.2, 0.2, 0.2), "positive_muon"
+    )
+    controller = _neb_controller(service, document, output_root)
+
+    assert controller.generate_paths(site, site, "2.0")
+
+    rows = _rows(document)
+    assert [row["key"] for row in rows] == [row["key"] for row in stored]
+    assert [row["path_end_fractional"] for row in rows] == [
+        row["path_end_fractional"] for row in stored
+    ]
+    assert not any(row.get("stale_reason") for row in rows)
 
 
 @pytest.mark.parametrize(
@@ -3235,7 +3557,7 @@ def test_preview_and_describe_rows_share_pristine_spin_aware_saddle_mapping(
     assert described[2] and recorded_ts_fracs
     np.testing.assert_allclose(recorded_ts_fracs[-1], preview_frac_pos, atol=1e-6)
 
-    # Muonium (preserve_muon_spin=True): global spin flip is forbidden, so neither preview nor
+    # Muonium: reversing every spin is not one of its operations, so neither preview nor
     # describe_rows maps the seed onto the spin-flipped midpoint (0.50, 0.60, 0.70).
     from mufinder.domain.charge_states import muon_relaxation_calc_type
 
@@ -3574,12 +3896,12 @@ def test_legacy_path_without_charge_state_derives_charge_from_endpoint_job(
         document.jobs[UUID(source[job_field])].calc_type = muon_relaxation_calc_type("muonium")
     assert controller.set_path_saddle(["source-key"], mu_ts.id) is True
 
-    # describe_rows derives muonium from reactant_job_id and enables preserve_muon_spin=True.
-    captured_preserve: list[bool] = []
+    # describe_rows derives muonium from reactant_job_id and passes it on.
+    captured_charges: list[str | None] = []
     real_prepare = energy_barriers_controller_module.prepare_transition_state_structures
 
     def _spy_prepare(*args, **kwargs):
-        captured_preserve.append(bool(kwargs.get("preserve_muon_spin")))
+        captured_charges.append(kwargs.get("charge_state"))
         return real_prepare(*args, **kwargs)
 
     monkeypatch.setattr(
@@ -3587,7 +3909,7 @@ def test_legacy_path_without_charge_state_derives_charge_from_endpoint_job(
     )
     described = controller.describe_rows(["source-key"])
     assert described is not None and described[2]
-    assert captured_preserve == [True]
+    assert captured_charges == ["muonium"]
 
 
 def test_endpoint_rows_and_default_selection_match_active_host_picker_records(

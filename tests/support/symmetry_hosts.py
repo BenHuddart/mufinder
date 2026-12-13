@@ -8,6 +8,8 @@ matrices (primitive FCC).
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 from mufinder.domain.models import Structure
 
 
@@ -142,6 +144,22 @@ def cof2_host(
         ],
         **fields,
     )
+
+
+def magnetic_cof2_host(cobalt_spins: Sequence[float] | None) -> Structure:
+    """:func:`cof2_host` with ``cobalt_spins`` on its two Co (no spins when ``None``) and
+    none on F: (3, -3) is the antiferromagnet, (3, -1) a ferrimagnet."""
+
+    host = cof2_host()
+    if cobalt_spins is not None:
+        host.properties["atomic_spins"] = [
+            *(float(spin) for spin in cobalt_spins),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ]
+    return host
 
 
 def gdru2si2_host() -> Structure:

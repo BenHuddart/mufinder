@@ -3631,9 +3631,10 @@ def test_quantum_controller_shows_result_linked_only_via_run_result_id(
     assert rows[0].result_id == str(result.id)
     assert rows[0].zpe == "0.420"
 
-    host, relaxed_site, zpe_mark, zpe_note = controller._analysis_site_context(result)
+    host, relaxed_site, charge_state, zpe_mark, zpe_note = controller._analysis_site_context(result)
     assert host is document.structures[document.project.host_structure_id]
     assert relaxed_site is candidates[key].structure
+    assert charge_state == "positive_muon"
     assert (zpe_mark, zpe_note) == ("", "")
 
     opened: list[dict[str, object]] = []
@@ -3664,6 +3665,7 @@ def test_quantum_controller_shows_result_linked_only_via_run_result_id(
     assert len(opened) == 1
     assert opened[0]["relaxed_site"] is candidates[key].structure
     assert opened[0]["host"] is host
+    assert opened[0]["charge_state"] == charge_state
     assert opened[0]["site_label"] == controller.site_title(key)
 
 
@@ -4228,8 +4230,11 @@ def test_unrelaxed_ts_prescreen_confirms_writes_muon_only_and_records_honest_res
     assert built.payload["unconstrained_muon_force_eV_per_A"] == pytest.approx(0.02)
 
     job.status = JobStatus.COMPLETED
-    _store_phonon_result(document, job, built.payload)
+    result = _store_phonon_result(document, job, built.payload)
     row = _rows_by_key(controller)[unrelaxed_ts_key]
+    # The analysis window reads the pre-screen's charge state, which has no job.
+    _host, _relaxed, charge_state, _mark, _note = controller._analysis_site_context(result)
+    assert charge_state == "positive_muon"
     assert row.mode == "Muon only"
     assert row.witness == "–"
     assert row.hessian == "1 imag (unrelaxed estimate)"

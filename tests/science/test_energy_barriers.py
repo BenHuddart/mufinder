@@ -11,6 +11,7 @@ from scipy.sparse.csgraph import connected_components
 
 from mufinder.castep_io.cell_parser import parse_cell_file
 from mufinder.castep_io.ts_parser import TransitionStateImage, parse_transition_state_file
+from mufinder.domain.charge_states import MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE
 from mufinder.domain.models import Structure
 from mufinder.science import energy_barriers as eb
 from mufinder.science.energy_barriers import (
@@ -31,7 +32,6 @@ from mufinder.science.energy_barriers import (
     imaginary_mode_tangent_angle_deg,
     neb_farm_distribution,
     nudge_along_transverse_imaginary_mode,
-    path_symmetry_uses_magnetic_order,
     prepare_transition_state_structures,
     seeded_intermediate_structure,
     snap_locus_to_max_clearance,
@@ -58,7 +58,7 @@ from tests.support.structures import (
     relaxed_muon_supercell,
     si_pair_host,
 )
-from tests.support.symmetry_hosts import cof2_host, gdru2si2_host, hcp_host
+from tests.support.symmetry_hosts import cof2_host, gdru2si2_host, hcp_host, magnetic_cof2_host
 from tests.support.uep_sources import si2_uep_field
 
 
@@ -255,13 +255,6 @@ HCP_SUPERCELL = (2, 2, 2)
 PAIR_ORBIT_CUTOFF_ANG = 4.0
 
 
-def _cof2_with_spins(spins: list[float] | None) -> Structure:
-    host = cof2_host()
-    if spins is not None:
-        host.properties["atomic_spins"] = [*spins, 0.0, 0.0, 0.0, 0.0]
-    return host
-
-
 def _paths(host: Structure, repeats: Any, start: Any, end: Any) -> list[float]:
     paths = enumerate_distinct_muon_paths(
         pristine_structure=host,
@@ -358,7 +351,7 @@ def _generic_sites() -> list[tuple[float, float, float]]:
 def test_same_site_paths_match_brute_force_pair_orbits(site: tuple[float, float, float]) -> None:
     # Keying hops by their rotated hop vector merged hops that no single operation
     # relates (4c: 4 paths for 5 classes; generic sites lost up to 5 each).
-    host = _cof2_with_spins(None)
+    host = magnetic_cof2_host(None)
 
     assert _cof2_paths(host, site, site) == _brute_force_path_lengths(host, site, site)
 
@@ -378,7 +371,7 @@ def test_hexagonal_paths_match_brute_force_pair_orbits(start: Any, end: Any) -> 
 
 
 def test_cross_site_paths_match_brute_force_pair_orbits() -> None:
-    host = _cof2_with_spins(None)
+    host = magnetic_cof2_host(None)
     start, end = _generic_sites()[4:]
 
     assert _cof2_paths(host, start, end) == _brute_force_path_lengths(host, start, end)
@@ -387,7 +380,7 @@ def test_cross_site_paths_match_brute_force_pair_orbits() -> None:
 def test_cof2_4c_hops_of_equal_length_past_different_fluorines_are_two_paths() -> None:
     # From one 4c site the +-[110] and +-[1-10] hops are both 3.32 A long, but one
     # passes 1.63 A from the nearest F at its midpoint and the other 0.37 A.
-    host = _cof2_with_spins(None)
+    host = magnetic_cof2_host(None)
 
     assert _cof2_paths(host, COF2_4C, COF2_4C) == [1.59, 3.18, 3.32, 3.32, 3.681]
 
@@ -400,14 +393,12 @@ def test_cof2_4c_hops_of_equal_length_past_different_fluorines_are_two_paths() -
 def test_two_sublattice_antiferromagnet_keeps_the_crystal_paths(spins: list[float]) -> None:
     # Every CoF2 operation keeps the spin pattern or flips it as a whole, and a
     # global flip leaves a collinear calculation's energy unchanged.
-    plain = _cof2_with_spins(None)
-    antiferromagnet = _cof2_with_spins(spins)
+    plain = magnetic_cof2_host(None)
+    antiferromagnet = magnetic_cof2_host(spins)
     reactant = relaxed_muon_supercell(antiferromagnet, COF2_SUPERCELL, COF2_4C)
 
     assert _cof2_paths(antiferromagnet, COF2_4C, COF2_4C) == _cof2_paths(plain, COF2_4C, COF2_4C)
-    assert not path_symmetry_uses_magnetic_order(
-        pristine_structure=antiferromagnet, reactant_structure=reactant
-    )
+    assert not eb.hop_symmetry_operations(antiferromagnet, reactant).lowers_crystal_symmetry
 
 
 def _simple_cubic_iron(**properties: Any) -> Structure:
@@ -442,14 +433,12 @@ def test_stripe_order_splits_a_hop_the_non_magnetic_host_merges() -> None:
     hops = _cube_centre_hops(stripe)
     assert len(hops) == 2
     assert sum(abs(hop[0]) > 0.1 for hop in hops) == 1
-    assert path_symmetry_uses_magnetic_order(
-        pristine_structure=stripe,
-        reactant_structure=relaxed_muon_supercell(stripe, (4, 4, 4), (0.5, 0.5, 0.5)),
-    )
-    assert not path_symmetry_uses_magnetic_order(
-        pristine_structure=plain,
-        reactant_structure=relaxed_muon_supercell(plain, (4, 4, 4), (0.5, 0.5, 0.5)),
-    )
+    assert eb.hop_symmetry_operations(
+        stripe, relaxed_muon_supercell(stripe, (4, 4, 4), (0.5, 0.5, 0.5))
+    ).lowers_crystal_symmetry
+    assert not eb.hop_symmetry_operations(
+        plain, relaxed_muon_supercell(plain, (4, 4, 4), (0.5, 0.5, 0.5))
+    ).lowers_crystal_symmetry
 
 
 def test_non_collinear_moments_fall_back_to_the_crystal_symmetry() -> None:
@@ -466,13 +455,11 @@ def test_ferrimagnet_paths_cover_only_the_magnetic_orbit_of_the_start() -> None:
     # Unequal Co moments: the operations that swap the two Co sublattices map the
     # spins onto neither pattern, so the 4c sites beside each Co are distinct and
     # the hops to the other kind (1.59 A along c) are not paths from this site.
-    ferrimagnet = _cof2_with_spins([3.0, -1.0])
+    ferrimagnet = magnetic_cof2_host([3.0, -1.0])
     reactant = relaxed_muon_supercell(ferrimagnet, COF2_SUPERCELL, COF2_4C)
 
     assert _cof2_paths(ferrimagnet, COF2_4C, COF2_4C) == [3.18, 3.32, 3.32]
-    assert path_symmetry_uses_magnetic_order(
-        pristine_structure=ferrimagnet, reactant_structure=reactant
-    )
+    assert eb.hop_symmetry_operations(ferrimagnet, reactant).lowers_crystal_symmetry
 
 
 def _cof2_4c_hop(host: Structure, length_ang: float) -> Any:
@@ -489,7 +476,7 @@ def _cof2_4c_hop(host: Structure, length_ang: float) -> Any:
 def test_alignment_uses_spin_flipping_operations_in_an_antiferromagnet() -> None:
     # The 1.59 A hop ends beside the other Co sublattice: only an operation that
     # flips every spin moves the relaxed 4c endpoint onto it.
-    antiferromagnet = _cof2_with_spins([3.0, -3.0])
+    antiferromagnet = magnetic_cof2_host([3.0, -3.0])
     reactant = relaxed_muon_supercell(antiferromagnet, COF2_SUPERCELL, COF2_4C)
     hop = _cof2_4c_hop(antiferromagnet, 1.59)
 
@@ -506,9 +493,9 @@ def test_alignment_uses_spin_flipping_operations_in_an_antiferromagnet() -> None
 
 
 def test_alignment_refuses_an_anchor_outside_the_magnetic_orbit() -> None:
-    ferrimagnet = _cof2_with_spins([3.0, -1.0])
+    ferrimagnet = magnetic_cof2_host([3.0, -1.0])
     reactant = relaxed_muon_supercell(ferrimagnet, COF2_SUPERCELL, COF2_4C)
-    hop = _cof2_4c_hop(_cof2_with_spins([3.0, -3.0]), 1.59)
+    hop = _cof2_4c_hop(magnetic_cof2_host([3.0, -3.0]), 1.59)
 
     with pytest.raises(EnergyBarrierError, match="change the host.s magnetic order"):
         prepare_transition_state_structures(
@@ -521,7 +508,7 @@ def test_alignment_refuses_an_anchor_outside_the_magnetic_orbit() -> None:
 
 
 def test_stored_hops_match_the_path_they_are_equivalent_to() -> None:
-    host = _cof2_with_spins(None)
+    host = magnetic_cof2_host(None)
     reactant = relaxed_muon_supercell(host, COF2_SUPERCELL, COF2_4C)
     paths = enumerate_distinct_muon_paths(
         pristine_structure=host,
@@ -906,10 +893,10 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
     None
 ):
     # CoF2 (P4_2/mnm) 1.59 A hop along c between two 4c sites separated by Co sublattices:
-    # With AFM spins [+3, -3] and preserve_muon_spin=False, the mirror/rotoinversion exchanging A<->B
-    # survives (global spin flip); with preserve_muon_spin=True (spin-seeded muonium), spin-flipping
+    # With AFM spins [+3, -3] and charge_state=POSITIVE_MUON_CHARGE_STATE, the mirror/rotoinversion exchanging A<->B
+    # survives (global spin flip); with muonium (spin-seeded muonium), spin-flipping
     # A<->B operations are excluded, lowering the candidate symmetry!
-    afm = _cof2_with_spins([3.0, -3.0])
+    afm = magnetic_cof2_host([3.0, -3.0])
     reactant = relaxed_muon_supercell(afm, COF2_SUPERCELL, COF2_4C)
     short_hop = _cof2_4c_hop(afm, 1.59)
 
@@ -919,9 +906,9 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
         product_structure=reactant,
         start_fractional=short_hop.start_fractional,
         end_fractional=short_hop.end_fractional,
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
-    # With preserve_muon_spin=True, transporting reactant onto an anchor reachable only by a
+    # With charge_state=MUONIUM_CHARGE_STATE, transporting reactant onto an anchor reachable only by a
     # spin-flipping operation must be refused rather than silently flipping the AFM domain.
     with pytest.raises(EnergyBarrierError, match="spin-flipping"):
         prepare_transition_state_structures(
@@ -930,7 +917,7 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
             product_structure=reactant,
             reactant_anchor_fractional=short_hop.start_fractional,
             product_anchor_fractional=short_hop.end_fractional,
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
     with pytest.raises(EnergyBarrierError, match="spin-flipping"):
         enumerate_transition_state_candidates(
@@ -939,7 +926,7 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
             product_structure=reactant,
             start_fractional=short_hop.start_fractional,
             end_fractional=short_hop.end_fractional,
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
     # Supplying a separately relaxed product structure at the end anchor succeeds and excludes
     # spin-flipping A<->B exchanging operations.
@@ -954,7 +941,7 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
         product_structure=product_sep,
         start_fractional=short_hop.start_fractional,
         end_fractional=short_hop.end_fractional,
-        preserve_muon_spin=True,
+        charge_state=MUONIUM_CHARGE_STATE,
     )
 
     assert cands_diamag and cands_muonium
@@ -964,19 +951,19 @@ def test_enumerate_ts_candidates_respects_collinear_spin_and_bows_around_obstacl
     blocked_hops = [
         p
         for p in enumerate_distinct_muon_paths(
-            pristine_structure=_cof2_with_spins(None),
+            pristine_structure=magnetic_cof2_host(None),
             reactant_structure=relaxed_muon_supercell(
-                _cof2_with_spins(None), COF2_SUPERCELL, COF2_4C
+                magnetic_cof2_host(None), COF2_SUPERCELL, COF2_4C
             ),
             product_structure=relaxed_muon_supercell(
-                _cof2_with_spins(None), COF2_SUPERCELL, COF2_4C
+                magnetic_cof2_host(None), COF2_SUPERCELL, COF2_4C
             ),
             max_distance_ang=PAIR_ORBIT_CUTOFF_ANG,
         )
         if round(p.length_ang, 2) == 3.32
     ]
     assert len(blocked_hops) == 2
-    plain = _cof2_with_spins(None)
+    plain = magnetic_cof2_host(None)
     plain_reactant = relaxed_muon_supercell(plain, COF2_SUPERCELL, COF2_4C)
     # Pick the obstructed 3.32 A hop (midpoint clearance ~ 0.37 A)
     mid_clearances = [
@@ -1181,7 +1168,7 @@ def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins
     None
 ):
     # Antiferromagnetic CoF2 supercell with boundary-crossing endpoints across z = 0/1.
-    afm = _cof2_with_spins([3.0, -3.0])
+    afm = magnetic_cof2_host([3.0, -3.0])
     # 1x1x2 supercell (12 host atoms + 1 muon = 13 atoms).
     base_super = relaxed_muon_supercell(afm, (1, 1, 2), COF2_4C)
     # Assign AFM spins matching CoF2: Co atoms alternate +3, -3; F and H:mu have 0.
@@ -1232,7 +1219,7 @@ def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins
         properties={"atomic_spins": [ts_rot_spins[i] for i in shuffle]},
     )
 
-    # 1. With preserve_muon_spin=False: carries (R, t + m), reorders to reactant's exact atom order,
+    # 1. With a positive muon: carries (R, t + m), reorders to reactant's exact atom order,
     # flips spins to match reactant, and unwraps the muon to (0.0, 0.5, 1.0) between 0.90 and 1.10!
     seeded = seeded_intermediate_structure(
         reactant,
@@ -1240,7 +1227,7 @@ def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins
         ts_fractional=(0.0, 0.5, 0.0),
         relaxed_ts_structure=relaxed_ts,
         pristine_structure=afm,
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
 
     assert seeded.species == reactant.species
@@ -1255,7 +1242,7 @@ def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins
     assert float(np.max(host_disps)) == pytest.approx(0.03 * afm.lattice_vectors[0][0], abs=1e-5)
     assert int(np.count_nonzero(host_disps > 1e-4)) == 1
 
-    # 2. With preserve_muon_spin=True: spin-flipping operation is refused!
+    # 2. With muonium: spin-flipping operation is refused!
     with pytest.raises(EnergyBarrierError, match="spin|symmetry-equivalent"):
         seeded_intermediate_structure(
             reactant,
@@ -1263,7 +1250,7 @@ def test_seeded_intermediate_carries_relaxed_ts_with_operation_permutation_spins
             ts_fractional=(0.0, 0.5, 0.0),
             relaxed_ts_structure=relaxed_ts,
             pristine_structure=afm,
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
 
 
@@ -1536,7 +1523,7 @@ def test_uep_potential_evaluation_uses_memory_bounded_chunks() -> None:
 
 def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
     # Non-magnetic host with spin-seeded muonium (+1.0 on reactant, -1.0 on relaxed TS):
-    # preserve_muon_spin=True must refuse opposite-spin muonium; preserve_muon_spin=False
+    # muonium must refuse opposite-spin muonium; a positive muon
     # flips it globally so the returned intermediate carries +1.0.
     host = host_structure(label="Si", lattice=5.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
     reactant = Structure(
@@ -1568,7 +1555,7 @@ def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
             ts_fractional=(0.5, 0.5, 0.5),
             relaxed_ts_structure=opposite_ts,
             pristine_structure=host,
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
 
     flipped = seeded_intermediate_structure(
@@ -1577,12 +1564,12 @@ def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
         ts_fractional=(0.5, 0.5, 0.5),
         relaxed_ts_structure=opposite_ts,
         pristine_structure=host,
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
     assert flipped.properties["atomic_spins"] == pytest.approx([0.0, 1.0], abs=1e-12)
 
     # In a magnetic host where host spins already match (+2, -2) but muon spin is opposite (-1 vs +1),
-    # no global spin transformation can match both host and muon -> rejected even for preserve_muon_spin=False!
+    # no global spin transformation can match both host and muon -> rejected even for a positive muon!
     afm_reactant = Structure(
         label="AFM-R",
         lattice_vectors=host.lattice_vectors,
@@ -1610,7 +1597,7 @@ def test_seeded_intermediate_enforces_muon_spin_match_on_relaxed_ts() -> None:
             afm_product,
             ts_fractional=(0.5, 0.5, 0.25),
             relaxed_ts_structure=afm_bad_mu_ts,
-            preserve_muon_spin=False,
+            charge_state=POSITIVE_MUON_CHARGE_STATE,
         )
 
 
@@ -1892,7 +1879,7 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
     )
 
     # On a 2x2x1 stripe-AFM host storing spins only via the tested metadata style,
-    # C4 breaks stripe order so path_symmetry_uses_magnetic_order must return True.
+    # C4 breaks stripe order, so the spins lower the hop symmetry.
     stripe_base = host_structure(
         label="StripeFe",
         lattice=[[6.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 0.0, 3.0]],
@@ -1926,12 +1913,7 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
         species=[*stripe_base.species, "H:mu"],
         fractional_positions=[*stripe_base.fractional_positions, [0.25, 0.25, 0.5]],
     )
-    assert (
-        path_symmetry_uses_magnetic_order(
-            pristine_structure=stripe_host, reactant_structure=stripe_reactant
-        )
-        is True
-    )
+    assert eb.hop_symmetry_operations(stripe_host, stripe_reactant).lowers_crystal_symmetry is True
 
     reactant = Structure(
         label="CoF2-R",
@@ -1940,13 +1922,13 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
         fractional_positions=[*base.fractional_positions, [0.5, 0.0, 0.0]],
         properties=r_props,
     )
-    # Under preserve_muon_spin=True on CoF2, sublattice-swapping operations are excluded (8 vs 16).
+    # Under muonium on CoF2, sublattice-swapping operations are excluded (8 vs 16).
     cof2_super = eb._pristine_supercell(mag_host, _structure_to_atoms(reactant, require_muon=True))
-    ops_free = eb._path_symmetry_operations(cof2_super, symprec=1e-3, preserve_muon_spin=False)
-    ops_fixed = eb._path_symmetry_operations(cof2_super, symprec=1e-3, preserve_muon_spin=True)
+    ops_free = eb._hop_symmetry(cof2_super, symprec=1e-3, charge_state=POSITIVE_MUON_CHARGE_STATE)
+    ops_fixed = eb._hop_symmetry(cof2_super, symprec=1e-3, charge_state=MUONIUM_CHARGE_STATE)
     assert ops_free is not None and ops_fixed is not None
-    assert len(ops_free[0]) == 16
-    assert len(ops_fixed[0]) == 8
+    assert len(ops_free.rotations) == 16
+    assert len(ops_fixed.rotations) == 8
     product = Structure(
         label="CoF2-P",
         lattice_vectors=base.lattice_vectors,
@@ -1965,14 +1947,14 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
     # prepare_transition_state_structures honours spin metadata from all collinear sources:
     # keeping sublattice (0.5, 0, 0) -> (0, 0.5, 0) via mirror x<->y succeeds and carries
     # atomic_spins, whereas mapping (0.5, 0, 0) -> (0.5, 0, 0.5) requires a sublattice-swapping
-    # t_z = 1/2 operation and is rejected for preserve_muon_spin=True (allowed when False).
+    # t_z = 1/2 operation and is rejected for muonium (allowed when False).
     prepared = prepare_transition_state_structures(
         pristine_structure=mag_host,
         reactant_structure=reactant,
         product_structure=reactant,
         reactant_anchor_fractional=(0.5, 0.0, 0.0),
         product_anchor_fractional=(0.0, 0.5, 0.0),
-        preserve_muon_spin=True,
+        charge_state=MUONIUM_CHARGE_STATE,
     )
     assert prepared.reactant.properties["atomic_spins"] == pytest.approx(
         [3.0, -3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
@@ -1987,7 +1969,7 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
             product_structure=reactant,
             reactant_anchor_fractional=(0.5, 0.0, 0.0),
             product_anchor_fractional=(0.5, 0.0, 0.5),
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
     allowed_flip = prepare_transition_state_structures(
         pristine_structure=mag_host,
@@ -1995,7 +1977,7 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
         product_structure=reactant,
         reactant_anchor_fractional=(0.5, 0.0, 0.0),
         product_anchor_fractional=(0.5, 0.0, 0.5),
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
     assert allowed_flip.product.properties["atomic_spins"] == pytest.approx(
         [-3.0, 3.0, 0.0, 0.0, 0.0, 0.0, 1.0]
@@ -2009,13 +1991,13 @@ def test_energy_barriers_recognizes_initial_moments_and_collinear_magnetic_struc
             ts_fractional=(0.5, 0.0, 0.25),
             relaxed_ts_structure=bad_ts,
             pristine_structure=mag_host,
-            preserve_muon_spin=True,
+            charge_state=MUONIUM_CHARGE_STATE,
         )
 
 
-@pytest.mark.parametrize("preserve_muon_spin", [True, False])
+@pytest.mark.parametrize("charge_state", [MUONIUM_CHARGE_STATE, POSITIVE_MUON_CHARGE_STATE])
 def test_seeded_intermediate_rejects_nonzero_ts_host_spins_against_explicit_zero_reactant(
-    preserve_muon_spin: bool,
+    charge_state: str,
 ) -> None:
     host = host_structure(
         label="Fe2",
@@ -2051,7 +2033,7 @@ def test_seeded_intermediate_rejects_nonzero_ts_host_spins_against_explicit_zero
             product,
             ts_fractional=(0.5, 0.5, 0.25),
             relaxed_ts_structure=magnetic_ts,
-            preserve_muon_spin=preserve_muon_spin,
+            charge_state=charge_state,
         )
 
 
@@ -2528,25 +2510,25 @@ def test_nearest_symmetry_image_respects_pristine_cell_and_collinear_spins() -> 
     seed = (0.10, 0.15, 0.20)
     flipped_target = (0.60, 0.65, 0.70)
 
-    # Positive muon (preserve_muon_spin=False): global spin flip (+3 <-> -3) IS allowed,
+    # Positive muon (a positive muon): global spin flip (+3 <-> -3) IS allowed,
     # and using the pristine host recovers the exact image despite distortions in target_cell_structure.
     pos_mu_plus, _rot_plus = nearest_symmetry_image(
         afm_host,
         distorted_cell,
         seed,
         flipped_target,
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
     np.testing.assert_allclose(pos_mu_plus, flipped_target, atol=1e-6)
 
-    # Muonium (preserve_muon_spin=True): global spin flip is FORBIDDEN, so the (0.5, 0.5, 0.5)
+    # Muonium (muonium): global spin flip is FORBIDDEN, so the (0.5, 0.5, 0.5)
     # sublattice-swapping translation must NOT map seed onto flipped_target.
     pos_muonium, _rot_muonium = nearest_symmetry_image(
         afm_host,
         distorted_cell,
         seed,
         flipped_target,
-        preserve_muon_spin=True,
+        charge_state=MUONIUM_CHARGE_STATE,
     )
     assert not np.allclose(pos_muonium, flipped_target, atol=1e-3)
 
@@ -2564,7 +2546,7 @@ def test_nearest_symmetry_image_respects_pristine_cell_and_collinear_spins() -> 
         distorted_cell,
         seed,
         flipped_target,
-        preserve_muon_spin=False,
+        charge_state=POSITIVE_MUON_CHARGE_STATE,
     )
     assert not np.allclose(pos_ferri, flipped_target, atol=1e-3)
 
