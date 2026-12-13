@@ -3743,12 +3743,26 @@ def catalogue_site_candidates(
                 [_segment_distance_ang(copy @ lattice, r_start, r_end) for copy in copies]
             )
             # Copies equally near a hop longer than the cell: the one on its swap element.
-            tied = np.flatnonzero(distances <= distances.min() + 1e-6)
+            tied = [
+                copies[index]
+                for index in np.flatnonzero(distances <= distances.min() + 1e-6)
+                if _in_corridor(
+                    copies[index] @ lattice,
+                    r_start,
+                    r_end,
+                    corridor_radius_ang=builder.corridor_radius_ang,
+                )
+                and min(
+                    float(np.linalg.norm(copies[index] @ lattice - r_start)),
+                    float(np.linalg.norm(copies[index] @ lattice - r_end)),
+                )
+                > ENDPOINT_COINCIDENCE_TOLERANCE_ANG
+            ]
             f_point = next(
                 (
-                    copies[index]
-                    for index in tied
-                    if builder.judge.judge(copies[index], label=False).site.verdict
+                    copy
+                    for copy in tied
+                    if builder.judge.judge(copy, label=False).site.verdict
                     in ZERO_ALONG_HOP_VERDICTS
                 ),
                 None,
@@ -3756,17 +3770,6 @@ def catalogue_site_candidates(
             if f_point is None:
                 continue
             r_point = f_point @ lattice
-            if (
-                min(
-                    float(np.linalg.norm(r_point - r_start)), float(np.linalg.norm(r_point - r_end))
-                )
-                <= ENDPOINT_COINCIDENCE_TOLERANCE_ANG
-            ):
-                continue
-            if not _in_corridor(
-                r_point, r_start, r_end, corridor_radius_ang=builder.corridor_radius_ang
-            ):
-                continue
             if any(_unwrapped_distance_ang(c, r_point, lattice) <= tolerance for c in added):
                 continue
             listed = next(
