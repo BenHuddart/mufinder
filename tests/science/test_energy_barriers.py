@@ -2628,3 +2628,149 @@ def test_unwrapped_track_crosses_a_cell_boundary_without_jumping() -> None:
 
     assert np.allclose(track, [[0.9, 0.5, 0.5], [0.95, 0.5, 0.5], [1.05, 0.5, 0.5]])
     assert unwrapped_track([], lattice) == []
+
+
+def _images_near_path_by_brute_force(fractional, lattice, path, radius, reach=4):
+    """Every (atom, translation) within ``radius`` of the polyline, searched cell by cell."""
+
+    lattice = np.asarray(lattice, dtype=float)
+    path = np.asarray(path, dtype=float)
+    found = []
+    shifts = range(-reach, reach + 1)
+    for index, position in enumerate(np.asarray(fractional, dtype=float)):
+        for shift in ((i, j, k) for i in shifts for j in shifts for k in shifts):
+            point = (position + shift) @ lattice
+            if len(path) == 1:
+                distance = float(np.linalg.norm(point - path[0]))
+            else:
+                distance = min(
+                    float(
+                        np.linalg.norm(
+                            point
+                            - (
+                                a
+                                + np.clip(
+                                    (point - a) @ (b - a) / max(float((b - a) @ (b - a)), 1e-24),
+                                    0.0,
+                                    1.0,
+                                )
+                                * (b - a)
+                            )
+                        )
+                    )
+                    for a, b in zip(path[:-1], path[1:])
+                )
+            if distance <= radius + 1e-9:
+                found.append((index, shift))
+    return sorted(found)
+
+
+def test_periodic_images_near_path_follows_a_hop_across_the_cell_boundary() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.diag([5.0, 5.0, 5.0])
+    # The hop runs from x = 4.5 Å out of the cell to x = 5.5 Å; the atom inside the
+    # cell at x = 0.25 Å is near the hop only as its image in the next cell.
+    fractional = [[0.05, 0.5, 0.5], [0.5, 0.5, 0.5]]
+    path = [[4.5, 2.5, 2.5], [5.5, 2.5, 2.5]]
+
+    images = periodic_images_near_path(fractional, lattice, path, 1.0)
+
+    assert images == [(0, (1, 0, 0))]
+    assert images == _images_near_path_by_brute_force(fractional, lattice, path, 1.0)
+
+
+def test_periodic_images_near_path_in_a_triclinic_cell_matches_a_brute_force_search() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.array([[4.0, 0.0, 0.0], [2.9, 3.1, 0.0], [1.2, -0.8, 3.6]])
+    rng = np.random.default_rng(7)
+    fractional = rng.uniform(-0.1, 1.1, size=(12, 3))
+    # Through a saddle, so the path is two segments, ending outside the cell.
+    path = np.array([[0.2, 0.1, 0.3], [2.6, 1.9, 1.4], [5.1, 2.2, 3.9]])
+
+    for radius in (0.0, 1.5, 3.0, 4.0):
+        images = periodic_images_near_path(fractional, lattice, path, radius)
+        assert images == _images_near_path_by_brute_force(fractional, lattice, path, radius)
+    assert len(periodic_images_near_path(fractional, lattice, path, 4.0)) > len(fractional)
+
+
+def test_periodic_images_near_path_along_a_cell_edge_keeps_both_corner_images() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.array([[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [0.0, 0.0, 6.0]])
+    fractional = [[0.0, 0.0, 0.0], [0.5, 0.5, 0.5]]
+    path = [[0.0, 0.0, 0.0], [0.0, 0.0, 6.0]]
+
+    images = periodic_images_near_path(fractional, lattice, path, 0.5)
+
+    assert images == [(0, (0, 0, 0)), (0, (0, 0, 1))]
+
+
+def test_periodic_images_near_path_lists_each_position_once_when_the_radius_exceeds_the_cell() -> (
+    None
+):
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.array([[3.0, 0.0, 0.0], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]])
+    fractional = [[0.1, 0.2, 0.3], [0.6, 0.6, 0.6]]
+    point = [[1.5, 1.5, 1.5]]
+
+    images = periodic_images_near_path(fractional, lattice, point, 4.0)
+
+    assert images == _images_near_path_by_brute_force(fractional, lattice, point, 4.0)
+    positions = np.array(
+        [(np.asarray(fractional[index]) + shift) @ lattice for index, shift in images]
+    )
+    separations = np.linalg.norm(positions[:, None, :] - positions[None, :, :], axis=-1)
+    np.fill_diagonal(separations, np.inf)
+    assert separations.min() > 1e-6
+    # Both atoms are kept at several images each.
+    assert {index for index, _shift in images} == {0, 1}
+    assert len(images) > 2 * 8
+
+
+def test_periodic_images_near_path_for_a_same_site_hop_to_the_next_cell() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.array([[3.2, 0.0, 0.0], [-1.6, 2.771281, 0.0], [0.0, 0.0, 5.0]])
+    # The muon site at (0, 0, 0.5) hops to its own image one cell along a.
+    fractional = [[0.5, 0.0, 0.5], [1.0 / 3.0, 2.0 / 3.0, 0.25]]
+    start = np.array([0.0, 0.0, 0.5]) @ lattice
+    end = np.array([1.0, 0.0, 0.5]) @ lattice
+
+    images = periodic_images_near_path(fractional, lattice, [start, end], 1.0)
+
+    assert (0, (0, 0, 0)) in images
+    assert images == _images_near_path_by_brute_force(fractional, lattice, [start, end], 1.0)
+
+
+def test_periodic_images_near_path_without_a_path_or_with_a_negative_radius_is_empty() -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    lattice = np.eye(3) * 4.0
+    assert periodic_images_near_path([[0.5, 0.5, 0.5]], lattice, [], 4.0) == []
+    assert periodic_images_near_path([], lattice, [[0.0, 0.0, 0.0]], 4.0) == []
+    assert periodic_images_near_path([[0.5, 0.5, 0.5]], lattice, [[2.0, 2.0, 2.0]], -1.0) == []
+
+
+def test_periodic_images_near_band_keeps_an_atom_that_comes_near_in_any_frame() -> None:
+    from mufinder.science.energy_barriers import (
+        periodic_images_near_band,
+        periodic_images_near_path,
+    )
+
+    lattice = np.diag([6.0, 6.0, 6.0])
+    path = [[1.0, 3.0, 3.0], [5.0, 3.0, 3.0]]
+    # The second atom is 2.5 Å from the path in the first frame and 1.5 Å in the last.
+    frames = [
+        [[0.5, 0.5, 0.5], [0.5, 0.5 + 2.5 / 6.0, 0.5]],
+        [[0.5, 0.5, 0.5], [0.5, 0.5 + 1.5 / 6.0, 0.5]],
+    ]
+
+    assert periodic_images_near_path(frames[0], lattice, path, 2.0) == [(0, (0, 0, 0))]
+    assert periodic_images_near_band(frames, lattice, path, 2.0) == [
+        (0, (0, 0, 0)),
+        (1, (0, 0, 0)),
+    ]
+    assert periodic_images_near_band([], lattice, path, 2.0) == []

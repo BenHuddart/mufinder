@@ -135,8 +135,9 @@ The table names the two hops of site 1 by their directions, along c and along
    :alt: The Energy Barriers page with three hops: site 1 to site 1 along c,
          1.375 A, and along [1 -1 0], 2.944 A, ready, and site 1 to site 2,
          1.719 A, completed by NEB. The pristine supercell below shows the
-         arrow of the hop along [1 -1 0], drawn over the atoms, and the step
-         card beside it the hop's two routes.
+         arrow of the hop along [1 -1 0], drawn over the atoms within 4 A of
+         it with the rest ghosted, and the step card beside it the hop's two
+         routes.
 
    The 1 → 1′ hops and the 1 → 2 hop that the NEB band follows.
 

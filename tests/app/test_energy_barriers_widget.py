@@ -3467,3 +3467,197 @@ def test_energy_barriers_tab_follows_card_buttons_that_move(qapp) -> None:
     # The two widths place the buttons differently, so Tab had to follow a move.
     assert len(placements) == 2
     widget.close()
+
+
+def _grid_structure(muon: tuple[float, float, float] | None = None, *, shift: float = 0.0):
+    """Si on a 4 Å grid in a 12 Å cube (27 atoms); the first moved ``shift`` along a."""
+
+    positions = [(i / 3.0, j / 3.0, k / 3.0) for i in range(3) for j in range(3) for k in range(3)]
+    positions[0] = (positions[0][0] + shift, positions[0][1], positions[0][2])
+    species = ["Si"] * len(positions)
+    if muon is not None:
+        positions.append(muon)
+        species.append("H:mu")
+    return host_structure(
+        label="grid", lattice=12.0, species=tuple(species), positions=tuple(positions)
+    )
+
+
+#: A hop across the a boundary of the grid cell, in Å.
+_EDGE_HOP = ((11.0, 6.0, 6.0), (13.0, 6.0, 6.0))
+
+
+def test_clip_to_hop_is_on_by_default_and_keeps_the_atoms_near_the_hop(qapp) -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    widget = EnergyBarriersWidget()
+    check = widget._clip_to_hop_check
+    assert check.text() == "Clip to hop"
+    assert check.accessibleName() == "Clip to hop"
+    assert check.isChecked()
+    # Nothing shown yet: the control says why it cannot clip.
+    assert not check.isEnabled()
+    assert check.toolTip() == "Available when the viewer shows a hop."
+
+    widget.show()
+    structure = _grid_structure()
+    widget.set_path_preview(
+        structure=structure, start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    # The viewer joins the shown page, and draws, once events run.
+    qapp.processEvents()
+
+    viewer = widget._preview_viewer
+    expected = periodic_images_near_path(
+        structure.fractional_positions, structure.lattice_vectors, list(_EDGE_HOP), 4.0
+    )
+    assert viewer.atom_focus() == expected
+    # The hop crosses the cell boundary: atoms beyond it are kept at their images there.
+    assert any(any(shift) for _index, shift in expected)
+    assert 0 < len({index for index, _shift in expected}) < len(structure.species)
+    assert len(viewer._pyvista_ghost_indices) > 0
+    assert check.isEnabled()
+    assert check.toolTip() == "Show only the atoms within 4 Å of the hop; the rest are ghosted."
+    # The control is in the viewer's own control row, before Pop out viewer.
+    assert check.parentWidget() is viewer._controls_layout.parentWidget()
+    widget.close()
+
+
+def test_clip_to_hop_toggles_the_viewer_without_moving_its_camera(qapp) -> None:
+    from mufinder.app.atomic_structure_viewer import _CameraState
+
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(
+        structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    viewer = widget._preview_viewer
+    kept = viewer.atom_focus()
+    limits = viewer._limits
+    viewer._camera_state = _CameraState(17.0, 38.0, 9.0)
+    viewer._axis.set_from_state(viewer._camera_state)
+
+    widget._clip_to_hop_check.setChecked(False)
+
+    assert viewer.atom_focus() is None
+    assert viewer._camera_state == _CameraState(17.0, 38.0, 9.0)
+    assert viewer._limits == limits
+
+    widget._clip_to_hop_check.setChecked(True)
+
+    assert viewer.atom_focus() == kept
+    assert viewer._camera_state == _CameraState(17.0, 38.0, 9.0)
+    widget.close()
+
+
+def test_clip_to_hop_follows_the_hop_shown_and_stays_off_once_unticked(qapp) -> None:
+    from mufinder.science.energy_barriers import periodic_images_near_path
+
+    widget = EnergyBarriersWidget()
+    structure = _grid_structure()
+    widget.set_path_preview(
+        structure=structure, start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    viewer = widget._preview_viewer
+    first = viewer.atom_focus()
+
+    # Another hop, through a saddle off its line.
+    start, saddle, end = (2.0, 2.0, 2.0), (3.0, 4.0, 2.0), (4.0, 2.0, 2.0)
+    widget.set_path_preview(
+        structure=structure, start_cartesian=start, end_cartesian=end, saddle_cartesian=saddle
+    )
+
+    expected = periodic_images_near_path(
+        structure.fractional_positions, structure.lattice_vectors, [start, saddle, end], 4.0
+    )
+    assert viewer.atom_focus() == expected != first
+
+    widget._clip_to_hop_check.setChecked(False)
+    widget.set_path_preview(
+        structure=structure, start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+
+    assert viewer.atom_focus() is None
+    assert widget._clip_to_hop_check.isEnabled()
+
+    widget.clear_neb_preview()
+
+    assert not widget._clip_to_hop_check.isEnabled()
+    assert widget._clip_to_hop_check.toolTip() == "Available when the viewer shows a hop."
+    widget.close()
+
+
+def test_clip_to_hop_keeps_one_set_of_atoms_while_the_band_steps(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    # The muon crosses the a boundary; the first Si moves 1 Å towards it by the last image.
+    muons = [(11.0 / 12.0, 0.5, 0.5), (1.0 / 24.0, 0.5, 0.5), (1.0 / 12.0, 0.5, 0.5)]
+    structures = [
+        _grid_structure(muon, shift=shift / 12.0)
+        for muon, shift in zip(muons, (0.0, 0.5, 1.0), strict=True)
+    ]
+    widget.show()
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=structures)
+    qapp.processEvents()
+    viewer = widget._preview_viewer
+    kept = viewer.atom_focus()
+    muon = len(structures[0].species) - 1
+    assert (muon, (0, 0, 0)) in kept
+    first_si = viewer._pyvista_all_atom_positions[0].copy()
+
+    for _step in range(2):
+        widget._preview_next_button.click()
+        assert viewer.atom_focus() == kept
+
+    # The host still moves frame to frame.
+    np.testing.assert_allclose(
+        viewer._pyvista_all_atom_positions[0] - first_si, [1.0, 0.0, 0.0], atol=1e-9
+    )
+    widget.close()
+
+
+def test_clip_to_hop_goes_with_the_popped_out_viewer(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_path_preview(
+        structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    viewer = widget._preview_viewer
+    kept = viewer.atom_focus()
+
+    widget._popout_viewer_button.click()
+    window = widget._viewer_popout_window
+    assert window.isAncestorOf(widget._clip_to_hop_check)
+
+    widget._clip_to_hop_check.setChecked(False)
+    assert viewer.atom_focus() is None
+
+    widget._popout_viewer_button.click()
+
+    assert widget.isAncestorOf(widget._clip_to_hop_check)
+    assert not widget._clip_to_hop_check.isChecked()
+    assert viewer.atom_focus() is None
+    widget._clip_to_hop_check.setChecked(True)
+    assert viewer.atom_focus() == kept
+    widget.close()
+
+
+def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget.set_path_preview(
+        structure=_grid_structure(), start_cartesian=_EDGE_HOP[0], end_cartesian=_EDGE_HOP[1]
+    )
+    open_and_take_focus(widget)
+    viewer = widget._preview_viewer
+    check = widget._clip_to_hop_check
+    viewer._reset_view_button.setFocus(Qt.FocusReason.TabFocusReason)
+
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Tab)
+
+    assert check.hasFocus()
+    QTest.keyClick(check, Qt.Key.Key_Space)
+    assert not check.isChecked()
+    assert viewer.atom_focus() is None
+
+    QTest.keyClick(check, Qt.Key.Key_Tab)
+
+    assert widget._popout_viewer_button.hasFocus()
+    widget.close()

@@ -176,8 +176,9 @@ Running the workflow
          to site 1 hops, along c and along [1 -1 0], ready, and the site 1 to
          site 2 hop, completed, with Forward +495 meV, Reverse +213 meV and
          Method NEB. The hop along [1 -1 0] is selected: the viewer below shows
-         its arrow over the atoms of the pristine supercell, and the step card
-         beside it shows its direct saddle route and NEB route.
+         its arrow over the atoms within 4 A of it, the rest of the pristine
+         supercell ghosted, and the step card beside it shows its direct saddle
+         route and NEB route.
 
    The hops of the GdRu₂Si₂ worked example (:doc:`/user_guide/examples/gdru2si2`),
    with one hop that has not run selected.
@@ -211,6 +212,18 @@ The viewer
   view widens only to keep the saddle and the band's track inside it. The hop's
   markers are drawn over the atoms so no atom hides them. Hover over the viewer for its mouse controls. With no hops
   the viewer is blank and only the card speaks.
+
+  ``Clip to hop``, ticked when the page opens, shows at full strength only the
+  atoms within 4 Å of the hop: of the straight hop, of the hop through its linked
+  saddle, or of the band's muon track. Periodic images count, so an atom of the
+  next cell near a hop that crosses the cell's boundary is drawn there, outside
+  the cell outline. The rest of the supercell is ghosted: drawn faint, with no
+  bonds or spin arrows, and not selectable. Bonds and spin arrows show for the
+  kept atoms only. A band keeps every atom that comes within 4 Å of the track in
+  any of its images, so no atom appears or vanishes as you step it, and the host
+  atoms still move. Clipping leaves the camera where it is. The choice holds
+  until MuFinder closes, in the popped-out viewer too; with no hop shown the box
+  is unavailable.
 
 The step card
   Names the current hop in full, with its length and its charge state beside

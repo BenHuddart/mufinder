@@ -6,6 +6,7 @@ import copy
 from dataclasses import dataclass
 from itertools import combinations
 import logging
+import math
 from typing import Literal, Sequence
 
 from ase import Atoms
@@ -746,6 +747,109 @@ def unwrapped_track(
             fractional = [p + d for p, d in zip(previous, delta, strict=True)]
         track.append(fractional)
     return track
+
+
+def periodic_images_near_path(
+    fractional_positions: Sequence[Sequence[float]],
+    lattice_vectors: Sequence[Sequence[float]],
+    path_cartesian: Sequence[Sequence[float]],
+    radius_ang: float,
+) -> list[tuple[int, tuple[int, int, int]]]:
+    """Return every periodic image of the atoms within ``radius_ang`` of a finite path.
+
+    The path is the polyline through ``path_cartesian`` (Å), taken as given: a
+    hop's unwrapped endpoints, through its saddle, or a band's unwrapped muon
+    track. Each image is ``(atom index, lattice translation)``: the atom drawn at
+    ``(fractional_positions[index] + translation) @ lattice_vectors``, which may lie
+    outside the cell. An image is listed when its least distance to any segment of
+    the path is at most ``radius_ang``, so an atom can be listed at several images
+    when the radius reaches across the cell; each image is one distinct position and
+    is listed once. A single point is a path of no length. The images come sorted by
+    atom index, then translation; no path, no atom or a negative radius gives none.
+    """
+
+    radius = float(radius_ang)
+    lattice = np.asarray(lattice_vectors, dtype=float).reshape(3, 3)
+    fractional = np.asarray(fractional_positions, dtype=float).reshape(-1, 3)
+    path = np.asarray(path_cartesian, dtype=float).reshape(-1, 3)
+    if (
+        not len(fractional)
+        or not len(path)
+        or not math.isfinite(radius)
+        or radius < 0.0
+        or not np.isfinite(path).all()
+    ):
+        return []
+    # Every point within the radius lies in the path's box grown by the radius; the
+    # box's corners in fractional coordinates bound the translations worth testing,
+    # in any cell however skew.
+    low = path.min(axis=0) - radius
+    high = path.max(axis=0) + radius
+    corners = np.array(
+        [[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
+    )
+    corner_fractional = corners @ np.linalg.inv(lattice)
+    least = corner_fractional.min(axis=0)
+    most = corner_fractional.max(axis=0)
+    first = np.ceil(least[None, :] - fractional - 1e-9).astype(int)
+    last = np.floor(most[None, :] - fractional + 1e-9).astype(int)
+    spans = np.maximum(last - first + 1, 0).max(axis=0)
+    if np.any(spans <= 0):
+        return []
+    steps = np.stack(
+        np.meshgrid(*(np.arange(span) for span in spans), indexing="ij"), axis=-1
+    ).reshape(-1, 3)
+    translations = first[:, None, :] + steps[None, :, :]
+    inside = np.all(translations <= last[:, None, :], axis=-1)
+    atoms, rows = np.nonzero(inside)
+    if not len(atoms):
+        return []
+    images = translations[atoms, rows]
+    points = (fractional[atoms] + images) @ lattice
+    distances = _distances_to_polyline(points, path)
+    kept = np.flatnonzero(distances <= radius + 1e-9)
+    found = sorted(
+        (int(atoms[row]), (int(images[row, 0]), int(images[row, 1]), int(images[row, 2])))
+        for row in kept
+    )
+    return found
+
+
+def periodic_images_near_band(
+    frames: Sequence[Sequence[Sequence[float]]],
+    lattice_vectors: Sequence[Sequence[float]],
+    path_cartesian: Sequence[Sequence[float]],
+    radius_ang: float,
+) -> list[tuple[int, tuple[int, int, int]]]:
+    """Return the images :func:`periodic_images_near_path` finds in any frame of a band.
+
+    ``frames`` are the band's images, each the atoms' fractional positions in one
+    order and one cell; an atom image is listed when it comes within ``radius_ang``
+    of the path in at least one frame, so stepping the band keeps one set of atoms.
+    """
+
+    found: set[tuple[int, tuple[int, int, int]]] = set()
+    for frame in frames:
+        found.update(periodic_images_near_path(frame, lattice_vectors, path_cartesian, radius_ang))
+    return sorted(found)
+
+
+def _distances_to_polyline(points: np.ndarray, path: np.ndarray) -> np.ndarray:
+    """Each point's least Cartesian distance to the polyline through ``path``."""
+
+    if len(path) == 1:
+        return np.linalg.norm(points - path[0], axis=1)
+    least = np.full(len(points), np.inf)
+    for start, end in zip(path[:-1], path[1:], strict=True):
+        segment = end - start
+        length_squared = float(segment @ segment)
+        if length_squared <= 1e-24:
+            nearest = np.broadcast_to(start, points.shape)
+        else:
+            along = np.clip((points - start) @ segment / length_squared, 0.0, 1.0)
+            nearest = start + along[:, None] * segment
+        least = np.minimum(least, np.linalg.norm(points - nearest, axis=1))
+    return least
 
 
 def band_distances_ang(images: Sequence[TransitionStateImage]) -> list[float]:

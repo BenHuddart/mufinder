@@ -29,6 +29,7 @@ from PySide6.QtCore import QEvent, QSettings, QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QCursor
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QGroupBox,
     QHBoxLayout,
     QHeaderView,
@@ -114,7 +115,11 @@ from mufinder.app.workflow_table_utils import (
 from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem
-from mufinder.science.energy_barriers import unwrapped_track
+from mufinder.science.energy_barriers import (
+    periodic_images_near_band,
+    periodic_images_near_path,
+    unwrapped_track,
+)
 from mufinder.services.energy_barrier_hops import HopRowState
 from mufinder.services.tabular_export import (
     ExportProvenance,
@@ -145,6 +150,13 @@ _MINIMUM_VIEWER_WIDTH_CHARS = 48
 _VIEWER_KEPT_WIDTH = 560
 
 _SELECT_A_HOP_HINT = "Select a hop to see it, or its band once it has run."
+#: While ``Clip to hop`` is ticked, the atoms within this distance of the hop show at
+#: full strength and the rest are ghosted, in Å.
+CLIP_RADIUS_ANG = 4.0
+_CLIP_TO_HOP_TOOLTIP = (
+    f"Show only the atoms within {CLIP_RADIUS_ANG:g} Å of the hop; the rest are ghosted."
+)
+_CLIP_TO_HOP_UNAVAILABLE_TOOLTIP = "Available when the viewer shows a hop."
 _EXPORT_PROFILE_TEXT = "Export profile…"
 _EXPORT_PROFILE_UNAVAILABLE_TOOLTIP = "Select a hop whose band has finished to export its profile."
 _EXPORT_PROFILE_TOOLTIP = (
@@ -758,6 +770,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_provenance: Callable[[], ExportProvenance] = ExportProvenance
         self._preview_index = 0
         self._preview_reset_pending = True
+        # The atom images near the hop or band shown, which Clip to hop keeps.
+        self._clip_images: list[tuple[int, tuple[int, int, int]]] = []
         self._tab_order_dirty = True
         self._card_width_restored = False
         #: Removes hops with their jobs (:meth:`set_row_remover`).
@@ -1045,6 +1059,14 @@ class EnergyBarriersWidget(SourceTableWidget):
             "Open the structure viewer in its own resizable window. It stays linked to this page."
         )
         self._popout_viewer_button.clicked.connect(self._toggle_viewer_popout)
+
+        # Joins the viewer's control row, so the pop-out window carries it too. A
+        # session choice: it stays as the user left it while the page lives.
+        self._clip_to_hop_check = QCheckBox("Clip to hop", column)
+        self._clip_to_hop_check.setAccessibleName("Clip to hop")
+        self._clip_to_hop_check.setChecked(True)
+        self._clip_to_hop_check.toggled.connect(self._apply_clip)
+        self._set_clip_images([])
 
         # The finished band's image stepper, which joins the viewer's control row (so it
         # goes with the viewer into the pop-out window); hidden without a band.
@@ -1419,7 +1441,8 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         The endpoints are marked, an arrow runs between them (through the linked
         saddle's diamond when there is one), and the camera frames the unwrapped
-        hop; every atom stays drawn. ``Reset view`` frames the whole cell.
+        hop. While ``Clip to hop`` is ticked only the atoms near the hop show at
+        full strength. ``Reset view`` frames the whole cell.
         """
 
         self._clear_band()
@@ -1432,11 +1455,15 @@ class EnergyBarriersWidget(SourceTableWidget):
             else None
         )
         self._hop_shown = (start, end, saddle)
+        self._set_clip_images(
+            _images_near_hop(structure, [start, end] if saddle is None else [start, saddle, end])
+        )
         points, lines = _hop_overlays(start, end, saddle=saddle)
         viewer = self._ensure_preview_viewer()
         with viewer.batch_update():
             viewer.set_structure(structure)
             viewer.select_atoms([])
+            viewer.set_atom_focus(self._clip_focus())
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
             _frame_hop(viewer, start, end, [] if saddle is None else [saddle])
@@ -1463,6 +1490,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_path_name = path_name
         self._preview_provenance = provenance
         self._preview_structures, self._preview_trail = _band_with_muon_track(structures)
+        self._set_clip_images(_images_near_band(self._preview_structures, self._preview_trail))
         self._preview_reset_pending = True
         self._ensure_preview_viewer()
         self._band_controls.setVisible(True)
@@ -1475,6 +1503,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Empty the viewer; ``message`` says why when a hop is current."""
 
         self._clear_band()
+        self._set_clip_images([])
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
@@ -1509,6 +1538,28 @@ class EnergyBarriersWidget(SourceTableWidget):
         with viewer.batch_update():
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
+
+    def _set_clip_images(self, images: Sequence[tuple[int, tuple[int, int, int]]]) -> None:
+        """Hold the atom images near what the viewer shows; with none, Clip to hop says why."""
+
+        self._clip_images = list(images)
+        available = bool(self._clip_images)
+        self._clip_to_hop_check.setEnabled(available)
+        self._clip_to_hop_check.setToolTip(
+            _CLIP_TO_HOP_TOOLTIP if available else _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP
+        )
+
+    def _clip_focus(self) -> list[tuple[int, tuple[int, int, int]]] | None:
+        """The images the viewer draws at full strength: all of them unless clipped."""
+
+        if self._clip_images and self._clip_to_hop_check.isChecked():
+            return self._clip_images
+        return None
+
+    def _apply_clip(self) -> None:
+        viewer = self._preview_viewer
+        if viewer is not None and viewer.has_structure():
+            viewer.set_atom_focus(self._clip_focus())
 
     def shows_band(self) -> bool:
         """Whether a finished band shows: its stepper with the viewer, its profile on the card."""
@@ -1709,6 +1760,7 @@ class EnergyBarriersWidget(SourceTableWidget):
             with preview_viewer.batch_update():
                 preview_viewer.set_structure(structure)
                 preview_viewer.select_atoms(_muon_atom_indexes(structure))
+                preview_viewer.set_atom_focus(self._clip_focus())
                 points, lines = _hop_overlays(
                     trail[0] if trail else None,
                     trail[-1] if trail else None,
@@ -1724,6 +1776,9 @@ class EnergyBarriersWidget(SourceTableWidget):
             # Scrubbing along one band: move the atoms and the muon, keep camera and zoom.
             with preview_viewer.batch_update():
                 preview_viewer.update_structure_geometry_preserving_view(structure)
+                # The images kept are the band's, so none come or go from frame to
+                # frame; an image loaded afresh gets them back here.
+                preview_viewer.set_atom_focus(self._clip_focus())
                 points, lines = _hop_overlays(
                     trail[0] if trail else None,
                     trail[-1] if trail else None,
@@ -1759,6 +1814,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         viewer.setAccessibleName("Hop viewer")
         viewer.set_compact_chrome(True)
         viewer.set_interaction_hint_as_tooltip(True)
+        viewer.add_control_widget(self._clip_to_hop_check)
         viewer.add_control_widget(self._popout_viewer_button)
         viewer.add_control_widget(self._band_controls)
         column_layout = self._viewer_column.layout()
@@ -2016,6 +2072,35 @@ def _band_with_muon_track(
         cartesian = np.asarray(fractional, dtype=float) @ lattice
         points.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
     return shown, points
+
+
+def _images_near_hop(
+    structure: Structure, path: Sequence[_Point]
+) -> list[tuple[int, tuple[int, int, int]]]:
+    """The atom images within :data:`CLIP_RADIUS_ANG` of a hop's unwrapped path."""
+
+    lattice = np.asarray(structure.lattice_vectors, dtype=float)
+    if lattice.shape != (3, 3):
+        return []
+    return periodic_images_near_path(structure.fractional_positions, lattice, path, CLIP_RADIUS_ANG)
+
+
+def _images_near_band(
+    structures: Sequence[Structure], track: Sequence[_Point]
+) -> list[tuple[int, tuple[int, int, int]]]:
+    """The atom images within :data:`CLIP_RADIUS_ANG` of a band's muon track in any image."""
+
+    if not structures or len(track) < 2:
+        return []
+    lattice = np.asarray(structures[0].lattice_vectors, dtype=float)
+    if lattice.shape != (3, 3):
+        return []
+    return periodic_images_near_band(
+        [structure.fractional_positions for structure in structures],
+        lattice,
+        track,
+        CLIP_RADIUS_ANG,
+    )
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:
