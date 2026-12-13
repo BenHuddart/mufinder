@@ -3661,3 +3661,58 @@ def test_clip_to_hop_takes_tab_after_reset_view_and_space_toggles_it(qapp) -> No
 
     assert widget._popout_viewer_button.hasFocus()
     widget.close()
+
+
+def test_clip_to_hop_ghosts_every_atom_for_a_hop_through_a_void(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    # One Si in a 20 Å cube; the hop runs 9 Å away from it and all its images.
+    structure = host_structure(lattice=20.0, species=("Si",), positions=((0.0, 0.0, 0.0),))
+
+    widget.set_path_preview(
+        structure=structure, start_cartesian=(9.0, 9.0, 9.0), end_cartesian=(11.0, 9.0, 9.0)
+    )
+
+    check = widget._clip_to_hop_check
+    assert check.isEnabled()
+    assert check.toolTip() == "Show only the atoms within 4 Å of the hop; the rest are ghosted."
+    assert widget._preview_viewer.atom_focus() == []
+    widget.close()
+
+
+def test_clip_to_hop_never_shows_outside_the_viewer_control_row(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    widget.set_sources([_path_row("path-a")])
+    widget.show()
+    qapp.processEvents()
+
+    assert widget._preview_viewer is None
+    assert not widget._clip_to_hop_check.isVisible()
+    widget.close()
+
+
+def test_clip_to_hop_keeps_a_host_atom_on_one_side_as_it_wraps_during_the_band(qapp) -> None:
+    widget = EnergyBarriersWidget()
+    # A host Si beside the track crosses x = 12 Å: the band file wraps it to x = 0.12 Å.
+    lattice = 12.0
+    muons = [(10.0 / 12.0, 0.5, 0.5), (10.5 / 12.0, 0.5, 0.5), (11.0 / 12.0, 0.5, 0.5)]
+    hosts = [(11.88 / 12.0, 0.5, 0.6), (0.01, 0.5, 0.6), (0.12 / lattice, 0.5, 0.6)]
+    structures = [
+        host_structure(
+            label="wrap", lattice=lattice, species=("Si", "H:mu"), positions=(host, muon)
+        )
+        for host, muon in zip(hosts, muons, strict=True)
+    ]
+    widget.show()
+    widget.set_neb_preview(image_rows=_sample_preview_rows(), structures=structures)
+    qapp.processEvents()
+    viewer = widget._preview_viewer
+
+    # One image of the host is kept, in the cell where the band starts it.
+    assert [image for image in viewer.atom_focus() if image[0] == 0] == [(0, (0, 0, 0))]
+    for _step in range(2):
+        widget._preview_next_button.click()
+        drawn = viewer._pyvista_atom_positions[
+            viewer._pyvista_atom_lookup_indices.tolist().index(0)
+        ]
+        assert drawn[0] > 11.0
+    widget.close()

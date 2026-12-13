@@ -116,9 +116,10 @@ from mufinder.domain.constants import MEV_PER_EV
 from mufinder.domain.models import Structure
 from mufinder.domain.text import file_stem
 from mufinder.science.energy_barriers import (
+    EnergyBarrierError,
     periodic_images_near_band,
     periodic_images_near_path,
-    unwrapped_track,
+    unwrapped_frames,
 )
 from mufinder.services.energy_barrier_hops import HopRowState
 from mufinder.services.tabular_export import (
@@ -771,7 +772,8 @@ class EnergyBarriersWidget(SourceTableWidget):
         self._preview_index = 0
         self._preview_reset_pending = True
         # The atom images near the hop or band shown, which Clip to hop keeps.
-        self._clip_images: list[tuple[int, tuple[int, int, int]]] = []
+        # None while no hop is shown; a hop through a void keeps none.
+        self._clip_images: list[tuple[int, tuple[int, int, int]]] | None = None
         self._tab_order_dirty = True
         self._card_width_restored = False
         #: Removes hops with their jobs (:meth:`set_row_remover`).
@@ -1062,11 +1064,12 @@ class EnergyBarriersWidget(SourceTableWidget):
 
         # Joins the viewer's control row, so the pop-out window carries it too. A
         # session choice: it stays as the user left it while the page lives.
-        self._clip_to_hop_check = QCheckBox("Clip to hop", column)
+        # No parent until the viewer's control row takes it, so it never shows alone.
+        self._clip_to_hop_check = QCheckBox("Clip to hop")
         self._clip_to_hop_check.setAccessibleName("Clip to hop")
         self._clip_to_hop_check.setChecked(True)
         self._clip_to_hop_check.toggled.connect(self._apply_clip)
-        self._set_clip_images([])
+        self._set_clip_images(None)
 
         # The finished band's image stepper, which joins the viewer's control row (so it
         # goes with the viewer into the pop-out window); hidden without a band.
@@ -1503,7 +1506,7 @@ class EnergyBarriersWidget(SourceTableWidget):
         """Empty the viewer; ``message`` says why when a hop is current."""
 
         self._clear_band()
-        self._set_clip_images([])
+        self._set_clip_images(None)
         self._popout_viewer_button.setEnabled(self._viewer_popout_window is not None)
         empty_message = self._viewer_hint() if message is None else message
         if self._preview_viewer is None:
@@ -1539,11 +1542,11 @@ class EnergyBarriersWidget(SourceTableWidget):
             viewer.set_point_overlays(points)
             viewer.set_line_overlays(lines)
 
-    def _set_clip_images(self, images: Sequence[tuple[int, tuple[int, int, int]]]) -> None:
-        """Hold the atom images near what the viewer shows; with none, Clip to hop says why."""
+    def _set_clip_images(self, images: Sequence[tuple[int, tuple[int, int, int]]] | None) -> None:
+        """Hold the atom images near what the viewer shows; ``None``, with no hop, says why."""
 
-        self._clip_images = list(images)
-        available = bool(self._clip_images)
+        self._clip_images = None if images is None else list(images)
+        available = self._clip_images is not None
         self._clip_to_hop_check.setEnabled(available)
         self._clip_to_hop_check.setToolTip(
             _CLIP_TO_HOP_TOOLTIP if available else _CLIP_TO_HOP_UNAVAILABLE_TOOLTIP
@@ -1552,7 +1555,7 @@ class EnergyBarriersWidget(SourceTableWidget):
     def _clip_focus(self) -> list[tuple[int, tuple[int, int, int]]] | None:
         """The images the viewer draws at full strength: all of them unless clipped."""
 
-        if self._clip_images and self._clip_to_hop_check.isChecked():
+        if self._clip_images is not None and self._clip_to_hop_check.isChecked():
             return self._clip_images
         return None
 
@@ -2042,12 +2045,15 @@ def _frame_hop(
 def _band_with_muon_track(
     structures: Sequence[Structure],
 ) -> tuple[list[Structure], list[_Point]]:
-    """The band's images with the muon unwrapped along the band, and its Cartesian track.
+    """The band's images with every atom unwrapped along the band, and the muon's track.
 
-    The viewer draws each image's muon where the track puts it, so the muon, its
-    highlight and its on-top marker stay together where the band crosses a cell
-    boundary. The images come back unchanged, with no track, unless each has one
-    muon and a cell.
+    Each atom of each image is moved to its periodic image nearest where it was in
+    the image before, so no atom jumps across the cell between images. The viewer
+    draws each image's muon where the track puts it, so the muon, its highlight and
+    its on-top marker stay together where the band crosses a cell boundary, and an
+    atom ``Clip to hop`` keeps at an image across the boundary stays there as the
+    band steps. The images come back unchanged, with no track, unless each has one
+    muon and the band shares one cell and one list of atoms.
     """
 
     muons = [_muon_atom_indexes(structure) for structure in structures]
@@ -2056,51 +2062,58 @@ def _band_with_muon_track(
     lattice = np.asarray(structures[0].lattice_vectors, dtype=float)
     if lattice.shape != (3, 3):
         return list(structures), []
-    track = unwrapped_track(
-        [
-            structure.fractional_positions[indexes[0]]
-            for structure, indexes in zip(structures, muons, strict=True)
-        ],
-        lattice,
-    )
+    count = len(structures[0].fractional_positions)
+    if any(
+        len(structure.fractional_positions) != count
+        or not np.allclose(np.asarray(structure.lattice_vectors, dtype=float), lattice)
+        for structure in structures
+    ):
+        return list(structures), []
+    frames = unwrapped_frames([structure.fractional_positions for structure in structures], lattice)
     shown: list[Structure] = []
     points: list[_Point] = []
-    for structure, indexes, fractional in zip(structures, muons, track, strict=True):
-        positions = [list(position) for position in structure.fractional_positions]
-        positions[indexes[0]] = fractional
-        shown.append(dataclasses.replace(structure, fractional_positions=positions))
-        cartesian = np.asarray(fractional, dtype=float) @ lattice
+    for structure, indexes, frame in zip(structures, muons, frames, strict=True):
+        shown.append(dataclasses.replace(structure, fractional_positions=frame))
+        cartesian = np.asarray(frame[indexes[0]], dtype=float) @ lattice
         points.append((float(cartesian[0]), float(cartesian[1]), float(cartesian[2])))
     return shown, points
 
 
 def _images_near_hop(
     structure: Structure, path: Sequence[_Point]
-) -> list[tuple[int, tuple[int, int, int]]]:
-    """The atom images within :data:`CLIP_RADIUS_ANG` of a hop's unwrapped path."""
+) -> list[tuple[int, tuple[int, int, int]]] | None:
+    """The atom images within :data:`CLIP_RADIUS_ANG` of a hop's unwrapped path.
 
-    lattice = np.asarray(structure.lattice_vectors, dtype=float)
-    if lattice.shape != (3, 3):
-        return []
-    return periodic_images_near_path(structure.fractional_positions, lattice, path, CLIP_RADIUS_ANG)
+    ``None`` when the cell cannot be used.
+    """
+
+    try:
+        return periodic_images_near_path(
+            structure.fractional_positions, structure.lattice_vectors, path, CLIP_RADIUS_ANG
+        )
+    except EnergyBarrierError:
+        return None
 
 
 def _images_near_band(
     structures: Sequence[Structure], track: Sequence[_Point]
-) -> list[tuple[int, tuple[int, int, int]]]:
-    """The atom images within :data:`CLIP_RADIUS_ANG` of a band's muon track in any image."""
+) -> list[tuple[int, tuple[int, int, int]]] | None:
+    """The atom images within :data:`CLIP_RADIUS_ANG` of a band's muon track in any image.
+
+    ``None`` without a track or when the cell cannot be used.
+    """
 
     if not structures or len(track) < 2:
-        return []
-    lattice = np.asarray(structures[0].lattice_vectors, dtype=float)
-    if lattice.shape != (3, 3):
-        return []
-    return periodic_images_near_band(
-        [structure.fractional_positions for structure in structures],
-        lattice,
-        track,
-        CLIP_RADIUS_ANG,
-    )
+        return None
+    try:
+        return periodic_images_near_band(
+            [structure.fractional_positions for structure in structures],
+            structures[0].lattice_vectors,
+            track,
+            CLIP_RADIUS_ANG,
+        )
+    except EnergyBarrierError:
+        return None
 
 
 def _muon_atom_indexes(structure: Structure) -> list[int]:

@@ -1496,7 +1496,7 @@ def test_atom_focus_keeps_the_camera_and_redraws_only_when_it_changes(
 
         viewer.set_atom_focus(_FOCUS)
         viewer.set_atom_focus(list(_FOCUS))
-        viewer.set_atom_focus([])
+        viewer.set_atom_focus(None)
         viewer.set_atom_focus(None)
 
         # Set, then cleared: two rebuilds; the same focus again, and no focus twice, none.
@@ -1559,5 +1559,100 @@ def test_atom_focus_draws_spin_arrows_on_the_focused_images_only(qapp) -> None:
         assert viewer._show_spins.isChecked()
         assert np.array_equal(viewer._pyvista_drawn_spins, [1.5, -2.0])
         assert len(viewer._pyvista_spin_actors) == 1
+    finally:
+        viewer.close()
+
+
+def test_an_empty_atom_focus_ghosts_every_atom(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+
+        viewer.set_atom_focus([])
+
+        assert viewer.atom_focus() == []
+        assert viewer._pyvista_atom_lookup_indices.tolist() == []
+        assert viewer._pyvista_ghost_indices.tolist() == [0, 1, 2]
+    finally:
+        viewer.close()
+
+
+def test_a_selected_atom_is_highlighted_at_its_focused_image(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        viewer.set_atom_focus(_FOCUS)
+
+        assert viewer._on_pyvista_point_picked((5.25, 2.5, 2.5)) is True
+
+        highlight = viewer._pyvista_selection_actor.mesh
+        np.testing.assert_allclose(np.mean(highlight.points, axis=0), [5.25, 2.5, 2.5], atol=1e-4)
+        # A far Si, ghosted, is highlighted where it is.
+        viewer.select_atoms([2])
+        highlight = viewer._pyvista_selection_actor.mesh
+        np.testing.assert_allclose(np.mean(highlight.points, axis=0), [2.5, 0.5, 2.5], atol=1e-4)
+    finally:
+        viewer.close()
+
+
+def test_a_view_preserving_load_clears_the_atom_focus(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        structure = _focus_structure()
+        viewer.set_structure(structure)
+        viewer.set_atom_focus(_FOCUS)
+
+        viewer.set_structure_preserving_view(dataclasses.replace(structure, label="other"))
+
+        assert viewer.atom_focus() is None
+        assert viewer._pyvista_ghost_actor is None
+    finally:
+        viewer.close()
+
+
+def test_slice_planes_judge_each_focused_image_where_it_is_drawn(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        # The first Si at its own position and at its image one cell along a.
+        viewer.set_atom_focus([(0, (0, 0, 0)), (0, (1, 0, 0))])
+        positions = viewer._pyvista_all_atom_positions
+        drawn = positions[[0, 0]] + np.array([[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]])
+        hidden_mask = np.array([False, True])
+        original = viewer._hidden_atom_indexes_for_slices
+
+        def hide_far_image(points: np.ndarray) -> np.ndarray:
+            if len(points) == 2 and np.allclose(points, drawn):
+                return hidden_mask
+            return original(points)
+
+        viewer._hidden_atom_indexes_for_slices = hide_far_image
+
+        indexes, shown = viewer._drawn_atom_rows(positions)
+
+        assert indexes.tolist() == [0]
+        np.testing.assert_allclose(shown, [drawn[0]])
+    finally:
+        viewer.close()
+
+
+def test_a_scene_rebuild_keeps_the_zoom_the_user_set(qapp) -> None:
+    viewer = AtomicStructureViewer()
+    viewer.show()
+    try:
+        viewer.set_structure(_focus_structure())
+        camera = viewer._canvas.plotter.camera
+        camera.parallel_scale = 0.5 * camera.parallel_scale
+        viewer._poll_pyvista_camera()
+        zoomed = camera.parallel_scale
+
+        viewer.set_atom_focus(_FOCUS)
+        viewer._show_cell.setChecked(False)
+
+        assert camera.parallel_scale == pytest.approx(zoomed)
     finally:
         viewer.close()

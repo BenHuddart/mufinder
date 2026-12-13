@@ -2941,12 +2941,16 @@ the scene's camera and takes no interaction, so the depth test never hides them.
 Energy Barriers draws its hop markers, arrow, saddle diamond, band track and
 current muon this way. ``set_atom_focus(images)`` draws only the given atom
 images, each an atom index and a lattice translation, at full strength: bonds join
-them (across cell boundaries too), spin arrows and picking cover them, and every
-other atom is one faint, unpickable ghost actor. A geometry update moves the
-focused images and the ghosts in place; loading a structure clears the focus, and
-no other page sets one. Energy Barriers' ``Clip to hop`` sets it to the images
-``science.energy_barriers.periodic_images_near_path`` finds within 4 Å of the hop
-(``periodic_images_near_band`` for a band, over all its images). ``frame_points(points, look_across=direction)`` frames a set
+them (across cell boundaries too), spin arrows, picking and the selection
+highlight follow them, and every other atom is one faint, unpickable ghost actor
+(no image ghosts every atom). A geometry update moves the focused images and the
+ghosts in place; loading a structure, view-preserving or not, clears the focus,
+and no other page sets one. A rebuild keeps the camera's zoom. Energy Barriers'
+``Clip to hop`` sets it to the images
+``science.energy_barriers.periodic_images_near_path`` finds within 4 Å of the hop,
+or ``periodic_images_near_band`` over all the images of a band, whose atoms the
+page first unwraps along the band (``unwrapped_frames``) so one translation names
+one image throughout. ``frame_points(points, look_across=direction)`` frames a set
 of points with the camera looking across ``direction``, which then runs left to
 right across the view.
 

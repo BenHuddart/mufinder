@@ -2774,3 +2774,34 @@ def test_periodic_images_near_band_keeps_an_atom_that_comes_near_in_any_frame() 
         (1, (0, 0, 0)),
     ]
     assert periodic_images_near_band([], lattice, path, 2.0) == []
+
+
+def test_periodic_images_near_path_refuses_a_flat_cell() -> None:
+    from mufinder.science.energy_barriers import EnergyBarrierError, periodic_images_near_path
+
+    flat = [[4.0, 0.0, 0.0], [0.0, 4.0, 0.0], [4.0, 4.0, 0.0]]
+    with pytest.raises(EnergyBarrierError):
+        periodic_images_near_path([[0.5, 0.5, 0.5]], flat, [[0.0, 0.0, 0.0]], 4.0)
+
+
+def test_unwrapped_frames_keeps_every_atom_on_its_side_of_the_cell_boundary() -> None:
+    from mufinder.science.energy_barriers import unwrapped_frames
+
+    lattice = np.diag([5.0, 5.0, 5.0])
+    frames = [
+        [[0.98, 0.5, 0.5], [0.5, 0.5, 0.5]],
+        [[0.02, 0.5, 0.5], [0.55, 0.5, 0.5]],
+        [[0.06, 0.5, 0.5], [0.95, 0.5, 0.5]],
+    ]
+
+    unwrapped = unwrapped_frames(frames, lattice)
+
+    np.testing.assert_allclose(
+        unwrapped,
+        [
+            [[0.98, 0.5, 0.5], [0.5, 0.5, 0.5]],
+            [[1.02, 0.5, 0.5], [0.55, 0.5, 0.5]],
+            [[1.06, 0.5, 0.5], [0.95, 0.5, 0.5]],
+        ],
+    )
+    assert unwrapped_frames([], lattice) == []

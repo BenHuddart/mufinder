@@ -766,10 +766,12 @@ def periodic_images_near_path(
     when the radius reaches across the cell; each image is one distinct position and
     is listed once. A single point is a path of no length. The images come sorted by
     atom index, then translation; no path, no atom or a negative radius gives none.
+    Raises :class:`EnergyBarrierError` when the lattice is not three independent
+    vectors.
     """
 
     radius = float(radius_ang)
-    lattice = np.asarray(lattice_vectors, dtype=float).reshape(3, 3)
+    lattice = lattice_matrix(lattice_vectors, error=EnergyBarrierError)
     fractional = np.asarray(fractional_positions, dtype=float).reshape(-1, 3)
     path = np.asarray(path_cartesian, dtype=float).reshape(-1, 3)
     if (
@@ -788,7 +790,7 @@ def periodic_images_near_path(
     corners = np.array(
         [[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])]
     )
-    corner_fractional = corners @ np.linalg.inv(lattice)
+    corner_fractional = cartesian_to_fractional(corners, lattice, error=EnergyBarrierError)
     least = corner_fractional.min(axis=0)
     most = corner_fractional.max(axis=0)
     first = np.ceil(least[None, :] - fractional - 1e-9).astype(int)
@@ -850,6 +852,27 @@ def _distances_to_polyline(points: np.ndarray, path: np.ndarray) -> np.ndarray:
             nearest = start + along[:, None] * segment
         least = np.minimum(least, np.linalg.norm(points - nearest, axis=1))
     return least
+
+
+def unwrapped_frames(
+    frames: Sequence[Sequence[Sequence[float]]], lattice_vectors: Sequence[Sequence[float]]
+) -> list[list[list[float]]]:
+    """Return a band's frames with every atom unwrapped along the band.
+
+    Frame by frame, each atom moves to its periodic image nearest where it was in
+    the frame before, as :func:`unwrapped_track` moves one atom; the first frame
+    stays as it is. Every frame lists the same atoms in the same order.
+    """
+
+    unwrapped: list[list[list[float]]] = []
+    previous: np.ndarray | None = None
+    for frame in frames:
+        current = np.asarray(frame, dtype=float).reshape(-1, 3)
+        if previous is not None:
+            current = previous + nearest_image_deltas(previous, current, lattice_vectors)
+        unwrapped.append(current.tolist())
+        previous = current
+    return unwrapped
 
 
 def band_distances_ang(images: Sequence[TransitionStateImage]) -> list[float]:

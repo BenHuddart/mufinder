@@ -221,7 +221,9 @@ The viewer
   bonds or spin arrows, and not selectable. Bonds and spin arrows show for the
   kept atoms only. A band keeps every atom that comes within 4 Å of the track in
   any of its images, so no atom appears or vanishes as you step it, and the host
-  atoms still move. Clipping leaves the camera where it is. The choice holds
+  atoms still move; each atom of a band is drawn on the side of the cell
+  boundary where the band starts it. A hop with no atom within 4 Å shows every
+  atom ghosted. Clipping leaves the camera and its zoom where they are. The choice holds
   until MuFinder closes, in the popped-out viewer too; with no hop shown the box
   is unavailable.
 
